@@ -11,7 +11,7 @@ import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.1-2026-12-05';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.2-2026-12-05';
 
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -24,7 +24,10 @@ THE STAGE
 - A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
 - Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
 - STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
-- NO BARE SHOTS: a legend, a "no people" (ABSENCE) shot or a text/caption shot is STAGED: the set, a camera move across it, a prop (a document, the object in question) and pops ("${LEGEND_POP}", "?", a date). Never leave a shot as just a picture or a text card.
+- THIS IS A CARTOON, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.
+- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.
+- NO CARDS: never use shapes as panels, pages, cards, screens or backgrounds. Shapes are small accents only (a plank, an arrow line, a thought bubble no bigger than a fifth of the frame with a pop or a prop inside it). Words on screen are pops (two to four words), never a paragraph.
+- Props are small physical objects at hand scale (height 0.08–0.3), held or moved by a character; never a full-frame picture.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, a hop, a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.

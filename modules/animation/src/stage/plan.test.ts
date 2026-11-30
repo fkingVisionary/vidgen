@@ -155,7 +155,8 @@ describe('the choreography → a stage scene', () => {
     expect(r.params.actors[0]!.label).toBe('Jacob Cats');
     // A generic merchant cast as the real person is refused.
     const wrong = staged(stageFromChoreography(scene({ actors: [{ ...real, character: 'merchant' }] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
-    expect(wrong.params.actors).toHaveLength(0);
+    // Only the guide (the FICTION character) stands in when the real person's figure is refused.
+    expect(wrong.params.actors.map((x) => x.id)).toEqual(['guide']);
     expect(wrong.notes.join('\n')).toMatch(/real person/);
     // Requests: a non-labelled character for a real person, and a generic figure that names him, are refused.
     const notes: string[] = [];
@@ -175,6 +176,28 @@ describe('the choreography → a stage scene', () => {
     expect(notes).toHaveLength(2);
   });
 
+  it('drops blank cards and empty bubbles, keeps small accents and a bubble with a pop in it', () => {
+    const shape = (id: string, kind: 'rect' | 'bubble' | 'line', x: number, y: number, w: number, h: number) => ({ id, kind, x, y, w, h, fill: null, at: null, until: null });
+    const r = staged(
+      stageFromChoreography(
+        scene({ shapes: [shape('card', 'rect', 0.5, 0.6, 0.6, 0.5), shape('plank', 'rect', 0.5, 0.8, 0.3, 0.04), shape('empty', 'bubble', 0.3, 0.3, 0.2, 0.2), shape('said', 'bubble', 0.6, 0.3, 0.25, 0.25), shape('arrow', 'line', 0.5, 0.5, 0.4, 0.01)] }),
+        shot(),
+        ctx(),
+        checkNewCast(empty, ctx(), []),
+      ),
+    );
+    expect(r.params.shapes.map((x) => x.id)).toEqual(['s2', 's4', 's5']);
+    expect(r.notes.join('\n')).toMatch(/blank card/);
+    expect(r.notes.join('\n')).toMatch(/an empty bubble/);
+  });
+
+  it('puts the guide on stage when the choreography left nobody there', () => {
+    const r = staged(stageFromChoreography(scene({ actors: [] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors.map((x) => x.id)).toEqual(['guide']);
+    expect(r.params.actors[0]!.poses[0]!.sprite).toBe('cast/characters/pieter-graanhout/base.png');
+    expect(r.notes.join('\n')).toMatch(/guide "pieter-graanhout" stands in/);
+  });
+
   it('keeps fiction away from real people and silent beside them', () => {
     const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.4, talk: [] };
     const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, real] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
@@ -184,10 +207,13 @@ describe('the choreography → a stage scene', () => {
     expect(r.notes.join('\n')).toMatch(/fiction/);
   });
 
-  it('empties an ABSENCE shot of people', () => {
+  it('empties an ABSENCE shot of the people of the record; the guide may stand in', () => {
     const absent = shot({ spec: spec({ uncertaintyDevice: 'ABSENCE' }) });
-    const r = staged(stageFromChoreography(scene(), absent, ctx({ shots: [absent] }), checkNewCast(empty, ctx(), [])));
-    expect(r.params.actors).toEqual([]);
+    const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.3 };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, real] }), absent, ctx({ shots: [absent] }), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors).toHaveLength(1);
+    expect(r.params.actors[0]!.label).toBeUndefined();
+    expect(r.notes.join('\n')).toMatch(/ABSENCE shot: 1 actor\(s\) of the record removed/);
     expect(r.params.props).toHaveLength(1);
     // The simple staging of a shot without people is never bare: a pan across the set and question-mark pops.
     const simple = simpleStaging(absent, ctx()).params;

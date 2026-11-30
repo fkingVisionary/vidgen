@@ -35,7 +35,15 @@ describe('asset QA: key-out checks', () => {
   it('reads the vision verdict', () => {
     const v = { singleFigure: false, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: false, noText: true, keyoutClean: true, issues: ['three heads on one body'] };
     expect(visionPassed(v)).toBe(false);
-    expect(visionReasons(v)).toEqual(['not a single figure', 'not period-appropriate', 'three heads on one body']);
+    expect(visionReasons(v)).toEqual(['not a single figure', 'three heads on one body']);
     expect(visionPassed({ ...v, singleFigure: true, periodAppropriate: true, issues: [] })).toBe(true);
+    // Style, period, small brief details and the cut-out are advisory: they never empty a scene.
+    expect(visionPassed({ ...v, singleFigure: true, matchesStyleAnchor: false, periodAppropriate: false, keyoutClean: false, plainWhiteBackground: false })).toBe(true);
+    // A set is judged as a background: scenery is expected, people and text fail it.
+    const set = { ...v, singleFigure: true, fullBody: false, plainWhiteBackground: false, issues: [] };
+    expect(visionPassed(set, 'set')).toBe(true);
+    expect(visionPassed({ ...set, singleFigure: false }, 'set')).toBe(false);
+    expect(visionReasons({ ...set, singleFigure: false }, 'set')).toEqual(['has people in it']);
+    expect(visionPassed({ ...v, singleFigure: true, fullBody: false })).toBe(false);
   });
 });

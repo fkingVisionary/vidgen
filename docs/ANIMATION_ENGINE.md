@@ -280,3 +280,24 @@ scenes, objects drawn as characters and floating text. Root causes and fixes:
 - **Cut-off choreography.** One call per section (18 shots) ran past the output budget, and so did the re-staging.
   Calls now stage at most five shots (`callGroups`); the re-staging is split the same way.
 - **Estimate.** A choreographer call is estimated at about 2,400 output tokens per shot instead of the cap.
+
+### Revision 3b (same day): the second render was still empty
+
+The render after Revision 3 had sets, but most scenes still had no characters, and big grey and white
+rectangles. Its report and frames showed:
+
+- **The asset QA rejected good pictures**: sets judged by the sprite rules ("not on a plain white background", "not a
+  single figure"), the keyed sprite (shown on grey by design) called "a grey background", characters failed for a
+  thick moustache instead of a thin one. The main character was rejected, so his scenes were empty. Now only real
+  defects fail a picture (`visionPassed(v, kind)`): wrong figure count (people in a set, a face on a prop), text, a
+  cropped sprite. Style, period and details are advisory (the contact sheet and the look judge cover style).
+- **Film language on a cartoon stage.** The storyboard is written as a documentary (macro of a page, hands passing a
+  board, an empty canal, "no people" shots). Staged literally, that is empty rooms and placeholder cards. The
+  choreographer now translates each shot into characters acting it out, and code guarantees it:
+  - every scene of 2 s or more has a character on stage: the video's FICTION guide stands in when nobody else is;
+    an ABSENCE shot removes only the people of the record, never the guide;
+  - no blank cards: rectangles and ellipses over 4% of the frame, bubbles over 9% and empty bubbles are dropped;
+  - no sunburst mid-story (it read as a white card); the document prop is hand-sized.
+- **Props that are not objects** ("sourced scan of the passage", "reflections of lit windows on the water") are
+  refused; the art director casts one FICTION guide when the storyboard has none.
+- Migration `20261205100000_animation_qa_rejects` retires the items the strict QA rejected.

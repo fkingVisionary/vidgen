@@ -399,7 +399,7 @@ export class CastLibrary {
         if (v === 'unchecked') unchecked = true;
         else {
           vision = v;
-          if (!visionPassed(v)) reasons.push(...visionReasons(v));
+          if (!visionPassed(v, a.kind)) reasons.push(...visionReasons(v, a.kind));
         }
       }
       const passed = reasons.length === 0;

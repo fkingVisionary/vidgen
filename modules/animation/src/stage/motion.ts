@@ -112,7 +112,7 @@ export const ANCHOR_SET_PATH = 'cast/anchor/set.png';
 /**
  * No bare stage (the grey and tan scenes of the first quality render): every
  * stage scene stands in a set. A scene whose set could not be had, or that has
- * none and no deliberate sunburst, borrows the set of the nearest scene that
+ * none (a sunburst included: mid-story it read as a blank card), borrows the set of the nearest scene that
  * has one (the place it most likely shares), else the channel's set anchor.
  * Its simple staging gets the same. Returns the scenes and a note per change.
  */
@@ -126,7 +126,8 @@ export function withSets(scenes: readonly PlannedScene[], has: (path: string) =>
   };
   const bare = (p: unknown): boolean => {
     const parsed = RenderStageParams.safeParse(p);
-    return parsed.success && !bgOf(p) && parsed.data.set.pattern !== 'sunburst';
+    // A sunburst is a title-card look: in the middle of the story it read as a blank white card. Stage scenes always stand in a set.
+    return parsed.success && !bgOf(p);
   };
   const own = scenes.map((x) => (x.template === 'stage' ? bgOf(x.params) : null));
   const nearest = (i: number): string | null => {
@@ -163,7 +164,7 @@ export function bareScenes(scenes: readonly { id: string; template: string; para
     .filter((x) => x.template === 'stage')
     .filter((x) => {
       const p = RenderStageParams.safeParse(x.params);
-      return p.success && !p.data.set.background && p.data.set.pattern !== 'sunburst';
+      return p.success && !p.data.set.background;
     })
     .map((x) => x.id);
 }

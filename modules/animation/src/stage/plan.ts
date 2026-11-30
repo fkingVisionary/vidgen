@@ -542,11 +542,15 @@ export function stageFromChoreography(
   }
 
   // Actors.
+  // An ABSENCE shot ("the record shows no people here") never shows the people of the record, but the viewer's
+  // guide (a FICTION character) may stand in it and react: an empty room for seconds is what made the cartoon dead.
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
-  if (absence && scene.actors.length) notes.push(`${shot.key} is an ABSENCE shot: its ${scene.actors.length} actor(s) were removed (no people)`);
+  const isGuide = (key: string) => (indexChar(key)?.basis ?? requested.characters.get(key)?.spec.basis) === 'FICTION';
+  const cast = absence ? scene.actors.filter((a) => isGuide(a.character)) : scene.actors;
+  if (absence && cast.length < scene.actors.length) notes.push(`${shot.key} is an ABSENCE shot: ${scene.actors.length - cast.length} actor(s) of the record removed (only the guide may stand in it)`);
   const placed: { actor: RuledActor; standing: Standing }[] = [];
   // A group character is played by its single members, side by side (one person per sprite).
-  const expanded = (absence ? [] : scene.actors).flatMap((a) => {
+  const expanded = cast.flatMap((a) => {
     const members = requested.groups.get(a.character);
     if (!members?.length) return [a];
     notes.push(`actor "${a.id}": the group "${a.character}" is played by ${members.length} single characters`);
@@ -610,6 +614,15 @@ export function stageFromChoreography(
         ...(label ? { label } : {}),
       },
     });
+  }
+  // A character on stage in every scene of any length: when the choreography put nobody there, the viewer's guide
+  // (the video's FICTION character) stands at the side and reacts. Real people are never added this way.
+  const guide = guideOf(ctx, requested);
+  if (!placed.length && guide && sceneMs >= GUIDE_MIN_SCENE_MS) {
+    const req = requested.characters.get(guide);
+    if (req) needs.set(`character:${guide}`, req);
+    placed.push({ standing: 'fiction', actor: { id: 'guide', poses: [{ atMs: 0, sprite: spritePath.base(guide) }], x: 0.8, y: FLOOR_Y, height: 0.55, enter: { atMs: 0, from: 'right' }, flip: true, hops: [Math.round(sceneMs * 0.45)], talk: [], zIndex: 10 } });
+    notes.push(`nobody on stage: the guide "${guide}" stands in and reacts`);
   }
   // Fiction never interacts with real people: kept apart, and not acting out words beside them.
   const reals = placed.filter((p) => p.standing.startsWith('real'));
@@ -688,6 +701,25 @@ export function stageFromChoreography(
     };
   });
 
+  // No blank cards: a big rectangle or ellipse is a placeholder for something the stage cannot draw (a page, a
+  // legend, a panel over the water); a bubble must be small and hold a pop or a prop. Those are dropped.
+  const inside = (sh: StageShape, x: number, y: number) => Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2;
+  const shapesKept = shapes.filter((sh) => {
+    const area = sh.w * sh.h;
+    const why =
+      (sh.kind === 'rect' || sh.kind === 'ellipse') && area > MAX_CARD_AREA
+        ? `a ${sh.kind} covering ${Math.round(area * 100)}% of the frame (a blank card)`
+        : sh.kind === 'bubble' && area > MAX_BUBBLE_AREA
+          ? `a bubble covering ${Math.round(area * 100)}% of the frame`
+          : sh.kind === 'bubble' && !pops.some((p) => inside(sh, p.x, p.y)) && !props.some((p) => p.keys.some((k) => inside(sh, k.x, k.y)))
+            ? 'an empty bubble'
+            : null;
+    if (why) notes.push(`shape "${sh.id}" dropped: ${why}`);
+    return !why;
+  });
+  shapes.length = 0;
+  shapes.push(...shapesKept);
+
   // Camera: a still start, then the beats on their words.
   const beats = scene.camera.flatMap((c) => {
     const t = at(c.at, 'camera beat');
@@ -704,7 +736,7 @@ export function stageFromChoreography(
   const document = routeOfShot(shot) === 'document';
   if (document && !props.length) {
     if (!ctx.cast.props.some((x) => x.key === DOCUMENT_PROP.key)) needs.set(`prop:${DOCUMENT_PROP.key}`, { kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.55, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
+    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.32, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
     notes.push('a document shot: the blank cartoon document prop added');
   }
   // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
@@ -730,9 +762,22 @@ export function stageFromChoreography(
   if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
   const issues = stageIssues(parsed.data, sceneMs);
   if (issues.length) return { ok: false, reasons: issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
-  const meaningful = parsed.data.actors.length + parsed.data.props.length + parsed.data.shapes.length;
+  // The guide code stood in does not count: a choreography that staged nothing falls back to the simple staging.
+  const meaningful = parsed.data.actors.filter((x) => x.id !== 'guide').length + parsed.data.props.length + parsed.data.shapes.length;
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
   return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
+}
+
+/** A scene at least this long always has a character on stage (the guide stands in when nobody else is). */
+export const GUIDE_MIN_SCENE_MS = 2_000;
+/** Rectangles and ellipses larger than this share of the frame are blank cards (dropped). */
+export const MAX_CARD_AREA = 0.04;
+export const MAX_BUBBLE_AREA = 0.09;
+
+/** The viewer's guide: the video's FICTION character (the plan's first, else the library's). */
+export function guideOf(ctx: Pick<PlanContext, 'cast'>, requested: Pick<RequestedCast, 'characters'>): string | null {
+  for (const [key, r] of requested.characters) if (r.spec.basis === 'FICTION') return key;
+  return ctx.cast.characters.find((c) => c.basis === 'FICTION')?.key ?? null;
 }
 
 // ── Mapped templates ─────────────────────────────────────────────────────────

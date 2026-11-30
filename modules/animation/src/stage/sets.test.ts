@@ -32,9 +32,9 @@ describe('no bare stage', () => {
     expect(bareScenes(r.scenes)).toEqual([]);
   });
 
-  it('falls back to the channel\'s set anchor; a deliberate sunburst stays', () => {
+  it('falls back to the channel\'s set anchor; a sunburst stage gets a set too', () => {
     const r = withSets([scene('a', stage(undefined, 'sunburst')), scene('b', stage('cast/sets/missing.png'))], has, ANCHOR_SET_PATH);
-    expect((r.scenes[0]!.params as RenderStageParams).set.background).toBeUndefined();
+    expect((r.scenes[0]!.params as RenderStageParams).set.background).toBe(ANCHOR_SET_PATH);
     expect((r.scenes[1]!.params as RenderStageParams).set.background).toBe(ANCHOR_SET_PATH);
     expect(bareScenes(r.scenes)).toEqual([]);
   });

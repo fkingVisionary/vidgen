@@ -27,7 +27,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.0-2026-12-04';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.1-2026-12-05';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
 export const MAX_PLAN_CHARACTERS = 12;
 
@@ -94,7 +94,9 @@ RULES
 - Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic period figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
-- Props: single objects (no people, no hands, no writing). Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint).
+- Props: single PHYSICAL objects a character can hold, carry or put on a table (a jug, a pipe, a coin purse, a slate, a bulb). Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
+- Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video's scenes mostly happen in two or three places.
+- THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a period everyman) unless the storyboard already has one: the cartoon keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.
 - Keep the cast small: only what the shots need.
 
 THE CHANNEL'S VISUAL RULES
@@ -210,11 +212,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     }
     seen.set(sig, c.name);
   }
+  const NOT_AN_OBJECT = /\b(scan|scans|sourced|page|pages|passage|painting|portrait|engraving|print|record|records|archive|document|reflections?|light|lights|glow|shadows?|view|scene|silhouettes?)\b/i;
   const TEXTY = /\b(text|writing|written|words?|letters?|lettering|inscri\w*|label\w*|sign (?:saying|reading)|numbers?|digits?)\b/i;
   const props = out.props
     .filter((p) => {
       if (TEXTY.test(p.description)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
-      return !TEXTY.test(p.description);
+      else if (NOT_AN_OBJECT.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: not a physical object the stage can show (a scan, page, painting, reflection or light)`);
+      return !TEXTY.test(p.description) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`);
     })
     .map((p) => {
       const approved = p.reuse && ctx.cast.props.some((x) => x.key === p.key);
@@ -238,7 +242,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // A shot without people shows its object: a prop for it when the plan has none.
   for (const shot of ctx.shots.filter(choreographed)) {
     const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER');
-    const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n));
+    const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n) && !NOT_AN_OBJECT.test(n));
     if (!peopleless || !name) continue;
     const key = castKeyOf(name);
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;

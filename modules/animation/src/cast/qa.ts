@@ -21,7 +21,7 @@ import sharp from 'sharp';
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.1-2026-12-05';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.2-2026-12-05';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -86,15 +86,16 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
 
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 
-Answer strictly; a false "true" puts a broken picture in every later video.
+Judge real defects strictly and small details loosely: a different moustache, hair length or shade of a colour than the brief is FINE (true). A false "false" leaves a scene empty, a false "true" puts a broken picture in every later video.
+Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery, sky, floor and walls are expected; only people make it fail); a sprite (character, pose, prop) is one figure or object on white.
 - singleFigure: exactly one person (characters and poses), or exactly one object (props); for a set: no people at all. Three heads on one body, two people, a crowd, or eyes scattered off the face are false. A PROP with a face, eyes, a mouth, arms or legs (an object drawn as a character) is false.
 - fullBody: the whole figure or object is in the picture, head to feet, nothing cropped (sets: true).
 - plainWhiteBackground: sprites stand on a plain, pure white, evenly lit background (no scenery, no dark or coloured background, no floor shadow); sets: true when the scene is flat and evenly lit.
 - matchesStyleAnchor: drawn in the same style as the STYLE ANCHOR image (line weight, wobbly outline, head-to-body proportions, flat colours). If no anchor is shown, judge against the channel's look.
 - periodAppropriate: clothes, objects and setting fit the period given; a figure must wear a recognisable period costume (a bare, unclothed blob is false).
 - noText: no letters, words, numbers or signatures anywhere in the picture.
-- keyoutClean: in the KEYED SPRITE, the figure is cleanly cut out (no white halo, no missing parts, no leftover background); sets: true.
-- issues: short, concrete problems (empty when all true).`;
+- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.
+- issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
 export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean }): string {
@@ -116,13 +117,23 @@ export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImag
   return new Uint8Array(await sharp(bytes).resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true }).png().toBuffer());
 }
 
-/** Whether a vision verdict passes (every check true). */
-export function visionPassed(v: CastQaVision): boolean {
-  return v.singleFigure && v.fullBody && v.plainWhiteBackground && v.matchesStyleAnchor && v.periodAppropriate && v.noText && v.keyoutClean;
+/**
+ * Whether a verdict passes. Only real defects fail a picture: the wrong number
+ * of figures (for a set: any person in it; for a prop: a face or limbs), text,
+ * and for a sprite a cropped figure. Style, period, the brief's small details
+ * and the cut-out are advisory: the strict version rejected 19 of 52 good
+ * pictures (a background judged by the sprite rules, a keyed sprite shown on
+ * grey called "a grey background", a thick moustache instead of a thin one),
+ * which left scenes empty. The key-out itself is checked by code, the style by
+ * the contact-sheet review and the look judge.
+ */
+export function visionPassed(v: CastQaVision, kind: QaKind = 'character'): boolean {
+  if (kind === 'set') return v.singleFigure && v.noText;
+  return v.singleFigure && v.noText && v.fullBody;
 }
 
 /** The failed checks of a verdict, in words. */
-export function visionReasons(v: CastQaVision): string[] {
+export function visionReasons(v: CastQaVision, kind: QaKind = 'character'): string[] {
   const out: string[] = [];
   const named: [keyof CastQaVision, string][] = [
     ['singleFigure', 'not a single figure'],
@@ -133,7 +144,8 @@ export function visionReasons(v: CastQaVision): string[] {
     ['noText', 'has text in it'],
     ['keyoutClean', 'the key-out is not clean'],
   ];
-  for (const [k, words] of named) if (v[k] === false) out.push(words);
+  const hard: (keyof CastQaVision)[] = kind === 'set' ? ['singleFigure', 'noText'] : ['singleFigure', 'noText', 'fullBody'];
+  for (const [k, words] of named) if (v[k] === false && hard.includes(k)) out.push(kind === 'set' && k === 'singleFigure' ? 'has people in it' : words);
   return [...out, ...v.issues];
 }
 
