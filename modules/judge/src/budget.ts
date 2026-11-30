@@ -46,7 +46,7 @@ export function budgetCheck(spentUsd: number, estimateUsd: number | null, capUsd
 }
 
 /** How many times the autopilot sends one gate's artifact back before it escalates (the narration: new takes once). */
-export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH: 2, STORY_SELECTION: 2, STORY: 2, SCRIPT: 2, VOICE: 1, STORYBOARD: 2 };
+export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH: 2, STORY_SELECTION: 2, STORY: 2, SCRIPT: 2, VOICE: 1, STORYBOARD: 2, ANIMATION: 1 };
 
 /** Whether another send-back is allowed after `used` of them in this gate's cycle. */
 export function sendBackAllowed(gate: JudgeGate, used: number): boolean {

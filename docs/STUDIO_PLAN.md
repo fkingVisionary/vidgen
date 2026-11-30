@@ -107,3 +107,11 @@ AI-disclosure flags set by the Packager whenever realistic synthetic content app
 4. **Publish + learn:** Publisher (upload, schedule, ramp-up, quota, claims), Analyst (analytics ingestion, learnings,
    playbook proposals), calibration.
 5. **Scale:** more channels (history, scary stories with a painted/dark style pack), more formats.
+
+**ANIMATION gate (2026-12-05).** The Judge also scores the finished render before Gate 2. Deterministic pre-checks
+read the render's measured report: missing characters or poses, stage scenes with nobody on stage, scenes under the
+look judge's bar, bare sets, a broken mix send it back; a file that fails its probe escalates. A render that passes
+them is scored by the model against `animation.1` (characters, every scene readable, no placeholders, sound, honest
+pictures, plus the channel's visual/pacing/caption/music rules). At L1 a send-back renders the video again with the
+Judge's fixes given to the choreographer per shot (at most once), then escalates with the faults listed; a pass is
+reported as ready for the person, never approved for them. At L0 every finished render still gets the Judge's advice.

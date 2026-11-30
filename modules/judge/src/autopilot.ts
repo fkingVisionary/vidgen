@@ -88,10 +88,10 @@ export const HUMAN_GATES: readonly JudgeGate[] = ['RESEARCH'];
 export const effectiveLevel = (level: AutonomyLevel): 'L0' | 'L1' => (level === 'L0' ? 'L0' : 'L1');
 
 /** The approval whose time starts a gate's send-back cycle (the selection's: the story's). */
-const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD' };
+const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD' };
 
 /** The step a send-back pays for. */
-const REVISION_STEP: Readonly<Record<JudgeGate, Exclude<PaidStep, 'JUDGE'> | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN' };
+const REVISION_STEP: Readonly<Record<JudgeGate, Exclude<PaidStep, 'JUDGE'> | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
 
@@ -179,7 +179,12 @@ export class Autopilot {
     // Each step that moves the project without queueing a job (an approval) is followed by the next one.
     for (let i = 0; i < 8; i++) {
       const ctx = await this.context(projectId);
-      if (!ctx || effectiveLevel(ctx.level) === 'L0') return;
+      if (!ctx) return;
+      if (effectiveLevel(ctx.level) === 'L0') {
+        // Every finished render is judged, whatever the level: at L0 as advice the person sees beside the video.
+        if (i === 0 && trigger.startsWith('ANIMATION_RENDER succeeded')) await this.adviseOnRender(ctx);
+        return;
+      }
       if (!(await this.step(ctx, trigger))) return;
     }
   }
@@ -432,6 +437,7 @@ export class Autopilot {
       const last = renders[0]!;
       const failed = last.status === 'FAILED' || last.job?.status === 'FAILED' || last.job?.status === 'CANCELLED';
       if (failed) await this.escalate(ctx, null, `The animated render of storyboard v${approved.version} failed: ${short(last.error ?? last.job?.error ?? 'see the Animation page')}. Render it again from the Animation page.`, `render-failed:${last.id}`);
+      if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
       return false;
     }
     const estimate = await animation.estimate(project.id, approved.id, approved.version);
@@ -445,6 +451,81 @@ export class Autopilot {
       await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR);
       return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)})`;
     });
+  }
+
+  /** L0: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */
+  private async adviseOnRender(ctx: Ctx): Promise<void> {
+    const { db, judge, config } = this.deps;
+    const artifact = await loadGateArtifact(this.deps, ctx.project.id, 'ANIMATION');
+    if (!artifact) return;
+    if (await db.judgement.findFirst({ where: { projectId: ctx.project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    try {
+      const r = await judge.judge(ctx.project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
+      if (r) await this.record(ctx, 'ADVISED', 'ANIMATION', r.judgement.id, `Judge on ${artifact.label}: ${r.judgement.verdict} — ${short(r.judgement.summary, 600)}`);
+    } catch (err) {
+      if (!(err instanceof JudgeUnavailableError)) throw err;
+      this.logger.warn({ projectId: ctx.project.id, err: err.message }, 'the Judge could not advise on the render');
+    }
+  }
+
+  /**
+   * The ANIMATION gate: the finished render is judged before it reaches the
+   * person (Gate 2 stays theirs). A measured fault sends it back: rendered
+   * again with the Judge's fixes per shot (at most SEND_BACK_LIMITS.ANIMATION
+   * times), then escalated with the faults listed. A pass is reported as ready
+   * for the person, never approved on their behalf.
+   */
+  private async judgeRender(ctx: Ctx, approved: { id: string; version: number }, rendered: number): Promise<false> {
+    const { db, judge, animation, config } = this.deps;
+    const { project } = ctx;
+    const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
+    if (!artifact) return false;
+    const existing = await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, orderBy: { createdAt: 'desc' } });
+    if (existing && (await this.actionOn(project.id, existing.id))) return false;
+    let j: Judgement;
+    if (existing) j = existing;
+    else {
+      try {
+        const r = await judge.judge(project.id, 'ANIMATION', { level: ctx.level, advisory: !this.enabled, capUsd: config.capUsd, artifact });
+        if (!r) return false;
+        j = r.judgement;
+      } catch (err) {
+        if (!(err instanceof JudgeUnavailableError)) throw err;
+        await this.escalate(ctx, 'ANIMATION', `${err.message}. Watch the render yourself`, `unavailable:${artifact.id}`);
+        return false;
+      }
+    }
+    if (!this.enabled) {
+      await this.record(ctx, 'ADVISED', 'ANIMATION', j.id, `Judge advised ${j.verdict} on ${artifact.label}; the autopilot is off, so it is yours: ${short(j.summary)}`);
+      return false;
+    }
+    if (j.verdict === 'PASS') {
+      await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}: it is ready for you to watch (Gate 2) — ${short(j.summary, 500)}`);
+      return false;
+    }
+    if (j.verdict === 'ESCALATE') {
+      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
+      return false;
+    }
+    const used = rendered - 1;
+    const fixes = (j.fixes ?? []) as unknown as JudgeFix[];
+    if (!sendBackAllowed('ANIMATION', used)) {
+      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge would send ${artifact.label} back again, but it has been rendered ${rendered} time(s) (the limit is ${SEND_BACK_LIMITS.ANIMATION + 1}): it is yours now — ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`);
+      return false;
+    }
+    const byShot: Record<string, string[]> = {};
+    for (const f of fixes) (byShot[f.target ?? '*'] ??= []).push(f.instruction.slice(0, 500));
+    for (const k of Object.keys(byShot)) byShot[k] = byShot[k]!.slice(0, 8);
+    const estimate = await animation.estimate(project.id, approved.id, approved.version);
+    if (estimate.blocked) {
+      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
+      return false;
+    }
+    const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again');
+    const maxCostUsd = Math.max(estimate.totalUsd ?? 0, Math.min(config.animationCeilingUsd, check.remainingUsd));
+    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR, { fixes: byShot });
+    await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
+    return false;
   }
 
   /** VOICE_REVIEW: every current take that passes voice QA approved as the Judge (false: nothing to approve, it was escalated). */

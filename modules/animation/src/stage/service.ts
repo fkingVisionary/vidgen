@@ -126,7 +126,7 @@ export class AnimationService {
   }
 
   /** Start a confirmed render of an approved version: the job and its render row, in one transaction. */
-  async render(projectRef: string, raw: AnimationRenderRequest, actor: string): Promise<{ render: AnimationRenderView; job: Job }> {
+  async render(projectRef: string, raw: AnimationRenderRequest, actor: string, opts: { fixes?: Record<string, string[]> } = {}): Promise<{ render: AnimationRenderView; job: Job }> {
     const input = AnimationRenderRequest.parse(raw);
     const { db, ceilingUsd } = this.deps;
     if (!this.deps.realStage) throw new ConflictError('An animated render needs the real choreographer: configure the AI provider (it is a MOCK stage here)');
@@ -142,7 +142,7 @@ export class AnimationService {
       if (!row || row.version !== input.version) throw new NotFoundError('Storyboard', `v${input.version} (${input.storyboardId})`);
       if (row.status !== 'APPROVED') throw new ConflictError(`Storyboard v${row.version} is ${row.status.toLowerCase()}: only an approved version is rendered`);
       return {
-        input: { renderId, storyboardId: input.storyboardId, version: input.version, maxCostUsd: input.maxCostUsd, estimateUsd: estimate.totalUsd, requestedBy: actor },
+        input: { renderId, storyboardId: input.storyboardId, version: input.version, maxCostUsd: input.maxCostUsd, estimateUsd: estimate.totalUsd, requestedBy: actor, ...(opts.fixes && Object.keys(opts.fixes).length ? { fixes: opts.fixes } : {}) },
         data: { renderId, storyboardId: input.storyboardId, version: input.version, estimateUsd: estimate.totalUsd, maxCostUsd: input.maxCostUsd },
         onQueued: async (t, j) => {
           await t.animationRender.create({

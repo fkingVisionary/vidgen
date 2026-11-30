@@ -220,7 +220,12 @@ class RenderRun {
     // 2. Choreography: one call per section, with the planned cast only.
     const outputs = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
-      for (const part of parts) out.push(await this.choreograph(part.key, part.shots, inputs, title, castPlan));
+      // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
+      const judged = this.input.fixes ?? {};
+      for (const part of parts) {
+        const fixes = new Map(part.shots.map((s) => [s.key, [...(judged[s.key] ?? []), ...(judged['*'] ?? [])].slice(0, 8)] as const).filter(([, f]) => f.length));
+        out.push(await this.choreograph(part.key, part.shots, inputs, title, castPlan, fixes.size ? fixes : undefined));
+      }
       return out;
     });
 

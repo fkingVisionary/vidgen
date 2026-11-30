@@ -45,6 +45,8 @@ export const AnimationRenderJobInput = z.object({
   /** The server's estimate the request confirmed (USD; null: unpriced). */
   estimateUsd: Usd.nullable(),
   requestedBy: z.string().min(1).max(200),
+  /** A render again after the Judge sent the last one back: fixes per shot key ("*": every scene), given to the choreographer. */
+  fixes: z.record(z.string().max(64), z.array(z.string().min(1).max(500)).max(8)).optional(),
 });
 export type AnimationRenderJobInput = z.infer<typeof AnimationRenderJobInput>;
 

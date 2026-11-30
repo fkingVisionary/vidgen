@@ -26,6 +26,21 @@ export interface GateFacts {
   beatOfShot?: Record<string, string>;
   /** STORYBOARD: shots a person rejected. */
   rejectedShots?: string[];
+  /** ANIMATION: what the render's report measured. */
+  render?: RenderFacts;
+}
+
+/** The measured facts of a finished render the ANIMATION pre-checks read. */
+export interface RenderFacts {
+  /** Automatic checks that failed (by name: probe, music-levels, sets, cast-qa, look, motion, …). */
+  failedChecks: { name: string; detail: string }[];
+  /** Characters and poses the render could not have (their scenes went without them). */
+  missingCast: string[];
+  /** Stage scenes of 2 s or more with nobody on stage (scene id → its shot key). */
+  emptyScenes: { id: string; shotKey: string | null }[];
+  /** Scenes the look judge scored under its bar, after the render's own re-staging. */
+  lookFailing: { id: string; shotKey: string | null; score: number; issues: string[] }[];
+  lookThreshold: number;
 }
 
 export interface PrecheckResult {
@@ -74,6 +89,8 @@ export function precheck(f: GateFacts): PrecheckResult | null {
         risks: [],
       };
     }
+    case 'ANIMATION':
+      return renderPrecheck(f.render);
     default: {
       const fixes: JudgeFix[] = [];
       if (f.selectionProblem) fixes.push(fix(`${f.selectionProblem}: mine again and propose a selection within the limits`));
@@ -84,6 +101,37 @@ export function precheck(f: GateFacts): PrecheckResult | null {
       return { verdict: 'SEND_BACK', summary: `Blocking findings before any judgement: ${list(fixes.map((x) => x.instruction), 3)}`, fixes: fixes.slice(0, 12), risks: [] };
     }
   }
+}
+
+/**
+ * A finished render is never passed on as ready with a measured fault: a broken
+ * file escalates (no new render fixes a fault code did not see coming); missing
+ * cast, empty scenes, scenes under the look bar, bare sets or broken levels send
+ * it back for a render again, the fixes given to the choreographer per shot
+ * ("*": every scene).
+ */
+export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
+  if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
+  const failed = (name: string) => r.failedChecks.find((c) => c.name === name);
+  const probe = failed('probe');
+  if (probe) return { verdict: 'ESCALATE', summary: `The video file fails its probe: ${probe.detail}`, fixes: [], risks: [] };
+  const fixes: JudgeFix[] = [];
+  if (r.missingCast.length) fixes.push(fix(`Characters missing from the render (drawn again on the next one): ${list(r.missingCast, 8)}; stage every scene with the cast it has`, '*'));
+  for (const s of r.emptyScenes) fixes.push(fix(`Nobody is on stage in ${s.id}: stage a character acting on the narration (the guide if the record shows nobody)`, s.shotKey ?? '*'));
+  for (const s of r.lookFailing) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
+  const sets = failed('sets');
+  if (sets) fixes.push(fix(sets.detail, '*'));
+  const levels = failed('music-levels');
+  if (levels) fixes.push(fix(`The mix breaks the level rule: ${levels.detail}`, '*'));
+  if (!fixes.length) return null;
+  const parts = [
+    r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
+    r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage` : null,
+    r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar` : null,
+    sets ? 'scenes without a set' : null,
+    levels ? 'the music level rule broken' : null,
+  ].filter(Boolean);
+  return { verdict: 'SEND_BACK', summary: `The render is not ready for you: ${parts.join(', ')}`, fixes: fixes.slice(0, 20), risks: [] };
 }
 
 export interface FinalVerdict {

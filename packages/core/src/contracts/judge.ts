@@ -26,9 +26,12 @@ export const BUILT_AUTONOMY_LEVELS: readonly AutonomyLevel[] = ['L0', 'L1'];
 /**
  * The gates the Judge scores: the five approval gates of the stages, and the
  * story-mining gate (the curated selection the architecture is built from,
- * a person's choice before an architecture is started).
+ * a person's choice before an architecture is started), and ANIMATION: the
+ * finished render, judged before it reaches the person at Gate 2 (a failing
+ * render is rendered again with the fixes, or escalated; it is never passed
+ * on as ready).
  */
-export const JUDGE_GATES = ['RESEARCH', 'STORY_SELECTION', 'STORY', 'SCRIPT', 'VOICE', 'STORYBOARD'] as const;
+export const JUDGE_GATES = ['RESEARCH', 'STORY_SELECTION', 'STORY', 'SCRIPT', 'VOICE', 'STORYBOARD', 'ANIMATION'] as const;
 export type JudgeGate = (typeof JUDGE_GATES)[number];
 
 export const JUDGE_GATE_LABELS: Readonly<Record<JudgeGate, string>> = {
@@ -38,6 +41,7 @@ export const JUDGE_GATE_LABELS: Readonly<Record<JudgeGate, string>> = {
   SCRIPT: 'the script',
   VOICE: 'the narration',
   STORYBOARD: 'the storyboard',
+  ANIMATION: 'the finished render',
 };
 
 /** PASS: approve; SEND_BACK: revise with the fixes; ESCALATE: a person decides. */

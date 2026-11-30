@@ -607,6 +607,8 @@ enum JudgeGate {
   SCRIPT
   VOICE
   STORYBOARD
+  /// The finished animated render, judged before Gate 2.
+  ANIMATION
 }
 
 /// The Judge's verdict: approve, send back with fixes, or leave it to a person.
@@ -2696,7 +2698,7 @@ model Judgement {
   id              String        @id @default(uuid(7)) @db.Uuid
   projectId       String        @map("project_id") @db.Uuid
   gate            JudgeGate
-  /// research_dossier | story_pack | story_architecture | script | voice_assembly | storyboard.
+  /// research_dossier | story_pack | story_architecture | script | voice_assembly | storyboard | animation_render.
   artifactKind    String        @map("artifact_kind")
   artifactId      String        @map("artifact_id") @db.Uuid
   artifactVersion Int?          @map("artifact_version")

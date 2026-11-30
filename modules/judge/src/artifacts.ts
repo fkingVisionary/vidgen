@@ -1,7 +1,7 @@
 import { selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { approvedScript } from '@docengine/voice';
-import type { GateFacts } from './verdict.ts';
+import type { GateFacts, RenderFacts } from './verdict.ts';
 
 /**
  * The artifact a gate decides, as the Judge reads it: the exact version
@@ -12,7 +12,7 @@ import type { GateFacts } from './verdict.ts';
 
 export interface GateArtifact {
   gate: JudgeGate;
-  kind: 'research_dossier' | 'story_pack' | 'story_architecture' | 'script' | 'voice_assembly' | 'storyboard';
+  kind: 'research_dossier' | 'story_pack' | 'story_architecture' | 'script' | 'voice_assembly' | 'storyboard' | 'animation_render';
   id: string;
   version: number | null;
   /** "script v3", "the narration (voice run 2, assembly v1)". */
@@ -221,6 +221,64 @@ async function storyboard(d: ArtifactDeps, projectId: string): Promise<GateArtif
   };
 }
 
+/** A stage scene this long or longer with nobody on stage is an empty scene. */
+const EMPTY_SCENE_MIN_MS = 2_000;
+const DEFAULT_LOOK_BAR = 6;
+
+interface ReportShape {
+  checks?: { name: string; ok: boolean; detail: string }[];
+  missingCast?: { kind: string; key: string; reason: string }[];
+  look?: { threshold?: number; scenes?: { id: string; shotKey: string | null; score: number; ok: boolean; issues: string[] }[] };
+  castPlan?: { characters?: { key: string; name: string; basis: string }[] };
+  costs?: { spentUsd?: number; ceilingUsd?: number };
+  scenes?: { list?: { id: string; shotKey: string | null; template: string; source: string; notes: string[] }[] };
+  durationMs?: number;
+}
+interface SpecShape {
+  scenes?: { id: string; shotKey?: string | null; template: string; startMs: number; endMs: number; params?: { actors?: unknown[] } }[];
+}
+
+/** The measured facts of a render's report and spec (pure: the ANIMATION pre-checks read them). */
+export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
+  const r = (report ?? {}) as ReportShape;
+  const s = (spec ?? {}) as SpecShape;
+  const threshold = r.look?.threshold ?? DEFAULT_LOOK_BAR;
+  return {
+    failedChecks: (r.checks ?? []).filter((c) => !c.ok && c.name !== 'music').map((c) => ({ name: c.name, detail: c.detail })),
+    missingCast: (r.missingCast ?? []).filter((m) => m.kind === 'character' || m.kind === 'pose').map((m) => `${m.kind} ${m.key}`),
+    emptyScenes: (s.scenes ?? []).filter((x) => x.template === 'stage' && x.endMs - x.startMs >= EMPTY_SCENE_MIN_MS && !(x.params?.actors ?? []).length).map((x) => ({ id: x.id, shotKey: x.shotKey ?? null })),
+    lookFailing: (r.look?.scenes ?? []).filter((x) => !x.ok).map((x) => ({ id: x.id, shotKey: x.shotKey, score: x.score, issues: x.issues })),
+    lookThreshold: threshold,
+  };
+}
+
+async function finishedRender(db: Database, projectId: string): Promise<GateArtifact | null> {
+  const board = await db.storyboard.findFirst({ where: { projectId, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+  if (!board) return null;
+  const n = await db.animationRender.count({ where: { storyboardId: board.id } });
+  const row = await db.animationRender.findFirst({ where: { storyboardId: board.id, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
+  if (!row) return null;
+  const report = (row.report ?? {}) as ReportShape;
+  const facts = renderFactsOf(row.report, row.spec);
+  const look = report.look?.scenes ?? [];
+  return {
+    gate: 'ANIMATION',
+    kind: 'animation_render',
+    id: row.id,
+    version: n,
+    label: `the animated render of storyboard v${board.version} (render ${n})`,
+    digest: bounded([
+      section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)`),
+      section('Automatic checks', (report.checks ?? []).map((c) => `- [${c.ok ? 'PASS' : 'FAIL'}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
+      section(`Look judge (bar ${facts.lookThreshold}/10)`, look.map((x) => `- ${x.id} ${x.score}/10${x.ok ? '' : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`).join('\n') || '- not run'),
+      section('Cast', (report.castPlan?.characters ?? []).map((c) => `- ${c.key} ${c.name} [${c.basis}]`).join('\n') || '- none'),
+      section('Missing cast', (report.missingCast ?? []).map((m) => `- ${m.kind} ${m.key}: ${m.reason}`).join('\n') || '- none'),
+      section('Scenes (what code changed)', (report.scenes?.list ?? []).map((x) => `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`).join('\n')),
+    ]),
+    facts: { gate: 'ANIMATION', render: facts },
+  };
+}
+
 /** The artifact under review at a gate, or null. */
 export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate: JudgeGate): Promise<GateArtifact | null> {
   switch (gate) {
@@ -236,5 +294,7 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
       return narration(d, projectId);
     case 'STORYBOARD':
       return storyboard(d, projectId);
+    case 'ANIMATION':
+      return finishedRender(d.db, projectId);
   }
 }

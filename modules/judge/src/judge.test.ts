@@ -2,7 +2,7 @@ import { JUDGE_GATES, JudgeOutput, Rubric, historyEconomicsGuide, type Storyboar
 import { describe, expect, it } from 'vitest';
 import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopilot.ts';
 import { SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, sendBackAllowed } from './budget.ts';
-import { excerpt } from './artifacts.ts';
+import { excerpt, renderFactsOf } from './artifacts.ts';
 import { judgePrompt, judgeTask } from './prompts.ts';
 import { BASE_RUBRICS, rubricFor } from './rubrics.ts';
 import { criteriaIn, judgeAnswer } from './testing.ts';
@@ -170,5 +170,49 @@ describe('send-back briefs and targets', () => {
     expect(chunksOf(fixes)).toEqual([7]);
     expect(beatsOf(fixes, { SH09: 'VB05' }, ['VB01', 'VB05'])).toEqual(['VB05', 'VB01']);
     expect(beatsOf([{ instruction: 'x', target: 'VB99' }], {}, ['VB01'])).toEqual([]);
+  });
+});
+
+describe('the finished render (ANIMATION gate)', () => {
+  const report = {
+    checks: [
+      { name: 'probe', ok: true, detail: '1920×1080' },
+      { name: 'music', ok: false, detail: 'narration only' },
+      { name: 'sets', ok: true, detail: 'every stage scene stands in a set' },
+    ],
+    missingCast: [{ kind: 'character', key: 'thijs', reason: 'failed the asset QA' }, { kind: 'set', key: 'garden', reason: 'x' }],
+    look: { threshold: 6, scenes: [{ id: 'SH001', shotKey: 'SH001', score: 7, ok: true, issues: [] }, { id: 'SH002', shotKey: 'SH002', score: 3, ok: false, issues: ['a grey card covers the canal'] }] },
+  };
+  const spec = {
+    scenes: [
+      { id: 'SH001', shotKey: 'SH001', template: 'stage', startMs: 0, endMs: 5000, params: { actors: [{}] } },
+      { id: 'SH002', shotKey: 'SH002', template: 'stage', startMs: 5000, endMs: 9000, params: { actors: [] } },
+      { id: 'SH003', shotKey: 'SH003', template: 'stage', startMs: 9000, endMs: 10_000, params: { actors: [] } },
+      { id: 'SH004', shotKey: 'SH004', template: 'timeline', startMs: 10_000, endMs: 15_000, params: {} },
+    ],
+  };
+
+  it('reads the measured faults of a render', () => {
+    const f = renderFactsOf(report, spec);
+    expect(f.missingCast).toEqual(['character thijs']);
+    expect(f.emptyScenes).toEqual([{ id: 'SH002', shotKey: 'SH002' }]);
+    expect(f.lookFailing.map((x) => x.id)).toEqual(['SH002']);
+    expect(f.failedChecks).toEqual([]);
+  });
+
+  it('sends a render with faults back with fixes per shot, never passes it on', () => {
+    const r = precheck({ gate: 'ANIMATION', render: renderFactsOf(report, spec) });
+    expect(r?.verdict).toBe('SEND_BACK');
+    expect(r?.fixes.map((x) => x.target)).toEqual(['*', 'SH002', 'SH002']);
+    expect(r?.summary).toMatch(/1 cast item\(s\) missing, 1 scene\(s\) with nobody on stage, 1 scene\(s\) under the look bar/);
+  });
+
+  it('escalates a broken file, asks the model when nothing is measured wrong', () => {
+    const broken = renderFactsOf({ ...report, checks: [{ name: 'probe', ok: false, detail: 'no audio stream' }] }, spec);
+    expect(precheck({ gate: 'ANIMATION', render: broken })?.verdict).toBe('ESCALATE');
+    const clean = renderFactsOf({ checks: [], missingCast: [], look: { threshold: 6, scenes: [] } }, { scenes: [spec.scenes[0]] });
+    expect(precheck({ gate: 'ANIMATION', render: clean })).toBeNull();
+    expect(precheck({ gate: 'ANIMATION' })?.verdict).toBe('ESCALATE');
+    expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
   });
 });

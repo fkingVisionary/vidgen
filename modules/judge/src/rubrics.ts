@@ -84,6 +84,19 @@ export const BASE_RUBRICS: Readonly<Record<JudgeGate, Rubric>> = {
       c('producible', 'Producible', 'Can it be produced within the forecast and the per-video budget (no unpriced or generated-video shots it cannot afford)?', 1, 5),
     ],
   },
+  ANIMATION: {
+    gate: 'ANIMATION',
+    version: 'animation.1',
+    artifact: 'The finished animated render under review: its automatic checks, the look judge\'s score per scene, the cast it used and what was missing, and what code changed in each scene.',
+    passScore: 7,
+    criteria: [
+      c('characters', 'Characters on screen', 'Does every scene have characters on stage acting on the narration, each character always looking the same (no missing cast, no empty scenes)?', 3, 7),
+      c('every-scene', 'Every scene readable', 'Do the look scores show every scene readable at a glance, in the channel style, with nobody and nothing cut off?', 2, 6),
+      c('no-placeholders', 'No placeholders', 'Is the render free of placeholders: blank cards, empty bubbles, bare backgrounds, giant props, text cut off at the frame edge?', 2, 7),
+      c('sound', 'Sound', 'Do the narration and the music keep the loudness and level rules (music under the voice)?', 1, 7),
+      c('honest', 'Honest pictures', 'Are real people shown only as labelled generic figures, fiction labelled, and no fact added by the pictures?', 2, 7),
+    ],
+  },
 };
 
 /** The guide rule areas each gate is judged against (every gate: 'other'). */
@@ -94,6 +107,7 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
   SCRIPT: ['writing', 'other'],
   VOICE: ['music', 'other'],
   STORYBOARD: ['visual', 'pacing', 'captions', 'other'],
+  ANIMATION: ['visual', 'pacing', 'captions', 'music', 'other'],
 };
 
 /**
