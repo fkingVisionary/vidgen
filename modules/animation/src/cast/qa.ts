@@ -21,7 +21,7 @@ import sharp from 'sharp';
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.0-2026-12-04';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.1-2026-12-05';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -87,7 +87,7 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 
 Answer strictly; a false "true" puts a broken picture in every later video.
-- singleFigure: exactly one person (characters and poses), or exactly one object (props); for a set: no people at all. Three heads on one body, two people, a crowd, or eyes scattered off the face are false.
+- singleFigure: exactly one person (characters and poses), or exactly one object (props); for a set: no people at all. Three heads on one body, two people, a crowd, or eyes scattered off the face are false. A PROP with a face, eyes, a mouth, arms or legs (an object drawn as a character) is false.
 - fullBody: the whole figure or object is in the picture, head to feet, nothing cropped (sets: true).
 - plainWhiteBackground: sprites stand on a plain, pure white, evenly lit background (no scenery, no dark or coloured background, no floor shadow); sets: true when the scene is flat and evenly lit.
 - matchesStyleAnchor: drawn in the same style as the STYLE ANCHOR image (line weight, wobbly outline, head-to-body proportions, flat colours). If no anchor is shown, judge against the channel's look.

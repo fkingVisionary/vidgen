@@ -259,3 +259,24 @@ vision model.
 
 Env: `ANIMATION_QA_MODEL` (optional cheaper vision model), `ANIMATION_LOOK_THRESHOLD` (default 6); bench:
 `BENCH_REAL`, `BENCH_OUT`, `BENCH_MAX_COST_USD`.
+
+## Revision 3 (2026-12-05): fixes from the first quality-system render
+
+The Tulip opening's render (33 new pictures, 19 rejected and dropped, the re-staging cut off) showed bare grey
+scenes, objects drawn as characters and floating text. Root causes and fixes:
+
+- **Props drawn as characters.** Props were painted with the character anchor as the reference and with the look's
+  figure words ("giant round heads, stick-thin arms and legs, dot eyes"), so a window got a face, arms and legs.
+  Props now use the set anchor only (never the character anchor), the look without its figure words
+  (`objectStyle`), and say "not a character: no face, no eyes, no arms, no legs"; the QA fails a prop that has them.
+  Reproduced and verified with three test images before the change.
+- **A retry repeated the mistake.** A regeneration only changed the seed; it is now told the QA's reasons for
+  rejecting the attempt before it (`retryPrompt`).
+- **Rejected meant missing for good.** A rejection was final under the same guide; the migration
+  `20261205090000_animation_cast_redraw` retires every REJECTED item and every prop so they are painted again.
+- **Bare stages.** A scene whose set could not be had was rendered on a flat colour. Now no stage is bare
+  (`withSets`): it borrows the nearest scene's set, else the channel's set anchor; a new `sets` check reports any
+  scene still without one. The choreographer is told a scene always stands in a set.
+- **Cut-off choreography.** One call per section (18 shots) ran past the output budget, and so did the re-staging.
+  Calls now stage at most five shots (`callGroups`); the re-staging is split the same way.
+- **Estimate.** A choreographer call is estimated at about 2,400 output tokens per shot instead of the cap.

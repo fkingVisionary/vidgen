@@ -105,3 +105,65 @@ export function finalizeStage(scene: PlannedScene, has: (path: string) => boolea
   }
   return { params: stripped.params, source: scene.source, notes: [`left out (not in the library): ${stripped.dropped.join(', ')}`], fallbackReasons: scene.fallbackReasons };
 }
+
+/** The public-dir path the channel's set style anchor is written to (the last resort of a scene without a set). */
+export const ANCHOR_SET_PATH = 'cast/anchor/set.png';
+
+/**
+ * No bare stage (the grey and tan scenes of the first quality render): every
+ * stage scene stands in a set. A scene whose set could not be had, or that has
+ * none and no deliberate sunburst, borrows the set of the nearest scene that
+ * has one (the place it most likely shares), else the channel's set anchor.
+ * Its simple staging gets the same. Returns the scenes and a note per change.
+ */
+export function withSets(scenes: readonly PlannedScene[], has: (path: string) => boolean, anchorPath: string | null): { scenes: PlannedScene[]; notes: string[] } {
+  const notes: string[] = [];
+  const bgOf = (p: unknown): string | null => {
+    const parsed = RenderStageParams.safeParse(p);
+    if (!parsed.success) return null;
+    const bg = parsed.data.set.background;
+    return bg && has(bg) ? bg : null;
+  };
+  const bare = (p: unknown): boolean => {
+    const parsed = RenderStageParams.safeParse(p);
+    return parsed.success && !bgOf(p) && parsed.data.set.pattern !== 'sunburst';
+  };
+  const own = scenes.map((x) => (x.template === 'stage' ? bgOf(x.params) : null));
+  const nearest = (i: number): string | null => {
+    for (let d = 1; d < scenes.length; d++) {
+      for (const j of [i - d, i + d]) if (j >= 0 && j < scenes.length && own[j]) return own[j]!;
+    }
+    return anchorPath && has(anchorPath) ? anchorPath : null;
+  };
+  const dress = (p: unknown, bg: string): RenderStageParams => {
+    const parsed = RenderStageParams.parse(p);
+    return { ...parsed, set: { ...parsed.set, background: bg, pattern: 'none' } };
+  };
+  const out = scenes.map((x, i) => {
+    if (x.template !== 'stage') return x;
+    const ownBare = bare(x.params);
+    const fbBare = x.fallback ? bare(x.fallback.params) : false;
+    if (!ownBare && !fbBare) return x;
+    const bg = nearest(i);
+    if (!bg) return x;
+    if (ownBare) notes.push(`${x.id}: no set of its own could be had: stands in ${bg}`);
+    return {
+      ...x,
+      params: ownBare ? dress(x.params, bg) : x.params,
+      fallback: x.fallback ? { ...x.fallback, params: fbBare ? dress(x.fallback.params, bg) : x.fallback.params } : null,
+      notes: ownBare ? [...x.notes, `borrowed set ${bg} (its own could not be had)`] : x.notes,
+    };
+  });
+  return { scenes: out, notes };
+}
+
+/** The stage scenes that still have no set (the "sets" check). */
+export function bareScenes(scenes: readonly { id: string; template: string; params: unknown }[]): string[] {
+  return scenes
+    .filter((x) => x.template === 'stage')
+    .filter((x) => {
+      const p = RenderStageParams.safeParse(x.params);
+      return p.success && !p.data.set.background && p.data.set.pattern !== 'sunburst';
+    })
+    .map((x) => x.id);
+}

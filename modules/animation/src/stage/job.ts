@@ -27,8 +27,8 @@ import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { eligibleTracks } from '../music/library.ts';
-import { loadRenderInputs, sections, type RenderInputs } from './inputs.ts';
-import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd } from './estimate.ts';
+import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
+import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
   ART_DIRECTION_MAX_TOKENS,
   ART_DIRECTION_PROMPT_VERSION,
@@ -47,7 +47,7 @@ import {
   type SheetItem,
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
-import { ensureMotion, finalizeStage, spritesOf } from './motion.ts';
+import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, spritesOf, withSets } from './motion.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -202,8 +202,8 @@ class RenderRun {
     if (!inputs.storyboard.row.voiceAssemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
     this.guideContent = inputs.guide.content;
     const staged = inputs.shots.filter(choreographed);
-    const parts = sections(staged);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}`);
+    const parts = callGroups(staged);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
@@ -253,6 +253,10 @@ class RenderRun {
       };
       await this.timed('files', async () => {
         await fetchFiles();
+        if (this.anchors.set) {
+          await mkdir(dirname(join(pub, ANCHOR_SET_PATH)), { recursive: true });
+          await writeFile(join(pub, ANCHOR_SET_PATH), this.anchors.set.bytes);
+        }
         for (const [path, a] of inputs.sourced) await this.download(a.storageKey, join(pub, path));
       });
 
@@ -339,11 +343,13 @@ class RenderRun {
       const stillOk = stills.every((x) => x.ok);
       const rejected = cast.qa.filter((q) => q.status === 'REJECTED');
       const lookFailing = look.scenes.filter((x) => !x.ok);
+      const bare = bareScenes(spec.scenes);
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
         { name: 'motion', ok: stillOk, detail: stillOk ? `no stage scene holds still longer than ${maxHold} ms` : `${stills.filter((x) => !x.ok).map((x) => `${x.id} (${x.longestStillMs} ms)`).join(', ')} hold still longer than ${maxHold} ms` },
         { name: 'music', ok: !narrationOnly, detail: narrationOnly ? 'no music: narration only' : `${cuePlan.cues.length} cue(s), ${Math.round(cuePlan.coverage * 100)}% of the video` },
+        { name: 'sets', ok: bare.length === 0, detail: bare.length ? `${bare.length} stage scene(s) have no set (no set could be had and the channel has no set anchor): ${bare.join(', ')}` : 'every stage scene stands in a set' },
         { name: 'style-anchors', ok: !!this.anchors.character, detail: this.anchors.character ? `cast drawn from the channel's style anchor(s)${this.anchors.set ? ' (character and set)' : ' (character)'}` : anchorNotes.join('; ') },
         { name: 'cast-qa', ok: rejected.length === 0 && cast.missing.length === 0, detail: rejected.length || cast.missing.length ? `${rejected.length} item(s) rejected by the asset QA${rejected.length ? ` (${rejected.map((q) => `${q.kind}:${q.key}`).join(', ')})` : ''}, ${cast.missing.length} missing: their scenes avoid them` : `${cast.qa.length} new item(s) passed the asset QA` },
         {
@@ -442,12 +448,16 @@ class RenderRun {
     const stills: AnimationRenderReport['stillCheck']['scenes'] = [];
     const reports: AnimationRenderReport['scenes']['list'] = [];
     const fallbacks: AnimationRenderReport['fallbacks'] = [];
-    const final: SpecScene[] = planned.map((x) => {
+    // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor.
+    const anchorPath = this.anchors.set ? ANCHOR_SET_PATH : null;
+    const has = (path: string) => available.has(path) || (anchorPath !== null && path === anchorPath);
+    const dressed = withSets(planned, has, anchorPath);
+    const final: SpecScene[] = dressed.scenes.map((x) => {
       if (x.template !== 'stage') {
         reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
         return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
       }
-      const f = finalizeStage(x, (p) => available.has(p));
+      const f = finalizeStage(x, has);
       const m = ensureMotion(f.params, x.endMs - x.startMs, maxHold);
       stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
       if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
@@ -563,7 +573,7 @@ class RenderRun {
   }
 
   /** One section's choreography: a model call (checkpointed), or null when it cannot be made (over the ceiling, refused). */
-  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: 'restage'): Promise<ChoreographyOutput | null> {
+  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string): Promise<ChoreographyOutput | null> {
     const { ctx, cfg } = this;
     const system = choreographySystemPrompt(inputs.guide.content);
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}) });
@@ -571,7 +581,7 @@ class RenderRun {
     let called = false;
     const saved = await this.steps.step(stepName, Called, async () => {
       called = true;
-      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, cfg.maxTokens);
+      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length));
       if (!(await this.fits(estimate))) {
         return { output: null, model: null, note: `section ${section}: the choreographer call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
@@ -949,9 +959,16 @@ class RenderRun {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? f.issues : [`scored ${f.score}/10: stage it more clearly`]]));
-    const output = await this.choreograph('restage', shots, inputs, title, plan, fixes, 'restage');
-    if (!output) return null;
-    const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, [output]);
+    // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
+    const outputs: ChoreographyOutput[] = [];
+    for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
+      const n = i / CHOREOGRAPHY_SHOTS_PER_CALL;
+      const run = shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL);
+      const output = await this.choreograph(n ? `restage.${n + 1}` : 'restage', run, inputs, title, plan, fixes, n ? `restage.${n + 1}` : 'restage');
+      if (output) outputs.push(output);
+    }
+    if (!outputs.length) return null;
+    const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, outputs);
     await this.ensureCast(lib, replan.scenes, cast);
     const scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
     return { built: this.build(scenes, cast.available, maxHold, inputs) };

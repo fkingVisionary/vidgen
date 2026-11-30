@@ -5,7 +5,7 @@ import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt 
 import { LOOK_BATCH_SCENES } from './look.ts';
 import { choreographed, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import { sections, type RenderInputs } from './inputs.ts';
+import { callGroups, type RenderInputs } from './inputs.ts';
 import type { CastNeed } from './types.ts';
 
 /**
@@ -19,6 +19,14 @@ import type { CastNeed } from './types.ts';
 
 /** The output tokens one choreographer call is budgeted (and estimated) at. */
 export const CHOREOGRAPHY_MAX_TOKENS = 24_000;
+
+/**
+ * The output tokens a choreographer call is ESTIMATED at, per shot it stages
+ * (thinking included; the budget above is only the cap). Estimating every call
+ * at the cap made the estimate several times what renders spend.
+ */
+export const CHOREOGRAPHY_TOKENS_PER_SHOT = 2_400;
+export const choreographyOutputTokens = (shots: number) => Math.min(CHOREOGRAPHY_MAX_TOKENS, Math.max(4_000, shots * CHOREOGRAPHY_TOKENS_PER_SHOT));
 
 /** One AI call's estimated USD: input from its prompt's length, output at the budget, at the dearest model the provider lists (null: no price). */
 export function aiCallUsd(provider: string, rates: readonly Rate[], promptChars: number, outputTokens = CHOREOGRAPHY_MAX_TOKENS): number | null {
@@ -61,7 +69,7 @@ export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 
  */
 export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string, opts: { qaModel?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
-  const calls = sections(staged);
+  const calls = callGroups(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
   const mock = providers.ai.info.mock;
   let aiUsd: number | null = 0;
@@ -69,7 +77,7 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   let dearestChoreography = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
-    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars);
+    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length));
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }

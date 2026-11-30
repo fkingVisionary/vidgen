@@ -1,6 +1,6 @@
 import { CARTOON_STYLE_PACK, CAST_POSE_KEYS, CastCharacterSpec } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { CastPromptError, castSeed, characterPrompt, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, tintOf, withoutLighting } from './prompts.ts';
+import { CastPromptError, castSeed, objectStyle, characterPrompt, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, tintOf, withoutLighting } from './prompts.ts';
 
 const style = CARTOON_STYLE_PACK;
 
@@ -51,7 +51,7 @@ describe('cast prompts', () => {
     expect(p.negativePrompt).toContain('dark background');
     expect(p.negativePrompt).toContain('extra heads');
     expect(posePrompt(anchored, { basis: 'FICTION', costume: 'a green doublet' }, 'pointing').prompt).toContain('in exactly the same cartoon drawing style as the reference images');
-    expect(propPrompt(anchored, 'a clay pipe').prompt.startsWith('in exactly the same cartoon drawing style as the reference image')).toBe(true);
+    expect(propPrompt(anchored, 'a clay pipe').prompt).toContain('matching the line and colours of the reference image');
     expect(setPrompt(anchored, 'a still canal at night between brick houses').prompt).not.toMatch(/night/);
   });
 
@@ -82,5 +82,15 @@ describe('cast prompts', () => {
     expect(castSeed('c', 'pose', 'pieter', 'point')).not.toBe(castSeed('c', 'pose', 'pieter', 'shocked'));
     expect(castSeed('x')).toBeGreaterThanOrEqual(0);
     expect(castSeed('x')).toBeLessThanOrEqual(0x7fffffff);
+  });
+
+  it('draws a prop as an object, never a character (the window that grew a face and legs)', () => {
+    const p = propPrompt({ pack: style, anchored: true }, 'a tall wooden 17th-century window with blue glass panes');
+    expect(p.prompt).toContain('a single inanimate object');
+    expect(p.prompt).toContain('it is not a character: no face, no eyes, no mouth, no arms, no legs');
+    expect(p.prompt).not.toMatch(/giant round heads|stick-thin arms|dot eyes|same cartoon drawing style/);
+    for (const w of ['face', 'eyes', 'arms', 'legs', 'anthropomorphic object']) expect(p.negativePrompt).toContain(w);
+    expect(objectStyle('simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline')).toBe('simple 2D cartoon, flat colours, no shading, wobbly black outline');
+    expect(objectStyle('giant round heads')).toBe('simple 2D cartoon, flat colours, bold outline');
   });
 });

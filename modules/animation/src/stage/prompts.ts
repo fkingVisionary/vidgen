@@ -11,7 +11,7 @@ import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.0-2026-12-04';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.1-2026-12-05';
 
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -21,7 +21,7 @@ THE LOOK
 ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 
 THE STAGE
-- A scene is a set (a background from the cast library, or a plain colour), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
+- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
 - Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
 - STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
 - NO BARE SHOTS: a legend, a "no people" (ABSENCE) shot or a text/caption shot is STAGED: the set, a camera move across it, a prop (a document, the object in question) and pops ("${LEGEND_POP}", "?", a date). Never leave a shot as just a picture or a text card.

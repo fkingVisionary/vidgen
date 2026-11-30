@@ -140,11 +140,31 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   };
 }
 
+/** The look's words that describe figures (heads, limbs, eyes): never in an object's prompt, where they turn the object into a character. */
+const FIGURE_WORDS = /\b(?:heads?|arms?|legs?|eyes?|faces?|bod(?:y|ies)|figures?|characters?|people|person|limbs?|hands?|feet)\b/i;
+
+/** The channel's look as it applies to an object: its line, colours and shading, without its figure words. */
+export function objectStyle(fragment: string): string {
+  const kept = fragment
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x && !FIGURE_WORDS.test(x));
+  return kept.length ? kept.join(', ') : 'simple 2D cartoon, flat colours, bold outline';
+}
+
+/** What an object is never drawn with (the window and the door that grew faces and legs in the first quality render). */
+const OBJECT_AVOID = ['face', 'eyes', 'mouth', 'arms', 'legs', 'feet', 'anthropomorphic object', 'cartoon character', 'mascot'];
+
+/**
+ * A prop: one inanimate object. Its reference is the SET anchor (line and
+ * colours), never the character anchor: with a character as the reference
+ * the image model draws the object as a character (a face, arms and legs).
+ */
 export function propPrompt(style: ChannelStylePack | PromptStyle, description: string): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   return {
-    prompt: `${styleOpening(s)}, a single object: ${withoutLighting(description)}, no people, no hands, no text, isolated object, ${SPRITE_FRAMING}`,
-    negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, ['people', 'hands']),
+    prompt: `a single inanimate object drawn as a simple 2D cartoon prop${s.anchored ? ', matching the line and colours of the reference image' : ''}: ${objectStyle(s.pack.promptFragment)}. The object: ${withoutLighting(description)}. Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs. No people, no hands, no text, isolated, ${SPRITE_FRAMING}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, ['people', 'hands'], OBJECT_AVOID),
   };
 }
 

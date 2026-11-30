@@ -269,7 +269,8 @@ export class CastLibrary {
     const guide = await this.guide();
     if (existing && !this.shouldPaint(existing, guide, opts, `prop ${spec.key}`)) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
-    const anchor = spriteAnchor(anchors);
+    // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
+    const anchor = anchors.set;
     const p = withNotes(propPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
     const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes: opts.notes });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
@@ -375,7 +376,10 @@ export class CastLibrary {
         if (last) break; // keep what was painted: judged below as it stands
         throw new CastBudgetError(a.item);
       }
-      const painted = await this.paint(a.prompt, seed, a.size, a.references, { item: a.item, attempt: n });
+      // A retry is told what was wrong with the attempt before it (a new seed alone repeats the same mistake).
+      const before = attempts.at(-1);
+      const prompt = before && before.reasons.length ? retryPrompt(a.prompt, before.reasons) : a.prompt;
+      const painted = await this.paint(prompt, seed, a.size, a.references, { item: a.item, attempt: n });
       let key: KeyoutResult | null = null;
       let keyout: CastQaKeyout | null = null;
       if (a.kind !== 'set') {
@@ -508,6 +512,12 @@ export class CastLibrary {
 }
 
 /** A prompt with the review's notes to fix appended. */
+/** The prompt of a retry: the QA's reasons for rejecting the previous attempt, as things to avoid this time. */
+export function retryPrompt(p: CastPrompt, reasons: readonly string[]): CastPrompt {
+  const r = [...new Set(reasons.map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean))].slice(0, 6);
+  return r.length ? { ...p, prompt: `${p.prompt}. The previous attempt was rejected because: ${r.join('; ')}. Avoid that this time` } : p;
+}
+
 function withNotes(p: CastPrompt, notes?: string[]): CastPrompt {
   const n = (notes ?? []).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean);
   return n.length ? { ...p, prompt: `${p.prompt}. Fix: ${n.join('; ')}` } : p;

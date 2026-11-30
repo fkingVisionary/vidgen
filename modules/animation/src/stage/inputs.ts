@@ -115,3 +115,20 @@ export function sections(shots: readonly ShotInput[]): { key: string; shots: Sho
   }
   return out;
 }
+
+/**
+ * Shots per choreographer call. A whole section in one call (18 shots in the
+ * Tulip opening) ran past the output budget and was cut off; a call of at
+ * most this many shots stays well inside it.
+ */
+export const CHOREOGRAPHY_SHOTS_PER_CALL = 5;
+
+/** The choreographer's calls: each section split into runs of at most `max` shots ("A", or "A.1", "A.2", …). */
+export function callGroups(shots: readonly ShotInput[], max = CHOREOGRAPHY_SHOTS_PER_CALL): { key: string; shots: ShotInput[] }[] {
+  return sections(shots).flatMap((s) => {
+    if (s.shots.length <= max) return [s];
+    const n = Math.ceil(s.shots.length / max);
+    const size = Math.ceil(s.shots.length / n);
+    return Array.from({ length: n }, (_, i) => ({ key: `${s.key}.${i + 1}`, shots: s.shots.slice(i * size, (i + 1) * size) }));
+  });
+}
