@@ -223,15 +223,19 @@ describe('the choreography → a stage scene', () => {
     expect(simple.camera.keys[0]!.x).not.toBe(simple.camera.keys[1]!.x);
   });
 
-  it('stages a legend visually ("THE LEGEND SAYS…" and a document), never as a text card', () => {
+  it('stages a legend as a scene, never as a text card; no words are drawn on the picture by default', () => {
     const legend = shot({ treatment: 'TEXT_ON_SCREEN', spec: spec({ uncertaintyDevice: 'LABELLED_LEGEND', description: 'The legend of the sailor who ate a bulb (test).' }) });
     expect(routeOf('TEXT_ON_SCREEN')).toBe('stage');
     expect(choreographed(legend)).toBe(true);
     const plan = planScenes(ctx({ shots: [legend] }), []);
     expect(plan.scenes[0]!.template).toBe('stage');
     const p = plan.scenes[0]!.params as RenderStageParams;
-    expect(p.pops.map((x) => x.text)).toContain('THE LEGEND SAYS…');
-    expect(p.props.map((x) => x.sprite)).toContain(spritePath.prop(DOCUMENT_PROP.key));
+    expect(p.pops).toEqual([]);
+    expect(p.shapes).toEqual([]);
+    expect(p.props.map((x) => x.sprite)).not.toContain(spritePath.prop(DOCUMENT_PROP.key));
+    // A channel that wants words on the picture keeps its pops.
+    const wordy = planScenes(ctx({ shots: [legend], guide: { ...ctx().guide, pacing: { ...ctx().guide.pacing, onScreenText: 'words' } } }), []);
+    expect((wordy.scenes[0]!.params as RenderStageParams).pops.map((x) => x.text)).toContain('THE LEGEND SAYS…');
     // A chapter opener may still be a card.
     const opener = { ...legend, opener: true, spec: spec() };
     expect(planScenes(ctx({ shots: [opener] }), []).scenes[0]!.template).toBe('motion');
@@ -309,13 +313,13 @@ describe('the choreography → a stage scene', () => {
     expect(longestStillMs(params, 4000)).toBe(0);
   });
 
-  it('shows an unsourced document as the blank cartoon document prop, labelled "Illustration"', () => {
+  it('labels an unsourced document shot "Illustration" and adds no loose sheet (a held paper is a pose)', () => {
     const doc = shot({ treatment: 'DOCUMENT_ANIMATION' });
     expect(choreographed(doc)).toBe(true);
     const r = staged(stageFromChoreography(scene({ props: [] }), doc, ctx({ shots: [doc] }), checkNewCast(empty, ctx(), [])));
     expect(r.params.label).toBe(ILLUSTRATION_LABEL);
-    expect(r.params.props[0]!.sprite).toBe(spritePath.prop(DOCUMENT_PROP.key));
-    expect(r.needs.map((n) => n.key)).toContain(DOCUMENT_PROP.key);
+    expect(r.params.props.map((x) => x.sprite)).not.toContain(spritePath.prop(DOCUMENT_PROP.key));
+    expect(r.needs.map((n) => n.key)).not.toContain(DOCUMENT_PROP.key);
     // A sourced image: the document template, not a stage.
     const sourced = shot({ treatment: 'ARCHIVAL_IMAGE', sourcedImage: 'sourced/abc.png' });
     expect(choreographed(sourced)).toBe(false);

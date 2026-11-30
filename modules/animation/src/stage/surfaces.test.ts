@@ -45,3 +45,17 @@ describe('props obey gravity', () => {
     expect(hi).toBeLessThan(0.85);
   });
 });
+
+describe('pops never print over each other', () => {
+  it('moves a later overlapping pop down, drops it when there is no room', async () => {
+    const { separatePops } = await import('./plan.ts');
+    const pop = (text: string, atMs: number, x: number, y: number) => ({ atMs, x, y, text, size: 90, colour: '#fff', rotation: 0 });
+    const notes: string[] = [];
+    const r = separatePops([pop('A TAVERN', 0, 0.6, 0.2), pop('CREDIT: 1637 SATIRE', 500, 0.65, 0.2), pop('LATER', 6000, 0.6, 0.2)], 5000, notes);
+    expect(r.map((p) => p.text)).toEqual(['A TAVERN', 'CREDIT: 1637 SATIRE', 'LATER']);
+    expect(r[1]!.y).toBeGreaterThan(0.25);
+    expect(r[2]!.y).toBe(0.2);
+    const full = separatePops([pop('ONE', 0, 0.5, 0.7), pop('TWO', 0, 0.5, 0.7)], 5000, []);
+    expect(full.map((p) => p.text)).toEqual(['ONE']);
+  });
+});

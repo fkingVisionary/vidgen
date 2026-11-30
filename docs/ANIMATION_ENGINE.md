@@ -319,3 +319,9 @@ buildings could be props. Now (`stage/surfaces.ts`):
 - the look judge scores **physics** (floating objects, implausible sizes, loose building parts, cut-off or
   duplicated labels); one floating object fails the scene, the render's re-staging and the Judge's ANIMATION gate
   then act on it.
+- **No words on the picture by default** (user review: floating "LEGEND" with a black bar, "HOW?", "murmur murmur"
+  looked tacky; the captions carry the words). `pacing.onScreenText` on the channel guide: `none` (default: no pops,
+  no shapes except a thought bubble that holds a prop), `marks` ("!" and "?" only) or `words`. The fiction and
+  illustration corner labels stay. Pops that are shown never print over each other.
+- **No loose document sheet**: a document shot is a character holding the paper (a pose); code no longer adds an
+  upright sheet that read as a floating sign.

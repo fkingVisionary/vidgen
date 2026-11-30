@@ -352,10 +352,6 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const props: StageProp[] = [];
   const pops: StagePop[] = [];
   let camera = cameraPush(sceneMs);
-  if (document) {
-    if (!known('props', DOCUMENT_PROP.key)) needs.push({ kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-    props.push(droppingProp('document', spritePath.prop(DOCUMENT_PROP.key), sceneMs, 0.66, 0.55));
-  }
   if (!actors.length) {
     // Never a bare picture: a pan across the set, the device's pops, and a prop.
     const device = deviceOf(shot);
@@ -366,9 +362,6 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
       if (object) {
         if (!known('props', object.key)) needs.push(object);
         props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
-      } else if (device === 'legend') {
-        if (!known('props', DOCUMENT_PROP.key)) needs.push({ kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-        props.push(droppingProp('document', spritePath.prop(DOCUMENT_PROP.key), sceneMs, 0.7, 0.45));
       }
     }
   }
@@ -747,12 +740,13 @@ export function stageFromChoreography(
     placed.map((p) => p.actor),
     notes,
   );
+  // Pops never print over each other ("A TAVERN" over "CREDIT: 1637 SATIRE"): a later one is moved below, else dropped.
+  const separated = separatePops(pops, sceneMs, notes);
+  pops.length = 0;
+  pops.push(...separated);
+  // A document shot is a character holding the paper (a pose drawn holding it): code no longer adds a loose sheet,
+  // which stood upright on the table like a floating sign in every render.
   const document = routeOfShot(shot) === 'document';
-  if (document && !props.length) {
-    if (!ctx.cast.props.some((x) => x.key === DOCUMENT_PROP.key)) needs.set(`prop:${DOCUMENT_PROP.key}`, { kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.22, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
-    notes.push('a document shot: the blank cartoon document prop added');
-  }
   // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
   let cameraKeys = keys;
   if (!actors.length && !props.length && !pops.length) {
@@ -785,6 +779,41 @@ export function stageFromChoreography(
 /** Where pops and actors may stand: a punch-in (zoom up to 1.25) crops about a tenth off each edge, captions take the bottom. */
 export const POP_SAFE = { x: [0.15, 0.85], y: [0.15, 0.72] } as const;
 export const ACTOR_SAFE_X = [0.15, 0.85] as const;
+
+/** A pop's box on the frame (its text width estimated from the font size). */
+function popBox(p: StagePop): { x0: number; x1: number; y0: number; y1: number } {
+  const w = (p.text.length * p.size * 0.62) / 1920;
+  const h = (p.size * 1.25) / 1080;
+  return { x0: p.x - w / 2, x1: p.x + w / 2, y0: p.y - h / 2, y1: p.y + h / 2 };
+}
+
+/** Pops on screen at the same time never overlap: a later one moves down (inside the safe area), else it is dropped. */
+export function separatePops(pops: readonly StagePop[], sceneMs: number, notes: string[]): StagePop[] {
+  const kept: StagePop[] = [];
+  const during = (p: StagePop): [number, number] => [p.atMs, p.untilMs ?? sceneMs];
+  const clash = (a: StagePop, b: StagePop) => {
+    const [as, ae] = during(a);
+    const [bs, be] = during(b);
+    if (as >= be || bs >= ae) return false;
+    const x = popBox(a);
+    const y = popBox(b);
+    return x.x0 < y.x1 && y.x0 < x.x1 && x.y0 < y.y1 && y.y0 < x.y1;
+  };
+  for (const p of [...pops].sort((a, b) => a.atMs - b.atMs)) {
+    let candidate = p;
+    for (let tries = 0; tries < 4 && kept.some((k) => clash(k, candidate)); tries++) {
+      const h = (candidate.size * 1.25) / 1080;
+      candidate = { ...candidate, y: Math.round((candidate.y + h + 0.02) * 1000) / 1000 };
+    }
+    if (candidate.y > POP_SAFE.y[1] || kept.some((k) => clash(k, candidate))) {
+      notes.push(`pop "${p.text}" dropped: it would print over another`);
+      continue;
+    }
+    if (candidate !== p) notes.push(`pop "${p.text}" moved down: it printed over another`);
+    kept.push(candidate);
+  }
+  return kept;
+}
 
 /** A standing person's height in the frame (the scale every prop's sizeVsPerson is measured against). */
 export const PERSON_HEIGHT = 0.55;
@@ -926,5 +955,27 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
     if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: simple, fallbackReasons: [] });
     else scenes.push({ ...base, template: 'stage', params: simple.params, source: 'fallback', notes: r.notes, needs: simple.needs, fallback: null, fallbackReasons: r.reasons });
   }
-  return { scenes, notes };
+  const mode = ctx.guide.pacing.onScreenText ?? 'none';
+  return {
+    scenes: scenes.map((x) => {
+      if (x.template !== 'stage') return x;
+      const own = withOnScreenText(x.params as RenderStageParams, mode);
+      return { ...x, params: own.params, notes: own.dropped ? [...x.notes, own.dropped] : x.notes, fallback: x.fallback ? { ...x.fallback, params: withOnScreenText(x.fallback.params, mode).params } : null };
+    }),
+    notes,
+  };
+}
+
+/**
+ * The channel's on-screen-text rule on a stage scene: with "none" (the default) no pop and no shape is drawn — the
+ * captions carry the words, and floating "LEGEND" cards with a black bar looked tacky — except a bubble that holds a
+ * prop; with "marks" only "!" and "?" pops stay. The corner label (fiction, illustration) is never touched.
+ */
+export function withOnScreenText(p: RenderStageParams, mode: 'none' | 'marks' | 'words'): { params: RenderStageParams; dropped: string | null } {
+  if (mode === 'words') return { params: p, dropped: null };
+  const pops = mode === 'marks' ? p.pops.filter((x) => /^[!?]+$/.test(x.text.trim())) : [];
+  const inside = (sh: StageShape, x: number, y: number) => Math.abs(x - sh.x) <= sh.w / 2 && Math.abs(y - sh.y) <= sh.h / 2;
+  const shapes = p.shapes.filter((sh) => sh.kind === 'bubble' && p.props.some((pr) => pr.keys.some((k) => inside(sh, k.x, k.y))));
+  const gone = p.pops.length - pops.length + p.shapes.length - shapes.length;
+  return { params: gone ? { ...p, pops, shapes } : p, dropped: gone ? `${gone} on-screen word(s) and shape(s) left out: the channel draws no words on the picture (the captions carry them)` : null };
 }

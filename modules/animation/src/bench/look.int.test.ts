@@ -58,8 +58,9 @@ describe('the look benchmark (MOCK images, scripted vision)', () => {
       // The legend and the "no people" shots are staged, never text cards.
       const spec = JSON.parse(await readFile(join(outDir, 'spec.json'), 'utf8')) as { scenes: { id: string; template: string; params: { pops?: { text: string }[] } }[] };
       expect(spec.scenes.find((s) => s.id === 'SH002')).toMatchObject({ template: 'stage' });
-      expect(spec.scenes.find((s) => s.id === 'SH002')!.params.pops!.map((p) => p.text)).toContain('THE LEGEND SAYS…');
-      expect(spec.scenes.find((s) => s.id === 'SH003')!.params.pops!.length).toBeGreaterThan(0);
+      // No words are drawn on the picture by default (the captions carry them).
+      expect(spec.scenes.find((s) => s.id === 'SH002')!.params.pops ?? []).toEqual([]);
+      expect(spec.scenes.find((s) => s.id === 'SH003')!.params.pops ?? []).toEqual([]);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

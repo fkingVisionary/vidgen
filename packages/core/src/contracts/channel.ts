@@ -91,6 +91,11 @@ export const PacingRules = z.object({
   cutsPerSentence: z.number().min(0).max(4).default(1),
   /** Comic beats (pops, gags) per minute, a hint (null: no target). */
   jokesPerMinute: z.number().min(0).max(30).nullable().default(null),
+  /**
+   * Words drawn on the picture: none (the default: the captions carry the narration; floating words like "LEGEND"
+   * looked tacky), marks ("!" and "?" only) or words. The fiction/illustration corner labels are never affected.
+   */
+  onScreenText: z.enum(['none', 'marks', 'words']).default('none'),
 });
 export type PacingRules = z.infer<typeof PacingRules>;
 
@@ -120,7 +125,7 @@ export const ChannelStyleGuideContent = z.object({
 export type ChannelStyleGuideContent = z.infer<typeof ChannelStyleGuideContent>;
 
 export const DEFAULT_CAPTION_STYLE: ChannelCaptionStyle = { preset: 'subtitle', maxLines: 2, maxCharsPerLine: 40, highlightCurrentWord: true };
-export const DEFAULT_PACING_RULES: PacingRules = { maxStaticHoldMs: 3000, maxShotMs: 8000, cutsPerSentence: 1, jokesPerMinute: null };
+export const DEFAULT_PACING_RULES: PacingRules = { maxStaticHoldMs: 3000, maxShotMs: 8000, cutsPerSentence: 1, jokesPerMinute: null, onScreenText: 'none' };
 
 /** The default look (R1): cut-out cartoon. */
 export const CARTOON_STYLE_PACK: ChannelStylePack = {

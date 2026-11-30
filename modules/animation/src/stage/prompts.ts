@@ -11,7 +11,7 @@ import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.3-2026-12-06';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.4-2026-12-06';
 
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -26,7 +26,7 @@ THE STAGE
 - STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
 - THIS IS A CARTOON, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.
 - A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.
-- NO CARDS: never use shapes as panels, pages, cards, screens or backgrounds. Shapes are small accents only (a plank, an arrow line, a thought bubble no bigger than a fifth of the frame with a pop or a prop inside it). Words on screen are pops (two to four words), never a paragraph.
+- NO WORDS ON THE PICTURE${guide.pacing.onScreenText === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : guide.pacing.onScreenText === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${guide.pacing.onScreenText === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}. Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
 - PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on a table, counter, shelf or the floor: code puts it on the surface under its x, so give only a sensible x) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on a surface; it may also fly out of the frame). Nothing hangs in the air.
 - A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand"). Never put a prop next to a hand to fake holding it.
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
@@ -43,7 +43,7 @@ THE RULES OF EVIDENCE
 - A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic period figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
 - A FICTION subject (a composite, the viewer's stand-in) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
 - An ABSENCE shot shows no people at all: stage the place, objects and pops only.
-- A shot marked DOCUMENT shows a cartoon document as a prop (never a real archival record): it is labelled "Illustration" by code.
+- A shot marked DOCUMENT is a character holding up or reading a paper: a POSE drawn holding it (e.g. pose "holding-paper": "holding a small sheet of paper up in both hands, reading it"), never a loose sheet in the air and never a real archival record; code labels it "Illustration".
 - Respect each shot's must-show and must-avoid lists, its mood and its information class. Never add a fact the narration does not say.
 
 THE CHANNEL'S RULES
