@@ -87,6 +87,7 @@ import type {
   JudgePanelView,
   JudgementView,
   SetChannelAutonomyInput,
+  ScriptStyleKey,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
@@ -335,6 +336,7 @@ export const api = {
   setProjectChannel: (id: string, channel: string | null) => request<{ projectId: string; channel: { id: string; slug: string; name: string } | null }>('PUT', `/api/projects/${id}/channel`, { channel }),
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
+  setScriptStyle: (ref: string, style: ScriptStyleKey) => request<EffectiveGuideView>('PUT', `/api/channels/${encodeURIComponent(ref)}/guide/script-style`, { style }),
   addGuideRule: (ref: string, input: AddGuideRuleInput) => request<{ guide: EffectiveGuideView; rule: GuideRule }>('POST', `/api/channels/${encodeURIComponent(ref)}/guide/rules`, input),
   reviewNotes: (ref: string, all = false) => request<ReviewNoteView[]>('GET', `/api/channels/${encodeURIComponent(ref)}/review-notes${all ? '?all=true' : ''}`),
   cast: (ref: string) => request<CastLibraryView>('GET', `/api/channels/${encodeURIComponent(ref)}/cast`),

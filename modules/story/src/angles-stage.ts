@@ -1,3 +1,5 @@
+import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { projectScriptStyle } from './style.ts';
 import {
   AnyStoryArchitectureContent,
   ExploreAnglesInput,
@@ -53,7 +55,11 @@ class AnglesRun {
     this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd.angles, 'Angle exploration');
   }
 
+  /** The channel's script style (loaded first in run): its block goes into the system prompts. */
+  private style: ScriptStyleProfile = scriptStyleProfile(null);
+
   async run(): Promise<Record<string, unknown>> {
+    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
     const started = Date.now();
     const { ctx } = this;
     const parsed = ExploreAnglesInput.safeParse(ctx.job.input ?? {});
@@ -147,7 +153,7 @@ class AnglesRun {
           task: 'story.angles',
           schema: AnglesOutput,
           schemaName: 'StoryAngles',
-          system: anglesSystemPrompt(target, count),
+          system: withScriptStyle(anglesSystemPrompt(target, count), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.angles,
           maxTokens: cfg.maxTokens.angles,

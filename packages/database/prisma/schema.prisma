@@ -2418,6 +2418,8 @@ model ChannelStyleGuide {
   pacing       Json
   /// GuideRule[].
   rules        Json     @default("[]")
+  /// How the channel's videos are written (ScriptStyleKey): every writing stage follows it.
+  scriptStyle  String   @default("DOCUMENTARY") @map("script_style")
   /// Why this version was made ("seed", "rule music-… added from a review note").
   note         String?
   basedOnId    String?  @map("based_on_id") @db.Uuid

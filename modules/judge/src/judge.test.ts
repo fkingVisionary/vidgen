@@ -216,3 +216,14 @@ describe('the finished render (ANIMATION gate)', () => {
     expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
   });
 });
+
+describe('script styles in the rubrics', () => {
+  it('an animated explainer channel is judged on its comic beats and a stageable storyboard', () => {
+    const explainer = { version: 4, content: { ...guide.content, scriptStyle: 'ANIMATED_EXPLAINER' } };
+    const script = rubricFor('SCRIPT', explainer);
+    expect(script.version).toBe('script.1+guide.4+animated_explainer');
+    expect(script.criteria.map((c) => c.id)).toEqual(expect.arrayContaining(['style-comic-beats', 'style-talks-to-viewer']));
+    expect(rubricFor('STORYBOARD', explainer).criteria.map((c) => c.id)).toContain('style-stageable');
+    expect(rubricFor('SCRIPT', guide).criteria.some((c) => c.id.startsWith('style-'))).toBe(false);
+  });
+});

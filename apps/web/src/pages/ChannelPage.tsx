@@ -1,4 +1,4 @@
-import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, type AutonomyLevel, type GuideRuleArea, type MusicTone } from '@docengine/core';
+import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicTone, type ScriptStyleKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
@@ -55,6 +55,7 @@ export function ChannelPage() {
         <p className="mt-2 text-xs text-stone-500">Every video of the channel is planned, rendered and checked with this guide. A guide version is never changed: a new rule makes the next version, so each video keeps the guide it was made with.</p>
       </div>
       {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
+      <ScriptStyleSection guide={guide.data} />
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} />
       <NotesSection channelRef={ref} name={name} />
@@ -118,6 +119,41 @@ function AutonomySection({ channelRef, level }: { channelRef: string; level: Aut
         </button>
       </form>
       {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+    </Section>
+  );
+}
+
+/** How the channel's videos are written: every writing stage (story, script, narration, storyboard, Judge) follows it. */
+function ScriptStyleSection({ guide: g }: { guide: EffectiveGuideView }) {
+  const current = g.content.scriptStyle ?? 'DOCUMENTARY';
+  const [chosen, setChosen] = useState<ScriptStyleKey>(current);
+  const save = useChannelChange(() => api.setScriptStyle(g.channelSlug, chosen), () => undefined);
+  return (
+    <Section title="Script style">
+      <div className="space-y-3 text-sm" data-script-style>
+        <p className="text-xs text-stone-500">How this channel's videos are written. The story, the script, the narration, the storyboard and the Judge all follow it. Videos already scripted keep their script; the next ones use the new style.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {SCRIPT_STYLES.map((key) => {
+            const p = SCRIPT_STYLE_PROFILES[key];
+            return (
+              <label key={key} className={`flex cursor-pointer gap-2 rounded-lg border p-3 ${chosen === key ? 'border-stone-900 bg-stone-50' : 'border-stone-200'}`}>
+                <input type="radio" name="script-style" value={key} checked={chosen === key} onChange={() => setChosen(key)} className="mt-1" />
+                <span className="min-w-0">
+                  <span className="block font-medium text-stone-900">
+                    {p.label}
+                    {key === current ? <span className="ml-2 text-xs font-normal text-stone-500">(current)</span> : null}
+                  </span>
+                  <span className="block text-xs break-words text-stone-600">{p.summary}</span>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        <button type="button" disabled={chosen === current || save.isPending} onClick={() => save.mutate(undefined)} className="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40">
+          {save.isPending ? 'Saving…' : 'Use this style'}
+        </button>
+        {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+      </div>
     </Section>
   );
 }

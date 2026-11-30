@@ -10,7 +10,7 @@ import {
 } from '@docengine/core';
 import type { Database, Prisma, Project, Tx } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
-import { EvidenceBase, checkFigures } from '@docengine/story/shared';
+import { EvidenceBase, checkFigures, projectScriptStyle } from '@docengine/story/shared';
 import { allBlocks, derive, sectionDurationSec, sectionWords, type DraftBlock } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
 import { checkScript } from './rules.ts';
@@ -28,10 +28,13 @@ import { blockData, loadById, saveVersion, toDraft, SCRIPT_INCLUDE } from './sto
 
 type Actor = string;
 
-const scopes = new Map<string, Promise<ScriptScope>>();
+const scopes = new Map<string, Promise<{ scope: ScriptScope; projectId: string }>>();
 
-/** The architecture and evidence a script tells (cached: an architecture's content never changes). */
-export function scopeFor(db: Database | Tx, architectureId: string): Promise<ScriptScope> {
+/**
+ * The architecture and evidence a script tells (cached: an architecture's content never changes), with the
+ * project channel's script style as it is now (read each time: a channel can change its style).
+ */
+export async function scopeFor(db: Database | Tx, architectureId: string): Promise<ScriptScope> {
   let p = scopes.get(architectureId);
   if (!p) {
     p = (async () => {
@@ -39,13 +42,14 @@ export function scopeFor(db: Database | Tx, architectureId: string): Promise<Scr
       const content = StoryArchitectureContentV2.parse(a.content);
       if (!a.dossierId) throw new ConflictError(`Architecture v${a.version} has no research dossier`);
       const evidence = await EvidenceBase.load(db as Database, a.dossierId);
-      return buildScope({ architectureId: a.id, architectureVersion: a.version, architecture: content, evidence });
+      return { scope: buildScope({ architectureId: a.id, architectureVersion: a.version, architecture: content, evidence }), projectId: a.projectId };
     })();
     p.catch(() => scopes.delete(architectureId));
     scopes.set(architectureId, p);
     if (scopes.size > 16) scopes.delete(scopes.keys().next().value!);
   }
-  return p;
+  const { scope, projectId } = await p;
+  return { ...scope, style: await projectScriptStyle(db, projectId) };
 }
 
 async function lockProject(tx: Tx, projectId: string): Promise<Project> {

@@ -1,4 +1,5 @@
 import {
+  ScriptStyleKeySchema,
   AddGuideRuleInput,
   AnimationRenderRequest,
   GUIDE_RULE_AREAS,
@@ -12,6 +13,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  setScriptStyle,
   addReviewNote,
   convertNoteToRule,
   dismissReviewNote,
@@ -207,6 +209,16 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const r = await addGuideRule(c.db, ref, input, actor);
     req.log.info({ actor, channelId: r.guide.channelId, ruleId: r.rule.id, guideVersion: r.guide.version }, 'guide rule added');
     return reply.code(201).send(r);
+  });
+
+  /** How the channel's videos are written (a new guide version). Videos already scripted keep their script; the next ones follow it. */
+  app.put('/api/channels/:ref/guide/script-style', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const { style } = z.object({ style: ScriptStyleKeySchema }).strict().parse(req.body ?? {});
+    const actor = actorOf(req);
+    const guide = await setScriptStyle(c.db, ref, style, actor);
+    req.log.info({ actor, channelId: guide.channelId, style, guideVersion: guide.version }, 'channel script style set');
+    return guide;
   });
 
   app.get('/api/channels/:ref/review-notes', async (req) => {

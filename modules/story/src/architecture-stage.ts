@@ -1,3 +1,5 @@
+import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { projectScriptStyle } from './style.ts';
 import {
   AnyStoryArchitectureContent,
   CANDIDATE_PRIORITIES,
@@ -121,7 +123,11 @@ class ArchitectureRun {
     this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd.architecture, 'Story architecture');
   }
 
+  /** The channel's script style (loaded first in run): its block goes into the system prompts. */
+  private style: ScriptStyleProfile = scriptStyleProfile(null);
+
   async run(): Promise<Record<string, unknown>> {
+    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
     const started = Date.now();
     const { ctx } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -465,7 +471,7 @@ class ArchitectureRun {
           task: 'story.architect',
           schema: ArchitectOutput,
           schemaName: 'StoryArchitecture',
-          system: architectSystemPrompt(target),
+          system: withScriptStyle(architectSystemPrompt(target), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -528,7 +534,7 @@ class ArchitectureRun {
           task: 'story.revise',
           schema: ArchitectRevisionOutput,
           schemaName: 'StoryArchitectureRevision',
-          system: architectRevisionSystemPrompt(target),
+          system: withScriptStyle(architectRevisionSystemPrompt(target), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -579,7 +585,7 @@ class ArchitectureRun {
             task: 'story.storyEditor',
             schema: StoryEditorOutput,
             schemaName: 'StoryEditorReview',
-            system: storyEditorSystemPrompt(target),
+            system: withScriptStyle(storyEditorSystemPrompt(target), this.style, 'story'),
             messages: [{ role: 'user', content: this.reviewContent(draft, units, evidence, target, brief) }],
             effort: cfg.effort.review,
             maxTokens: cfg.maxTokens.review,

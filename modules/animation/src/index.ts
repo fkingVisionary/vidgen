@@ -12,6 +12,7 @@ export { libraryCaller, type CallProvider } from './ledger.ts';
 export { GuideRuleConflictError, guideContent, ruleIdFor, tonesAllowed, trackEligible, withRule } from './channel/guide.ts';
 export {
   addGuideRule,
+  setScriptStyle,
   addReviewNote,
   convertNoteToRule,
   createChannel,

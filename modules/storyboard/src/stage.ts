@@ -1,3 +1,5 @@
+import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { projectScriptStyle } from '@docengine/story/shared';
 import { AssemblyEntry, StoryboardJobInput, type StoryboardInputs, type StoryboardProvenance } from '@docengine/core';
 import type { Prisma, Tx } from '@docengine/database';
 import { EVENT, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -63,8 +65,12 @@ class StoryboardRun {
     this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd, 'Storyboard planning');
   }
 
+  /** The channel's script style: on an animated channel the storyboard plans cartoon scenes, not film shots. */
+  private style: ScriptStyleProfile = scriptStyleProfile(null);
+
   async run(): Promise<Record<string, unknown>> {
     const { ctx } = this;
+    this.style = await projectScriptStyle(ctx.db, ctx.project.id);
     const parsed = StoryboardJobInput.safeParse(ctx.job.input ?? {});
     if (!parsed.success) throw new NonRetryableError(`The storyboard job's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     const input = parsed.data;
@@ -255,7 +261,7 @@ class StoryboardRun {
             task,
             schema,
             schemaName,
-            system,
+            system: withScriptStyle(system, this.style, 'storyboard'),
             messages: [{ role: 'user', content }],
             effort: cfg.effort[kind],
             maxTokens: cfg.maxTokens[kind],

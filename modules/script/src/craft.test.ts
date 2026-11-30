@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scriptTiming, type RuntimeTarget } from '@docengine/core';
+import { SCRIPT_STYLE_PROFILES, scriptTiming, type RuntimeTarget } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { craftFindings, dependentsOf, detectRefrains, protectedBlocks, selfReportMismatch, trimPlan } from './craft.ts';
 import { allBlocks, type ScriptDraft } from './draft.ts';
-import { checkScript, cutPlan, type ScriptFinding } from './rules.ts';
+import { checkScript, cutPlan, isBlocking, type ScriptFinding } from './rules.ts';
 import type { ScriptScope } from './scope.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
@@ -293,6 +293,19 @@ describe('meta-narration, introductions and evidence (history)', () => {
       [{ text: "Let's go back to the quays. The town council rebuilt them within five years.", infoClass: 'DOCUMENTED', beatIds: ['3.1'], claimKeys: ['H3'] }],
     ]);
     expect(refs(craft(history, draft).findings, 'META_NARRATION')).toEqual(['2.1', '3.1']);
+  });
+
+  it('an animated explainer channel talks to the viewer: META_NARRATION is not raised, the blocking checks still are', () => {
+    const draft = syntheticDraft(history, [
+      [{ text: 'In this film, we will find out who opened the warehouses on the night of the fire.', infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys: ['H1'] }],
+      [{ text: 'As we will see, the harbourmaster Elias Brandt probably gave the order himself.', infoClass: 'UNCERTAIN', beatIds: ['2.1'], claimKeys: ['H2'] }],
+      [{ text: "Let's go back to the quays. The town council rebuilt them within five years.", infoClass: 'DOCUMENTED', beatIds: ['3.1'], claimKeys: ['H3'] }],
+    ]);
+    const documentary = checkScript(draft, history, { target: ONE_MINUTE });
+    const explainer = checkScript(draft, { ...history, style: SCRIPT_STYLE_PROFILES.ANIMATED_EXPLAINER }, { target: ONE_MINUTE });
+    expect(of(documentary, 'META_NARRATION').length).toBeGreaterThan(0);
+    expect(of(explainer, 'META_NARRATION')).toEqual([]);
+    expect(explainer.filter(isBlocking)).toEqual(documentary.filter(isBlocking));
   });
 
   it('wants a fictional device introduced once, plainly, and a real person introduced by what they do', () => {

@@ -3,8 +3,10 @@ import {
   AddReviewNoteInput,
   ChannelStyleGuideContent,
   CreateChannelInput,
+  ScriptStyleKeySchema,
   SetStyleAnchorsInput,
   type ChannelStyleAnchors,
+  type ScriptStyleKey,
   type GuideRule,
   type GuideRuleSource,
 } from '@docengine/core';
@@ -57,6 +59,7 @@ const guideData = (channelId: string, version: number, content: ChannelStyleGuid
   musicTone: json(content.musicTone),
   pacing: json(content.pacing),
   rules: json(content.rules),
+  scriptStyle: content.scriptStyle,
   ...extra,
 });
 
@@ -155,6 +158,15 @@ export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyl
       actor,
     ),
   );
+}
+
+/** Sets how the channel's videos are written (a new guide version; nothing when it is already that style). Videos already scripted keep their script. */
+export async function setScriptStyle(db: Db, channelRef: string, style: ScriptStyleKey, actor: string): Promise<EffectiveGuide> {
+  const key = ScriptStyleKeySchema.parse(style);
+  const channel = await findChannel(db, channelRef);
+  const current = await getEffectiveGuide(db, channel.id);
+  if (current.content.scriptStyle === key) return current;
+  return inTx(db, (tx) => nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, scriptStyle: key }), note: `script style set to ${key}` }), actor));
 }
 
 /** Adds rules the guide lacks (by id) in one new version; nothing when it has them all. */

@@ -1,3 +1,5 @@
+import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { projectScriptStyle } from './style.ts';
 import {
   CURRENT_STORY_ENGINE,
   HumanStakes,
@@ -98,7 +100,11 @@ class MiningRun {
     this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd.mining, 'Story mining');
   }
 
+  /** The channel's script style (loaded first in run): its block goes into the system prompts. */
+  private style: ScriptStyleProfile = scriptStyleProfile(null);
+
   async run(): Promise<Record<string, unknown>> {
+    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
     const started = Date.now();
     const { ctx, cfg } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -276,7 +282,7 @@ class MiningRun {
           task: 'story.mine',
           schema: MiningOutput,
           schemaName: 'StoryCandidates',
-          system: miningSystemPrompt(),
+          system: withScriptStyle(miningSystemPrompt(), this.style, 'story'),
           messages: [
             {
               role: 'user',
@@ -375,7 +381,7 @@ class MiningRun {
           task: 'story.select',
           schema: SelectionOutput,
           schemaName: 'StorySelection',
-          system: selectionSystemPrompt(target),
+          system: withScriptStyle(selectionSystemPrompt(target), this.style, 'story'),
           messages: [
             {
               role: 'user',

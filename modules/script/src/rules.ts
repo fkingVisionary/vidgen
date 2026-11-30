@@ -318,7 +318,14 @@ export interface CheckOptions {
 }
 
 /** All findings for a script version, in script order. */
+/** Every finding of a draft, without the warnings the channel's script style relaxes (a blocking kind is never relaxed). */
 export function checkScript(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions): ScriptFinding[] {
+  const relaxed = new Set(scope.style?.relaxedFindings ?? []);
+  const all = allFindings(draft, scope, opts);
+  return relaxed.size ? all.filter((f) => !relaxed.has(f.kind) || isBlocking(f)) : all;
+}
+
+function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions): ScriptFinding[] {
   const out: ScriptFinding[] = [];
   const blocks = allBlocks(draft);
 

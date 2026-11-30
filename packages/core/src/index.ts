@@ -8,6 +8,7 @@ export * from './contracts/animation.ts';
 export * from './contracts/api.ts';
 export * from './contracts/cast.ts';
 export * from './contracts/channel.ts';
+export * from './contracts/script-style.ts';
 export * from './contracts/creative.ts';
 export * from './contracts/infographic.ts';
 export * from './contracts/judge.ts';

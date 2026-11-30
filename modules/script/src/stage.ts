@@ -1,4 +1,7 @@
 import {
+  scriptStyleProfile,
+  withScriptStyle,
+  type ScriptStyleProfile,
   CURRENT_SCRIPT_ENGINE,
   RetrievedExample,
   ScriptJobInput,
@@ -15,7 +18,7 @@ import {
 } from '@docengine/core';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ProviderError } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, StepCheckpoint, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, StepCheckpoint, projectScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
@@ -104,7 +107,9 @@ class ScriptRun {
     if (input.revise && !base) throw new NonRetryableError(`Script v${input.revise.baseVersion} does not exist`);
     const arch = await this.architecture(base);
     const evidence = await EvidenceBase.load(ctx.db, arch.dossierId);
-    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence });
+    // The channel's script style: its block goes into every system prompt, its relaxed warnings are not raised.
+    this.style = await projectScriptStyle(ctx.db, ctx.project.id);
+    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style });
     const target = runtimeTarget(ctx.project);
     const all = arch.content.sequences.map((s) => s.number);
     const mode: Mode = !input.revise ? 'DRAFT' : input.revise.narration ? 'NARRATION' : input.revise.refine ? 'REFINEMENT' : input.revise.sections.length ? 'SECTIONS' : 'REVISION';
@@ -733,6 +738,8 @@ class ScriptRun {
     return this.call('perform', 'script.perform', PerformanceOutput, 'ScriptPerformance', performanceSystemPrompt(), parts.join('\n'), (x) => ({ blocks: x.blocks.length, pronunciations: x.pronunciations.length }));
   }
 
+  private style: ScriptStyleProfile = scriptStyleProfile(null);
+
   private async call<T>(step: ScriptStep, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>): Promise<T> {
     const { ctx, cfg } = this;
     const r = await ctx.callProvider(
@@ -743,7 +750,7 @@ class ScriptRun {
           task,
           schema,
           schemaName,
-          system,
+          system: withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'),
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

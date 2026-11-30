@@ -115,3 +115,14 @@ them is scored by the model against `animation.1` (characters, every scene reada
 pictures, plus the channel's visual/pacing/caption/music rules). At L1 a send-back renders the video again with the
 Judge's fixes given to the choreographer per shot (at most once), then escalates with the faults listed; a pass is
 reported as ready for the person, never approved for them. At L0 every finished render still gets the Judge's advice.
+
+**Script styles (2026-12-05).** A channel chooses how its videos are written (`scriptStyle` on its guide; Channel
+page → Script style). Every writing stage follows it: story mining, angles and architecture, the script (plan,
+write, refine, narration pass, editor, fact check, performance) and the storyboard; the Judge's STORY, SCRIPT and
+STORYBOARD rubrics gain the style's criteria. `DOCUMENTARY` is the pipeline as it was (no prompt changes, no checks
+relaxed). `ANIMATED_EXPLAINER` (comedic cut-out cartoon explainer) adds a block to each stage's system prompt that
+replaces the documentary voice and film language: a witty narrator talking to the viewer, a comic beat every 20–40 s
+that comes out of the history, beats a cartoon stage can act out, storyboards of staged scenes instead of camera
+shots; it relaxes META_NARRATION, MICRO_HOOK, RHETORICAL_QUESTIONS and VISUAL_IN_NARRATION. No style relaxes the
+evidence rules or any blocking check. More styles (e.g. a slow, eerie storyteller for scary stories) are one entry
+in `packages/core/src/contracts/script-style.ts`.

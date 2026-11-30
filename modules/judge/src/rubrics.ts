@@ -1,4 +1,4 @@
-import { Rubric, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type RubricCriterion } from '@docengine/core';
+import { Rubric, scriptStyleProfile, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type RubricCriterion } from '@docengine/core';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -115,14 +115,18 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
  * rule of the channel's guide in an area the gate governs (weight 1, pass at
  * 6). The version names the guide version too ("script.1+guide.3").
  */
-export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> } | null): Rubric {
+export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null): Rubric {
   const base = BASE_RUBRICS[gate];
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));
   const taken = new Set(base.criteria.map((x) => x.id));
-  const extra = rules
-    .map((r) => c(`rule-${r.id}`.slice(0, 80), `Channel rule: ${r.id}`.slice(0, 120), `Does the work keep this rule of the channel's guide: "${r.text}"?`.slice(0, 1200), 1, 6))
-    .filter((x) => !taken.has(x.id));
-  return Rubric.parse({ ...base, version: `${base.version}+guide.${guide.version}`, criteria: [...base.criteria, ...extra].slice(0, 60) });
+  // The channel's script style adds its own criteria (an animated explainer: comic beats, actable on a cartoon stage).
+  const style = scriptStyleProfile(guide.content.scriptStyle);
+  const styled = (style.judgeCriteria[gate as 'SCRIPT' | 'STORY' | 'STORYBOARD'] ?? []).map(([id, label, question]) => c(`style-${id}`, label, question, 2, 6));
+  const extra = [
+    ...styled,
+    ...rules.map((r) => c(`rule-${r.id}`.slice(0, 80), `Channel rule: ${r.id}`.slice(0, 120), `Does the work keep this rule of the channel's guide: "${r.text}"?`.slice(0, 1200), 1, 6)),
+  ].filter((x) => !taken.has(x.id));
+  return Rubric.parse({ ...base, version: `${base.version}+guide.${guide.version}${styled.length ? `+${style.key.toLowerCase()}` : ''}`, criteria: [...base.criteria, ...extra].slice(0, 60) });
 }

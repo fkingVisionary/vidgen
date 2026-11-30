@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScriptStyleKeySchema } from './script-style.ts';
 import { MUSIC_TONES, type MusicTone } from './music.ts';
 
 /**
@@ -112,6 +113,8 @@ export const ChannelStyleGuideContent = z.object({
   captionStyle: ChannelCaptionStyle,
   musicTone: MusicToneProfile,
   pacing: PacingRules,
+  /** How the channel's videos are written (script-style.ts): every writing stage follows it. Older versions: DOCUMENTARY. */
+  scriptStyle: ScriptStyleKeySchema.default('DOCUMENTARY'),
   rules: z.array(GuideRule).max(200).refine((r) => new Set(r.map((x) => x.id)).size === r.length, 'rule ids repeat'),
 });
 export type ChannelStyleGuideContent = z.infer<typeof ChannelStyleGuideContent>;

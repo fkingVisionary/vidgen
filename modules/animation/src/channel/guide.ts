@@ -8,8 +8,8 @@ import type { ChannelStyleGuide } from '@docengine/database';
  */
 
 /** A guide version's content as stored, read strictly: a version that does not parse is an error naming it, never a default. */
-export function guideContent(row: Pick<ChannelStyleGuide, 'visualStyle' | 'captionStyle' | 'musicTone' | 'pacing' | 'rules' | 'version'>): ChannelStyleGuideContent {
-  const parsed = ChannelStyleGuideContent.safeParse({ visualStyle: row.visualStyle, captionStyle: row.captionStyle, musicTone: row.musicTone, pacing: row.pacing, rules: row.rules });
+export function guideContent(row: Pick<ChannelStyleGuide, 'visualStyle' | 'captionStyle' | 'musicTone' | 'pacing' | 'rules' | 'version'> & { scriptStyle?: string | null }): ChannelStyleGuideContent {
+  const parsed = ChannelStyleGuideContent.safeParse({ visualStyle: row.visualStyle, captionStyle: row.captionStyle, musicTone: row.musicTone, pacing: row.pacing, rules: row.rules, ...(row.scriptStyle ? { scriptStyle: row.scriptStyle } : {}) });
   if (!parsed.success) throw new Error(`Style guide v${row.version}: it cannot be read (${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'value'}: ${i.message}`).join('; ')})`);
   return parsed.data;
 }

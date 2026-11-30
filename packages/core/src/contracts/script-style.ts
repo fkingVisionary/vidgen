@@ -1,0 +1,112 @@
+import { z } from 'zod';
+
+/**
+ * Script styles (2026-12-05, user direction): a channel chooses how its
+ * videos are written, and every writing stage follows it — story mining and
+ * architecture, the script (plan, write, refine, narration pass, editor,
+ * performance) and the storyboard — instead of the one documentary voice the
+ * pipeline was built with. A cartoon channel written as a documentary got
+ * shots no cartoon can stage (macros of pages, hands, empty streets).
+ *
+ * DOCUMENTARY is the pipeline as it was: no block is added to any prompt and
+ * no check is relaxed. Another style adds a block to each stage's system
+ * prompt that REPLACES the documentary voice and format, and relaxes the
+ * style warnings that would fight it. The evidence rules (claims, verdicts,
+ * hedging, quotations, real people, fiction boundaries) are never relaxed by
+ * any style.
+ */
+
+export const SCRIPT_STYLES = ['DOCUMENTARY', 'ANIMATED_EXPLAINER'] as const;
+export type ScriptStyleKey = (typeof SCRIPT_STYLES)[number];
+
+/** The writing stages a style speaks to. */
+export const SCRIPT_STYLE_STAGES = ['story', 'script', 'performance', 'storyboard', 'judge'] as const;
+export type ScriptStyleStage = (typeof SCRIPT_STYLE_STAGES)[number];
+
+export interface ScriptStyleProfile {
+  key: ScriptStyleKey;
+  label: string;
+  /** One line for the channel page. */
+  summary: string;
+  /** What the pictures are: a filmed/painted documentary, or a cut-out cartoon stage. */
+  medium: 'film' | 'cartoon';
+  /** Script warnings this style does not raise (they would fight the format). Never a blocking kind. */
+  relaxedFindings: readonly string[];
+  /** The block added to each stage's system prompt (absent: none). */
+  blocks: Partial<Record<ScriptStyleStage, string>>;
+  /** Extra Judge criteria for the gates of this style: [id, label, question]. */
+  judgeCriteria: Partial<Record<'SCRIPT' | 'STORY' | 'STORYBOARD', readonly (readonly [string, string, string])[]>>;
+}
+
+const NEVER_OVERRIDDEN = `What this style never changes: the evidence boundary, the information classes and how each verdict must be worded, quotations (only verified ones, only for real people), never inventing what a real person thought, said or did, and fictional characters never interacting with real people. A joke may laugh at a situation, never invent a fact.`;
+
+const EXPLAINER_VOICE = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER — this replaces every documentary-specific instruction above about voice, tone, format and pictures.
+This is a comedic cut-out cartoon history channel (think a narrator telling the story to a friend while simple cartoon characters act it out on screen), not a documentary.
+- Voice: a witty, warm, slightly irreverent narrator talking straight to the viewer ("you", "we"). Conversational, quick, confident. Dry and playful, never smug or mean about real people's suffering.
+- Comedy: about one light comic beat every 20–40 seconds that comes OUT of the history — an absurd price, a bad decision, the gap between what people expected and what happened, an understatement, a callback. Never a joke that adds a fact the evidence does not have.
+- Direct address and signposting are welcome ("So here's the problem.", "Remember that price? It matters."). A short rhetorical question to set up a reveal is fine; a short cliffhanger line at the end of a section is fine.
+- Pictures: narration is written for a cartoon stage. Everything the narrator says should be something characters can ACT OUT in a simple set: someone buying, arguing, panicking, counting coins, pointing at a chalk board. The narrator may point at the picture ("this guy", "look at that price") when it lands a joke.
+- Pace: tight. Short sentences, quick turns, nothing explained twice. Each section moves the story; no atmospheric pauses.
+- A fictional guide character (an everyman of the period, clearly labelled as invented) may be the viewer's stand-in who reacts; he never speaks to or trades with real people.
+${NEVER_OVERRIDDEN}`;
+
+const EXPLAINER_STORY = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER — this replaces every documentary- and film-specific instruction above about format, arc and pictures.
+The video is a comedic cut-out cartoon history explainer, not a cinematic documentary. Structure and pick stories for it:
+- Arc: a hook that is funny or absurd in the first 15 seconds → the setup (who, where, what they wanted) → escalation in clear steps (each step bigger or stranger) → the peak → the crash or twist → the consequences → a payoff that answers the question, ideally with a callback to the hook.
+- Think in SCENES CHARACTERS CAN ACT OUT on a simple stage (a tavern, a street, a market, a council room), not in shots: no macros of documents, no hands, no textures, no empty landscapes as the subject. A document becomes a character holding up a paper; a crowd becomes three or four characters.
+- Prefer stories with clear characters, a want, a bad decision and a reversal: they carry the comedy.
+- Beats move fast (about 10–20 seconds each); a scene changes when the idea changes.
+${NEVER_OVERRIDDEN}`;
+
+const EXPLAINER_PERFORMANCE = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER — this replaces the documentary delivery above.
+Delivery is lively and conversational: a storyteller with comic timing. Use EXCITED and CURIOUS freely, a beat of pause before a punchline, a dry flat read for understatement; keep SOMBER for real suffering. Never a trailer voice, never a lecture.`;
+
+const EXPLAINER_STORYBOARD = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER — the pictures are a CUT-OUT CARTOON STAGE, not film. This replaces every camera-, lens- and film-specific instruction above.
+- Every shot is a staged cartoon scene: a set (a place), one to four characters acting on the narration (pose, gesture, reaction), small hand-sized props, short comic text pops. Describe WHO is on stage, WHERE, and WHAT THEY DO on which words.
+- Never plan a shot the stage cannot draw: no macro or extreme close-up of a page, text, hands, textures or objects; no over-the-shoulder, depth-of-field or lighting effects; no empty landscape or "no people" shot held as the subject (the fictional guide stands in and reacts); no sourced painting or archival photograph as a full picture.
+- A document, a map or a chart may be its own graphic (map, chart, timeline treatments) when the information needs it; otherwise a character holds or points at it.
+- Keep shots short and varied, a new action at least every few seconds.
+${NEVER_OVERRIDDEN}`;
+
+export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleProfile>> = {
+  DOCUMENTARY: {
+    key: 'DOCUMENTARY',
+    label: 'Documentary',
+    summary: 'A premium historical documentary: a restrained, trustworthy narrator, cinematic reconstruction, archival material.',
+    medium: 'film',
+    relaxedFindings: [],
+    blocks: {},
+    judgeCriteria: {},
+  },
+  ANIMATED_EXPLAINER: {
+    key: 'ANIMATED_EXPLAINER',
+    label: 'Animated explainer',
+    summary: 'A comedic cut-out cartoon explainer: a witty narrator talking to the viewer while characters act the story out.',
+    medium: 'cartoon',
+    // Direct address, a set-up question, a section cliffhanger and pointing at the picture are the format, not faults.
+    relaxedFindings: ['META_NARRATION', 'MICRO_HOOK', 'RHETORICAL_QUESTIONS', 'VISUAL_IN_NARRATION'],
+    blocks: { story: EXPLAINER_STORY, script: EXPLAINER_VOICE, performance: EXPLAINER_PERFORMANCE, storyboard: EXPLAINER_STORYBOARD },
+    judgeCriteria: {
+      STORY: [['actable', 'Actable on a cartoon stage', 'Can every beat be acted out by cartoon characters in a simple set (no macros of documents, hands, textures or empty landscapes as the subject)?']],
+      SCRIPT: [
+        ['comic-beats', 'Comic beats', 'Does the narration land a light comic beat about every 20–40 seconds that comes out of the history, without adding a fact?'],
+        ['talks-to-viewer', 'Talks to the viewer', 'Does the narrator sound like a witty person talking to the viewer, not a documentary voice-over?'],
+      ],
+      STORYBOARD: [['stageable', 'Stageable as a cartoon', 'Is every shot a cartoon scene with characters acting in a set, with no shot the stage cannot draw (macro of a page, hands, textures, an empty landscape as the subject, a full-frame painting)?']],
+    },
+  },
+};
+
+export const ScriptStyleKeySchema = z.enum(SCRIPT_STYLES);
+
+/** A channel's script style profile (unknown or absent: DOCUMENTARY). */
+export function scriptStyleProfile(key: string | null | undefined): ScriptStyleProfile {
+  return (key && (SCRIPT_STYLE_PROFILES as Record<string, ScriptStyleProfile>)[key]) || SCRIPT_STYLE_PROFILES.DOCUMENTARY;
+}
+
+/** A stage's system prompt with the style's block appended (unchanged for DOCUMENTARY or a stage the style does not speak to). */
+export function withScriptStyle(system: string, style: ScriptStyleProfile | ScriptStyleKey | null | undefined, stage: ScriptStyleStage): string {
+  const profile = typeof style === 'string' || style === null || style === undefined ? scriptStyleProfile(style) : style;
+  const block = profile.blocks[stage];
+  return block ? `${system}\n\n${block}` : system;
+}

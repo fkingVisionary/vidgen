@@ -1,7 +1,9 @@
 import {
   FICTIONAL_CAST_KINDS,
   PRESENTATION_FOR_VERDICT,
+  scriptStyleProfile,
   type ClaimPresentation,
+  type ScriptStyleProfile,
   type ClaimVerdict,
   type InformationClass,
   type Presentation,
@@ -34,6 +36,8 @@ export interface ScriptScope {
   outsiders: { name: string; words: string[] }[];
   /** Words the evidence and the declared cast know (for unknown names). */
   known: { has(word: string): boolean };
+  /** The channel's script style (DOCUMENTARY when the project has no channel): its relaxed warnings are not raised. */
+  style: ScriptStyleProfile;
 }
 
 export interface CastInfo {
@@ -64,7 +68,7 @@ const DEFAULT_INSTRUCTION: Record<Presentation, string> = {
   INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
 };
 
-export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase }): ScriptScope {
+export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile }): ScriptScope {
   const { architecture: a, evidence } = args;
   const cited = new Set<string>();
   const add = (keys: readonly string[]) => keys.forEach((k) => evidence.has(k) && cited.add(k));
@@ -99,6 +103,7 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
   const dossierWords = evidence.dossierWords();
   return {
     ...args,
+    style: args.style ?? scriptStyleProfile(null),
     claims,
     claimSet: new Set(claims),
     sequences: new Map(a.sequences.map((s) => [s.number, s])),
