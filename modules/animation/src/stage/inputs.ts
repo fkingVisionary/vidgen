@@ -1,0 +1,111 @@
+import type { Database, Tx } from '@docengine/database';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import { createVisualCatalog } from '@docengine/providers';
+import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
+import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
+import { tileShots } from './spec.ts';
+import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
+
+/**
+ * What a render of one storyboard version is planned from, read from the
+ * database: the version (its shots on the narration clock, its subjects,
+ * the beats' functions), the narration's words of its pinned assembly with
+ * their ids (the storyboard's own spine), the project's channel guide and
+ * the channel's cast library index. Shared by the job and the estimate.
+ */
+
+type Db = Database | Tx;
+
+export interface RenderInputs {
+  storyboard: LoadedStoryboard;
+  guide: EffectiveGuide;
+  shots: ShotInput[];
+  subjects: SubjectInput[];
+  words: StageWord[];
+  cast: CastIndex;
+  /** Sourced images attached to shots: public-dir path → media asset. */
+  sourced: Map<string, { assetId: string; storageKey: string }>;
+  notes: string[];
+}
+
+/** The channel's cast library as an index (retired items left out). */
+export async function castIndex(db: Db, channelId: string): Promise<CastIndex> {
+  const [characters, props, sets] = await Promise.all([
+    db.castCharacter.findMany({ where: { channelId, status: { not: 'RETIRED' } }, include: { poses: { where: { status: { not: 'RETIRED' } }, select: { poseKey: true }, orderBy: { createdAt: 'asc' } } }, orderBy: { key: 'asc' } }),
+    db.castProp.findMany({ where: { channelId, status: { not: 'RETIRED' } }, orderBy: { key: 'asc' } }),
+    db.castSet.findMany({ where: { channelId, status: { not: 'RETIRED' } }, orderBy: { key: 'asc' } }),
+  ]);
+  return {
+    characters: characters.map((c) => ({ key: c.key, name: c.name, description: c.genericFigure ?? c.description, basis: c.basis, nameLabel: c.nameLabel, poses: c.poses.map((p) => p.poseKey) })),
+    props: props.map((p) => ({ key: p.key, name: p.name, description: p.description })),
+    sets: sets.map((s) => ({ key: s.key, name: s.name, description: s.description })),
+  };
+}
+
+const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg' };
+
+export async function loadRenderInputs(db: Db, a: { projectId: string; storyboardId: string; version: number }): Promise<RenderInputs> {
+  const storyboard = await loadStoryboard(db, a.storyboardId);
+  if (!storyboard || storyboard.row.projectId !== a.projectId) throw new NotFoundError('Storyboard', a.storyboardId);
+  if (storyboard.row.version !== a.version) throw new ConflictError(`Storyboard ${a.storyboardId} is v${storyboard.row.version}, not v${a.version}`);
+  const guide = await projectGuide(db, a.projectId);
+  if (!guide) throw new ConflictError('The project belongs to no channel: set its channel (its style guide, cast and music profile) before rendering');
+  let facts;
+  try {
+    facts = await versionFacts(db, storyboard.row, { catalog: createVisualCatalog(), profile: storyboard.content.inputs.profile });
+  } catch (err) {
+    throw err instanceof InputError ? new ConflictError(`Storyboard v${storyboard.row.version} cannot be rendered: ${err.message}`) : err;
+  }
+  const words: StageWord[] = facts.spine.words.map((w) => ({ id: `w${w.index}`, text: w.text, startMs: w.startMs, endMs: w.endMs }));
+  const beats = new Map(storyboard.planned.beats.map((b) => [b.key, b]));
+  const rows = new Map(storyboard.row.shots.map((s) => [s.shotKey, s]));
+  const selected = [...new Set(storyboard.row.shots.map((s) => s.selectedAssetId).filter((x): x is string => !!x))];
+  const assets = selected.length ? await db.mediaAsset.findMany({ where: { id: { in: selected }, kind: { in: ['IMAGE', 'DOCUMENT'] }, mimeType: { in: Object.keys(EXT) } } }) : [];
+  const sourced = new Map<string, { assetId: string; storageKey: string }>();
+  const shots: ShotInput[] = [];
+  for (const s of storyboard.planned.shots) {
+    if (s.startMs === null || s.endMs === null) continue;
+    const beat = beats.get(s.beatKey);
+    const assetId = rows.get(s.key)?.selectedAssetId ?? null;
+    const asset = assetId ? assets.find((x) => x.id === assetId) : undefined;
+    const path = asset ? `sourced/${asset.id}.${EXT[asset.mimeType]}` : null;
+    if (asset && path) sourced.set(path, { assetId: asset.id, storageKey: asset.storageKey });
+    shots.push({
+      key: s.key,
+      sectionKey: s.sectionKey,
+      startMs: s.startMs,
+      endMs: s.endMs,
+      treatment: s.treatment,
+      infoClass: s.infoClass,
+      spec: s.direction,
+      subjects: s.subjects,
+      beatFunctions: beat?.stored.functions ?? [],
+      beatTitle: beat?.content.title ?? null,
+      sourcedImage: path,
+    });
+  }
+  if (!shots.length) throw new ConflictError(`Storyboard v${storyboard.row.version} has no shot timed on the narration`);
+  const tiled = tileShots(shots);
+  return {
+    storyboard,
+    guide,
+    shots: tiled.shots,
+    subjects: storyboard.planned.subjects.map((x) => ({ key: x.key, spec: x.spec })),
+    words,
+    cast: await castIndex(db, guide.channelId),
+    sourced,
+    notes: tiled.notes,
+  };
+}
+
+/** Shots grouped by section, in order: one choreographer call each. */
+export function sections(shots: readonly ShotInput[]): { key: string; shots: ShotInput[] }[] {
+  const out: { key: string; shots: ShotInput[] }[] = [];
+  for (const s of shots) {
+    const last = out[out.length - 1];
+    if (last && last.key === s.sectionKey) last.shots.push(s);
+    else if (out.some((x) => x.key === s.sectionKey)) out.find((x) => x.key === s.sectionKey)!.shots.push(s);
+    else out.push({ key: s.sectionKey, shots: [s] });
+  }
+  return out;
+}

@@ -604,6 +604,37 @@ export class ProjectService {
   }
 
   /**
+   * Render an approved storyboard version as an animated video (an
+   * ANIMATION_RENDER side job): allowed whatever the project's status — the
+   * approved version is what allows it, checked by `prepare` — and it never
+   * moves the project. One render runs at a time per project. `prepare`
+   * checks the request and returns the job's input; `onQueued` writes what
+   * names the job (the render row), in the same transaction.
+   */
+  async animationRenderJob(
+    projectId: string,
+    actor: Actor,
+    reason: string,
+    prepare: (tx: Tx, project: Project) => Promise<{ input: Record<string, unknown>; data?: Record<string, unknown>; onQueued?: (tx: Tx, job: Job) => Promise<void> }>,
+  ): Promise<Job> {
+    const job = await this.db.$transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      const resolution = resolveEnqueue(project.status, 'ANIMATION_RENDER');
+      if (!resolution.ok) throw new ConflictError(resolution.reason);
+      const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
+      if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
+      const prepared = await prepare(tx, project);
+      const languageVersionId = await this.resolveLanguageVersionId(tx, project);
+      const job = await this.insertJob(tx, project, 'ANIMATION_RENDER', languageVersionId, prepared.input as Prisma.InputJsonValue, actor);
+      await prepared.onQueued?.(tx, job);
+      await this.event(tx, project.id, EVENT.ANIMATION_RENDER_REQUESTED, reason, { actor, ...prepared.data }, job.id);
+      return job;
+    });
+    await this.onJobQueued?.(job);
+    return job;
+  }
+
+  /**
    * Re-open the STORYBOARD gate inside the caller's transaction (REWIND
    * STORYBOARD_APPROVED → STORYBOARD_REVIEW), so that a new version of an
    * approved storyboard is reviewed at the gate; the approved version stays

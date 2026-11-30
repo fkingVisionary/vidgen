@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Animation Engine library layer: channels with versioned style guides and review notes that become rules, the per-channel cast library (characters, poses, props, sets generated once through any ImageProvider and keyed out), the licensed music library and the music cue planner.",
+  "description": "Animation Engine library layer: channels with versioned style guides and review notes that become rules, the per-channel cast library (characters, poses, props, sets generated once through any ImageProvider and keyed out), the licensed music library the music cue planner, and the ANIMATION_RENDER job (the choreographer, scene planning, render-spec assembly, render, mix and checks).",
   "exports": {
     ".": "./src/index.ts",
     "./seed": "./src/channel/seed.ts"
@@ -17,7 +17,14 @@
     "@docengine/database": "workspace:*",
     "@docengine/pipeline": "workspace:*",
     "@docengine/providers": "workspace:*",
+    "@docengine/render": "workspace:*",
+    "@docengine/story": "workspace:*",
+    "@docengine/storyboard": "workspace:*",
+    "@docengine/voice": "workspace:*",
     "sharp": "^0.35.6",
     "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@docengine/script": "workspace:*"
   }
 }

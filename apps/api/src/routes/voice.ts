@@ -23,6 +23,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { sendRanged } from '../media.ts';
 import { findProject, toJobView } from '../views.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
@@ -31,19 +32,8 @@ const RunQuery = z.object({ run: z.coerce.number().int().min(1).optional() });
 const LibraryQuery = z.object({ archived: z.enum(['true', 'false']).optional() });
 const LanguageQuery = z.object({ language: z.string().trim().min(2).max(10).optional() });
 
-/** Audio with byte ranges (players seek with Range requests). Same-origin, behind the dashboard's auth. */
-function sendAudio(req: FastifyRequest, reply: FastifyReply, bytes: Uint8Array, mimeType: string, mock: boolean) {
-  reply.header('accept-ranges', 'bytes').header('cache-control', 'private, max-age=3600').header('x-audio-mock', mock ? 'true' : 'false').type(mimeType);
-  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
-  if (range && (range[1] || range[2])) {
-    const size = bytes.length;
-    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-    if (start >= size || start > end) return reply.code(416).header('content-range', `bytes */${size}`).send();
-    return reply.code(206).header('content-range', `bytes ${start}-${end}/${size}`).send(Buffer.from(bytes.subarray(start, end + 1)));
-  }
-  return reply.send(Buffer.from(bytes));
-}
+/** Narration audio with byte ranges (players seek with Range requests). */
+const sendAudio = (req: FastifyRequest, reply: FastifyReply, bytes: Uint8Array, mimeType: string, mock: boolean) => sendRanged(req, reply, bytes, mimeType, { mock, mockHeader: 'x-audio-mock' });
 
 /**
  * Narration: the Voice page's read model, planning and generating runs,

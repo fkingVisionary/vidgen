@@ -1,3 +1,4 @@
+import { AnimationService, createAnimationRenderStage } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
@@ -29,6 +30,8 @@ export interface AppContainer {
   voice: VoiceService;
   /** Storyboards: planning requests, versions, edits, decisions, the visual profile library. */
   storyboards: StoryboardService;
+  /** Animated renders of approved storyboard versions: estimates, confirmed renders, their reports. */
+  animation: AnimationService;
   /** The catalog the storyboard's cost forecasts are priced from (published prices, the user's over them); never called. */
   visualCatalog: VisualCatalog;
   /** Stages backed by real implementations (all others are MOCK placeholders). */
@@ -157,6 +160,7 @@ export function createContainer(
     onJobQueued: (job) => queue.notify(job),
     gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog: visualCatalog }) },
   });
+  const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: env.VOICE_CONFIRM_CHARACTERS, maxCharacters: env.VOICE_MAX_CHARACTERS } });
   // Real stages replace MOCK placeholders when the providers they need are real.
   const handlers = createMockStageHandlers();
   if (!providers.ai.info.mock && !providers.research.info.mock) {
@@ -174,6 +178,12 @@ export function createContainer(
     const storyboard: Partial<StoryboardConfig> = { maxCostUsd: env.STORYBOARD_MAX_COST_USD, models: parseStoryboardModels(env.STORYBOARD_MODELS), ...overrides.storyboardConfig, catalog: visualCatalog };
     handlers.VISUAL_PLAN = createStoryboardStage('VISUAL_PLAN', storyboard);
     handlers.STORYBOARD_PREVIEW = createStoryboardStage('STORYBOARD_PREVIEW', storyboard);
+    // The animated render: the choreographer is the model; images (MOCK or real) and storage come from their slots, the render and mix are local.
+    handlers.ANIMATION_RENDER = createAnimationRenderStage({
+      narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId),
+      ...(env.ANIMATION_MODEL ? { model: env.ANIMATION_MODEL } : {}),
+      ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
+    });
   }
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
@@ -204,8 +214,9 @@ export function createContainer(
     projects,
     runner,
     scripts: new ScriptEditing(db),
-    voice: new VoiceService({ db, projects, providers, config: { confirmCharacters: env.VOICE_CONFIRM_CHARACTERS, maxCharacters: env.VOICE_MAX_CHARACTERS } }),
+    voice,
     storyboards: new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never }),
+    animation: new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, realStage: realStages.includes('ANIMATION_RENDER') }),
     visualCatalog,
     realStages,
     connectivity,

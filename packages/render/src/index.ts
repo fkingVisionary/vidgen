@@ -1,4 +1,4 @@
-export { renderVideo, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
+export { renderEntryPoint, renderVideo, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
 export {
   bedCues,
   busEnergies,

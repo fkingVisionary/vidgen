@@ -27,6 +27,9 @@ async function main() {
     );
     const library = await seedAnimationLibrary(db);
     console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
+    // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is).
+    const placed = await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } });
+    if (placed.count) console.log('Put "Tulip Mania" in the channel "History & Economics"');
   } finally {
     await db.$disconnect();
   }

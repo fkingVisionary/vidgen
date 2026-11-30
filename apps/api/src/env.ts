@@ -122,6 +122,14 @@ export const EnvSchema = z
     /** Optional: an assumed licence price per archival item and the day it was set, "<usd>@<YYYY-MM-DD>" (unset: archival items are unpriced). */
     ARCHIVAL_USD_PER_ITEM: opt(z.string().max(50).optional()),
 
+    // Animated render (Animation Engine Phase 1: an approved storyboard → a cut-out cartoon MP4)
+    /** Ceiling on one render's spend (USD): its choreographer calls and the cast images the library lacks. A request above it is refused. */
+    ANIMATION_MAX_COST_USD: opt(z.coerce.number().min(0.1).max(50).default(3)),
+    /** Optional model for the choreographer's calls (unset: AI_MODEL). */
+    ANIMATION_MODEL: opt(z.string().trim().max(100).optional()),
+    /** Remotion browser tabs rendering at once (unset: the CPU count). */
+    ANIMATION_RENDER_CONCURRENCY: opt(z.coerce.number().int().min(1).max(32).optional()),
+
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),
     /** Set by Railway on deploys; shown on /api/health. */

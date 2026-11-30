@@ -1,0 +1,123 @@
+import { CARTOON_RENDER_STYLE, RENDER_LIMITS, RENDER_SPEC_VERSION, RenderSpec, type RenderCaptionWord, type RenderScene, type RenderTemplate, type ScenePurpose } from '@docengine/core';
+import { purposeFromBeat, type CueScene, type CueWord } from '../music/cues.ts';
+import type { ShotInput, StageWord } from './types.ts';
+
+/**
+ * The render spec (pure): a title card, then one scene per shot on the
+ * narration clock (shifted by the title card's length), bold captions from
+ * the pinned assembly's words, the narration as the audio the timeline is
+ * cut to, in the cut-out cartoon style. The spec is the edit manifest.
+ */
+
+export const TITLE_CARD_MS = 3000;
+export const TRANSITION_MS = 400;
+export const NARRATION_FILE = 'narration.wav';
+
+/**
+ * Shots made to tile the clock: in order, each starting where the one
+ * before ends (a gap is given to the shot before it, an overlap taken from
+ * the later one), any shot left shorter than the renderer's minimum folded
+ * into the one before it.
+ */
+export function tileShots<T extends Pick<ShotInput, 'key' | 'startMs' | 'endMs'>>(shots: readonly T[]): { shots: T[]; notes: string[] } {
+  const notes: string[] = [];
+  const sorted = [...shots].sort((a, b) => a.startMs - b.startMs || a.key.localeCompare(b.key));
+  const out: T[] = [];
+  for (const s of sorted) {
+    const prev = out[out.length - 1];
+    let shot = { ...s };
+    if (prev && shot.startMs !== prev.endMs) {
+      if (shot.startMs > prev.endMs) out[out.length - 1] = { ...prev, endMs: shot.startMs };
+      else shot = { ...shot, startMs: prev.endMs };
+    }
+    if (shot.endMs - shot.startMs < RENDER_LIMITS.minSceneMs) {
+      if (prev) {
+        out[out.length - 1] = { ...out[out.length - 1]!, endMs: Math.max(out[out.length - 1]!.endMs, shot.endMs) };
+        notes.push(`${shot.key} is shorter than ${RENDER_LIMITS.minSceneMs} ms on the clock: folded into ${prev.key}`);
+        continue;
+      }
+      shot = { ...shot, endMs: shot.startMs + RENDER_LIMITS.minSceneMs };
+    }
+    out.push(shot);
+  }
+  return { shots: out, notes };
+}
+
+export interface SpecScene {
+  id: string;
+  shotKey: string | null;
+  /** On the narration clock. */
+  startMs: number;
+  endMs: number;
+  template: RenderTemplate;
+  params: unknown;
+}
+
+export interface AssembledSpec {
+  spec: RenderSpec;
+  /** Narration clock → output timeline (the title card's length less the first shot's start). */
+  offsetMs: number;
+  /** The scenes for the music cue plan, on the output timeline. */
+  cueScenes: CueScene[];
+  /** The narration words on the output timeline (the mixer's speech gaps). */
+  timelineWords: CueWord[];
+}
+
+const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
+
+export function assembleSpec(a: {
+  scenes: readonly SpecScene[];
+  shots: readonly Pick<ShotInput, 'key' | 'sectionKey' | 'beatFunctions' | 'spec'>[];
+  words: readonly StageWord[];
+  title: { text: string; subtitle: string | null };
+  width: number;
+  height: number;
+  titleMs?: number;
+}): AssembledSpec {
+  if (!a.scenes.length) throw new Error('A render needs at least one scene');
+  const titleMs = a.titleMs ?? TITLE_CARD_MS;
+  const origin = a.scenes[0]!.startMs;
+  const offsetMs = titleMs - origin;
+  const lastWordEnd = a.words.length ? Math.max(...a.words.map((w) => w.endMs)) + offsetMs : 0;
+  const scenes: RenderScene[] = [
+    {
+      id: 'title',
+      shotKey: null,
+      startMs: 0,
+      endMs: titleMs,
+      transitionIn: 'fade',
+      transitionOut: 'cut',
+      template: 'motion',
+      params: { kind: 'title', text: a.title.text.slice(0, 160), ...(a.title.subtitle ? { subtitle: a.title.subtitle.slice(0, 160) } : {}) },
+    } as RenderScene,
+  ];
+  a.scenes.forEach((s, i) => {
+    const last = i === a.scenes.length - 1;
+    const endMs = last ? Math.max(s.endMs + offsetMs, lastWordEnd) : s.endMs + offsetMs;
+    scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn: 'cut', transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
+  });
+  const durationMs = scenes[scenes.length - 1]!.endMs;
+  const words: RenderCaptionWord[] = a.words
+    .map((w) => ({ text: captionText(w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
+    .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
+    .sort((x, y) => x.startMs - y.startMs);
+  const spec = RenderSpec.parse({
+    version: RENDER_SPEC_VERSION,
+    fps: RENDER_LIMITS.fps,
+    width: a.width,
+    height: a.height,
+    durationMs,
+    transitionMs: TRANSITION_MS,
+    style: CARTOON_RENDER_STYLE,
+    scenes,
+    captions: { words, style: 'bold' },
+    audio: { narration: NARRATION_FILE },
+  });
+  const shotOf = new Map(a.shots.map((s) => [s.key, s]));
+  const cueScenes: CueScene[] = spec.scenes.map((s) => {
+    const shot = s.shotKey ? shotOf.get(s.shotKey) : undefined;
+    const purpose: ScenePurpose | null = s.id === 'title' ? 'title' : shot ? purposeFromBeat(shot.beatFunctions) : null;
+    return { id: s.id, startMs: s.startMs, endMs: s.endMs, purpose, mood: shot?.spec.mood ?? null, sectionKey: shot?.sectionKey ?? null };
+  });
+  return { spec, offsetMs, cueScenes, timelineWords: words.map((w) => ({ startMs: w.startMs, endMs: w.endMs })) };
+}

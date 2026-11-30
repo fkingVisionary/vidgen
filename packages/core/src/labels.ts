@@ -155,6 +155,7 @@ export const JOB_TYPE_LABELS: Record<JobType, string> = {
   VOICE: 'Voice / narration',
   VISUAL_PLAN: 'Visual plan (storyboard)',
   STORYBOARD_PREVIEW: 'Storyboard preview',
+  ANIMATION_RENDER: 'Animated render',
   VISUAL_GENERATION: 'Visual generation',
   INFOGRAPHIC: 'Infographics',
   EDIT: 'Edit (timeline)',

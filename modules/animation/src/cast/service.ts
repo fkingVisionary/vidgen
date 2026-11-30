@@ -11,7 +11,8 @@ import {
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { ImageReference, ImageResult, ProviderSet } from '@docengine/providers';
-import { keyoutWhite } from '@docengine/providers/vision';
+// The key-out alone (pure pixel work): the vision index would load onnxruntime, which the cast library never needs.
+import { keyoutWhite } from '@docengine/providers/keyout';
 import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 import { getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';

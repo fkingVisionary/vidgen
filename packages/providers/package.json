@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./contract": "./src/contract/index.ts",
-    "./vision": "./src/vision/index.ts"
+    "./vision": "./src/vision/index.ts",
+    "./keyout": "./src/vision/keyout.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

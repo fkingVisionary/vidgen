@@ -24,6 +24,7 @@ const NOT_DONE: Record<JobType, string> = {
   VOICE: 'No speech was synthesised (mock audio is a beep followed by silence).',
   VISUAL_PLAN: 'No storyboard was created.',
   STORYBOARD_PREVIEW: 'No storyboard preview was created.',
+  ANIMATION_RENDER: 'No animated video was rendered.',
   VISUAL_GENERATION: 'No imagery was generated (mock output is a labelled placeholder).',
   INFOGRAPHIC: 'No infographic was rendered.',
   EDIT: 'No timeline was assembled.',
@@ -100,6 +101,8 @@ const handlers: StageHandler[] = [
   textStage('VISUAL_PLAN', 'visual.storyboard'),
   // Runnable while the narration is reviewed: it calls no provider, so it never spends on a placeholder.
   { type: 'STORYBOARD_PREVIEW', mock: true, run: async () => mockResult('STORYBOARD_PREVIEW') },
+  // Calls no provider: an animated render needs the real choreographer (the API refuses one while this placeholder is registered).
+  { type: 'ANIMATION_RENDER', mock: true, run: async () => mockResult('ANIMATION_RENDER') },
   {
     type: 'VISUAL_GENERATION',
     mock: true,

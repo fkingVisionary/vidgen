@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -47,7 +48,19 @@ export interface RenderVideoResult {
   framesPerSecond: number;
 }
 
-const ENTRY = join(dirname(fileURLToPath(import.meta.url)), 'compositions', 'entry.ts');
+const LOCAL_ENTRY = join(dirname(fileURLToPath(import.meta.url)), 'compositions', 'entry.ts');
+
+/**
+ * The compositions' entry point (TypeScript source, bundled by Remotion's
+ * webpack): next to this file in the workspace; from the installed package
+ * when this file was itself bundled into another program (the API's dist),
+ * whose image ships packages/render/src. RENDER_ENTRY_POINT overrides both.
+ */
+export const renderEntryPoint = (): string => {
+  if (process.env.RENDER_ENTRY_POINT) return process.env.RENDER_ENTRY_POINT;
+  if (existsSync(LOCAL_ENTRY)) return LOCAL_ENTRY;
+  return fileURLToPath(import.meta.resolve('@docengine/render/entry'));
+};
 const TIMEOUT_MS = 120_000;
 
 let bundled: Promise<string> | null = null;
@@ -56,7 +69,7 @@ let bundled: Promise<string> | null = null;
 const getBundle = (): Promise<string> => {
   bundled ??= (async () => {
     const emptyPublic = await mkdtemp(join(tmpdir(), 'docengine-render-public-'));
-    return bundle({ entryPoint: ENTRY, publicDir: emptyPublic, onProgress: () => undefined });
+    return bundle({ entryPoint: renderEntryPoint(), publicDir: emptyPublic, onProgress: () => undefined });
   })().catch((err: unknown) => {
     bundled = null;
     throw err;

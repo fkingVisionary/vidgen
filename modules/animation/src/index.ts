@@ -3,8 +3,9 @@
  * versioned style guides and review notes that become rules (R5), the
  * per-channel cast library generated once and reused (R2), the licensed
  * music library with tone tags and the cue planner that scores a video
- * rather than covering it (R4). No render job here: that comes later and
- * reads this library.
+ * rather than covering it (R4). On it, the ANIMATION_RENDER job (Phase 1):
+ * an approved storyboard version choreographed (one AI call per section),
+ * staged, rendered, scored, mixed, checked and stored as an MP4.
  */
 export { libraryAssetKey, storeLibraryAsset, type StoreLibraryAsset } from './assets.ts';
 export { libraryCaller, type CallProvider } from './ledger.ts';
@@ -29,3 +30,33 @@ export { AudioMeasureError, measureAudio, parseLoudnorm, type AudioMeasurement }
 export { MAX_TRACK_BYTES, TrackImportError, eligibleTracks, importTrack, tagTrack, type MusicLibraryDeps, type TrackSource } from './music/library.ts';
 export { EMPORIUM_ARTIST, EMPORIUM_LICENCE, EMPORIUM_PAGE, EMPORIUM_TRACKS, emporiumAttribution, emporiumImport, listedMs, type EmporiumAlbum, type EmporiumTrack } from './music/emporium.ts';
 export { planMusicCues, purposeFromBeat, resolvePurposes, sceneTones, type CuePlan, type CuePlanOptions, type CueScene, type CueTrack, type CueWord } from './music/cues.ts';
+// The ANIMATION_RENDER job (Phase 1): choreographer, scene planning, render-spec assembly, render, mix and checks.
+export { ActorOutput, CameraOutput, ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, PopOutput, PropOutput, SceneOutput, ShapeOutput } from './stage/schemas.ts';
+export { needOfPath, spritePath, type CastIndex, type CastNeed, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './stage/types.ts';
+export {
+  DOCUMENT_PROP,
+  ILLUSTRATION_LABEL,
+  basisOfSubject,
+  castKeyOf,
+  characterNeedOf,
+  checkNewCast,
+  choreographed,
+  figureValue,
+  genericFigureOf,
+  mappedScene,
+  planScenes,
+  routeOf,
+  setNeedOf,
+  simpleStaging,
+  stageFromChoreography,
+  wordsOver,
+  type PlannedScene,
+  type SceneRoute,
+} from './stage/plan.ts';
+export { ensureMotion, finalizeStage, spritesOf, withoutMissing, type MotionFix } from './stage/motion.ts';
+export { CHOREOGRAPHY_PROMPT_VERSION, castBrief, choreographyPrompt, choreographySystemPrompt, shotBrief } from './stage/prompts.ts';
+export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, tileShots, type AssembledSpec, type SpecScene } from './stage/spec.ts';
+export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stage/inputs.ts';
+export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
+export { DEFAULT_ANIMATION_RENDER_CONFIG, createAnimationRenderStage, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';

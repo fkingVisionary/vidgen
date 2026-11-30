@@ -6,8 +6,8 @@ ARG NODE_VERSION=22.22.0
 
 # ── base ─────────────────────────────────────────────────────────────────────
 FROM node:${NODE_VERSION}-bookworm-slim AS base
-# openssl: required by Prisma's schema engine (`prisma migrate deploy`).
-# FFmpeg is NOT installed yet: it arrives with the real render provider.
+# openssl: required by Prisma's schema engine (`prisma migrate deploy`). FFmpeg and Chrome's libraries are added
+# in the runtime stage (the animated render).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
@@ -41,6 +41,13 @@ RUN pnpm build
 # ── runtime: production dependencies + build output only ─────────────────────
 FROM base AS runtime
 ENV NODE_ENV=production
+# The animated render (ANIMATION_RENDER): ffmpeg/ffprobe for the mix, mux and probe check; the shared libraries
+# Remotion's Chrome Headless Shell needs (software WebGL, no GPU); DejaVu, the fonts the render styles name.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+      libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libasound2 libxrandr2 libxkbcommon0 \
+      libxfixes3 libxcomposite1 libxdamage1 libpango-1.0-0 libcairo2 \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/package.json ./
 COPY --from=build /app/apps/api/package.json apps/api/
 COPY --from=build /app/packages/core/package.json packages/core/
@@ -62,6 +69,20 @@ COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/database/prisma packages/database/prisma
 COPY --from=build /app/packages/database/prisma.config.ts packages/database/
+# Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
+# them through @docengine/render/entry): the render package's and core's sources and their tsconfigs.
+COPY --from=build /app/tsconfig.base.json ./
+COPY --from=build /app/packages/core/src packages/core/src
+COPY --from=build /app/packages/core/tsconfig.json packages/core/
+COPY --from=build /app/packages/render/src packages/render/src
+COPY --from=build /app/packages/render/tsconfig.json packages/render/
+# Chrome Headless Shell, downloaded at build time (never at runtime) into /app/node_modules/.remotion, where
+# Remotion looks from the app's working directory (/app); a failed download fails the build. The bundler's webpack
+# cache (/app/node_modules/.cache) must be writable by the runtime user.
+RUN node --input-type=module -e "const r = await import('/app/packages/render/node_modules/@remotion/renderer/dist/esm/index.mjs'); await r.ensureBrowser();" \
+ && test -d /app/node_modules/.remotion \
+ && mkdir -p /app/node_modules/.cache \
+ && chown node:node /app/node_modules/.cache
 COPY scripts/release.sh scripts/
 USER node
 EXPOSE 3000

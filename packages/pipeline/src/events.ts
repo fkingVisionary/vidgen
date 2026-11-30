@@ -59,6 +59,10 @@ export const EVENT = {
   STORYBOARD_SUPERSEDED: 'STORYBOARD_SUPERSEDED',
   /** An earlier storyboard version was made current again, as a new version. */
   STORYBOARD_RESTORED: 'STORYBOARD_RESTORED',
+  /** A person confirmed an animated render of an approved storyboard version (its estimate and ceiling). */
+  ANIMATION_RENDER_REQUESTED: 'ANIMATION_RENDER_REQUESTED',
+  /** An animated render finished: its MP4 stored and its report written (or it failed). */
+  ANIMATION_RENDER_FINISHED: 'ANIMATION_RENDER_FINISHED',
   /** Reserved: a visual profile version made from the project's storyboard work (nothing makes one yet; the library's own changes belong to no project and are not logged here). */
   VISUAL_PROFILE_CREATED: 'VISUAL_PROFILE_CREATED',
   /** The editor chose the project's visual profile (follow its current version, pin one, or the library default), or changed the project's overrides of it. */

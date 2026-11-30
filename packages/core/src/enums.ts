@@ -58,6 +58,8 @@ export const JOB_TYPES = [
   'VISUAL_PLAN',
   /** Side job: a storyboard of part of the script, timed by a narration that is not the approved whole (see SIDE_JOBS). */
   'STORYBOARD_PREVIEW',
+  /** Side job: an approved storyboard version rendered as an animated MP4 (see ARTIFACT_SIDE_JOBS). */
+  'ANIMATION_RENDER',
   'VISUAL_GENERATION',
   'INFOGRAPHIC',
   'EDIT',

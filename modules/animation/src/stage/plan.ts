@@ -1,0 +1,708 @@
+import { createHash } from 'node:crypto';
+import {
+  CastCharacterSpec,
+  CastKey,
+  CastPropSpec,
+  CastSetSpec,
+  PoseKey,
+  RENDER_LIMITS,
+  RenderChartParams,
+  RenderDocumentParams,
+  RenderMapParams,
+  RenderMotionParams,
+  RenderStageParams,
+  RenderTimelineParams,
+  stageIssues,
+  type AnimationSceneSource,
+  type CastBasis,
+  type ContinuitySpec,
+  type RenderTemplate,
+  type StageActor,
+  type StageCameraKey,
+  type StagePop,
+  type StageProp,
+  type StageShape,
+  type VisualTreatment,
+} from '@docengine/core';
+import { isFictional, isReal } from '@docengine/storyboard';
+import { nameWordsIn } from '../cast/prompts.ts';
+import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
+import { spritePath, type CastIndex, type CastNeed, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
+
+/**
+ * Scene planning (pure): every storyboard shot becomes one scene of the
+ * render. Cartoon treatments are stage scenes, from the choreographer's
+ * output when it is valid and keeps every rule, else from a deterministic
+ * simple staging; maps, charts, timelines and text map to their templates
+ * in the cartoon style; documents and archival treatments are a stage scene
+ * with a cartoon document prop labelled "Illustration" unless a sourced
+ * image is attached. Rules code enforces whatever the model wrote:
+ *
+ * - known or requested cast only (requests are checked: a real person only
+ *   as a REAL_LABELLED generic figure that does not name them; nothing that
+ *   would put text into a sprite);
+ * - a real person appears only as a generic figure labelled by name;
+ * - fiction never interacts with real people (kept apart, never acting out
+ *   words while a real person is on stage);
+ * - an ABSENCE shot has no actors;
+ * - every time is a word id, resolved here to ms from the scene's start.
+ */
+
+/** How a treatment is rendered. */
+export type SceneRoute = 'stage' | 'document' | 'map' | 'chart' | 'timeline' | 'motion';
+
+const STAGE_TREATMENTS = new Set<VisualTreatment>(['CINEMATIC_RECONSTRUCTION', 'GENERATED_STILL', 'ENVIRONMENT', 'CHARACTER_VISUAL', 'PRODUCT_OBJECT', 'PORTRAIT', 'ABSTRACT_METAPHOR']);
+const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARCHIVAL_IMAGE', 'ARCHIVAL_VIDEO', 'NEWS_FOOTAGE', 'SCREEN_CAPTURE']);
+
+export function routeOf(treatment: VisualTreatment | null): SceneRoute {
+  if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
+  if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
+  if (treatment === 'MAP_ANIMATION') return 'map';
+  if (treatment === 'TIMELINE') return 'timeline';
+  if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
+  return 'motion';
+}
+
+/** Shots the choreographer stages (cartoon scenes and documents without a sourced image). */
+export const choreographed = (s: ShotInput) => {
+  const r = routeOf(s.treatment);
+  return r === 'stage' || (r === 'document' && !s.sourcedImage);
+};
+
+export const ILLUSTRATION_LABEL = 'Illustration';
+export const DOCUMENT_PROP = { key: 'illustrated-document', name: 'Illustrated document', description: 'an aged blank sheet of paper with curled corners and a red wax seal, completely blank, no writing, no letters, no marks' };
+const DEFAULT_SET_COLOUR = '#f2d9a6';
+const POP_COLOUR = '#ffd447';
+/** Words in a cast description that would put text into a sprite. */
+const TEXT_WORDS = /\b(text|texts|writing|written|words?|letters?|lettering|inscri\w*|label(?:led|ed)?|captions?|signs? (?:saying|reading)|reads?|says|titled|headline|logo|numbers?|digits?)\b|["“”]/i;
+
+export interface PlannedScene {
+  id: string;
+  shotKey: string | null;
+  /** On the narration clock (the title card: on its own, before it). */
+  startMs: number;
+  endMs: number;
+  template: RenderTemplate;
+  params: unknown;
+  source: AnimationSceneSource;
+  notes: string[];
+  /** Library items its sprites need. */
+  needs: CastNeed[];
+  /** A stage scene from the choreography keeps its simple staging, used when its own sprites cannot all be had. */
+  fallback: { params: RenderStageParams; needs: CastNeed[] } | null;
+  fallbackReasons: string[];
+}
+
+// ── Small helpers ────────────────────────────────────────────────────────────
+
+const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const hex = (v: string | null | undefined, fallback: string) => (v && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback);
+
+/** A cast key from free text ("Pieter Graanhout" → "pieter-graanhout"), with a short hash when it had to be cut. */
+export function castKeyOf(text: string, prefix = ''): string {
+  const words = text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  let key = [prefix, ...words].filter(Boolean).join('-');
+  if (key.length > 50) key = `${key.slice(0, 44).replace(/-+$/, '')}-${createHash('sha256').update(text).digest('hex').slice(0, 5)}`;
+  return CastKey.safeParse(key).success ? key : `item-${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+}
+
+/** The words heard over a shot: those whose middle lies inside it. */
+export function wordsOver(words: readonly StageWord[], shot: Pick<ShotInput, 'startMs' | 'endMs'>): StageWord[] {
+  return words.filter((w) => {
+    const mid = (w.startMs + w.endMs) / 2;
+    return mid >= shot.startMs && mid < shot.endMs;
+  });
+}
+
+/** Word id → its times from the scene's start (clamped into the scene). */
+class WordClock {
+  private readonly byId: Map<string, StageWord>;
+  constructor(
+    words: readonly StageWord[],
+    private readonly shot: Pick<ShotInput, 'startMs' | 'endMs'>,
+  ) {
+    this.byId = new Map(words.map((w) => [w.id, w]));
+  }
+  get sceneMs() {
+    return this.shot.endMs - this.shot.startMs;
+  }
+  private rel(ms: number) {
+    return Math.round(clamp(ms - this.shot.startMs, 0, this.sceneMs));
+  }
+  start(id: string | null | undefined): number | null {
+    const w = id ? this.byId.get(id) : undefined;
+    return w ? this.rel(w.startMs) : null;
+  }
+  end(id: string | null | undefined): number | null {
+    const w = id ? this.byId.get(id) : undefined;
+    return w ? this.rel(w.endMs) : null;
+  }
+}
+
+/** Times strictly ascending: a repeated time keeps the later entry. */
+function strictlyAscending<T extends { atMs: number }>(items: T[]): T[] {
+  const sorted = [...items].sort((a, b) => a.atMs - b.atMs);
+  const out: T[] = [];
+  for (const it of sorted) {
+    if (out.length && out[out.length - 1]!.atMs === it.atMs) out[out.length - 1] = it;
+    else out.push(it);
+  }
+  return out;
+}
+
+/** Talk ranges sorted, merged where they touch, empty ones dropped. */
+function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const sorted = ranges.filter(([s, e]) => e > s).sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push([r[0], r[1]]);
+  }
+  return out;
+}
+
+const cameraRoom = (zoom: number) => Math.max(0, 0.5 - 0.5 / zoom - 0.001);
+
+/** A camera key kept inside the set at its zoom. */
+function cameraKey(atMs: number, zoom: number, x: number, y: number, ease: StageCameraKey['ease']): StageCameraKey {
+  const z = round3(clamp(zoom, 1, 1.6));
+  const room = cameraRoom(z);
+  return { atMs, zoom: z, x: round3(clamp(x, -room, room)), y: round3(clamp(y, -room, room)), ease };
+}
+
+/** A slow push-in over the whole scene: the simple staging's camera. */
+const cameraPush = (sceneMs: number): StageCameraKey[] => [cameraKey(0, 1, 0, 0, 'snap'), cameraKey(sceneMs, 1.08, 0, 0, 'smooth')];
+
+/** The scene label a shot's overlays ask for (a fiction or reconstruction label), or "Illustration" for an unsourced document. */
+function sceneLabel(shot: ShotInput, document: boolean): string | undefined {
+  const overlay = shot.spec.overlays.find((o) => o.kind === 'FICTION_LABEL' || o.kind === 'RECONSTRUCTION_LABEL');
+  const text = overlay?.text.trim();
+  if (document) return text ? `${ILLUSTRATION_LABEL} · ${text}`.slice(0, 120) : ILLUSTRATION_LABEL;
+  return text ? text.slice(0, 120) : undefined;
+}
+
+// ── People: who is real, who is fiction ─────────────────────────────────────
+
+type Standing = 'real-person' | 'real-other' | 'fiction' | 'other';
+
+function standingOf(subject: ContinuitySpec | undefined, basis: CastBasis): Standing {
+  if (basis === 'REAL_LABELLED' || subject?.castKind === 'REAL_PERSON') return 'real-person';
+  if (subject && isReal(subject)) return 'real-other';
+  if (basis === 'FICTION' || (subject && isFictional(subject))) return 'fiction';
+  return 'other';
+}
+
+/** The basis a storyboard subject's cast character gets. */
+export function basisOfSubject(spec: ContinuitySpec): CastBasis {
+  if (spec.castKind === 'REAL_PERSON') return 'REAL_LABELLED';
+  if (isFictional(spec)) return 'FICTION';
+  if (spec.anonymous || spec.castKind === 'REAL_GROUP' || spec.castKind === 'REAL_ROLE') return 'GENERIC';
+  return 'RECONSTRUCTION';
+}
+
+/** A generic figure for a real person, built from the subject's period look, never naming them. */
+export function genericFigureOf(spec: ContinuitySpec): string {
+  const parts = [spec.approximateAge, spec.clothing, spec.era ? `of ${spec.era}` : null].filter((x): x is string => !!x?.trim());
+  let figure = parts.length ? `a period-generic figure, ${parts.join(', ')}` : 'a period-generic figure in plain period clothes';
+  const named = nameWordsIn(spec.name, figure);
+  for (const w of named) figure = figure.replace(new RegExp(`\\b${w}\\b`, 'gi'), '');
+  return figure.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+}
+
+/** The cast character a storyboard subject is played by (the simple staging's cast). */
+export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind: 'character' }> {
+  const basis = basisOfSubject(subject.spec);
+  const key = castKeyOf(subject.spec.name);
+  const look = [subject.spec.physicalDescription, subject.spec.clothing, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780) || subject.spec.name;
+  const description = TEXT_WORDS.test(look) ? look.replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim() || 'a figure in period clothes' : look;
+  return {
+    kind: 'character',
+    key,
+    spec: { key, name: subject.spec.name.slice(0, 120), description, role: (subject.spec.description || subject.spec.name).slice(0, 200), basis, ...(basis === 'REAL_LABELLED' ? { genericFigure: genericFigureOf(subject.spec) } : {}) },
+  };
+}
+
+/** The set a shot's environment is staged in (the simple staging's set). */
+export function setNeedOf(shot: ShotInput): Extract<CastNeed, { kind: 'set' }> {
+  const description = (shot.spec.environment.description || shot.spec.description || 'a simple room').replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim().slice(0, 600) || 'a simple room';
+  const key = castKeyOf(description.split(/[.;,]/)[0]!.split(' ').slice(0, 6).join(' '), 'set');
+  return { kind: 'set', key, spec: { key, name: description.slice(0, 120), description } };
+}
+
+// ── The simple staging (deterministic fallback) ─────────────────────────────
+
+/**
+ * Set + the shot's characters (up to three, real people as labelled generic
+ * figures; none on an ABSENCE shot) acting out the narration (talk bob) +
+ * a slow camera push. A document shot adds the blank document prop dropping
+ * onto the stage, labelled "Illustration".
+ */
+export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'>): { params: RenderStageParams; needs: CastNeed[] } {
+  const sceneMs = shot.endMs - shot.startMs;
+  const needs: CastNeed[] = [];
+  const known = (kind: 'characters' | 'sets' | 'props', key: string) => ctx.cast[kind].some((c) => c.key === key);
+  const set = setNeedOf(shot);
+  if (!known('sets', set.key)) needs.push(set);
+  const document = routeOf(shot.treatment) === 'document';
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
+  const people = absence
+    ? []
+    : shot.subjects
+        .map((x) => ({ detail: x.detail, subject: subjects.get(x.subjectKey) }))
+        .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND')
+        .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1))
+        .slice(0, 3);
+  const words = wordsOver(ctx.words, shot);
+  const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
+  const anyReal = people.some((p) => standingOf(p.subject.spec, basisOfSubject(p.subject.spec)).startsWith('real'));
+  const actors: StageActor[] = people.map((p, i) => {
+    const need = characterNeedOf(p.subject);
+    if (!known('characters', need.key) && !needs.some((n) => n.kind === 'character' && n.key === need.key)) needs.push(need);
+    const standing = standingOf(p.subject.spec, need.spec.basis);
+    const n = people.length;
+    // Fiction stands apart from real people and does not act out words beside them.
+    const talks = i === 0 && !(standing === 'fiction' && anyReal);
+    return {
+      id: `a${i + 1}`,
+      poses: [{ atMs: 0, sprite: spritePath.base(need.key) }],
+      // Fiction beside a real person stands at the far edge (it only observes or stands near).
+      x: round3(standing === 'fiction' && anyReal ? 0.88 : document ? 0.22 + i * 0.12 : anyReal ? 0.15 + (0.45 * (i + 1)) / (n + 1) : (i + 1) / (n + 1)),
+      y: 0.96,
+      height: 0.62,
+      enter: { atMs: 0, from: i % 2 === 0 ? 'left' : 'right' },
+      flip: i % 2 === 1,
+      hops: [],
+      talk: talks ? mergeRanges(speaking.map(([s, e]) => [s, e])) : [],
+      zIndex: 10 + i,
+      ...(standing === 'real-person' ? { label: need.spec.name.slice(0, 60) } : {}),
+    };
+  });
+  const props: StageProp[] = [];
+  if (document) {
+    if (!known('props', DOCUMENT_PROP.key)) needs.push({ kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
+    const land = Math.min(sceneMs, 700);
+    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.55, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: land, x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 20 });
+  }
+  const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const params: RenderStageParams = {
+    set: { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR },
+    actors,
+    props,
+    pops: [],
+    shapes: [],
+    camera: { keys: cameraPush(sceneMs) },
+    effects: [],
+    ...(label ? { label } : {}),
+  };
+  return { params, needs };
+}
+
+// ── The choreography → stage params ─────────────────────────────────────────
+
+interface RequestedCast {
+  characters: Map<string, Extract<CastNeed, { kind: 'character' }>>;
+  poses: Map<string, Extract<CastNeed, { kind: 'pose' }>>;
+  props: Map<string, Extract<CastNeed, { kind: 'prop' }>>;
+  sets: Map<string, Extract<CastNeed, { kind: 'set' }>>;
+}
+
+/** The new cast items a choreography asks for, checked; refused ones are noted (their elements are then dropped). */
+export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast'>, notes: string[]): RequestedCast {
+  const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map() };
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
+  for (const c of out.characters) {
+    if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
+    const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
+    const problem = characterProblem(c, subject?.spec);
+    if (problem) {
+      refuse(`character "${c.key}"`, problem);
+      continue;
+    }
+    const spec = { key: c.key, name: c.name, description: c.description, role: c.role, basis: c.basis, ...(c.basis === 'REAL_LABELLED' ? { genericFigure: c.genericFigure! } : {}) };
+    req.characters.set(c.key, { kind: 'character', key: c.key, spec });
+  }
+  const characterKnown = (key: string) => ctx.cast.characters.some((x) => x.key === key) || req.characters.has(key);
+  for (const p of out.poses) {
+    if (!PoseKey.safeParse(p.pose).success || p.pose === 'neutral' || p.pose === 'base') {
+      if (p.pose !== 'neutral') refuse(`pose "${p.character}/${p.pose}"`, 'not a pose key');
+      continue;
+    }
+    if (!characterKnown(p.character)) {
+      refuse(`pose "${p.character}/${p.pose}"`, `no character "${p.character}"`);
+      continue;
+    }
+    if (ctx.cast.characters.find((x) => x.key === p.character)?.poses.includes(p.pose)) continue;
+    if (p.description && TEXT_WORDS.test(p.description)) {
+      refuse(`pose "${p.character}/${p.pose}"`, 'its description would put text into the sprite');
+      continue;
+    }
+    req.poses.set(`${p.character}/${p.pose}`, { kind: 'pose', key: `${p.character}/${p.pose}`, character: p.character, pose: p.pose, description: p.description });
+  }
+  for (const [list, kind] of [
+    [out.props, 'props'],
+    [out.sets, 'sets'],
+  ] as const) {
+    for (const item of list) {
+      if (ctx.cast[kind].some((x) => x.key === item.key)) continue;
+      const parsed = (kind === 'props' ? CastPropSpec : CastSetSpec).safeParse(item);
+      if (!parsed.success) {
+        refuse(`${kind === 'props' ? 'prop' : 'set'} "${item.key}"`, parsed.error.issues[0]?.message ?? 'invalid');
+        continue;
+      }
+      if (TEXT_WORDS.test(item.description)) {
+        refuse(`${kind === 'props' ? 'prop' : 'set'} "${item.key}"`, 'its description would put text into the picture (text is added in the edit, never painted)');
+        continue;
+      }
+      if (kind === 'props') req.props.set(item.key, { kind: 'prop', key: item.key, spec: parsed.data });
+      else req.sets.set(item.key, { kind: 'set', key: item.key, spec: parsed.data });
+    }
+  }
+  return req;
+}
+
+/** Why a requested character may not be made (null: it may). */
+function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undefined): string | null {
+  const parsed = CastCharacterSpec.safeParse({ ...c, genericFigure: c.genericFigure ?? undefined });
+  if (!parsed.success) return parsed.error.issues[0]?.message ?? 'invalid';
+  if (subject?.castKind === 'REAL_PERSON' && c.basis !== 'REAL_LABELLED') return `${subject.name} is a real person: only a REAL_LABELLED generic figure, never a likeness`;
+  if (c.basis === 'REAL_LABELLED') {
+    const named = nameWordsIn(c.name, c.genericFigure ?? '');
+    if (named.length) return `the generic figure names the person (${named.join(', ')})`;
+  }
+  if (subject && isFictional(subject) && c.basis !== 'FICTION') return `${subject.name} is fiction: its character is FICTION`;
+  if (TEXT_WORDS.test(c.description) || TEXT_WORDS.test(c.genericFigure ?? '')) return 'its description would put text into the sprite';
+  return null;
+}
+
+/**
+ * One scene of a choreography as stage params, or the reasons it cannot be
+ * used. Elements that reference unknown cast, poses or words are dropped and
+ * noted; rules are enforced; the result is validated against the stage's
+ * schema and stageIssues().
+ */
+export function stageFromChoreography(
+  scene: SceneOutput,
+  shot: ShotInput,
+  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'>,
+  requested: RequestedCast,
+): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[] } | { ok: false; reasons: string[]; notes: string[] } {
+  const notes: string[] = [];
+  const needs = new Map<string, CastNeed>();
+  const clock = new WordClock(ctx.words, shot);
+  const sceneMs = clock.sceneMs;
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const indexChar = (key: string) => ctx.cast.characters.find((c) => c.key === key);
+  const at = (id: string, what: string): number | null => {
+    const t = clock.start(id);
+    if (t === null) notes.push(`${what}: word "${id}" is not heard over ${shot.key}; dropped`);
+    return t;
+  };
+
+  // The set.
+  let background: string | undefined;
+  if (scene.set) {
+    if (ctx.cast.sets.some((s) => s.key === scene.set)) background = spritePath.set(scene.set);
+    else if (requested.sets.has(scene.set)) {
+      background = spritePath.set(scene.set);
+      needs.set(`set:${scene.set}`, requested.sets.get(scene.set)!);
+    } else notes.push(`set "${scene.set}" is neither in the library nor a checked request: a plain colour instead`);
+  }
+
+  // Actors.
+  const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
+  if (absence && scene.actors.length) notes.push(`${shot.key} is an ABSENCE shot: its ${scene.actors.length} actor(s) were removed (no people)`);
+  const placed: { actor: StageActor; standing: Standing }[] = [];
+  for (const [i, a] of (absence ? [] : scene.actors).entries()) {
+    const known = indexChar(a.character);
+    const req = requested.characters.get(a.character);
+    if (!known && !req) {
+      notes.push(`actor "${a.id}": no character "${a.character}" in the library or the checked requests; dropped`);
+      continue;
+    }
+    const name = known?.name ?? req!.spec.name;
+    const basis = known?.basis ?? req!.spec.basis;
+    const subject = a.subjectKey ? subjects.get(a.subjectKey)?.spec : undefined;
+    const standing = standingOf(subject, basis);
+    if (standing === 'real-person' && basis !== 'REAL_LABELLED') {
+      notes.push(`actor "${a.id}": ${subject?.name ?? name} is a real person, played only by a labelled generic figure (REAL_LABELLED); dropped`);
+      continue;
+    }
+    if (req) needs.set(`character:${a.character}`, req);
+    const poses = [{ atMs: 0, sprite: spritePath.base(a.character) }];
+    for (const p of a.poses) {
+      const t = at(p.at, `actor "${a.id}" pose ${p.pose}`);
+      if (t === null) continue;
+      const has = p.pose === 'neutral' || known?.poses.includes(p.pose);
+      const asked = requested.poses.get(`${a.character}/${p.pose}`);
+      if (!has && !asked) {
+        notes.push(`actor "${a.id}": pose "${p.pose}" is neither in the library nor a checked request; dropped`);
+        continue;
+      }
+      if (asked) needs.set(`pose:${asked.key}`, asked);
+      poses.push({ atMs: t, sprite: spritePath.pose(a.character, p.pose) });
+    }
+    const enter = clock.start(a.enter.at) ?? 0;
+    const exitAt = a.exit ? clock.start(a.exit.at) : null;
+    const talk = mergeRanges(
+      a.talk.flatMap((r): [number, number][] => {
+        const s = clock.start(r.from);
+        const e = clock.end(r.to);
+        return s === null || e === null ? [] : [[s, e]];
+      }),
+    );
+    const hops = [...new Set(a.hops.map((h) => clock.start(h)).filter((t): t is number => t !== null))].sort((x, y) => x - y);
+    const label = standing === 'real-person' ? name.slice(0, 60) : known?.nameLabel ? name.slice(0, 60) : undefined;
+    placed.push({
+      standing,
+      actor: {
+        id: `a${i + 1}`,
+        poses: strictlyAscending(poses).slice(0, RENDER_LIMITS.stage.maxPoses),
+        x: round3(clamp(a.x, 0.05, 0.95)),
+        y: 0.96,
+        height: round3(clamp(a.height, 0.25, 0.9)),
+        enter: { atMs: enter, from: a.enter.from },
+        ...(a.exit && exitAt !== null && exitAt > enter ? { exit: { atMs: exitAt, to: a.exit.to } } : {}),
+        ...(a.flip ? { flip: true } : {}),
+        hops: hops.slice(0, RENDER_LIMITS.stage.maxKeys),
+        talk: talk.slice(0, RENDER_LIMITS.stage.maxKeys),
+        zIndex: 10 + i,
+        ...(label ? { label } : {}),
+      },
+    });
+  }
+  // Fiction never interacts with real people: kept apart, and not acting out words beside them.
+  const reals = placed.filter((p) => p.standing.startsWith('real'));
+  if (reals.length) {
+    for (const f of placed.filter((p) => p.standing === 'fiction')) {
+      const near = reals.find((r) => Math.abs(r.actor.x - f.actor.x) < 0.3);
+      if (near) {
+        f.actor.x = near.actor.x < 0.5 ? 0.85 : 0.15;
+        notes.push(`actor "${f.actor.id}" (fiction) moved away from a real person: fiction only observes or stands near`);
+      }
+      if (f.actor.talk.length) {
+        f.actor.talk = [];
+        notes.push(`actor "${f.actor.id}" (fiction) does not act out words while a real person is on stage`);
+      }
+    }
+  }
+
+  // Props.
+  const props: StageProp[] = [];
+  for (const [i, p] of scene.props.entries()) {
+    const known = ctx.cast.props.some((x) => x.key === p.prop);
+    const req = requested.props.get(p.prop);
+    if (!known && !req) {
+      notes.push(`prop "${p.id}": no prop "${p.prop}" in the library or the checked requests; dropped`);
+      continue;
+    }
+    const off = RENDER_LIMITS.stage.offFrame;
+    const keys = strictlyAscending(
+      p.keys.flatMap((k) => {
+        const t = at(k.at, `prop "${p.id}" key`);
+        return t === null ? [] : [{ atMs: t, x: round3(clamp(k.x, -off, 1 + off)), y: round3(clamp(k.y, -off, 1 + off)), rotation: Math.round(clamp(k.rotation, -720, 720)) }];
+      }),
+    );
+    if (!keys.length) {
+      notes.push(`prop "${p.id}": none of its keys is on a heard word; dropped`);
+      continue;
+    }
+    if (req) needs.set(`prop:${p.prop}`, req);
+    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height: round3(clamp(p.height, 0.03, 0.8)), keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i });
+  }
+
+  // Pops (comic text is drawn by the renderer, never painted into a sprite).
+  const pops: StagePop[] = [];
+  for (const p of scene.pops) {
+    const t = at(p.at, `pop "${p.text}"`);
+    if (t === null) continue;
+    const until = p.until ? clock.end(p.until) : null;
+    pops.push({
+      atMs: t,
+      ...(until !== null && until > t ? { untilMs: until } : {}),
+      x: round3(clamp(p.x, 0.05, 0.95)),
+      y: round3(clamp(p.y, 0.05, 0.95)),
+      text: p.text,
+      size: Math.round(clamp(p.size, 40, 240)),
+      colour: hex(p.colour, POP_COLOUR),
+      rotation: Math.round(clamp(p.rotation, -30, 30)),
+    });
+  }
+
+  // Shapes.
+  const shapes: StageShape[] = scene.shapes.map((s, i) => {
+    const appear = s.at ? (clock.start(s.at) ?? 0) : 0;
+    const until = s.until ? clock.end(s.until) : null;
+    return {
+      id: `s${i + 1}`,
+      kind: s.kind,
+      x: round3(clamp(s.x, -0.2, 1.2)),
+      y: round3(clamp(s.y, -0.2, 1.2)),
+      w: round3(clamp(s.w, 0, 1)),
+      h: round3(clamp(s.h, 0, 1)),
+      ...(s.fill ? { fill: hex(s.fill, '#ffffff') } : {}),
+      atMs: appear,
+      ...(until !== null && until > appear ? { untilMs: until } : {}),
+      rotationKeys: [],
+      zIndex: 5 + i,
+    };
+  });
+
+  // Camera: a still start, then the beats on their words.
+  const beats = scene.camera.flatMap((c) => {
+    const t = at(c.at, 'camera beat');
+    return t === null || t === 0 ? [] : [cameraKey(t, c.zoom, c.x, c.y, c.ease)];
+  });
+  const first = scene.camera.find((c) => clock.start(c.at) === 0);
+  const keys = strictlyAscending([first ? cameraKey(0, first.zoom, first.x, first.y, 'snap') : cameraKey(0, 1, 0, 0, 'snap'), ...beats]).slice(0, RENDER_LIMITS.stage.maxKeys);
+
+  const document = routeOf(shot.treatment) === 'document';
+  if (document && !props.length) {
+    if (!ctx.cast.props.some((x) => x.key === DOCUMENT_PROP.key)) needs.set(`prop:${DOCUMENT_PROP.key}`, { kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
+    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.55, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
+    notes.push('a document shot: the blank cartoon document prop added');
+  }
+  const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const params = {
+    set: { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR) },
+    actors: placed.map((p) => p.actor),
+    props,
+    pops: pops.slice(0, RENDER_LIMITS.stage.maxPops),
+    shapes,
+    camera: { keys },
+    effects: [],
+    ...(label ? { label } : {}),
+  };
+  const parsed = RenderStageParams.safeParse(params);
+  if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
+  const issues = stageIssues(parsed.data, sceneMs);
+  if (issues.length) return { ok: false, reasons: issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
+  const meaningful = parsed.data.actors.length + parsed.data.props.length + parsed.data.pops.length + parsed.data.shapes.length;
+  if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
+  return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
+}
+
+// ── Mapped templates ─────────────────────────────────────────────────────────
+
+const NUMBER = /-?\d[\d,.]*/;
+
+/** A figure as written in a claim ("3,000 guilders", "1.5 million") → a number, or null. */
+export function figureValue(figure: string | null): number | null {
+  if (!figure) return null;
+  const m = NUMBER.exec(figure.replace(/(\d),(\d{3})/g, '$1$2'));
+  if (!m) return null;
+  let v = Number(m[0].replace(/,/g, ''));
+  if (!Number.isFinite(v)) return null;
+  if (/\bmillion\b/i.test(figure)) v *= 1e6;
+  else if (/\bthousand\b/i.test(figure)) v *= 1e3;
+  return v;
+}
+
+/** The illustrative boom-and-bust shape a chart without verified data shows (labelled so). */
+const ILLUSTRATIVE_POINTS = [
+  { x: '1', y: 1 },
+  { x: '2', y: 1.4 },
+  { x: '3', y: 2.6 },
+  { x: '4', y: 6 },
+  { x: '5', y: 9 },
+  { x: '6', y: 2 },
+  { x: '7', y: 1.1 },
+];
+
+/** A non-stage treatment's template params (null: it cannot be drawn from the shot's data; stage it instead). */
+export function mappedScene(shot: ShotInput, words: readonly StageWord[], route: Exclude<SceneRoute, 'stage'>): { template: RenderTemplate; params: unknown; notes: string[] } | null {
+  const data = shot.spec.dataSpec;
+  const title = (data?.title || shot.beatTitle || shot.spec.purpose || 'Untitled').slice(0, 120);
+  const notes: string[] = [];
+  if (route === 'document') {
+    if (!shot.sourcedImage) return null;
+    const p = RenderDocumentParams.safeParse({ image: shot.sourcedImage, label: 'Source document', regions: [{ x: 0.1, y: 0.1, w: 0.8, h: 0.8 }] });
+    return p.success ? { template: 'document', params: p.data, notes } : null;
+  }
+  if (route === 'map') {
+    const places = [...new Set((data?.items ?? []).map((i) => i.place).filter((p): p is string => !!p))].slice(0, 8);
+    if (!places.length) return null;
+    // Places in the order the shot names them, spread across the paper: a schematic, never an invented coastline.
+    const p = RenderMapParams.safeParse({
+      places: places.map((name, i) => ({ name: name.slice(0, 60), x: round3(places.length === 1 ? 0.5 : 0.15 + (0.7 * i) / (places.length - 1)), y: round3(0.45 + (i % 2 ? 0.12 : -0.08)), ...(i === 0 ? { focus: true } : {}) })),
+      title,
+      note: 'Schematic: places in the order named, not to scale',
+    });
+    return p.success ? { template: 'map', params: p.data, notes } : null;
+  }
+  if (route === 'timeline') {
+    const events = (data?.items ?? []).filter((i) => i.date).map((i) => ({ date: i.date!.slice(0, 40), label: i.label.slice(0, 100) })).slice(0, 12);
+    if (!events.length) return null;
+    const p = RenderTimelineParams.safeParse({ events, title });
+    return p.success ? { template: 'timeline', params: p.data, notes } : null;
+  }
+  if (route === 'chart') {
+    const items = (data?.items ?? []).map((i) => ({ label: i.label, value: figureValue(i.figure), claimKey: i.claimKey })).filter((i): i is { label: string; value: number; claimKey: string } => i.value !== null);
+    const params =
+      items.length >= 2
+        ? { kind: 'bar' as const, title, series: { label: title.slice(0, 80), points: items.slice(0, 40).map((i) => ({ x: i.label.slice(0, 30), y: i.value })) }, illustrative: false, sourceNote: `Source: research claims ${[...new Set(items.map((i) => i.claimKey))].join(', ')}`.slice(0, 200) }
+        : { kind: 'line' as const, title, series: { label: title.slice(0, 80), points: ILLUSTRATIVE_POINTS }, illustrative: true, label: 'Illustrative shape, not data' };
+    if (params.illustrative) notes.push('no verified figures in the shot: an illustrative shape, labelled so');
+    const p = RenderChartParams.safeParse(params);
+    return p.success ? { template: 'chart', params: p.data, notes } : null;
+  }
+  // motion: TEXT_ON_SCREEN, MOTION_GRAPHIC, TRANSITION.
+  const quote = shot.spec.overlays.find((o) => o.kind === 'QUOTE' || o.kind === 'CAPTION' || o.kind === 'DATE_STAMP' || o.kind === 'LOCATION_STAMP');
+  const spoken = wordsOver(words, shot).map((w) => w.text.replace(/\[[^\]]*\]/g, '').trim()).filter(Boolean).join(' ');
+  const text = (quote?.text || (shot.treatment === 'TEXT_ON_SCREEN' ? spoken : '') || data?.title || shot.beatTitle || shot.spec.purpose || spoken || title).slice(0, 160);
+  const kind = shot.treatment === 'TRANSITION' ? 'chapter' : 'kinetic';
+  const p = RenderMotionParams.safeParse({ kind, text: text || title, ...(kind === 'chapter' && shot.beatTitle ? { subtitle: shot.beatTitle.slice(0, 160) } : {}) });
+  return p.success ? { template: 'motion', params: p.data, notes } : null;
+}
+
+// ── Every shot ───────────────────────────────────────────────────────────────
+
+/**
+ * The scenes of the render, one per shot, from the choreography outputs
+ * (several calls' worth; null where a section's call could not be made).
+ */
+export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[]): { scenes: PlannedScene[]; notes: string[] } {
+  const notes: string[] = [];
+  const merged: ChoreographyOutput = { scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } };
+  for (const o of outputs) {
+    if (!o) continue;
+    merged.scenes.push(...o.scenes);
+    merged.newCast.characters.push(...o.newCast.characters);
+    merged.newCast.poses.push(...o.newCast.poses);
+    merged.newCast.props.push(...o.newCast.props);
+    merged.newCast.sets.push(...o.newCast.sets);
+  }
+  const requested = checkNewCast(merged.newCast, ctx, notes);
+  const scenes: PlannedScene[] = [];
+  for (const shot of ctx.shots) {
+    const route = routeOf(shot.treatment);
+    const base = { id: shot.key, shotKey: shot.key, startMs: shot.startMs, endMs: shot.endMs };
+    if (route !== 'stage' && !(route === 'document' && !shot.sourcedImage)) {
+      const m = mappedScene(shot, ctx.words, route);
+      if (m) {
+        scenes.push({ ...base, template: m.template, params: m.params, source: 'mapped', notes: m.notes, needs: [], fallback: null, fallbackReasons: [] });
+        continue;
+      }
+    }
+    const simple = simpleStaging(shot, ctx);
+    const choreo = merged.scenes.find((s) => s.shotKey === shot.key);
+    if (!choreo) {
+      const why = route === 'stage' || route === 'document' ? 'the choreographer gave no scene for it' : `its ${shot.treatment} data could not be drawn`;
+      scenes.push({ ...base, template: 'stage', params: simple.params, source: 'fallback', notes: [], needs: simple.needs, fallback: null, fallbackReasons: [why] });
+      continue;
+    }
+    const r = stageFromChoreography(choreo, shot, ctx, requested);
+    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: simple, fallbackReasons: [] });
+    else scenes.push({ ...base, template: 'stage', params: simple.params, source: 'fallback', notes: r.notes, needs: simple.needs, fallback: null, fallbackReasons: r.reasons });
+  }
+  return { scenes, notes };
+}

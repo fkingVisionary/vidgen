@@ -72,12 +72,21 @@ enum JobType {
   VISUAL_PLAN
   /// Side job: a storyboard of the narrated part of the script, before or after the VOICE gate.
   STORYBOARD_PREVIEW
+  /// Side job: an approved storyboard version rendered as an animated MP4 (never moves the project).
+  ANIMATION_RENDER
   VISUAL_GENERATION
   INFOGRAPHIC
   EDIT
   RENDER
   QA
   PUBLISH
+}
+
+enum AnimationRenderStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
 }
 
 enum JobStatus {
@@ -639,6 +648,7 @@ model Project {
   timelines            Timeline[]
   renders              Render[]
   qaReports            QaReport[]
+  animationRenders     AnimationRender[]
 
   @@index([status])
   @@index([channelId])
@@ -720,6 +730,7 @@ model Job {
   scripts           Script[]
   voiceGenerations  VoiceGeneration[]
   storyboards       Storyboard[]
+  animationRenders  AnimationRender[]
 
   @@index([status, runAfter])
   @@index([projectId, type, status])
@@ -850,9 +861,9 @@ model MediaAsset {
   metadata          Json      @default("{}")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  project          Project?         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  channel          Channel?         @relation(fields: [channelId], references: [id], onDelete: Restrict)
-  languageVersion  LanguageVersion? @relation(fields: [languageVersionId], references: [id], onDelete: Cascade)
+  project          Project?          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  channel          Channel?          @relation(fields: [channelId], references: [id], onDelete: Restrict)
+  languageVersion  LanguageVersion?  @relation(fields: [languageVersionId], references: [id], onDelete: Cascade)
   narration        SceneNarration?
   voiceGeneration  VoiceGeneration?
   voiceAssembly    VoiceAssembly?
@@ -860,16 +871,17 @@ model MediaAsset {
   producedBy       ProviderCall[]
   infographics     Infographic[]
   renderOutputs    Render[]
-  castBases        CastCharacter[]  @relation("CastCharacterBase")
-  castOriginals    CastCharacter[]  @relation("CastCharacterOriginal")
-  poseSprites      CastPose[]       @relation("CastPoseSprite")
-  poseOriginals    CastPose[]       @relation("CastPoseOriginal")
-  poseReferences   CastPose[]       @relation("CastPoseReference")
-  propSprites      CastProp[]       @relation("CastPropSprite")
-  propOriginals    CastProp[]       @relation("CastPropOriginal")
-  setImages        CastSet[]        @relation("CastSetImage")
-  setOriginals     CastSet[]        @relation("CastSetOriginal")
+  castBases        CastCharacter[]   @relation("CastCharacterBase")
+  castOriginals    CastCharacter[]   @relation("CastCharacterOriginal")
+  poseSprites      CastPose[]        @relation("CastPoseSprite")
+  poseOriginals    CastPose[]        @relation("CastPoseOriginal")
+  poseReferences   CastPose[]        @relation("CastPoseReference")
+  propSprites      CastProp[]        @relation("CastPropSprite")
+  propOriginals    CastProp[]        @relation("CastPropOriginal")
+  setImages        CastSet[]         @relation("CastSetImage")
+  setOriginals     CastSet[]         @relation("CastSetOriginal")
   musicTrack       MusicTrack?
+  animationRenders AnimationRender[]
 
   @@index([projectId, kind])
   @@index([channelId, kind])
@@ -1750,11 +1762,12 @@ model VoiceAssembly {
   createdBy       String?        @map("created_by")
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  run         VoiceRun     @relation(fields: [runId], references: [id], onDelete: Cascade)
-  profile     VoiceProfile @relation(fields: [profileId], references: [id], onDelete: Restrict)
-  audioAsset  MediaAsset?  @relation(fields: [audioAssetId], references: [id], onDelete: SetNull)
-  approvals   Approval[]
-  storyboards Storyboard[]
+  run              VoiceRun          @relation(fields: [runId], references: [id], onDelete: Cascade)
+  profile          VoiceProfile      @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  audioAsset       MediaAsset?       @relation(fields: [audioAssetId], references: [id], onDelete: SetNull)
+  approvals        Approval[]
+  storyboards      Storyboard[]
+  animationRenders AnimationRender[]
 
   @@unique([runId, version])
   @@map("voice_assemblies")
@@ -1843,22 +1856,23 @@ model Storyboard {
   createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  project         Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  script          Script               @relation(fields: [scriptId], references: [id], onDelete: Cascade)
-  story           StoryArchitecture?   @relation(fields: [storyId], references: [id], onDelete: SetNull)
-  languageVersion LanguageVersion?     @relation(fields: [languageVersionId], references: [id], onDelete: SetNull)
-  voiceRun        VoiceRun?            @relation(fields: [voiceRunId], references: [id], onDelete: SetNull)
-  voiceAssembly   VoiceAssembly?       @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
-  visualProfile   VisualProfile?       @relation(fields: [visualProfileId], references: [id], onDelete: Restrict)
-  revisionOf      Storyboard?          @relation("StoryboardRevisions", fields: [revisionOfId], references: [id], onDelete: SetNull)
-  revisions       Storyboard[]         @relation("StoryboardRevisions")
-  job             Job?                 @relation(fields: [jobId], references: [id], onDelete: SetNull)
-  beats           VisualBeat[]
-  shots           Shot[]
-  continuity      ContinuitySubject[]
-  decisions       StoryboardDecision[]
-  approvals       Approval[]
-  timelines       Timeline[]
+  project          Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  script           Script               @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+  story            StoryArchitecture?   @relation(fields: [storyId], references: [id], onDelete: SetNull)
+  languageVersion  LanguageVersion?     @relation(fields: [languageVersionId], references: [id], onDelete: SetNull)
+  voiceRun         VoiceRun?            @relation(fields: [voiceRunId], references: [id], onDelete: SetNull)
+  voiceAssembly    VoiceAssembly?       @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
+  visualProfile    VisualProfile?       @relation(fields: [visualProfileId], references: [id], onDelete: Restrict)
+  revisionOf       Storyboard?          @relation("StoryboardRevisions", fields: [revisionOfId], references: [id], onDelete: SetNull)
+  revisions        Storyboard[]         @relation("StoryboardRevisions")
+  job              Job?                 @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  beats            VisualBeat[]
+  shots            Shot[]
+  continuity       ContinuitySubject[]
+  decisions        StoryboardDecision[]
+  approvals        Approval[]
+  animationRenders AnimationRender[]
+  timelines        Timeline[]
 
   @@unique([projectId, version])
   @@index([projectId, status])
@@ -2573,4 +2587,53 @@ model MusicTrack {
 
   @@index([enabled])
   @@map("music_tracks")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Animated renders (Animation Engine Phase 1): an approved storyboard version
+// rendered as a cut-out cartoon MP4 by the ANIMATION_RENDER side job
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One animated render of an approved storyboard version. Created QUEUED with its job; the job fills the render spec
+/// (the edit manifest), the report (scenes by template, fallbacks, new cast, music cues and attributions, the
+/// measured levels, the still check, the ffprobe check, render fps, costs) and the MP4 media asset (VIDEO_CLIP).
+model AnimationRender {
+  id                String                @id @default(uuid(7)) @db.Uuid
+  projectId         String                @map("project_id") @db.Uuid
+  storyboardId      String                @map("storyboard_id") @db.Uuid
+  storyboardVersion Int                   @map("storyboard_version")
+  /// The narration the storyboard is timed on (its pinned assembly).
+  voiceAssemblyId   String?               @map("voice_assembly_id") @db.Uuid
+  status            AnimationRenderStatus @default(QUEUED)
+  /// The job that runs it (a retry's job replaces it).
+  jobId             String?               @map("job_id") @db.Uuid
+  /// RenderSpec as rendered.
+  spec              Json?
+  /// AnimationRenderReport.
+  report            Json?
+  /// The finished MP4.
+  assetId           String?               @map("asset_id") @db.Uuid
+  /// The server's estimate the request confirmed, and the ceiling it gave.
+  estimatedCostUsd  Decimal?              @map("estimated_cost_usd") @db.Decimal(14, 6)
+  maxCostUsd        Decimal               @map("max_cost_usd") @db.Decimal(14, 6)
+  /// Recorded spend of its jobs (AI calls and images), when it finished.
+  costUsd           Decimal?              @map("cost_usd") @db.Decimal(14, 6)
+  /// The automatic checks all passed (null until it finished).
+  checksPassed      Boolean?              @map("checks_passed")
+  error             String?
+  createdBy         String?               @map("created_by")
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  startedAt         DateTime?             @map("started_at") @db.Timestamptz(3)
+  finishedAt        DateTime?             @map("finished_at") @db.Timestamptz(3)
+  updatedAt         DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  storyboard    Storyboard     @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
+  voiceAssembly VoiceAssembly? @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
+  job           Job?           @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  asset         MediaAsset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([storyboardId])
+  @@map("animation_renders")
 }

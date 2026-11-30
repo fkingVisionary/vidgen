@@ -178,8 +178,17 @@ export const SIDE_JOBS: Readonly<Partial<Record<JobType, readonly ProjectStatus[
   STORYBOARD_PREVIEW: ['VOICE_REVIEW', 'VOICE_COMPLETE'],
 };
 
+/**
+ * Side jobs allowed by an artifact rather than by the project's status: an
+ * ANIMATION_RENDER runs whenever the project has an APPROVED storyboard
+ * version (checked by its service), whatever the status — even FAILED, since
+ * it never moves the project. Not listed in `getAvailableActions().sideJobs`
+ * (which needs only the status to answer).
+ */
+export const ARTIFACT_SIDE_JOBS: readonly JobType[] = ['ANIMATION_RENDER'];
+
 export function isSideJob(type: JobType): boolean {
-  return SIDE_JOBS[type] !== undefined;
+  return SIDE_JOBS[type] !== undefined || ARTIFACT_SIDE_JOBS.includes(type);
 }
 
 // ---------------------------------------------------------------------------
@@ -312,6 +321,7 @@ export type EnqueueResolution =
 
 /** Can a job of `type` be enqueued while the project is in `status`? */
 export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueResolution {
+  if (ARTIFACT_SIDE_JOBS.includes(type)) return { ok: true, enterStatus: null };
   if (status === 'FAILED') {
     return { ok: false, reason: 'Project has FAILED: retry the failed job or rewind the project first' };
   }

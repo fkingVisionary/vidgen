@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Animated video rendering: Remotion compositions driven by a RenderSpec, the render runner, and the ffmpeg audio mix and mux.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./entry": "./src/compositions/entry.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

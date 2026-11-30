@@ -1,0 +1,337 @@
+import {
+  AddGuideRuleInput,
+  AnimationRenderRequest,
+  GUIDE_RULE_AREAS,
+  GuideRuleId,
+  ImportTrackInput,
+  type AnimationEstimateView,
+  type AnimationRenderView,
+} from '@docengine/core';
+import {
+  EMPORIUM_TRACKS,
+  MAX_TRACK_BYTES,
+  TrackImportError,
+  addGuideRule,
+  addReviewNote,
+  convertNoteToRule,
+  dismissReviewNote,
+  emporiumImport,
+  findChannel,
+  getEffectiveGuide,
+  importTrack,
+  listReviewNotes,
+  setProjectChannel,
+  trackEligible,
+} from '@docengine/animation';
+import type { MusicTrack, ReviewNote } from '@docengine/database';
+import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { actorOf } from '../auth.ts';
+import type { AppContainer } from '../container.ts';
+import { sendRanged } from '../media.ts';
+import { findProject, toJobView } from '../views.ts';
+
+const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
+const IdParams = z.object({ id: z.uuid() });
+const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
+const EstimateQuery = z.object({ storyboardId: z.uuid().optional(), v: z.coerce.number().int().min(1).optional() });
+const NoteBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
+const RuleBody = z.object({ area: z.enum(GUIDE_RULE_AREAS), text: z.string().trim().min(1).max(1000).optional(), id: GuideRuleId.optional() }).strict();
+const ChannelBody = z.object({ channel: z.string().trim().min(1).max(100).nullable() }).strict();
+const TracksQuery = z.object({ channel: z.string().trim().min(1).max(100).optional() });
+/** The licence fields and tags of an uploaded track: JSON in the `meta` query parameter (the body is the audio). */
+const UploadQuery = z.object({ meta: z.string().min(2).max(20_000) });
+
+/** Media the dashboard plays or shows same-origin: renders, cast sprites and sets, music. */
+const SERVED_KINDS = new Set(['VIDEO_CLIP', 'IMAGE', 'MUSIC', 'RENDER']);
+
+const trackView = (t: MusicTrack, eligible: boolean | null) => ({
+  id: t.id,
+  source: t.source,
+  sourceKey: t.sourceKey,
+  title: t.title,
+  artist: t.artist,
+  licence: t.licence,
+  attribution: t.attribution,
+  originUrl: t.originUrl,
+  tones: t.tones,
+  energy: t.energy,
+  instrumentation: t.instrumentation,
+  durationMs: t.durationMs,
+  loudnessLufs: t.loudnessLufs,
+  enabled: t.enabled,
+  claimStatus: t.claimStatus,
+  assetId: t.assetId,
+  url: `/api/media/${t.assetId}`,
+  eligible,
+  createdAt: t.createdAt.toISOString(),
+});
+
+const noteView = (n: ReviewNote) => ({
+  id: n.id,
+  channelId: n.channelId,
+  projectId: n.projectId,
+  target: { kind: n.targetKind, ref: n.targetRef },
+  text: n.text,
+  author: n.author,
+  status: n.status,
+  ruleId: n.ruleId,
+  guideId: n.guideId,
+  resolvedBy: n.resolvedBy,
+  resolvedAt: n.resolvedAt?.toISOString() ?? null,
+  createdAt: n.createdAt.toISOString(),
+});
+
+interface EmporiumProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  imported: number;
+  skipped: number;
+  failed: { key: string; error: string }[];
+  current: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  startedBy: string | null;
+}
+
+/**
+ * The animated render and its library: the estimate of a render of an
+ * approved storyboard version, a confirmed render (a paid side job that
+ * never moves the project), a project's renders and one render's report;
+ * the channel a project belongs to; a channel's style guide, its rules and
+ * the review notes that become rules (or are dismissed); the music library
+ * (list, a raw audio upload with its licence fields, the Emporium import)
+ * and the cast library; and the media route that serves renders, sprites,
+ * sets and tracks same-origin with Range requests.
+ */
+export async function animationRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
+  const requireProject = async (raw: unknown) => {
+    const { id } = ProjectParams.parse(raw);
+    const project = await findProject(c.db, id);
+    if (!project) throw new NotFoundError('Project', id);
+    return project;
+  };
+
+  // ── Renders ────────────────────────────────────────────────────────────────
+
+  /** What a render of an approved version would cost (default: the newest approved version), and what would refuse it now. */
+  app.get('/api/projects/:id/animation/estimate', async (req): Promise<AnimationEstimateView> => {
+    const project = await requireProject(req.params);
+    const q = EstimateQuery.parse(req.query ?? {});
+    const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
+    if (!storyboardId) throw new ConflictError('The project has no approved storyboard version to render');
+    return c.animation.estimate(project.id, storyboardId, q.v);
+  });
+
+  /** Render an approved version (confirmed, with the most it may spend): 202 with the render and its job. */
+  app.post('/api/projects/:id/animation/renders', async (req, reply) => {
+    const project = await requireProject(req.params);
+    const input = AnimationRenderRequest.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await c.animation.render(project.id, input, actor);
+    req.log.info({ actor, projectId: project.id, renderId: r.render.id, storyboardId: input.storyboardId, version: input.version, estimateUsd: r.render.estimateUsd, maxCostUsd: input.maxCostUsd }, 'animated render requested');
+    return reply.code(202).send({ render: r.render, job: toJobView(r.job) });
+  });
+
+  app.get('/api/projects/:id/animation/renders', async (req): Promise<AnimationRenderView[]> => {
+    const project = await requireProject(req.params);
+    return c.animation.list(project.id);
+  });
+
+  /** One render with its report (and its spec on request: ?spec=true). */
+  app.get('/api/animation/renders/:id', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const view = await c.animation.get(id);
+    const q = z.object({ spec: z.enum(['true', 'false']).optional() }).parse(req.query ?? {});
+    if (q.spec !== 'true') return view;
+    const row = await c.db.animationRender.findUniqueOrThrow({ where: { id }, select: { spec: true } });
+    return { ...view, spec: row.spec };
+  });
+
+  /** A person's review note on a render: stored on the project's channel, to become a rule or be dismissed. */
+  app.post('/api/animation/renders/:id/notes', async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const { text } = NoteBody.parse(req.body ?? {});
+    const render = await c.db.animationRender.findUnique({ where: { id }, select: { projectId: true, project: { select: { channelId: true } } } });
+    if (!render) throw new NotFoundError('Animated render', id);
+    if (!render.project.channelId) throw new ConflictError('The project belongs to no channel: a review note becomes a rule of a channel');
+    const note = await addReviewNote(c.db, render.project.channelId, { target: { kind: 'render', ref: id }, text, projectId: render.projectId }, actorOf(req));
+    return reply.code(201).send(noteView(note));
+  });
+
+  app.post('/api/review-notes/:id/rule', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const body = RuleBody.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await convertNoteToRule(c.db, id, { area: body.area, ...(body.text ? { text: body.text } : {}), ...(body.id ? { id: body.id } : {}) }, actor);
+    req.log.info({ actor, noteId: id, ruleId: r.rule.id, channelId: r.guide.channelId, guideVersion: r.guide.version }, 'review note made a rule');
+    return { note: noteView(r.note), rule: r.rule, guide: r.guide };
+  });
+
+  app.post('/api/review-notes/:id/dismiss', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    return noteView(await dismissReviewNote(c.db, id, actorOf(req)));
+  });
+
+  // ── Channels ─────────────────────────────────────────────────────────────
+
+  /** Put the project in a channel (its guide, cast and music profile), or take it out (null). */
+  app.put('/api/projects/:id/channel', async (req) => {
+    const project = await requireProject(req.params);
+    const { channel } = ChannelBody.parse(req.body ?? {});
+    const actor = actorOf(req);
+    await setProjectChannel(c.db, project.id, channel);
+    const now = await c.db.project.findUniqueOrThrow({ where: { id: project.id }, select: { channel: { select: { id: true, slug: true, name: true } } } });
+    req.log.info({ actor, projectId: project.id, channel: now.channel?.slug ?? null }, 'project channel set');
+    return { projectId: project.id, channel: now.channel };
+  });
+
+  app.get('/api/channels', async () => {
+    const channels = await c.db.channel.findMany({ orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
+    return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
+  });
+
+  /** A channel's effective style guide (its newest version) with its rules. */
+  app.get('/api/channels/:ref/guide', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    return getEffectiveGuide(c.db, ref);
+  });
+
+  /** A rule written directly into the guide: a new guide version. */
+  app.post('/api/channels/:ref/guide/rules', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = AddGuideRuleInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await addGuideRule(c.db, ref, input, actor);
+    req.log.info({ actor, channelId: r.guide.channelId, ruleId: r.rule.id, guideVersion: r.guide.version }, 'guide rule added');
+    return reply.code(201).send(r);
+  });
+
+  app.get('/api/channels/:ref/review-notes', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const q = z.object({ all: z.enum(['true', 'false']).optional() }).parse(req.query ?? {});
+    const channel = await findChannel(c.db, ref);
+    return (await listReviewNotes(c.db, channel.id, { all: q.all === 'true' })).map(noteView);
+  });
+
+  /** The channel's cast library: characters with their poses, props and sets, each with its sprite's media URL. */
+  app.get('/api/channels/:ref/cast', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const channel = await findChannel(c.db, ref);
+    const [characters, props, sets] = await Promise.all([
+      c.db.castCharacter.findMany({ where: { channelId: channel.id }, orderBy: { key: 'asc' }, include: { poses: { orderBy: { createdAt: 'asc' } } } }),
+      c.db.castProp.findMany({ where: { channelId: channel.id }, orderBy: { key: 'asc' } }),
+      c.db.castSet.findMany({ where: { channelId: channel.id }, orderBy: { key: 'asc' } }),
+    ]);
+    const url = (id: string) => `/api/media/${id}`;
+    const usd = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    return {
+      channel: { id: channel.id, slug: channel.slug, name: channel.name },
+      characters: characters.map((ch) => ({
+        id: ch.id,
+        key: ch.key,
+        name: ch.name,
+        description: ch.description,
+        role: ch.role,
+        basis: ch.basis,
+        likenessRule: ch.likenessRule,
+        nameLabel: ch.nameLabel,
+        genericFigure: ch.genericFigure,
+        status: ch.status,
+        costUsd: usd(ch.costUsd),
+        spriteUrl: url(ch.baseAssetId),
+        poses: ch.poses.map((p) => ({ id: p.id, poseKey: p.poseKey, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId) })),
+      })),
+      props: props.map((p) => ({ id: p.id, key: p.key, name: p.name, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId) })),
+      sets: sets.map((s) => ({ id: s.id, key: s.key, name: s.name, description: s.description, status: s.status, costUsd: usd(s.costUsd), imageUrl: url(s.imageAssetId) })),
+    };
+  });
+
+  // ── Music library ────────────────────────────────────────────────────────
+
+  /** Every library track (with ?channel=ref: whether that channel's tone profile allows it). */
+  app.get('/api/music/tracks', async (req) => {
+    const q = TracksQuery.parse(req.query ?? {});
+    const profile = q.channel ? (await getEffectiveGuide(c.db, q.channel)).content.musicTone : null;
+    const tracks = await c.db.musicTrack.findMany({ orderBy: [{ title: 'asc' }, { id: 'asc' }] });
+    return tracks.map((t) => trackView(t, profile ? trackEligible(t, profile) : null));
+  });
+
+  // The upload's body is the audio file itself (WAV, MP3, FLAC or Ogg; measured with ffmpeg on import).
+  app.addContentTypeParser(/^audio\/[a-z0-9.+-]+$/i, { parseAs: 'buffer', bodyLimit: MAX_TRACK_BYTES }, (_req, body, done) => done(null, body));
+
+  /** Import one track: the raw audio as the body, its licence fields and tags as JSON in ?meta= (ImportTrackInput). */
+  app.post('/api/music/tracks', { bodyLimit: MAX_TRACK_BYTES }, async (req, reply) => {
+    const type = String(req.headers['content-type'] ?? '');
+    if (!/^audio\//i.test(type)) throw new DomainError('Upload the audio file itself as the body, with an audio/* content type (WAV, MP3, FLAC or Ogg)', 415, 'UNSUPPORTED_MEDIA_TYPE');
+    const { meta } = UploadQuery.parse(req.query ?? {});
+    let raw: unknown;
+    try {
+      raw = JSON.parse(meta);
+    } catch {
+      throw new DomainError('?meta= must be JSON: the track\'s licence fields and tags', 400, 'BAD_REQUEST');
+    }
+    const input = ImportTrackInput.parse(raw);
+    const body = req.body as Buffer;
+    const actor = actorOf(req);
+    try {
+      const r = await importTrack({ db: c.db, storage: c.providers.storage }, { bytes: new Uint8Array(body) }, input, actor);
+      req.log.info({ actor, trackId: r.track.id, created: r.created, title: r.track.title, source: r.track.source, bytes: body.length }, 'music track imported');
+      return reply.code(r.created ? 201 : 200).send({ track: trackView(r.track, null), created: r.created });
+    } catch (err) {
+      if (err instanceof TrackImportError) throw new DomainError(err.message, 422, 'INVALID_AUDIO');
+      throw err;
+    }
+  });
+
+  // The Emporium import runs in the API process, one at a time, its progress read back by polling.
+  const emporium: EmporiumProgress = { running: false, total: 0, done: 0, imported: 0, skipped: 0, failed: [], current: null, startedAt: null, finishedAt: null, startedBy: null };
+
+  app.get('/api/music/emporium/import', async () => emporium);
+
+  /** Download and import the Emporium's free WAVs (idempotent: tracks already imported are skipped). Refused on MOCK storage. */
+  app.post('/api/music/emporium/import', async (req, reply) => {
+    if (c.providers.storage.info.mock) throw new ConflictError('The music files need real storage: MOCK storage is in memory and would be emptied by a restart (set STORAGE_PROVIDER=s3)');
+    if (emporium.running) throw new ConflictError(`The Emporium import is already running (${emporium.done} of ${emporium.total})`);
+    const q = z.object({ only: z.string().max(2000).optional() }).parse(req.query ?? {});
+    const only = (q.only ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const tracks = only.length ? EMPORIUM_TRACKS.filter((t) => only.includes(t.key)) : EMPORIUM_TRACKS;
+    const actor = actorOf(req);
+    Object.assign(emporium, { running: true, total: tracks.length, done: 0, imported: 0, skipped: 0, failed: [], current: null, startedAt: new Date().toISOString(), finishedAt: null, startedBy: actor });
+    req.log.info({ actor, tracks: tracks.length }, 'emporium import started');
+    void (async () => {
+      for (const t of tracks) {
+        emporium.current = t.key;
+        try {
+          const r = await importTrack({ db: c.db, storage: c.providers.storage }, { url: t.url }, emporiumImport(t), `emporium:${actor}`);
+          if (r.created) emporium.imported++;
+          else emporium.skipped++;
+        } catch (err) {
+          emporium.failed.push({ key: t.key, error: err instanceof Error ? err.message : String(err) });
+        }
+        emporium.done++;
+      }
+      Object.assign(emporium, { running: false, current: null, finishedAt: new Date().toISOString() });
+      c.logger.info({ imported: emporium.imported, skipped: emporium.skipped, failed: emporium.failed.length }, 'emporium import finished');
+    })();
+    return reply.code(202).send(emporium);
+  });
+
+  // ── Media ──────────────────────────────────────────────────────────────────
+
+  /** A render's MP4, a cast sprite or set, or a library track, with byte ranges. */
+  app.get('/api/media/:id', async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const asset = await c.db.mediaAsset.findUnique({ where: { id } });
+    if (!asset || !SERVED_KINDS.has(asset.kind)) throw new NotFoundError('Media', id);
+    let bytes: Uint8Array;
+    try {
+      bytes = await c.providers.storage.get(asset.storageKey);
+    } catch (err) {
+      throw new ConflictError(`The file is not in storage (${err instanceof Error ? err.message : String(err)})${c.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
+    }
+    return sendRanged(req, reply, bytes, asset.mimeType, { mock: asset.isMock });
+  });
+}

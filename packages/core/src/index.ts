@@ -4,6 +4,7 @@ export * from './pipeline.ts';
 export * from './stages.ts';
 export * from './labels.ts';
 export * from './cost.ts';
+export * from './contracts/animation.ts';
 export * from './contracts/api.ts';
 export * from './contracts/cast.ts';
 export * from './contracts/channel.ts';

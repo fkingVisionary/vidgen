@@ -1,0 +1,376 @@
+import { DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
+import { ANTHROPIC_RATES } from '@docengine/providers';
+import { longestStillMs } from '@docengine/render';
+import { subject } from '@docengine/storyboard/testing';
+import { describe, expect, it } from 'vitest';
+import { aiCallUsd } from './estimate.ts';
+import { narrationArgs } from './job.ts';
+import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
+import { DOCUMENT_PROP, ILLUSTRATION_LABEL, checkNewCast, choreographed, figureValue, mappedScene, planScenes, routeOf, simpleStaging, stageFromChoreography } from './plan.ts';
+import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
+import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
+import { spritePath, type CastIndex, type PlanContext, type ShotInput, type StageWord } from './types.ts';
+
+/**
+ * The animated render's pure planning: word ids resolved to times, the
+ * rules code enforces on the choreography (known cast, real people as
+ * labelled generic figures, fiction apart from real people, ABSENCE shots
+ * empty, no text in sprites), the simple staging it falls back to, the
+ * mapped templates, the R6 motion fix and the render spec on the clock.
+ */
+
+const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+
+function spec(o: Partial<ShotSpec> = {}): ShotSpec {
+  return {
+    purpose: 'Shows the trade (test).',
+    description: 'Traders haggle over a bulb in a tavern (test).',
+    composition: 'Wide (test).',
+    shotType: 'WIDE',
+    camera: { angle: 'eye level', lens: null },
+    movement: { motion: 'PUSH_IN', intensity: 'LOW', note: '' },
+    environment: { subjectKey: null, description: 'A smoky Dutch tavern with wooden tables' },
+    objects: [],
+    lighting: 'Candle light (test).',
+    mood: 'Feverish (test).',
+    transitionIn: 'CUT',
+    transitionOut: 'CUT',
+    continuity: { subjectKeys: [], notes: [] },
+    mustShow: [],
+    mustAvoid: [],
+    specifics: [],
+    overlays: [],
+    uncertaintyDevice: 'NONE',
+    dataSpec: null,
+    depiction: 'RECONSTRUCTED',
+    styleOverrides: {},
+    notes: [],
+    ...o,
+  };
+}
+
+const detail = (o: Partial<ShotInput['subjects'][number]['detail']> = {}) => ({ role: 'PRIMARY' as const, action: 'haggles', interactions: [], likeness: 'PERIOD_GENERIC' as const, speaks: null, ...o });
+
+/** Ten words, 400 ms each from 1 s: w0 at 1000–1400 … w9 at 4600–5000. */
+const words: StageWord[] = Array.from({ length: 10 }, (_, i) => ({ id: `w${i}`, text: `word${i}`, startMs: 1000 + i * 400, endMs: 1000 + i * 400 + 350 }));
+
+function shot(o: Partial<ShotInput> = {}): ShotInput {
+  return { key: 'SH001', sectionKey: 'SC01', startMs: 1000, endMs: 5000, treatment: 'CINEMATIC_RECONSTRUCTION', infoClass: 'RECONSTRUCTION', spec: spec(), subjects: [], beatFunctions: [], beatTitle: 'The tavern (test)', sourcedImage: null, ...o };
+}
+
+const PIETER = subject('CS01', { name: 'Pieter Graanhout', kind: 'CHARACTER', castKind: 'FICTIONAL_COMPOSITE', basis: 'FICTION', clothing: 'brown coat, tall black hat' });
+const CATS = subject('CS02', { name: 'Jacob Cats', kind: 'CHARACTER', castKind: 'REAL_PERSON', basis: 'DOCUMENTED', era: 'the 1630s', clothing: 'black coat and a white ruff collar', approximateAge: 'a man of about fifty' });
+
+const cast: CastIndex = {
+  characters: [
+    { key: 'pieter-graanhout', name: 'Pieter Graanhout', description: 'a plump trader', basis: 'FICTION', nameLabel: false, poses: ['point', 'shocked'] },
+    { key: 'jacob-cats', name: 'Jacob Cats', description: 'a generic Dutch gentleman', basis: 'REAL_LABELLED', nameLabel: true, poses: [] },
+    { key: 'merchant', name: 'A merchant', description: 'a generic merchant', basis: 'GENERIC', nameLabel: false, poses: [] },
+  ],
+  props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a brown tulip bulb' }],
+  sets: [{ key: 'tavern', name: 'Tavern', description: 'a tavern interior' }],
+};
+
+const ctx = (o: Partial<PlanContext> = {}): PlanContext => ({ shots: [shot()], subjects: [PIETER, CATS], words, guide, cast, ...o });
+const empty = { characters: [], poses: [], props: [], sets: [] };
+
+function scene(o: Partial<SceneOutput> = {}): SceneOutput {
+  return {
+    shotKey: 'SH001',
+    set: 'tavern',
+    colour: null,
+    actors: [
+      {
+        id: 'pieter',
+        character: 'pieter-graanhout',
+        subjectKey: 'CS01',
+        x: 0.3,
+        height: 0.6,
+        flip: false,
+        enter: { at: 'w0', from: 'left' },
+        exit: null,
+        poses: [{ at: 'w3', pose: 'point' }, { at: 'w7', pose: 'shocked' }],
+        talk: [{ from: 'w1', to: 'w4' }],
+        hops: ['w6'],
+      },
+    ],
+    props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: 'w2', x: 0.5, y: -0.2, rotation: 0 }, { at: 'w5', x: 0.55, y: 0.6, rotation: 180 }], arc: 80, landing: 'bounce' }],
+    pops: [{ at: 'w5', until: 'w8', text: '!', x: 0.6, y: 0.3, size: 140, colour: null, rotation: -8 }],
+    shapes: [],
+    camera: [{ at: 'w7', zoom: 1.25, x: 0.05, y: 0, ease: 'snap' }],
+    ...o,
+  };
+}
+
+const staged = (r: ReturnType<typeof stageFromChoreography>) => {
+  if (!r.ok) throw new Error(`not staged: ${r.reasons.join('; ')}`);
+  return r;
+};
+
+describe('the choreography → a stage scene', () => {
+  it('resolves word ids to ms from the scene start, never seconds from the model', () => {
+    const r = staged(stageFromChoreography(scene(), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    const actor = r.params.actors[0]!;
+    // w3 is heard 1000 + 3·400 = 2200 ms on the clock: 1200 ms into a shot that starts at 1000.
+    expect(actor.poses.map((p) => [p.atMs, p.sprite])).toEqual([
+      [0, spritePath.base('pieter-graanhout')],
+      [1200, spritePath.pose('pieter-graanhout', 'point')],
+      [2800, spritePath.pose('pieter-graanhout', 'shocked')],
+    ]);
+    expect(actor.talk).toEqual([[400, 1950]]);
+    expect(actor.hops).toEqual([2400]);
+    expect(r.params.props[0]!.keys.map((k) => k.atMs)).toEqual([800, 2000]);
+    expect(r.params.pops[0]).toMatchObject({ atMs: 2000, untilMs: 3550, colour: '#ffd447' });
+    expect(r.params.camera.keys).toEqual([{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }, { atMs: 2800, zoom: 1.25, x: 0.05, y: 0, ease: 'snap' }]);
+    expect(r.params.set.background).toBe(spritePath.set('tavern'));
+    expect(stageIssues(r.params, 4000)).toEqual([]);
+    expect(r.needs).toEqual([]);
+  });
+
+  it('drops what references an unknown character, pose, prop or word, and notes it', () => {
+    const s = scene({
+      set: 'nowhere',
+      actors: [
+        { ...scene().actors[0]!, poses: [{ at: 'w3', pose: 'cartwheel' }, { at: 'w99', pose: 'point' }] },
+        { ...scene().actors[0]!, id: 'ghost', character: 'nobody', subjectKey: null },
+      ],
+      props: [{ ...scene().props[0]!, prop: 'golden-goose' }],
+    });
+    const r = staged(stageFromChoreography(s, shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors).toHaveLength(1);
+    expect(r.params.actors[0]!.poses).toHaveLength(1);
+    expect(r.params.props).toHaveLength(0);
+    expect(r.params.set.background).toBeUndefined();
+    expect(r.notes.join('\n')).toMatch(/"nobody"/);
+    expect(r.notes.join('\n')).toMatch(/"cartwheel"/);
+    expect(r.notes.join('\n')).toMatch(/"w99"/);
+    expect(r.notes.join('\n')).toMatch(/"golden-goose"/);
+  });
+
+  it('shows a real person only as a labelled generic figure, and refuses a likeness', () => {
+    const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.75 };
+    const r = staged(stageFromChoreography(scene({ actors: [real] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors[0]!.label).toBe('Jacob Cats');
+    // A generic merchant cast as the real person is refused.
+    const wrong = staged(stageFromChoreography(scene({ actors: [{ ...real, character: 'merchant' }] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    expect(wrong.params.actors).toHaveLength(0);
+    expect(wrong.notes.join('\n')).toMatch(/real person/);
+    // Requests: a non-labelled character for a real person, and a generic figure that names him, are refused.
+    const notes: string[] = [];
+    const req = checkNewCast(
+      {
+        ...empty,
+        characters: [
+          { key: 'cats-likeness', name: 'Jacob Cats', description: 'Jacob Cats as in his portrait', role: 'poet', basis: 'RECONSTRUCTION', genericFigure: null, subjectKey: 'CS02' },
+          { key: 'cats-named', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'Jacob Cats in a ruff', subjectKey: 'CS02' },
+          { key: 'cats-generic', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'a 17th-century Dutch gentleman in a black coat', subjectKey: 'CS02' },
+        ],
+      },
+      ctx({ cast: { ...cast, characters: [] } }),
+      notes,
+    );
+    expect([...req.characters.keys()]).toEqual(['cats-generic']);
+    expect(notes).toHaveLength(2);
+  });
+
+  it('keeps fiction away from real people and silent beside them', () => {
+    const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.4, talk: [] };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, real] }), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    const [fiction, person] = r.params.actors;
+    expect(Math.abs(fiction!.x - person!.x)).toBeGreaterThanOrEqual(0.3);
+    expect(fiction!.talk).toEqual([]);
+    expect(r.notes.join('\n')).toMatch(/fiction/);
+  });
+
+  it('empties an ABSENCE shot of people', () => {
+    const absent = shot({ spec: spec({ uncertaintyDevice: 'ABSENCE' }) });
+    const r = staged(stageFromChoreography(scene(), absent, ctx({ shots: [absent] }), checkNewCast(empty, ctx(), [])));
+    expect(r.params.actors).toEqual([]);
+    expect(r.params.props).toHaveLength(1);
+    expect(simpleStaging(absent, ctx()).params.actors).toEqual([]);
+  });
+
+  it('refuses cast requests that would put text into a sprite', () => {
+    const notes: string[] = [];
+    const req = checkNewCast({ ...empty, props: [{ key: 'price-board', name: 'Price board', description: 'a board with prices written on it' }, { key: 'coin-purse', name: 'Coin purse', description: 'a leather purse full of coins' }], sets: [{ key: 'market', name: 'Market', description: 'a market with a sign reading "Bulbs"' }] }, ctx(), notes);
+    expect([...req.props.keys()]).toEqual(['coin-purse']);
+    expect(req.sets.size).toBe(0);
+    expect(notes).toHaveLength(2);
+  });
+
+  it('falls back to the simple staging when the choreography is invalid or missing', () => {
+    const plan = planScenes(ctx({ shots: [shot(), shot({ key: 'SH002', startMs: 5000, endMs: 9000 })] }), [{ scenes: [scene({ set: null, actors: [], props: [], pops: [], shapes: [], camera: [] })], newCast: empty }]);
+    expect(plan.scenes.map((s) => s.source)).toEqual(['fallback', 'fallback']);
+    expect(plan.scenes[0]!.fallbackReasons).toEqual(['nothing of the choreography could be staged']);
+    expect(plan.scenes[1]!.fallbackReasons).toEqual(['the choreographer gave no scene for it']);
+  });
+
+  it('stages the simple scene from the shot: its set, its characters acting out the narration, a camera push', () => {
+    const s = shot({ subjects: [{ subjectKey: 'CS01', detail: detail() }, { subjectKey: 'CS02', detail: detail({ role: 'SECONDARY' }) }] });
+    const { params, needs } = simpleStaging(s, ctx({ cast: { characters: [], props: [], sets: [] } }));
+    expect(params.actors.map((a) => [a.poses[0]!.sprite, a.label ?? null])).toEqual([
+      [spritePath.base('pieter-graanhout'), null],
+      [spritePath.base('jacob-cats'), 'Jacob Cats'],
+    ]);
+    // Fiction beside a real person does not act out words, and stands apart.
+    expect(params.actors[0]!.talk).toEqual([]);
+    expect(Math.abs(params.actors[0]!.x - params.actors[1]!.x)).toBeGreaterThanOrEqual(0.3);
+    expect(params.camera.keys.at(-1)).toMatchObject({ atMs: 4000, zoom: 1.08, ease: 'smooth' });
+    expect(needs.map((n) => [n.kind, n.key])).toEqual([
+      ['set', expect.stringMatching(/^set-/)],
+      ['character', 'pieter-graanhout'],
+      ['character', 'jacob-cats'],
+    ]);
+    const real = needs.find((n) => n.key === 'jacob-cats');
+    expect(real).toMatchObject({ spec: { basis: 'REAL_LABELLED', genericFigure: expect.not.stringMatching(/jacob|cats/i) } });
+    expect(stageIssues(params, 4000)).toEqual([]);
+    expect(longestStillMs(params, 4000)).toBe(0);
+  });
+
+  it('shows an unsourced document as the blank cartoon document prop, labelled "Illustration"', () => {
+    const doc = shot({ treatment: 'DOCUMENT_ANIMATION' });
+    expect(choreographed(doc)).toBe(true);
+    const r = staged(stageFromChoreography(scene({ props: [] }), doc, ctx({ shots: [doc] }), checkNewCast(empty, ctx(), [])));
+    expect(r.params.label).toBe(ILLUSTRATION_LABEL);
+    expect(r.params.props[0]!.sprite).toBe(spritePath.prop(DOCUMENT_PROP.key));
+    expect(r.needs.map((n) => n.key)).toContain(DOCUMENT_PROP.key);
+    // A sourced image: the document template, not a stage.
+    const sourced = shot({ treatment: 'ARCHIVAL_IMAGE', sourcedImage: 'sourced/abc.png' });
+    expect(choreographed(sourced)).toBe(false);
+    expect(mappedScene(sourced, words, 'document')).toMatchObject({ template: 'document', params: { image: 'sourced/abc.png' } });
+  });
+});
+
+describe('mapped templates', () => {
+  const items = (o: Partial<{ figure: string | null; date: string | null; place: string | null }>[]) =>
+    o.map((x, i) => ({ label: `Item ${i + 1}`, figure: null, date: null, place: null, claimKey: `C${i + 1}`, ...x }));
+  const data = (list: ReturnType<typeof items>) => ({ chartType: 'TIMELINE' as const, title: 'The prices', items: list, note: '' });
+
+  it('maps treatments to templates', () => {
+    expect([routeOf('MAP_ANIMATION'), routeOf('TIMELINE'), routeOf('DATA_VISUALIZATION'), routeOf('INFOGRAPHIC'), routeOf('TEXT_ON_SCREEN'), routeOf('MOTION_GRAPHIC'), routeOf('NEWS_FOOTAGE'), routeOf('ENVIRONMENT'), routeOf(null)]).toEqual([
+      'map',
+      'timeline',
+      'chart',
+      'chart',
+      'motion',
+      'motion',
+      'document',
+      'stage',
+      'stage',
+    ]);
+  });
+
+  it('draws a map from named places (schematic), a timeline from dates, a chart from figures or a labelled illustrative shape', () => {
+    const map = mappedScene(shot({ treatment: 'MAP_ANIMATION', spec: spec({ dataSpec: data(items([{ place: 'Haarlem' }, { place: 'Amsterdam' }])) }) }), words, 'map');
+    expect(map).toMatchObject({ template: 'map', params: { places: [{ name: 'Haarlem', focus: true }, { name: 'Amsterdam' }], note: expect.stringMatching(/^Schematic/) } });
+    const timeline = mappedScene(shot({ treatment: 'TIMELINE', spec: spec({ dataSpec: data(items([{ date: '1636' }, { date: 'February 1637' }])) }) }), words, 'timeline');
+    expect(timeline).toMatchObject({ template: 'timeline', params: { events: [{ date: '1636' }, { date: 'February 1637' }] } });
+    const chart = mappedScene(shot({ treatment: 'DATA_VISUALIZATION', spec: spec({ dataSpec: data(items([{ figure: '3,000 guilders' }, { figure: '1,500 guilders' }])) }) }), words, 'chart');
+    expect(chart).toMatchObject({ template: 'chart', params: { illustrative: false, series: { points: [{ y: 3000 }, { y: 1500 }] }, sourceNote: 'Source: research claims C1, C2' } });
+    const shape = mappedScene(shot({ treatment: 'INFOGRAPHIC' }), words, 'chart');
+    expect(shape).toMatchObject({ template: 'chart', params: { illustrative: true, label: 'Illustrative shape, not data' } });
+    expect(mappedScene(shot({ treatment: 'MAP_ANIMATION' }), words, 'map')).toBeNull();
+    expect(mappedScene(shot({ treatment: 'TEXT_ON_SCREEN' }), words, 'motion')).toMatchObject({ template: 'motion', params: { kind: 'kinetic', text: expect.stringContaining('word0') } });
+    expect(figureValue('1.5 million')).toBe(1_500_000);
+    expect(figureValue('no number')).toBeNull();
+  });
+});
+
+describe('R6: something moves at least every maxStaticHoldMs', () => {
+  const still: RenderStageParams = { set: { colour: '#f2d9a6' }, actors: [], props: [], pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [] };
+
+  it('adds camera punch-ins to a still scene until no stretch is too long', () => {
+    expect(longestStillMs(still, 12_000)).toBe(12_000);
+    const fixed = ensureMotion(still, 12_000, DEFAULT_PACING_RULES.maxStaticHoldMs);
+    expect(fixed.fixed).toBe(true);
+    expect(fixed.longestStillMs).toBeLessThanOrEqual(DEFAULT_PACING_RULES.maxStaticHoldMs);
+    expect(stageIssues(fixed.params, 12_000)).toEqual([]);
+    expect(fixed.params.camera.keys.length).toBeLessThanOrEqual(RENDER_LIMITS.stage.maxKeys);
+  });
+
+  it('leaves a scene that already acts alone', () => {
+    const r = staged(stageFromChoreography(scene(), shot(), ctx(), checkNewCast(empty, ctx(), [])));
+    const m = ensureMotion(r.params, 4000, 3000);
+    expect(m.fixed).toBe(false);
+    expect(m.params).toBe(r.params);
+  });
+
+  it('keeps only sprites the job has: the simple staging, else its own without what is missing', () => {
+    const plan = planScenes(ctx(), [{ scenes: [scene()], newCast: empty }]);
+    const s = plan.scenes[0]!;
+    expect(s.source).toBe('choreography');
+    // The actor's base cannot be had: the simple staging (whose set is there) instead.
+    const fallbackSprites = new Set([spritePath.set(simpleStaging(shot(), ctx()).needs.find((n) => n.kind === 'set')!.key)]);
+    const f = finalizeStage(s, (p) => fallbackSprites.has(p));
+    expect(f.source).toBe('fallback');
+    expect(f.fallbackReasons[0]).toMatch(/pieter-graanhout/);
+    // A prop and a pose missing: its own choreography without them.
+    const g = finalizeStage(s, (p) => p !== spritePath.prop('tulip-bulb') && p !== spritePath.pose('pieter-graanhout', 'shocked'));
+    expect(g.source).toBe('choreography');
+    expect(g.params.props).toEqual([]);
+    expect(g.params.actors[0]!.poses).toHaveLength(2);
+    expect(withoutMissing(RenderStageParamsOf(g.params), () => false).params.actors).toEqual([]);
+  });
+});
+
+const RenderStageParamsOf = (p: RenderStageParams) => p;
+
+describe('the render spec', () => {
+  it('puts a title card first and every scene on the narration clock, with bold captions', () => {
+    const shots = [shot(), shot({ key: 'SH002', startMs: 5000, endMs: 5100 }), shot({ key: 'SH003', startMs: 5100, endMs: 7000, beatFunctions: ['TURN'] })];
+    const tiled = tileShots(shots);
+    expect(tiled.shots.map((s) => [s.key, s.startMs, s.endMs])).toEqual([
+      ['SH001', 1000, 5100],
+      ['SH003', 5100, 7000],
+    ]);
+    expect(tiled.notes[0]).toMatch(/SH002/);
+    const plan = planScenes(ctx({ shots: tiled.shots }), [{ scenes: [scene()], newCast: empty }]);
+    const a = assembleSpec({ scenes: plan.scenes.map((s) => ({ id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: s.template, params: s.params })), shots: tiled.shots, words, title: { text: 'Tulip Mania', subtitle: 'The bubble' }, width: 640, height: 360 });
+    expect(a.offsetMs).toBe(TITLE_CARD_MS - 1000);
+    expect(a.spec.scenes.map((s) => [s.id, s.template, s.startMs, s.endMs])).toEqual([
+      ['title', 'motion', 0, 3000],
+      ['SH001', 'stage', 3000, 7100],
+      ['SH003', 'stage', 7100, 9000],
+    ]);
+    expect(a.spec.captions?.style).toBe('bold');
+    expect(a.spec.captions?.words[0]).toEqual({ text: 'word0', startMs: 3000, endMs: 3350 });
+    expect(a.spec.style.name).toBe('Cut-out cartoon');
+    expect(RenderSpec.safeParse(a.spec).success).toBe(true);
+    expect(a.cueScenes.map((s) => s.purpose)).toEqual(['title', null, 'turn']);
+  });
+});
+
+describe('the choreographer brief and costs', () => {
+  it('lists the words with their ids, the subjects with their standing and the cast index; never seconds to fill in', () => {
+    const s = shot({ subjects: [{ subjectKey: 'CS02', detail: detail() }] });
+    const prompt = choreographyPrompt({ title: 'Tulip Mania', section: 'SC01', shots: [s], words, subjects: [PIETER, CATS], cast, guide });
+    expect(prompt).toContain('w0 word0 w1 word1');
+    expect(prompt).toContain('CS02 Jacob Cats (character, REAL PERSON');
+    expect(prompt).toContain('character jacob-cats — Jacob Cats [REAL_LABELLED, name label]');
+    const system = choreographySystemPrompt(guide);
+    expect(system).toMatch(/WORD ID/);
+    expect(system).toMatch(/never playful\/novelty/);
+  });
+
+  it('estimates a call at the dearest model the provider lists, and nothing it cannot price', () => {
+    const usd = aiCallUsd('anthropic', ANTHROPIC_RATES, 40_000, 10_000);
+    expect(usd).toBeGreaterThan(0);
+    expect(aiCallUsd('nobody', ANTHROPIC_RATES, 40_000)).toBeNull();
+  });
+
+  it('places the narration after the title card (or cuts its front), padded to the length', () => {
+    expect(narrationArgs('in.mp3', 'out.wav', 3000, 9000)).toEqual(['-hide_banner', '-v', 'error', '-y', '-i', 'in.mp3', '-af', 'adelay=delays=3000:all=1,apad', '-t', '9.000', '-ar', '48000', '-ac', '2', 'out.wav']);
+    expect(narrationArgs('in.mp3', 'out.wav', -500, 9000)[7]).toBe('atrim=start=0.500,asetpts=N/SR/TB,apad');
+  });
+});
+
+/** The output schema stays strict (no stray fields) and takes a minimal answer. */
+describe('the choreography schema', () => {
+  it('parses a minimal answer', async () => {
+    const { ChoreographyOutput } = await import('./schemas.ts');
+    const out: ChoreographyOutput = { scenes: [scene()], newCast: empty };
+    expect(ChoreographyOutput.parse(out)).toEqual(out);
+    expect(ChoreographyOutput.safeParse({ ...out, extra: 1 }).success).toBe(false);
+  });
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { JOB_TYPES, PROJECT_STATUSES, type ProjectStatus } from './enums.ts';
 import {
+  ARTIFACT_SIDE_JOBS,
   SIDE_JOBS,
   STATUS_DEFINITIONS,
   assertTransition,
@@ -125,6 +126,18 @@ describe('pipeline definition', () => {
     // The phase job still starts from the VOICE milestone.
     expect(resolveEnqueue('VOICE_COMPLETE', 'VISUAL_PLAN')).toEqual({ ok: true, enterStatus: 'VISUAL_PLANNING' });
     expect(getAvailableActions('VOICE_COMPLETE')).toMatchObject({ runnableJobs: ['VISUAL_PLAN'], startsPhase: 'VISUAL_PLANNING', sideJobs: ['STORYBOARD_PREVIEW'] });
+  });
+
+  it('renders an animation as a side job its approved storyboard allows, whatever the status (even FAILED), never moving the project', () => {
+    expect(ARTIFACT_SIDE_JOBS).toEqual(['ANIMATION_RENDER']);
+    expect(isSideJob('ANIMATION_RENDER')).toBe(true);
+    expect(() => jobPhase('ANIMATION_RENDER')).toThrow(/side job/);
+    for (const s of PROJECT_STATUSES) {
+      expect(resolveEnqueue(s, 'ANIMATION_RENDER')).toEqual({ ok: true, enterStatus: null });
+      // The status alone cannot say: the dashboard's side jobs never list it.
+      expect(getAvailableActions(s).sideJobs).not.toContain('ANIMATION_RENDER');
+      expect(getAvailableActions(s).runnableJobs).not.toContain('ANIMATION_RENDER');
+    }
   });
 });
 
