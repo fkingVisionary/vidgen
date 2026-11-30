@@ -571,7 +571,7 @@ class RenderRun {
         );
         return { output: r.object, note: null };
       } catch (err) {
-        if (err instanceof ProviderError && !err.retryable) return { output: null, note: `the art director call failed (${err.message}): the cast plan is derived` };
+        if (err instanceof ProviderError && (!err.retryable || isSchemaMismatch(err))) return { output: null, note: `the art director call failed (${err.message.slice(0, 300)}): the cast plan is derived` };
         throw err;
       }
     });
@@ -596,29 +596,42 @@ class RenderRun {
         return { output: null, model: null, note: `section ${section}: the choreographer call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
       await ctx.progress(`${step ? 'Re-staging' : 'Choreographing'} section ${section}: ${shots.length} shot(s) (a model call)`, { step: stepName });
-      try {
-        const r = await ctx.callProvider(
-          'ai',
-          'generateObject',
-          () =>
-            ctx.providers.ai.generateObject({
-              task: 'animation.choreograph',
-              schema: ChoreographyOutput,
-              schemaName: 'AnimationChoreography',
-              system,
-              messages: [{ role: 'user', content }],
-              effort: cfg.effort,
-              maxTokens: cfg.maxTokens,
-              ...(cfg.model ? { model: cfg.model } : {}),
-              signal: ctx.signal,
-            }),
-          { request: { task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
-        );
-        return { output: r.object, model: r.meta.model ?? null, note: null };
-      } catch (err) {
-        if (err instanceof ProviderError && !err.retryable) return { output: null, model: null, note: `section ${section}: the choreographer call failed (${err.message}): simply staged` };
-        throw err;
+      // An answer that does not match the schema is asked for again once with the validation errors; a second
+      // mismatch stages the section simply. It never fails the render (one malformed field killed a whole video).
+      let correction: string | null = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const r = await ctx.callProvider(
+            'ai',
+            'generateObject',
+            () =>
+              ctx.providers.ai.generateObject({
+                task: 'animation.choreograph',
+                schema: ChoreographyOutput,
+                schemaName: 'AnimationChoreography',
+                system,
+                messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
+                effort: cfg.effort,
+                maxTokens: cfg.maxTokens,
+                ...(cfg.model ? { model: cfg.model } : {}),
+                signal: ctx.signal,
+              }),
+            { request: { task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
+          );
+          return { output: r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
+        } catch (err) {
+          if (err instanceof ProviderError && isSchemaMismatch(err)) {
+            if (attempt === 1) {
+              correction = schemaCorrection(err.message);
+              continue;
+            }
+            return { output: null, model: null, note: `section ${section}: the choreographer's answer did not match the schema twice (${err.message.slice(0, 300)}): simply staged` };
+          }
+          if (err instanceof ProviderError && !err.retryable) return { output: null, model: null, note: `section ${section}: the choreographer call failed (${err.message}): simply staged` };
+          throw err;
+        }
       }
+      return { output: null, model: null, note: `section ${section}: no answer: simply staged` };
     });
     if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: stepName, reused: true });
     if (saved.note) await ctx.progress(saved.note, { step: stepName });
@@ -983,6 +996,14 @@ class RenderRun {
     const scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
     return { built: this.build(scenes, cast.available, maxHold, inputs) };
   }
+}
+
+/** A structured answer that did not validate against its schema (asking again with the errors usually fixes it). */
+export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
+
+/** The note a second attempt carries: the validation errors of the first answer. */
+export function schemaCorrection(message: string): string {
+  return `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. Return the same staging with every field exactly as the schema defines it (a word reference is a plain string id such as "w12", never an object).`;
 }
 
 type Built = ReturnType<RenderRun['build']>;

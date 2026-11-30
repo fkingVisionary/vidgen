@@ -88,3 +88,14 @@ describe('nobody is cut off by the camera', () => {
     expect(keepActorsInFrame(p)).toEqual({ params: p, changed: 0 });
   });
 });
+
+describe('a malformed answer never fails the render', () => {
+  it('recognises a schema mismatch and asks again with its errors', async () => {
+    const { isSchemaMismatch, schemaCorrection } = await import('./job.ts');
+    const { ProviderError } = await import('@docengine/providers');
+    const err = new ProviderError('anthropic', 'animation.choreograph: output did not match AnimationChoreography (scenes.1.actors.0.hops.0: Invalid input: expected string, received object)', true);
+    expect(isSchemaMismatch(err)).toBe(true);
+    expect(isSchemaMismatch(new ProviderError('anthropic', 'overloaded', true))).toBe(false);
+    expect(schemaCorrection(err.message)).toMatch(/a word reference is a plain string id/);
+  });
+});
