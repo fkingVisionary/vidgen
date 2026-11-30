@@ -17,7 +17,7 @@ import { z } from 'zod';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.0-2026-12-04';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.1-2026-12-05';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -98,8 +98,9 @@ Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be
 - styleMatch: the anchor's drawing style; costumes and period detail; no photoreal or painted look; no bare blobs.
 - legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); text pops are readable.
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
-- onBrief: shows what the brief says (a legend or "no people" shot is staged visually, not a bare text card).
-issues: short concrete fixes a choreographer can act on ("the two merchants overlap: spread them apart", "the florist is black on a black background").`;
+- onBrief: the scene tells the narration's moment as a CARTOON. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the cartoon TRANSLATES it, and that is correct, never a fault: the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.
+The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.
+issues: short concrete fixes a choreographer can act on in a cartoon (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ("the two merchants overlap: spread them apart", "the florist is black on a black background").`;
 }
 
 export function lookPrompt(scenes: readonly LookScene[]): string {

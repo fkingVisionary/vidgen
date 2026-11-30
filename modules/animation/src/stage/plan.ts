@@ -601,7 +601,7 @@ export function stageFromChoreography(
       actor: {
         id: `a${i + 1}`,
         poses: strictlyAscending(poses).slice(0, RENDER_LIMITS.stage.maxPoses),
-        x: round3(clamp(a.x, 0.05, 0.95)),
+        x: round3(clamp(a.x, ACTOR_SAFE_X[0], ACTOR_SAFE_X[1])),
         y: FLOOR_Y,
         height: round3(clamp(a.height, 0.25, 0.9)),
         ...(a.sizeGag ? { sizeGag: true } : {}),
@@ -621,7 +621,7 @@ export function stageFromChoreography(
   if (!placed.length && guide && sceneMs >= GUIDE_MIN_SCENE_MS) {
     const req = requested.characters.get(guide);
     if (req) needs.set(`character:${guide}`, req);
-    placed.push({ standing: 'fiction', actor: { id: 'guide', poses: [{ atMs: 0, sprite: spritePath.base(guide) }], x: 0.8, y: FLOOR_Y, height: 0.55, enter: { atMs: 0, from: 'right' }, flip: true, hops: [Math.round(sceneMs * 0.45)], talk: [], zIndex: 10 } });
+    placed.push({ standing: 'fiction', actor: { id: 'guide', poses: [{ atMs: 0, sprite: spritePath.base(guide) }], x: 0.74, y: FLOOR_Y, height: 0.55, enter: { atMs: 0, from: 'right' }, flip: true, hops: [Math.round(sceneMs * 0.45)], talk: [], zIndex: 10 } });
     notes.push(`nobody on stage: the guide "${guide}" stands in and reacts`);
   }
   // Fiction never interacts with real people: kept apart, and not acting out words beside them.
@@ -673,8 +673,9 @@ export function stageFromChoreography(
     pops.push({
       atMs: t,
       ...(until !== null && until > t ? { untilMs: until } : {}),
-      x: round3(clamp(p.x, 0.05, 0.95)),
-      y: round3(clamp(p.y, 0.05, 0.95)),
+      // Inside the safe area: a camera punch-in crops the frame's edges, and the captions sit at the bottom.
+      x: round3(clamp(p.x, POP_SAFE.x[0], POP_SAFE.x[1])),
+      y: round3(clamp(p.y, POP_SAFE.y[0], POP_SAFE.y[1])),
       text: p.text,
       size: Math.round(clamp(p.size, 40, 240)),
       colour: hex(p.colour, POP_COLOUR),
@@ -767,6 +768,10 @@ export function stageFromChoreography(
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
   return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
 }
+
+/** Where pops and actors may stand: a punch-in (zoom up to 1.25) crops about a tenth off each edge, captions take the bottom. */
+export const POP_SAFE = { x: [0.15, 0.85], y: [0.15, 0.72] } as const;
+export const ACTOR_SAFE_X = [0.15, 0.85] as const;
 
 /** A scene at least this long always has a character on stage (the guide stands in when nobody else is). */
 export const GUIDE_MIN_SCENE_MS = 2_000;
