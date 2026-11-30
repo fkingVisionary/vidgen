@@ -1,0 +1,213 @@
+import { createHash } from 'node:crypto';
+import { groupWords, type StageActor, type StageCameraKey, type StagePop, type StageProp } from '@docengine/core';
+import { tintOf } from '../cast/prompts.ts';
+import type { CastPlanCharacter, ShotInput } from './types.ts';
+
+/**
+ * Staging rules (Revision 2, Q4), enforced by code on whatever the
+ * choreographer (or the simple staging) wrote:
+ *
+ * - actors stand on one shared floor line (feet at FLOOR_Y);
+ * - characters are 0.45–0.65 of the frame tall, all within ±10 % of the
+ *   scene's median height (a child or a deliberate size gag is exempt);
+ * - at most 4 actors;
+ * - no two actors' boxes overlap by more than 15 % (they are spread out);
+ * - every actor faces the action (sprites face right; an actor right of the
+ *   group's centre is flipped to face left);
+ * - a shot with no actors still shows something: a prop or a pop (a
+ *   legend gets "THE LEGEND SAYS…" and a document, an ABSENCE shot question
+ *   marks), with a camera move across the set;
+ * - time of day is a tint on the set, never painted.
+ */
+
+export const FLOOR_Y = 0.95;
+export const ACTOR_HEIGHT = { min: 0.45, max: 0.65, spread: 0.1 } as const;
+export const MAX_ACTORS = 4;
+export const MAX_OVERLAP = 0.15;
+/** A standing cartoon figure's width as a share of its height (giant head, stick limbs). */
+const FIGURE_ASPECT = 0.55;
+const FRAME_ASPECT = 16 / 9;
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** An actor's box across the frame (x fractions). */
+const halfWidth = (a: Pick<StageActor, 'height'>) => (a.height * FIGURE_ASPECT) / FRAME_ASPECT / 2;
+
+/** The share of the narrower box two actors' boxes overlap by. */
+export function overlapOf(a: Pick<StageActor, 'x' | 'height'>, b: Pick<StageActor, 'x' | 'height'>): number {
+  const [al, ar] = [a.x - halfWidth(a), a.x + halfWidth(a)];
+  const [bl, br] = [b.x - halfWidth(b), b.x + halfWidth(b)];
+  const inter = Math.max(0, Math.min(ar, br) - Math.max(al, bl));
+  return inter / Math.min(ar - al, br - bl);
+}
+
+export type RuledActor = StageActor & { sizeGag?: boolean };
+
+/** The actors of a scene with the staging rules applied (what changed is noted). */
+export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
+  let actors = input.map((a) => ({ ...a }));
+  if (actors.length > MAX_ACTORS) {
+    notes.push(`${actors.length} actors: only the first ${MAX_ACTORS} are staged (a crowded frame reads as noise)`);
+    actors = actors.slice(0, MAX_ACTORS);
+  }
+  // Heights: in range, and the same (±10 %) unless a size gag.
+  const regular = actors.filter((a) => !a.sizeGag);
+  if (regular.length) {
+    const sorted = regular.map((a) => clamp(a.height, ACTOR_HEIGHT.min, ACTOR_HEIGHT.max)).sort((x, y) => x - y);
+    const median = sorted[Math.floor(sorted.length / 2)]!;
+    let changed = false;
+    for (const a of actors) {
+      if (a.sizeGag) continue;
+      const h = round3(clamp(clamp(a.height, ACTOR_HEIGHT.min, ACTOR_HEIGHT.max), median * (1 - ACTOR_HEIGHT.spread), median * (1 + ACTOR_HEIGHT.spread)));
+      if (Math.abs(h - a.height) > 0.001) changed = true;
+      a.height = h;
+    }
+    if (changed) notes.push(`actor heights set to ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame, within ±${ACTOR_HEIGHT.spread * 100}% of each other`);
+  }
+  // One floor line.
+  if (actors.some((a) => a.y !== FLOOR_Y)) for (const a of actors) a.y = FLOOR_Y;
+  // No overlap above 15 %: spread them evenly in their left-to-right order.
+  const order = [...actors].sort((a, b) => a.x - b.x);
+  const crowded = order.some((a, i) => i > 0 && overlapOf(order[i - 1]!, a) > MAX_OVERLAP);
+  if (crowded) {
+    const widest = Math.max(...order.map((a) => halfWidth(a) * 2));
+    // A little air between them where the frame allows; never more overlap than the rule.
+    const gap = Math.max(widest * (1 - MAX_OVERLAP * 0.5), Math.min(widest * 1.15, 0.8 / Math.max(1, order.length - 1)));
+    const span = gap * (order.length - 1);
+    const centre = clamp(order.reduce((n, a) => n + a.x, 0) / order.length, 0.08 + span / 2, 0.92 - span / 2);
+    order.forEach((a, i) => (a.x = round3(clamp(centre - span / 2 + i * gap, 0.06, 0.94))));
+    notes.push('actors spread out: their boxes overlapped by more than 15%');
+  }
+  // Inside the frame: a figure is never cut off at the edge (with room for a slow push-in).
+  for (const a of actors) {
+    const hw = halfWidth(a);
+    const x = round3(clamp(a.x, hw + 0.05, 1 - hw - 0.05));
+    if (x !== a.x) a.x = x;
+  }
+  // Faces toward the action: the group's centre (alone: the frame's centre).
+  const centre = actors.length > 1 ? actors.reduce((n, a) => n + a.x, 0) / actors.length : 0.5;
+  for (const a of actors) {
+    const flip = a.x > centre + 0.01;
+    if (flip) a.flip = true;
+    else delete a.flip;
+  }
+  return actors.map(({ sizeGag: _gag, ...a }) => a);
+}
+
+// ── Shots without actors ─────────────────────────────────────────────────────
+
+const LEGEND = /\b(legend|legendary|myth|mythical|folklore|anecdote|apocryphal|the story goes|it is said|rumou?r(?:ed|s)?|tale)\b/i;
+
+export type ShotDevice = 'legend' | 'absence' | 'competing' | 'plain';
+
+/** What a shot without actors stands on: a legend, an absence, competing versions, or nothing in particular. */
+export function deviceOf(shot: ShotInput): ShotDevice {
+  const spec = shot.spec;
+  const text = [spec.description, spec.purpose, ...spec.overlays.map((o) => o.text), ...spec.notes].join(' ');
+  if (spec.uncertaintyDevice === 'LABELLED_LEGEND' || LEGEND.test(text)) return 'legend';
+  if (spec.uncertaintyDevice === 'ABSENCE') return 'absence';
+  if (spec.uncertaintyDevice === 'COMPETING_VERSIONS') return 'competing';
+  return 'plain';
+}
+
+export const LEGEND_POP = 'THE LEGEND SAYS…';
+const POP_COLOUR = '#ffd447';
+
+/**
+ * Pops a shot without actors gets so it is never a bare picture: the sign of
+ * its device, timed through the scene (so it also moves). Props come from
+ * the caller (a document, the shot's object).
+ */
+export function devicePops(device: ShotDevice, sceneMs: number): StagePop[] {
+  const at = (f: number) => Math.round(sceneMs * f);
+  switch (device) {
+    case 'legend':
+      return [
+        { atMs: at(0.08), x: 0.5, y: 0.16, text: LEGEND_POP, size: 96, colour: POP_COLOUR, rotation: -4 },
+        { atMs: at(0.55), x: 0.82, y: 0.32, text: '?', size: 140, colour: '#ffffff', rotation: 10 },
+      ];
+    case 'absence':
+      return [
+        { atMs: at(0.15), x: 0.3, y: 0.3, text: '?', size: 150, colour: '#ffffff', rotation: -10 },
+        { atMs: at(0.45), x: 0.68, y: 0.26, text: '?', size: 120, colour: '#ffffff', rotation: 8 },
+        { atMs: at(0.72), x: 0.5, y: 0.18, text: '?', size: 180, colour: POP_COLOUR, rotation: -3 },
+      ];
+    case 'competing':
+      return [
+        { atMs: at(0.12), x: 0.28, y: 0.22, text: 'VERSION 1', size: 72, colour: POP_COLOUR, rotation: -6 },
+        { atMs: at(0.5), x: 0.72, y: 0.22, text: 'VERSION 2?', size: 72, colour: '#ffffff', rotation: 6 },
+      ];
+    case 'plain':
+      return [{ atMs: at(0.3), x: 0.78, y: 0.22, text: '!', size: 140, colour: POP_COLOUR, rotation: 8 }];
+  }
+}
+
+/** A prop dropping in and settling (the shot's object, a document). */
+export function droppingProp(id: string, sprite: string, sceneMs: number, x = 0.66, height = 0.4): StageProp {
+  const land = Math.min(sceneMs, 700);
+  return { id, sprite, height, keys: [{ atMs: 0, x, y: -0.3, rotation: -12 }, { atMs: land, x, y: 0.62, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 };
+}
+
+/** A slow pan across the set at a slight zoom: the camera move of a shot without actors. */
+export function panAcross(sceneMs: number): StageCameraKey[] {
+  return [
+    { atMs: 0, zoom: 1.15, x: -0.06, y: 0, ease: 'snap' },
+    { atMs: Math.max(1, sceneMs), zoom: 1.2, x: 0.06, y: 0, ease: 'smooth' },
+  ];
+}
+
+/** The tint a shot's light asks for (night, dusk, candlelight), from its lighting, environment and mood. */
+export function shotTint(shot: ShotInput): { colour: string; opacity: number } | null {
+  return tintOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
+}
+
+// ── Groups: one person per character ─────────────────────────────────────────
+
+const VARIATIONS = [
+  { build: 'tall and thin with a long face', mark: 'a pointed grey beard' },
+  { build: 'short and round with rosy cheeks', mark: 'a bushy brown moustache' },
+  { build: 'medium height with broad shoulders', mark: 'clean-shaven with thick eyebrows' },
+  { build: 'stooped and elderly', mark: 'white whiskers and small spectacles' },
+];
+const SINGULAR: Record<string, string> = { men: 'man', women: 'woman', people: 'person', persons: 'person', craftsmen: 'craftsman', townsfolk: 'townsperson', villagers: 'villager', families: 'family member', everyone: 'person' };
+
+/** The singular person of a group's name ("The florists of the tavern colleges" → "florist"), or "onlooker". */
+export function singularOf(name: string): string {
+  const words = name.toLowerCase().replace(/[^a-z\s-]/g, ' ').split(/\s+/).filter(Boolean);
+  for (const w of words) {
+    if (SINGULAR[w]) return SINGULAR[w]!;
+    if (/^(group|groups|crowd|crowds|colleges?|guilds?|council|committee|assembly|gathering|members|couple|pair|trio|family|several|many|the|of|and|a|an)$/.test(w)) continue;
+    if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
+  }
+  return 'onlooker';
+}
+
+/** Whether a character request is a group (a name or description naming several people). */
+export const isGroup = (c: { name: string; description: string }) => groupWords(c.name, c.description).length > 0;
+
+/**
+ * A group request split into N single people with visible variations (build,
+ * a beard, a colour), the costume kept. Keys: `${key}-1`…
+ */
+export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'>, n = 3): CastPlanCharacter[] {
+  const one = singularOf(c.name);
+  const h = createHash('sha256').update(c.key).digest()[0]! % VARIATIONS.length;
+  return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {
+    const v = VARIATIONS[(h + i) % VARIATIONS.length]!;
+    const name = `${one[0]!.toUpperCase()}${one.slice(1)} ${i + 1}`;
+    return {
+      key: `${c.key}-${i + 1}`.slice(0, 60).replace(/-+$/, '') || `person-${i + 1}`,
+      name,
+      subjectKey: c.subjectKey,
+      basis: c.basis === 'REAL_LABELLED' ? 'GENERIC' : c.basis,
+      reuse: false,
+      description: `one single ${one} of the period, ${v.build}`,
+      costume: c.costume,
+      features: `${v.mark}${c.features ? `; ${c.features}` : ''}`.slice(0, 300),
+      role: c.role.slice(0, 200),
+      genericFigure: null,
+      group: c.key,
+    };
+  });
+}

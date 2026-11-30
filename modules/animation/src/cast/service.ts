@@ -1,40 +1,56 @@
 import {
+  CAST_QA_MAX_REGENERATIONS,
   CAST_SET_PAINT_SIZE,
   CAST_SET_SIZE,
   CAST_SPRITE_SIZE,
   CastCharacterSpec,
   CastPropSpec,
+  CastQaVision,
   CastSetSpec,
   PoseKey,
+  type CastQaAttempt,
+  type CastQaKeyout,
+  type CastQaRecord,
   type SpriteBox,
 } from '@docengine/core';
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
-import type { ImageReference, ImageResult, ProviderSet } from '@docengine/providers';
+import { ProviderError, type ImageReference, type ImageResult, type ProviderSet } from '@docengine/providers';
 // The key-out alone (pure pixel work): the vision index would load onnxruntime, which the cast library never needs.
-import { keyoutWhite } from '@docengine/providers/keyout';
+import { KeyoutEmptyError, keyoutWhite, type KeyoutResult } from '@docengine/providers/keyout';
 import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 import { getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
-import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './prompts.ts';
+import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
+import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, visionPassed, visionReasons, type QaKind } from './qa.ts';
 
 /**
- * The cast library of one channel (R2): characters with poses, props and
- * sets, generated through the ImageProvider only when missing and reused by
- * every video after. A character's base is painted from the channel's
- * current style pack and its description on a plain white background; each
- * pose is painted with the base as reference image; sprites are keyed out
- * of the white (edge flood fill) and trimmed. Both the generated original
- * and the keyed sprite are stored as library media assets. Every paid call
- * is recorded in the provider_calls ledger (operation "image.generate",
- * usage IMAGES) and its cost kept on the row. Real people are never given a
- * likeness: a REAL_LABELLED character is drawn as its generic figure and
- * always carries a name label.
+ * The cast library of one channel (R2, Revision 2): characters with poses,
+ * props and sets, generated through the ImageProvider only when the library
+ * has no APPROVED one, and reused by every video after.
  *
- * Two requests for the same missing item at the same moment may both paint
- * it; the first saved wins and the other's images are discarded (one wasted
- * image at worst, never two rows).
+ * Every generation passes the channel's style anchor(s) as reference images
+ * (a pose: the character's base first, then the anchor; a set: the set
+ * anchor, else the character anchor) with the prototype's wording, and goes
+ * through the asset QA: the deterministic key-out checks on the keyed sprite
+ * and one cheap vision call (the original and the keyed sprite beside the
+ * anchor). An attempt that fails is painted again with a new seed (at most
+ * CAST_QA_MAX_REGENERATIONS times); an item that never passes is saved
+ * REJECTED (with its QA) and staging avoids it. An item is APPROVED by
+ * passing; with a MOCK AI provider (no vision possible) the key-out checks
+ * alone approve it; when a real vision call cannot be made the item is saved
+ * DRAFT (usable in this render, never reused).
+ *
+ * An item that exists but is not APPROVED (made before Revision 2, retired,
+ * a draft) is regenerated in place (same row, same key; its old assets stay
+ * for the renders that used them); a regenerated character's poses are
+ * retired with it. A REJECTED item is tried again only under a newer guide
+ * version (new anchors or rules), or when forced (the contact-sheet review).
+ *
+ * Every paid call goes through the provider_calls ledger and, inside a job,
+ * the budget hook first (the render's ceiling).
  */
 
 export interface CastLibraryDeps {
@@ -44,12 +60,44 @@ export interface CastLibraryDeps {
   callProvider?: CallProvider;
   /** The project the generation is for (ledger attribution), if any. */
   projectId?: string | null;
+  /** Asked before every paid call (image or QA) with its estimate: false and the call is not made. */
+  budget?: (slot: 'image' | 'ai', usd: number | null) => Promise<boolean>;
+  /** The vision QA's model (ANIMATION_QA_MODEL); the provider's default when unset. */
+  qaModel?: string;
+  /** The period the QA judges costumes and objects against (the video's setting). */
+  period?: string | null;
+  signal?: AbortSignal;
 }
 
 export interface Ensured<T> {
   item: T;
-  /** False: it was already in the library (nothing generated, nothing spent). */
+  /** False: an APPROVED item was already in the library (nothing generated, nothing spent). */
   created: boolean;
+  /** The QA of a generation (absent when nothing was generated). */
+  qa?: CastQaRecord;
+}
+
+export interface EnsureOptions {
+  /** Regenerate even an APPROVED (or REJECTED) item: the contact-sheet review's fix. */
+  force?: boolean;
+  /** Notes the regeneration must fix (added to the prompt, recorded on the QA). */
+  notes?: string[];
+}
+
+/** The item failed its QA under the current guide: staging avoids it (it is not painted again until the guide changes). */
+export class CastRejectedError extends Error {
+  constructor(what: string, reasons: string[]) {
+    super(`${what} failed its asset QA${reasons.length ? `: ${reasons.slice(0, 3).join('; ')}` : ''}`);
+    this.name = 'CastRejectedError';
+  }
+}
+
+/** Over the render's ceiling: the call was not made. */
+export class CastBudgetError extends Error {
+  constructor(what: string) {
+    super(`${what}: over the render's ceiling`);
+    this.name = 'CastBudgetError';
+  }
 }
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
@@ -61,8 +109,22 @@ interface Painted {
   costUsd: number | null;
 }
 
+interface Passed {
+  painted: Painted;
+  key: KeyoutResult | null;
+  qa: CastQaRecord;
+  status: 'APPROVED' | 'REJECTED' | 'DRAFT';
+  seed: number;
+}
+
+/** The vision QA call's estimate: about 1,600 input tokens an image, the prompt, ~1,500 output tokens. */
+export function qaCallTokens(images: number, promptChars: number): { input: number; output: number } {
+  return { input: images * 1600 + Math.ceil(promptChars / 4), output: 1500 };
+}
+
 export class CastLibrary {
   private readonly call: CallProvider;
+  private anchorsCache: { guideId: string; anchors: LoadedAnchors } | null = null;
 
   private constructor(
     private readonly deps: CastLibraryDeps,
@@ -81,130 +143,166 @@ export class CastLibrary {
     return getEffectiveGuide(this.deps.db, this.channelId);
   }
 
+  /** The guide's anchors with their bytes (read once per guide version). */
+  async anchors(guide?: EffectiveGuide): Promise<LoadedAnchors> {
+    const g = guide ?? (await this.guide());
+    if (this.anchorsCache?.guideId !== g.guideId) this.anchorsCache = { guideId: g.guideId, anchors: await loadAnchors(this.deps.db, this.deps.providers.storage, g.content.visualStyle.anchors) };
+    return this.anchorsCache.anchors;
+  }
+
   // ── Characters and poses ───────────────────────────────────────────────────
 
-  /** The character with this key, painted (base sprite) only when the library lacks it. */
-  async ensureCharacter(input: CastCharacterSpec): Promise<Ensured<CastCharacter>> {
+  /** The character with this key: the APPROVED one, else painted (base sprite) with the anchor and checked. */
+  async ensureCharacter(input: CastCharacterSpec, opts: EnsureOptions = {}): Promise<Ensured<CastCharacter>> {
     const spec = CastCharacterSpec.parse(input);
     const { db } = this.deps;
-    const existing = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } } });
-    if (existing) return { item: existing, created: false };
+    const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
+    const existing = await db.castCharacter.findUnique({ where });
     const guide = await this.guide();
-    const style = guide.content.visualStyle;
-    const p = characterPrompt(style, spec);
-    const seed = castSeed(this.channelId, 'character', spec.key);
-    const painted = await this.paint(p, seed, CAST_SPRITE_SIZE, [], { item: `character:${spec.key}` });
-    const { sprite, original, bbox } = await this.keyed(painted, `character:${spec.key}`);
+    if (existing && !this.shouldPaint(existing, guide, opts, `character ${spec.key}`)) return { item: existing, created: false };
+    const anchors = await this.anchors(guide);
+    const anchor = spriteAnchor(anchors);
+    const style: PromptStyle = { pack: guide.content.visualStyle, anchored: !!anchor };
+    const p = withNotes(characterPrompt(style, spec), opts.notes);
+    const description = `${spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description}; costume: ${spec.costume}; features: ${spec.features}`;
+    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes: opts.notes });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const stored = await this.keyed(done, `character:${spec.key}`);
+    const data = {
+      name: spec.name,
+      description: spec.description,
+      role: spec.role,
+      basis: spec.basis,
+      likenessRule: spec.basis === 'REAL_LABELLED' ? defaultLikenessRule('REAL_LABELLED') : (spec.likenessRule ?? defaultLikenessRule(spec.basis)),
+      nameLabel: spec.basis === 'REAL_LABELLED',
+      genericFigure: spec.genericFigure ?? null,
+      costume: spec.costume,
+      features: spec.features,
+      styleGuideId: guide.guideId,
+      prompt: p.prompt,
+      negativePrompt: p.negativePrompt,
+      seed: done.seed,
+      baseAssetId: stored.sprite.id,
+      baseOriginalAssetId: stored.original.id,
+      bbox: json(stored.bbox),
+      costUsd: done.painted.costUsd,
+      providerCallId: done.painted.callId,
+      qa: json(done.qa),
+      status: done.status,
+    };
     try {
-      const item = await db.castCharacter.create({
-        data: {
-          channelId: this.channelId,
-          key: spec.key,
-          name: spec.name,
-          description: spec.description,
-          role: spec.role,
-          basis: spec.basis,
-          likenessRule: spec.basis === 'REAL_LABELLED' ? defaultLikenessRule('REAL_LABELLED') : (spec.likenessRule ?? defaultLikenessRule(spec.basis)),
-          nameLabel: spec.basis === 'REAL_LABELLED',
-          genericFigure: spec.genericFigure ?? null,
-          styleGuideId: guide.guideId,
-          prompt: p.prompt,
-          negativePrompt: p.negativePrompt,
-          seed,
-          baseAssetId: sprite.id,
-          baseOriginalAssetId: original.id,
-          bbox: json(bbox),
-          costUsd: painted.costUsd,
-          providerCallId: painted.callId,
-        },
-      });
-      return { item, created: true };
+      const item = existing ? await db.castCharacter.update({ where: { id: existing.id }, data }) : await db.castCharacter.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
+      // Its poses were drawn from the old base: retired, painted again from the new one when needed.
+      if (existing) await db.castPose.updateMany({ where: { characterId: existing.id }, data: { status: 'RETIRED' } });
+      return { item, created: true, qa: done.qa };
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      await this.discard([sprite, original]);
-      return { item: await db.castCharacter.findUniqueOrThrow({ where: { channelId_key: { channelId: this.channelId, key: spec.key } } }), created: false };
+      await this.discard([stored.sprite, stored.original]);
+      return { item: await db.castCharacter.findUniqueOrThrow({ where }), created: false };
     }
   }
 
-  /** A character's pose, painted from its base image only when the library lacks it. */
-  async ensurePose(characterId: string, poseKey: string, opts: { description?: string } = {}): Promise<Ensured<CastPose>> {
+  /** A character's pose: the APPROVED one, else painted from its base (first reference) and the style anchor, and checked. */
+  async ensurePose(characterId: string, poseKey: string, opts: EnsureOptions & { description?: string } = {}): Promise<Ensured<CastPose>> {
     const key = PoseKey.parse(poseKey);
     const { db, providers } = this.deps;
     const character = await db.castCharacter.findUnique({ where: { id: characterId }, include: { baseOriginalAsset: true } });
     if (!character || character.channelId !== this.channelId) throw new NotFoundError('Cast character', characterId);
-    const existing = await db.castPose.findUnique({ where: { characterId_poseKey: { characterId, poseKey: key } } });
-    if (existing) return { item: existing, created: false };
-    if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
+    const where = { characterId_poseKey: { characterId, poseKey: key } };
+    const existing = await db.castPose.findUnique({ where });
     const guide = await this.guide();
+    if (existing && !this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId)) return { item: existing, created: false };
+    if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
+    if (character.status === 'REJECTED') throw new CastRejectedError(`character ${character.key}`, ['its base drawing failed the QA: no poses']);
+    const anchors = await this.anchors(guide);
+    const anchor = spriteAnchor(anchors);
     const description = poseDescription(key, opts.description);
-    const p = posePrompt(guide.content.visualStyle, character, description);
-    const seed = castSeed(this.channelId, 'pose', character.key, key);
-    const reference = await providers.storage.get(character.baseOriginalAsset.storageKey);
-    const painted = await this.paint(p, seed, CAST_SPRITE_SIZE, [reference], { item: `pose:${character.key}/${key}` });
-    const { sprite, original, bbox } = await this.keyed(painted, `pose:${character.key}/${key}`);
+    const p = withNotes(posePrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, character, description), opts.notes);
+    const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
+    const done = await this.generate({
+      kind: 'pose',
+      item: `pose:${character.key}/${key}`,
+      prompt: p,
+      size: CAST_SPRITE_SIZE,
+      references: [base, ...(anchor ? [anchor.bytes] : [])],
+      anchor,
+      anchorIds: anchors,
+      seedParts: ['pose', character.key, key, character.id, guide.guideId],
+      description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
+      notes: opts.notes,
+    });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const stored = await this.keyed(done, `pose:${character.key}/${key}`);
+    const data = {
+      description,
+      prompt: p.prompt,
+      negativePrompt: p.negativePrompt,
+      seed: done.seed,
+      spriteAssetId: stored.sprite.id,
+      originalAssetId: stored.original.id,
+      referenceAssetId: character.baseOriginalAssetId,
+      bbox: json(stored.bbox),
+      costUsd: done.painted.costUsd,
+      providerCallId: done.painted.callId,
+      qa: json(done.qa),
+      status: done.status,
+    };
     try {
-      const item = await db.castPose.create({
-        data: {
-          characterId,
-          poseKey: key,
-          description,
-          prompt: p.prompt,
-          negativePrompt: p.negativePrompt,
-          seed,
-          spriteAssetId: sprite.id,
-          originalAssetId: original.id,
-          referenceAssetId: character.baseOriginalAssetId,
-          bbox: json(bbox),
-          costUsd: painted.costUsd,
-          providerCallId: painted.callId,
-        },
-      });
-      return { item, created: true };
+      const item = existing ? await db.castPose.update({ where: { id: existing.id }, data }) : await db.castPose.create({ data: { characterId, poseKey: key, ...data } });
+      return { item, created: true, qa: done.qa };
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      await this.discard([sprite, original]);
-      return { item: await db.castPose.findUniqueOrThrow({ where: { characterId_poseKey: { characterId, poseKey: key } } }), created: false };
+      await this.discard([stored.sprite, stored.original]);
+      return { item: await db.castPose.findUniqueOrThrow({ where }), created: false };
     }
   }
 
   // ── Props and sets ────────────────────────────────────────────────────────
 
-  async ensureProp(input: CastPropSpec): Promise<Ensured<CastProp>> {
+  async ensureProp(input: CastPropSpec, opts: EnsureOptions = {}): Promise<Ensured<CastProp>> {
     const spec = CastPropSpec.parse(input);
     const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castProp.findUnique({ where });
-    if (existing) return { item: existing, created: false };
     const guide = await this.guide();
-    const p = propPrompt(guide.content.visualStyle, spec.description);
-    const seed = castSeed(this.channelId, 'prop', spec.key);
-    const painted = await this.paint(p, seed, CAST_SPRITE_SIZE, [], { item: `prop:${spec.key}` });
-    const { sprite, original, bbox } = await this.keyed(painted, `prop:${spec.key}`);
+    if (existing && !this.shouldPaint(existing, guide, opts, `prop ${spec.key}`)) return { item: existing, created: false };
+    const anchors = await this.anchors(guide);
+    const anchor = spriteAnchor(anchors);
+    const p = withNotes(propPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
+    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes: opts.notes });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const stored = await this.keyed(done, `prop:${spec.key}`);
+    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json(done.qa), status: done.status };
     try {
-      const item = await db.castProp.create({
-        data: { channelId: this.channelId, key: spec.key, name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed, spriteAssetId: sprite.id, originalAssetId: original.id, bbox: json(bbox), costUsd: painted.costUsd, providerCallId: painted.callId },
-      });
-      return { item, created: true };
+      const item = existing ? await db.castProp.update({ where: { id: existing.id }, data }) : await db.castProp.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
+      return { item, created: true, qa: done.qa };
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
-      await this.discard([sprite, original]);
+      await this.discard([stored.sprite, stored.original]);
       return { item: await db.castProp.findUniqueOrThrow({ where }), created: false };
     }
   }
 
-  /** A set (background): painted at 1920×1088 with no characters, people or text, cropped to 1920×1080. */
-  async ensureSet(input: CastSetSpec): Promise<Ensured<CastSet>> {
+  /** A set (background): painted at 1920×1088 from the set anchor with no characters, people or text, cropped to 1920×1080. */
+  async ensureSet(input: CastSetSpec, opts: EnsureOptions = {}): Promise<Ensured<CastSet>> {
     const spec = CastSetSpec.parse(input);
     const { db, providers } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where });
-    if (existing) return { item: existing, created: false };
     const guide = await this.guide();
-    const p = setPrompt(guide.content.visualStyle, spec.description);
-    const seed = castSeed(this.channelId, 'set', spec.key);
-    const painted = await this.paint(p, seed, CAST_SET_PAINT_SIZE, [], { item: `set:${spec.key}` });
+    if (existing && !this.shouldPaint(existing, guide, opts, `set ${spec.key}`)) return { item: existing, created: false };
+    const anchors = await this.anchors(guide);
+    const anchor = setAnchor(anchors);
+    const p = withNotes(setPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const painted = done.painted;
     const cropped = await cropToFrame(painted.result.bytes);
-    const original = await this.store(painted.result.bytes, painted.result.mimeType, painted.result, { role: 'original', item: `set:${spec.key}`, seed });
+    const original = await this.store(painted.result.bytes, painted.result.mimeType, painted.result, { role: 'original', item: `set:${spec.key}`, seed: done.seed });
     const image = await storeLibraryAsset(db, providers.storage, {
       channelId: this.channelId,
       kind: 'IMAGE',
@@ -217,11 +315,10 @@ export class CastLibrary {
       metadata: { role: 'set', item: `set:${spec.key}`, croppedFrom: original.id },
     });
     await this.linkCall(painted.callId, image.id);
+    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId, qa: json(done.qa), status: done.status };
     try {
-      const item = await db.castSet.create({
-        data: { channelId: this.channelId, key: spec.key, name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId },
-      });
-      return { item, created: true };
+      const item = existing ? await db.castSet.update({ where: { id: existing.id }, data }) : await db.castSet.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
+      return { item, created: true, qa: done.qa };
     } catch (err) {
       if (!isUniqueViolation(err)) throw err;
       await this.discard([image, original]);
@@ -234,13 +331,135 @@ export class CastLibrary {
     return this.deps.db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { poses: { orderBy: { createdAt: 'asc' } } } });
   }
 
-  // ── Generation ────────────────────────────────────────────────────────────
+  // ── Generation and QA ─────────────────────────────────────────────────────
 
-  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string }): Promise<Painted> {
+  /**
+   * Whether an existing row is painted (again): never an APPROVED one unless
+   * forced; a REJECTED one only under a newer guide (else CastRejectedError);
+   * anything else (a draft, a retired one) always.
+   */
+  private shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string): boolean {
+    if (opts.force) return true;
+    if (row.status === 'APPROVED') return false;
+    if (row.status === 'REJECTED') {
+      const madeWith = row.styleGuideId ?? guideOf;
+      if (madeWith === guide.guideId) {
+        const reasons = ((row.qa as CastQaRecord | null)?.attempts ?? []).flatMap((a) => a.reasons);
+        throw new CastRejectedError(what, [...new Set(reasons)]);
+      }
+    }
+    return true;
+  }
+
+  /** Paints until an attempt passes the QA (new seed each time, at most 1 + CAST_QA_MAX_REGENERATIONS attempts). */
+  private async generate(a: {
+    kind: QaKind;
+    item: string;
+    prompt: CastPrompt;
+    size: { width: number; height: number };
+    references: ImageReference[];
+    anchor: LoadedAnchor | null;
+    anchorIds: LoadedAnchors;
+    seedParts: string[];
+    description: string;
+    notes?: string[];
+  }): Promise<Passed> {
+    const attempts: CastQaAttempt[] = [];
+    let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
+    let unchecked = false;
+    const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
+    for (let n = 0; n <= CAST_QA_MAX_REGENERATIONS; n++) {
+      const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
+      const usd = this.deps.providers.image.estimateCostUsd(a.size).usd;
+      if (this.deps.budget && !(await this.deps.budget('image', usd))) {
+        if (last) break; // keep what was painted: judged below as it stands
+        throw new CastBudgetError(a.item);
+      }
+      const painted = await this.paint(a.prompt, seed, a.size, a.references, { item: a.item, attempt: n });
+      let key: KeyoutResult | null = null;
+      let keyout: CastQaKeyout | null = null;
+      if (a.kind !== 'set') {
+        try {
+          key = await keyoutWhite(painted.result.bytes);
+          keyout = await keyoutChecks(key.png, key.bbox, key.source);
+        } catch (err) {
+          if (!(err instanceof KeyoutEmptyError)) throw err;
+          keyout = { ok: false, borderTransparent: 1, subjectArea: 0, partialAlpha: 0, problems: ['the picture is blank after the key-out'] };
+        }
+      }
+      last = { painted, key, seed };
+      const reasons = keyout && !keyout.ok ? [...keyout.problems] : [];
+      let vision: CastQaVision | null = null;
+      if (!reasons.length) {
+        const v = await this.vision(a, painted.result.bytes, key?.png ?? null);
+        if (v === 'unchecked') unchecked = true;
+        else {
+          vision = v;
+          if (!visionPassed(v)) reasons.push(...visionReasons(v));
+        }
+      }
+      const passed = reasons.length === 0;
+      attempts.push({ seed, passed, vision, keyout, reasons });
+      if (passed) break;
+    }
+    const final = attempts.at(-1)!;
+    const status: Passed['status'] = final.passed ? (unchecked && !this.deps.providers.ai.info.mock ? 'DRAFT' : 'APPROVED') : 'REJECTED';
+    const qa: CastQaRecord = {
+      status: status === 'APPROVED' ? 'APPROVED' : status === 'REJECTED' ? 'REJECTED' : 'UNCHECKED',
+      anchors: anchorIds,
+      attempts,
+      reviewNotes: a.notes ?? [],
+      checkedAt: new Date().toISOString(),
+    };
+    return { painted: last!.painted, key: last!.key, qa, status, seed: last!.seed };
+  }
+
+  /** The vision check of one attempt, or 'unchecked' when none can be made (a MOCK AI, over the ceiling, a refused or failed call). */
+  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null }, original: Uint8Array, sprite: Uint8Array | null): Promise<CastQaVision | 'unchecked'> {
+    const { providers } = this.deps;
+    if (providers.ai.info.mock) return 'unchecked';
+    const guide = await this.guide();
+    const system = qaSystemPrompt(guide.content);
+    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor });
+    const images = [
+      ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
+      { mimeType: 'image/png' as const, data: await forVision(original), label: 'CANDIDATE' },
+      ...(sprite ? [{ mimeType: 'image/png' as const, data: await onGrey(sprite), label: 'KEYED SPRITE' }] : []),
+    ];
+    const tokens = qaCallTokens(images.length, system.length + content.length);
+    if (this.deps.budget && !(await this.deps.budget('ai', qaUsd(providers.ai.info, this.deps.qaModel, tokens)))) return 'unchecked';
+    try {
+      const r = await this.call(
+        'ai',
+        'generateObject',
+        () =>
+          providers.ai.generateObject({
+            task: QA_TASK,
+            schema: CastQaVision,
+            schemaName: 'CastQaVision',
+            system,
+            cacheSystemPrompt: true,
+            messages: [{ role: 'user', content, images }],
+            effort: 'low',
+            maxTokens: 4000,
+            ...(this.deps.qaModel ? { model: this.deps.qaModel } : {}),
+            ...(this.deps.signal ? { signal: this.deps.signal } : {}),
+          }),
+        { request: { task: QA_TASK, kind: a.kind, images: images.length, promptVersion: QA_PROMPT_VERSION }, summarize: (x) => x.object },
+      );
+      return r.object;
+    } catch (err) {
+      if (err instanceof ProviderError) return 'unchecked';
+      throw err;
+    }
+  }
+
+  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number }): Promise<Painted> {
     const image = this.deps.providers.image;
     let callId: string | null = null;
-    const result = await this.call('image', 'image.generate', () => image.generate({ prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, ...(references.length ? { referenceImages: references } : {}) }), {
-      request: { ...summary, prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, model: image.defaults.model, referenceImages: references.length },
+    const refs = references.slice(0, 4);
+    const result = await this.call('image', 'image.generate', () => image.generate({ prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, ...(refs.length ? { referenceImages: refs } : {}), ...(this.deps.signal ? { signal: this.deps.signal } : {}) }), {
+      request: { ...summary, prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, model: image.defaults.model, referenceImages: refs.length },
       summarize: (r) => ({ width: r.width, height: r.height, seed: r.seed, costUsd: r.costUsd, notes: r.notes }),
       onRecorded: (id) => (callId = id),
     });
@@ -252,24 +471,27 @@ export class CastLibrary {
     return storeLibraryAsset(this.deps.db, this.deps.providers.storage, { channelId: this.channelId, kind: 'IMAGE', bytes, mimeType, width: r.width, height: r.height, provider: r.meta.provider, isMock: r.meta.mock, metadata });
   }
 
-  /** Stores the original and its keyed sprite; the ledger call is linked to the sprite. */
-  private async keyed(painted: Painted, item: string): Promise<{ sprite: MediaAsset; original: MediaAsset; bbox: SpriteBox }> {
-    const r = painted.result;
-    const key = await keyoutWhite(r.bytes);
-    const original = await this.store(r.bytes, r.mimeType, r, { role: 'original', item, seed: r.seed });
+  /** Stores the original and its keyed sprite (a rejected attempt's too: the row keeps what failed); the ledger call is linked to the sprite. */
+  private async keyed(done: Passed, item: string): Promise<{ sprite: MediaAsset; original: MediaAsset; bbox: SpriteBox }> {
+    const r = done.painted.result;
+    const key = done.key ?? (await keyoutWhite(r.bytes).catch(() => null));
+    const original = await this.store(r.bytes, r.mimeType, r, { role: 'original', item, seed: r.seed, qa: done.qa.status });
+    // A blank key-out (nothing left) keeps the original as its "sprite": it is REJECTED and never shown.
+    const png = key?.png ?? r.bytes;
+    const bbox = key?.bbox ?? { x: 0, y: 0, width: r.width, height: r.height };
     const sprite = await storeLibraryAsset(this.deps.db, this.deps.providers.storage, {
       channelId: this.channelId,
       kind: 'IMAGE',
-      bytes: key.png,
+      bytes: png,
       mimeType: 'image/png',
-      width: key.bbox.width,
-      height: key.bbox.height,
+      width: bbox.width,
+      height: bbox.height,
       provider: r.meta.provider,
       isMock: r.meta.mock,
-      metadata: { role: 'sprite', item, keyedFrom: original.id, bbox: key.bbox },
+      metadata: { role: 'sprite', item, keyedFrom: original.id, bbox, qa: done.qa.status },
     });
-    await this.linkCall(painted.callId, sprite.id);
-    return { sprite, original, bbox: key.bbox };
+    await this.linkCall(done.painted.callId, sprite.id);
+    return { sprite, original, bbox };
   }
 
   private async linkCall(callId: string | null, assetId: string): Promise<void> {
@@ -285,6 +507,23 @@ export class CastLibrary {
   }
 }
 
+/** A prompt with the review's notes to fix appended. */
+function withNotes(p: CastPrompt, notes?: string[]): CastPrompt {
+  const n = (notes ?? []).map((x) => x.trim().replace(/[.;\s]+$/, '')).filter(Boolean);
+  return n.length ? { ...p, prompt: `${p.prompt}. Fix: ${n.join('; ')}` } : p;
+}
+
+/** The QA call's estimated USD at the QA model's rates (the provider's dearest when that model is not listed); null: unpriced. */
+export function qaUsd(info: ProviderSet['ai']['info'], model: string | undefined, tokens: { input: number; output: number }): number | null {
+  if (info.mock) return 0;
+  const own = info.rates.filter((r) => r.provider === info.name);
+  const pick = (unit: string) => (model ? own.find((r) => r.model === model && r.unit === unit) : undefined) ?? own.filter((r) => r.unit === unit).sort((x, y) => y.usdPerUnit - x.usdPerUnit)[0];
+  const input = pick('INPUT_TOKENS');
+  const output = pick('OUTPUT_TOKENS');
+  if (!input || !output) return null;
+  return Math.round((tokens.input * input.usdPerUnit + tokens.output * output.usdPerUnit) * 1e6) / 1e6;
+}
+
 /** The painted 1920×1088 set cropped to the 1920×1080 frame (centred: 4 px off the top and bottom). */
 export async function cropToFrame(bytes: Uint8Array): Promise<Uint8Array> {
   const meta = await sharp(bytes).metadata();
@@ -295,4 +534,3 @@ export async function cropToFrame(bytes: Uint8Array): Promise<Uint8Array> {
   const top = Math.floor((height - CAST_SET_SIZE.height) / 2);
   return new Uint8Array(await sharp(bytes).extract({ left, top, width: CAST_SET_SIZE.width, height: CAST_SET_SIZE.height }).png().toBuffer());
 }
-

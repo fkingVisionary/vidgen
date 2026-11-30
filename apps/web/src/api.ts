@@ -82,6 +82,11 @@ import type {
   MusicSource,
   MusicTone,
   ReviewNoteStatus,
+  AskJudgeInput,
+  AutonomyLevel,
+  JudgePanelView,
+  JudgementView,
+  SetChannelAutonomyInput,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
@@ -92,6 +97,10 @@ export interface ChannelSummaryView {
   name: string;
   niche: string | null;
   status: string;
+  /** Who decides the stage gates of its productions (projects inherit it). */
+  autonomyLevel: AutonomyLevel;
+  /** The voice profile the autopilot narrates its films with (null: each project's own). */
+  voiceProfileFamilyId: string | null;
   guideVersion: number | null;
   projects: number;
   characters: number;
@@ -338,6 +347,15 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, data?.message ?? `HTTP ${res.status}`, data);
     return data as { track: MusicTrackView; created: boolean };
   },
+  // ── The Judge and the autopilot ──────────────────────────────────────────
+  /** A channel's autonomy level (L0 manual, L1 two gates) and the voice profile the autopilot narrates with. */
+  setChannelAutonomy: (ref: string, input: SetChannelAutonomyInput) => request<{ id: string; slug: string; autonomyLevel: AutonomyLevel; voiceProfileFamilyId: string | null; projects: number }>('PUT', `/api/channels/${encodeURIComponent(ref)}/autonomy`, input),
+  /** A project's Judge panel: the autopilot's state, judgements and actions. */
+  judgePanel: (id: string) => request<JudgePanelView>('GET', `/api/projects/${encodeURIComponent(id)}/judge`),
+  /** The Judge's opinion on the gate the project is at (advice: one paid model call unless the pre-checks decide). */
+  askJudge: (id: string, input: AskJudgeInput = {}) => request<{ judgement: JudgementView; panel: JudgePanelView }>('POST', `/api/projects/${encodeURIComponent(id)}/judge`, input),
+  /** Let the autopilot look at the project now. */
+  runAutopilot: (id: string) => request<JudgePanelView>('POST', `/api/projects/${encodeURIComponent(id)}/autopilot/run`),
   emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),
   importEmporium: () => request<EmporiumProgress>('POST', '/api/music/emporium/import'),
 };

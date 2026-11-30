@@ -18,6 +18,7 @@ import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx
 import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
 import { ProgressBar, StagePipeline } from '../components/StagePipeline.tsx';
+import { JudgePanel } from '../components/judge.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
@@ -78,6 +79,7 @@ export function ProjectPage() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
           <NextActions project={p} />
+          <JudgePanel project={p} />
           <JobsTable project={p} />
         </div>
         <div className="min-w-0 space-y-6">

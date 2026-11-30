@@ -1,4 +1,4 @@
-import type { GuideRuleArea, MusicTone } from '@docengine/core';
+import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, type AutonomyLevel, type GuideRuleArea, type MusicTone } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
@@ -54,6 +54,7 @@ export function ChannelPage() {
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
         <p className="mt-2 text-xs text-stone-500">Every video of the channel is planned, rendered and checked with this guide. A guide version is never changed: a new rule makes the next version, so each video keeps the guide it was made with.</p>
       </div>
+      {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} />
       <NotesSection channelRef={ref} name={name} />
@@ -85,6 +86,41 @@ const Tones = ({ tones, tone }: { tones: readonly string[]; tone: string }) => (
     )}
   </span>
 );
+
+/** Who decides the gates of the channel's productions: L0 a person every time, L1 the Judge between the idea and the finished video. */
+function AutonomySection({ channelRef, level }: { channelRef: string; level: AutonomyLevel }) {
+  const [chosen, setChosen] = useState<AutonomyLevel>(level);
+  const save = useChannelChange(() => api.setChannelAutonomy(channelRef, { level: chosen }), () => undefined);
+  return (
+    <Section title="Autonomy" id="autonomy">
+      <p className="text-xs text-stone-500">
+        Its productions inherit it. At L1 you approve the idea (the research dossier) and the finished video; the Judge scores every gate between, sends work back with fixes (at most twice) and leaves anything it doubts to you. Every paid step stays within the per-video budget.
+      </p>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(undefined);
+        }}
+      >
+        <label className="block min-w-0 flex-1 basis-64">
+          <span className="block text-xs text-stone-500">Level</span>
+          <select value={chosen} onChange={(e) => setChosen(e.target.value as AutonomyLevel)} className={input} aria-label="Autonomy level">
+            {AUTONOMY_LEVELS.map((l) => (
+              <option key={l} value={l} disabled={!BUILT_AUTONOMY_LEVELS.includes(l)}>
+                {AUTONOMY_LABELS[l]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className={primary} disabled={chosen === level || save.isPending}>
+          Save
+        </button>
+      </form>
+      {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+    </Section>
+  );
+}
 
 function GuideSection({ guide: g }: { guide: EffectiveGuideView }) {
   const c = g.content;

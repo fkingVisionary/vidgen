@@ -1,0 +1,328 @@
+import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
+import sharp from 'sharp';
+import { z } from 'zod';
+import { castKeyOf, characterProblem, choreographed, planCharactersOf, setNeedOf, wordsOver } from './plan.ts';
+import { splitGroup } from './rules.ts';
+import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
+
+/**
+ * The art director (Revision 2): before any cast is generated, one AI call
+ * reads the storyboard's continuity specs, the shots, the period and the
+ * channel guide with its anchors, and designs the cast of this video:
+ * every character ONE person in a period costume with colours and
+ * distinguishing features (so recurring characters are clearly different),
+ * which APPROVED library items are reused, which new props and sets are
+ * needed (with the shots each set serves). Code checks the plan (one person
+ * per character — a group is split —, costume and features present, real
+ * people only as labelled generic figures, fiction as fiction, no text in a
+ * picture, reuse only of APPROVED items) and the choreographer stages with
+ * this cast only. When the call cannot be made, code derives the plan from
+ * the continuity specs.
+ *
+ * After the cast is generated and has passed the per-asset QA, a contact
+ * sheet of everything the video shows is judged as a whole (one vision
+ * call): style consistency across items, characters distinguishable, period,
+ * nothing off-brief. Flagged items are regenerated once with its notes.
+ */
+
+export const ART_DIRECTION_TASK = 'animation.art-direction';
+export const CAST_REVIEW_TASK = 'animation.cast-review';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.0-2026-12-04';
+export const ART_DIRECTION_MAX_TOKENS = 12_000;
+export const MAX_PLAN_CHARACTERS = 12;
+
+const Ref = z.string().trim().min(1).max(64);
+const Text = (max: number) => z.string().trim().min(1).max(max);
+
+export const ArtDirectionOutput = z
+  .object({
+    /** The video's period and place in a few words ("Haarlem and Amsterdam, 1634–1637"). */
+    period: Text(200),
+    characters: z
+      .array(
+        z
+          .object({
+            key: Ref,
+            name: Text(120),
+            /** The storyboard subject it plays (null: an extra the shots need). */
+            subjectKey: Ref.nullable(),
+            basis: z.enum(CAST_BASES),
+            /** An APPROVED library character used as it is (its key from the index). */
+            reuse: z.boolean(),
+            /** One person: build, face, age, hair (no clothes here). */
+            description: Text(600),
+            /** The period costume head to toe, with colours. */
+            costume: Text(400),
+            /** What sets them apart from every other character at a glance. */
+            features: Text(300),
+            role: Text(200),
+            /** REAL_LABELLED only: the generic period figure drawn instead of a likeness (never naming them). */
+            genericFigure: Text(400).nullable(),
+          })
+          .strict(),
+      )
+      .max(16),
+    props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean() }).strict()).max(16),
+    sets: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), shots: z.array(Ref).max(60) }).strict()).max(12),
+    notes: z.array(Text(300)).max(10),
+  })
+  .strict();
+export type ArtDirectionOutput = z.infer<typeof ArtDirectionOutput>;
+
+/** The period a video is set in: its subjects' most named era, else the given fallback. */
+export function periodOf(subjects: readonly SubjectInput[], fallback: string): string {
+  const counts = new Map<string, number>();
+  for (const s of subjects) {
+    const era = s.spec.era?.trim();
+    if (era) counts.set(era, (counts.get(era) ?? 0) + 1);
+  }
+  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  return (best?.[0] ?? fallback).slice(0, 200);
+}
+
+export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }): string {
+  const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'other').map((r) => `- ${r.text}`).join('\n');
+  return `You are the art director of a cut-out cartoon history channel. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
+
+THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
+${anchored.character ? 'The first image is the channel\'s approved CHARACTER STYLE ANCHOR: every character must look like it belongs next to it (same proportions, line, flat colours) yet be clearly a different person.' : 'No character style anchor is set yet: describe the look in words.'}
+${anchored.set ? 'The SET STYLE ANCHOR image shows how a set is drawn.' : ''}
+
+RULES
+- ONE PERSON PER CHARACTER. Never a group, crowd, couple, "the florists", "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).
+- Every character gets a PERIOD COSTUME head to toe with colours (hat, collar, coat, breeches or skirt, shoes; correct for the period and their station) and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
+- Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.
+- A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic period figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
+- Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
+- Props: single objects (no people, no hands, no writing). Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint).
+- Keep the cast small: only what the shots need.
+
+THE CHANNEL'S VISUAL RULES
+${rules || '- (none)'}`;
+}
+
+/** The library index as the art director reads it (APPROVED items only). */
+function indexBrief(cast: CastIndex): string {
+  return [
+    'LIBRARY (APPROVED, reusable)',
+    ...(cast.characters.length ? cast.characters.map((c) => `- character ${c.key} — ${c.name} [${c.basis}]: ${c.description.slice(0, 240)}`) : ['- no characters']),
+    ...(cast.props.length ? cast.props.map((p) => `- prop ${p.key} — ${p.name}: ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...(cast.sets.length ? cast.sets.map((s) => `- set ${s.key} — ${s.name}: ${s.description.slice(0, 160)}`) : ['- no sets']),
+  ].join('\n');
+}
+
+function subjectBrief(s: SubjectInput): string {
+  const k = s.spec.castKind === 'REAL_PERSON' ? 'REAL PERSON' : s.spec.castKind === 'REAL_GROUP' ? 'real GROUP (cast single members)' : (s.spec.castKind ?? s.spec.basis);
+  const parts = [
+    s.spec.description,
+    s.spec.era ? `era: ${s.spec.era}` : null,
+    s.spec.location ? `place: ${s.spec.location}` : null,
+    s.spec.approximateAge ? `age: ${s.spec.approximateAge}` : null,
+    s.spec.clothing ? `clothing: ${s.spec.clothing}` : null,
+    s.spec.physicalDescription ? `looks: ${s.spec.physicalDescription}` : null,
+    s.spec.visualIdentity.palette.length ? `palette: ${s.spec.visualIdentity.palette.join(', ')}` : null,
+    s.spec.visualIdentity.silhouette ? `silhouette: ${s.spec.visualIdentity.silhouette}` : null,
+    s.spec.visualIdentity.props.length ? `props: ${s.spec.visualIdentity.props.join(', ')}` : null,
+    ...s.spec.designDetails.map((d) => `detail: ${d.detail}`),
+  ].filter((x): x is string => !!x?.trim());
+  return `- ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${k}): ${parts.join('; ')}`;
+}
+
+export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex }): string {
+  const staged = a.shots.filter(choreographed);
+  return [
+    `VIDEO: ${a.title}`,
+    `PERIOD AND PLACE: ${a.period}`,
+    '',
+    'SUBJECTS (continuity specs)',
+    ...(a.subjects.length ? a.subjects.map(subjectBrief) : ['- none']),
+    '',
+    `SHOTS TO STAGE (${staged.length})`,
+    ...staged.map((s) => {
+      const heard = wordsOver(a.words, s).map((w) => w.text).join(' ');
+      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? ' | NO PEOPLE' : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
+    }),
+    '',
+    indexBrief(a.cast),
+    '',
+    'Design the cast.',
+  ].join('\n');
+}
+
+/**
+ * The art director's output checked into a cast plan: groups split, missing
+ * costume or features refused (the derived character takes its place), real
+ * people and fiction kept to their rules, reuse only of APPROVED keys,
+ * duplicates and text-in-picture refused, every staged shot given a set.
+ */
+export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex }): CastPlan {
+  const notes: string[] = [...out.notes];
+  const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  const characters: CastPlanCharacter[] = [];
+  const taken = new Set<string>();
+  const keyOf = (raw: string, name: string) => {
+    let key = CastKey.safeParse(raw).success ? raw : castKeyOf(name);
+    for (let n = 2; taken.has(key); n++) key = `${key.replace(/-\d+$/, '')}-${n}`;
+    taken.add(key);
+    return key;
+  };
+  for (const c of out.characters) {
+    const approved = c.reuse ? ctx.cast.characters.find((x) => x.key === c.key) : undefined;
+    if (c.reuse && !approved) notes.push(`character "${c.key}" was marked reuse but is not an APPROVED library item: drawn new`);
+    const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
+    const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, basis: c.basis, reuse: !!approved, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null };
+    if (approved) {
+      taken.add(c.key);
+      characters.push(base);
+      continue;
+    }
+    const members = groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP' ? splitGroup(base) : [base];
+    if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
+    for (const m of members) {
+      const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+      if (problem) {
+        notes.push(`character "${m.key}" refused: ${problem}`);
+        continue;
+      }
+      taken.add(m.key);
+      characters.push(m);
+    }
+  }
+  // Every subject a staged shot shows has a character: the derived one where the plan has none.
+  for (const shot of ctx.shots.filter(choreographed)) {
+    if (shot.spec.uncertaintyDevice === 'ABSENCE') continue;
+    for (const x of shot.subjects) {
+      const subject = subjects.get(x.subjectKey);
+      if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || characters.some((c) => c.subjectKey === subject.key)) continue;
+      const derived = planCharactersOf(subject).filter((d) => !taken.has(d.key));
+      derived.forEach((d) => taken.add(d.key));
+      characters.push(...derived);
+      notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec`);
+    }
+  }
+  // Characters must be tellable apart: identical costume + features get a variation.
+  const seen = new Map<string, string>();
+  for (const c of characters) {
+    const sig = `${c.costume}|${c.features}`.toLowerCase();
+    if (seen.has(sig) && !c.reuse) {
+      c.features = `${c.features}; unlike ${seen.get(sig)}: a different hat colour and build`.slice(0, 300);
+      notes.push(`"${c.name}" looked the same as "${seen.get(sig)}": a variation added`);
+    }
+    seen.set(sig, c.name);
+  }
+  const TEXTY = /\b(text|writing|written|words?|letters?|lettering|inscri\w*|label\w*|sign (?:saying|reading)|numbers?|digits?)\b/i;
+  const props = out.props
+    .filter((p) => {
+      if (TEXTY.test(p.description)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
+      return !TEXTY.test(p.description);
+    })
+    .map((p) => {
+      const approved = p.reuse && ctx.cast.props.some((x) => x.key === p.key);
+      return { key: approved ? p.key : CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name), name: p.name, description: p.description, reuse: approved };
+    });
+  const staged = new Set(ctx.shots.filter(choreographed).map((s) => s.key));
+  const sets = out.sets
+    .filter((x) => !TEXTY.test(x.description))
+    .map((x) => {
+      const approved = x.reuse && ctx.cast.sets.some((y) => y.key === x.key);
+      return { key: approved ? x.key : CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set'), name: x.name, description: x.description, reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
+    });
+  // A staged shot no set serves gets the derived set of its environment.
+  for (const shot of ctx.shots.filter(choreographed)) {
+    if (sets.some((x) => x.shots.includes(shot.key))) continue;
+    const need = setNeedOf(shot);
+    const same = sets.find((x) => x.key === need.key);
+    if (same) same.shots.push(shot.key);
+    else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });
+  }
+  // A shot without people shows its object: a prop for it when the plan has none.
+  for (const shot of ctx.shots.filter(choreographed)) {
+    const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER');
+    const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n));
+    if (!peopleless || !name) continue;
+    const key = castKeyOf(name);
+    if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
+    props.push({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, a period object`, reuse: ctx.cast.props.some((x) => x.key === key) });
+  }
+  return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), props, sets, notes };
+}
+
+/** The plan code derives from the continuity specs when the art director cannot be asked. */
+export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string }): CastPlan {
+  const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], notes: [] }, ctx);
+  for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
+  return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };
+}
+
+// ── The contact sheet ────────────────────────────────────────────────────────
+
+export interface SheetItem {
+  kind: 'character' | 'pose' | 'prop' | 'set';
+  key: string;
+  bytes: Uint8Array;
+}
+
+const TILE = 256;
+const LABEL_H = 34;
+
+const escapeXml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+
+/** One labelled image of everything a video's cast shows ("1 character:pieter", …), sprites on a light grey, sets cover-fitted. */
+export async function contactSheet(items: readonly SheetItem[]): Promise<Uint8Array> {
+  const cols = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(items.length))));
+  const rows = Math.max(1, Math.ceil(items.length / cols));
+  const width = cols * TILE;
+  const height = rows * (TILE + LABEL_H);
+  const tiles = await Promise.all(
+    items.map(async (it, i) => {
+      const img = await sharp(it.bytes)
+        .resize({ width: TILE - 8, height: TILE - 8, fit: it.kind === 'set' ? 'cover' : 'contain', background: { r: 236, g: 236, b: 236, alpha: 1 } })
+        .flatten({ background: '#ececec' })
+        .png()
+        .toBuffer();
+      const label = Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${TILE}" height="${LABEL_H}"><rect width="100%" height="100%" fill="#222"/><text x="6" y="23" font-family="sans-serif" font-size="17" fill="#fff">${escapeXml(`${i + 1} ${it.kind}:${it.key}`.slice(0, 30))}</text></svg>`,
+      );
+      const x = (i % cols) * TILE;
+      const y = Math.floor(i / cols) * (TILE + LABEL_H);
+      return [
+        { input: img, left: x + 4, top: y + 4 },
+        { input: label, left: x, top: y + TILE },
+      ];
+    }),
+  );
+  const out = await sharp({ create: { width, height, channels: 3, background: '#ffffff' } })
+    .composite(tiles.flat())
+    .png()
+    .toBuffer();
+  return new Uint8Array(out);
+}
+
+export const CastReviewOutput = z
+  .object({
+    /** The items share one drawing style (and the anchor's). */
+    consistent: z.boolean(),
+    /** Every character can be told apart from every other. */
+    distinguishable: z.boolean(),
+    periodAppropriate: z.boolean(),
+    /** Items to redraw: their number on the sheet and what to fix. */
+    flagged: z.array(z.object({ item: z.number().int().min(1), issue: Text(300) }).strict()).max(12),
+    notes: z.array(Text(300)).max(8),
+  })
+  .strict();
+export type CastReviewOutput = z.infer<typeof CastReviewOutput>;
+
+export function castReviewSystemPrompt(guide: ChannelStyleGuideContent): string {
+  return `You are the art director reviewing the whole cast of one cut-out cartoon video on a contact sheet before it is animated.
+THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
+Judge the cast AS A WHOLE: one consistent drawing style (and the STYLE ANCHOR's, if shown); every character clearly a different person (costume, build, colours); period-appropriate costumes and objects; one person per character sprite; sets empty of people and text; nothing off-brief. Flag only items that must be redrawn, by their number on the sheet, with a concrete fix ("give him a brown coat: he looks like item 2").`;
+}
+
+export function castReviewPrompt(a: { period: string; items: readonly SheetItem[]; anchored: boolean }): string {
+  return [
+    `PERIOD: ${a.period}`,
+    a.anchored ? 'Images: STYLE ANCHOR, then CONTACT SHEET.' : 'Image: CONTACT SHEET (no style anchor set).',
+    'ITEMS:',
+    ...a.items.map((it, i) => `${i + 1}. ${it.kind} ${it.key}`),
+  ].join('\n');
+}

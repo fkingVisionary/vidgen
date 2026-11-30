@@ -10,6 +10,7 @@ export * from './contracts/cast.ts';
 export * from './contracts/channel.ts';
 export * from './contracts/creative.ts';
 export * from './contracts/infographic.ts';
+export * from './contracts/judge.ts';
 export * from './contracts/music.ts';
 export * from './contracts/render-spec.ts';
 export * from './contracts/research.ts';

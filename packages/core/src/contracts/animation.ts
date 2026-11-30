@@ -65,6 +65,76 @@ export type AnimationSceneReport = z.infer<typeof AnimationSceneReport>;
 export const AnimationCheck = z.object({ name: z.string(), ok: z.boolean(), detail: z.string() });
 export type AnimationCheck = z.infer<typeof AnimationCheck>;
 
+// ── Revision 2: the quality system ───────────────────────────────────────────
+
+/** One character of the art director's cast plan for a video: one person, a period costume, what sets them apart. */
+export const CastPlanCharacter = z.object({
+  key: z.string(),
+  name: z.string(),
+  /** Reused from the library (APPROVED), or new. */
+  reuse: z.boolean(),
+  basis: z.string(),
+  subjectKey: z.string().nullable(),
+  costume: z.string(),
+  features: z.string(),
+  description: z.string(),
+});
+export type CastPlanCharacter = z.infer<typeof CastPlanCharacter>;
+
+export const CastPlanReport = z.object({
+  /** ai: the art director's call; derived: code built it from the storyboard's continuity specs. */
+  source: z.enum(['ai', 'derived']),
+  period: z.string(),
+  characters: z.array(CastPlanCharacter),
+  props: z.array(z.object({ key: z.string(), reuse: z.boolean(), description: z.string() })),
+  sets: z.array(z.object({ key: z.string(), reuse: z.boolean(), description: z.string(), tint: z.string().nullable() })),
+  notes: z.array(z.string()),
+});
+export type CastPlanReport = z.infer<typeof CastPlanReport>;
+
+/** A cast item's asset QA as the render report shows it. */
+export const CastQaReport = z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), status: z.enum(['APPROVED', 'REJECTED', 'UNCHECKED']), attempts: z.number().int().min(0), reasons: z.array(z.string()) });
+export type CastQaReport = z.infer<typeof CastQaReport>;
+
+/** The contact-sheet review of the whole cast of a video. */
+export const CastReviewReport = z.object({
+  ran: z.boolean(),
+  sheetAssetId: z.string().nullable(),
+  consistent: z.boolean().nullable(),
+  distinguishable: z.boolean().nullable(),
+  periodAppropriate: z.boolean().nullable(),
+  flagged: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), issue: z.string(), regenerated: z.boolean(), fixed: z.boolean() })),
+  notes: z.array(z.string()),
+});
+export type CastReviewReport = z.infer<typeof CastReviewReport>;
+
+/** The post-render look judge: per-scene scores (0–10) from frames of the silent render, against the guide and the anchor. */
+export const LookSceneScore = z.object({
+  id: z.string(),
+  shotKey: z.string().nullable(),
+  styleMatch: z.number().min(0).max(10),
+  legibility: z.number().min(0).max(10),
+  composition: z.number().min(0).max(10),
+  onBrief: z.number().min(0).max(10),
+  /** The lowest of the four. */
+  score: z.number().min(0).max(10),
+  issues: z.array(z.string()),
+  ok: z.boolean(),
+  /** It was re-staged with its issues as fixes (one round). */
+  restaged: z.boolean(),
+});
+export type LookSceneScore = z.infer<typeof LookSceneScore>;
+
+export const LookReviewReport = z.object({
+  ran: z.boolean(),
+  threshold: z.number(),
+  rounds: z.number().int().min(0),
+  scenes: z.array(LookSceneScore),
+  ok: z.boolean(),
+  notes: z.array(z.string()),
+});
+export type LookReviewReport = z.infer<typeof LookReviewReport>;
+
 /** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 export const AnimationRenderReport = z.object({
   width: z.number().int(),
@@ -103,6 +173,11 @@ export const AnimationRenderReport = z.object({
   render: z.object({ frames: z.number().int(), framesPerSecond: z.number(), renderMs: z.number().int(), bundleMs: z.number().int() }).nullable(),
   costs: z.object({ estimateUsd: z.number().nullable(), ceilingUsd: z.number(), spentUsd: z.number(), aiUsd: z.number(), imagesUsd: z.number() }),
   stepsMs: z.record(z.string(), z.number().int()),
+  /** Revision 2 (absent on older reports). */
+  castPlan: CastPlanReport.optional(),
+  castQa: z.array(CastQaReport).optional(),
+  castReview: CastReviewReport.optional(),
+  look: LookReviewReport.optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

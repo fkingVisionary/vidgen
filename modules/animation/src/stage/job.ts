@@ -5,13 +5,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   AnimationRenderJobInput,
-  CAST_SET_PAINT_SIZE,
-  CAST_SPRITE_SIZE,
+  CastQaRecord,
   RenderStageParams,
   roundUsd,
   type AnimationCheck,
   type AnimationRenderReport,
-  type RenderSpec,
+  type CastPlanReport,
+  type CastQaReport,
+  type CastReviewReport,
+  type LookReviewReport,
+  type LookSceneScore,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -19,17 +22,37 @@ import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort }
 import { mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
-import { CastLibrary } from '../cast/service.ts';
+import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
+import { forVision } from '../cast/qa.ts';
+import { CastBudgetError, CastLibrary, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { loadRenderInputs, sections, type RenderInputs } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd } from './estimate.ts';
+import {
+  ART_DIRECTION_MAX_TOKENS,
+  ART_DIRECTION_PROMPT_VERSION,
+  ART_DIRECTION_TASK,
+  ArtDirectionOutput,
+  CAST_REVIEW_TASK,
+  CastReviewOutput,
+  artDirectionPrompt,
+  artDirectionSystemPrompt,
+  castReviewPrompt,
+  castReviewSystemPrompt,
+  checkCastPlan,
+  contactSheet,
+  derivedCastPlan,
+  periodOf,
+  type SheetItem,
+} from './direction.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { ensureMotion, finalizeStage, spritesOf } from './motion.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, type SpecScene } from './spec.ts';
-import { needOfPath, type CastNeed } from './types.ts';
+import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 
 /**
  * ANIMATION_RENDER (a side job; never moves the project): an approved
@@ -65,9 +88,13 @@ export interface AnimationRenderConfig {
   concurrency?: number;
   browserExecutable?: string;
   titleMs?: number;
+  /** ANIMATION_QA_MODEL: the cheap vision model of the asset QA, the contact-sheet review and the look judge (the provider's default when unset). */
+  qaModel?: string;
+  /** A scene whose lowest look score is under this is re-staged once (default 6 of 10). */
+  lookThreshold?: number;
 }
 
-export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS };
+export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
 
 export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderConfig, 'narrationAudio'>> & Pick<AnimationRenderConfig, 'narrationAudio'>): StageHandler {
   const cfg: AnimationRenderConfig = { ...DEFAULT_ANIMATION_RENDER_CONFIG, ...config };
@@ -173,98 +200,100 @@ class RenderRun {
     });
     if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
     if (!inputs.storyboard.row.voiceAssemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
+    this.guideContent = inputs.guide.content;
     const staged = inputs.shots.filter(choreographed);
     const parts = sections(staged);
-    this.steps = new StepCheckpoint(ctx, [...parts.map((p) => `choreograph.${p.key}`), 'render', 'mix'], CHOREOGRAPHY_PROMPT_VERSION);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
+    const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
+    this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, inputs.guide.content.visualStyle.anchors);
+    const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
-      `Animated render of storyboard v${input.version}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; ceiling $${input.maxCostUsd}`,
+      `Animated render of storyboard v${input.version}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}`,
       { renderId: input.renderId, shots: inputs.shots.length, staged: staged.length, sections: parts.length, guideVersion: inputs.guide.version },
     );
 
-    // 1. Choreography: one call per section.
+    // 1. The art director: the cast plan of this video (one AI call, checkpointed), or code's derivation.
+    const castPlan = await this.timed('direct', () => this.direct(inputs, title, period));
+
+    // 2. Choreography: one call per section, with the planned cast only.
     const outputs = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
-      for (const part of parts) out.push(await this.choreograph(part.key, part.shots, inputs, title));
+      for (const part of parts) out.push(await this.choreograph(part.key, part.shots, inputs, title, castPlan));
       return out;
     });
 
-    // 2. Plan (pure), 3. the cast the scenes need.
-    const plan = planScenes({ shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast }, outputs);
-    const cast = await this.timed('cast', () => this.ensureCast(plan.scenes));
-    await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing`, { step: 'cast', created: cast.created, missing: cast.missing });
+    // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
+    const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan };
+    const plan = planScenes(planCtx, outputs);
+    const lib = await this.library(period);
+    const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes));
+    await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
-    // 4. Final scenes: sprites the job has, then something moving at least every maxStaticHoldMs.
+    // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
+    const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
+
+    // 6. Final scenes: sprites the job has, then something moving at least every maxStaticHoldMs.
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
-    const stills: AnimationRenderReport['stillCheck']['scenes'] = [];
-    const reports: AnimationRenderReport['scenes']['list'] = [];
-    const fallbacks: AnimationRenderReport['fallbacks'] = [];
-    const final: SpecScene[] = plan.scenes.map((s) => {
-      if (s.template !== 'stage') {
-        reports.push({ id: s.id, shotKey: s.shotKey, template: s.template, source: s.source, startMs: 0, endMs: 0, notes: s.notes });
-        return { id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: s.template, params: s.params };
-      }
-      const f = finalizeStage(s, (p) => cast.available.has(p));
-      const m = ensureMotion(f.params, s.endMs - s.startMs, maxHold);
-      stills.push({ id: s.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
-      if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: s.shotKey ?? s.id, reasons: f.fallbackReasons });
-      reports.push({ id: s.id, shotKey: s.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...s.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : [])] });
-      return { id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: 'stage', params: m.params };
-    });
-    const assembled = assembleSpec({ scenes: final, shots: inputs.shots, words: inputs.words, title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic }, width: cfg.width, height: cfg.height, titleMs: cfg.titleMs });
-    const spec = assembled.spec;
-    for (const r of reports) {
-      const s = spec.scenes.find((x) => x.id === r.id)!;
-      r.startMs = s.startMs;
-      r.endMs = s.endMs;
-    }
-    reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: spec.scenes[0]!.endMs, notes: [] });
-    const specHash = sha(spec);
+    let built = this.build(plan.scenes, cast.available, maxHold, inputs);
+    const specHashOf = (spec: unknown) => sha(spec);
 
-    // 5. Files: sprites and sets, sourced images, the narration, the music.
+    // 7. Files: sprites and sets, sourced images, the narration, the music.
     const dir = await mkdtemp(join(tmpdir(), 'docengine-animation-'));
     try {
       const pub = join(dir, 'public');
+      const fetched = new Set<string>();
+      const fetchFiles = async () => {
+        for (const [path, key] of cast.files) {
+          if (fetched.has(`${path}\u0000${key}`)) continue;
+          await this.download(key, join(pub, path));
+          fetched.add(`${path}\u0000${key}`);
+        }
+      };
       await this.timed('files', async () => {
-        for (const [path, key] of cast.files) await this.download(key, join(pub, path));
+        await fetchFiles();
         for (const [path, a] of inputs.sourced) await this.download(a.storageKey, join(pub, path));
       });
 
-      // 6. The silent render (checkpointed in storage).
-      const silentKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-silent`, ext: 'mp4' });
-      const silent = join(dir, 'silent.mp4');
-      const RenderStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), frames: z.number(), framesPerSecond: z.number(), renderMs: z.number(), bundleMs: z.number() });
-      let rendered = false;
-      const render = await this.timed('render', () =>
-        this.steps.step('render', RenderStep, async () => {
-          rendered = true;
-          await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}`, { step: 'render' });
-          let reported = 0;
-          const r = await renderVideo(spec, {
-            outFile: silent,
-            publicDir: pub,
-            signal: ctx.signal,
-            ...(cfg.concurrency ? { concurrency: cfg.concurrency } : {}),
-            ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}),
-            onProgress: (p) => {
-              const tenth = Math.floor(p.progress * 10);
-              if (tenth > reported && tenth < 10) {
-                reported = tenth;
-                void ctx.progress(`Rendering: ${tenth * 10}% (${p.renderedFrames}/${p.totalFrames} frames)`, { step: 'render', progress: p.progress }).catch(() => undefined);
-              }
-            },
-          });
-          await ctx.providers.storage.put(silentKey, await readFile(silent), { contentType: 'video/mp4', metadata: { render: input.renderId } });
-          return { specHash, storageKey: silentKey, frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: r.renderMs, bundleMs: r.bundleMs };
-        }),
-      );
-      if (!rendered) {
-        await ctx.progress('Rendering: the silent video of an earlier attempt is reused', { step: 'render', reused: true });
-        await this.download(render.storageKey, silent);
-      }
+      // 8. The silent render (checkpointed in storage).
+      let silent = join(dir, 'silent.mp4');
+      let render = await this.renderSilent('render', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
 
-      // 7. Narration on the output timeline, the music cue plan and its stems, the mix (checkpointed).
+      // 9. The look judge on frames of the silent render; scenes under the bar re-staged once and rendered again.
+      const threshold = cfg.lookThreshold ?? DEFAULT_LOOK_THRESHOLD;
+      const look: LookReviewReport = { ran: false, threshold, rounds: 0, scenes: [], ok: true, notes: [] };
+      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir));
+      if (judged) {
+        look.ran = true;
+        look.rounds = 1;
+        look.scenes = judged.scores;
+        look.notes.push(...judged.notes);
+        const failing = judged.scores.filter((x) => !x.ok && x.shotKey && staged.some((sh) => sh.key === x.shotKey));
+        if (failing.length) {
+          const restaged = await this.timed('restage', () => this.restage(failing, inputs, title, castPlan, lib, cast, built, maxHold));
+          if (restaged) {
+            await fetchFiles();
+            built = restaged.built;
+            silent = join(dir, 'silent-2.mp4');
+            render = await this.renderSilent('render.2', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
+            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, new Set(failing.map((f) => f.id))));
+            look.rounds = 2;
+            if (again) look.notes.push(...again.notes);
+            look.scenes = look.scenes.map((x) => {
+              if (!failing.some((f) => f.id === x.id)) return x;
+              const next = again?.scores.find((y) => y.id === x.id);
+              return next ? { ...next, restaged: true } : { ...x, restaged: true, issues: [...x.issues, 'not judged again (the second look call could not be made)'] };
+            });
+          } else look.notes.push(`${failing.length} scene(s) under ${threshold}: the re-staging could not be made (over the ceiling or the call failed)`);
+        }
+        look.ok = look.scenes.every((x) => x.ok);
+      } else look.notes.push(ctx.providers.ai.info.mock ? 'not run: the AI provider is MOCK (no vision)' : 'not run: the look judge call could not be made (over the ceiling or it failed)');
+      const { assembled, stills, reports, fallbacks } = built;
+      const spec = assembled.spec;
+      const specHash = specHashOf(spec);
+
+      // 10. Narration on the output timeline, the music cue plan and its stems, the mix (checkpointed).
       const tracks = await eligibleTracks(ctx.db, inputs.guide);
       const cuePlan = planMusicCues({
         scenes: assembled.cueScenes,
@@ -302,20 +331,29 @@ class RenderRun {
       );
       if (!mixedNow) await this.download(mix.storageKey, mixed);
 
-      // 8. Mux, probe, checks.
+      // 11. Mux, probe, checks.
       const out = join(dir, 'render.mp4');
       await this.timed('mux', () => muxVideo(silent, mixed, out, ctx.signal));
       const probe = await this.timed('probe', () => probeVideo(out, { width: spec.width, height: spec.height, durationMs: spec.durationMs }, ctx.signal));
       const levels = mix.levels as { ok?: boolean } | null;
-      const stillOk = stills.every((s) => s.ok);
+      const stillOk = stills.every((x) => x.ok);
+      const rejected = cast.qa.filter((q) => q.status === 'REJECTED');
+      const lookFailing = look.scenes.filter((x) => !x.ok);
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
-        { name: 'motion', ok: stillOk, detail: stillOk ? `no stage scene holds still longer than ${maxHold} ms` : `${stills.filter((s) => !s.ok).map((s) => `${s.id} (${s.longestStillMs} ms)`).join(', ')} hold still longer than ${maxHold} ms` },
+        { name: 'motion', ok: stillOk, detail: stillOk ? `no stage scene holds still longer than ${maxHold} ms` : `${stills.filter((x) => !x.ok).map((x) => `${x.id} (${x.longestStillMs} ms)`).join(', ')} hold still longer than ${maxHold} ms` },
         { name: 'music', ok: !narrationOnly, detail: narrationOnly ? 'no music: narration only' : `${cuePlan.cues.length} cue(s), ${Math.round(cuePlan.coverage * 100)}% of the video` },
+        { name: 'style-anchors', ok: !!this.anchors.character, detail: this.anchors.character ? `cast drawn from the channel's style anchor(s)${this.anchors.set ? ' (character and set)' : ' (character)'}` : anchorNotes.join('; ') },
+        { name: 'cast-qa', ok: rejected.length === 0 && cast.missing.length === 0, detail: rejected.length || cast.missing.length ? `${rejected.length} item(s) rejected by the asset QA${rejected.length ? ` (${rejected.map((q) => `${q.kind}:${q.key}`).join(', ')})` : ''}, ${cast.missing.length} missing: their scenes avoid them` : `${cast.qa.length} new item(s) passed the asset QA` },
+        {
+          name: 'look',
+          ok: look.ran ? look.ok : ctx.providers.ai.info.mock,
+          detail: look.ran ? (look.ok ? `every judged scene scores ${threshold}+ of 10` : `${lookFailing.length} scene(s) below ${threshold}: ${lookFailing.map((x) => `${x.id} (${x.score})`).join(', ')}`) : look.notes.join('; '),
+        },
       ];
 
-      // 9. The MP4 as a media asset, the row.
+      // 12. The MP4 as a media asset, the row.
       const bytes = await readFile(out);
       const assetId = randomUUID();
       const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId, ext: 'mp4' });
@@ -339,7 +377,7 @@ class RenderRun {
           metadata: { renderId: input.renderId, storyboardId: input.storyboardId, storyboardVersion: input.version, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
         },
       });
-      for (const key of [silentKey, mixedKey]) await ctx.providers.storage.delete(key).catch(() => undefined);
+      for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await ctx.providers.storage.delete(key).catch(() => undefined);
 
       const costs = await this.spent();
       const report: AnimationRenderReport = {
@@ -348,7 +386,7 @@ class RenderRun {
         durationMs: spec.durationMs,
         scenes: {
           total: spec.scenes.length,
-          byTemplate: countBy(spec.scenes.map((s) => s.template)),
+          byTemplate: countBy(spec.scenes.map((x) => x.template)),
           bySource: countBy(reports.map((r) => r.source)),
           list: reports,
         },
@@ -371,6 +409,10 @@ class RenderRun {
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
+        castPlan: planReport(castPlan, anchorNotes),
+        castQa: cast.qa,
+        castReview,
+        look,
       };
       await ctx.db.$transaction(async (tx) => {
         await tx.animationRender.update({
@@ -391,24 +433,149 @@ class RenderRun {
     }
   }
 
+  private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
+  private readonly silentKeys: string[] = [];
+
+  /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
+  private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs) {
+    const { ctx, cfg } = this;
+    const stills: AnimationRenderReport['stillCheck']['scenes'] = [];
+    const reports: AnimationRenderReport['scenes']['list'] = [];
+    const fallbacks: AnimationRenderReport['fallbacks'] = [];
+    const final: SpecScene[] = planned.map((x) => {
+      if (x.template !== 'stage') {
+        reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
+        return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
+      }
+      const f = finalizeStage(x, (p) => available.has(p));
+      const m = ensureMotion(f.params, x.endMs - x.startMs, maxHold);
+      stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
+      if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
+      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : [])] });
+      return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
+    });
+    const assembled = assembleSpec({ scenes: final, shots: inputs.shots, words: inputs.words, title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic }, width: cfg.width, height: cfg.height, titleMs: cfg.titleMs });
+    for (const r of reports) {
+      const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
+      r.startMs = sc.startMs;
+      r.endMs = sc.endMs;
+    }
+    reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
+    return { planned: [...planned], assembled, stills, reports, fallbacks };
+  }
+
+  /** A silent render of a spec, checkpointed in storage as `step`. */
+  private async renderSilent(step: 'render' | 'render.2', spec: RenderSpecOf, specHash: string, pub: string, silent: string) {
+    const { ctx, cfg, input } = this;
+    const silentKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-silent${step === 'render' ? '' : '-2'}`, ext: 'mp4' });
+    this.silentKeys.push(silentKey);
+    const RenderStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), frames: z.number(), framesPerSecond: z.number(), renderMs: z.number(), bundleMs: z.number() });
+    let rendered = false;
+    const render = await this.timed(step, () =>
+      this.steps.step(step, RenderStep, async () => {
+        rendered = true;
+        await ctx.progress(`Rendering ${spec.scenes.length} scenes, ${(spec.durationMs / 1000).toFixed(1)} s at ${spec.width}×${spec.height}${step === 'render' ? '' : ' (after the look review re-staged some)'}`, { step });
+        let reported = 0;
+        const r = await renderVideo(spec, {
+          outFile: silent,
+          publicDir: pub,
+          signal: ctx.signal,
+          ...(cfg.concurrency ? { concurrency: cfg.concurrency } : {}),
+          ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}),
+          onProgress: (p) => {
+            const tenth = Math.floor(p.progress * 10);
+            if (tenth > reported && tenth < 10) {
+              reported = tenth;
+              void ctx.progress(`Rendering: ${tenth * 10}% (${p.renderedFrames}/${p.totalFrames} frames)`, { step, progress: p.progress }).catch(() => undefined);
+            }
+          },
+        });
+        await ctx.providers.storage.put(silentKey, await readFile(silent), { contentType: 'video/mp4', metadata: { render: input.renderId } });
+        return { specHash, storageKey: silentKey, frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: r.renderMs, bundleMs: r.bundleMs };
+      }),
+    );
+    if (!rendered) {
+      await ctx.progress('Rendering: the silent video of an earlier attempt is reused', { step, reused: true });
+      await this.download(render.storageKey, silent);
+    }
+    return render;
+  }
+
   private async download(storageKey: string, file: string): Promise<void> {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, await this.ctx.providers.storage.get(storageKey));
   }
 
+  /** The vision model's call estimate under the ceiling; false: not made. */
+  private async fitsVision(images: number, promptChars: number): Promise<boolean> {
+    const { ctx, cfg } = this;
+    if (ctx.providers.ai.info.mock) return true;
+    return this.fits(qaUsd(ctx.providers.ai.info, cfg.qaModel, qaCallTokens(images, promptChars)));
+  }
+
+  // ── The art director ─────────────────────────────────────────────────────
+
+  /** The cast plan: the art director's call (checkpointed) checked by code, or derived from the continuity specs. */
+  private async direct(inputs: RenderInputs, title: string, period: string): Promise<CastPlan> {
+    const { ctx, cfg } = this;
+    const anchored = { character: !!this.anchors.character, set: !!this.anchors.set };
+    const system = artDirectionSystemPrompt(inputs.guide.content, anchored);
+    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast });
+    const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
+    const saved = await this.steps.step('direct', Saved, async () => {
+      if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
+      const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, ART_DIRECTION_MAX_TOKENS);
+      if (!(await this.fits(estimate))) return { output: null, note: `the art director call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the ceiling: the cast plan is derived` };
+      await ctx.progress('Art direction: designing the cast of this video (a model call)', { step: 'direct' });
+      const images = [
+        ...(this.anchors.character ? [{ mimeType: 'image/png' as const, data: await forVision(this.anchors.character.bytes), label: 'CHARACTER STYLE ANCHOR' }] : []),
+        ...(this.anchors.set ? [{ mimeType: 'image/png' as const, data: await forVision(this.anchors.set.bytes, 768), label: 'SET STYLE ANCHOR' }] : []),
+      ];
+      try {
+        const r = await ctx.callProvider(
+          'ai',
+          'generateObject',
+          () =>
+            ctx.providers.ai.generateObject({
+              task: ART_DIRECTION_TASK,
+              schema: ArtDirectionOutput,
+              schemaName: 'ArtDirection',
+              system,
+              messages: [{ role: 'user', content, ...(images.length ? { images } : {}) }],
+              effort: cfg.effort,
+              maxTokens: ART_DIRECTION_MAX_TOKENS,
+              ...(cfg.model ? { model: cfg.model } : {}),
+              signal: ctx.signal,
+            }),
+          { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: images.length }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length }) },
+        );
+        return { output: r.object, note: null };
+      } catch (err) {
+        if (err instanceof ProviderError && !err.retryable) return { output: null, note: `the art director call failed (${err.message}): the cast plan is derived` };
+        throw err;
+      }
+    });
+    if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
+    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast };
+    const plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
+    if (saved.note) plan.notes.unshift(saved.note);
+    return plan;
+  }
+
   /** One section's choreography: a model call (checkpointed), or null when it cannot be made (over the ceiling, refused). */
-  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string): Promise<ChoreographyOutput | null> {
+  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: 'restage'): Promise<ChoreographyOutput | null> {
     const { ctx, cfg } = this;
     const system = choreographySystemPrompt(inputs.guide.content);
-    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content });
+    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}) });
+    const stepName = step ?? `choreograph.${section}`;
     let called = false;
-    const saved = await this.steps.step(`choreograph.${section}`, Called, async () => {
+    const saved = await this.steps.step(stepName, Called, async () => {
       called = true;
       const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, cfg.maxTokens);
       if (!(await this.fits(estimate))) {
         return { output: null, model: null, note: `section ${section}: the choreographer call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
-      await ctx.progress(`Choreographing section ${section}: ${shots.length} shot(s) (a model call)`, { step: `choreograph.${section}` });
+      await ctx.progress(`${step ? 'Re-staging' : 'Choreographing'} section ${section}: ${shots.length} shot(s) (a model call)`, { step: stepName });
       try {
         const r = await ctx.callProvider(
           'ai',
@@ -425,7 +592,7 @@ class RenderRun {
               ...(cfg.model ? { model: cfg.model } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: 'animation.choreograph', section, shots: shots.map((s) => s.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
+          { request: { task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step }, summarize: (x) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) }) },
         );
         return { output: r.object, model: r.meta.model ?? null, note: null };
       } catch (err) {
@@ -433,119 +600,395 @@ class RenderRun {
         throw err;
       }
     });
-    if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: `choreograph.${section}`, reused: true });
-    if (saved.note) await ctx.progress(saved.note, { step: `choreograph.${section}` });
+    if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: stepName, reused: true });
+    if (saved.note) await ctx.progress(saved.note, { step: stepName });
     return saved.output;
   }
 
+  // ── The cast ─────────────────────────────────────────────────────────────
+
+  private async library(period: string): Promise<CastLibrary> {
+    const { ctx, cfg } = this;
+    const channelId = (await ctx.db.project.findUniqueOrThrow({ where: { id: ctx.project.id }, select: { channelId: true } })).channelId!;
+    return CastLibrary.forChannel(
+      {
+        db: ctx.db,
+        providers: ctx.providers,
+        callProvider: ctx.callProvider.bind(ctx),
+        projectId: ctx.project.id,
+        budget: (_slot, usd) => this.fits(usd),
+        period,
+        signal: ctx.signal,
+        ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),
+      },
+      channelId,
+    );
+  }
+
   /**
-   * Every library item the final scenes may use, generated only when the
-   * library lacks it (the cast library is idempotent: a retry buys nothing
-   * twice), each paid image checked against the ceiling first. Returns the
-   * public-dir paths it has, and which storage objects to put there.
+   * Every library item the scenes may use: the APPROVED one, else generated
+   * (anchors as references, the asset QA, regenerations) under the ceiling.
+   * A REJECTED item, one over the ceiling or one the provider refused is
+   * missing: its scenes drop it or use their simple staging. Returns the
+   * public-dir paths it has, which storage objects to put there, and the QA.
    */
-  private async ensureCast(scenes: readonly PlannedScene[]) {
+  private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
     const { ctx } = this;
-    const lib = await CastLibrary.forChannel({ db: ctx.db, providers: ctx.providers, callProvider: ctx.callProvider.bind(ctx), projectId: ctx.project.id }, (await ctx.db.project.findUniqueOrThrow({ where: { id: ctx.project.id }, select: { channelId: true } })).channelId!);
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map() };
     const needs = new Map<string, CastNeed>();
-    for (const s of scenes) for (const n of [...s.needs, ...(s.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
-    const created: AnimationRenderReport['newCast'] = [];
-    const missing: AnimationRenderReport['missingCast'] = [];
-    const sprite = ctx.providers.image.estimateCostUsd(CAST_SPRITE_SIZE).usd;
-    const setUsd = ctx.providers.image.estimateCostUsd(CAST_SET_PAINT_SIZE).usd;
-    const attempt = async <T>(kind: CastNeed['kind'], key: string, exists: boolean, usd: number | null, fn: () => Promise<{ created: boolean; item: T; cost?: number | null }>): Promise<T | null> => {
-      if (!exists && !(await this.fits(usd))) {
-        missing.push({ kind, key, reason: `over the render's ceiling of $${this.input.maxCostUsd}` });
-        return null;
-      }
+    for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
+    const storageKeyOf = async (assetId: string) => (await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true } })).storageKey;
+    const cost = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    const miss = (kind: CastNeed['kind'], key: string, reason: string) => {
+      if (!state.missing.some((m) => m.kind === kind && m.key === key)) state.missing.push({ kind, key, reason });
+    };
+    const attempt = async <T extends { status: string; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, fn: () => Promise<{ created: boolean; item: T; qa?: CastQaRecord }>): Promise<T | null> => {
       // A temporary provider failure (5xx, timeout) is tried twice more after a pause; if it persists the item is left
       // out of this render (its scenes drop it or use their simple staging) rather than failing the whole render.
       for (let tries = 1; ; tries++) {
-      try {
-        const r = await fn();
-        if (r.created) created.push({ kind, key, costUsd: r.cost ?? null });
-        return r.item;
-      } catch (err) {
-        if (err instanceof ProviderError && err.retryable && err.status !== 402) {
-          if (tries < 3) {
-            await new Promise((resolve) => setTimeout(resolve, tries * 4000));
-            continue;
+        try {
+          const r = await fn();
+          if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+          if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
+          if (r.item.status === 'REJECTED') {
+            miss(kind, key, 'failed the asset QA after its regenerations');
+            return null;
           }
-          missing.push({ kind, key, reason: `the image provider kept failing (${err.message})` });
-          return null;
+          return r.item;
+        } catch (err) {
+          if (err instanceof CastRejectedError || err instanceof CastBudgetError) {
+            miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
+            return null;
+          }
+          if (err instanceof ProviderError && err.retryable && err.status !== 402) {
+            if (tries < 3) {
+              await new Promise((resolve) => setTimeout(resolve, tries * 4000));
+              continue;
+            }
+            miss(kind, key, `the image provider kept failing (${err.message})`);
+            return null;
+          }
+          if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable && !(err.status === 402))) {
+            miss(kind, key, err.message);
+            return null;
+          }
+          if (err instanceof ProviderError && err.status === 402) throw new NonRetryableError(`The image provider has no credit left: add credit, then retry the render (${err.message})`);
+          if (err instanceof Error && (err.name === 'CastPromptError' || err.name === 'ConflictError' || err.name === 'ZodError')) {
+            miss(kind, key, err.message.slice(0, 300));
+            return null;
+          }
+          throw err;
         }
-        if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable && !(err.status === 402))) {
-          missing.push({ kind, key, reason: err.message });
-          return null;
-        }
-        if (err instanceof ProviderError && err.status === 402) throw new NonRetryableError(`The image provider has no credit left: add credit, then retry the render (${err.message})`);
-        if (err instanceof Error && err.name === 'CastPromptError') {
-          missing.push({ kind, key, reason: err.message });
-          return null;
-        }
-        throw err;
-      }
       }
     };
-    const files = new Map<string, string>();
-    const cost = (v: unknown) => (v === null || v === undefined ? null : Number(v));
-    const storageKeyOf = async (assetId: string) => (await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true } })).storageKey;
     // Every library sprite any scene (or its simple staging) may show.
     const paths = new Set<string>();
-    for (const s of scenes) {
-      if (s.template !== 'stage') continue;
-      for (const p of [s.params, s.fallback?.params]) {
+    for (const x of scenes) {
+      if (x.template !== 'stage') continue;
+      for (const p of [x.params, x.fallback?.params]) {
         const parsed = p ? RenderStageParams.safeParse(p) : null;
         if (parsed?.success) for (const path of spritesOf(parsed.data)) paths.add(path);
       }
     }
-    const wanted = [...paths].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null);
+    const wanted = [...paths].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path));
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
-    const characters = new Map<string, string>();
+    const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
     for (const { path, need } of wanted) {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
-        const existing = await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } });
-        const item = existing ?? (requested?.kind === 'set' ? await attempt('set', need.key, false, setUsd, async () => {
-          const r = await lib.ensureSet(requested.spec);
-          return { ...r, cost: cost(r.item.costUsd) };
-        }) : null);
-        if (!existing && requested?.kind !== 'set') missing.push({ kind: 'set', key: need.key, reason: 'not in the library and not requested' });
-        if (item) files.set(path, await storageKeyOf(item.imageAssetId));
+        const row = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSet(requested.spec)) : null);
+        if (!row && requested?.kind !== 'set') miss('set', need.key, 'not an approved library item and not requested');
+        if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
+        if (item) state.files.set(path, await storageKeyOf(item.imageAssetId));
       } else if (need.kind === 'character') {
-        const existing = await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } });
-        const item = existing ?? (requested?.kind === 'character' ? await attempt('character', need.key, false, sprite, async () => {
-          const r = await lib.ensureCharacter(requested.spec);
-          return { ...r, cost: cost(r.item.costUsd) };
-        }) : null);
-        if (!existing && requested?.kind !== 'character') missing.push({ kind: 'character', key: need.key, reason: 'not in the library and not requested' });
+        const row = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec)) : null);
+        if (!row && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
+        if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
-          characters.set(need.key, item.id);
-          files.set(path, await storageKeyOf(item.baseAssetId));
+          state.characters.set(need.key, item.id);
+          state.files.set(path, await storageKeyOf(item.baseAssetId));
         }
       } else if (need.kind === 'pose') {
         const [character, pose] = need.key.split('/') as [string, string];
-        const characterId = characters.get(character);
+        const characterId = state.characters.get(character);
         if (!characterId) continue;
-        const existing = await ctx.db.castPose.findUnique({ where: { characterId_poseKey: { characterId, poseKey: pose } } });
-        const item = existing ?? (await attempt('pose', need.key, false, sprite, async () => {
-          const r = await lib.ensurePose(characterId, pose, requested?.kind === 'pose' && requested.description ? { description: requested.description } : {});
-          return { ...r, cost: cost(r.item.costUsd) };
-        }));
-        if (item) files.set(path, await storageKeyOf(item.spriteAssetId));
+        const description = requested?.kind === 'pose' && requested.description ? { description: requested.description } : {};
+        const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
+        if (item) state.files.set(path, await storageKeyOf(item.spriteAssetId));
       } else {
-        const existing = await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } });
-        const item = existing ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, false, sprite, async () => {
-          const r = await lib.ensureProp(requested.spec);
-          return { ...r, cost: cost(r.item.costUsd) };
-        }) : null);
-        if (!existing && requested?.kind !== 'prop') missing.push({ kind: 'prop', key: need.key, reason: 'not in the library and not requested' });
-        if (item) files.set(path, await storageKeyOf(item.spriteAssetId));
+        const row = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
+        if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
+        if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
+        if (item) state.files.set(path, await storageKeyOf(item.spriteAssetId));
       }
     }
-    return { created, missing, files, available: new Set(files.keys()) };
+    state.available = new Set(state.files.keys());
+    // Drop "missing" entries an item later had after all (a fallback path found it).
+    return state;
   }
+
+  // ── The contact-sheet review ─────────────────────────────────────────────
+
+  private async review(lib: CastLibrary, cast: CastState, scenes: readonly PlannedScene[], period: string): Promise<CastReviewReport> {
+    const { ctx, cfg } = this;
+    const empty = (note: string): CastReviewReport => ({ ran: false, sheetAssetId: null, consistent: null, distinguishable: null, periodAppropriate: null, flagged: [], notes: [note] });
+    const Saved = z.object({ report: z.unknown() });
+    const saved = await this.steps.step('review', Saved, async () => {
+      if (ctx.providers.ai.info.mock) return { report: empty('not run: the AI provider is MOCK (no vision)') };
+      // The items the video shows (sets and sprites), one tile each.
+      const items: (SheetItem & { path: string })[] = [];
+      for (const [path, key] of cast.files) {
+        const need = needOfPath(path);
+        if (!need || items.length >= 30) continue;
+        items.push({ kind: need.kind, key: need.key, path, bytes: await ctx.providers.storage.get(key) });
+      }
+      if (!items.length) return { report: empty('nothing to review: the video uses no cast pictures') };
+      const sheet = await contactSheet(items);
+      const anchor = this.anchors.character;
+      const system = castReviewSystemPrompt(this.guideContent!);
+      const content = castReviewPrompt({ period, items, anchored: !!anchor });
+      if (!(await this.fitsVision(anchor ? 2 : 1, system.length + content.length + 4000))) return { report: empty("not run: the review call would pass the render's ceiling") };
+      const sheetAsset = randomUUID();
+      const sheetKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: sheetAsset, ext: 'png' });
+      await ctx.providers.storage.put(sheetKey, sheet, { contentType: 'image/png', metadata: { render: this.input.renderId, role: 'cast-contact-sheet' } });
+      await ctx.db.mediaAsset.create({ data: { id: sheetAsset, projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, kind: 'IMAGE', storageKey: sheetKey, mimeType: 'image/png', sizeBytes: BigInt(sheet.byteLength), checksumSha256: createHash('sha256').update(sheet).digest('hex'), provider: 'contact-sheet', isMock: false, metadata: { renderId: this.input.renderId, role: 'cast-contact-sheet', items: items.map((i) => `${i.kind}:${i.key}`) } as Prisma.InputJsonValue } });
+      let out: CastReviewOutput;
+      try {
+        const r = await ctx.callProvider(
+          'ai',
+          'generateObject',
+          () =>
+            ctx.providers.ai.generateObject({
+              task: CAST_REVIEW_TASK,
+              schema: CastReviewOutput,
+              schemaName: 'CastReview',
+              system,
+              messages: [{ role: 'user', content, images: [...(anchor ? [{ mimeType: 'image/png' as const, data: anchor.bytes, label: 'STYLE ANCHOR' }] : []), { mimeType: 'image/png' as const, data: sheet, label: 'CONTACT SHEET' }] }],
+              effort: 'low',
+              maxTokens: 6000,
+              ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
+              signal: ctx.signal,
+            }),
+          { request: { task: CAST_REVIEW_TASK, items: items.length }, summarize: (x) => x.object },
+        );
+        out = r.object;
+      } catch (err) {
+        if (err instanceof ProviderError) return { report: { ...empty(`the review call failed (${err.message})`), sheetAssetId: sheetAsset } };
+        throw err;
+      }
+      // Flagged items redrawn once with the review's note (then re-checked by the asset QA).
+      const flagged: CastReviewReport['flagged'] = [];
+      for (const f of out.flagged) {
+        const it = items[f.item - 1];
+        if (!it || flagged.some((x) => x.key === it.key && x.kind === it.kind)) continue;
+        const fixed = await this.redraw(lib, cast, it.kind, it.key, f.issue);
+        flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: fixed !== null, fixed: fixed === true });
+      }
+      const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: out.notes };
+      return { report };
+    });
+    void scenes;
+    const report = saved.report as CastReviewReport;
+    // On a resumed job the redraws already happened: the files map is refreshed from the library.
+    if (report.flagged.some((f) => f.fixed)) await this.refreshFiles(lib, cast);
+    return report;
+  }
+
+  /** One forced redraw of a flagged item with the review's note: true fixed (passed QA), false kept as it was, null not attempted. */
+  private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string): Promise<boolean | null> {
+    const { ctx } = this;
+    try {
+      if (kind === 'pose') {
+        const [character, pose] = key.split('/') as [string, string];
+        const characterId = cast.characters.get(character);
+        if (!characterId) return null;
+        const r = await lib.ensurePose(characterId, pose, { force: true, notes: [issue] });
+        if (r.qa) cast.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))] });
+        return r.created && r.item.status === 'APPROVED';
+      }
+      const spec = cast.specs.get(`${kind}:${key}`) ?? (await this.specFromRow(lib, kind, key));
+      if (!spec) return null;
+      const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'set' ? await lib.ensureSet(spec.spec, { force: true, notes: [issue] }) : null;
+      if (!r) return null;
+      if (r.qa) cast.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))] });
+      if (r.created && r.item.status === 'APPROVED') {
+        if (kind === 'character') {
+          // Its poses were retired with the old base: drawn again from the new one.
+          for (const path of [...cast.files.keys()]) {
+            const n = needOfPath(path);
+            if (n?.kind !== 'pose' || !n.key.startsWith(`${key}/`)) continue;
+            const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch(() => null);
+            if (!pose || pose.item.status === 'REJECTED') cast.files.delete(path);
+          }
+        }
+        return true;
+      }
+      return false;
+    } catch (err) {
+      if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof ProviderError) return null;
+      throw err;
+    }
+  }
+
+  private async specFromRow(lib: CastLibrary, kind: SheetItem['kind'], key: string): Promise<CastNeed | null> {
+    const db = this.ctx.db;
+    const where = { channelId_key: { channelId: lib.channelId, key } };
+    if (kind === 'character') {
+      const c = await db.castCharacter.findUnique({ where });
+      if (!c) return null;
+      return { kind: 'character', key, spec: { key, name: c.name, description: c.description, role: c.role, basis: c.basis, costume: c.costume ?? 'plain period clothes', features: c.features ?? 'an ordinary face', ...(c.genericFigure ? { genericFigure: c.genericFigure } : {}) } };
+    }
+    if (kind === 'prop') {
+      const p = await db.castProp.findUnique({ where });
+      return p ? { kind: 'prop', key, spec: { key, name: p.name, description: p.description } } : null;
+    }
+    if (kind === 'set') {
+      const x = await db.castSet.findUnique({ where });
+      return x ? { kind: 'set', key, spec: { key, name: x.name, description: x.description } } : null;
+    }
+    return null;
+  }
+
+  /** The files map pointed at the library's current (approved) assets. */
+  private async refreshFiles(lib: CastLibrary, cast: CastState): Promise<void> {
+    const db = this.ctx.db;
+    const keyOf = async (id: string) => (await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true } })).storageKey;
+    for (const path of [...cast.files.keys()]) {
+      const n = needOfPath(path);
+      if (!n) continue;
+      const where = { channelId_key: { channelId: lib.channelId, key: n.kind === 'pose' ? n.key.split('/')[0]! : n.key } };
+      if (n.kind === 'set') {
+        const x = await db.castSet.findUnique({ where });
+        if (x?.status === 'APPROVED') cast.files.set(path, await keyOf(x.imageAssetId));
+      } else if (n.kind === 'character') {
+        const x = await db.castCharacter.findUnique({ where });
+        if (x?.status === 'APPROVED') cast.files.set(path, await keyOf(x.baseAssetId));
+      } else if (n.kind === 'prop') {
+        const x = await db.castProp.findUnique({ where });
+        if (x?.status === 'APPROVED') cast.files.set(path, await keyOf(x.spriteAssetId));
+      } else {
+        const c = await db.castCharacter.findUnique({ where });
+        const x = c ? await db.castPose.findUnique({ where: { characterId_poseKey: { characterId: c.id, poseKey: n.key.split('/')[1]! } } }) : null;
+        if (x?.status === 'APPROVED') cast.files.set(path, await keyOf(x.spriteAssetId));
+        else cast.files.delete(path);
+      }
+    }
+    cast.available = new Set(cast.files.keys());
+  }
+
+  private guideContent: RenderInputs['guide']['content'] | null = null;
+
+  // ── The look judge ───────────────────────────────────────────────────────
+
+  /** Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge could not run. */
+  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
+    const { ctx, cfg } = this;
+    const threshold = cfg.lookThreshold ?? DEFAULT_LOOK_THRESHOLD;
+    const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), ran: z.boolean() });
+    const saved = await this.steps.step(step, Saved, async () => {
+      if (ctx.providers.ai.info.mock) return { scores: [], notes: [], ran: false };
+      const shots = new Map(inputs.shots.map((x) => [x.key, x]));
+      const scenes: LookScene[] = built.assembled.spec.scenes
+        .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
+        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined) }));
+      if (!scenes.length) return { scores: [], notes: [], ran: false };
+      const frames = await sampleFrames(silent, scenes, join(dir, `frames-${step}`), ctx.signal);
+      const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
+      const system = lookSystemPrompt(inputs.guide.content, !!anchor);
+      const scores: LookSceneScore[] = [];
+      const notes: string[] = [];
+      for (const batch of batches(scenes)) {
+        const content = lookPrompt(batch);
+        const images = lookImages(batch, frames, anchor);
+        if (!(await this.fitsVision(images.length, system.length + content.length))) {
+          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (the call would pass the render's ceiling)`);
+          continue;
+        }
+        try {
+          const r = await ctx.callProvider(
+            'ai',
+            'generateObject',
+            () =>
+              ctx.providers.ai.generateObject({
+                task: LOOK_TASK,
+                schema: LookJudgeOutput,
+                schemaName: 'LookJudge',
+                system,
+                cacheSystemPrompt: true,
+                messages: [{ role: 'user', content, images }],
+                effort: 'low',
+                maxTokens: 6000,
+                ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
+                signal: ctx.signal,
+              }),
+            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
+          );
+          for (const sc of batch) {
+            const score = scoreOf(sc, r.object.scenes.find((a) => a.id === sc.id), threshold);
+            if (score) scores.push(score);
+            else notes.push(`${sc.id}: the judge gave no score`);
+          }
+        } catch (err) {
+          if (!(err instanceof ProviderError)) throw err;
+          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (${err.message})`);
+        }
+      }
+      return { scores, notes, ran: scores.length > 0 };
+    });
+    if (!saved.ran) return null;
+    await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored`, { step, scores: saved.scores });
+    return { scores: saved.scores as LookSceneScore[], notes: saved.notes };
+  }
+
+  /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
+  private async restage(failing: readonly LookSceneScore[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number): Promise<{ built: Built } | null> {
+    const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
+    if (!shots.length) return null;
+    const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? f.issues : [`scored ${f.score}/10: stage it more clearly`]]));
+    const output = await this.choreograph('restage', shots, inputs, title, plan, fixes, 'restage');
+    if (!output) return null;
+    const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, [output]);
+    await this.ensureCast(lib, replan.scenes, cast);
+    const scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
+    return { built: this.build(scenes, cast.available, maxHold, inputs) };
+  }
+}
+
+type Built = ReturnType<RenderRun['build']>;
+type RenderSpecOf = Built['assembled']['spec'];
+
+interface CastState {
+  created: AnimationRenderReport['newCast'];
+  missing: AnimationRenderReport['missingCast'];
+  qa: CastQaReport[];
+  /** Public-dir path → storage key. */
+  files: Map<string, string>;
+  available: Set<string>;
+  /** The requested specs by "kind:key" (the review's redraws). */
+  specs: Map<string, CastNeed>;
+  /** Character key → row id. */
+  characters: Map<string, string>;
+}
+
+/** A shot's brief for the look judge: what it shows and must show. */
+function briefOf(shot: ShotInput | undefined): string {
+  if (!shot) return 'the title card';
+  return [shot.spec.description, shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null, shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null].filter(Boolean).join(' | ');
+}
+
+function planReport(plan: CastPlan, notes: readonly string[]): CastPlanReport {
+  return {
+    source: plan.source,
+    period: plan.period,
+    characters: plan.characters.map((c) => ({ key: c.key, name: c.name, reuse: c.reuse, basis: c.basis, subjectKey: c.subjectKey, costume: c.costume, features: c.features, description: c.description })),
+    props: plan.props.map((p) => ({ key: p.key, reuse: p.reuse, description: p.description })),
+    sets: plan.sets.map((x) => ({ key: x.key, reuse: x.reuse, description: x.description, tint: null })),
+    notes: [...plan.notes, ...notes],
+  };
 }
 
 function countBy(items: readonly string[]): Record<string, number> {

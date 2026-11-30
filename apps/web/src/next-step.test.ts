@@ -220,3 +220,27 @@ describe('the animated render as the next step', () => {
     expect(nextStep(project('VOICE_REVIEW', { narration: narration(run3(11)), storyboard: board() }), ANIMATED)?.action.label).toBe('Review storyboard v1');
   });
 });
+
+describe('the next step under the autopilot (a channel at L1)', () => {
+  const auto = (state: 'OFF' | 'WORKING' | 'WAITING', stage: string | null = null, reason: string | null = null) => ({ level: 'L1' as const, enabled: true, state, stage, reason, budget: { spentUsd: 1, capUsd: 15 } });
+
+  it('while it works: wait, watching the Judge panel', () => {
+    expect(nextStep({ ...project('SCRIPT_DRAFT'), autopilot: auto('WORKING', 'script') }, REAL)).toEqual({ text: 'Autopilot is working on this (script).', action: { label: 'Watch the Judge panel', to: '/projects/tulip-mania#judge' }, tone: 'WAIT' });
+  });
+
+  it('waiting for the person: the gate and why, with the stage’s own button', () => {
+    expect(nextStep({ ...project('RESEARCH_REVIEW'), autopilot: auto('WAITING', 'Gate 1: the research dossier', 'At L1 you approve the idea.') }, REAL)).toEqual({
+      text: 'Waiting for you: Gate 1: the research dossier. At L1 you approve the idea.',
+      action: { label: 'Review the research dossier', to: '/projects/tulip-mania/research' },
+      tone: 'TODO',
+    });
+    // An escalated narration: the Voice page's own step is the button.
+    expect(nextStep({ ...project('VOICE_REVIEW'), autopilot: auto('WAITING', 'the narration', 'Judge escalated it.') }, REAL)).toMatchObject({ text: 'Waiting for you: the narration. Judge escalated it.', action: { to: '/projects/tulip-mania/voice?run=3#takes' } });
+    // No step of the stage's own: the Judge panel.
+    expect(nextStep({ ...project('STORY_REVIEW'), autopilot: auto('WAITING', 'the story architecture', null) }, REAL)?.action).toEqual({ label: 'Open the Judge panel', to: '/projects/tulip-mania#judge' });
+  });
+
+  it('L0 (OFF): the stage’s own step, unchanged', () => {
+    expect(nextStep({ ...project('VOICE_REVIEW'), autopilot: auto('OFF') }, REAL)).toEqual(nextStep(project('VOICE_REVIEW'), REAL));
+  });
+});

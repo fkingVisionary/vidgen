@@ -129,6 +129,18 @@ export const EnvSchema = z
     ANIMATION_MODEL: opt(z.string().trim().max(100).optional()),
     /** Remotion browser tabs rendering at once (unset: the CPU count). */
     ANIMATION_RENDER_CONCURRENCY: opt(z.coerce.number().int().min(1).max(32).optional()),
+    /** Optional cheaper vision model for the asset QA, the contact-sheet review and the look judge (unset: AI_MODEL). */
+    ANIMATION_QA_MODEL: opt(z.string().trim().max(100).optional()),
+    /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
+    ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
+
+    // Studio: the Judge and the L1 autopilot (STUDIO_PLAN §3–§4, §7)
+    /** The kill switch: false (default), the Judge only advises (judgements recorded and shown) and nothing is approved, sent back or started for a channel at L1. */
+    AUTOPILOT_ENABLED: opt(z.stringbool().default(false)),
+    /** The per-video budget across all stages (USD): before the autopilot starts a paid step, spent-so-far (the ledger) + the step's estimate must stay within it, or it escalates. */
+    STUDIO_MAX_VIDEO_COST_USD: opt(z.coerce.number().min(0.5).max(500).default(15)),
+    /** Optional model for the Judge's calls (unset: AI_MODEL). */
+    JUDGE_MODEL: opt(z.string().trim().max(100).optional()),
 
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),

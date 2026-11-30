@@ -28,6 +28,7 @@ COPY packages/pipeline/package.json packages/pipeline/
 COPY packages/providers/package.json packages/providers/
 COPY packages/render/package.json packages/render/
 COPY modules/animation/package.json modules/animation/
+COPY modules/judge/package.json modules/judge/
 COPY modules/research/package.json modules/research/
 COPY modules/story/package.json modules/story/
 COPY modules/script/package.json modules/script/
@@ -56,6 +57,7 @@ COPY --from=build /app/packages/pipeline/package.json packages/pipeline/
 COPY --from=build /app/packages/providers/package.json packages/providers/
 COPY --from=build /app/packages/render/package.json packages/render/
 COPY --from=build /app/modules/animation/package.json modules/animation/
+COPY --from=build /app/modules/judge/package.json modules/judge/
 COPY --from=build /app/modules/research/package.json modules/research/
 COPY --from=build /app/modules/story/package.json modules/story/
 COPY --from=build /app/modules/script/package.json modules/script/
@@ -69,6 +71,8 @@ COPY --from=build /app/apps/api/dist apps/api/dist
 COPY --from=build /app/apps/web/dist apps/web/dist
 COPY --from=build /app/packages/database/prisma packages/database/prisma
 COPY --from=build /app/packages/database/prisma.config.ts packages/database/
+# The approved style anchors the seed imports into the History & Economics library (Animation Engine Revision 2).
+COPY --from=build /app/modules/animation/assets modules/animation/assets
 # Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
 # them through @docengine/render/entry): the render package's and core's sources and their tsconfigs.
 COPY --from=build /app/tsconfig.base.json ./

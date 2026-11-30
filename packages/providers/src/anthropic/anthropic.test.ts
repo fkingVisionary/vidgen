@@ -72,6 +72,28 @@ describe('AnthropicAIProvider', () => {
     expect(f.calls[0]!.options?.signal).toBe(signal);
   });
 
+  it('sends images as base64 image blocks, each after its label, before the text (vision input to structured output)', async () => {
+    const f = fakeClient(message({ text: '{"ok":true}' }));
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: f.client });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const r = await ai.generateObject({
+      task: 'qa',
+      schema: z.object({ ok: z.boolean() }),
+      schemaName: 'Qa',
+      model: 'claude-haiku-5-5',
+      messages: [{ role: 'user', content: 'Judge it.', images: [{ mimeType: 'image/png', data: png, label: 'STYLE ANCHOR' }, { mimeType: 'image/png', data: png }] }],
+    });
+    expect(r.object).toEqual({ ok: true });
+    const params = f.calls[0]!.params as { model: string; messages: { content: unknown }[] };
+    expect(params.model).toBe('claude-haiku-5-5');
+    expect(params.messages[0]!.content).toEqual([
+      { type: 'text', text: 'STYLE ANCHOR' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png).toString('base64') } },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png).toString('base64') } },
+      { type: 'text', text: 'Judge it.' },
+    ]);
+  });
+
   it('reports token usage, request id and the served model; cost is estimable from the rate card', async () => {
     const f = fakeClient(message({ usage: { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 200_000 } as Msg['usage'] }));
     const r = await new AnthropicAIProvider({ model: 'claude-opus-5-5', client: f.client }).generateText({ task: 't', messages: [{ role: 'user', content: 'x' }] });

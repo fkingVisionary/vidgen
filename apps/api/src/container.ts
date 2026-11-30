@@ -1,5 +1,6 @@
 import { AnimationService, createAnimationRenderStage } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
+import { Autopilot, Judge } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -32,6 +33,10 @@ export interface AppContainer {
   storyboards: StoryboardService;
   /** Animated renders of approved storyboard versions: estimates, confirmed renders, their reports. */
   animation: AnimationService;
+  /** The Judge: scores a gate's artifact against its rubric (one AI call, or the pre-checks), recorded append-only. */
+  judge: Judge;
+  /** The L1 autopilot: acts on the Judge's verdicts and starts the next stage (AUTOPILOT_ENABLED; advice only when off). */
+  autopilot: Autopilot;
   /** The catalog the storyboard's cost forecasts are priced from (published prices, the user's over them); never called. */
   visualCatalog: VisualCatalog;
   /** Stages backed by real implementations (all others are MOCK placeholders). */
@@ -183,10 +188,16 @@ export function createContainer(
       narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId),
       ...(env.ANIMATION_MODEL ? { model: env.ANIMATION_MODEL } : {}),
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
+      ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
+      lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
     });
   }
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
+  const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
+  const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
+  const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
+  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
   const runner = new JobRunner({
     db,
     queue,
@@ -197,11 +208,14 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
+    // A settled job is where a project at L1 moves on: the autopilot looks at it then.
+    onJobSettled: (job) => autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);
   if (mocks.length > 0) logger.warn({ mockProviders: mocks }, 'MOCK providers active: outputs are placeholders, not real work');
   logger.info({ realStages, mockStages: Object.values(handlers).filter((h) => h.mock).map((h) => h.type) }, 'stage handlers');
+  logger.info({ autopilotEnabled: env.AUTOPILOT_ENABLED, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD }, env.AUTOPILOT_ENABLED ? 'autopilot on: the Judge decides the stage gates of channels at L1' : 'autopilot off: the Judge only advises');
   // Only the credentials these vendors receive and could echo back; redacting anything else in a public reply would only hint at it.
   const connectivity = startConnectivityCheck(providers, logger, [env.ELEVENLABS_API_KEY, env.RUNWARE_API_KEY, env.S3_SECRET_ACCESS_KEY, env.S3_ACCESS_KEY_ID].filter((x): x is string => !!x));
 
@@ -215,13 +229,16 @@ export function createContainer(
     runner,
     scripts: new ScriptEditing(db),
     voice,
-    storyboards: new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never }),
-    animation: new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, realStage: realStages.includes('ANIMATION_RENDER') }),
+    storyboards,
+    animation,
+    judge,
+    autopilot,
     visualCatalog,
     realStages,
     connectivity,
     async close() {
       await runner.stop();
+      await autopilot.settled();
       if (!overrides.db) await db.$disconnect();
     },
   };

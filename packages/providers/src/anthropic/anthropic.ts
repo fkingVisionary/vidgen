@@ -3,6 +3,7 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import type { Rate, UsageItem } from '@docengine/core';
 import type {
   AIProvider,
+  ChatMessage,
   ObjectGenerationRequest,
   ObjectGenerationResult,
   TextGenerationRequest,
@@ -35,6 +36,8 @@ const PRICES: Record<string, [number, number, number, number]> = {
   'claude-opus-4-8': [5, 25, 0.5, 6.25],
   'claude-sonnet-5-5': [2, 10, 0.2, 2.5],
   'claude-haiku-4-5': [1, 5, 0.1, 1.25],
+  // Up to 100K-token prompts (the vision checks' size); cache prices at the usual 0.1× / 1.25× of input.
+  'claude-haiku-5-5': [0.1, 0.5, 0.01, 0.125],
   'claude-fable-5-1': [10, 50, 0.25, 12.5],
 };
 
@@ -128,7 +131,7 @@ export class AnthropicAIProvider implements AIProvider {
             ],
           }
         : {}),
-      messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
+      messages: req.messages.map(toMessageParam),
       output_config: { ...(req.effort ? { effort: req.effort } : {}), ...(format ? { format } : {}) },
       betas: [FALLBACK_BETA],
       fallbacks: 'default',
@@ -176,6 +179,18 @@ export class AnthropicAIProvider implements AIProvider {
       costNote: `Estimated from token usage × list price for ${msg.model}${fallback ? ` (served by refusal fallback; requested ${this.opts.model})` : ''}`,
     };
   }
+}
+
+/** A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then the text. */
+export function toMessageParam(m: ChatMessage): { role: 'user' | 'assistant'; content: string | Record<string, unknown>[] } {
+  if (!m.images?.length) return { role: m.role, content: m.content };
+  const blocks: Record<string, unknown>[] = [];
+  for (const img of m.images) {
+    if (img.label) blocks.push({ type: 'text', text: img.label });
+    blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: Buffer.from(img.data).toString('base64') } });
+  }
+  blocks.push({ type: 'text', text: m.content });
+  return { role: m.role, content: blocks };
 }
 
 const SCHEMA_TOO_COMPLEX = /compiled grammar is too large|schema is too complex/i;

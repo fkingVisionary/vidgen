@@ -16,8 +16,11 @@ const MAX_SIDE = 4096;
 
 /**
  * MOCK paintings: a deterministic gradient in the prompt's hash colour with
- * "MOCK" drawn in the corner, as a real PNG of the requested size. Same
- * request, same bytes. Nothing is painted and nothing is spent.
+ * "MOCK" drawn in the corner, as a real PNG of the requested size. A prompt
+ * asking for a plain white background (a cast sprite) gets a white canvas
+ * with a flat, black-outlined figure in the middle instead, so the key-out
+ * and its checks behave as on a real sprite. Same request, same bytes.
+ * Nothing is painted and nothing is spent.
  */
 export class MockImageProvider implements ImageProvider {
   readonly info = mockInfo('IMAGE');
@@ -55,6 +58,7 @@ export class MockImageProvider implements ImageProvider {
 
 /** The placeholder painting itself (exported for tests and fixtures). */
 export async function mockPainting(prompt: string, seed: number, width: number, height: number): Promise<Uint8Array> {
+  if (/white background/i.test(prompt)) return mockSprite(prompt, seed, width, height);
   const h = createHash('sha256').update(prompt).digest();
   const s = createHash('sha256').update(`${prompt}\u0000${seed}`).digest();
   const top = [h[0]!, h[1]!, h[2]!];
@@ -73,8 +77,32 @@ export async function mockPainting(prompt: string, seed: number, width: number, 
   return new Uint8Array(await sharp(px, { raw: { width, height, channels: 3 } }).png().toBuffer());
 }
 
-function drawLabel(px: Buffer, width: number, height: number, text: string) {
-  const cell = Math.max(1, Math.floor(Math.min(width, height) / 40));
+/** A flat figure on white: an outlined ellipse "head" over an outlined body, in the prompt's hash colour, a small "MOCK" on the body. */
+async function mockSprite(prompt: string, seed: number, width: number, height: number): Promise<Uint8Array> {
+  const h = createHash('sha256').update(`${prompt}\u0000${seed}`).digest();
+  const fill = [40 + (h[0]! % 160), 40 + (h[1]! % 160), 40 + (h[2]! % 160)];
+  const px = Buffer.alloc(width * height * 3, 255);
+  const cx = width / 2;
+  const line = Math.max(1, Math.round(Math.min(width, height) / 120));
+  const head = { cy: height * 0.3, rx: width * 0.18, ry: height * 0.16 };
+  const body = { top: height * 0.44, bottom: height * 0.88, half: width * 0.13 };
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const e = ((x - cx) / head.rx) ** 2 + ((y - head.cy) / head.ry) ** 2;
+      const inHead = e <= 1;
+      const inBody = y >= body.top && y <= body.bottom && Math.abs(x - cx) <= body.half;
+      if (!inHead && !inBody) continue;
+      const edge = inHead ? e > 1 - (2.2 * line) / Math.min(head.rx, head.ry) : y - body.top < line || body.bottom - y < line || body.half - Math.abs(x - cx) < line;
+      const o = (y * width + x) * 3;
+      for (let c = 0; c < 3; c++) px[o + c] = edge && !(inHead && inBody) ? 20 : fill[c]!;
+    }
+  }
+  drawLabel(px, width, height, MOCK_LABEL, { x: Math.round(cx - body.half + 2 * line), y: Math.round(body.top + 4 * line) }, Math.max(1, Math.floor((body.half * 2 - 4 * line) / 24)));
+  return new Uint8Array(await sharp(px, { raw: { width, height, channels: 3 } }).png().toBuffer());
+}
+
+function drawLabel(px: Buffer, width: number, height: number, text: string, origin?: { x: number; y: number }, cellSize?: number) {
+  const cell = cellSize ?? Math.max(1, Math.floor(Math.min(width, height) / 40));
   const textWidth = (text.length * 6 - 1) * cell;
   if (textWidth + 4 * cell > width || 11 * cell > height) return;
   const set = (x: number, y: number, v: number) => {
@@ -84,7 +112,7 @@ function drawLabel(px: Buffer, width: number, height: number, text: string) {
   };
   const dots: [number, number][] = [];
   [...text].forEach((ch, n) =>
-    GLYPHS[ch]?.forEach((row, gy) => [...row].forEach((bit, gx) => bit === '1' && dots.push([2 * cell + (n * 6 + gx) * cell, 2 * cell + gy * cell]))),
+    GLYPHS[ch]?.forEach((row, gy) => [...row].forEach((bit, gx) => bit === '1' && dots.push([(origin?.x ?? 2 * cell) + (n * 6 + gx) * cell, (origin?.y ?? 2 * cell) + gy * cell]))),
   );
   const shadow = Math.max(1, cell >> 2);
   // Shadows first, so no shadow covers a letter.

@@ -557,6 +557,8 @@ enum CastAssetStatus {
   DRAFT
   APPROVED
   RETIRED
+  /// Failed its asset QA after its regenerations (Revision 2): staging avoids it.
+  REJECTED
 }
 
 /// Where a library music track comes from.
@@ -586,6 +588,32 @@ enum MusicClaimStatus {
   NONE
   CLAIMED
   CLEARED
+}
+
+/// Studio (STUDIO_PLAN §4): who decides a channel's stage gates. L0 every gate is a person's; L1 the idea and the
+/// finished video are a person's and the Judge decides between; L2 and L3 are declared, not built (they run as L1).
+enum AutonomyLevel {
+  L0
+  L1
+  L2
+  L3
+}
+
+/// The gates the Judge scores: the stage approval gates and the story-mining gate (the curated selection).
+enum JudgeGate {
+  RESEARCH
+  STORY_SELECTION
+  STORY
+  SCRIPT
+  VOICE
+  STORYBOARD
+}
+
+/// The Judge's verdict: approve, send back with fixes, or leave it to a person.
+enum JudgeVerdict {
+  PASS
+  SEND_BACK
+  ESCALATE
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -649,6 +677,7 @@ model Project {
   renders              Render[]
   qaReports            QaReport[]
   animationRenders     AnimationRender[]
+  judgements           Judgement[]
 
   @@index([status])
   @@index([channelId])
@@ -829,6 +858,7 @@ model ProviderCall {
   shot            Shot?            @relation(fields: [shotId], references: [id], onDelete: SetNull)
   outputAsset     MediaAsset?      @relation(fields: [outputAssetId], references: [id], onDelete: SetNull)
   voiceGeneration VoiceGeneration?
+  judgements      Judgement[]
 
   @@index([projectId])
   @@index([jobId])
@@ -1512,6 +1542,7 @@ model VoiceProfileFamily {
 
   versions   VoiceProfile[]
   selections VoiceSelection[]
+  channels   Channel[]
 
   @@map("voice_profile_families")
 }
@@ -2344,21 +2375,26 @@ model WritingExample {
 
 /// A channel the engine makes videos for: its style guide (versioned), cast library and review notes.
 model Channel {
-  id        String        @id @default(uuid(7)) @db.Uuid
-  slug      String        @unique
-  name      String
-  niche     String?
-  status    ChannelStatus @default(ACTIVE)
-  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                   String        @id @default(uuid(7)) @db.Uuid
+  slug                 String        @unique
+  name                 String
+  niche                String?
+  status               ChannelStatus @default(ACTIVE)
+  /// Who decides the stage gates of the channel's productions (its projects inherit it). L0 until a person changes it.
+  autonomyLevel        AutonomyLevel @default(L0) @map("autonomy_level")
+  /// The voice profile the autopilot narrates the channel's films with (null: each project's own choice).
+  voiceProfileFamilyId String?       @map("voice_profile_family_id") @db.Uuid
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  guides      ChannelStyleGuide[]
-  reviewNotes ReviewNote[]
-  projects    Project[]
-  characters  CastCharacter[]
-  props       CastProp[]
-  sets        CastSet[]
-  assets      MediaAsset[]
+  voiceProfileFamily VoiceProfileFamily? @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
+  guides             ChannelStyleGuide[]
+  reviewNotes        ReviewNote[]
+  projects           Project[]
+  characters         CastCharacter[]
+  props              CastProp[]
+  sets               CastSet[]
+  assets             MediaAsset[]
 
   @@map("channels")
 }
@@ -2442,6 +2478,9 @@ model CastCharacter {
   nameLabel           Boolean         @default(false) @map("name_label")
   /// REAL_LABELLED: the generic figure drawn instead of a likeness.
   genericFigure       String?         @map("generic_figure")
+  /// Revision 2: the period costume and what tells the character apart (mandatory for new characters).
+  costume             String?
+  features            String?
   /// The guide version whose style pack the base was generated with.
   styleGuideId        String          @map("style_guide_id") @db.Uuid
   prompt              String
@@ -2454,6 +2493,8 @@ model CastCharacter {
   bbox                Json
   costUsd             Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId      String?         @map("provider_call_id") @db.Uuid
+  /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
+  qa                  Json?
   status              CastAssetStatus @default(DRAFT)
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2485,6 +2526,8 @@ model CastPose {
   bbox             Json
   costUsd          Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId   String?         @map("provider_call_id") @db.Uuid
+  /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
+  qa                  Json?
   status           CastAssetStatus @default(DRAFT)
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2514,6 +2557,8 @@ model CastProp {
   bbox            Json
   costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId  String?         @map("provider_call_id") @db.Uuid
+  /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
+  qa                  Json?
   status          CastAssetStatus @default(DRAFT)
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2543,6 +2588,8 @@ model CastSet {
   originalAssetId String          @map("original_asset_id") @db.Uuid
   costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId  String?         @map("provider_call_id") @db.Uuid
+  /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
+  qa                  Json?
   status          CastAssetStatus @default(DRAFT)
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2636,4 +2683,51 @@ model AnimationRender {
   @@index([projectId, createdAt])
   @@index([storyboardId])
   @@map("animation_renders")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Studio: the Judge (STUDIO_PLAN §2–§4)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// The Judge's verdict on one version of a gate's artifact: the scores per criterion of the gate's rubric (as used,
+/// extended by the channel guide's rules), the fixes, the risk flags and what the call cost. Append-only: a row is
+/// never changed; what the autopilot did with it is on the project's activity log (AUTOPILOT_ACTION events).
+model Judgement {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  projectId       String        @map("project_id") @db.Uuid
+  gate            JudgeGate
+  /// research_dossier | story_pack | story_architecture | script | voice_assembly | storyboard.
+  artifactKind    String        @map("artifact_kind")
+  artifactId      String        @map("artifact_id") @db.Uuid
+  artifactVersion Int?          @map("artifact_version")
+  verdict         JudgeVerdict
+  summary         String
+  /// Weighted mean of the scores, 0–10 (null: decided by the pre-checks, no model call).
+  score           Float?
+  /// JudgeScore[].
+  scores          Json          @default("[]")
+  /// JudgeFix[].
+  fixes           Json          @default("[]")
+  /// JudgeRisk[].
+  risks           Json          @default("[]")
+  /// Decided by the deterministic pre-checks (no model call).
+  precheck        Boolean       @default(false)
+  rubricVersion   String        @map("rubric_version")
+  /// The Rubric as used.
+  rubric          Json
+  model           String?
+  costUsd         Decimal?      @map("cost_usd") @db.Decimal(14, 6)
+  /// The ledger row of the Judge's call.
+  providerCallId  String?       @map("provider_call_id") @db.Uuid
+  /// The level the project's channel was at, and whether the judgement only advised (kill switch off, or L0).
+  autonomyLevel   AutonomyLevel @map("autonomy_level")
+  advisory        Boolean       @default(false)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  providerCall ProviderCall? @relation(fields: [providerCallId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([projectId, gate, artifactId])
+  @@map("judgements")
 }

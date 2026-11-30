@@ -1,5 +1,8 @@
 import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, roundUsd, type Rate } from '@docengine/core';
 import type { ProviderSet } from '@docengine/providers';
+import { qaCallTokens, qaUsd } from '../cast/service.ts';
+import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
+import { LOOK_BATCH_SCENES } from './look.ts';
 import { choreographed, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { sections, type RenderInputs } from './inputs.ts';
@@ -50,17 +53,37 @@ export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 
   return [...needs.values()];
 }
 
-export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string): RenderEstimate {
+/**
+ * Revision 2 adds, all priced the same way: the art director's call, one
+ * vision QA call per expected new picture (regenerations are paid from the
+ * ceiling's headroom), the contact-sheet review, the look judge's batches
+ * (two rounds at most) and one re-staging choreography call.
+ */
+export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string, opts: { qaModel?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
   const calls = sections(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
+  const mock = providers.ai.info.mock;
   let aiUsd: number | null = 0;
+  const add = (usd: number | null) => (aiUsd = usd === null || aiUsd === null ? null : aiUsd + usd);
+  let dearestChoreography = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
-    const usd = providers.ai.info.mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars);
-    aiUsd = usd === null || aiUsd === null ? null : aiUsd + usd;
+    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars);
+    dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
+    add(usd);
   }
   const needs = expectedNeeds(inputs);
+  const period = title;
+  const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast }).length;
+  add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, ART_DIRECTION_MAX_TOKENS));
+  const qa = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(3, 6000));
+  add(qa === null ? null : qa * needs.length);
+  add(qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(2, 6000)));
+  const lookBatches = Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES);
+  const look = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(1 + 2 * LOOK_BATCH_SCENES, 4000));
+  add(look === null ? null : look * lookBatches * 2);
+  add(dearestChoreography);
   const sets = needs.filter((n) => n.kind === 'set').length;
   const sprites = needs.length - sets;
   const sprite = providers.image.estimateCostUsd(CAST_SPRITE_SIZE).usd;
@@ -70,7 +93,7 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
     stageShots: staged.length,
     mappedShots: inputs.shots.length - staged.length,
     sections: calls.length,
-    aiCalls: calls.length,
+    aiCalls: calls.length + 1 + needs.length + 1 + 2 * Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES) + (calls.length ? 1 : 0),
     aiUsd: aiUsd === null ? null : roundUsd(aiUsd),
     newImages: needs.length,
     newSets: sets,

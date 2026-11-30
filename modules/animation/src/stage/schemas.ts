@@ -36,6 +36,8 @@ export const ActorOutput = z
     /** Ranges of words the actor acts out while the narrator speaks (a faster bob). */
     talk: z.array(z.object({ from: Word, to: Word }).strict()).max(8),
     hops: z.array(Word).max(8),
+    /** A deliberate size gag or a child: exempt from the same-height rule. */
+    sizeGag: z.boolean(),
   })
   .strict();
 export type ActorOutput = z.infer<typeof ActorOutput>;
@@ -117,6 +119,10 @@ export const NewCharacterOutput = z
     /** REAL_LABELLED only: the generic figure drawn instead of a likeness (must not name the person). */
     genericFigure: z.string().trim().min(1).max(400).nullable(),
     subjectKey: Ref.nullable(),
+    /** The period costume head to toe, with colours (mandatory). */
+    costume: z.string().trim().min(1).max(400),
+    /** What tells this character apart from the others. */
+    features: z.string().trim().min(1).max(300),
   })
   .strict();
 export type NewCharacterOutput = z.infer<typeof NewCharacterOutput>;

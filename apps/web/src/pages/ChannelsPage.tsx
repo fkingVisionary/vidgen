@@ -22,7 +22,7 @@ export function ChannelsPage() {
                 <p className="font-medium break-words text-stone-900">{c.name}</p>
                 {c.niche && <p className="mt-0.5 text-sm break-words text-stone-600">{c.niche}</p>}
                 <p className="mt-1 text-xs text-stone-500">
-                  {c.guideVersion ? `Style guide v${c.guideVersion}` : 'No style guide'} · {c.projects} project{c.projects === 1 ? '' : 's'} · {c.characters} character{c.characters === 1 ? '' : 's'}
+                  {c.guideVersion ? `Style guide v${c.guideVersion}` : 'No style guide'} · {c.projects} project{c.projects === 1 ? '' : 's'} · {c.characters} character{c.characters === 1 ? '' : 's'} · autonomy {c.autonomyLevel}
                   {c.status !== 'ACTIVE' ? ` · ${c.status.toLowerCase()}` : ''}
                 </p>
               </Link>

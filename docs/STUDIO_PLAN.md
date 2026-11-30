@@ -101,7 +101,9 @@ AI-disclosure flags set by the Packager whenever realistic synthetic content app
 2. **Edit + Shorts + Packaging:** full assembly with the score, Shorts cut and re-staged in 9:16, titles/thumbnails.
 3. **Studio core:** channels with OAuth, autonomy levels, the Judge (rubrics per stage, auto-gating, bounded
    send-backs), the Ideas agent with Gate 1, Gate 2, the approvals inbox, the production board, the scheduler that keeps
-   each channel's pipeline full.
+   each channel's pipeline full. *Built (2026-11-30): autonomy levels L0/L1 on channels, the Judge (rubrics, pre-checks,
+   judgements) and the L1 autopilot with bounded send-backs, the per-video budget and the AUTOPILOT_ENABLED kill switch
+   (`modules/judge`, STATUS.md); Gate 1 is the research dossier until the Ideas agent exists, Gate 2 the finished render.*
 4. **Publish + learn:** Publisher (upload, schedule, ramp-up, quota, claims), Analyst (analytics ingestion, learnings,
    playbook proposals), calibration.
 5. **Scale:** more channels (history, scary stories with a painted/dark style pack), more formats.

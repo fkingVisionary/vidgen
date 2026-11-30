@@ -129,7 +129,8 @@ describe(`migration ${MIGRATION} on existing rows`, () => {
     expect(await enumValues('ChannelStatus')).toEqual([...CHANNEL_STATUSES]);
     expect(await enumValues('ReviewNoteStatus')).toEqual([...REVIEW_NOTE_STATUSES]);
     expect(await enumValues('CastBasis')).toEqual([...CAST_BASES]);
-    expect(await enumValues('CastAssetStatus')).toEqual([...CAST_ASSET_STATUSES]);
+    // REJECTED came later (20261204100000_animation_quality).
+    expect(await enumValues('CastAssetStatus')).toEqual(CAST_ASSET_STATUSES.filter((s) => s !== 'REJECTED'));
     expect(await enumValues('MusicSource')).toEqual([...MUSIC_SOURCES]);
     expect(await enumValues('MusicTone')).toEqual([...MUSIC_TONES]);
     expect(await enumValues('MusicClaimStatus')).toEqual([...MUSIC_CLAIM_STATUSES]);

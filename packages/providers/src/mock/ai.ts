@@ -49,7 +49,8 @@ export class MockAIProvider implements AIProvider {
     }
     return {
       object: parsed.data,
-      meta: mockMeta([{ unit: 'INPUT_TOKENS', quantity: approxTokens(JSON.stringify(req.messages)) }]),
+      // Images count as the vendors' rough per-image token cost; their bytes are never serialised.
+      meta: mockMeta([{ unit: 'INPUT_TOKENS', quantity: approxTokens(JSON.stringify(req.messages.map((m) => m.content))) + req.messages.reduce((n, m) => n + (m.images?.length ?? 0) * 1600, 0) }]),
     };
   }
 }

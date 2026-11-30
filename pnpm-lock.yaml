@@ -59,6 +59,9 @@ importers:
       '@docengine/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@docengine/judge':
+        specifier: workspace:*
+        version: link:../../modules/judge
       '@docengine/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline
@@ -203,6 +206,33 @@ importers:
       '@docengine/script':
         specifier: workspace:*
         version: link:../script
+
+  modules/judge:
+    dependencies:
+      '@docengine/animation':
+        specifier: workspace:*
+        version: link:../animation
+      '@docengine/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@docengine/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@docengine/pipeline':
+        specifier: workspace:*
+        version: link:../../packages/pipeline
+      '@docengine/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@docengine/storyboard':
+        specifier: workspace:*
+        version: link:../storyboard
+      '@docengine/voice':
+        specifier: workspace:*
+        version: link:../voice
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.5
 
   modules/research:
     dependencies:

@@ -310,6 +310,11 @@ export const StageSet = z.object({
   colour: Colour,
   /** sunburst: slowly turning rays in two tones of `colour` (title beats, reveals). Drawn when there is no background. */
   pattern: z.enum(['sunburst', 'none']).optional(),
+  /**
+   * Revision 2: time of day is a set-level tint the renderer lays over the whole stage (multiply), never painted
+   * into the sprites (which are always drawn in flat even light on white): night, dusk, candlelight.
+   */
+  tint: z.object({ colour: Colour, opacity: z.number().min(0).max(0.8) }).optional(),
 });
 export type StageSet = z.infer<typeof StageSet>;
 

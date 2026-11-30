@@ -24,6 +24,12 @@ export interface JobRunnerOptions {
   heartbeatIntervalMs?: number;
   retryBaseDelayMs?: number;
   retryMaxDelayMs?: number;
+  /**
+   * Called once a job's outcome is committed (it succeeded, or failed for
+   * good): the autopilot looks at the project then. Awaited, so a drain runs
+   * what it starts; an error is logged, never fails the job or the loop.
+   */
+  onJobSettled?: (job: Job) => Promise<void>;
 }
 
 export function isRetryable(err: unknown): boolean {
@@ -47,7 +53,7 @@ const errorMessage = (err: unknown) => (err instanceof Error ? `${err.name}: ${e
  */
 export class JobRunner {
   readonly workerId: string;
-  private readonly o: Required<Omit<JobRunnerOptions, 'logger' | 'workerId'>> & { logger: Logger };
+  private readonly o: Required<Omit<JobRunnerOptions, 'logger' | 'workerId' | 'onJobSettled'>> & { logger: Logger; onJobSettled?: JobRunnerOptions['onJobSettled'] };
   private loops: Promise<void>[] = [];
   private abort = new AbortController();
   private lastRecovery = 0;
@@ -203,6 +209,7 @@ export class JobRunner {
         await this.o.projects.onJobSucceeded(tx, done);
       });
       log.info({ durationMs, status: 'SUCCEEDED', isMock }, 'job succeeded');
+      await this.settled(job, log);
     } catch (err) {
       if (this.abort.signal.aborted) {
         // Interrupted by shutdown (e.g. a Railway redeploy), not by a fault: hand the job back without using up an attempt.
@@ -277,6 +284,19 @@ export class JobRunner {
     if (retry) {
       const queued = await this.o.db.job.findUnique({ where: { id: job.id } });
       if (queued?.status === 'QUEUED') await this.o.queue.notify(queued);
+    } else {
+      await this.settled(job, log);
+    }
+  }
+
+  /** The job's outcome is committed: hand it to the settle hook (never throws). */
+  private async settled(job: Job, log: Logger): Promise<void> {
+    if (!this.o.onJobSettled) return;
+    try {
+      const now = await this.o.db.job.findUnique({ where: { id: job.id } });
+      if (now && (now.status === 'SUCCEEDED' || now.status === 'FAILED')) await this.o.onJobSettled(now);
+    } catch (err) {
+      log.error({ err: errorMessage(err) }, 'job settle hook failed');
     }
   }
 }

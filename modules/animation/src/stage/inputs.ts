@@ -28,15 +28,19 @@ export interface RenderInputs {
   notes: string[];
 }
 
-/** The channel's cast library as an index (retired items left out). */
+/**
+ * The channel's cast library as an index: APPROVED items only (Revision 2 —
+ * an item is reused only once it passed the asset QA; drafts, rejected and
+ * retired items are regenerated or avoided).
+ */
 export async function castIndex(db: Db, channelId: string): Promise<CastIndex> {
   const [characters, props, sets] = await Promise.all([
-    db.castCharacter.findMany({ where: { channelId, status: { not: 'RETIRED' } }, include: { poses: { where: { status: { not: 'RETIRED' } }, select: { poseKey: true }, orderBy: { createdAt: 'asc' } } }, orderBy: { key: 'asc' } }),
-    db.castProp.findMany({ where: { channelId, status: { not: 'RETIRED' } }, orderBy: { key: 'asc' } }),
-    db.castSet.findMany({ where: { channelId, status: { not: 'RETIRED' } }, orderBy: { key: 'asc' } }),
+    db.castCharacter.findMany({ where: { channelId, status: 'APPROVED' }, include: { poses: { where: { status: 'APPROVED' }, select: { poseKey: true }, orderBy: { createdAt: 'asc' } } }, orderBy: { key: 'asc' } }),
+    db.castProp.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: { key: 'asc' } }),
+    db.castSet.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: { key: 'asc' } }),
   ]);
   return {
-    characters: characters.map((c) => ({ key: c.key, name: c.name, description: c.genericFigure ?? c.description, basis: c.basis, nameLabel: c.nameLabel, poses: c.poses.map((p) => p.poseKey) })),
+    characters: characters.map((c) => ({ key: c.key, name: c.name, description: [c.genericFigure ?? c.description, c.costume ? `costume: ${c.costume}` : null, c.features ? `features: ${c.features}` : null].filter(Boolean).join('; '), basis: c.basis, nameLabel: c.nameLabel, poses: c.poses.map((p) => p.poseKey) })),
     props: props.map((p) => ({ key: p.key, name: p.name, description: p.description })),
     sets: sets.map((s) => ({ key: s.key, name: s.name, description: s.description })),
   };
@@ -86,6 +90,8 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
   }
   if (!shots.length) throw new ConflictError(`Storyboard v${storyboard.row.version} has no shot timed on the narration`);
   const tiled = tileShots(shots);
+  // A text/motion treatment may be a chapter card only when it opens its section (Revision 2).
+  tiled.shots.forEach((s, i) => (s.opener = i === 0 || tiled.shots[i - 1]!.sectionKey !== s.sectionKey));
   return {
     storyboard,
     guide,

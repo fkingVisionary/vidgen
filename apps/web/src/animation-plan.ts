@@ -111,7 +111,7 @@ export function plainReason(text: string): string {
 
 /** "about $0.42: 6 new character/set images and the choreography" (or why it cannot be priced). */
 export function estimateText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImages' | 'aiCalls'>): string {
-  const parts = [e.newImages ? `${plural(e.newImages, 'new character/set image')}` : 'no new character/set images', e.aiCalls ? 'the choreography' : null].filter(Boolean).join(' and ');
+  const parts = [e.newImages ? `${plural(e.newImages, 'new character/set image')}` : 'no new character/set images', e.aiCalls ? 'the model calls (art direction, choreography, picture checks, look review)' : null].filter(Boolean).join(' and ');
   return e.totalUsd === null ? `Cannot be priced: ${parts}` : `about ${usd(e.totalUsd)}: ${parts}`;
 }
 
@@ -134,7 +134,7 @@ export function confirmKey(e: Pick<AnimationEstimateView, 'storyboardId' | 'vers
 /** The confirmation's words. */
 export function confirmText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImages' | 'aiCalls' | 'ceilingUsd' | 'version'>): string {
   const est = e.totalUsd === null ? 'an estimate that could not be priced' : `an estimate of ${usd(e.totalUsd)}`;
-  return `I confirm a paid render of storyboard v${e.version}: ${est} for ${plural(e.newImages, 'new image')} and ${plural(e.aiCalls, 'choreography model call')}, never more than ${usd(e.ceilingUsd)}. The project's status does not change.`;
+  return `I confirm a paid render of storyboard v${e.version}: ${est} for ${plural(e.newImages, 'new image')} and ${plural(e.aiCalls, 'model call')}, never more than ${usd(e.ceilingUsd)}. The project's status does not change.`;
 }
 
 /** Which providers are mocks here, in words (null: none). */
@@ -187,7 +187,7 @@ const CAST_KIND_WORDS: Record<string, string> = { character: 'Character', pose: 
 /** "Character pieter ($0.002)", "Pose pieter/talk". */
 export const castItemText = (c: { kind: string; key: string; costUsd?: number | null }) => `${CAST_KIND_WORDS[c.kind] ?? c.kind} ${c.key}${c.costUsd != null ? ` (${usd(c.costUsd)})` : ''}`;
 
-const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music' };
+const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music', 'style-anchors': 'Style anchors', 'cast-qa': 'Cast picture check', look: 'Look review' };
 export const checkName = (c: Pick<AnimationCheck, 'name'>) => CHECK_WORDS[c.name] ?? c.name.replace(/[-_]/g, ' ').replace(/^./, (s) => s.toUpperCase());
 
 /** The mixer's measured levels, read defensively (the report stores it as the mixer wrote it). */
@@ -241,7 +241,7 @@ export const AREA_WORDS: Record<GuideRuleArea, string> = { visual: 'Visual', mus
 export const RULE_AREAS = GUIDE_RULE_AREAS;
 export const SOURCE_RULE_WORDS: Record<GuideRuleSource, string> = { 'review-note': 'from a review note', seed: 'set up with the channel', manual: 'written by hand' };
 export const BASIS_WORDS: Record<CastBasis, string> = { FICTION: 'Fictional', RECONSTRUCTION: 'Reconstruction', GENERIC: 'Generic figure', REAL_LABELLED: 'Real person (generic figure, labelled)' };
-export const CAST_STATUS_WORDS: Record<CastAssetStatus, string> = { DRAFT: 'Draft', APPROVED: 'Approved', RETIRED: 'Retired' };
+export const CAST_STATUS_WORDS: Record<CastAssetStatus, string> = { DRAFT: 'Draft', APPROVED: 'Approved', RETIRED: 'Retired', REJECTED: 'Rejected (failed QA)' };
 
 /** The area a note most likely belongs to, from its words (the person changes it). */
 export function guessArea(text: string): GuideRuleArea {

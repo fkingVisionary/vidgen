@@ -1,9 +1,19 @@
 import type { z } from 'zod';
 import type { CallMeta, ProviderInfo } from './types.ts';
 
+/** An image a message shows the model (vision input), provider-neutral: the bytes and their type. */
+export interface ChatImage {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  data: Uint8Array;
+  /** Said just before the image ("STYLE ANCHOR", "CANDIDATE"), so the text can refer to it. */
+  label?: string;
+}
+
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+  /** Images shown before the text (user messages only). A provider without vision refuses the request. */
+  images?: readonly ChatImage[];
 }
 
 /** How hard the model should think. Higher = better on hard tasks, slower and more expensive. */

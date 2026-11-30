@@ -10,7 +10,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "import:emporium": "tsx src/music/import-emporium.ts"
+    "import:emporium": "tsx src/music/import-emporium.ts",
+    "bench:look": "tsx src/bench/look-cli.ts"
   },
   "dependencies": {
     "@docengine/core": "workspace:*",

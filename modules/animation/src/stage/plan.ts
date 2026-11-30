@@ -25,9 +25,10 @@ import {
   type VisualTreatment,
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
-import { nameWordsIn } from '../cast/prompts.ts';
+import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
+import { FLOOR_Y, applyStagingRules, deviceOf, devicePops, droppingProp, isGroup, panAcross, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
-import { spritePath, type CastIndex, type CastNeed, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
+import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
 
 /**
  * Scene planning (pure): every storyboard shot becomes one scene of the
@@ -54,18 +55,27 @@ export type SceneRoute = 'stage' | 'document' | 'map' | 'chart' | 'timeline' | '
 const STAGE_TREATMENTS = new Set<VisualTreatment>(['CINEMATIC_RECONSTRUCTION', 'GENERATED_STILL', 'ENVIRONMENT', 'CHARACTER_VISUAL', 'PRODUCT_OBJECT', 'PORTRAIT', 'ABSTRACT_METAPHOR']);
 const DOCUMENT_TREATMENTS = new Set<VisualTreatment>(['DOCUMENT_ANIMATION', 'ARCHIVAL_IMAGE', 'ARCHIVAL_VIDEO', 'NEWS_FOOTAGE', 'SCREEN_CAPTURE']);
 
-export function routeOf(treatment: VisualTreatment | null): SceneRoute {
+/**
+ * How a treatment is rendered. Revision 2: a text card (motion) only for a
+ * chapter opener — a TRANSITION, or a text/motion-graphic treatment that
+ * opens its section; anywhere else that shot is staged visually (a set,
+ * a camera move, props and pops such as "THE LEGEND SAYS…").
+ */
+export function routeOf(treatment: VisualTreatment | null, opener = false): SceneRoute {
   if (treatment === null || STAGE_TREATMENTS.has(treatment)) return 'stage';
   if (DOCUMENT_TREATMENTS.has(treatment)) return 'document';
   if (treatment === 'MAP_ANIMATION') return 'map';
   if (treatment === 'TIMELINE') return 'timeline';
   if (treatment === 'DATA_VISUALIZATION' || treatment === 'INFOGRAPHIC' || treatment === 'DIAGRAM') return 'chart';
-  return 'motion';
+  if (treatment === 'TRANSITION') return 'motion';
+  return opener ? 'motion' : 'stage';
 }
+
+export const routeOfShot = (s: Pick<ShotInput, 'treatment' | 'opener'>) => routeOf(s.treatment, s.opener ?? false);
 
 /** Shots the choreographer stages (cartoon scenes and documents without a sourced image). */
 export const choreographed = (s: ShotInput) => {
-  const r = routeOf(s.treatment);
+  const r = routeOfShot(s);
   return r === 'stage' || (r === 'document' && !s.sourcedImage);
 };
 
@@ -217,22 +227,64 @@ export function genericFigureOf(spec: ContinuitySpec): string {
   return figure.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
 }
 
-/** The cast character a storyboard subject is played by (the simple staging's cast). */
-export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind: 'character' }> {
+const stripText = (v: string) => v.replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim();
+
+/** The period costume a subject wears (its continuity spec's clothing, else period clothes of its era): never empty. */
+export function costumeOf(spec: ContinuitySpec): string {
+  const c = stripText([spec.clothing, ...spec.visualIdentity.palette.map((p) => `${p} accents`)].filter((x): x is string => !!x?.trim()).join(', '));
+  return (c || `plain everyday clothes of ${spec.era?.trim() || 'the period'}, a hat or cap, sturdy shoes`).slice(0, 400);
+}
+
+/** What tells a subject apart (its physical description, silhouette, props), else a stable variation from its key. */
+export function featuresOf(spec: ContinuitySpec, key: string): string {
+  const f = stripText([spec.physicalDescription, spec.approximateAge, spec.visualIdentity.silhouette, ...spec.visualIdentity.props.map((p) => `carries ${p}`)].filter((x): x is string => !!x?.trim()).join('; '));
+  if (f) return f.slice(0, 300);
+  const marks = ['a long nose and a pointed beard', 'round spectacles and a bald crown', 'a bushy moustache and red cheeks', 'a tall thin build and a long face', 'a short round build and a big grin'];
+  return marks[createHash('sha256').update(key).digest()[0]! % marks.length]!;
+}
+
+/** A plan character from a storyboard subject (code's derivation: the art director's fallback); a group is split. */
+export function planCharactersOf(subject: SubjectInput): CastPlanCharacter[] {
   const basis = basisOfSubject(subject.spec);
   const key = castKeyOf(subject.spec.name);
-  const look = [subject.spec.physicalDescription, subject.spec.clothing, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780) || subject.spec.name;
-  const description = TEXT_WORDS.test(look) ? look.replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim() || 'a figure in period clothes' : look;
+  const look = stripText([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || 'a figure of the period';
+  const base: CastPlanCharacter = {
+    key,
+    name: subject.spec.name.slice(0, 120),
+    subjectKey: subject.key,
+    basis,
+    reuse: false,
+    description: look,
+    costume: costumeOf(subject.spec),
+    features: featuresOf(subject.spec, key),
+    role: (subject.spec.description || subject.spec.name).slice(0, 200),
+    genericFigure: basis === 'REAL_LABELLED' ? genericFigureOf(subject.spec) : null,
+    group: null,
+  };
+  const group = subject.spec.castKind === 'REAL_GROUP' || isGroup({ name: base.name, description: '' }) || (basis !== 'REAL_LABELLED' && isGroup({ name: '', description: look }));
+  return group ? splitGroup(base) : [base];
+}
+
+/** The cast need of a plan character. */
+export function needOfPlanCharacter(c: CastPlanCharacter): Extract<CastNeed, { kind: 'character' }> {
   return {
     kind: 'character',
-    key,
-    spec: { key, name: subject.spec.name.slice(0, 120), description, role: (subject.spec.description || subject.spec.name).slice(0, 200), basis, ...(basis === 'REAL_LABELLED' ? { genericFigure: genericFigureOf(subject.spec) } : {}) },
+    key: c.key,
+    spec: { key: c.key, name: c.name, description: c.description, role: c.role, basis: c.basis, costume: c.costume, features: c.features, ...(c.basis === 'REAL_LABELLED' && c.genericFigure ? { genericFigure: c.genericFigure } : {}) },
   };
 }
 
+/** The cast character a storyboard subject is played by (the simple staging's cast; a group's first member). */
+export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind: 'character' }> {
+  return needOfPlanCharacter(planCharactersOf(subject)[0]!);
+}
+
 /** The set a shot's environment is staged in (the simple staging's set). */
-export function setNeedOf(shot: ShotInput): Extract<CastNeed, { kind: 'set' }> {
-  const description = (shot.spec.environment.description || shot.spec.description || 'a simple room').replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim().slice(0, 600) || 'a simple room';
+export function setNeedOf(shot: ShotInput, plan?: CastPlan | null): Extract<CastNeed, { kind: 'set' }> {
+  const planned = plan?.sets.find((x) => x.shots.includes(shot.key));
+  if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
+  // Light is the renderer's tint: the same place by day and by night is one set.
+  const description = withoutLighting(stripText(shot.spec.environment.description || shot.spec.description || 'a simple room')).slice(0, 600) || 'a simple room';
   const key = castKeyOf(description.split(/[.;,]/)[0]!.split(' ').slice(0, 6).join(' '), 'set');
   return { kind: 'set', key, spec: { key, name: description.slice(0, 120), description } };
 }
@@ -241,17 +293,20 @@ export function setNeedOf(shot: ShotInput): Extract<CastNeed, { kind: 'set' }> {
 
 /**
  * Set + the shot's characters (up to three, real people as labelled generic
- * figures; none on an ABSENCE shot) acting out the narration (talk bob) +
- * a slow camera push. A document shot adds the blank document prop dropping
- * onto the stage, labelled "Illustration".
+ * figures; none on an ABSENCE shot; a group as up to three single people)
+ * acting out the narration (talk bob) + a slow camera push, the staging
+ * rules applied. A shot without actors is never bare: a camera pan, its
+ * device's pops (a legend: "THE LEGEND SAYS…"; an absence: question marks)
+ * and a prop (the document, or the shot's first object when the plan has it).
+ * A document shot adds the blank document prop, labelled "Illustration".
  */
-export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'>): { params: RenderStageParams; needs: CastNeed[] } {
+export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast' | 'plan'>): { params: RenderStageParams; needs: CastNeed[] } {
   const sceneMs = shot.endMs - shot.startMs;
   const needs: CastNeed[] = [];
   const known = (kind: 'characters' | 'sets' | 'props', key: string) => ctx.cast[kind].some((c) => c.key === key);
-  const set = setNeedOf(shot);
+  const set = setNeedOf(shot, ctx.plan);
   if (!known('sets', set.key)) needs.push(set);
-  const document = routeOf(shot.treatment) === 'document';
+  const document = routeOfShot(shot) === 'document';
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
   const people = absence
@@ -259,79 +314,147 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     : shot.subjects
         .map((x) => ({ detail: x.detail, subject: subjects.get(x.subjectKey) }))
         .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND')
-        .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1))
-        .slice(0, 3);
+        .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1));
+  // Each subject's characters: the plan's (a split group: several), else derived.
+  const cast = people
+    .flatMap((p) => {
+      const planned = ctx.plan?.characters.filter((c) => c.subjectKey === p.subject.key) ?? [];
+      return (planned.length ? planned : planCharactersOf(p.subject)).map((c) => ({ c, subject: p.subject }));
+    })
+    .slice(0, 3);
   const words = wordsOver(ctx.words, shot);
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
-  const anyReal = people.some((p) => standingOf(p.subject.spec, basisOfSubject(p.subject.spec)).startsWith('real'));
-  const actors: StageActor[] = people.map((p, i) => {
-    const need = characterNeedOf(p.subject);
-    if (!known('characters', need.key) && !needs.some((n) => n.kind === 'character' && n.key === need.key)) needs.push(need);
-    const standing = standingOf(p.subject.spec, need.spec.basis);
-    const n = people.length;
+  const anyReal = cast.some((p) => standingOf(p.subject.spec, p.c.basis).startsWith('real'));
+  const notes: string[] = [];
+  const raw: RuledActor[] = cast.map(({ c, subject }, i) => {
+    const need = needOfPlanCharacter(c);
+    if (!c.reuse && !known('characters', need.key) && !needs.some((n) => n.kind === 'character' && n.key === need.key)) needs.push(need);
+    const standing = standingOf(subject.spec, c.basis);
+    const n = cast.length;
     // Fiction stands apart from real people and does not act out words beside them.
     const talks = i === 0 && !(standing === 'fiction' && anyReal);
     return {
       id: `a${i + 1}`,
       poses: [{ atMs: 0, sprite: spritePath.base(need.key) }],
       // Fiction beside a real person stands at the far edge (it only observes or stands near).
-      x: round3(standing === 'fiction' && anyReal ? 0.88 : document ? 0.22 + i * 0.12 : anyReal ? 0.15 + (0.45 * (i + 1)) / (n + 1) : (i + 1) / (n + 1)),
-      y: 0.96,
-      height: 0.62,
+      x: round3(standing === 'fiction' && anyReal ? 0.84 : document ? 0.22 + i * 0.12 : anyReal ? 0.15 + (0.45 * (i + 1)) / (n + 1) : (i + 1) / (n + 1)),
+      y: FLOOR_Y,
+      height: 0.58,
       enter: { atMs: 0, from: i % 2 === 0 ? 'left' : 'right' },
-      flip: i % 2 === 1,
       hops: [],
       talk: talks ? mergeRanges(speaking.map(([s, e]) => [s, e])) : [],
       zIndex: 10 + i,
       ...(standing === 'real-person' ? { label: need.spec.name.slice(0, 60) } : {}),
     };
   });
+  const actors = applyStagingRules(raw, notes);
   const props: StageProp[] = [];
+  const pops: StagePop[] = [];
+  let camera = cameraPush(sceneMs);
   if (document) {
     if (!known('props', DOCUMENT_PROP.key)) needs.push({ kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-    const land = Math.min(sceneMs, 700);
-    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.55, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: land, x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 20 });
+    props.push(droppingProp('document', spritePath.prop(DOCUMENT_PROP.key), sceneMs, 0.66, 0.55));
+  }
+  if (!actors.length) {
+    // Never a bare picture: a pan across the set, the device's pops, and a prop.
+    const device = deviceOf(shot);
+    pops.push(...devicePops(device, sceneMs));
+    camera = panAcross(sceneMs);
+    if (!props.length) {
+      const object = objectPropOf(shot, ctx.plan);
+      if (object) {
+        if (!known('props', object.key)) needs.push(object);
+        props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
+      } else if (device === 'legend') {
+        if (!known('props', DOCUMENT_PROP.key)) needs.push({ kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
+        props.push(droppingProp('document', spritePath.prop(DOCUMENT_PROP.key), sceneMs, 0.7, 0.45));
+      }
+    }
   }
   const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const tint = shotTint(shot);
   const params: RenderStageParams = {
-    set: { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR },
+    set: { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
     actors,
     props,
-    pops: [],
+    pops,
     shapes: [],
-    camera: { keys: cameraPush(sceneMs) },
+    camera: { keys: camera },
     effects: [],
     ...(label ? { label } : {}),
   };
   return { params, needs };
 }
 
+/** A prop for a shot's first object: the plan's prop of that name, else a new one (no text in it). */
+export function objectPropOf(shot: ShotInput, plan?: CastPlan | null): Extract<CastNeed, { kind: 'prop' }> | null {
+  const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXT_WORDS.test(n));
+  if (!name) return null;
+  const key = castKeyOf(name);
+  const planned = plan?.props.find((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase());
+  if (planned) return { kind: 'prop', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
+  if (plan) return null; // the plan names the props: nothing else is bought
+  return { kind: 'prop', key, spec: { key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, period object` } };
+}
+
 // ── The choreography → stage params ─────────────────────────────────────────
 
-interface RequestedCast {
+export interface RequestedCast {
   characters: Map<string, Extract<CastNeed, { kind: 'character' }>>;
   poses: Map<string, Extract<CastNeed, { kind: 'pose' }>>;
   props: Map<string, Extract<CastNeed, { kind: 'prop' }>>;
   sets: Map<string, Extract<CastNeed, { kind: 'set' }>>;
+  /** A group key → the single characters it was split into (one person per character). */
+  groups: Map<string, string[]>;
 }
 
-/** The new cast items a choreography asks for, checked; refused ones are noted (their elements are then dropped). */
-export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast'>, notes: string[]): RequestedCast {
-  const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map() };
+/**
+ * The new cast items a scene may use, checked; refused ones are noted (their
+ * elements are then dropped). With the art director's plan, the plan's new
+ * items are the requests and the choreographer may only add poses (any other
+ * new character, prop or set is refused: the plan names the cast). Without a
+ * plan, the choreography's requests are checked as they come; a group is
+ * split into single people either way.
+ */
+export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'>, notes: string[]): RequestedCast {
+  const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map() };
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
-  for (const c of out.characters) {
-    if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
-    const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
-    const problem = characterProblem(c, subject?.spec);
-    if (problem) {
-      refuse(`character "${c.key}"`, problem);
-      continue;
+  const addGroupMember = (c: CastPlanCharacter) => {
+    if (!c.group) return;
+    req.groups.set(c.group, [...(req.groups.get(c.group) ?? []), c.key]);
+  };
+  if (ctx.plan) {
+    for (const c of ctx.plan.characters) {
+      addGroupMember(c);
+      if (!c.reuse) req.characters.set(c.key, needOfPlanCharacter(c));
     }
-    const spec = { key: c.key, name: c.name, description: c.description, role: c.role, basis: c.basis, ...(c.basis === 'REAL_LABELLED' ? { genericFigure: c.genericFigure! } : {}) };
-    req.characters.set(c.key, { kind: 'character', key: c.key, spec });
+    for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
+    for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
+    const planned = (kind: 'characters' | 'props' | 'sets', key: string) => ctx.plan![kind].some((x) => x.key === key) || ctx.cast[kind].some((x) => x.key === key) || (kind === 'characters' && req.groups.has(key));
+    for (const c of out.characters) if (!planned('characters', c.key)) refuse(`character "${c.key}"`, "not in the art director's cast plan (the choreographer stages the planned cast only)");
+    for (const x of out.props) if (!planned('props', x.key)) refuse(`prop "${x.key}"`, "not in the art director's cast plan");
+    for (const x of out.sets) if (!planned('sets', x.key)) refuse(`set "${x.key}"`, "not in the art director's cast plan");
+  } else {
+    for (const c of out.characters) {
+      if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
+      const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
+      const members: CastPlanCharacter[] = isGroup(c)
+        ? splitGroup({ key: c.key, name: c.name, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis })
+        : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
+      if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
+      for (const m of members) {
+        const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+        if (problem) {
+          refuse(`character "${m.key}"`, problem);
+          continue;
+        }
+        addGroupMember(m);
+        req.characters.set(m.key, needOfPlanCharacter(m));
+      }
+    }
   }
-  const characterKnown = (key: string) => ctx.cast.characters.some((x) => x.key === key) || req.characters.has(key);
+  const characterKnown = (key: string) => ctx.cast.characters.some((x) => x.key === key) || req.characters.has(key) || !!ctx.plan?.characters.some((x) => x.key === key);
   for (const p of out.poses) {
     if (!PoseKey.safeParse(p.pose).success || p.pose === 'neutral' || p.pose === 'base') {
       if (p.pose !== 'neutral') refuse(`pose "${p.character}/${p.pose}"`, 'not a pose key');
@@ -349,8 +472,8 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     req.poses.set(`${p.character}/${p.pose}`, { kind: 'pose', key: `${p.character}/${p.pose}`, character: p.character, pose: p.pose, description: p.description });
   }
   for (const [list, kind] of [
-    [out.props, 'props'],
-    [out.sets, 'sets'],
+    [ctx.plan ? [] : out.props, 'props'],
+    [ctx.plan ? [] : out.sets, 'sets'],
   ] as const) {
     for (const item of list) {
       if (ctx.cast[kind].some((x) => x.key === item.key)) continue;
@@ -371,7 +494,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
 }
 
 /** Why a requested character may not be made (null: it may). */
-function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undefined): string | null {
+export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undefined): string | null {
   const parsed = CastCharacterSpec.safeParse({ ...c, genericFigure: c.genericFigure ?? undefined });
   if (!parsed.success) return parsed.error.issues[0]?.message ?? 'invalid';
   if (subject?.castKind === 'REAL_PERSON' && c.basis !== 'REAL_LABELLED') return `${subject.name} is a real person: only a REAL_LABELLED generic figure, never a likeness`;
@@ -380,7 +503,7 @@ function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undef
     if (named.length) return `the generic figure names the person (${named.join(', ')})`;
   }
   if (subject && isFictional(subject) && c.basis !== 'FICTION') return `${subject.name} is fiction: its character is FICTION`;
-  if (TEXT_WORDS.test(c.description) || TEXT_WORDS.test(c.genericFigure ?? '')) return 'its description would put text into the sprite';
+  if (TEXT_WORDS.test(c.description) || TEXT_WORDS.test(c.genericFigure ?? '') || TEXT_WORDS.test(c.costume) || TEXT_WORDS.test(c.features)) return 'its description would put text into the sprite';
   return null;
 }
 
@@ -421,8 +544,15 @@ export function stageFromChoreography(
   // Actors.
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
   if (absence && scene.actors.length) notes.push(`${shot.key} is an ABSENCE shot: its ${scene.actors.length} actor(s) were removed (no people)`);
-  const placed: { actor: StageActor; standing: Standing }[] = [];
-  for (const [i, a] of (absence ? [] : scene.actors).entries()) {
+  const placed: { actor: RuledActor; standing: Standing }[] = [];
+  // A group character is played by its single members, side by side (one person per sprite).
+  const expanded = (absence ? [] : scene.actors).flatMap((a) => {
+    const members = requested.groups.get(a.character);
+    if (!members?.length) return [a];
+    notes.push(`actor "${a.id}": the group "${a.character}" is played by ${members.length} single characters`);
+    return members.map((m, k) => ({ ...a, id: `${a.id}-${k + 1}`.slice(0, 64), character: m, x: a.x + (k - (members.length - 1) / 2) * 0.16, talk: k === 0 ? a.talk : [], hops: k === 0 ? a.hops : [], poses: a.poses.filter((p) => p.pose === 'neutral') }));
+  });
+  for (const [i, a] of expanded.entries()) {
     const known = indexChar(a.character);
     const req = requested.characters.get(a.character);
     if (!known && !req) {
@@ -468,8 +598,9 @@ export function stageFromChoreography(
         id: `a${i + 1}`,
         poses: strictlyAscending(poses).slice(0, RENDER_LIMITS.stage.maxPoses),
         x: round3(clamp(a.x, 0.05, 0.95)),
-        y: 0.96,
+        y: FLOOR_Y,
         height: round3(clamp(a.height, 0.25, 0.9)),
+        ...(a.sizeGag ? { sizeGag: true } : {}),
         enter: { atMs: enter, from: a.enter.from },
         ...(a.exit && exitAt !== null && exitAt > enter ? { exit: { atMs: exitAt, to: a.exit.to } } : {}),
         ...(a.flip ? { flip: true } : {}),
@@ -565,20 +696,33 @@ export function stageFromChoreography(
   const first = scene.camera.find((c) => clock.start(c.at) === 0);
   const keys = strictlyAscending([first ? cameraKey(0, first.zoom, first.x, first.y, 'snap') : cameraKey(0, 1, 0, 0, 'snap'), ...beats]).slice(0, RENDER_LIMITS.stage.maxKeys);
 
-  const document = routeOf(shot.treatment) === 'document';
+  // The staging rules (floor line, heights, max 4, spacing, facing the action).
+  const actors = applyStagingRules(
+    placed.map((p) => p.actor),
+    notes,
+  );
+  const document = routeOfShot(shot) === 'document';
   if (document && !props.length) {
     if (!ctx.cast.props.some((x) => x.key === DOCUMENT_PROP.key)) needs.set(`prop:${DOCUMENT_PROP.key}`, { kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
     props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.55, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
     notes.push('a document shot: the blank cartoon document prop added');
   }
+  // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
+  let cameraKeys = keys;
+  if (!actors.length && !props.length && !pops.length) {
+    pops.push(...devicePops(deviceOf(shot), sceneMs));
+    notes.push(`no actors, props or pops: the ${deviceOf(shot)} pops added (a shot is never a bare picture)`);
+  }
+  if (!actors.length && cameraKeys.length < 2) cameraKeys = panAcross(sceneMs);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
+  const tint = shotTint(shot);
   const params = {
-    set: { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR) },
-    actors: placed.map((p) => p.actor),
+    set: { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
+    actors,
     props,
     pops: pops.slice(0, RENDER_LIMITS.stage.maxPops),
     shapes,
-    camera: { keys },
+    camera: { keys: cameraKeys },
     effects: [],
     ...(label ? { label } : {}),
   };
@@ -586,7 +730,7 @@ export function stageFromChoreography(
   if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
   const issues = stageIssues(parsed.data, sceneMs);
   if (issues.length) return { ok: false, reasons: issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
-  const meaningful = parsed.data.actors.length + parsed.data.props.length + parsed.data.pops.length + parsed.data.shapes.length;
+  const meaningful = parsed.data.actors.length + parsed.data.props.length + parsed.data.shapes.length;
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
   return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
 }
@@ -684,7 +828,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
   const requested = checkNewCast(merged.newCast, ctx, notes);
   const scenes: PlannedScene[] = [];
   for (const shot of ctx.shots) {
-    const route = routeOf(shot.treatment);
+    const route = routeOfShot(shot);
     const base = { id: shot.key, shotKey: shot.key, startMs: shot.startMs, endMs: shot.endMs };
     if (route !== 'stage' && !(route === 'document' && !shot.sourcedImage)) {
       const m = mappedScene(shot, ctx.words, route);

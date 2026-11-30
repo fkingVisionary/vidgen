@@ -32,13 +32,45 @@ const db = useTestDatabase();
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 
-/** The storyboard's planning calls, plus a scripted choreographer: the first shot of each section staged, the rest left to the simple staging. */
+/**
+ * The storyboard's planning calls, plus the scripted animation calls: the art
+ * director (a bulb trader, a bulb, a quay for the first shot), the
+ * choreographer (the first shot of each section staged, the rest left to the
+ * simple staging), the asset QA (every picture passes), the contact-sheet
+ * review (flags the bulb once) and the look judge (the first shot under the
+ * bar on the first look, fine after it is re-staged).
+ */
 class FakeRenderAI extends FakeStoryboardAI {
   choreographies: string[] = [];
+  animationCalls: Record<string, number> = {};
+  lookCalls = 0;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
-    if (req.task !== 'animation.choreograph') return super.generateObject(req);
+    if (!req.task.startsWith('animation.')) return super.generateObject(req);
+    this.animationCalls[req.task] = (this.animationCalls[req.task] ?? 0) + 1;
     const user = req.messages.map((m) => m.content).join('\n');
+    const meta = { provider: 'fake-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 2_000 }] };
+    const answer = (object: unknown) => ({ object: req.schema.parse(object), meta });
+    if (req.task === 'animation.art-direction') {
+      const first = /^- (SH\d+):/m.exec(user)![1]!;
+      return answer({
+        period: 'Haarlem, 1637',
+        characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null }],
+        props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false }],
+        sets: [{ key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
+        notes: [],
+      });
+    }
+    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] });
+    if (req.task === 'animation.cast-review') {
+      const bulb = Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0);
+      return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: bulb ? [{ item: bulb, issue: 'make the bulb rounder and browner' }] : [], notes: [] });
+    }
+    if (req.task === 'animation.look-judge') {
+      this.lookCalls++;
+      const ids = [...user.matchAll(/^- (SH\d+)/gm)].map((m) => m[1]!);
+      return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, issues: [] })) });
+    }
     this.choreographies.push(user);
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     const first = shots[0]!;
@@ -62,6 +94,7 @@ class FakeRenderAI extends FakeStoryboardAI {
               poses: [{ at: w(3), pose: 'point' }],
               talk: [{ from: w(1), to: w(5) }],
               hops: [w(6)],
+              sizeGag: false,
             },
           ],
           props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: w(2), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce' }],
@@ -70,14 +103,9 @@ class FakeRenderAI extends FakeStoryboardAI {
           camera: [{ at: w(7), zoom: 1.2, x: 0, y: 0, ease: 'snap' }],
         },
       ],
-      newCast: {
-        characters: [{ key: 'bulb-trader', name: 'A bulb trader', description: 'a plump trader in a brown coat and a tall black hat', role: 'an anonymous trader', basis: 'GENERIC', genericFigure: null, subjectKey: null }],
-        poses: [{ character: 'bulb-trader', pose: 'point', description: null }],
-        props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip' }],
-        sets: [{ key: 'quay-at-dusk', name: 'Quay at dusk', description: 'an empty canal quay at dusk with brick houses' }],
-      },
+      newCast: { characters: [], poses: [{ character: 'bulb-trader', pose: 'point', description: null }], props: [], sets: [] },
     };
-    return { object: req.schema.parse(out), meta: { provider: 'fake-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 2_000 }] } };
+    return answer(out);
   }
 }
 
@@ -155,7 +183,7 @@ async function approvedStoryboard(s: Setup): Promise<{ projectId: string; storyb
   const board = await db.storyboard.findFirstOrThrow({ where: { projectId: p.id }, orderBy: { version: 'desc' } });
   // The test's stand-in for a person's approval of the preview (its own rules are the storyboard engine's tests).
   await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED', decidedBy: 'editor', decidedAt: new Date() } });
-  const { channelId } = await seedAnimationLibrary(db);
+  const { channelId } = await seedAnimationLibrary(db, s.providers.storage);
   await setProjectChannel(db, p.id, channelId);
   return { projectId: p.id, storyboardId: board.id, version: board.version };
 }
@@ -172,7 +200,9 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
 
     // The estimate, then refusals: above the server ceiling, an unconfirmed request, an unapproved version.
     const estimate = await s.animation.estimate(projectId, storyboardId, version);
-    expect(estimate).toMatchObject({ blocked: null, shots: 2, stageShots: 2, sections: 1, aiCalls: 1, imagesUsd: 0, ceilingUsd: 3, eligibleTracks: 1 });
+    // One choreography call, the art director, a QA call per expected picture, the review, two look rounds, one re-staging.
+    expect(estimate).toMatchObject({ blocked: null, shots: 2, stageShots: 2, sections: 1, imagesUsd: 0, ceilingUsd: 3, eligibleTracks: 1 });
+    expect(estimate.aiCalls).toBe(1 + 1 + estimate.newImages + 1 + 2 + 1);
     expect(estimate.newImages).toBeGreaterThan(0);
     await expect(s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 4 }, 'editor')).rejects.toThrow(/above the ceiling/);
     await expect(s.animation.render(projectId, { storyboardId, version, confirm: false as true, maxCostUsd: 2 }, 'editor')).rejects.toThrow();
@@ -208,7 +238,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(report.checks.find((c) => c.name === 'probe')).toMatchObject({ ok: true });
     expect(report.render?.frames).toBe(Math.round((report.durationMs / 1000) * 30));
     expect(report.costs).toMatchObject({ ceilingUsd: 2, imagesUsd: 0 });
-    expect(Object.keys(report.stepsMs)).toEqual(expect.arrayContaining(['choreograph', 'cast', 'render', 'mix', 'total']));
+    expect(Object.keys(report.stepsMs)).toEqual(expect.arrayContaining(['direct', 'choreograph', 'cast', 'review', 'render', 'look', 'restage', 'render.2', 'mix', 'total']));
 
     // The MP4 is a stored VIDEO_CLIP media asset; the spec is kept with the render.
     const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: view.assetId! } });
@@ -217,12 +247,31 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(bytes.byteLength).toBeGreaterThan(10_000);
     const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
     expect((row.spec as { scenes: unknown[] }).scenes).toHaveLength(3);
-    // One choreographer call (one section), through the ledger; the images through it too.
-    expect(s.ai.choreographies).toHaveLength(1);
-    expect(s.ai.choreographies[0]).toMatch(/CAST LIBRARY INDEX/);
+    // Revision 2: the art director's plan, the anchors, the asset QA, the contact-sheet review and the look judge.
+    expect(report.castPlan).toMatchObject({ source: 'ai', period: 'Haarlem, 1637', characters: [{ key: 'bulb-trader', costume: expect.stringContaining('brown coat') }] });
+    expect(report.checks.find((c) => c.name === 'style-anchors')).toMatchObject({ ok: true });
+    expect(report.castQa!.length).toBeGreaterThanOrEqual(report.newCast.length);
+    expect(report.castQa!.every((q) => q.status === 'APPROVED')).toBe(true);
+    expect(report.castReview).toMatchObject({ ran: true, flagged: [{ kind: 'prop', key: 'tulip-bulb', regenerated: true, fixed: true }] });
+    expect(report.look).toMatchObject({ ran: true, rounds: 2, ok: true });
+    const firstShot = report.scenes.list[1]!.id;
+    expect(report.look!.scenes.find((x) => x.id === firstShot)).toMatchObject({ restaged: true, ok: true });
+    expect(report.look!.scenes).toHaveLength(2);
+    expect(report.checks.find((c) => c.name === 'look')).toMatchObject({ ok: true });
+    expect(report.checks.find((c) => c.name === 'cast-qa')).toMatchObject({ ok: true });
+    // The choreographer stages with the plan's cast; the re-staging call carries the look review's fixes.
+    expect(s.ai.choreographies).toHaveLength(2);
+    expect(s.ai.choreographies[0]).toMatch(/CAST FOR THIS VIDEO/);
+    expect(s.ai.choreographies[1]).toMatch(/RE-STAGING[\s\S]*the trader is too small/);
+    expect(s.ai.animationCalls).toMatchObject({ 'animation.art-direction': 1, 'animation.choreograph': 2, 'animation.cast-review': 1, 'animation.look-judge': 2 });
+    // Every call through the ledger: one QA per picture (the review's redraw included).
     const calls = await db.providerCall.findMany({ where: { jobId: job.id } });
-    expect(calls.filter((c) => c.operation === 'generateObject')).toHaveLength(1);
-    expect(calls.filter((c) => c.operation === 'image.generate').length).toBe(report.newCast.length);
+    const images = calls.filter((c) => c.operation === 'image.generate').length;
+    expect(images).toBe(report.newCast.length + 1);
+    expect(s.ai.animationCalls['animation.cast-qa']).toBe(images);
+    expect(calls.filter((c) => c.operation === 'generateObject')).toHaveLength(1 + 2 + images + 1 + 2);
+    // The contact sheet is stored with the project.
+    expect(await db.mediaAsset.findUnique({ where: { id: report.castReview!.sheetAssetId! } })).toMatchObject({ projectId, kind: 'IMAGE' });
     // A side job: the project did not move.
     const after = await db.project.findUniqueOrThrow({ where: { id: projectId } });
     expect([after.status, after.phaseSeq]).toEqual([before.status, before.phaseSeq]);

@@ -1,0 +1,24 @@
+{
+  "name": "@docengine/judge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Studio core: the Judge (per-gate rubrics as data, extended by the channel guide's rules; deterministic pre-checks; one structured AI call per judgement; append-only judgements) and the L1 autopilot that acts on its verdicts (approve as the Judge, bounded send-backs through each stage's revision path, escalation to a person) under the per-video budget.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docengine/animation": "workspace:*",
+    "@docengine/core": "workspace:*",
+    "@docengine/database": "workspace:*",
+    "@docengine/pipeline": "workspace:*",
+    "@docengine/providers": "workspace:*",
+    "@docengine/storyboard": "workspace:*",
+    "@docengine/voice": "workspace:*",
+    "zod": "catalog:"
+  }
+}

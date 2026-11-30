@@ -3,6 +3,8 @@ import {
   AddReviewNoteInput,
   ChannelStyleGuideContent,
   CreateChannelInput,
+  SetStyleAnchorsInput,
+  type ChannelStyleAnchors,
   type GuideRule,
   type GuideRuleSource,
 } from '@docengine/core';
@@ -124,6 +126,55 @@ export async function addGuideRule(db: Db, channelRef: string, input: AddGuideRu
   const added = ruleAdded(v, source, new Date());
   const guide = await inTx(db, (tx) => nextVersion(tx, channel.id, added.change, actor));
   return { guide, rule: added.rule() };
+}
+
+/**
+ * Sets the channel's style anchors (Revision 2): approved reference images
+ * (image media assets of this channel's library) every cast generation
+ * passes along and the vision checks compare against. A new guide version;
+ * an anchor omitted is kept, null clears it.
+ */
+export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyleAnchorsInput, actor: string): Promise<EffectiveGuide> {
+  const v = SetStyleAnchorsInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  for (const id of [v.character, v.set]) {
+    if (!id) continue;
+    const asset = await db.mediaAsset.findUnique({ where: { id }, select: { kind: true, channelId: true, mimeType: true } });
+    if (!asset) throw new NotFoundError('Media asset', id);
+    if (asset.kind !== 'IMAGE' || !['image/png', 'image/jpeg'].includes(asset.mimeType)) throw new ConflictError(`Asset ${id} is not a PNG or JPEG image`);
+    if (asset.channelId !== channel.id) throw new ConflictError(`Asset ${id} is not in the ${channel.slug} library`);
+  }
+  return inTx(db, (tx) =>
+    nextVersion(
+      tx,
+      channel.id,
+      (content) => {
+        const anchors: ChannelStyleAnchors = { character: v.character === undefined ? content.visualStyle.anchors.character : v.character, set: v.set === undefined ? content.visualStyle.anchors.set : v.set };
+        return { content: ChannelStyleGuideContent.parse({ ...content, visualStyle: { ...content.visualStyle, anchors } }), note: `style anchors set (character ${anchors.character ?? 'none'}, set ${anchors.set ?? 'none'})` };
+      },
+      actor,
+    ),
+  );
+}
+
+/** Adds rules the guide lacks (by id) in one new version; nothing when it has them all. */
+export async function ensureGuideRules(db: Db, channelRef: string, rules: readonly Omit<GuideRule, 'createdAt'>[], actor: string): Promise<EffectiveGuide | null> {
+  const channel = await findChannel(db, channelRef);
+  const current = await getEffectiveGuide(db, channel.id);
+  const missing = rules.filter((r) => !current.content.rules.some((x) => x.id === r.id));
+  if (!missing.length) return null;
+  const at = new Date().toISOString();
+  return inTx(db, (tx) =>
+    nextVersion(
+      tx,
+      channel.id,
+      (content) => {
+        const add = missing.filter((r) => !content.rules.some((x) => x.id === r.id)).map((r) => ({ ...r, createdAt: at }));
+        return { content: ChannelStyleGuideContent.parse({ ...content, rules: [...content.rules, ...add] }), note: `rules ${add.map((r) => r.id).join(', ')} added (${actor})` };
+      },
+      actor,
+    ),
+  );
 }
 
 /** Stores a person's review note on a render (or anything else) of the channel. */

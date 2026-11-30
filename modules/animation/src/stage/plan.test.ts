@@ -93,6 +93,7 @@ function scene(o: Partial<SceneOutput> = {}): SceneOutput {
         poses: [{ at: 'w3', pose: 'point' }, { at: 'w7', pose: 'shocked' }],
         talk: [{ from: 'w1', to: 'w4' }],
         hops: ['w6'],
+        sizeGag: false,
       },
     ],
     props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: 'w2', x: 0.5, y: -0.2, rotation: 0 }, { at: 'w5', x: 0.55, y: 0.6, rotation: 180 }], arc: 80, landing: 'bounce' }],
@@ -162,9 +163,9 @@ describe('the choreography → a stage scene', () => {
       {
         ...empty,
         characters: [
-          { key: 'cats-likeness', name: 'Jacob Cats', description: 'Jacob Cats as in his portrait', role: 'poet', basis: 'RECONSTRUCTION', genericFigure: null, subjectKey: 'CS02' },
-          { key: 'cats-named', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'Jacob Cats in a ruff', subjectKey: 'CS02' },
-          { key: 'cats-generic', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'a 17th-century Dutch gentleman in a black coat', subjectKey: 'CS02' },
+          { key: 'cats-likeness', name: 'Jacob Cats', description: 'Jacob Cats as in his portrait', role: 'poet', basis: 'RECONSTRUCTION', genericFigure: null, subjectKey: 'CS02', costume: 'a black coat', features: 'a beard' },
+          { key: 'cats-named', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'Jacob Cats in a ruff', subjectKey: 'CS02', costume: 'a black coat', features: 'a beard' },
+          { key: 'cats-generic', name: 'Jacob Cats', description: 'a gentleman', role: 'poet', basis: 'REAL_LABELLED', genericFigure: 'a 17th-century Dutch gentleman in a black coat', subjectKey: 'CS02', costume: 'a black coat, white ruff, black hat', features: 'a grey beard' },
         ],
       },
       ctx({ cast: { ...cast, characters: [] } }),
@@ -188,7 +189,61 @@ describe('the choreography → a stage scene', () => {
     const r = staged(stageFromChoreography(scene(), absent, ctx({ shots: [absent] }), checkNewCast(empty, ctx(), [])));
     expect(r.params.actors).toEqual([]);
     expect(r.params.props).toHaveLength(1);
-    expect(simpleStaging(absent, ctx()).params.actors).toEqual([]);
+    // The simple staging of a shot without people is never bare: a pan across the set and question-mark pops.
+    const simple = simpleStaging(absent, ctx()).params;
+    expect(simple.actors).toEqual([]);
+    expect(simple.pops.map((p) => p.text)).toContain('?');
+    expect(simple.camera.keys).toHaveLength(2);
+    expect(simple.camera.keys[0]!.x).not.toBe(simple.camera.keys[1]!.x);
+  });
+
+  it('stages a legend visually ("THE LEGEND SAYS…" and a document), never as a text card', () => {
+    const legend = shot({ treatment: 'TEXT_ON_SCREEN', spec: spec({ uncertaintyDevice: 'LABELLED_LEGEND', description: 'The legend of the sailor who ate a bulb (test).' }) });
+    expect(routeOf('TEXT_ON_SCREEN')).toBe('stage');
+    expect(choreographed(legend)).toBe(true);
+    const plan = planScenes(ctx({ shots: [legend] }), []);
+    expect(plan.scenes[0]!.template).toBe('stage');
+    const p = plan.scenes[0]!.params as RenderStageParams;
+    expect(p.pops.map((x) => x.text)).toContain('THE LEGEND SAYS…');
+    expect(p.props.map((x) => x.sprite)).toContain(spritePath.prop(DOCUMENT_PROP.key));
+    // A chapter opener may still be a card.
+    const opener = { ...legend, opener: true, spec: spec() };
+    expect(planScenes(ctx({ shots: [opener] }), []).scenes[0]!.template).toBe('motion');
+  });
+
+  it('tints a night shot instead of painting it dark', () => {
+    const night = shot({ spec: spec({ lighting: 'moonlit night over the canal' }) });
+    const p = simpleStaging(night, ctx()).params;
+    expect(p.set.tint).toMatchObject({ colour: expect.stringMatching(/^#/) });
+    expect(simpleStaging(shot({ spec: spec({ lighting: 'flat daylight' }) }), ctx()).params.set.tint).toBeUndefined();
+    // The same place by night is the same set as by day.
+    const day = simpleStaging(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal' } }) }), ctx()).needs[0]!;
+    const atNight = simpleStaging(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal at night' } }) }), ctx()).needs[0]!;
+    expect(atNight.key).toBe(day.key);
+  });
+
+  it('splits a group request into single people, and plays the group with them', () => {
+    const notes: string[] = [];
+    const req = checkNewCast(
+      { ...empty, characters: [{ key: 'the-florists', name: 'The florists of the tavern colleges', description: 'merchants in black', role: 'traders', basis: 'GENERIC', genericFigure: null, subjectKey: null, costume: 'black coats, white collars, black hats', features: 'pipes' }] },
+      ctx(),
+      notes,
+    );
+    expect([...req.characters.keys()]).toEqual(['the-florists-1', 'the-florists-2', 'the-florists-3']);
+    expect(req.characters.get('the-florists-1')!.spec).toMatchObject({ name: 'Florist 1', costume: 'black coats, white collars, black hats' });
+    expect(notes.join('\n')).toMatch(/group/);
+    const group = { ...scene().actors[0]!, id: 'crowd', character: 'the-florists', subjectKey: null, x: 0.5 };
+    const r = staged(stageFromChoreography(scene({ actors: [group] }), shot(), ctx(), req));
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual(['the-florists-1', 'the-florists-2', 'the-florists-3'].map((k) => spritePath.base(k)));
+  });
+
+  it('with a cast plan, refuses new characters, props and sets the plan does not name', () => {
+    const plan = { source: 'ai' as const, period: '1630s', characters: [], props: [], sets: [{ key: 'tavern', name: 'Tavern', description: 'a tavern', reuse: true, shots: ['SH001'] }], notes: [] };
+    const notes: string[] = [];
+    const req = checkNewCast({ ...empty, characters: [{ key: 'stranger', name: 'A stranger', description: 'a man', role: 'x', basis: 'GENERIC', genericFigure: null, subjectKey: null, costume: 'a coat', features: 'a hat' }], props: [{ key: 'coin', name: 'Coin', description: 'a coin' }] }, ctx({ plan }), notes);
+    expect(req.characters.size).toBe(0);
+    expect(req.props.size).toBe(0);
+    expect(notes.join('\n')).toMatch(/not in the art director's cast plan/);
   });
 
   it('refuses cast requests that would put text into a sprite', () => {
@@ -247,18 +302,20 @@ describe('mapped templates', () => {
     o.map((x, i) => ({ label: `Item ${i + 1}`, figure: null, date: null, place: null, claimKey: `C${i + 1}`, ...x }));
   const data = (list: ReturnType<typeof items>) => ({ chartType: 'TIMELINE' as const, title: 'The prices', items: list, note: '' });
 
-  it('maps treatments to templates', () => {
-    expect([routeOf('MAP_ANIMATION'), routeOf('TIMELINE'), routeOf('DATA_VISUALIZATION'), routeOf('INFOGRAPHIC'), routeOf('TEXT_ON_SCREEN'), routeOf('MOTION_GRAPHIC'), routeOf('NEWS_FOOTAGE'), routeOf('ENVIRONMENT'), routeOf(null)]).toEqual([
+  it('maps treatments to templates; a text card only as a chapter opener', () => {
+    expect([routeOf('MAP_ANIMATION'), routeOf('TIMELINE'), routeOf('DATA_VISUALIZATION'), routeOf('INFOGRAPHIC'), routeOf('TEXT_ON_SCREEN', true), routeOf('MOTION_GRAPHIC', true), routeOf('TRANSITION'), routeOf('NEWS_FOOTAGE'), routeOf('ENVIRONMENT'), routeOf(null)]).toEqual([
       'map',
       'timeline',
       'chart',
       'chart',
       'motion',
       'motion',
+      'motion',
       'document',
       'stage',
       'stage',
     ]);
+    expect([routeOf('TEXT_ON_SCREEN'), routeOf('MOTION_GRAPHIC')]).toEqual(['stage', 'stage']);
   });
 
   it('draws a map from named places (schematic), a timeline from dates, a chart from figures or a labelled illustrative shape', () => {

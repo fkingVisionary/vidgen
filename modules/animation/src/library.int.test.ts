@@ -1,11 +1,13 @@
-import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_SEED_RULES } from '@docengine/core';
+import { readFile } from 'node:fs/promises';
+import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, HISTORY_ECONOMICS_SEED_RULES, type CastQaVision } from '@docengine/core';
 import { ConflictError, ProjectService } from '@docengine/pipeline';
-import { ALL_MOCK, createProviders, encodeWav, type ImageRequest, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, ProviderError, createProviders, encodeWav, type AIProvider, type ImageRequest, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { CastLibrary } from './cast/service.ts';
-import { seedAnimationLibrary } from './channel/seed.ts';
+import { CastRejectedError } from './cast/service.ts';
+import { HISTORY_ECONOMICS_ANCHOR_FILES, seedAnimationLibrary } from './channel/seed.ts';
 import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel } from './channel/service.ts';
 import { planMusicCues } from './music/cues.ts';
 import { eligibleTracks, importTrack, tagTrack } from './music/library.ts';
@@ -41,14 +43,14 @@ function wav(seconds: number, amplitude = 0.2): Uint8Array {
   return encodeWav(s, rate);
 }
 
-const PIETER = { key: 'pieter', name: 'Pieter Graanhout', description: 'a plump tulip trader in a brown coat and a tall black hat', role: 'composite trader', basis: 'FICTION' as const };
+const PIETER = { key: 'pieter', name: 'Pieter Graanhout', description: 'a plump tulip trader', role: 'composite trader', basis: 'FICTION' as const, costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a round red face and a forked beard' };
 
 describe('channels and style guides', () => {
   it('seeds History & Economics once, with the cartoon style, the tone profile and the two rules', async () => {
     const first = await seedAnimationLibrary(db);
     const again = await seedAnimationLibrary(db);
     expect(first.created).toBe(true);
-    expect(again).toEqual({ channelId: first.channelId, created: false });
+    expect(again).toEqual({ channelId: first.channelId, created: false, anchorsSet: false });
     expect(await db.channelStyleGuide.count()).toBe(1);
     const g = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
     expect(g.version).toBe(1);
@@ -111,11 +113,14 @@ describe('cast library (MOCK image provider, MOCK storage)', () => {
     const made = await cast.ensureCharacter(PIETER);
     expect(made.created).toBe(true);
     const c = made.item;
-    expect(c).toMatchObject({ channelId, key: 'pieter', basis: 'FICTION', nameLabel: false, status: 'DRAFT' });
+    // MOCK AI: no vision possible, so the key-out checks alone approve it.
+    expect(c).toMatchObject({ channelId, key: 'pieter', basis: 'FICTION', nameLabel: false, status: 'APPROVED', costume: PIETER.costume, features: PIETER.features });
+    expect(c.qa).toMatchObject({ status: 'APPROVED', attempts: [{ passed: true, vision: null, keyout: { ok: true } }] });
     expect(requests).toHaveLength(1);
     expect(requests[0]!.prompt).toContain('giant round heads');
-    expect(requests[0]!.prompt).toContain('full body');
-    expect(requests[0]!.prompt).toContain('plain white background');
+    expect(requests[0]!.prompt).toContain('Full body');
+    expect(requests[0]!.prompt).toContain('wearing a brown coat');
+    expect(requests[0]!.prompt).toContain('plain pure white background');
     expect(requests[0]!.prompt).not.toContain('Pieter');
     expect(requests[0]!.negativePrompt).toContain('photoreal');
 
@@ -149,7 +154,7 @@ describe('cast library (MOCK image provider, MOCK storage)', () => {
     const req = requests[1]!;
     expect(req.referenceImages).toHaveLength(1);
     expect(Buffer.from(req.referenceImages![0] as Uint8Array).equals(Buffer.from(base))).toBe(true);
-    expect(req.prompt).toContain('same character as the reference image, same face, same clothes');
+    expect(req.prompt).toContain('same character as the first reference image, same face, same clothes');
     expect(req.prompt).toContain('pointing');
     expect(point.item).toMatchObject({ poseKey: 'point', referenceAssetId: c.baseOriginalAssetId });
 
@@ -165,8 +170,9 @@ describe('cast library (MOCK image provider, MOCK storage)', () => {
     await seedAnimationLibrary(db);
     const { set, requests } = providers();
     const cast = await CastLibrary.forChannel({ db, providers: set }, HISTORY_ECONOMICS_CHANNEL.slug);
-    await expect(cast.ensureCharacter({ key: 'rembrandt', name: 'Rembrandt van Rijn', description: 'the painter', role: 'painter', basis: 'REAL_LABELLED' })).rejects.toThrow(/generic figure/);
-    const { item } = await cast.ensureCharacter({ key: 'rembrandt', name: 'Rembrandt van Rijn', description: 'Rembrandt with his beret', role: 'painter', basis: 'REAL_LABELLED', genericFigure: 'a 17th-century Dutch painter in a dark smock' });
+    const look = { costume: 'a paint-stained smock and a flat cap', features: 'a stocky build' };
+    await expect(cast.ensureCharacter({ key: 'rembrandt', name: 'Rembrandt van Rijn', description: 'the painter', role: 'painter', basis: 'REAL_LABELLED', ...look })).rejects.toThrow(/generic figure/);
+    const { item } = await cast.ensureCharacter({ key: 'rembrandt', name: 'Rembrandt van Rijn', description: 'Rembrandt with his beret', role: 'painter', basis: 'REAL_LABELLED', genericFigure: 'a 17th-century Dutch painter in a dark smock', ...look });
     expect(item).toMatchObject({ nameLabel: true, basis: 'REAL_LABELLED' });
     expect(item.likenessRule).toMatch(/Never a likeness/);
     expect(requests[0]!.prompt).not.toMatch(/Rembrandt|beret/i);
@@ -250,5 +256,113 @@ describe('music library', () => {
     });
     expect(plan.cues.length).toBeGreaterThan(0);
     for (const cue of plan.cues) expect(tracks.map((t) => t.id)).toContain(cue.trackId);
+  });
+});
+
+/** A scripted vision model: answers the asset QA from a queue of verdicts (the last repeats), records what it was shown. */
+class ScriptedVision implements AIProvider {
+  readonly info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: 1e-6 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: 5e-6 }] };
+  seen: { task: string; labels: string[]; model: string | undefined }[] = [];
+  constructor(public verdicts: Partial<CastQaVision>[]) {}
+  async generateText(): Promise<never> {
+    throw new ProviderError('fake-vision', 'not used', false);
+  }
+  async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    this.seen.push({ task: req.task, labels: (req.messages[0]?.images ?? []).map((i) => i.label ?? ''), model: req.model });
+    const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
+    const pass: CastQaVision = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] };
+    return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
+  }
+}
+
+describe('Revision 2: style anchors, asset QA, approved-only reuse', () => {
+  it('seeds the approved anchors into the library once and sets them on the guide, with the quality rules', async () => {
+    const { set } = providers();
+    const first = await seedAnimationLibrary(db, set.storage);
+    const again = await seedAnimationLibrary(db, set.storage);
+    expect(first).toMatchObject({ created: true, anchorsSet: true });
+    expect(again).toMatchObject({ created: false, anchorsSet: false });
+    const g = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    expect(g.version).toBe(3); // v1 seeded, v2 the quality rules, v3 the anchors
+    expect(g.content.rules.map((r) => r.id)).toEqual([...HISTORY_ECONOMICS_SEED_RULES, ...HISTORY_ECONOMICS_QUALITY_RULES].map((r) => r.id));
+    const { character, set: setAnchor } = g.content.visualStyle.anchors;
+    expect(character).not.toBeNull();
+    expect(setAnchor).not.toBeNull();
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: character! } });
+    expect(asset).toMatchObject({ channelId: first.channelId, projectId: null, kind: 'IMAGE', mimeType: 'image/png' });
+    expect(Buffer.from(await set.storage.get(asset.storageKey)).equals(await readFile(HISTORY_ECONOMICS_ANCHOR_FILES.character))).toBe(true);
+    expect(await db.mediaAsset.count({ where: { channelId: first.channelId } })).toBe(2);
+  });
+
+  it('passes the anchors as references to every generation and checks each picture with the vision model', async () => {
+    const { set, requests } = providers();
+    await seedAnimationLibrary(db, set.storage);
+    const ai = new ScriptedVision([{}]);
+    const cast = await CastLibrary.forChannel({ db, providers: { ...set, ai }, qaModel: 'cheap-vision', period: 'Haarlem, 1637' }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const anchors = (await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug)).content.visualStyle.anchors;
+    const bytesOf = async (id: string) => Buffer.from(await set.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id } })).storageKey));
+    const { item: c } = await cast.ensureCharacter(PIETER);
+    expect(c.status).toBe('APPROVED');
+    expect(requests[0]!.prompt.startsWith('in exactly the same cartoon drawing style as the reference image:')).toBe(true);
+    expect(Buffer.from(requests[0]!.referenceImages![0] as Uint8Array).equals(await bytesOf(anchors.character!))).toBe(true);
+    await cast.ensurePose(c.id, 'point');
+    expect(requests[1]!.referenceImages).toHaveLength(2); // the base first, then the anchor
+    expect(Buffer.from(requests[1]!.referenceImages![1] as Uint8Array).equals(await bytesOf(anchors.character!))).toBe(true);
+    await cast.ensureProp({ key: 'bulb', name: 'Bulb', description: 'a single striped tulip bulb' });
+    expect(requests[2]!.referenceImages).toHaveLength(1);
+    await cast.ensureSet({ key: 'tavern', name: 'Tavern', description: 'a 1630s Dutch tavern interior at night' });
+    expect(Buffer.from(requests[3]!.referenceImages![0] as Uint8Array).equals(await bytesOf(anchors.set!))).toBe(true);
+    expect(requests[3]!.prompt).not.toMatch(/night/);
+    // One vision check per picture, on the cheap model, with the anchor beside the candidate (and the keyed sprite).
+    expect(ai.seen.map((x) => x.task)).toEqual(['animation.cast-qa', 'animation.cast-qa', 'animation.cast-qa', 'animation.cast-qa']);
+    expect(ai.seen[0]).toEqual({ task: 'animation.cast-qa', labels: ['STYLE ANCHOR', 'CANDIDATE', 'KEYED SPRITE'], model: 'cheap-vision' });
+    expect(ai.seen[3]!.labels).toEqual(['STYLE ANCHOR', 'CANDIDATE']);
+    expect(await db.providerCall.count({ where: { operation: 'generateObject' } })).toBe(4);
+  });
+
+  it('regenerates a picture that fails the vision check with a new seed, then rejects it after two regenerations', async () => {
+    const { set, requests } = providers();
+    await seedAnimationLibrary(db, set.storage);
+    const ai = new ScriptedVision([{ singleFigure: false, issues: ['three heads on one body'] }, {}]);
+    const cast = await CastLibrary.forChannel({ db, providers: { ...set, ai } }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const made = await cast.ensureCharacter(PIETER);
+    expect(made.item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.seed).not.toBe(requests[0]!.seed);
+    expect(made.qa!.attempts.map((a) => a.passed)).toEqual([false, true]);
+    expect(made.qa!.attempts[0]!.reasons).toEqual(['not a single figure', 'three heads on one body']);
+
+    ai.verdicts = [{ periodAppropriate: false, issues: ['a bare blob: no clothes'] }];
+    const bad = await cast.ensureCharacter({ ...PIETER, key: 'bare' });
+    expect(bad.item.status).toBe('REJECTED');
+    expect(bad.qa!.attempts).toHaveLength(3);
+    expect(requests).toHaveLength(5);
+    // Not painted again under the same guide: staging avoids it.
+    await expect(cast.ensureCharacter({ ...PIETER, key: 'bare' })).rejects.toBeInstanceOf(CastRejectedError);
+    expect(requests).toHaveLength(5);
+  });
+
+  it('reuses only APPROVED items: a retired one is regenerated in place (same row) and its poses retired', async () => {
+    const { set, requests } = providers();
+    await seedAnimationLibrary(db, set.storage);
+    const cast = await CastLibrary.forChannel({ db, providers: set }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const { item: c } = await cast.ensureCharacter(PIETER);
+    const { item: pose } = await cast.ensurePose(c.id, 'point');
+    expect((await cast.ensureCharacter(PIETER)).created).toBe(false);
+    await db.castCharacter.update({ where: { id: c.id }, data: { status: 'RETIRED' } });
+    const again = await cast.ensureCharacter(PIETER);
+    expect(again.created).toBe(true);
+    expect(again.item.id).toBe(c.id);
+    expect(again.item.baseAssetId).not.toBe(c.baseAssetId);
+    expect((await db.castPose.findUniqueOrThrow({ where: { id: pose.id } })).status).toBe('RETIRED');
+    expect(requests).toHaveLength(3);
+  });
+
+  it('asks the budget before every paid call', async () => {
+    const { set, requests } = providers();
+    await seedAnimationLibrary(db, set.storage);
+    const cast = await CastLibrary.forChannel({ db, providers: set, budget: async () => false }, HISTORY_ECONOMICS_CHANNEL.slug);
+    await expect(cast.ensureProp({ key: 'bulb', name: 'Bulb', description: 'a bulb' })).rejects.toThrow(/ceiling/);
+    expect(requests).toHaveLength(0);
   });
 });

@@ -25,7 +25,7 @@ export interface NextStep {
 }
 
 /** Where a next step's button goes on a page: the run's takes, the VOICE gate, the plan form, the decision. */
-export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render' } as const;
+export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', judge: 'judge' } as const;
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;
@@ -36,7 +36,7 @@ export const runName = (r: Pick<NarrationRunView, 'number' | 'variant' | 'kind'>
 const VOICE_STEPS: readonly ProjectStatus[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
 const BOARD_STEPS: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'];
 
-type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'>;
+type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'> & Partial<Pick<ProjectDetailView, 'autopilot'>>;
 
 /** What the Animation page's estimate says a render would cost (null: not known yet), for the render step's words. */
 export interface RenderHint {
@@ -45,7 +45,27 @@ export interface RenderHint {
 
 const dollars = (n: number) => `$${n.toFixed(2)}`;
 
+/**
+ * The next step, with the autopilot in front for a project whose channel is
+ * at L1: "Autopilot is working on this (stage X)" while it is, else "Waiting
+ * for you: <gate>" with its reason and the stage's own button (Gate 1: the
+ * dossier; Gate 2: the finished video; otherwise the Judge panel).
+ */
 export function nextStep(p: Project, realStages: readonly string[], render: RenderHint | null = null): NextStep | null {
+  return withAutopilot(p, stageStep(p, realStages, render));
+}
+
+export function withAutopilot(p: Pick<Project, 'slug' | 'autopilot'>, step: NextStep | null): NextStep | null {
+  const a = p.autopilot;
+  if (!a || a.state === 'OFF') return step;
+  const base = `/projects/${p.slug}`;
+  const panel = { label: 'Open the Judge panel', to: `${base}#${ANCHORS.judge}` };
+  if (a.state === 'WORKING') return { text: `Autopilot is working on this (${a.stage ?? 'the next stage'}).`, action: { label: 'Watch the Judge panel', to: panel.to }, tone: 'WAIT' };
+  const action = a.stage?.startsWith('Gate 1') ? { label: 'Review the research dossier', to: `${base}/research` } : a.stage?.startsWith('Gate 2') ? { label: 'Watch the animated video', to: `${base}/animation` } : (step?.action ?? panel);
+  return { text: `Waiting for you: ${a.stage ?? 'the next step'}.${a.reason ? ` ${a.reason}` : ''}`, action, tone: 'TODO' };
+}
+
+function stageStep(p: Project, realStages: readonly string[], render: RenderHint | null): NextStep | null {
   const base = `/projects/${p.slug}`;
   const running = (types: readonly JobType[]) => p.jobs.some((j) => types.includes(j.type) && (j.status === 'QUEUED' || j.status === 'RUNNING'));
   const todo = (text: string, label: string, to: string): NextStep => ({ text, action: { label, to }, tone: 'TODO' });

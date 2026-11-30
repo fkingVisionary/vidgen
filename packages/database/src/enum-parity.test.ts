@@ -65,6 +65,9 @@ const PAIRS: Record<string, readonly string[]> = {
   MusicTone: core.MUSIC_TONES,
   MusicClaimStatus: core.MUSIC_CLAIM_STATUSES,
   AnimationRenderStatus: core.ANIMATION_RENDER_STATUSES,
+  AutonomyLevel: core.AUTONOMY_LEVELS,
+  JudgeGate: core.JUDGE_GATES,
+  JudgeVerdict: core.JUDGE_VERDICTS,
 };
 
 describe('Prisma enums ↔ core enums', () => {

@@ -1,0 +1,58 @@
+import { createHash } from 'node:crypto';
+import type { ChannelStyleAnchors } from '@docengine/core';
+import type { Database, MediaAsset, Tx } from '@docengine/database';
+import { sniffImage, type StorageProvider } from '@docengine/providers';
+import { storeLibraryAsset } from '../assets.ts';
+
+/**
+ * Style anchors (Revision 2, Q1): the approved reference images of a channel
+ * (one character anchor, optionally one set anchor). They are library image
+ * assets of the channel, named on the guide's visual style; every cast
+ * generation passes them as reference images and every vision check sees
+ * them.
+ */
+
+type Db = Database | Tx;
+
+/** Imports an approved anchor image into the channel's library once (by checksum): the existing asset when it is there. */
+export async function importStyleAnchor(db: Db, storage: StorageProvider, channelId: string, bytes: Uint8Array, role: 'character' | 'set'): Promise<MediaAsset> {
+  const image = sniffImage(bytes);
+  if (!image) throw new Error('A style anchor must be a PNG or JPEG image');
+  const checksum = createHash('sha256').update(bytes).digest('hex');
+  const existing = await db.mediaAsset.findFirst({ where: { channelId, projectId: null, kind: 'IMAGE', checksumSha256: checksum } });
+  if (existing) return existing;
+  return storeLibraryAsset(db, storage, { channelId, kind: 'IMAGE', bytes, mimeType: image.mimeType, width: image.width, height: image.height, provider: 'style-anchor', isMock: false, metadata: { role: 'style-anchor', anchor: role } });
+}
+
+export interface LoadedAnchor {
+  assetId: string;
+  bytes: Uint8Array;
+}
+
+export interface LoadedAnchors {
+  character: LoadedAnchor | null;
+  set: LoadedAnchor | null;
+  /** Anchors named on the guide that could not be read (the generation goes on without them, flagged). */
+  problems: string[];
+}
+
+/** The guide's anchors with their bytes (an anchor that cannot be read is left out and reported). */
+export async function loadAnchors(db: Db, storage: StorageProvider, anchors: ChannelStyleAnchors): Promise<LoadedAnchors> {
+  const out: LoadedAnchors = { character: null, set: null, problems: [] };
+  for (const role of ['character', 'set'] as const) {
+    const id = anchors[role];
+    if (!id) continue;
+    try {
+      const asset = await db.mediaAsset.findUnique({ where: { id }, select: { storageKey: true } });
+      if (!asset) throw new Error('no such asset');
+      out[role] = { assetId: id, bytes: await storage.get(asset.storageKey) };
+    } catch (err) {
+      out.problems.push(`the ${role} style anchor ${id} cannot be read (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  return out;
+}
+
+/** The anchor a sprite (character, pose, prop) is drawn and judged against; the one a set is (its own, else the character's). */
+export const spriteAnchor = (a: LoadedAnchors) => a.character;
+export const setAnchor = (a: LoadedAnchors) => a.set ?? a.character;

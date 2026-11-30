@@ -106,12 +106,12 @@ describe('choosing the version and confirming', () => {
   });
 
   it('the estimate, the paid button and what is sent', () => {
-    expect(estimateText(estimate())).toBe('about $0.39: 6 new character/set images and the choreography');
-    expect(estimateText(estimate({ newImages: 1 }))).toBe('about $0.39: 1 new character/set image and the choreography');
+    expect(estimateText(estimate())).toBe('about $0.39: 6 new character/set images and the model calls (art direction, choreography, picture checks, look review)');
+    expect(estimateText(estimate({ newImages: 1 }))).toBe('about $0.39: 1 new character/set image and the model calls (art direction, choreography, picture checks, look review)');
     expect(estimateText(estimate({ totalUsd: null }))).toMatch(/^Cannot be priced/);
     expect(renderLabel(estimate())).toBe('Render the animated video (paid, at most $3.00)');
     expect(renderRequest(estimate())).toEqual({ storyboardId: estimate().storyboardId, version: 1, confirm: true, maxCostUsd: 3 });
-    expect(confirmText(estimate())).toBe("I confirm a paid render of storyboard v1: an estimate of $0.39 for 6 new images and 2 choreography model calls, never more than $3.00. The project's status does not change.");
+    expect(confirmText(estimate())).toBe("I confirm a paid render of storyboard v1: an estimate of $0.39 for 6 new images and 2 model calls, never more than $3.00. The project's status does not change.");
   });
 
   it('the confirmation belongs to exactly this request and estimate', () => {

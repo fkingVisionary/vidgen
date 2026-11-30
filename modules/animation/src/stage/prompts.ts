@@ -1,6 +1,7 @@
 import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelStyleGuideContent } from '@docengine/core';
 import { routeOf, wordsOver } from './plan.ts';
-import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
+import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
+import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
 
 /**
  * The choreographer's prompts (one call per storyboard section). The model
@@ -10,7 +11,7 @@ import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-1.0-2026-12-02.1';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.0-2026-12-04';
 
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -21,14 +22,16 @@ ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLoo
 
 THE STAGE
 - A scene is a set (a background from the cast library, or a plain colour), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
-- Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; its height is a fraction of the frame (0.35–0.8). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
+- Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
+- STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
+- NO BARE SHOTS: a legend, a "no people" (ABSENCE) shot or a text/caption shot is STAGED: the set, a camera move across it, a prop (a document, the object in question) and pops ("${LEGEND_POP}", "?", a date). Never leave a shot as just a picture or a text card.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, a hop, a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
 
 THE CAST
-- Use characters, poses, props and sets from the cast library index when they fit. The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
-- Ask for a new item in newCast only when the library has nothing that fits (each new item is a paid picture): a character (key, name, description of its look, role, basis), a pose of a character, a prop or a set. Keys are lowercase words joined by "-".
+- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing; core poses: ${CAST_POSE_KEYS.join(', ')}.
+- In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. Words on screen are pops (or the captions), added in the edit.
 
 THE RULES OF EVIDENCE
@@ -45,6 +48,17 @@ Return one scene per shot given (shotKey as given), and the newCast items the sc
 }
 
 const line = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim()}` : null);
+
+/** The art director's cast as the brief lists it (the choreographer stages with it only). */
+export function planBrief(plan: CastPlan, cast: CastIndex): string {
+  const poses = (key: string) => cast.characters.find((c) => c.key === key)?.poses ?? [];
+  return [
+    `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
+    ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
+    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name}: ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, 160)} (shots ${x.shots.join(', ')})`),
+  ].join('\n');
+}
 
 /** The cast library index as the brief lists it. */
 export function castBrief(cast: CastIndex): string {
@@ -91,14 +105,27 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
     .join('\n');
 }
 
-export function choreographyPrompt(a: { title: string; section: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; guide: ChannelStyleGuideContent }): string {
+export function choreographyPrompt(a: {
+  title: string;
+  section: string;
+  shots: readonly ShotInput[];
+  words: readonly StageWord[];
+  subjects: readonly SubjectInput[];
+  cast: CastIndex;
+  guide: ChannelStyleGuideContent;
+  plan?: CastPlan | null;
+  /** The look review's fixes per shot (a re-staging call). */
+  fixes?: ReadonlyMap<string, readonly string[]>;
+}): string {
   const subjects = new Map(a.subjects.map((s) => [s.key, s]));
+  const fixes = [...(a.fixes ?? new Map<string, readonly string[]>()).entries()].filter(([, f]) => f.length);
   return [
+    ...(fixes.length ? ['RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:', ...fixes.map(([k, f]) => `- ${k}: ${f.join('; ')}`), ''] : []),
     `VIDEO: ${a.title}`,
     `SECTION ${a.section}: ${a.shots.length} shot(s) to stage.`,
     `PACING: no shot longer than ${(a.guide.pacing.maxShotMs / 1000).toFixed(0)} s; about ${a.guide.pacing.cutsPerSentence} camera beat(s) per sentence${a.guide.pacing.jokesPerMinute !== null ? `; about ${a.guide.pacing.jokesPerMinute} comic beats a minute` : ''}; nothing still for more than ${(a.guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s.`,
     '',
-    castBrief(a.cast),
+    a.plan ? planBrief(a.plan, a.cast) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
     '',
     ...a.shots.map((s) => shotBrief(s, a.words, subjects)),
   ].join('\n');

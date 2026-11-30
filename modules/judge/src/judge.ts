@@ -1,0 +1,146 @@
+import { JudgeOutput, type AutonomyLevel, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
+import { libraryCaller, projectGuide } from '@docengine/animation';
+import type { Database, Judgement, Prisma } from '@docengine/database';
+import { EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import type { ProviderSet } from '@docengine/providers';
+import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
+import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from './budget.ts';
+import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+import { rubricFor } from './rubrics.ts';
+import { finalizeJudgement, precheck } from './verdict.ts';
+
+/**
+ * The Judge: one gate's artifact version scored against the gate's rubric
+ * (extended by the channel guide's rules). The deterministic pre-checks run
+ * first: blocking QA findings send the work back (or escalate what no
+ * revision fixes) without a model call. Otherwise one structured call
+ * (generateObject, validated by zod) through the provider_calls ledger,
+ * whose answer code turns into the recorded verdict. Every judgement is a
+ * new row (append-only) and a line on the project's activity log.
+ */
+
+export interface JudgeDeps extends ArtifactDeps {
+  providers: Pick<ProviderSet, 'ai'>;
+  /** The model the Judge's calls use (unset: the provider's default). */
+  model?: string;
+  logger?: Logger;
+}
+
+export interface JudgeOptions {
+  /** The level the project's channel is at (recorded with the judgement). */
+  level: AutonomyLevel;
+  /** The judgement only advises: the kill switch is off, the channel is at L0, or a person asked. */
+  advisory: boolean;
+  /** The per-video budget the Judge's own call is checked against (USD). */
+  capUsd: number;
+  /** The artifact under review, when the caller has just loaded it. */
+  artifact?: GateArtifact;
+}
+
+export interface JudgementResult {
+  judgement: Judgement;
+  artifact: GateArtifact;
+}
+
+/** Thrown when the Judge's model could not answer (nothing is recorded: asking again may work). */
+export class JudgeUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JudgeUnavailableError';
+  }
+}
+
+const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+
+export class Judge {
+  private readonly logger: Logger;
+
+  constructor(private readonly deps: JudgeDeps) {
+    this.logger = deps.logger ?? silentLogger;
+  }
+
+  /** The rubric a project's gate is judged with now (its channel's guide included). */
+  async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
+    const guide = await projectGuide(this.deps.db, projectId).catch(() => null);
+    return rubricFor(gate, guide);
+  }
+
+  /** Judge the artifact under review at `gate` (null: nothing is under review there). */
+  async judge(projectId: string, gate: JudgeGate, o: JudgeOptions): Promise<JudgementResult | null> {
+    const { db } = this.deps;
+    const project = await db.project.findUnique({ where: { id: projectId }, include: { channel: { select: { slug: true, name: true } } } });
+    if (!project) throw new NotFoundError('Project', projectId);
+    const artifact = o.artifact ?? (await loadGateArtifact(this.deps, projectId, gate));
+    if (!artifact) return null;
+    const rubric = await this.rubric(projectId, gate);
+    const base = { projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory };
+
+    const pre = precheck(artifact.facts);
+    if (pre) return { artifact, judgement: await this.record({ ...base, verdict: pre.verdict, summary: pre.summary, score: null, scores: [], fixes: pre.fixes, risks: pre.risks, precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
+
+    const spent = await spentUsd(db, projectId);
+    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, o.capUsd, "The Judge's call");
+    if (!budget.ok) {
+      const risk: JudgeRisk = { flag: 'COST_OVERRUN', severity: 'HIGH', detail: budget.reason.slice(0, 800) };
+      return { artifact, judgement: await this.record({ ...base, verdict: 'ESCALATE', summary: budget.reason, score: null, scores: [], fixes: [], risks: [risk], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
+    }
+
+    const task = judgeTask(gate);
+    let callId: string | null = null;
+    const call = libraryCaller(db, this.deps.providers as ProviderSet, { projectId });
+    let answer: { object: JudgeOutput; meta: { model?: string } };
+    try {
+      answer = await call(
+        'ai',
+        'generateObject',
+        () =>
+          this.deps.providers.ai.generateObject({
+            task,
+            system: judgeSystemPrompt(),
+            messages: [{ role: 'user', content: judgePrompt({ gate, label: artifact.label, project, channel: project.channel?.name ?? null, rubric, digest: artifact.digest }) }],
+            schema: JudgeOutput,
+            schemaName: 'JudgeOutput',
+            maxTokens: JUDGE_MAX_TOKENS,
+            effort: 'medium',
+            ...(this.deps.model ? { model: this.deps.model } : {}),
+          }),
+        { request: { task, promptVersion: JUDGE_PROMPT_VERSION, rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version } }, summarize: (r) => ({ verdict: r.object.verdict, fixes: r.object.fixes.length }), onRecorded: (id) => (callId = id) },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn({ projectId, gate, err: message }, 'the Judge could not answer');
+      throw new JudgeUnavailableError(`The Judge could not judge ${artifact.label}: ${message}`);
+    }
+    const final = finalizeJudgement(rubric, answer.object);
+    const ledger = callId ? await db.providerCall.findUnique({ where: { id: callId }, select: { actualCostUsd: true, estimatedCostUsd: true } }) : null;
+    const cost = ledger ? (ledger.actualCostUsd ?? ledger.estimatedCostUsd) : null;
+    return {
+      artifact,
+      judgement: await this.record(
+        { ...base, verdict: final.verdict, summary: final.summary, score: final.score, scores: final.scores, fixes: final.fixes, risks: final.risks, precheck: false, model: answer.meta.model ?? null, costUsd: cost === null ? null : Number(cost), providerCallId: callId },
+        artifact,
+      ),
+    };
+  }
+
+  private async record(
+    row: Omit<Prisma.JudgementUncheckedCreateInput, 'scores' | 'fixes' | 'risks' | 'costUsd'> & { scores: unknown[]; fixes: unknown[]; risks: unknown[]; costUsd: number | null },
+    artifact: GateArtifact,
+  ): Promise<Judgement> {
+    const { db } = this.deps;
+    return db.$transaction(async (tx) => {
+      const j = await tx.judgement.create({ data: { ...row, scores: json(row.scores), fixes: json(row.fixes), risks: json(row.risks), costUsd: row.costUsd } });
+      const how = j.precheck ? ' (pre-checks, no model call)' : j.score !== null ? ` (score ${j.score.toFixed(1)}/10)` : '';
+      await tx.projectEvent.create({
+        data: {
+          projectId: j.projectId,
+          type: EVENT.JUDGEMENT_RECORDED,
+          message: `Judge on ${artifact.label}: ${j.verdict}${how}${j.advisory ? ' — advice only' : ''}: ${j.summary}`.slice(0, 2000),
+          data: json({ judgementId: j.id, gate: j.gate, artifactId: j.artifactId, version: j.artifactVersion, verdict: j.verdict, score: j.score, advisory: j.advisory, costUsd: row.costUsd }),
+        },
+      });
+      this.logger.info({ projectId: j.projectId, gate: j.gate, artifact: artifact.label, verdict: j.verdict, score: j.score, precheck: j.precheck, advisory: j.advisory, costUsd: row.costUsd, fixes: row.fixes.length, risks: row.risks.length }, 'judgement recorded');
+      return j;
+    });
+  }
+}

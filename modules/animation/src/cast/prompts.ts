@@ -54,17 +54,70 @@ export function defaultLikenessRule(basis: CastBasis): string {
   }
 }
 
-export function characterPrompt(style: ChannelStylePack, c: { name: string; description: string; basis: CastBasis; genericFigure?: string | null }): CastPrompt {
+/**
+ * Revision 2 wording (from the approved prototype): with a style anchor, every
+ * prompt opens "in exactly the same cartoon drawing style as the reference
+ * image: …" and the anchor goes along as a reference image; without one the
+ * style pack alone describes the look (and the QA flags it). Sprites are
+ * ALWAYS drawn in flat even light on a plain pure white background whatever
+ * the scene's time of day: night, dusk and candlelight are a set-level tint
+ * the renderer lays over the stage, never painted (a dark background defeats
+ * the key-out: black figures on black).
+ */
+export interface PromptStyle {
+  pack: ChannelStylePack;
+  /** A reference image of the approved style goes with the request. */
+  anchored: boolean;
+}
+
+const styleOpening = (s: PromptStyle, plural = false) =>
+  s.anchored ? `in exactly the same cartoon drawing style as the reference image${plural ? 's' : ''}: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment);
+
+export const SPRITE_FRAMING = 'flat even lighting, plain pure white background, nothing else in the picture';
+/** What a sprite never shows (the dark backgrounds of the first production render). */
+const SPRITE_LIGHT_AVOID = ['dark background', 'night', 'shadows', 'dramatic lighting', 'black background', 'gradient background'];
+
+/** Time-of-day and lighting words are taken out of a sprite's or set's description: light is the renderer's tint. */
+const LIGHTING = /\b(?:at\s+)?(?:night(?:time)?|midnight|dusk|twilight|dawn|sunset|sunrise|evening|moonlit|moonlight|candle-?lit|candlelight|lamplight|torchlight|lantern-?lit|darkness|in the dark|dark|dim(?:ly)?(?:\s+lit)?|shadowy|gloomy|silhouetted?|backlit|chiaroscuro)\b/gi;
+export function withoutLighting(text: string): string {
+  return clean(text.replace(LIGHTING, ' ').replace(/\s+,/g, ',').replace(/,\s*,+/g, ',').replace(/\b(?:and|with|in|under|by)\s*(?=[,.;]|$)/gi, '')) || clean(text);
+}
+
+export interface CharacterLook {
+  name: string;
+  description: string;
+  basis: CastBasis;
+  genericFigure?: string | null;
+  /** Revision 2: mandatory for new characters (a figure without one comes out as a bare blob). */
+  costume?: string | null;
+  features?: string | null;
+}
+
+/** The look part of a character's prompt: one person, the costume, the distinguishing features. */
+function lookOf(c: CharacterLook): string {
+  const body = c.basis === 'REAL_LABELLED' ? `a generic cartoon figure: ${clean(c.genericFigure!)}, not a likeness of any real person` : withoutLighting(c.description);
+  return [
+    `one single person: ${body}`,
+    c.costume?.trim() ? `wearing ${withoutLighting(c.costume)}` : null,
+    c.features?.trim() ? `distinguishing features: ${withoutLighting(c.features)}` : null,
+  ]
+    .filter(Boolean)
+    .join('; ');
+}
+
+const SINGLE_AVOID = ['two people', 'several people', 'crowd', 'group', 'extra heads', 'merged figures', 'scattered eyes', 'floating eyes'];
+
+export function characterPrompt(style: ChannelStylePack | PromptStyle, c: CharacterLook): CastPrompt {
+  const s = 'pack' in style ? style : { pack: style, anchored: false };
   if (c.basis === 'REAL_LABELLED') {
     if (!c.genericFigure) throw new CastPromptError(`${c.name} is a real person: a generic figure to draw instead of a likeness is required`);
-    const named = nameWordsIn(c.name, c.genericFigure);
+    const named = nameWordsIn(c.name, `${c.genericFigure} ${c.costume ?? ''} ${c.features ?? ''}`);
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
-    return {
-      prompt: `${clean(style.promptFragment)}, a generic cartoon figure: ${clean(c.genericFigure)}, not a likeness of any real person, full body, standing, facing the viewer, plain white background`,
-      negativePrompt: negative(style, SPRITE_AVOID, REAL_AVOID),
-    };
   }
-  return { prompt: `${clean(style.promptFragment)}, ${clean(c.description)}, full body, standing, facing the viewer, plain white background`, negativePrompt: negative(style, SPRITE_AVOID) };
+  return {
+    prompt: `${styleOpening(s)}. ${lookOf(c)}. Full body from head to feet, standing, facing the viewer, ${SPRITE_FRAMING}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
+  };
 }
 
 export const isCorePose = (key: string): key is CastPoseKey => (CAST_POSE_KEYS as readonly string[]).includes(key);
@@ -75,20 +128,43 @@ export function poseDescription(poseKey: string, given?: string | null): string 
   return isCorePose(poseKey) ? CAST_POSE_DESCRIPTIONS[poseKey] : poseKey.replace(/-/g, ' ');
 }
 
-/** A pose from the character's base image as reference: same character, new pose. */
-export function posePrompt(style: ChannelStylePack, c: { basis: CastBasis }, description: string): CastPrompt {
+/**
+ * A pose from the character's base image as the first reference (and the
+ * style anchor as the second): the same character, same costume, a new pose.
+ */
+export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null }, description: string): CastPrompt {
+  const s = 'pack' in style ? style : { pack: style, anchored: false };
   return {
-    prompt: `${clean(style.promptFragment)}, same character as the reference image, same face, same clothes, same colours, same proportions, ${clean(description)}, full body, plain white background`,
-    negativePrompt: negative(style, SPRITE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
+    prompt: `the same character as the first reference image, same face, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${s.anchored ? `in exactly the same cartoon drawing style as the reference images: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment)}, now ${withoutLighting(description)}, one single person, full body, ${SPRITE_FRAMING}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
 
-export function propPrompt(style: ChannelStylePack, description: string): CastPrompt {
-  return { prompt: `${clean(style.promptFragment)}, a single object: ${clean(description)}, no people, no hands, isolated object, plain white background`, negativePrompt: negative(style, SPRITE_AVOID, ['people', 'hands']) };
+export function propPrompt(style: ChannelStylePack | PromptStyle, description: string): CastPrompt {
+  const s = 'pack' in style ? style : { pack: style, anchored: false };
+  return {
+    prompt: `${styleOpening(s)}, a single object: ${withoutLighting(description)}, no people, no hands, no text, isolated object, ${SPRITE_FRAMING}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, ['people', 'hands']),
+  };
 }
 
-export function setPrompt(style: ChannelStylePack, description: string): CastPrompt {
-  return { prompt: `${clean(style.promptFragment)}, background scene: ${clean(description)}, simple flat background, wide shot, no characters, no people, no text`, negativePrompt: negative(style, ['people', 'characters', 'figures', 'animals in the foreground']) };
+/** A set: the set anchor's style, no people, characters or text, flat daylight (night is the renderer's tint). */
+export function setPrompt(style: ChannelStylePack | PromptStyle, description: string): CastPrompt {
+  const s = 'pack' in style ? style : { pack: style, anchored: false };
+  return {
+    prompt: `${styleOpening(s)}, background scene: ${withoutLighting(description)}, simple flat background, wide shot, flat even lighting, empty stage for cartoon characters, no characters, no people, no text`,
+    negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', 'dark night scene']),
+  };
+}
+
+/** The tint a shot's light asks for (null: daylight, none), from its lighting/environment/mood words. */
+export function tintOf(text: string): { colour: string; opacity: number } | null {
+  const t = text.toLowerCase();
+  if (/\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/.test(t)) return { colour: '#1d2b5c', opacity: 0.42 };
+  if (/\b(dusk|twilight|sunset|evening)\b/.test(t)) return { colour: '#8a4f7d', opacity: 0.28 };
+  if (/\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/.test(t)) return { colour: '#ffb15e', opacity: 0.24 };
+  if (/\b(dawn|sunrise|early morning)\b/.test(t)) return { colour: '#ffcfa3', opacity: 0.18 };
+  return null;
 }
 
 /** A stable seed per library item (same channel, item and pose → same seed), a positive 31-bit integer. */

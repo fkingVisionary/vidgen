@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { seedAnimationLibrary } from '@docengine/animation/seed';
 import { createDatabase } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
+import { createProviders, type StorageProvider } from '@docengine/providers';
+import { parseEnv, providerSelection, providerSettings } from './env.ts';
 import { seedDemoProject } from './demo.ts';
 
 /**
@@ -25,13 +27,33 @@ async function main() {
         ? `Seeded demo project "Tulip Mania" (${result.projectId})`
         : `Demo project already exists (${result.projectId}); left unchanged`,
     );
-    const library = await seedAnimationLibrary(db);
+    const library = await seedAnimationLibrary(db, durableStorage());
     console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
+    if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
     // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is).
     const placed = await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } });
     if (placed.count) console.log('Put "Tulip Mania" in the channel "History & Economics"');
   } finally {
     await db.$disconnect();
+  }
+}
+
+/**
+ * The configured object storage, when it is durable (the style anchors are imported into it); undefined with MOCK
+ * (in-memory) storage or when the environment cannot be read: the anchors are then left for a later seed.
+ */
+function durableStorage(): StorageProvider | undefined {
+  try {
+    const env = parseEnv(process.env);
+    const storage = createProviders({ ...providerSelection(env), ai: 'mock', research: 'mock', voice: 'mock', image: 'mock', music: 'mock', video: 'mock', render: 'mock', publishing: 'mock' }, { settings: providerSettings(env) }).storage;
+    if (storage.info.mock) {
+      console.log('Storage is MOCK (in memory): the style anchors are not imported');
+      return undefined;
+    }
+    return storage;
+  } catch (err) {
+    console.log(`Style anchors not imported: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
   }
 }
 

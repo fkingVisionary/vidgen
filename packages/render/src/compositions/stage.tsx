@@ -287,6 +287,10 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
               <Pop key={i} pop={p} />
             ))}
           </div>
+          {params.set.tint && (
+            // Time of day (night, dusk, candlelight) over the whole stage: sprites are always drawn in flat even light.
+            <div style={{ position: 'absolute', inset: 0, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
+          )}
           {params.effects.map((e, i) => (
             <Effect key={`${e.kind}${i}`} effect={e} seed={`${seed}:${i}`} />
           ))}

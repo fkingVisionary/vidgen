@@ -54,6 +54,7 @@ import type {
 } from './contracts/story.ts';
 import type { ScriptAssessmentItem, ScriptBlockContent, ScriptChangeLog, ScriptContent, ScriptSectionPlan } from './contracts/script.ts';
 import type { CorpusManifest, Diagnostics, NarrationRecord, ScriptChangeReport, WritingCorpusExample } from './contracts/writing.ts';
+import type { AutopilotStateView } from './contracts/judge.ts';
 import type { AvailableActions } from './pipeline.ts';
 import type { ScriptTiming } from './script.ts';
 import type { StageView } from './stages.ts';
@@ -161,6 +162,8 @@ export interface ProjectDetailView extends ProjectSummaryView {
   storyboard: ProjectStoryboardView | null;
   /** The voice runs in brief: how many, the chosen one, the newest full run. */
   narration: NarrationSummaryView;
+  /** Where the autopilot stands (OFF unless the project's channel is above L0). */
+  autopilot: AutopilotStateView;
 }
 
 export interface DossierSummaryView {

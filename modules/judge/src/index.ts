@@ -1,0 +1,15 @@
+/**
+ * Studio core (STUDIO_PLAN §2–§4, "L1 Two gates"): the Judge — per-gate
+ * rubrics as data, extended by the channel guide's rules; deterministic
+ * pre-checks; one structured AI call per judgement through the ledger;
+ * append-only judgements — and the autopilot that acts on its verdicts for
+ * a channel at L1, within the per-video budget, behind a kill switch.
+ */
+export { BASE_RUBRICS, rubricFor } from './rubrics.ts';
+export { finalizeJudgement, precheck, weightedScore, type FinalVerdict, type GateFacts, type PrecheckResult } from './verdict.ts';
+export { DEFAULT_VIDEO_CAP_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, lastJobSpendUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type BudgetCheck, type PaidStep } from './budget.ts';
+export { DIGEST_MAX_CHARS, excerpt, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
+export { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+export { Judge, JudgeUnavailableError, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
+export { AUTOPILOT_ACTOR, Autopilot, GATE_OF_STATUS, HUMAN_GATES, JUDGE_ACTOR, beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf, type AutopilotConfig, type AutopilotDeps } from './autopilot.ts';
+export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';

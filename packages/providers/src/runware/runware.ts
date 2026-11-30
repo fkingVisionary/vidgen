@@ -174,9 +174,11 @@ export class RunwareImageProvider implements ImageProvider {
 
     const { body, status, attempts } = await this.post([task], req.signal);
     const errors = Array.isArray((body as { errors?: unknown }).errors) ? ((body as { errors: RunwareError[] }).errors) : [];
-    if (errors.length || status < 200 || status >= 300) throw mapError(status, errors, body, attempts);
-
     const data = (body as { data?: unknown }).data;
+    // Runware has answered a non-2xx status carrying a finished, billed image: an image in the response wins over the status.
+    const hasImage = Array.isArray(data) && data.some((d) => d && typeof (d as RunwareImage).imageURL === 'string' && (d as RunwareImage).imageURL);
+    if (errors.length || ((status < 200 || status >= 300) && !hasImage)) throw mapError(status, errors, body, attempts);
+
     const found = Array.isArray(data) ? (data as RunwareImage[]).find((d) => d && d.taskUUID === taskUUID) ?? (data[0] as RunwareImage | undefined) : undefined;
     // From here the image may already be billed: failures keep the usage so the ledger still costs it.
     const billed = (message: string, retryable: boolean, cause?: unknown) =>

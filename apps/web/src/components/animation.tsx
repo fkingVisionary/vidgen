@@ -163,7 +163,7 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                   {e.shots} shots: {e.stageShots} staged as cartoon scenes, {e.mappedShots} drawn as maps, charts, timelines or titles.
                 </li>
                 <li>
-                  {e.aiCalls} choreography call{e.aiCalls === 1 ? '' : 's'} to the model (one per section){e.aiUsd !== null ? `, about $${e.aiUsd.toFixed(2)}` : ''}.
+                  {e.aiCalls} model call{e.aiCalls === 1 ? '' : 's'} at most (the art director, one choreography per section, a check of every new picture, the cast review, the look review and one re-staging){e.aiUsd !== null ? `, about $${e.aiUsd.toFixed(2)}` : ''}.
                 </li>
                 <li>
                   {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.imagesUsd !== null ? `, about $${e.imagesUsd.toFixed(2)}` : ''} (an upper estimate: the rest is reused).
@@ -267,7 +267,7 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
   const levels = levelsText(r);
   const check = (name: string) => r.checks.find((c) => c.name === name);
   const probe = check('probe');
-  const others = r.checks.filter((c) => !['probe', 'music-levels', 'motion', 'music'].includes(c.name));
+  const others = r.checks.filter((c) => !['probe', 'music-levels', 'motion', 'music', 'look'].includes(c.name));
   const stills = r.stillCheck.scenes.filter((s) => !s.ok);
   const fixed = r.stillCheck.scenes.filter((s) => s.fixed).length;
   return (
@@ -352,6 +352,50 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           {c.detail}
         </Row>
       ))}
+      {r.castPlan && (
+        <Row label="Cast plan">
+          {r.castPlan.source === 'ai' ? 'Designed by the art director' : 'Derived from the storyboard'} for {r.castPlan.period}: {r.castPlan.characters.length} character{r.castPlan.characters.length === 1 ? '' : 's'}, {r.castPlan.props.length} prop{r.castPlan.props.length === 1 ? '' : 's'}, {r.castPlan.sets.length} set{r.castPlan.sets.length === 1 ? '' : 's'}.
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs" data-cast-plan>
+            {r.castPlan.characters.map((c) => (
+              <li key={c.key}>
+                {c.name}
+                {c.reuse ? ' (from the library)' : ''}: {c.costume}; {c.features}
+              </li>
+            ))}
+          </ul>
+        </Row>
+      )}
+      {r.castReview?.ran && (
+        <Row label="Cast review" ok={r.castReview.flagged.every((f) => f.fixed)}>
+          {r.castReview.flagged.length ? `${r.castReview.flagged.length} item(s) flagged on the contact sheet: ${r.castReview.flagged.map((f) => `${f.kind} ${f.key} — ${f.issue}${f.fixed ? ' (redrawn)' : ' (kept)'}`).join('; ')}.` : 'The whole cast looks consistent, distinguishable and period-appropriate.'}
+        </Row>
+      )}
+      {r.look && (
+        <Row label="Look review" ok={r.look.ran ? r.look.ok : null}>
+          {r.look.ran ? (
+            <>
+              {r.look.ok ? `Every scene scores ${r.look.threshold}+ of 10` : `${r.look.scenes.filter((s) => !s.ok).length} scene(s) below ${r.look.threshold} of 10`} (style, legibility, composition, on brief; the lowest counts){r.look.rounds > 1 ? ', after one re-staging round' : ''}.
+              <table className="mt-1 w-full text-xs" data-look-scores>
+                <tbody>
+                  {r.look.scenes.map((s) => (
+                    <tr key={s.id} className={s.ok ? '' : 'text-red-800'}>
+                      <td className="pr-2 font-mono">{s.id}</td>
+                      <td className="pr-2">{s.score}/10</td>
+                      <td className="pr-2 text-stone-500">
+                        S {s.styleMatch} · L {s.legibility} · C {s.composition} · B {s.onBrief}
+                        {s.restaged ? ' · re-staged' : ''}
+                      </td>
+                      <td>{s.issues.join('; ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          ) : (
+            `Not run: ${r.look.notes.join('; ')}`
+          )}
+        </Row>
+      )}
       {r.loudness && <Row label="Loudness">{r.loudness.integratedLufs.toFixed(1)} LUFS overall (YouTube plays at −14), peaks at {r.loudness.truePeakDb.toFixed(1)} dB.</Row>}
       <Row label="Render speed">{speedText(r)}</Row>
       <Row label="Cost">{costText(r.costs)}</Row>

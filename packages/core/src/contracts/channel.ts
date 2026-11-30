@@ -29,6 +29,20 @@ const Text = (max: number) => z.string().trim().min(1).max(max);
 
 export const ChannelSlug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
 
+/**
+ * The channel's approved style anchors (Revision 2, Q1): media asset ids of
+ * reference images a person approved. Every cast generation passes them as
+ * reference images (the character anchor for characters, poses and props;
+ * the set anchor, else the character anchor, for sets), and the vision
+ * checks compare against them. Null: none yet (text-only generation, flagged).
+ */
+export const ChannelStyleAnchors = z.object({
+  character: z.uuid().nullable().default(null),
+  set: z.uuid().nullable().default(null),
+});
+export type ChannelStyleAnchors = z.infer<typeof ChannelStyleAnchors>;
+export const NO_STYLE_ANCHORS: ChannelStyleAnchors = { character: null, set: null };
+
 /** The look every generated picture of the channel is prompted with (described, never imitated by name). */
 export const ChannelStylePack = z.object({
   name: Text(80),
@@ -36,6 +50,8 @@ export const ChannelStylePack = z.object({
   promptFragment: Text(600),
   /** Looks never wanted (sent as the negative prompt, checked by the vision pass). */
   bannedLooks: z.array(Text(80)).max(20),
+  /** Approved reference images (a guide version stored before Revision 2 reads as none). */
+  anchors: ChannelStyleAnchors.default(NO_STYLE_ANCHORS),
 });
 export type ChannelStylePack = z.infer<typeof ChannelStylePack>;
 
@@ -108,6 +124,7 @@ export const CARTOON_STYLE_PACK: ChannelStylePack = {
   name: 'Cut-out cartoon',
   promptFragment: 'simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline, comedic history web animation',
   bannedLooks: ['photoreal', 'oil painting', '3D render'],
+  anchors: NO_STYLE_ANCHORS,
 };
 
 const HISTORY_TONES: MusicTone[] = ['serious', 'curious', 'dramatic', 'tense', 'melancholy', 'wonder'];
@@ -122,6 +139,14 @@ export const HISTORY_ECONOMICS_CHANNEL = {
 export const HISTORY_ECONOMICS_SEED_RULES: readonly Omit<GuideRule, 'createdAt'>[] = [
   { id: 'no-photoreal-paintings-characters-act', area: 'visual', text: 'No near-photoreal painted look; characters must act on the narration.', source: 'seed' },
   { id: 'music-score-not-wall-to-wall', area: 'music', text: 'Music: never playful/novelty; a score, not wall-to-wall; at least 20 dB under speech.', source: 'seed' },
+];
+
+/** Revision 2 (the first production render's review, made rules): added to the guide by the seed when missing. */
+export const HISTORY_ECONOMICS_QUALITY_RULES: readonly Omit<GuideRule, 'createdAt'>[] = [
+  { id: 'visual-style-anchors-every-picture', area: 'visual', text: 'Every cast picture is drawn from the channel style anchors and passes the asset QA before it is reused.', source: 'seed' },
+  { id: 'visual-one-person-period-costume', area: 'visual', text: 'One person per character, always in a period costume with distinguishing features; never a bare figure, never a group in one sprite.', source: 'seed' },
+  { id: 'visual-sprites-white-light-tinted', area: 'visual', text: 'Sprites are drawn in flat even light on pure white; night and dusk are a tint over the stage, never painted into a sprite.', source: 'seed' },
+  { id: 'pacing-staged-never-text-cards', area: 'pacing', text: 'Every shot is staged visually (legend and no-people shots too); text cards only for the title and chapter openers.', source: 'seed' },
 ];
 
 export function historyEconomicsGuide(createdAt: string): ChannelStyleGuideContent {
@@ -143,6 +168,13 @@ export const CreateChannelInput = z.object({
   guide: ChannelStyleGuideContent,
 });
 export type CreateChannelInput = z.input<typeof CreateChannelInput>;
+
+/** What the anchors service is asked: the asset ids to make the channel's anchors (omitted: kept; null: cleared). */
+export const SetStyleAnchorsInput = z
+  .object({ character: z.uuid().nullable().optional(), set: z.uuid().nullable().optional() })
+  .strict()
+  .refine((v) => v.character !== undefined || v.set !== undefined, 'name an anchor to set');
+export type SetStyleAnchorsInput = z.infer<typeof SetStyleAnchorsInput>;
 
 export const AddGuideRuleInput = z.object({
   area: z.enum(GUIDE_RULE_AREAS),

@@ -1,0 +1,275 @@
+import { HISTORY_ECONOMICS_CHANNEL, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
+import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { FakeStudioAI } from '@docengine/judge/testing';
+import { ALL_MOCK, MockStorageProvider, MockVoiceProvider, ProviderError, createProviders, type NarrationRequest, type NarrationResult } from '@docengine/providers';
+import { seedFakeDossier } from '@docengine/story/testing';
+import type { FastifyInstance } from 'fastify';
+import { pino } from 'pino';
+import { afterEach, describe, expect, it } from 'vitest';
+import { truncateAll } from '@docengine/database/testing';
+import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { buildApp } from './app.ts';
+import { createContainer, type AppContainer } from './container.ts';
+import { parseEnv } from './env.ts';
+
+/**
+ * The Judge and the L1 autopilot on the production wiring, with a scripted
+ * model (every stage's calls and the Judge's), a voice and storage that pass
+ * for real (in memory, priced, nothing paid) and MOCK images: a project of a
+ * channel at L1 walks from an approved dossier through story mining, the
+ * architecture (sent back once by the Judge, revised, approved), the script,
+ * the whole narration (its takes approved as passing voice QA), the
+ * storyboard and the animated render request, the Judge approving each gate;
+ * an escalated script waits for the person; a step
+ * over the per-video budget escalates; with the kill switch off the Judge
+ * only advises; at L0 nothing happens.
+ */
+
+const db = useTestDatabase();
+let open: { app: FastifyInstance; c: AppContainer }[] = [];
+
+afterEach(async () => {
+  for (const { app, c } of open) {
+    await app.close();
+    await c.close();
+  }
+  open = [];
+});
+
+/** The MOCK voice's audio and timings, as a priced provider that is not a mock would report them. */
+class PricedVoice extends MockVoiceProvider {
+  override readonly info = { kind: 'VOICE' as const, name: 'test-voice', mock: false, rates: [{ provider: 'test-voice', unit: 'CHARACTERS' as const, usdPerUnit: 0.00001 }] };
+  /** The first take asked for fails: once (its new take works), or every time. */
+  failFirst: 'once' | 'always' | null = null;
+  private failing: string | null = null;
+  private failed = 0;
+  override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
+    if (this.failFirst && (this.failing === null || this.failing === req.text) && (this.failFirst === 'always' || this.failed === 0)) {
+      this.failing = req.text;
+      this.failed++;
+      throw new ProviderError('test-voice', 'garbled audio (test)', false);
+    }
+    const r = await super.generateNarration(req);
+    return { ...r, meta: { ...r.meta, provider: 'test-voice', mock: false } };
+  }
+}
+
+/** In-memory storage that passes for durable (real narration is refused on storage that is not). */
+class DurableStorage extends MockStorageProvider {
+  override readonly info = { ...new MockStorageProvider().info, name: 'durable-test', mock: false };
+}
+
+async function start(extra: Record<string, string> = {}) {
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true', ...extra });
+  const ai = new FakeStudioAI();
+  ai.architectOptions = { secondsPerSequence: 30, composite: { name: 'Pieter Graanhout' } };
+  const voice = new PricedVoice();
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai, voice, storage: new DurableStorage() } });
+  const app = await buildApp(c);
+  open.push({ app, c });
+  const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as object }) });
+  return { c, ai, voice, app, call };
+}
+type Studio = Awaited<ReturnType<typeof start>>;
+
+/** A Tulip-shaped project of the history channel at `level`, its dossier approved (RESEARCH_COMPLETE). */
+async function approvedDossier(s: Studio, level: 'L0' | 'L1' = 'L1'): Promise<string> {
+  const { channelId } = await seedAnimationLibrary(db);
+  const set = await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level });
+  expect(set.statusCode).toBe(200);
+  const p = await s.c.projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
+  await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
+  await seedFakeDossier(db, p.id);
+  await setProjectChannel(db, p.id, channelId);
+  return p.id;
+}
+
+/** Runs queued jobs (each followed by the autopilot) until nothing is queued but the animated render (left for the render tests). */
+async function drive(c: AppContainer, maxJobs = 60): Promise<void> {
+  for (let n = 0; n < maxJobs; n++) {
+    await c.autopilot.settled();
+    const next = await db.job.findFirst({ where: { status: 'QUEUED' }, orderBy: { createdAt: 'asc' }, select: { type: true } });
+    if (!next || next.type === 'ANIMATION_RENDER') return;
+    await c.runner.runOnce();
+  }
+  throw new Error('drive: too many jobs');
+}
+
+const truncate = () => truncateAll(db);
+const status = async (id: string) => (await db.project.findUniqueOrThrow({ where: { id } })).status;
+const actions = async (id: string) => (await db.projectEvent.findMany({ where: { projectId: id, type: 'AUTOPILOT_ACTION' }, orderBy: { createdAt: 'asc' } })).map((e) => ({ ...(e.data as { action: string; gate: string | null }), message: e.message }));
+
+describe('the Judge and the L1 autopilot (scripted model, nothing paid, real database)', () => {
+  it('walks an approved dossier to the animated render request: the Judge approves every gate and sends the architecture back once', { timeout: 240_000 }, async () => {
+    const s = await start();
+    s.ai.judgements.STORY = [{ verdict: 'SEND_BACK', summary: 'The cold open buries the question (test).', fixes: [{ instruction: 'Open on the Proefman court case and pose the central question in the first sequence (test).', target: '1' }], score: 6 }];
+    const id = await approvedDossier(s);
+
+    // The nudge: story mining starts; from there every settled job hands over to the autopilot.
+    await s.call('POST', `/api/projects/${id}/autopilot/run`);
+    await drive(s.c);
+
+    // The render request is queued for the approved storyboard; Gate 2 (the finished video) stays the person's.
+    expect(await status(id)).toBe('STORYBOARD_APPROVED');
+    const render = await db.animationRender.findFirstOrThrow({ where: { projectId: id } });
+    expect(render).toMatchObject({ status: 'QUEUED', createdBy: 'autopilot' });
+    expect(Number(render.maxCostUsd)).toBeLessThanOrEqual(3);
+    expect((await db.job.findUniqueOrThrow({ where: { id: render.jobId! } })).status).toBe('QUEUED');
+
+    // Every gate between the two human ones was the Judge's, with its summary as notes.
+    const approvals = await db.approval.findMany({ where: { projectId: id }, orderBy: { createdAt: 'asc' } });
+    expect(approvals.map((a) => [a.gate, a.decision, a.decidedBy])).toEqual([
+      ['STORY', 'APPROVED', 'judge'],
+      ['SCRIPT', 'APPROVED', 'judge'],
+      ['VOICE', 'APPROVED', 'judge'],
+      ['STORYBOARD', 'APPROVED', 'judge'],
+    ]);
+    expect(approvals.every((a) => a.notes?.startsWith('Judge ('))).toBe(true);
+
+    // The judgements: append-only, one per artifact version; the architecture's v1 sent back, v2 passed.
+    const panel = (await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>();
+    const judged = [...panel.judgements].reverse().map((j) => [j.gate, j.artifactVersion, j.verdict]);
+    expect(judged).toEqual([
+      ['STORY_SELECTION', 1, 'PASS'],
+      ['STORY', 1, 'SEND_BACK'],
+      ['STORY', 2, 'PASS'],
+      ['SCRIPT', 1, 'PASS'],
+      ['VOICE', 1, 'PASS'],
+      ['STORYBOARD', 1, 'PASS'],
+    ]);
+    const story1 = panel.judgements.find((j) => j.gate === 'STORY' && j.artifactVersion === 1)!;
+    expect(story1).toMatchObject({ precheck: false, advisory: false, model: 'fake-judge', fixes: [{ target: '1' }] });
+    expect(story1.costUsd).toBeGreaterThan(0);
+    expect(story1.scores.length).toBeGreaterThanOrEqual(4);
+    // The channel guide's rules extend the rubric (the history guide's writing rules for the script; its visual and music rules for the storyboard and narration).
+    const board = panel.judgements.find((j) => j.gate === 'STORYBOARD')!;
+    expect(board.rubricVersion).toMatch(/^storyboard\.1\+guide\.1$/);
+    expect(board.scores.some((x) => x.criterion.startsWith('rule-'))).toBe(true);
+    // The revision carried the Judge's fix as its brief.
+    const v2 = await db.storyArchitecture.findUniqueOrThrow({ where: { projectId_version: { projectId: id, version: 2 } } });
+    expect(v2.notes).toContain('Open on the Proefman court case');
+    // Each Judge call is in the ledger, with the project.
+    const judgeCalls = await db.providerCall.findMany({ where: { projectId: id, request: { path: ['task'], string_starts_with: 'judge.' } } });
+    expect(judgeCalls).toHaveLength(6);
+
+    // One event per action, each a sentence ("Judge approved the script v1: …").
+    const log = await actions(id);
+    expect(log.map((a) => a.action)).toEqual(expect.arrayContaining(['STARTED', 'APPROVED', 'SENT_BACK']));
+    expect(log.filter((a) => a.action === 'ESCALATED')).toEqual([]);
+    expect(log.find((a) => a.action === 'SENT_BACK')!.message).toMatch(/^Judge sent the story architecture v1 back \(1 of 2\): Open on the Proefman/);
+    expect(log.some((a) => /^Judge approved the script v1 \(8\.0\/10\): /.test(a.message))).toBe(true);
+    expect(log.some((a) => /^Judge approved \d+ take\(s\) of voice run \d+ that pass voice QA/.test(a.message))).toBe(true);
+    expect(log.some((a) => a.action === 'STARTED' && /animated render of storyboard v1/.test(a.message))).toBe(true);
+    // The whole narration's takes are all approved by the Judge.
+    const takes = await db.voiceGeneration.findMany({ where: { projectId: id, status: 'APPROVED' } });
+    expect(takes.length).toBeGreaterThan(0);
+    expect(takes.every((t) => t.decidedBy === 'judge')).toBe(true);
+
+    // While the render is queued, the autopilot is working on the animation; the budget is far from spent.
+    expect(panel.autopilot).toMatchObject({ state: 'WORKING', stage: 'animation', budget: { capUsd: 15 } });
+    expect(panel.autopilot.budget.spentUsd).toBeLessThan(15);
+    await db.job.update({ where: { id: render.jobId! }, data: { status: 'CANCELLED' } });
+  });
+
+  it('an escalation waits for the person, with the Judge’s reasons; their approval hands back to the autopilot', { timeout: 120_000 }, async () => {
+    const s = await start();
+    s.ai.judgements.SCRIPT = [{ verdict: 'ESCALATE', summary: 'The death toll in section 2 cannot be settled from the dossier (test).', risks: [{ flag: 'FACTUAL_UNCERTAINTY', severity: 'HIGH', detail: 'Sources disagree on the figure (test).' }] }];
+    const id = await approvedDossier(s);
+    await s.c.autopilot.advance(id);
+    await drive(s.c);
+    expect(await status(id)).toBe('SCRIPT_REVIEW');
+    const detail = (await s.call('GET', `/api/projects/${id}`)).json<ProjectDetailView>();
+    expect(detail.autopilot).toMatchObject({ state: 'WAITING', stage: 'the script' });
+    expect(detail.autopilot.reason).toMatch(/^Judge escalated the script v1 to you: The death toll/);
+    const j = (await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().judgements[0]!;
+    expect(j).toMatchObject({ gate: 'SCRIPT', verdict: 'ESCALATE', risks: [{ flag: 'FACTUAL_UNCERTAINTY', severity: 'HIGH' }] });
+    // A nudge changes nothing: the judgement stands, no second call.
+    await s.call('POST', `/api/projects/${id}/autopilot/run`);
+    expect(s.ai.judgePrompts.SCRIPT).toHaveLength(1);
+    expect(await status(id)).toBe('SCRIPT_REVIEW');
+
+    // The person approves the script: the autopilot moves on to the whole narration.
+    const approved = await s.call('POST', `/api/projects/${id}/approvals`, { gate: 'SCRIPT', decision: 'APPROVED', notes: 'Checked the figure myself (test).' });
+    expect(approved.statusCode).toBe(201);
+    await s.c.autopilot.settled();
+    expect(await status(id)).toBe('VOICE_GENERATING');
+    expect((await db.approval.findFirstOrThrow({ where: { projectId: id, gate: 'SCRIPT' } })).decidedBy).toBe('dashboard');
+    expect((await actions(id)).at(-1)!.message).toMatch(/^Autopilot started the whole-script narration \(voice run 1, /);
+    expect((await s.call('GET', `/api/projects/${id}`)).json<ProjectDetailView>().autopilot).toMatchObject({ state: 'WORKING', stage: 'voice' });
+  });
+
+  it('the narration: a chunk that fails voice QA is taken again once, then the Judge passes it; one whose new take fails too is left to the person', { timeout: 120_000 }, async () => {
+    const s = await start();
+    s.voice.failFirst = 'once';
+    const id = await approvedDossier(s);
+    await s.c.autopilot.advance(id);
+    await drive(s.c);
+    const log = await actions(id);
+    const regenerated = log.find((a) => a.action === 'REGENERATED')!;
+    expect(regenerated.message).toMatch(/^Autopilot asked for new takes of chunk\(s\) 1 of the narration \(voice run 1, assembly v\d+\)/);
+    expect(log.find((a) => a.action === 'SENT_BACK' && a.gate === 'VOICE')!.message).toMatch(/^Judge sent the narration .* back \(1 of 1\): Regenerate chunk #1/);
+    const voice = (await db.judgement.findMany({ where: { projectId: id, gate: 'VOICE' }, orderBy: { createdAt: 'asc' } })).map((j) => [j.verdict, j.precheck]);
+    expect(voice).toEqual([['SEND_BACK', true], ['PASS', false]]);
+    expect(await status(id)).toBe('STORYBOARD_APPROVED');
+
+    const t = await start();
+    t.voice.failFirst = 'always';
+    await truncate();
+    const again = await approvedDossier(t);
+    await t.c.autopilot.advance(again);
+    await drive(t.c);
+    // Its new take failed too: the job that made it failed, and the autopilot leaves it to the person.
+    expect(await status(again)).toBe('FAILED');
+    const last = (await actions(again)).at(-1)!;
+    expect(last).toMatchObject({ action: 'ESCALATED' });
+    expect(last.message).toMatch(/^VOICE failed in VOICE_GENERATING: .*Retry it or rewind the project\.$/);
+    expect((await actions(again)).filter((a) => a.action === 'REGENERATED')).toHaveLength(1);
+    expect((await t.call('GET', `/api/projects/${again}`)).json<ProjectDetailView>().autopilot).toMatchObject({ state: 'WAITING', stage: 'voice' });
+  });
+
+  it('refuses a paid step over the per-video budget: spent so far + its estimate', async () => {
+    const s = await start({ STUDIO_MAX_VIDEO_COST_USD: '2' });
+    const id = await approvedDossier(s);
+    await db.providerCall.create({ data: { projectId: id, kind: 'AI', provider: 'earlier', operation: 'generateObject', status: 'SUCCEEDED', estimatedCostUsd: 0.9, costBasis: 'ESTIMATED' } });
+    await s.c.autopilot.advance(id);
+    expect(await db.job.count({ where: { projectId: id } })).toBe(0);
+    const [escalation] = await actions(id);
+    expect(escalation).toMatchObject({ action: 'ESCALATED' });
+    expect(escalation!.message).toMatch(/^Cost overrun: story mining \(about \$1\.50\) would take this video to \$2\.40, over its budget of \$2\.00 \(STUDIO_MAX_VIDEO_COST_USD; \$0\.90 spent so far\)/);
+    const state = (await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().autopilot;
+    expect(state).toMatchObject({ state: 'WAITING', budget: { spentUsd: 0.9, capUsd: 2 } });
+    // The same refusal is not logged twice.
+    await s.c.autopilot.advance(id);
+    expect(await actions(id)).toHaveLength(1);
+  });
+
+  it('with the kill switch off the Judge only advises; at L0 nothing is judged', { timeout: 120_000 }, async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'false' });
+    const id = await approvedDossier(s);
+    await s.c.autopilot.advance(id);
+    expect(await db.job.count({ where: { projectId: id } })).toBe(0);
+    // The person starts mining; at the story-mining gate the Judge's opinion is recorded and shown, nothing more.
+    await s.c.projects.enqueueJob(id, { type: 'STORY_MINING' }, 'editor');
+    await drive(s.c);
+    expect(await status(id)).toBe('STORY_SELECTION');
+    expect(await db.job.count({ where: { projectId: id, type: 'STORY_ARCHITECTURE' } })).toBe(0);
+    const panel = (await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>();
+    expect(panel.judgements).toEqual([expect.objectContaining({ gate: 'STORY_SELECTION', verdict: 'PASS', advisory: true })]);
+    expect(panel.actions).toEqual([expect.objectContaining({ action: 'ADVISED', gate: 'STORY_SELECTION' })]);
+    expect(panel.autopilot).toMatchObject({ enabled: false, state: 'WAITING', stage: 'the story selection' });
+    // Asked again by a person: a new judgement (advice), never an action.
+    const asked = await s.call('POST', `/api/projects/${id}/judge`, {});
+    expect(asked.statusCode).toBe(201);
+    expect(await db.judgement.count({ where: { projectId: id } })).toBe(2);
+    expect(await db.job.count({ where: { projectId: id, type: 'STORY_ARCHITECTURE' } })).toBe(0);
+
+    // At L0 the autopilot never looks.
+    await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level: 'L0' });
+    await db.project.update({ where: { id }, data: { status: 'STORY_SELECTION' } });
+    await s.c.autopilot.advance(id);
+    expect(await db.judgement.count({ where: { projectId: id } })).toBe(2);
+    expect((await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().autopilot.state).toBe('OFF');
+    const channels = (await s.call('GET', '/api/channels')).json<{ slug: string; autonomyLevel: string }[]>();
+    expect(channels.find((ch) => ch.slug === HISTORY_ECONOMICS_CHANNEL.slug)!.autonomyLevel).toBe('L0');
+  });
+});

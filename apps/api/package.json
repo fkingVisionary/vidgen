@@ -17,6 +17,7 @@
     "@docengine/animation": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
+    "@docengine/judge": "workspace:*",
     "@docengine/pipeline": "workspace:*",
     "@docengine/providers": "workspace:*",
     "@docengine/render": "workspace:*",

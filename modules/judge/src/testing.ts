@@ -1,0 +1,56 @@
+import { JUDGE_GATES, type JudgeGate, type JudgeOutput } from '@docengine/core';
+import type { ObjectGenerationRequest, ObjectGenerationResult } from '@docengine/providers';
+import { FakeStoryboardAI } from '@docengine/storyboard/testing';
+import { judgeTask } from './prompts.ts';
+
+/**
+ * A scripted AI for the studio's tests: every stage's planning calls (it
+ * extends the storyboard fake, which extends the script and story fakes)
+ * and the Judge's. The Judge answers PASS with every criterion of the
+ * rubric in its prompt scored 8, unless a scripted answer is queued for
+ * that gate (consumed in order). Never a paid call.
+ */
+
+/** The criterion ids a Judge prompt lists. */
+export const criteriaIn = (prompt: string) => [...prompt.matchAll(/^- ([a-z0-9][a-z0-9-]*) \(weight /gm)].map((m) => m[1]!);
+
+/** A full answer for a prompt: every criterion scored `score`. */
+export function judgeAnswer(prompt: string, o: Partial<JudgeOutput> & { score?: number } = {}): JudgeOutput {
+  const { score = 8, ...rest } = o;
+  return {
+    verdict: 'PASS',
+    summary: 'Meets the rubric (test).',
+    scores: criteriaIn(prompt).map((criterion) => ({ criterion, score, reason: `Scored ${score} (test).` })),
+    fixes: [],
+    risks: [],
+    ...rest,
+  };
+}
+
+export type ScriptedJudgement = Partial<JudgeOutput> & { score?: number };
+
+export class FakeStudioAI extends FakeStoryboardAI {
+  /** Answers queued per gate (the next judgement of that gate takes the first). */
+  judgements: Partial<Record<JudgeGate, ScriptedJudgement[]>> = {};
+  /** Judge prompts by gate, in call order. */
+  judgePrompts: Partial<Record<JudgeGate, string[]>> = {};
+  /** Make the next Judge call fail (the model could not answer). */
+  judgeDown = false;
+
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const gate = JUDGE_GATES.find((g) => judgeTask(g) === req.task);
+    if (!gate) return super.generateObject(req);
+    this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
+    const user = req.messages.map((m) => m.content).join('\n');
+    (this.judgePrompts[gate] ??= []).push(user);
+    if (this.judgeDown) {
+      this.judgeDown = false;
+      throw new Error('overloaded (test)');
+    }
+    const scripted = this.judgements[gate]?.shift() ?? {};
+    return {
+      object: req.schema.parse(judgeAnswer(user, scripted)),
+      meta: { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 800 }] },
+    };
+  }
+}

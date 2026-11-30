@@ -12,6 +12,7 @@ import {
   type ProjectSummaryView,
 } from '@docengine/core';
 import type { Approval, Database, Job, Project, ProjectEvent } from '@docengine/database';
+import type { Autopilot } from '@docengine/judge';
 import type { ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
@@ -145,12 +146,13 @@ export async function loadProjectDetail(
   projects: ProjectService,
   storyboards: Pick<StoryboardService, 'summary'>,
   providers: Pick<ProviderSet, 'voice'>,
+  autopilot: Pick<Autopilot, 'state'>,
   idOrSlug: string,
 ): Promise<ProjectDetailView | null> {
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
 
-  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration] = await Promise.all([
+  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState] = await Promise.all([
     db.languageVersion.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'asc' } }),
     db.job.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50, omit: JOB_VIEW_OMIT }),
     db.approval.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50 }),
@@ -163,6 +165,7 @@ export async function loadProjectDetail(
     loadScriptSummary(db, project.id),
     storyboards.summary(project.id),
     loadNarrationSummary({ db, providers }, project),
+    autopilot.state(project.id),
   ]);
 
   const actions = getAvailableActions(project.status, { failedFrom: project.failedFromStatus });
@@ -198,5 +201,6 @@ export async function loadProjectDetail(
     script,
     storyboard,
     narration,
+    autopilot: autopilotState,
   };
 }

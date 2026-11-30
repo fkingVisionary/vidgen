@@ -1,0 +1,191 @@
+import { z } from 'zod';
+
+/**
+ * The Judge and the autopilot (STUDIO_PLAN §2–§4, "L1 Two gates"). A
+ * channel's autonomy level says who decides the stage gates of its
+ * productions: L0 every gate is a person's (today's system); L1 the idea
+ * (for now: the research dossier) and the finished video are a person's,
+ * and the Judge decides every gate between. L2 and L3 are declared, not
+ * built: a channel set to them behaves as L1. A project inherits its
+ * channel's level; a project in no channel is L0.
+ */
+
+export const AUTONOMY_LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
+export type AutonomyLevel = (typeof AUTONOMY_LEVELS)[number];
+
+export const AUTONOMY_LABELS: Readonly<Record<AutonomyLevel, string>> = {
+  L0: 'L0 Manual: every stage gate is yours',
+  L1: 'L1 Two gates: you approve the idea and the finished video; the Judge decides between',
+  L2: 'L2 Publish on trust (not built yet: runs as L1)',
+  L3: 'L3 Autonomous (not built yet: runs as L1)',
+};
+
+/** The levels whose behaviour is built; the others run as the highest of these. */
+export const BUILT_AUTONOMY_LEVELS: readonly AutonomyLevel[] = ['L0', 'L1'];
+
+/**
+ * The gates the Judge scores: the five approval gates of the stages, and the
+ * story-mining gate (the curated selection the architecture is built from,
+ * a person's choice before an architecture is started).
+ */
+export const JUDGE_GATES = ['RESEARCH', 'STORY_SELECTION', 'STORY', 'SCRIPT', 'VOICE', 'STORYBOARD'] as const;
+export type JudgeGate = (typeof JUDGE_GATES)[number];
+
+export const JUDGE_GATE_LABELS: Readonly<Record<JudgeGate, string>> = {
+  RESEARCH: 'the research dossier',
+  STORY_SELECTION: 'the story selection',
+  STORY: 'the story architecture',
+  SCRIPT: 'the script',
+  VOICE: 'the narration',
+  STORYBOARD: 'the storyboard',
+};
+
+/** PASS: approve; SEND_BACK: revise with the fixes; ESCALATE: a person decides. */
+export const JUDGE_VERDICTS = ['PASS', 'SEND_BACK', 'ESCALATE'] as const;
+export type JudgeVerdict = (typeof JUDGE_VERDICTS)[number];
+
+/** What the Judge flags for a person, whatever its verdict. */
+export const RISK_FLAGS = ['FACTUAL_UNCERTAINTY', 'SENSITIVE_TOPIC', 'REAL_PERSON_LIKENESS', 'COST_OVERRUN'] as const;
+export type RiskFlag = (typeof RISK_FLAGS)[number];
+
+export const RISK_SEVERITIES = ['LOW', 'HIGH'] as const;
+export type RiskSeverity = (typeof RISK_SEVERITIES)[number];
+
+/** What the autopilot did. */
+export const AUTOPILOT_ACTIONS = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'STARTED', 'REGENERATED', 'ADVISED'] as const;
+export type AutopilotAction = (typeof AUTOPILOT_ACTIONS)[number];
+
+// ── Rubrics ──────────────────────────────────────────────────────────────────
+
+/** One thing the Judge scores, 0–10. */
+export const RubricCriterion = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/),
+  label: z.string().min(1).max(120),
+  /** The question the Judge answers with its score. */
+  question: z.string().min(1).max(1200),
+  weight: z.number().min(0).max(10),
+  /** Below this score the work does not pass, whatever the model's verdict. */
+  passAt: z.number().int().min(0).max(10),
+});
+export type RubricCriterion = z.infer<typeof RubricCriterion>;
+
+/** A gate's rubric: data, versioned ("script.1"), extended by the channel guide's rules ("script.1+guide.3"). */
+export const Rubric = z.object({
+  gate: z.enum(JUDGE_GATES),
+  version: z.string().min(1).max(80),
+  /** What the Judge is shown, in a sentence. */
+  artifact: z.string().min(1).max(300),
+  criteria: z.array(RubricCriterion).min(1).max(60),
+  /** The weighted mean (0–10) a PASS needs. */
+  passScore: z.number().min(0).max(10),
+});
+export type Rubric = z.infer<typeof Rubric>;
+
+// ── The Judge's answer (one structured call) ─────────────────────────────────
+
+const Text = (max: number) => z.string().trim().min(1).max(max);
+
+export const JudgeScore = z.object({
+  criterion: Text(80),
+  score: z.number().int().min(0).max(10),
+  reason: Text(1200),
+});
+export type JudgeScore = z.infer<typeof JudgeScore>;
+
+/** A specific, actionable change; `target` names where (a section number, a beat key, a chunk number), when it is one place. */
+export const JudgeFix = z.object({
+  instruction: Text(1500),
+  target: z.string().trim().max(80).nullable(),
+});
+export type JudgeFix = z.infer<typeof JudgeFix>;
+
+export const JudgeRisk = z.object({
+  flag: z.enum(RISK_FLAGS),
+  severity: z.enum(RISK_SEVERITIES),
+  detail: Text(800),
+});
+export type JudgeRisk = z.infer<typeof JudgeRisk>;
+
+/** The model's output, validated (generateObject). */
+export const JudgeOutput = z.object({
+  verdict: z.enum(JUDGE_VERDICTS),
+  summary: Text(800),
+  scores: z.array(JudgeScore).max(60),
+  fixes: z.array(JudgeFix).max(12),
+  risks: z.array(JudgeRisk).max(10),
+});
+export type JudgeOutput = z.infer<typeof JudgeOutput>;
+
+// ── Inputs ───────────────────────────────────────────────────────────────────
+
+export const SetChannelAutonomyInput = z
+  .object({
+    level: z.enum(AUTONOMY_LEVELS),
+    /** The voice profile the autopilot narrates the channel's films with (a profile family; null: the project's own choice). */
+    voiceProfileFamilyId: z.uuid().nullable().optional(),
+  })
+  .strict();
+export type SetChannelAutonomyInput = z.infer<typeof SetChannelAutonomyInput>;
+
+export const AskJudgeInput = z.object({ gate: z.enum(JUDGE_GATES).optional() }).strict();
+export type AskJudgeInput = z.infer<typeof AskJudgeInput>;
+
+// ── Views ────────────────────────────────────────────────────────────────────
+
+export interface JudgementView {
+  id: string;
+  gate: JudgeGate;
+  artifactKind: string;
+  artifactId: string;
+  artifactVersion: number | null;
+  verdict: JudgeVerdict;
+  summary: string;
+  /** Weighted mean of the scores (null: decided by the pre-checks, no model call). */
+  score: number | null;
+  scores: JudgeScore[];
+  fixes: JudgeFix[];
+  risks: JudgeRisk[];
+  /** Decided by the deterministic pre-checks (no model call). */
+  precheck: boolean;
+  rubricVersion: string;
+  model: string | null;
+  costUsd: number | null;
+  /** The autopilot was off (AUTOPILOT_ENABLED=false) or the channel at L0: the judgement advised only. */
+  advisory: boolean;
+  createdAt: string;
+}
+
+export interface AutopilotActionView {
+  id: string;
+  action: AutopilotAction;
+  gate: JudgeGate | null;
+  judgementId: string | null;
+  message: string;
+  createdAt: string;
+}
+
+/** Where the autopilot stands on a project, for the project page's next step. */
+export interface AutopilotStateView {
+  level: AutonomyLevel;
+  /** AUTOPILOT_ENABLED: false, the Judge only advises. */
+  enabled: boolean;
+  /**
+   * OFF: L0 (or no channel); WORKING: the autopilot is on it (a job runs or it
+   * acts next); WAITING: a person's turn (Gate 1, Gate 2, an escalation, a
+   * failure or the kill switch).
+   */
+  state: 'OFF' | 'WORKING' | 'WAITING';
+  /** The stage it is working on or the gate it waits at ("script", "the research dossier"). */
+  stage: string | null;
+  /** Why it waits, in a sentence (the Judge's reasons for an escalation). */
+  reason: string | null;
+  /** The per-video budget: recorded spend and the cap (STUDIO_MAX_VIDEO_COST_USD). */
+  budget: { spentUsd: number; capUsd: number };
+}
+
+export interface JudgePanelView {
+  autopilot: AutopilotStateView;
+  channel: { id: string; slug: string; name: string; autonomyLevel: AutonomyLevel } | null;
+  judgements: JudgementView[];
+  actions: AutopilotActionView[];
+}

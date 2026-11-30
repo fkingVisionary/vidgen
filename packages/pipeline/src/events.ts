@@ -67,6 +67,10 @@ export const EVENT = {
   VISUAL_PROFILE_CREATED: 'VISUAL_PROFILE_CREATED',
   /** The editor chose the project's visual profile (follow its current version, pin one, or the library default), or changed the project's overrides of it. */
   VISUAL_PROFILE_SELECTED: 'VISUAL_PROFILE_SELECTED',
+  /** The Judge scored a gate's artifact version (its judgement: verdict, scores, fixes, risk flags, cost). */
+  JUDGEMENT_RECORDED: 'JUDGEMENT_RECORDED',
+  /** The autopilot acted on a project at L1: approved as the Judge, sent work back with the fixes, escalated to a person, started the next stage, or regenerated failing takes. */
+  AUTOPILOT_ACTION: 'AUTOPILOT_ACTION',
   /** A mock job succeeded where the transition requires real providers (e.g. publishing). */
   PHASE_BLOCKED_MOCK: 'PHASE_BLOCKED_MOCK',
 } as const;

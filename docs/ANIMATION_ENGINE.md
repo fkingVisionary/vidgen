@@ -170,3 +170,92 @@ R6 **Automatic checks before a person sees a render:** music-to-voice ratio (R4)
 frame (an actor action, prop move or pop at least every ~3 s — no static holds), caption legibility, a vision pass on
 every newly generated image against the shot's must-avoid list and the period (e.g. "tulips blooming in winter"), and
 the ffprobe check. Failures are fixed automatically where possible (regenerate an image, lower a cue) or reported.
+
+---
+
+## Revision 2: quality system (2026-12-04) — binding, overrides Revision 1 where they differ
+
+The first production render (ANIMATION_RENDER of Tulip storyboard v1) looked bad next to the hand-made prototype
+(`tulip-cartoon-test.mp4`): bare pink blobs with no costume or period detail, a "group" character drawn as one sprite
+with three heads, poses with scattered eyes, black figures on black (sprites painted on dark backgrounds, so the key-out
+failed), legend and "no people" shots as plain "Legend" text cards, actors overlapping and badly scaled. The prototype
+differed in one thing above all: **every picture was generated with the approved style image as a reference**. Root
+causes and the system rules that now prevent each:
+
+Q1 **Channel style anchors.** The guide's visual style gains `anchors: { character, set }` — media-asset ids of
+approved reference images in the channel's library (`ChannelStyleAnchors`, a guide version stored earlier reads as
+none). `setStyleAnchors(db, channel, { character?, set? })` makes the next guide version. **Every** cast generation
+passes them as reference images (max 4): a character, prop: the character anchor; a pose: the character's base first,
+then the anchor; a set: the set anchor, else the character anchor. Prompts use the prototype's wording: "in exactly the
+same cartoon drawing style as the reference image: …". Without an anchor the generation falls back to words only and
+the render's `style-anchors` check fails (flagged). The seed imports the prototype's approved images
+(`modules/animation/assets/history-economics/character-anchor.png` = the Dutch merchant `styleC`, `set-anchor.png` =
+`bg-tavern`, downscaled) into the History & Economics library once (by checksum) and sets them when the guide has none
+(only with durable storage: `apps/api` seed skips MOCK storage), plus four quality rules
+(`HISTORY_ECONOMICS_QUALITY_RULES`). Each change is a new guide version.
+
+Q2 **Character design rules.** One person per character: `CastCharacterSpec` refuses a group (collective words —
+group, crowd, colleges, people… — anywhere; plural roles and counts in the name); a group request is split into up to
+three single people with visible variations (`splitGroup`: "The florists of the tavern colleges" → Florist 1–3), and an
+actor playing the group is played by its members. `costume` (head to toe, with colours) and `features` (what tells them
+apart) are **mandatory** on every new character (new nullable columns on `cast_characters`), derived from the
+continuity spec (clothing, palette, era; physical description, silhouette, props) when no model gave them. Sprites are
+always "flat even lighting, plain pure white background, nothing else in the picture": lighting and time-of-day words
+are taken out of every cast description; **night, dusk, candlelight and dawn are a set-level `tint`** (`StageSet.tint`,
+colour + opacity, drawn by the stage template as a multiply layer over the stage) derived from the shot's lighting,
+environment and mood — one set serves a place by day and by night. Sets: the set anchor, "no characters, no people, no
+text", flat light. Directional core poses face the viewer's right so the stage can flip actors consistently.
+
+Q3 **Asset QA.** Every newly generated cast picture is checked before it may be reused: deterministic key-out checks on
+the keyed sprite (≥ 97 % of the canvas border transparent, subject 3–80 % of the canvas, ≤ 20 % half-transparent
+subject pixels) and, when they pass, one vision call (`ANIMATION_QA_MODEL`, default the provider's model; effort low)
+on the candidate, the keyed sprite (on grey) and the style anchor → `{singleFigure, fullBody, plainWhiteBackground,
+matchesStyleAnchor, periodAppropriate, noText, keyoutClean, issues}`. A failure is painted again with a new seed (at
+most twice), then the item is saved **REJECTED** (new enum value) and staging avoids it; it is tried again only under a
+newer guide version. The QA record (`CastQaRecord`, every attempt) is stored on the row (`qa` JSONB on all four cast
+tables). Items are reused only when **APPROVED** (passing QA approves; with a MOCK AI the key-out checks alone do; a
+real vision call that cannot be made leaves the item DRAFT: used once, never reused). A non-approved row (draft,
+retired) is regenerated in place under the same key; a regenerated character's poses are retired with it. The AI
+provider interface gains provider-neutral image inputs (`ChatMessage.images`, mapped to Anthropic image blocks; the
+mock counts them). Migration `20261204100000_animation_quality` (additive) adds REJECTED, the columns, and **retires
+every existing history-economics cast item** (idempotent) so production regenerates them with anchors and QA.
+
+Q4 **The art director and staging rules.** Before any cast is generated the job makes one **art direction** call
+(`animation.art-direction`, checkpointed): continuity specs, shots, period, the channel guide and both anchor images →
+a cast plan (every character one person with costume, colours and distinguishing features; which APPROVED library items
+are reused; new props and sets, each set with the shots it serves). Code checks the plan (`checkCastPlan`: groups
+split, real people REAL_LABELLED generic figures, fiction FICTION, text refused, reuse only of APPROVED keys, look-alike
+characters given a variation, every staged subject and shot covered) or derives it (`derivedCastPlan`) when the call
+cannot be made. The choreographer stages **only** the planned cast (it may add poses; other new characters, props and
+sets are refused). Code enforces the staging rules on any choreography and on the simple staging: one floor line
+(y 0.95), characters 0.45–0.65 of frame height within ±10 % of each other unless `sizeGag`, max 4 actors, boxes
+overlapping ≤ 15 % (spread otherwise), inside the frame, flipped to face the group's centre. **Motion cards only for
+chapter openers** (a TRANSITION, or a text/motion treatment that opens its section); every other text, legend and
+"no people" shot is staged: the set, a pan across it, the device's pops ("THE LEGEND SAYS…" and "?", question marks for
+ABSENCE, "VERSION 1 / 2?" for competing versions) and a prop (the shot's object from the plan, or the blank document
+for a legend). A stage scene without actors always has a prop or a pop; R6 motion (every ~3 s) still applies.
+
+Q5 **Contact-sheet review and the look judge.** After the cast passes its per-asset QA, a labelled contact sheet of
+everything the video shows (sharp, one PNG, stored with the project) goes to one vision call (`animation.cast-review`):
+style consistency across items, characters distinguishable, period, nothing off-brief; flagged items are redrawn once
+with the review's note (and re-checked by the asset QA; a redraw that fails keeps the approved original). After the
+silent render, two frames per scene (⅓ and ⅔ in, ffmpeg, 640 px) go in batches of four scenes with the anchor to the
+look judge (`animation.look-judge`): per scene `{styleMatch, legibility, composition, onBrief}` 0–10 and issues; the
+score is the lowest. Scenes under `ANIMATION_LOOK_THRESHOLD` (default 6) are re-staged once (one choreography call
+for those shots with the issues as FIXES), their cast ensured, the video rendered again and those scenes judged again —
+one round, all within the render's ceiling (every call is priced and checked before it is made). The report gains
+`castPlan`, `castQa`, `castReview` and `look` (scene scores), and checks `style-anchors`, `cast-qa` and `look`; the
+look check fails (flagged, never hidden) if a scene stays below the threshold. The Animation page shows the cast plan,
+the cast review and a per-scene score table. The estimate counts the new calls (art direction, a QA call per expected
+picture, the review, two look rounds, one re-staging).
+
+Q6 **Look benchmark.** `pnpm --filter @docengine/animation bench:look` renders a fixed 20-second Tulip-shaped fixture
+(tavern with a fictional florist and the florist group, a legend shot, an empty canal at night, an unsourced document,
+a dusk auction) in its own `look-bench` channel (anchors imported, never the production channel), runs the look judge
+and writes frames, the contact sheet, the silent video, `spec.json` and `scores.json` to `BENCH_OUT` (default a temp
+folder). MOCK providers unless `BENCH_REAL=1` (then the configured AI and image providers, capped at
+`BENCH_MAX_COST_USD`, default $1) — never in tests or CI; an integration test runs it with MOCK images and a scripted
+vision model.
+
+Env: `ANIMATION_QA_MODEL` (optional cheaper vision model), `ANIMATION_LOOK_THRESHOLD` (default 6); bench:
+`BENCH_REAL`, `BENCH_OUT`, `BENCH_MAX_COST_USD`.

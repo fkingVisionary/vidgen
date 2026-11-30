@@ -18,7 +18,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     return project;
   };
   const detail = async (id: string) => {
-    const d = await loadProjectDetail(c.db, c.projects, c.storyboards, c.providers, id);
+    const d = await loadProjectDetail(c.db, c.projects, c.storyboards, c.providers, c.autopilot, id);
     if (!d) throw new NotFoundError('Project', id);
     return d;
   };
@@ -68,6 +68,8 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/approvals', async (req, reply) => {
     const project = await requireProject(req.params);
     await c.projects.recordApproval(project.id, ApprovalInput.parse(req.body ?? {}), actorOf(req));
+    // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it.
+    void c.autopilot.advance(project.id, 'approval');
     return reply.code(201).send(await detail(project.id));
   });
 
