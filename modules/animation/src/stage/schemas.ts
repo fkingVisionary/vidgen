@@ -96,12 +96,12 @@ export const SceneOutput = z
     /** A cast set key (index or newCast.sets); null: a plain colour. */
     set: Ref.nullable(),
     colour: z.string().trim().max(9).nullable(),
-    actors: z.array(ActorOutput).max(6),
-    props: z.array(PropOutput).max(8),
-    pops: z.array(PopOutput).max(8),
-    shapes: z.array(ShapeOutput).max(6),
+    actors: z.array(ActorOutput).max(12),
+    props: z.array(PropOutput).max(24),
+    pops: z.array(PopOutput).max(40),
+    shapes: z.array(ShapeOutput).max(24),
     /** Camera beats (cuts, punch-ins, pans) on words; none: a still camera. */
-    camera: z.array(CameraOutput).max(8),
+    camera: z.array(CameraOutput).max(40),
   })
   .strict();
 export type SceneOutput = z.infer<typeof SceneOutput>;

@@ -458,11 +458,22 @@ class RenderRun {
         missing.push({ kind, key, reason: `over the render's ceiling of $${this.input.maxCostUsd}` });
         return null;
       }
+      // A temporary provider failure (5xx, timeout) is tried twice more after a pause; if it persists the item is left
+      // out of this render (its scenes drop it or use their simple staging) rather than failing the whole render.
+      for (let tries = 1; ; tries++) {
       try {
         const r = await fn();
         if (r.created) created.push({ kind, key, costUsd: r.cost ?? null });
         return r.item;
       } catch (err) {
+        if (err instanceof ProviderError && err.retryable && err.status !== 402) {
+          if (tries < 3) {
+            await new Promise((resolve) => setTimeout(resolve, tries * 4000));
+            continue;
+          }
+          missing.push({ kind, key, reason: `the image provider kept failing (${err.message})` });
+          return null;
+        }
         if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable && !(err.status === 402))) {
           missing.push({ kind, key, reason: err.message });
           return null;
@@ -473,6 +484,7 @@ class RenderRun {
           return null;
         }
         throw err;
+      }
       }
     };
     const files = new Map<string, string>();

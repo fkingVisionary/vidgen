@@ -273,7 +273,8 @@ function describeFailure(err: unknown, timeoutMs: number): string {
 function mapError(status: number, errors: RunwareError[], body: unknown, attempts: number): ProviderError {
   const first = errors[0] ?? {};
   const code = typeof first.code === 'string' ? first.code : '';
-  const message = typeof first.message === 'string' ? first.message : typeof body === 'string' ? body.slice(0, 300) : '';
+  const message =
+    typeof first.message === 'string' ? first.message : typeof body === 'string' ? body.slice(0, 300) : body && typeof body === 'object' ? JSON.stringify(body).slice(0, 300) : '';
   const detail = [code, message].filter(Boolean).join(': ') || `HTTP ${status}`;
   const details = { status, attempts };
   if (/insufficient.?credit|insufficient.?balance|payment/i.test(code) || status === 402) {
