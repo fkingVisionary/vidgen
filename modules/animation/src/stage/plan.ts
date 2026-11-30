@@ -661,7 +661,7 @@ export function stageFromChoreography(
       continue;
     }
     if (req) needs.set(`prop:${p.prop}`, req);
-    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height: round3(clamp(p.height, 0.03, 0.8)), keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i });
+    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height: round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT)), keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i });
   }
 
   // Pops (comic text is drawn by the renderer, never painted into a sprite).
@@ -737,7 +737,7 @@ export function stageFromChoreography(
   const document = routeOfShot(shot) === 'document';
   if (document && !props.length) {
     if (!ctx.cast.props.some((x) => x.key === DOCUMENT_PROP.key)) needs.set(`prop:${DOCUMENT_PROP.key}`, { kind: 'prop', key: DOCUMENT_PROP.key, spec: DOCUMENT_PROP });
-    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.32, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
+    props.push({ id: 'document', sprite: spritePath.prop(DOCUMENT_PROP.key), height: 0.22, keys: [{ atMs: 0, x: 0.66, y: -0.3, rotation: -12 }, { atMs: Math.min(sceneMs, 700), x: 0.66, y: 0.5, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 });
     notes.push('a document shot: the blank cartoon document prop added');
   }
   // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
@@ -773,10 +773,13 @@ export function stageFromChoreography(
 export const POP_SAFE = { x: [0.15, 0.85], y: [0.15, 0.72] } as const;
 export const ACTOR_SAFE_X = [0.15, 0.85] as const;
 
+/** Props are hand-sized: a prop taller than this read as a full-frame card (the giant blank parchment). */
+export const MAX_PROP_HEIGHT = 0.3;
+
 /** A scene at least this long always has a character on stage (the guide stands in when nobody else is). */
 export const GUIDE_MIN_SCENE_MS = 2_000;
 /** Rectangles and ellipses larger than this share of the frame are blank cards (dropped). */
-export const MAX_CARD_AREA = 0.04;
+export const MAX_CARD_AREA = 0.012;
 export const MAX_BUBBLE_AREA = 0.09;
 
 /** The viewer's guide: the video's FICTION character (the plan's first, else the library's). */

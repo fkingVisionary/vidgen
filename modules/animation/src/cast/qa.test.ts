@@ -45,5 +45,11 @@ describe('asset QA: key-out checks', () => {
     expect(visionPassed({ ...set, singleFigure: false }, 'set')).toBe(false);
     expect(visionReasons({ ...set, singleFigure: false }, 'set')).toEqual(['has people in it']);
     expect(visionPassed({ ...v, singleFigure: true, fullBody: false })).toBe(false);
+    // A pose must be the same person as the base drawing.
+    const pose = { ...v, singleFigure: true, issues: [] };
+    expect(visionPassed({ ...pose, sameCharacter: false }, 'pose')).toBe(false);
+    expect(visionReasons({ ...pose, sameCharacter: false }, 'pose')).toEqual(['not the same person as the base drawing']);
+    expect(visionPassed({ ...pose, sameCharacter: true }, 'pose')).toBe(true);
+    expect(visionPassed({ ...pose, sameCharacter: null }, 'character')).toBe(true);
   });
 });

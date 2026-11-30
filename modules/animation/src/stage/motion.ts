@@ -1,6 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageCameraKey } from '@docengine/core';
 import { cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
+import { halfWidth } from './rules.ts';
 import { needOfPath } from './types.ts';
 
 /**
@@ -167,4 +168,35 @@ export function bareScenes(scenes: readonly { id: string; template: string; para
       return p.success && !p.data.set.background;
     })
     .map((x) => x.id);
+}
+
+/** Room left on each side of the outermost figure when the camera frames the actors. */
+const FRAME_MARGIN = 0.03;
+
+/**
+ * Nobody is cut off by the camera (figures clipped at the frame edge in every
+ * render so far): at each camera key, the visible window (centre 0.5 + x,
+ * width 1/zoom) must hold every actor's figure with a margin. Where it cannot,
+ * the zoom is lowered until it does (never below 1), then the window is slid to
+ * cover the actors and kept inside the set.
+ */
+export function keepActorsInFrame(p: RenderStageParams): { params: RenderStageParams; changed: number } {
+  if (!p.actors.length) return { params: p, changed: 0 };
+  const lo = Math.max(0, Math.min(...p.actors.map((a) => a.x - halfWidth(a))) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...p.actors.map((a) => a.x + halfWidth(a))) + FRAME_MARGIN);
+  let changed = 0;
+  const keys = p.camera.keys.map((k) => {
+    const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6)));
+    const half = 0.5 / zoom;
+    let centre = 0.5 + k.x;
+    centre = Math.min(centre, lo + half);
+    centre = Math.max(centre, hi - half);
+    centre = Math.max(half, Math.min(1 - half, centre));
+    const x = Math.round((centre - 0.5) * 1000) / 1000;
+    const z = Math.round(zoom * 1000) / 1000;
+    if (z === k.zoom && x === k.x) return k;
+    changed++;
+    return { ...k, zoom: z, x };
+  });
+  return { params: changed ? { ...p, camera: { keys } } : p, changed };
 }

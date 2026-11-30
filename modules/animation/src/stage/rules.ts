@@ -32,7 +32,7 @@ const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** An actor's box across the frame (x fractions). */
-const halfWidth = (a: Pick<StageActor, 'height'>) => (a.height * FIGURE_ASPECT) / FRAME_ASPECT / 2;
+export const halfWidth = (a: Pick<StageActor, 'height'>) => (a.height * FIGURE_ASPECT) / FRAME_ASPECT / 2;
 
 /** The share of the narrower box two actors' boxes overlap by. */
 export function overlapOf(a: Pick<StageActor, 'x' | 'height'>, b: Pick<StageActor, 'x' | 'height'>): number {

@@ -229,6 +229,7 @@ export class CastLibrary {
       anchor,
       anchorIds: anchors,
       seedParts: ['pose', character.key, key, character.id, guide.guideId],
+      identity: base,
       description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
       notes: opts.notes,
     });
@@ -364,6 +365,8 @@ export class CastLibrary {
     seedParts: string[];
     description: string;
     notes?: string[];
+    /** A pose: the character's approved base drawing, which the QA compares it with. */
+    identity?: Uint8Array;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [];
     let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
@@ -419,7 +422,7 @@ export class CastLibrary {
   }
 
   /** The vision check of one attempt, or 'unchecked' when none can be made (a MOCK AI, over the ceiling, a refused or failed call). */
-  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null }, original: Uint8Array, sprite: Uint8Array | null): Promise<CastQaVision | 'unchecked'> {
+  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null; identity?: Uint8Array }, original: Uint8Array, sprite: Uint8Array | null): Promise<CastQaVision | 'unchecked'> {
     const { providers } = this.deps;
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
@@ -427,6 +430,7 @@ export class CastLibrary {
     const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
+      ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),
       { mimeType: 'image/png' as const, data: await forVision(original), label: 'CANDIDATE' },
       ...(sprite ? [{ mimeType: 'image/png' as const, data: await onGrey(sprite), label: 'KEYED SPRITE' }] : []),
     ];

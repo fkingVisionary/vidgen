@@ -132,10 +132,11 @@ export function poseDescription(poseKey: string, given?: string | null): string 
  * A pose from the character's base image as the first reference (and the
  * style anchor as the second): the same character, same costume, a new pose.
  */
-export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null }, description: string): CastPrompt {
+export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null; features?: string | null }, description: string): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
+  // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, same face, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${s.anchored ? `in exactly the same cartoon drawing style as the reference images: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment)}, now ${withoutLighting(description)}, one single person, full body, ${SPRITE_FRAMING}`,
+    prompt: `the same character as the first reference image, same face, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${s.anchored ? `in exactly the same cartoon drawing style as the reference images: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment)}, now ${withoutLighting(description)}, one single person, full body, ${SPRITE_FRAMING}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, SPRITE_LIGHT_AVOID, SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }

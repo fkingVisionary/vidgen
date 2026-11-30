@@ -34,7 +34,7 @@ describe('cast prompts', () => {
     expect(poseDescription('juggle-bulbs')).toBe('juggle bulbs');
     expect(poseDescription('point', 'pointing up at a price board')).toBe('pointing up at a price board');
     const p = posePrompt(style, { basis: 'FICTION' }, poseDescription('shocked'));
-    expect(p.prompt).toContain('same character as the first reference image, same face, same clothes');
+    expect(p.prompt).toContain('same character as the first reference image, same face, same facial hair and hair, same clothes');
     expect(p.prompt).toContain('shocked');
     expect(p.prompt).toContain('plain pure white background');
   });
@@ -82,6 +82,12 @@ describe('cast prompts', () => {
     expect(castSeed('c', 'pose', 'pieter', 'point')).not.toBe(castSeed('c', 'pose', 'pieter', 'shocked'));
     expect(castSeed('x')).toBeGreaterThanOrEqual(0);
     expect(castSeed('x')).toBeLessThanOrEqual(0x7fffffff);
+  });
+
+  it('a pose keeps the face: features go into the prompt with the costume', () => {
+    const p = posePrompt(style, { basis: 'FICTION', costume: 'a grey cloak', features: 'a short brown beard' }, 'pointing');
+    expect(p.prompt).toContain('same facial hair and hair (a short brown beard)');
+    expect(p.prompt).toContain('same clothes (a grey cloak)');
   });
 
   it('draws a prop as an object, never a character (the window that grew a face and legs)', () => {

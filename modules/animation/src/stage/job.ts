@@ -19,7 +19,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
-import { mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
+import { longestStillMs, mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
@@ -47,7 +47,7 @@ import {
   type SheetItem,
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
-import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, spritesOf, withSets } from './motion.ts';
+import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, keepActorsInFrame, spritesOf, withSets } from './motion.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -458,10 +458,15 @@ class RenderRun {
         return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
       }
       const f = finalizeStage(x, has);
-      const m = ensureMotion(f.params, x.endMs - x.startMs, maxHold);
+      // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
+      const pre = keepActorsInFrame(f.params);
+      const moved = ensureMotion(pre.params, x.endMs - x.startMs, maxHold);
+      const post = keepActorsInFrame(moved.params);
+      const framed = { params: post.params, changed: pre.changed + post.changed };
+      const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs) : moved.longestStillMs };
       stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
       if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
-      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : [])] });
+      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
     });
     const assembled = assembleSpec({ scenes: final, shots: inputs.shots, words: inputs.words, title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic }, width: cfg.width, height: cfg.height, titleMs: cfg.titleMs });

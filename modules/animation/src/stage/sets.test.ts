@@ -1,7 +1,7 @@
 import { type RenderStageParams } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { callGroups } from './inputs.ts';
-import { ANCHOR_SET_PATH, bareScenes, withSets } from './motion.ts';
+import { ANCHOR_SET_PATH, bareScenes, keepActorsInFrame, withSets } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import type { ShotInput } from './types.ts';
 import { retryPrompt } from '../cast/service.ts';
@@ -61,5 +61,30 @@ describe('a retry is told what went wrong', () => {
     const p = retryPrompt({ prompt: 'a tavern', negativePrompt: 'text' }, ['has text in it', 'has text in it.', 'not full body']);
     expect(p.prompt).toBe('a tavern. The previous attempt was rejected because: has text in it; not full body. Avoid that this time');
     expect(retryPrompt({ prompt: 'x', negativePrompt: '' }, []).prompt).toBe('x');
+  });
+});
+
+describe('nobody is cut off by the camera', () => {
+  const actor = (x: number) => ({ id: `a${x}`, poses: [{ atMs: 0, sprite: 'cast/characters/x/base.png' }], x, y: 0.95, height: 0.55, enter: { atMs: 0, from: 'left' }, hops: [], talk: [], zIndex: 10 });
+  const withCam = (xs: number[], keys: { zoom: number; x: number }[]) =>
+    ({ ...stage('cast/sets/tavern.png'), actors: xs.map(actor), camera: { keys: keys.map((k, i) => ({ atMs: i * 1000, y: 0, ease: 'snap', ...k })) } }) as unknown as RenderStageParams;
+
+  it('slides a punch-in so an actor at the edge stays in view', () => {
+    const r = keepActorsInFrame(withCam([0.8], [{ zoom: 1.25, x: -0.1 }]));
+    const k = r.params.camera.keys[0]!;
+    const half = 0.5 / k.zoom;
+    expect(0.5 + k.x + half).toBeGreaterThanOrEqual(0.8 + 0.08);
+    expect(r.changed).toBe(1);
+  });
+
+  it('lowers the zoom when the actors are spread wider than the window', () => {
+    const r = keepActorsInFrame(withCam([0.15, 0.85], [{ zoom: 1.4, x: 0 }]));
+    expect(r.params.camera.keys[0]!.zoom).toBeLessThan(1.4);
+    expect(r.params.camera.keys[0]!.zoom).toBeGreaterThanOrEqual(1);
+  });
+
+  it('leaves a camera that already frames everyone alone', () => {
+    const p = withCam([0.45, 0.55], [{ zoom: 1.2, x: 0 }]);
+    expect(keepActorsInFrame(p)).toEqual({ params: p, changed: 0 });
   });
 });

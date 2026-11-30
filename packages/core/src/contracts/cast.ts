@@ -73,6 +73,8 @@ export const CastQaVision = z.object({
   periodAppropriate: z.boolean(),
   noText: z.boolean(),
   keyoutClean: z.boolean(),
+  /** A pose only: the same person as the BASE DRAWING (face, facial hair, hair, costume colours); null for other kinds. */
+  sameCharacter: z.boolean().nullable().optional(),
   /** Short notes on what is wrong (empty when nothing). */
   issues: z.array(z.string().trim().min(1).max(300)).max(8),
 });

@@ -21,7 +21,7 @@ import sharp from 'sharp';
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.2-2026-12-05';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.3-2026-12-05';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -93,6 +93,7 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - plainWhiteBackground: sprites stand on a plain, pure white, evenly lit background (no scenery, no dark or coloured background, no floor shadow); sets: true when the scene is flat and evenly lit.
 - matchesStyleAnchor: drawn in the same style as the STYLE ANCHOR image (line weight, wobbly outline, head-to-body proportions, flat colours). If no anchor is shown, judge against the channel's look.
 - periodAppropriate: clothes, objects and setting fit the period given; a figure must wear a recognisable period costume (a bare, unclothed blob is false).
+- sameCharacter (POSES ONLY, else null): the CANDIDATE is the same person as the BASE DRAWING: same face shape, same facial hair (a beard stays a beard), same hair, same hat and costume colours. A new pose, expression or gesture is expected; a different face or a lost beard is false.
 - noText: no letters, words, numbers or signatures anywhere in the picture.
 - keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
@@ -101,6 +102,7 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean }): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
+    ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
     a.anchored ? 'Images: STYLE ANCHOR (the approved style), then CANDIDATE (as generated), then KEYED SPRITE (cut out, on a checker of transparency shown as grey).' : 'Images: CANDIDATE (as generated), then KEYED SPRITE. No style anchor is set for this channel yet: judge the style against the channel look.',
     'Return the checks.',
@@ -129,6 +131,8 @@ export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImag
  */
 export function visionPassed(v: CastQaVision, kind: QaKind = 'character'): boolean {
   if (kind === 'set') return v.singleFigure && v.noText;
+  // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
+  if (kind === 'pose' && v.sameCharacter === false) return false;
   return v.singleFigure && v.noText && v.fullBody;
 }
 
@@ -146,6 +150,7 @@ export function visionReasons(v: CastQaVision, kind: QaKind = 'character'): stri
   ];
   const hard: (keyof CastQaVision)[] = kind === 'set' ? ['singleFigure', 'noText'] : ['singleFigure', 'noText', 'fullBody'];
   for (const [k, words] of named) if (v[k] === false && hard.includes(k)) out.push(kind === 'set' && k === 'singleFigure' ? 'has people in it' : words);
+  if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
   return [...out, ...v.issues];
 }
 
