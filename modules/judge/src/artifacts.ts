@@ -253,11 +253,11 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
 }
 
 async function finishedRender(db: Database, projectId: string): Promise<GateArtifact | null> {
-  const board = await db.storyboard.findFirst({ where: { projectId, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
-  if (!board) return null;
-  const n = await db.animationRender.count({ where: { storyboardId: board.id } });
-  const row = await db.animationRender.findFirst({ where: { storyboardId: board.id, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
+  // The project's newest finished render, whatever its storyboard's scope (an opening is rendered and judged too).
+  const row = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
   if (!row) return null;
+  const board = { id: row.storyboardId, version: row.storyboardVersion };
+  const n = await db.animationRender.count({ where: { storyboardId: board.id, createdAt: { lte: row.createdAt } } });
   const report = (row.report ?? {}) as ReportShape;
   const facts = renderFactsOf(row.report, row.spec);
   const look = report.look?.scenes ?? [];
