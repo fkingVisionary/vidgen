@@ -1,0 +1,26 @@
+{
+  "name": "@docengine/render",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Animated video rendering: Remotion compositions driven by a RenderSpec, the render runner, and the ffmpeg audio mix and mux.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docengine/core": "workspace:*",
+    "@remotion/bundler": "4.0.547",
+    "@remotion/renderer": "4.0.547",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.547",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1"
+  }
+}

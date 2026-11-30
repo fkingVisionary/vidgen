@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { EnvError, parseEnv, providerSelection, visualPricingSettings } from './env.ts';
+import { createProviders } from '@docengine/providers';
+import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingSettings } from './env.ts';
 
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
@@ -7,7 +8,7 @@ describe('parseEnv', () => {
   it('applies defaults, including all-mock providers', () => {
     const env = parseEnv(base);
     expect(env).toMatchObject({ NODE_ENV: 'development', PORT: 3000, WORKER_ENABLED: true, JOB_MAX_ATTEMPTS: 3 });
-    expect(Object.values(providerSelection(env))).toEqual(Array(7).fill('mock'));
+    expect(Object.values(providerSelection(env))).toEqual(Array(9).fill('mock'));
   });
 
   it('treats empty values from .env as unset', () => {
@@ -31,6 +32,35 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...base, NODE_ENV: 'production' })).toThrow(/DASHBOARD_PASSWORD/);
     expect(() => parseEnv({ ...base, NODE_ENV: 'production', DASHBOARD_PASSWORD: 'short' })).toThrow(/DASHBOARD_PASSWORD/);
     expect(parseEnv({ ...base, NODE_ENV: 'production', DASHBOARD_PASSWORD: 'a-long-enough-secret' }).NODE_ENV).toBe('production');
+  });
+});
+
+describe('image and music provider settings', () => {
+  it('defaults to MOCK paintings, FLUX.2 [klein] 4B on Runware, and music generation off', () => {
+    const env = parseEnv(base);
+    expect(providerSelection(env)).toMatchObject({ image: 'mock', music: 'mock' });
+    expect([env.RUNWARE_MODEL, env.RUNWARE_API_KEY, env.MUSIC_GENERATION_ENABLED]).toEqual(['runware:400@4', undefined, false]);
+    expect(providerSettings(env)).toMatchObject({ runware: { model: 'runware:400@4' }, music: { enabled: false } });
+    expect(providerSettings(env).runware).not.toHaveProperty('apiKey');
+    expect(createProviders(providerSelection(env), { settings: providerSettings(env) }).music.disabled).toMatch(/MUSIC_GENERATION_ENABLED is not true/);
+  });
+
+  it('refuses to start with IMAGE_PROVIDER=runware and no key, and builds Runware with one', () => {
+    const env = parseEnv({ ...base, IMAGE_PROVIDER: 'Runware', RUNWARE_API_KEY: '' });
+    expect(() => createProviders(providerSelection(env), { settings: providerSettings(env) })).toThrow(/IMAGE_PROVIDER=runware needs RUNWARE_API_KEY/);
+    const keyed = parseEnv({ ...base, IMAGE_PROVIDER: 'runware', RUNWARE_API_KEY: 'k', RUNWARE_MODEL: 'runware:101@1' });
+    expect(createProviders(providerSelection(keyed), { settings: providerSettings(keyed) }).image).toMatchObject({ info: { name: 'runware', mock: false }, defaults: { model: 'runware:101@1' } });
+  });
+
+  it('turns ElevenLabs Music on only with MUSIC_PROVIDER=elevenlabs and MUSIC_GENERATION_ENABLED=true (and then needs the key)', () => {
+    const build = (extra: Record<string, string>) => {
+      const env = parseEnv({ ...base, ...extra });
+      return createProviders(providerSelection(env), { settings: providerSettings(env) }).music;
+    };
+    expect(build({ MUSIC_PROVIDER: 'elevenlabs' })).toMatchObject({ info: { name: 'mock' }, disabled: expect.stringMatching(/MUSIC_PROVIDER=elevenlabs, but MUSIC_GENERATION_ENABLED is not true/) });
+    expect(() => build({ MUSIC_PROVIDER: 'elevenlabs', MUSIC_GENERATION_ENABLED: 'true' })).toThrow(/needs ELEVENLABS_API_KEY/);
+    expect(build({ MUSIC_PROVIDER: 'elevenlabs', MUSIC_GENERATION_ENABLED: 'true', ELEVENLABS_API_KEY: 'k' })).toMatchObject({ info: { name: 'elevenlabs', mock: false }, disabled: null });
+    expect(() => parseEnv({ ...base, MUSIC_GENERATION_ENABLED: 'perhaps' })).toThrow(/MUSIC_GENERATION_ENABLED/);
   });
 });
 

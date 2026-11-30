@@ -13,3 +13,6 @@ packages/database/src/generated/
 .data/
 *.log
 .DS_Store
+
+# Local vision models (scripts/fetch-vision-models.sh)
+/models/

@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Vendor-neutral provider interfaces (LLM, research, voice, video, storage, render, publishing), MOCK implementations and the registry that selects them.",
+  "description": "Vendor-neutral provider interfaces (LLM, research, voice, image, music, video, storage, render, publishing), MOCK implementations, the registry that selects them, and local vision tools (./vision).",
   "exports": {
     ".": "./src/index.ts",
-    "./contract": "./src/contract/index.ts"
+    "./contract": "./src/contract/index.ts",
+    "./vision": "./src/vision/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
@@ -14,6 +15,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "catalog:",
     "@docengine/core": "workspace:*",
+    "onnxruntime-node": "^1.31.1",
+    "sharp": "^0.35.6",
     "zod": "catalog:"
   }
 }

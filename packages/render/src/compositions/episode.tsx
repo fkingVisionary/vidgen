@@ -1,0 +1,67 @@
+import type { RenderScene, RenderSpec } from '@docengine/core';
+import { type FC, type ReactNode, useMemo } from 'react';
+import { AbsoluteFill, Sequence, useCurrentFrame } from 'remotion';
+import { CaptionLayer } from './caption-layer.tsx';
+import { ChartScene } from './chart.tsx';
+import { DocumentScene } from './document.tsx';
+import { MapScene } from './map.tsx';
+import { MotionScene } from './motion.tsx';
+import { PaintedScene } from './painted.tsx';
+import { Grade, Grain } from './parts.tsx';
+import { makeTheme, SceneFramesProvider, ThemeProvider } from './theme.tsx';
+import { type SceneTiming, sceneOpacity, sceneTimings } from './timing.ts';
+import { TimelineScene } from './timeline.tsx';
+
+const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
+  switch (scene.template) {
+    case 'painted':
+      return <PaintedScene params={scene.params} seed={scene.id} />;
+    case 'map':
+      return <MapScene params={scene.params} />;
+    case 'document':
+      return <DocumentScene params={scene.params} />;
+    case 'chart':
+      return <ChartScene params={scene.params} />;
+    case 'timeline':
+      return <TimelineScene params={scene.params} />;
+    case 'motion':
+      return <MotionScene params={scene.params} />;
+  }
+};
+
+/** A scene's transition: its opacity over the background or the scene beneath. */
+const Transition: FC<{ timing: SceneTiming; children: ReactNode }> = ({ timing, children }) => {
+  const f = useCurrentFrame();
+  return <AbsoluteFill style={{ opacity: sceneOpacity(timing, f) }}>{children}</AbsoluteFill>;
+};
+
+/**
+ * Renders any RenderSpec (its input props): the scenes in order (a later
+ * scene above an earlier one, so cross-fades lie on top), the grade, the
+ * captions and the grain. Silent: audio is mixed and muxed afterwards.
+ */
+export const Episode: FC<RenderSpec> = (spec) => {
+  const timings = useMemo(() => sceneTimings(spec), [spec]);
+  const theme = useMemo(() => makeTheme(spec.style, spec.width, spec.height), [spec.style, spec.width, spec.height]);
+  return (
+    <ThemeProvider value={theme}>
+      <AbsoluteFill style={{ background: spec.style.palette.background, overflow: 'hidden' }}>
+        {spec.scenes.map((scene, i) => {
+          const timing = timings[i]!;
+          return (
+            <Sequence key={scene.id} name={scene.id} from={timing.from} durationInFrames={timing.durationInFrames}>
+              <SceneFramesProvider value={timing.durationInFrames}>
+                <Transition timing={timing}>
+                  <SceneBody scene={scene} />
+                </Transition>
+              </SceneFramesProvider>
+            </Sequence>
+          );
+        })}
+        <Grade />
+        {spec.captions && <CaptionLayer captions={spec.captions} />}
+        <Grain />
+      </AbsoluteFill>
+    </ThemeProvider>
+  );
+};

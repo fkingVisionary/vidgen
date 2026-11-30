@@ -1,0 +1,96 @@
+import type { RenderCaptions } from '@docengine/core';
+import { type FC, useMemo } from 'react';
+import { Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import { CAPTION_RULES, buildCaptionCues, captionLines, cueAt } from './captions.ts';
+import { clamp, useTheme, withAlpha } from './theme.tsx';
+
+/** The word being spoken at a time: the last one started (held through short gaps). */
+const currentIndex = (words: readonly { startMs: number }[], ms: number) => {
+  let k = -1;
+  words.forEach((w, i) => {
+    if (w.startMs <= ms) k = i;
+  });
+  return k;
+};
+
+/**
+ * Captions on the output timeline. subtitle: a box at the bottom, ≤ 2 lines,
+ * words already spoken full, the current one in the accent colour, the rest
+ * dim. shorts: a few big words in the lower middle, the current one pops.
+ */
+export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { style, width, height, u } = useTheme();
+  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style), [captions]);
+  const ms = (frame * 1000) / fps;
+  const cue = cueAt(cues, ms);
+  if (!cue) return null;
+  const k = currentIndex(cue.words, ms);
+  const { palette, fonts } = style;
+
+  if (captions.style === 'shorts') {
+    const w = cue.words[k];
+    const since = w ? ((ms - w.startMs) * fps) / 1000 : 99;
+    const pop = interpolate(since, [0, 6], [1.22, 1], { easing: Easing.out(Easing.back(2)), ...clamp });
+    return (
+      <div style={{ position: 'absolute', left: width * 0.05, right: width * 0.05, top: height * 0.6, textAlign: 'center' }}>
+        {cue.words.map((word, i) => (
+          <span
+            key={i}
+            style={{
+              display: 'inline-block',
+              margin: `0 ${12 * u}px`,
+              fontFamily: fonts.caption,
+              fontWeight: 800,
+              fontSize: 92 * u,
+              lineHeight: 1.15,
+              color: i === k ? palette.accent : '#ffffff',
+              WebkitTextStroke: `${6 * u}px #000`,
+              paintOrder: 'stroke fill',
+              textShadow: `0 ${6 * u}px ${18 * u}px rgba(0,0,0,0.6)`,
+              transform: `scale(${i === k ? pop : 1})`,
+              opacity: i <= k ? 1 : 0.85,
+            }}
+          >
+            {word.text}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  const lines = captionLines(cue.words, CAPTION_RULES.subtitle.lineChars);
+  let index = 0;
+  return (
+    <div style={{ position: 'absolute', left: 0, right: 0, bottom: 64 * u, display: 'flex', justifyContent: 'center' }}>
+      <div
+        style={{
+          background: withAlpha(palette.background, 0.62),
+          padding: `${10 * u}px ${26 * u}px`,
+          borderRadius: 10 * u,
+          fontFamily: fonts.caption,
+          fontSize: 44 * u,
+          lineHeight: 1.35,
+          textAlign: 'center',
+          maxWidth: width * 0.8,
+        }}
+      >
+        {lines.map((line, li) => (
+          <div key={li}>
+            {line.map((word) => {
+              const i = index++;
+              const colour = i === k ? palette.accent : i < k ? palette.text : withAlpha(palette.text, 0.5);
+              return (
+                <span key={i} style={{ color: colour }}>
+                  {word.text}
+                  {' '}
+                </span>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

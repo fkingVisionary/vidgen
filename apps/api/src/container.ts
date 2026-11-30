@@ -76,11 +76,13 @@ function heldStage(type: JobType): StageHandler {
 /**
  * Reaches real storage and the real voice provider once, spending nothing:
  * a tiny object written, read back and deleted; the configured voice and
- * model looked up. Never throws and never blocks startup; MOCK providers are
- * not checked. The result is logged once, without secrets.
+ * model looked up. Real image and music providers run their free checks too
+ * (Runware: configuration only; ElevenLabs Music: the key); those are logged,
+ * not part of /api/health's fields. Never throws and never blocks startup;
+ * MOCK providers are not checked. The result is logged once, without secrets.
  */
 export function startConnectivityCheck(providers: ProviderSet, logger: Logger, secrets: readonly string[] = []): ConnectivityCheck {
-  const { storage, voice } = providers;
+  const { storage, voice, image, music } = providers;
   let result: Connectivity = {
     storage: storage.info.mock ? 'mock' : 'error',
     storageDetail: storage.info.mock ? null : 'Startup check still running',
@@ -103,9 +105,11 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
     }
   };
   const done = (async (): Promise<Connectivity> => {
-    const [s, v] = await Promise.all([
+    const [s, v, i, m] = await Promise.all([
       storage.info.mock ? null : bounded(() => probeStorage(storage)),
       voice.info.mock ? null : voice.check ? bounded(() => voice.check!()) : { ok: false, detail: `Not checked: the ${voice.info.name} voice provider has no connectivity check` },
+      image.info.mock ? null : bounded(() => image.check()),
+      music.info.mock ? null : bounded(() => music.check()),
     ]);
     result = {
       storage: s ? (s.ok ? 'ok' : 'error') : 'mock',
@@ -113,9 +117,13 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
       voice: v ? (v.ok ? 'ok' : 'error') : 'mock',
       voiceDetail: v ? clean(v.detail) : null,
     };
-    if (s || v) {
-      const entry = { storageProvider: storage.info.name, voiceProvider: voice.info.name, voiceModel: voice.defaults.model, ...result };
-      if (result.storage === 'error' || result.voice === 'error') logger.warn(entry, 'connectivity check: a provider is not reachable as configured');
+    if (s || v || i || m) {
+      const extra = {
+        ...(i ? { imageProvider: image.info.name, image: i.ok ? 'ok' : 'error', imageDetail: clean(i.detail) } : {}),
+        ...(m ? { musicProvider: music.info.name, music: m.ok ? 'ok' : 'error', musicDetail: clean(m.detail) } : {}),
+      };
+      const entry = { storageProvider: storage.info.name, voiceProvider: voice.info.name, voiceModel: voice.defaults.model, ...result, ...extra };
+      if (result.storage === 'error' || result.voice === 'error' || i?.ok === false || m?.ok === false) logger.warn(entry, 'connectivity check: a provider is not reachable as configured');
       else logger.info(entry, 'connectivity check passed');
     }
     return result;
@@ -185,7 +193,7 @@ export function createContainer(
   if (mocks.length > 0) logger.warn({ mockProviders: mocks }, 'MOCK providers active: outputs are placeholders, not real work');
   logger.info({ realStages, mockStages: Object.values(handlers).filter((h) => h.mock).map((h) => h.type) }, 'stage handlers');
   // Only the credentials these vendors receive and could echo back; redacting anything else in a public reply would only hint at it.
-  const connectivity = startConnectivityCheck(providers, logger, [env.ELEVENLABS_API_KEY, env.S3_SECRET_ACCESS_KEY, env.S3_ACCESS_KEY_ID].filter((x): x is string => !!x));
+  const connectivity = startConnectivityCheck(providers, logger, [env.ELEVENLABS_API_KEY, env.RUNWARE_API_KEY, env.S3_SECRET_ACCESS_KEY, env.S3_ACCESS_KEY_ID].filter((x): x is string => !!x));
 
   return {
     env,

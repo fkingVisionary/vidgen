@@ -949,6 +949,8 @@ export const PROVIDER_KINDS = [
   'STORAGE',
   'RENDER',
   'PUBLISHING',
+  'IMAGE',
+  'MUSIC',
 ] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 

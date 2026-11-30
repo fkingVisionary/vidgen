@@ -53,7 +53,7 @@ describe('HTTP API', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json<HealthView>();
     expect(body).toMatchObject({ status: 'ok', database: 'ok', mockMode: true, worker: 'disabled' });
-    expect(body.providers).toHaveLength(7);
+    expect(body.providers).toHaveLength(9);
     expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 

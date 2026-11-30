@@ -64,6 +64,15 @@ export interface ProviderSettings {
     /** Overrides the documented list price (USD per 1,000 characters). */
     usdPer1kChars?: number;
   };
+  runware?: {
+    apiKey?: string;
+    /** Default image model (FLUX.2 [klein] 4B, runware:400@4). */
+    model: string;
+  };
+  /** Music generation (ElevenLabs Music uses the elevenlabs API key). Off unless `enabled`. */
+  music?: {
+    enabled: boolean;
+  };
   s3?: {
     endpoint?: string;
     region: string;

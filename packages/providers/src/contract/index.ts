@@ -10,6 +10,9 @@ import type { ProviderSettingValues } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { AIProvider } from '../ai.ts';
+import { sniffImage, type ImageProvider } from '../image.ts';
+import { audioMetadata } from '../audio.ts';
+import type { MusicProvider } from '../music.ts';
 import type { PublishingProvider } from '../publishing.ts';
 import type { RenderProvider } from '../render.ts';
 import type { ResearchProvider } from '../research.ts';
@@ -284,6 +287,53 @@ export function runPublishingContract(name: string, factory: Factory<PublishingP
         expect(r.platformVideoId).toMatch(/\S/);
         expect(r.url).toMatch(/^https:\/\//);
       }
+    });
+  });
+}
+
+export function runImageContract(name: string, factory: Factory<ImageProvider>) {
+  describe(`ImageProvider contract: ${name}`, () => {
+    it('paints one image of exactly the requested size, with the seed and IMAGES usage recorded', async () => {
+      const p = await factory();
+      expectInfo(p.info, 'IMAGE');
+      const r = await p.generate({ prompt: 'A tulip trader at a candle-lit table, oil painting', negativePrompt: 'text, watermark', width: 256, height: 144, seed: 42 });
+      expectMeta(r.meta, p.info);
+      expect(r.meta.usage).toEqual([{ unit: 'IMAGES', quantity: 1 }]);
+      expect(sniffImage(r.bytes)).toEqual({ mimeType: r.mimeType, width: 256, height: 144 });
+      expect([r.width, r.height, typeof r.seed]).toEqual([256, 144, 'number']);
+      expect(r.costUsd === null || r.costUsd >= 0).toBe(true);
+      expect(Array.isArray(r.notes)).toBe(true);
+    });
+
+    it('estimates before buying and checks without spending or throwing', async () => {
+      const p = await factory();
+      const e = p.estimateCostUsd({ width: 1920, height: 1088 });
+      expect(e.usd === null || e.usd >= 0).toBe(true);
+      expect(e.source).toMatch(/\S/);
+      const c = await p.check();
+      expect(typeof c.ok).toBe('boolean');
+      expect(c.detail).toMatch(/\S/);
+    });
+  });
+}
+
+export function runMusicContract(name: string, factory: Factory<MusicProvider>) {
+  describe(`MusicProvider contract: ${name}`, () => {
+    it('composes a cue whose measured length matches the request, with AUDIO_SECONDS usage', async () => {
+      const p = await factory();
+      expectInfo(p.info, 'MUSIC');
+      expect(p.disabled).toBeNull();
+      const r = await p.compose({ prompt: 'Quiet baroque strings, tense, slow', lengthMs: 4_000, instrumental: true });
+      expectMeta(r.meta, p.info);
+      expect(r.meta.usage).toEqual([{ unit: 'AUDIO_SECONDS', quantity: 4 }]);
+      expect(Math.abs(audioMetadata(r.bytes, r.mimeType).durationMs - r.durationMs)).toBeLessThanOrEqual(50);
+      expect(Math.abs(r.durationMs - 4_000)).toBeLessThanOrEqual(100);
+    });
+
+    it('refuses lengths outside 3 s – 5 min before sending anything', async () => {
+      const p = await factory();
+      await expect(p.compose({ prompt: 'x', lengthMs: 1_000, instrumental: true })).rejects.toMatchObject({ retryable: false });
+      await expect(p.compose({ prompt: 'x', lengthMs: 400_000, instrumental: true })).rejects.toMatchObject({ retryable: false });
     });
   });
 }

@@ -18,4 +18,6 @@ catalog:
 onlyBuiltDependencies:
   - '@prisma/engines'
   - esbuild
+  - onnxruntime-node
+  - sharp
   - prisma

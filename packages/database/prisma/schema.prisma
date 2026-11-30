@@ -358,6 +358,8 @@ enum ProviderKind {
   STORAGE
   RENDER
   PUBLISHING
+  IMAGE
+  MUSIC
 }
 
 enum ProviderCallStatus {

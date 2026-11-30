@@ -9,6 +9,8 @@ describe('createProviders', () => {
       { kind: 'AI', name: 'mock', mock: true },
       { kind: 'RESEARCH', name: 'mock', mock: true },
       { kind: 'VOICE', name: 'mock', mock: true },
+      { kind: 'IMAGE', name: 'mock', mock: true },
+      { kind: 'MUSIC', name: 'mock', mock: true },
       { kind: 'VIDEO', name: 'mock', mock: true },
       { kind: 'STORAGE', name: 'mock', mock: true },
       { kind: 'RENDER', name: 'mock', mock: true },
@@ -38,6 +40,26 @@ describe('createProviders', () => {
       { kind: 'STORAGE', name: 's3', mock: false },
     ]);
     expect(set.voice.defaults).toEqual({ model: 'eleven_v4', voiceId: null, outputFormat: 'mp3_44100_128' });
+  });
+
+  it('builds Runware paintings from settings, refusing to start without a key', () => {
+    expect(() => createProviders({ ...ALL_MOCK, image: 'runware' })).toThrow(/IMAGE_PROVIDER=runware needs RUNWARE_API_KEY/);
+    const set = createProviders({ ...ALL_MOCK, image: 'runware' }, { settings: { runware: { apiKey: 'test-key', model: 'runware:400@4' } } });
+    expect(set.image.info).toMatchObject({ kind: 'IMAGE', name: 'runware', mock: false });
+    expect(set.image.defaults).toEqual({ model: 'runware:400@4' });
+  });
+
+  it('keeps music generation off unless MUSIC_GENERATION_ENABLED: a disabled mock stands in', () => {
+    const off = createProviders(ALL_MOCK).music;
+    expect(off.info).toMatchObject({ kind: 'MUSIC', name: 'mock', mock: true });
+    expect(off.disabled).toMatch(/MUSIC_GENERATION_ENABLED is not true/);
+    // ElevenLabs selected but not enabled: still the disabled mock, and no key needed.
+    const selected = createProviders({ ...ALL_MOCK, music: 'elevenlabs' }, { settings: { music: { enabled: false } } }).music;
+    expect([selected.info.name, selected.disabled]).toEqual(['mock', expect.stringMatching(/^MUSIC_PROVIDER=elevenlabs, but MUSIC_GENERATION_ENABLED is not true/)]);
+    expect(createProviders(ALL_MOCK, { settings: { music: { enabled: true } } }).music.disabled).toBeNull();
+    expect(() => createProviders({ ...ALL_MOCK, music: 'elevenlabs' }, { settings: { music: { enabled: true } } })).toThrow(/MUSIC_PROVIDER=elevenlabs with MUSIC_GENERATION_ENABLED=true needs ELEVENLABS_API_KEY/);
+    const on = createProviders({ ...ALL_MOCK, music: 'elevenlabs' }, { settings: { music: { enabled: true }, elevenlabs: { apiKey: 'k', model: 'eleven_v4', outputFormat: 'mp3_44100_128' } } }).music;
+    expect([on.info.name, on.info.mock, on.disabled]).toEqual(['elevenlabs', false, null]);
   });
 
   it('rejects unknown providers', () => {

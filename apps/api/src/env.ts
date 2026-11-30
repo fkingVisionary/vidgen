@@ -44,6 +44,10 @@ export const EnvSchema = z
     STORAGE_PROVIDER: ProviderName,
     RENDER_PROVIDER: ProviderName,
     PUBLISHING_PROVIDER: ProviderName,
+    /** Paintings for the animated render: mock (default) or runware. */
+    IMAGE_PROVIDER: ProviderName,
+    /** Generated music beds: mock (default) or elevenlabs; either way off unless MUSIC_GENERATION_ENABLED=true. */
+    MUSIC_PROVIDER: ProviderName,
 
     // Anthropic (AI_PROVIDER=anthropic)
     ANTHROPIC_API_KEY: opt(z.string().optional()),
@@ -63,6 +67,12 @@ export const EnvSchema = z
     ELEVENLABS_OUTPUT_FORMAT: opt(z.string().trim().regex(/^(mp3_\d+_\d+|pcm_\d+|wav_\d+)$/, 'use an mp3_*, wav_* or pcm_* output format').default('mp3_44100_128')),
     /** Optional: your plan's price per 1,000 characters (defaults to ElevenLabs' documented API list price per model). */
     ELEVENLABS_USD_PER_1K_CHARS: opt(z.coerce.number().min(0).max(10).optional()),
+    // Runware (IMAGE_PROVIDER=runware)
+    RUNWARE_API_KEY: opt(z.string().optional()),
+    /** Default painting model: FLUX.2 [klein] 4B. */
+    RUNWARE_MODEL: opt(z.string().trim().default('runware:400@4')),
+    /** Music generation is paid and off by default: the music library comes first (ElevenLabs Music uses ELEVENLABS_API_KEY). */
+    MUSIC_GENERATION_ENABLED: opt(z.stringbool().default(false)),
     // S3-compatible storage (STORAGE_PROVIDER=s3): a Railway bucket, Cloudflare R2, AWS S3…
     S3_ENDPOINT: opt(z.url().optional()),
     S3_REGION: opt(z.string().default('auto')),
@@ -190,6 +200,8 @@ export function providerSettings(env: Env): ProviderSettings {
       ...(env.ELEVENLABS_VOICE_ID ? { voiceId: env.ELEVENLABS_VOICE_ID } : {}),
       ...(env.ELEVENLABS_USD_PER_1K_CHARS !== undefined ? { usdPer1kChars: env.ELEVENLABS_USD_PER_1K_CHARS } : {}),
     },
+    runware: { model: env.RUNWARE_MODEL, ...(env.RUNWARE_API_KEY ? { apiKey: env.RUNWARE_API_KEY } : {}) },
+    music: { enabled: env.MUSIC_GENERATION_ENABLED },
     s3: {
       region: env.S3_REGION,
       forcePathStyle: env.S3_FORCE_PATH_STYLE,
@@ -226,5 +238,7 @@ export function providerSelection(env: Env) {
     storage: env.STORAGE_PROVIDER,
     render: env.RENDER_PROVIDER,
     publishing: env.PUBLISHING_PROVIDER,
+    image: env.IMAGE_PROVIDER,
+    music: env.MUSIC_PROVIDER,
   };
 }

@@ -1,0 +1,161 @@
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as ort from 'onnxruntime-node';
+import sharp, { type Metadata } from 'sharp';
+
+/**
+ * Local vision tools on onnxruntime-node (CPU), free to run:
+ *
+ * - `estimateDepth`: Depth Anything V2 Small (Apache-2.0), quantised ONNX
+ *   from onnx-community. A relative depth map: near = bright.
+ * - `cutout`: BiRefNet_lite (MIT), ONNX from onnx-community. The subject on
+ *   a transparent background. (RMBG models are not used: non-commercial.)
+ *
+ * The models are files, never fetched at runtime: VISION_MODELS_DIR
+ * (default <repo>/models/vision) holds them under the names below;
+ * scripts/fetch-vision-models.sh downloads and verifies them. Each model's
+ * session is created once and reused; inference runs one call at a time
+ * (CPU-bound — running two at once would only slow both).
+ */
+
+export const VISION_MODEL_FILES = {
+  depth: 'depth-anything-v2-small.onnx',
+  cutout: 'birefnet-lite.onnx',
+} as const;
+export type VisionModel = keyof typeof VISION_MODEL_FILES;
+
+/** Input side of each model and its normalisation (ImageNet mean/std for both). */
+const DEPTH_SIZE = 518;
+const CUTOUT_SIZE = 1024;
+const MEAN = [0.485, 0.456, 0.406] as const;
+const STD = [0.229, 0.224, 0.225] as const;
+
+export class VisionModelMissingError extends Error {
+  constructor(readonly model: VisionModel, readonly path: string) {
+    super(`Vision model "${model}" not found at ${path} — run scripts/fetch-vision-models.sh (or set VISION_MODELS_DIR)`);
+    this.name = 'VisionModelMissingError';
+  }
+}
+
+export interface VisionOptions {
+  /** Overrides VISION_MODELS_DIR / the default directory. */
+  modelsDir?: string;
+}
+
+/** <repo>/models/vision, from this file's place in packages/providers/src/vision. */
+const DEFAULT_MODELS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../models/vision');
+
+export function visionModelsDir(opts: VisionOptions = {}): string {
+  return opts.modelsDir ?? (process.env.VISION_MODELS_DIR || DEFAULT_MODELS_DIR);
+}
+
+export function visionModelPath(model: VisionModel, opts: VisionOptions = {}): string {
+  return join(visionModelsDir(opts), VISION_MODEL_FILES[model]);
+}
+
+/** Which models are present (nothing is loaded). */
+export function visionModelsAvailable(opts: VisionOptions = {}): Record<VisionModel, boolean> {
+  return { depth: existsSync(visionModelPath('depth', opts)), cutout: existsSync(visionModelPath('cutout', opts)) };
+}
+
+const sessions = new Map<string, Promise<ort.InferenceSession>>();
+
+function session(model: VisionModel, opts: VisionOptions): Promise<ort.InferenceSession> {
+  const path = visionModelPath(model, opts);
+  let s = sessions.get(path);
+  if (!s) {
+    if (!existsSync(path)) return Promise.reject(new VisionModelMissingError(model, path));
+    s = ort.InferenceSession.create(path, { graphOptimizationLevel: 'all' });
+    s.catch(() => sessions.delete(path));
+    sessions.set(path, s);
+  }
+  return s;
+}
+
+/** One inference at a time, across both models. */
+let queue: Promise<unknown> = Promise.resolve();
+function serialised<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+/** The image as a normalised NCHW float tensor of size × size (stretched to fill). */
+async function inputTensor(image: Uint8Array, size: number): Promise<ort.Tensor> {
+  const rgb = await sharp(image).removeAlpha().toColourspace('srgb').resize(size, size, { fit: 'fill' }).raw().toBuffer();
+  const plane = size * size;
+  const f = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) f[c * plane + i] = (rgb[i * 3 + c]! / 255 - MEAN[c]!) / STD[c]!;
+  return new ort.Tensor('float32', f, [1, 3, size, size]);
+}
+
+async function imageSize(image: Uint8Array): Promise<{ width: number; height: number }> {
+  let meta: Metadata;
+  try {
+    meta = await sharp(image).metadata();
+  } catch (err) {
+    throw new Error(`Not a readable image: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+  }
+  if (!meta.width || !meta.height) throw new Error('Not a readable image: no size');
+  return { width: meta.width, height: meta.height };
+}
+
+async function run(model: VisionModel, input: ort.Tensor, opts: VisionOptions): Promise<{ data: Float32Array; dims: readonly number[] }> {
+  const s = await session(model, opts);
+  return serialised(async () => {
+    const out = (await s.run({ [s.inputNames[0]!]: input }))[s.outputNames[0]!]!;
+    return { data: out.data as Float32Array, dims: out.dims };
+  });
+}
+
+/**
+ * A depth map of the image: an 8-bit greyscale PNG of the same size, near =
+ * bright (min–max normalised), lightly blurred so parallax edges stay soft.
+ */
+export async function estimateDepth(image: Uint8Array, opts: VisionOptions = {}): Promise<Uint8Array> {
+  const { width, height } = await imageSize(image);
+  const { data, dims } = await run('depth', await inputTensor(image, DEPTH_SIZE), opts);
+  const h = dims[dims.length - 2]!;
+  const w = dims[dims.length - 1]!;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of data) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  const span = hi - lo || 1;
+  const px = Buffer.alloc(w * h);
+  // Depth Anything predicts relative inverse depth: larger = nearer = brighter.
+  for (let i = 0; i < w * h; i++) px[i] = Math.round((255 * (data[i]! - lo)) / span);
+  const sigma = Math.max(0.5, Math.min(width, height) / 540);
+  const out = await sharp(px, { raw: { width: w, height: h, channels: 1 } }).resize(width, height, { fit: 'fill' }).blur(sigma).toColourspace('b-w').png().toBuffer();
+  return new Uint8Array(out);
+}
+
+/** The subject cut out: a PNG of the same size with the background transparent (soft alpha from the model's mask). */
+export async function cutout(image: Uint8Array, opts: VisionOptions = {}): Promise<Uint8Array> {
+  const { width, height } = await imageSize(image);
+  const { data, dims } = await run('cutout', await inputTensor(image, CUTOUT_SIZE), opts);
+  const h = dims[dims.length - 2]!;
+  const w = dims[dims.length - 1]!;
+  // The model's output may be logits or probabilities: logits are squashed.
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of data) {
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  const logits = lo < 0 || hi > 1;
+  const mask = Buffer.alloc(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const p = logits ? 1 / (1 + Math.exp(-data[i]!)) : data[i]!;
+    mask[i] = Math.round(255 * Math.min(1, Math.max(0, p)));
+  }
+  // (sharp writes a one-channel raw image back as three channels: the first is kept.)
+  const alpha = await sharp(mask, { raw: { width: w, height: h, channels: 1 } }).resize(width, height, { fit: 'fill' }).extractChannel(0).raw().toBuffer();
+  // RGB first, then the mask as its alpha (sharp would drop a joined channel if both happened in one pipeline).
+  const rgb = await sharp(image).removeAlpha().toColourspace('srgb').raw().toBuffer();
+  const out = await sharp(rgb, { raw: { width, height, channels: 3 } }).joinChannel(alpha, { raw: { width, height, channels: 1 } }).png().toBuffer();
+  return new Uint8Array(out);
+}

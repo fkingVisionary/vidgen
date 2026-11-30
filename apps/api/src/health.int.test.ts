@@ -1,5 +1,5 @@
 import type { HealthView } from '@docengine/core';
-import { ALL_MOCK, ElevenLabsVoiceProvider, MockVoiceProvider, S3StorageProvider, createProviders, type ProviderSet, type VoiceProvider } from '@docengine/providers';
+import { ALL_MOCK, ElevenLabsMusicProvider, ElevenLabsVoiceProvider, MockVoiceProvider, RunwareImageProvider, S3StorageProvider, createProviders, type ProviderSet, type VoiceProvider } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -150,6 +150,26 @@ describe('startConnectivityCheck', () => {
     expect(await check.done).toEqual({ storage: 'mock', storageDetail: null, voice: 'error', voiceDetail: 'no answer within 15 s' });
     expect(check.current()).toEqual(await check.done);
     expect(logged.map((l) => [l.level, l.msg])).toEqual([['warn', 'connectivity check: a provider is not reachable as configured']]);
+  });
+
+  it('logs the free image and music checks of real providers (Runware calls nothing; music confirms the key)', async () => {
+    const { logged, logger } = quiet();
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
+      return Response.json({ detail: { status: 'invalid_api_key', message: `bad ${VOICE_KEY}` } }, { status: 401 });
+    };
+    const image = new RunwareImageProvider({ apiKey: 'fake-runware-key', fetch: fetchImpl });
+    const music = new ElevenLabsMusicProvider({ apiKey: VOICE_KEY, fetch: fetchImpl });
+    const done = await startConnectivityCheck({ ...createProviders(ALL_MOCK), image, music }, logger, [VOICE_KEY]).done;
+    expect(done).toEqual({ storage: 'mock', storageDetail: null, voice: 'mock', voiceDetail: null });
+    expect(calls).toEqual(['GET /v1/user']);
+    expect(logged).toEqual([
+      expect.objectContaining({
+        level: 'warn',
+        obj: expect.objectContaining({ imageProvider: 'runware', image: 'ok', imageDetail: 'configured (not called): model runware:400@4, priced, key set', musicProvider: 'elevenlabs', music: 'error', musicDetail: 'key not confirmed: /v1/user: HTTP 401: invalid_api_key: bad [redacted]' }),
+      }),
+    ]);
   });
 
   it('says so when a real voice provider has no check, and survives a check that throws', async () => {

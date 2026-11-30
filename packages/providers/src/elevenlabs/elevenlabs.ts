@@ -455,7 +455,7 @@ function sameRules(found: unknown, wanted: readonly PhonemeRuleBody[]): boolean 
 const backoff = (attempt: number) => 1000 * 3 ** attempt;
 
 /** The message in an ElevenLabs error body (`{detail: {code, message}}`, or a 422 list), else the raw text. */
-function errorDetail(text: string): string {
+export function errorDetail(text: string): string {
   try {
     const parsed = JSON.parse(text) as { detail?: unknown };
     const d = parsed.detail;

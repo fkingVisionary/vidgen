@@ -1,0 +1,144 @@
+import { copyFile, link, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { availableParallelism, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RenderSpec } from '@docengine/core';
+import { bundle } from '@remotion/bundler';
+import { ensureBrowser, makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
+import { EPISODE_COMPOSITION_ID } from './compositions/timing.ts';
+
+/**
+ * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p).
+ * Chrome Headless Shell with software WebGL (swangle; no GPU on the server).
+ * The Remotion bundle is built once per process; each render serves it with
+ * its own public directory linked in, so assets are never copied.
+ */
+
+export interface RenderVideoProgress {
+  renderedFrames: number;
+  encodedFrames: number;
+  totalFrames: number;
+  /** 0..1 over rendering and encoding. */
+  progress: number;
+}
+
+export interface RenderVideoOptions {
+  outFile: string;
+  /** Where the spec's relative asset paths live (served in place; its files must not be symlinks themselves). */
+  publicDir?: string;
+  /** Browser tabs rendering at once (default: the CPU count). */
+  concurrency?: number;
+  /** Chrome Headless Shell (default: env REMOTION_BROWSER_EXECUTABLE, else the one Remotion downloads). */
+  browserExecutable?: string;
+  onProgress?: (p: RenderVideoProgress) => void;
+  signal?: AbortSignal;
+}
+
+export interface RenderVideoResult {
+  outFile: string;
+  width: number;
+  height: number;
+  frames: number;
+  /** Wall time of bundling (0 when the process's bundle was reused). */
+  bundleMs: number;
+  /** Wall time of rendering and encoding. */
+  renderMs: number;
+  /** Frames rendered and encoded per second of wall time. */
+  framesPerSecond: number;
+}
+
+const ENTRY = join(dirname(fileURLToPath(import.meta.url)), 'compositions', 'entry.ts');
+const TIMEOUT_MS = 120_000;
+
+let bundled: Promise<string> | null = null;
+
+/** The process's bundle (built on first use; a failed build is retried next time). */
+const getBundle = (): Promise<string> => {
+  bundled ??= (async () => {
+    const emptyPublic = await mkdtemp(join(tmpdir(), 'docengine-render-public-'));
+    return bundle({ entryPoint: ENTRY, publicDir: emptyPublic, onProgress: () => undefined });
+  })().catch((err: unknown) => {
+    bundled = null;
+    throw err;
+  });
+  return bundled;
+};
+
+/**
+ * A serve directory: the bundle's files hard-linked (copied across devices),
+ * its folders and `public` (→ the render's public directory) symlinked.
+ * Remotion's server refuses a file that is itself a symlink, not one reached
+ * through a symlinked folder.
+ */
+const serveDir = async (bundleDir: string, publicDir: string) => {
+  const dir = await mkdtemp(join(tmpdir(), 'docengine-render-serve-'));
+  for (const entry of await readdir(bundleDir, { withFileTypes: true })) {
+    if (entry.name === 'public') continue;
+    const from = join(bundleDir, entry.name);
+    const to = join(dir, entry.name);
+    if (entry.isDirectory()) await symlink(from, to);
+    else await link(from, to).catch(() => copyFile(from, to));
+  }
+  await symlink(resolve(publicDir), join(dir, 'public'));
+  return dir;
+};
+
+const resolveBrowser = async (explicit: string | undefined) => {
+  const path = explicit ?? process.env.REMOTION_BROWSER_EXECUTABLE ?? null;
+  if (!path) await ensureBrowser();
+  return path;
+};
+
+export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): Promise<RenderVideoResult> => {
+  const spec = RenderSpec.parse(input);
+  opts.signal?.throwIfAborted();
+  const t0 = Date.now();
+  const reused = bundled !== null;
+  const bundleDir = await getBundle();
+  const bundleMs = reused ? 0 : Date.now() - t0;
+  opts.signal?.throwIfAborted();
+  const serveUrl = opts.publicDir ? await serveDir(bundleDir, opts.publicDir) : bundleDir;
+  const { cancelSignal, cancel } = makeCancelSignal();
+  const onAbort = () => cancel();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const browserExecutable = await resolveBrowser(opts.browserExecutable);
+    const chromiumOptions = { gl: 'swangle' as const };
+    const inputProps = spec as unknown as Record<string, unknown>;
+    const composition = await selectComposition({ serveUrl, id: EPISODE_COMPOSITION_ID, inputProps, browserExecutable, chromiumOptions, timeoutInMilliseconds: TIMEOUT_MS, logLevel: 'error' });
+    await mkdir(dirname(resolve(opts.outFile)), { recursive: true });
+    const t1 = Date.now();
+    await renderMedia({
+      composition,
+      serveUrl,
+      inputProps,
+      codec: 'h264',
+      crf: 18,
+      pixelFormat: 'yuv420p',
+      colorSpace: 'bt709',
+      imageFormat: 'jpeg',
+      jpegQuality: 92,
+      muted: true,
+      enforceAudioTrack: false,
+      outputLocation: opts.outFile,
+      overwrite: true,
+      browserExecutable,
+      chromiumOptions,
+      concurrency: opts.concurrency ?? availableParallelism(),
+      timeoutInMilliseconds: TIMEOUT_MS,
+      cancelSignal,
+      logLevel: 'error',
+      onProgress: (p) =>
+        opts.onProgress?.({ renderedFrames: p.renderedFrames, encodedFrames: p.encodedFrames, totalFrames: composition.durationInFrames, progress: p.progress }),
+    });
+    const renderMs = Date.now() - t1;
+    const frames = composition.durationInFrames;
+    return { outFile: opts.outFile, width: composition.width, height: composition.height, frames, bundleMs, renderMs, framesPerSecond: +(frames / Math.max(0.001, renderMs / 1000)).toFixed(2) };
+  } catch (err) {
+    if (opts.signal?.aborted) throw opts.signal.reason;
+    throw err;
+  } finally {
+    opts.signal?.removeEventListener('abort', onAbort);
+    if (serveUrl !== bundleDir) await rm(serveUrl, { recursive: true, force: true });
+  }
+};
