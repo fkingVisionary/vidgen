@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RenderAsset, RenderScene, RenderSpec } from './render-spec.ts';
+import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RenderAsset, RenderScene, RenderSpec, RenderStageParams, stageIssues } from './render-spec.ts';
 
 type SceneInput = Record<string, unknown>;
 
@@ -54,7 +54,8 @@ describe('RenderSpec', () => {
         params: { kind: 'line', title: 'Price', series: { label: 'Bulb', points: [{ x: '1634', y: 1 }, { x: '1637', y: 9 }] }, illustrative: true, label: 'Illustrative shape, not data' },
       },
       { ...motion('timeline', 4000, 5000), template: 'timeline', params: { events: [{ date: '1636', label: 'Boom' }] } },
-      motion('motion', 5000, 6000, { transitionIn: 'dip', params: { kind: 'kinetic', text: 'worth more than a house' } }),
+      motion('motion', 5000, 5500, { transitionIn: 'dip', params: { kind: 'kinetic', text: 'worth more than a house' } }),
+      { ...motion('stage', 5500, 6000), template: 'stage', params: stageParams() },
     ];
     const captions = { style: 'subtitle', words: [{ text: 'Hello', startMs: 0, endMs: 300 }, { text: 'world.', startMs: 300, endMs: 700 }] };
     expect(issues(spec(scenes, { captions, audio: { narration: 'narration.mp3' } }))).toEqual([]);
@@ -120,6 +121,109 @@ describe('RenderSpec', () => {
     });
     expect(RenderScene.safeParse(painted(0.035)).success).toBe(true);
     expect(RenderScene.safeParse(painted(0.05)).success).toBe(false);
+  });
+});
+
+const stageParams = (extra: Record<string, unknown> = {}) => ({
+  set: { background: 'toon/bg-tavern.png', colour: '#f2d9a6', pattern: 'none' },
+  actors: [
+    {
+      id: 'merchant',
+      poses: [{ atMs: 0, sprite: 'toon/m1.png' }, { atMs: 300, sprite: 'toon/m1-point.png' }],
+      x: 0.3,
+      y: 0.93,
+      height: 0.52,
+      enter: { atMs: 0, from: 'left' },
+      exit: { atMs: 450, to: 'right' },
+      flip: true,
+      hops: [200],
+      talk: [[100, 250], [300, 400]],
+      zIndex: 1,
+      label: 'A merchant',
+    },
+  ],
+  props: [
+    { id: 'bulb', sprite: 'toon/bulb.png', height: 0.25, keys: [{ atMs: 0, x: 0.5, y: -0.2, rotation: -40 }, { atMs: 400, x: 0.5, y: 0.65 }], arc: 0, landing: 'bounce', zIndex: 2, attachTo: 'plank' },
+  ],
+  pops: [{ atMs: 100, untilMs: 400, x: 0.7, y: 0.3, text: '?!', size: 110, colour: '#ffd447', rotation: -8 }],
+  shapes: [
+    { id: 'plank', kind: 'rect', x: 0.5, y: 0.76, w: 0.68, h: 0.03, fill: '#8a5a2b', atMs: 100, rotationKeys: [{ atMs: 300, rotation: -9, ease: 'snap' }], zIndex: 0 },
+    { id: 'thought', kind: 'bubble', x: 0.75, y: 0.25, w: 0.24, h: 0.33, fill: '#ffffff', tail: { x: 0.6, y: 0.5 }, atMs: 0, rotationKeys: [], zIndex: 3 },
+  ],
+  camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }, { atMs: 300, zoom: 1.25, x: 0.1, y: -0.05, ease: 'smooth' }] },
+  effects: [{ kind: 'snow', intensity: 0.5, variant: 'cartoon' }],
+  ...extra,
+});
+
+describe('stage template', () => {
+  const stage = (params: unknown, endMs = 500) => ({ ...motion('s', 0, endMs), template: 'stage', params });
+  const sceneIssues = (params: unknown, endMs?: number) => {
+    const r = RenderScene.safeParse(stage(params, endMs));
+    return r.success ? [] : r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+  };
+
+  it('accepts a full choreography, a bare set and the cartoon look', () => {
+    expect(sceneIssues(stageParams())).toEqual([]);
+    expect(sceneIssues({ set: { colour: '#f6e3b4', pattern: 'sunburst' }, actors: [], props: [], pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [] })).toEqual([]);
+    expect(issues(spec([{ ...stage(stageParams(), 6000) }], { style: CARTOON_RENDER_STYLE, captions: { style: 'bold', words: [{ text: 'Hi', startMs: 0, endMs: 200 }] } }))).toEqual([]);
+  });
+
+  it('keeps every time inside the scene', () => {
+    expect(sceneIssues(stageParams(), 420)).toEqual([
+      "params.actors.0.exit.atMs: 450 ms is after the scene's end (420 ms)",
+    ]);
+    const late = stageParams({ pops: [{ atMs: 100, untilMs: 900, x: 0.5, y: 0.5, text: '!', size: 100, colour: '#ffffff', rotation: 0 }] });
+    expect(sceneIssues(late)).toEqual(["params.pops.0.untilMs: 900 ms is after the scene's end (500 ms)"]);
+    const params = RenderStageParams.parse(stageParams());
+    expect(stageIssues(params, 500)).toEqual([]);
+    expect(stageIssues(params, 350).map((i) => i.path.join('.'))).toEqual(['actors.0.exit.atMs', 'actors.0.talk.1', 'props.0.keys.1.atMs', 'pops.0.untilMs']);
+  });
+
+  it('checks order, ids, references and ranges', () => {
+    const base = stageParams();
+    const actor = base.actors[0]!;
+    const bad = stageParams({
+      actors: [
+        { ...actor, poses: [{ atMs: 200, sprite: 'a.png' }, { atMs: 100, sprite: 'b.png' }], talk: [[300, 200]], exit: { atMs: 0, to: 'none' } },
+        { ...actor, id: 'bulb', hops: [300, 100] },
+      ],
+      props: [{ ...base.props[0]!, attachTo: 'nothing', keys: [{ atMs: 100, x: 0, y: 0 }, { atMs: 100, x: 1, y: 1 }] }],
+      shapes: [{ ...base.shapes[0]!, kind: 'rect', tail: { x: 0, y: 0 }, untilMs: 50 }],
+      pops: [{ ...base.pops[0]!, untilMs: 50 }],
+    });
+    expect(sceneIssues(bad)).toEqual([
+      'params.actors.0.poses: Poses are out of time order',
+      'params.actors.0.talk.0: A talk range ends before it starts',
+      'params.actors.0.exit.atMs: The actor exits before it enters',
+      'params.actors.1.hops: Hops are out of time order',
+      'params.props.0.id: Duplicate stage id "bulb"',
+      'params.props.0.keys: Prop keys are out of time order',
+      'params.shapes.0.untilMs: The shape is gone before it appears',
+      'params.shapes.0.tail: Only a bubble has a tail',
+      'params.props.0.attachTo: No shape "nothing" to attach to',
+      'params.pops.0.untilMs: The pop is gone before it appears',
+    ]);
+  });
+
+  it('bounds positions, sizes and the camera', () => {
+    const actor = stageParams().actors[0]!;
+    expect(sceneIssues(stageParams({ actors: [{ ...actor, x: 1.2 }] }))).toHaveLength(1);
+    expect(sceneIssues(stageParams({ actors: [{ ...actor, height: 0.01 }] }))).toHaveLength(1);
+    expect(sceneIssues(stageParams({ pops: [{ atMs: 0, x: 0.5, y: 0.5, text: '!', size: 900, colour: '#fff', rotation: 0 }] })).length).toBeGreaterThan(0);
+    const cam = (zoom: number, x: number) => stageParams({ camera: { keys: [{ atMs: 0, zoom, x, y: 0, ease: 'snap' }] } });
+    expect(sceneIssues(cam(1.25, 0.1))).toEqual([]);
+    expect(sceneIssues(cam(1, 0.05))[0]).toMatch(/at most 0\.000 off centre/);
+    expect(sceneIssues(cam(2, 0.3))[0]).toMatch(/at most 0\.250 off centre/);
+    expect(sceneIssues(cam(2.5, 0))).toHaveLength(1);
+  });
+});
+
+describe('spec version', () => {
+  it('reads version 1 specs and upgrades them; refuses unknown versions', () => {
+    const v1 = RenderSpec.parse(spec([motion('a', 0, 6000)], { version: 1 }));
+    expect(v1.version).toBe(RENDER_SPEC_VERSION);
+    expect(RENDER_SPEC_VERSION).toBe(2);
+    expect(RenderSpec.safeParse(spec([motion('a', 0, 6000)], { version: 3 })).success).toBe(false);
   });
 });
 

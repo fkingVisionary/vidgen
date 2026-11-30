@@ -15,9 +15,19 @@ import { ShotKey } from './storyboard.ts';
  * either scene; a scene never overlaps any scene but its neighbours.
  */
 
-export const RENDER_SPEC_VERSION = 1;
+/**
+ * Version history (a spec is stored with the render, so old versions must stay readable):
+ *  1 — painted, map, document, chart, timeline, motion; captions subtitle | shorts.
+ *  2 — adds the `stage` template (cut-out cartoon), the `bold` caption style and the
+ *      effect `variant` ('cartoon' flakes / flat glow). Purely additive: every v1 spec is
+ *      a valid v2 spec unchanged, so parsing accepts version 1 and upgrades it to 2 in
+ *      place (no field moves). A v1-only renderer must refuse version 2.
+ */
+export const RENDER_SPEC_VERSION = 2;
+/** Versions RenderSpec still parses (each is upgraded to RENDER_SPEC_VERSION). */
+export const RENDER_SPEC_READABLE_VERSIONS = [1, 2] as const;
 
-export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion'] as const;
+export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage'] as const;
 export type RenderTemplate = (typeof RENDER_TEMPLATES)[number];
 
 /** cut: hard; fade: cross-fade with an overlapping neighbour, else from/to black over transitionMs; dip: through black over transitionMs. */
@@ -30,7 +40,7 @@ export type RenderEffectKind = (typeof RENDER_EFFECT_KINDS)[number];
 export const RENDER_EASINGS = ['linear', 'in', 'out', 'inOut'] as const;
 export type RenderEasing = (typeof RENDER_EASINGS)[number];
 
-export const RENDER_CAPTION_STYLES = ['subtitle', 'shorts'] as const;
+export const RENDER_CAPTION_STYLES = ['subtitle', 'shorts', 'bold'] as const;
 export type RenderCaptionStyle = (typeof RENDER_CAPTION_STYLES)[number];
 
 export const RENDER_LIMITS = {
@@ -47,6 +57,23 @@ export const RENDER_LIMITS = {
   /** Depth-parallax amplitude in UV: larger tears near edges. */
   maxParallax: 0.035,
   maxZoom: 2,
+  /** Stage template; "design px" are 1/1080 of the frame's short side. */
+  stage: {
+    maxActors: 12,
+    maxProps: 24,
+    maxPops: 40,
+    maxShapes: 24,
+    maxPoses: 40,
+    maxKeys: 40,
+    /** Actors stand inside the frame (x) and at most half their frame below it (y, feet). */
+    actorY: { min: 0.05, max: 1.5 },
+    actorHeight: { min: 0.05, max: 1.5 },
+    /** Props and pops may start or end outside the frame (thrown in, dropped from above), not far. */
+    offFrame: 0.5,
+    maxArcPx: 1080,
+    popSize: { min: 16, max: 400 },
+    maxStrokePx: 40,
+  },
 } as const;
 
 // ── Primitives ───────────────────────────────────────────────────────────────
@@ -124,6 +151,24 @@ export const DEFAULT_RENDER_STYLE: RenderStylePack = {
   vignette: 0.6,
 };
 
+/** The cut-out cartoon look (Revision 1 default): flat colours, no grade or grain, a warm yellow accent for the bold captions. */
+export const CARTOON_RENDER_STYLE: RenderStylePack = {
+  name: 'Cut-out cartoon',
+  palette: {
+    background: '#000000',
+    surface: '#3a2a1c',
+    paper: '#f3e3bf',
+    ink: '#111111',
+    text: '#ffffff',
+    muted: '#c9b48a',
+    accent: '#ffd447',
+    highlight: '#e23b3b',
+  },
+  fonts: { display: '"DejaVu Sans", Arial, sans-serif', body: '"DejaVu Sans", Arial, sans-serif', caption: '"DejaVu Sans", Arial, sans-serif' },
+  grain: 0,
+  vignette: 0,
+};
+
 // ── Template params ──────────────────────────────────────────────────────────
 
 const CameraPose = z.object({
@@ -133,11 +178,17 @@ const CameraPose = z.object({
   zoom: z.number().min(1).max(RENDER_LIMITS.maxZoom),
 });
 
+/** soft: the painted look (blurred particles, soft-light glow); cartoon: flat outlined flakes, a flat screen glow. Only snow and candle differ. */
+export const RENDER_EFFECT_VARIANTS = ['soft', 'cartoon'] as const;
+export type RenderEffectVariant = (typeof RENDER_EFFECT_VARIANTS)[number];
+
 export const RenderEffect = z.object({
   kind: z.enum(RENDER_EFFECT_KINDS),
   intensity: Unit,
   /** Light source for candle, waterline (y) for water; ignored by the rest. */
   position: RenderPoint.optional(),
+  /** Default soft. */
+  variant: z.enum(RENDER_EFFECT_VARIANTS).optional(),
 });
 export type RenderEffect = z.infer<typeof RenderEffect>;
 
@@ -225,6 +276,269 @@ export const RenderMotionParams = z.object({
 });
 export type RenderMotionParams = z.infer<typeof RenderMotionParams>;
 
+// ── Stage (cut-out cartoon) ──────────────────────────────────────────────────
+//
+// A set, actors (sprite poses on a timeline), props on keyframed paths, comic
+// text pops, simple shapes and a camera. Every time is ms from the scene's
+// start and lies inside the scene; positions are 0..1 of the frame (x of the
+// width, y of the height); "px" sizes are design pixels (1/1080 of the frame's
+// short side, so 1 px at 1920×1080).
+// The renderer adds the acting (springy entrances, idle bob, talk wobble,
+// pose-swap squash, hops, landings) — the spec only says what and when.
+
+export const STAGE_SIDES = ['left', 'right', 'bottom', 'top', 'none'] as const;
+export type StageSide = (typeof STAGE_SIDES)[number];
+
+/** snap: a quick punch/pan that arrives on the key's time; smooth: eases over the whole span from the previous key. */
+export const STAGE_CAMERA_EASES = ['snap', 'smooth'] as const;
+export type StageCameraEase = (typeof STAGE_CAMERA_EASES)[number];
+
+export const STAGE_SHAPE_KINDS = ['rect', 'ellipse', 'line', 'bubble'] as const;
+export type StageShapeKind = (typeof STAGE_SHAPE_KINDS)[number];
+
+const L = RENDER_LIMITS.stage;
+const StageId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'letters, digits, "-" or "_"');
+/** A coordinate that may lie a little outside the frame (things fly in and out). */
+const OffFrame = z.number().min(-L.offFrame).max(1 + L.offFrame);
+const Degrees = z.number().min(-3600).max(3600);
+const Z = z.number().int().min(-100).max(100);
+
+export const StageSet = z.object({
+  /** A background image, cover-fitted to the frame. */
+  background: RenderAsset.optional(),
+  /** Behind the image, or the whole set without one. */
+  colour: Colour,
+  /** sunburst: slowly turning rays in two tones of `colour` (title beats, reveals). Drawn when there is no background. */
+  pattern: z.enum(['sunburst', 'none']).optional(),
+});
+export type StageSet = z.infer<typeof StageSet>;
+
+export const StagePose = z.object({ atMs: Ms, sprite: RenderAsset });
+export type StagePose = z.infer<typeof StagePose>;
+
+export const StageActor = z.object({
+  id: StageId,
+  /** Pose timeline: the first pose holds until the second's time, and so on (the first holds from the scene start whatever its time). */
+  poses: z.array(StagePose).min(1).max(L.maxPoses),
+  /** Bottom-centre (feet) of the sprite, 0..1 of the frame. */
+  x: Unit,
+  y: z.number().min(L.actorY.min).max(L.actorY.max),
+  /** Sprite height as a fraction of the frame height. */
+  height: z.number().min(L.actorHeight.min).max(L.actorHeight.max),
+  /** Springs in from that side of the frame at atMs (none: pops in where it stands); not on screen before. */
+  enter: z.object({ atMs: Ms, from: z.enum(STAGE_SIDES) }),
+  /** Leaves towards that side (none: shrinks away); gone after. */
+  exit: z.object({ atMs: Ms, to: z.enum(STAGE_SIDES) }).optional(),
+  /** Mirror the sprite (face the other way). */
+  flip: z.boolean().optional(),
+  /** Times of little jumps (≈ 350 ms each). */
+  hops: z.array(Ms).max(L.maxKeys),
+  /** [startMs, endMs] ranges of speaking: a faster bob and wobble. */
+  talk: z.array(z.tuple([Ms, Ms])).max(L.maxKeys),
+  zIndex: Z,
+  /** A name tag over the head — how a real person appears as a generic figure (R2). */
+  label: Text(60).optional(),
+});
+export type StageActor = z.infer<typeof StageActor>;
+
+export const StagePropKey = z.object({
+  atMs: Ms,
+  /** Centre of the sprite, 0..1 of the frame (may lie outside: thrown in, dropped from above). */
+  x: OffFrame,
+  y: OffFrame,
+  /** Degrees, default 0. */
+  rotation: Degrees.optional(),
+  /** Default 1. */
+  scale: z.number().min(0).max(4).optional(),
+});
+export type StagePropKey = z.infer<typeof StagePropKey>;
+
+export const StageProp = z.object({
+  id: StageId,
+  sprite: RenderAsset,
+  /** Sprite height as a fraction of the frame height (before the key's scale). */
+  height: z.number().min(0.02).max(1.5),
+  /** Path keys in time order: hidden before the first, holds the last. */
+  keys: z.array(StagePropKey).min(1).max(L.maxKeys),
+  /** Height of the hop over each moving segment, design px (0: a straight move). */
+  arc: z.number().min(0).max(L.maxArcPx),
+  /** bounce: a falling ease into each arrival, then a squash and two decaying rebounds. */
+  landing: z.enum(['bounce', 'none']).optional(),
+  zIndex: Z,
+  /** A shape this prop rides on: its keys are turned with the shape about the shape's centre (a load on a seesaw plank). */
+  attachTo: StageId.optional(),
+});
+export type StageProp = z.infer<typeof StageProp>;
+
+export const StagePop = z.object({
+  atMs: Ms,
+  /** Gone after (default: the scene end). */
+  untilMs: Ms.optional(),
+  /** Centre, 0..1 of the frame. */
+  x: Unit,
+  y: Unit,
+  text: Text(60),
+  /** Font size, design px. */
+  size: z.number().min(L.popSize.min).max(L.popSize.max),
+  colour: Colour,
+  /** Degrees. */
+  rotation: z.number().min(-45).max(45),
+});
+export type StagePop = z.infer<typeof StagePop>;
+
+export const StageRotationKey = z.object({ atMs: Ms, rotation: Degrees, ease: z.enum(STAGE_CAMERA_EASES) });
+export type StageRotationKey = z.infer<typeof StageRotationKey>;
+
+/**
+ * A flat shape with a black outline: rect (a plank, a ground cut-away),
+ * ellipse, line (horizontal through the centre, w long; h unused), bubble
+ * (a thought bubble: an ellipse with small circles trailing to `tail`).
+ * Turns about its centre by rotationKeys (none: level).
+ */
+export const StageShape = z.object({
+  id: StageId,
+  kind: z.enum(STAGE_SHAPE_KINDS),
+  /** Centre, 0..1 of the frame (may lie a little outside). */
+  x: OffFrame,
+  y: OffFrame,
+  /** Size, fractions of the frame's width and height. */
+  w: z.number().min(0).max(2),
+  h: z.number().min(0).max(2),
+  /** Default: none (a bubble: white). */
+  fill: Colour.optional(),
+  /** Outline colour (default near-black); no outline with strokeWidth 0. A line's colour. */
+  stroke: Colour.optional(),
+  /** Design px, default 6 (a line's thickness). */
+  strokeWidth: z.number().min(0).max(L.maxStrokePx).optional(),
+  /** Bubble only: where its trail of small circles points. */
+  tail: z.object({ x: OffFrame, y: OffFrame }).optional(),
+  /** Appears at atMs (a springy pop when after 0), gone after untilMs. */
+  atMs: Ms,
+  untilMs: Ms.optional(),
+  rotationKeys: z.array(StageRotationKey).max(L.maxKeys),
+  zIndex: Z,
+});
+export type StageShape = z.infer<typeof StageShape>;
+
+/** Where the camera looks: zoom ≥ 1 about the view centre (0.5 + x, 0.5 + y) of the set; it never shows past the set's edge. */
+export const StageCameraKey = z.object({
+  atMs: Ms,
+  zoom: z.number().min(1).max(RENDER_LIMITS.maxZoom),
+  x: z.number().min(-0.5).max(0.5),
+  y: z.number().min(-0.5).max(0.5),
+  /** How the camera arrives at this key from the previous one (ignored on the first). */
+  ease: z.enum(STAGE_CAMERA_EASES),
+});
+export type StageCameraKey = z.infer<typeof StageCameraKey>;
+
+const StageParamsObject = z.object({
+  set: StageSet,
+  actors: z.array(StageActor).max(L.maxActors),
+  props: z.array(StageProp).max(L.maxProps),
+  pops: z.array(StagePop).max(L.maxPops),
+  shapes: z.array(StageShape).max(L.maxShapes),
+  /** One key: a still camera (no drift — any motion is the actors'). */
+  camera: z.object({ keys: z.array(StageCameraKey).min(1).max(L.maxKeys) }),
+  effects: z.array(RenderEffect).max(6),
+  /** On-screen label such as a fiction label. */
+  label: Text(120).optional(),
+});
+
+/** A problem in a stage's choreography, its path relative to the params. */
+export interface StageIssue {
+  path: (string | number)[];
+  message: string;
+}
+
+const ascending = (times: readonly number[], strict: boolean) => times.every((t, i) => i === 0 || (strict ? t > times[i - 1]! : t >= times[i - 1]!));
+
+/** The checks that need no scene length: ids, order, references, the camera's edges. */
+const stageShapeIssues = (p: z.infer<typeof StageParamsObject>): StageIssue[] => {
+  const out: StageIssue[] = [];
+  const ids = new Map<string, string>();
+  const claim = (id: string, path: (string | number)[]) => {
+    if (ids.has(id)) out.push({ path, message: `Duplicate stage id "${id}"` });
+    ids.set(id, path[0] as string);
+  };
+  p.actors.forEach((a, i) => {
+    claim(a.id, ['actors', i, 'id']);
+    if (!ascending(a.poses.map((x) => x.atMs), true)) out.push({ path: ['actors', i, 'poses'], message: 'Poses are out of time order' });
+    if (!ascending(a.hops, true)) out.push({ path: ['actors', i, 'hops'], message: 'Hops are out of time order' });
+    a.talk.forEach(([s, e], k) => {
+      if (e <= s) out.push({ path: ['actors', i, 'talk', k], message: 'A talk range ends before it starts' });
+      const prev = a.talk[k - 1];
+      if (prev && s < prev[1]) out.push({ path: ['actors', i, 'talk', k], message: 'Talk ranges overlap or are out of order' });
+    });
+    if (a.exit && a.exit.atMs <= a.enter.atMs) out.push({ path: ['actors', i, 'exit', 'atMs'], message: 'The actor exits before it enters' });
+  });
+  p.props.forEach((pr, i) => {
+    claim(pr.id, ['props', i, 'id']);
+    if (!ascending(pr.keys.map((k) => k.atMs), true)) out.push({ path: ['props', i, 'keys'], message: 'Prop keys are out of time order' });
+  });
+  p.shapes.forEach((s, i) => {
+    claim(s.id, ['shapes', i, 'id']);
+    if (!ascending(s.rotationKeys.map((k) => k.atMs), true)) out.push({ path: ['shapes', i, 'rotationKeys'], message: 'Rotation keys are out of time order' });
+    if (s.untilMs !== undefined && s.untilMs <= s.atMs) out.push({ path: ['shapes', i, 'untilMs'], message: 'The shape is gone before it appears' });
+    if (s.tail && s.kind !== 'bubble') out.push({ path: ['shapes', i, 'tail'], message: 'Only a bubble has a tail' });
+  });
+  p.props.forEach((pr, i) => {
+    if (pr.attachTo === undefined) return;
+    if (!p.shapes.some((s) => s.id === pr.attachTo)) out.push({ path: ['props', i, 'attachTo'], message: `No shape "${pr.attachTo}" to attach to` });
+  });
+  p.pops.forEach((pop, i) => {
+    if (pop.untilMs !== undefined && pop.untilMs <= pop.atMs) out.push({ path: ['pops', i, 'untilMs'], message: 'The pop is gone before it appears' });
+  });
+  const keys = p.camera.keys;
+  if (!ascending(keys.map((k) => k.atMs), true)) out.push({ path: ['camera', 'keys'], message: 'Camera keys are out of time order' });
+  keys.forEach((k, i) => {
+    const room = 0.5 - 0.5 / k.zoom + 1e-6;
+    if (Math.abs(k.x) > room || Math.abs(k.y) > room) {
+      out.push({ path: ['camera', 'keys', i], message: `At zoom ${k.zoom} the camera can look at most ${(room - 1e-6).toFixed(3)} off centre (it would show past the set)` });
+    }
+  });
+  return out;
+};
+
+/** Every time of a stage, with its path (for the scene-length check). */
+const stageTimes = (p: z.infer<typeof StageParamsObject>): [number, (string | number)[]][] => [
+  ...p.actors.flatMap((a, i): [number, (string | number)[]][] => [
+    ...a.poses.map((x, k): [number, (string | number)[]] => [x.atMs, ['actors', i, 'poses', k, 'atMs']]),
+    [a.enter.atMs, ['actors', i, 'enter', 'atMs']],
+    ...(a.exit ? [[a.exit.atMs, ['actors', i, 'exit', 'atMs']] as [number, (string | number)[]]] : []),
+    ...a.hops.map((t, k): [number, (string | number)[]] => [t, ['actors', i, 'hops', k]]),
+    ...a.talk.map(([, e], k): [number, (string | number)[]] => [e, ['actors', i, 'talk', k]]),
+  ]),
+  ...p.props.flatMap((pr, i) => pr.keys.map((k, j): [number, (string | number)[]] => [k.atMs, ['props', i, 'keys', j, 'atMs']])),
+  ...p.pops.flatMap((pop, i): [number, (string | number)[]][] => [
+    [pop.atMs, ['pops', i, 'atMs']],
+    ...(pop.untilMs !== undefined ? [[pop.untilMs, ['pops', i, 'untilMs']] as [number, (string | number)[]]] : []),
+  ]),
+  ...p.shapes.flatMap((s, i): [number, (string | number)[]][] => [
+    [s.atMs, ['shapes', i, 'atMs']],
+    ...(s.untilMs !== undefined ? [[s.untilMs, ['shapes', i, 'untilMs']] as [number, (string | number)[]]] : []),
+    ...s.rotationKeys.map((k, j): [number, (string | number)[]] => [k.atMs, ['shapes', i, 'rotationKeys', j, 'atMs']]),
+  ]),
+  ...p.camera.keys.map((k, i): [number, (string | number)[]] => [k.atMs, ['camera', 'keys', i, 'atMs']]),
+];
+
+const stageTimeIssues = (p: z.infer<typeof StageParamsObject>, sceneMs: number): StageIssue[] =>
+  stageTimes(p)
+    .filter(([t]) => t > sceneMs)
+    .map(([t, path]) => ({ path, message: `${t} ms is after the scene's end (${sceneMs} ms)` }));
+
+/** Choreography for a cut-out cartoon scene (see the section comment). */
+export const RenderStageParams = StageParamsObject.superRefine((p, ctx) => {
+  for (const i of stageShapeIssues(p)) ctx.addIssue({ code: 'custom', path: i.path, message: i.message });
+});
+export type RenderStageParams = z.infer<typeof RenderStageParams>;
+
+/**
+ * Every issue of a stage scene of the given length (ms): the shape checks
+ * plus "every time lies inside the scene". The scene schema runs this; a
+ * planner can call it on a draft to decide whether to fall back.
+ */
+export const stageIssues = (params: RenderStageParams, sceneMs: number): StageIssue[] => [...stageShapeIssues(params), ...stageTimeIssues(params, sceneMs)];
+
 // ── Scenes ───────────────────────────────────────────────────────────────────
 
 const SceneBase = z.object({
@@ -244,6 +558,10 @@ export const RenderScene = z.discriminatedUnion('template', [
   SceneBase.extend({ template: z.literal('chart'), params: RenderChartParams }),
   SceneBase.extend({ template: z.literal('timeline'), params: RenderTimelineParams }),
   SceneBase.extend({ template: z.literal('motion'), params: RenderMotionParams }),
+  SceneBase.extend({ template: z.literal('stage'), params: RenderStageParams }).superRefine((s, ctx) => {
+    // Shape issues are already reported by the params schema; here only the scene-length ones.
+    for (const i of stageTimeIssues(s.params, s.endMs - s.startMs)) ctx.addIssue({ code: 'custom', path: ['params', ...i.path], message: i.message });
+  }),
 ]);
 export type RenderScene = z.infer<typeof RenderScene>;
 
@@ -253,7 +571,10 @@ export type RenderScene = z.infer<typeof RenderScene>;
 export const RenderCaptionWord = z.object({ text: Text(80), startMs: Ms, endMs: Ms });
 export type RenderCaptionWord = z.infer<typeof RenderCaptionWord>;
 
-/** subtitle: ≤ 2 lines, current word highlighted (16:9); shorts: a few big words, the current one pops (9:16). */
+/**
+ * subtitle: ≤ 2 lines in a box, current word highlighted (16:9); shorts: a few big words, the current one pops (9:16);
+ * bold: one line of heavy white words with a thick black outline, the words spoken so far in the accent colour (the cartoon look).
+ */
 export const RenderCaptions = z.object({
   words: z.array(RenderCaptionWord).max(100_000),
   style: z.enum(RENDER_CAPTION_STYLES),
@@ -270,7 +591,8 @@ const isAspect = (w: number, h: number) => w * 9 === h * 16 || w * 16 === h * 9;
 
 export const RenderSpec = z
   .object({
-    version: z.literal(RENDER_SPEC_VERSION),
+    /** Older readable versions are upgraded on parse (see RENDER_SPEC_VERSION). */
+    version: z.union([z.literal(1), z.literal(RENDER_SPEC_VERSION)]).transform((): typeof RENDER_SPEC_VERSION => RENDER_SPEC_VERSION),
     fps: z.literal(RENDER_LIMITS.fps),
     width: z.number().int().min(RENDER_LIMITS.minSide).max(RENDER_LIMITS.maxSide),
     height: z.number().int().min(RENDER_LIMITS.minSide).max(RENDER_LIMITS.maxSide),

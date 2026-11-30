@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { seedAnimationLibrary } from '@docengine/animation/seed';
 import { createDatabase } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { seedDemoProject } from './demo.ts';
@@ -24,6 +25,8 @@ async function main() {
         ? `Seeded demo project "Tulip Mania" (${result.projectId})`
         : `Demo project already exists (${result.projectId}); left unchanged`,
     );
+    const library = await seedAnimationLibrary(db);
+    console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
   } finally {
     await db.$disconnect();
   }

@@ -19,6 +19,42 @@ const PARTICLES: Record<ParticleKind, { base: number; per: number; colour: strin
 
 const wrap = (v: number, span: number) => ((v % span) + span) % span;
 
+/** Cartoon snow: flat white flakes with a thin dark outline, no blur (the stage look). */
+const CartoonSnow: FC<{ intensity: number; seed: string }> = ({ intensity, seed }) => {
+  const f = useCurrentFrame();
+  const { width, height, u } = useTheme();
+  const n = Math.round((30 + 120 * intensity) * ((width * height) / (1920 * 1080)) ** 0.5);
+  const spanX = width + 40 * u;
+  const spanY = height + 40 * u;
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+      {Array.from({ length: n }, (_, i) => {
+        const r = (k: string) => random(`${seed}:csnow:${k}:${i}`);
+        const size = (7 + r('s') * 5) * u;
+        const x = wrap(r('x') * spanX + Math.sin(f / 30 + i) * 20 * u, spanX) - 20 * u;
+        const y = wrap(r('y') * spanY + f * (1.5 + r('v') * 2) * u, spanY) - 20 * u;
+        return (
+          <div
+            key={i}
+            style={{ position: 'absolute', left: x, top: y, width: size, height: size, borderRadius: size, background: '#ffffff', border: `${Math.max(1, 2 * u)}px solid rgba(17,17,17,0.27)`, boxSizing: 'border-box' }}
+          />
+        );
+      })}
+    </AbsoluteFill>
+  );
+};
+
+/** Cartoon candlelight: a flat warm glow added on top (screen), never darkening the set. */
+const CartoonGlow: FC<{ intensity: number; x: number; y: number }> = ({ intensity, x, y }) => {
+  const f = useCurrentFrame();
+  const o = (0.25 + 0.1 * Math.sin(f / 2.7) + 0.06 * Math.sin(f / 1.3)) * (0.5 + intensity);
+  return (
+    <AbsoluteFill
+      style={{ pointerEvents: 'none', mixBlendMode: 'screen', background: `radial-gradient(circle at ${x * 100}% ${y * 100}%, rgba(255,200,120,${+o.toFixed(4)}), rgba(0,0,0,0) 45%)` }}
+    />
+  );
+};
+
 const Particles: FC<{ kind: ParticleKind; intensity: number; seed: string }> = ({ kind, intensity, seed }) => {
   const f = useCurrentFrame();
   const { width, height, u } = useTheme();
@@ -150,9 +186,11 @@ const Water: FC<{ intensity: number; waterline: number; seed: string }> = ({ int
 
 export const Effect: FC<{ effect: RenderEffect; seed: string }> = ({ effect, seed }) => {
   const { kind, intensity, position } = effect;
+  const cartoon = effect.variant === 'cartoon';
   switch (kind) {
-    case 'dust':
     case 'snow':
+      return cartoon ? <CartoonSnow intensity={intensity} seed={seed} /> : <Particles kind={kind} intensity={intensity} seed={seed} />;
+    case 'dust':
     case 'embers':
       return <Particles kind={kind} intensity={intensity} seed={seed} />;
     case 'rain':
@@ -161,6 +199,7 @@ export const Effect: FC<{ effect: RenderEffect; seed: string }> = ({ effect, see
     case 'smoke':
       return <Haze kind={kind} intensity={intensity} seed={seed} />;
     case 'candle':
+      if (cartoon) return <CartoonGlow intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} />;
       return <Candle intensity={intensity} x={position?.x ?? 0.5} y={position?.y ?? 0.45} seed={seed} />;
     case 'water':
       return <Water intensity={intensity} waterline={position?.y ?? 0.62} seed={seed} />;

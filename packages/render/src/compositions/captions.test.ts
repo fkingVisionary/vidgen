@@ -39,6 +39,12 @@ describe('captions', () => {
     expect(texts(cues)).toEqual(['Tulips were worth', 'more than houses.', 'Then the market', 'collapsed']);
   });
 
+  it('cuts bold captions into single lines of at most 34 characters', () => {
+    const cues = buildCaptionCues(words('In the winter of 1636, a single tulip bulb could cost more than a house. Merchants traded paper.'), 'bold');
+    expect(texts(cues)).toEqual(['In the winter of 1636,', 'a single tulip bulb could cost', 'more than a house.', 'Merchants traded paper.']);
+    for (const c of cues) expect(captionLines(c.words, 34)).toHaveLength(1);
+  });
+
   it('holds a cue briefly but never over the next one', () => {
     const cues = buildCaptionCues(words('One. Two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen', { 0: 2000 }), 'subtitle');
     expect(cues[0]).toMatchObject({ startMs: 0, endMs: 850 });

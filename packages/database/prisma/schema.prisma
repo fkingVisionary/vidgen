@@ -521,6 +521,64 @@ enum ShotClaimRole {
   PERIOD_BASIS
 }
 
+/// Animation Engine (Revision 1 R5): a channel's life.
+enum ChannelStatus {
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+/// A review note's life: open until it becomes a guide rule or is dismissed.
+enum ReviewNoteStatus {
+  OPEN
+  RULED
+  DISMISSED
+}
+
+/// What a cast character stands for (REAL_LABELLED: a real person, never a likeness — a generic figure labelled by name).
+enum CastBasis {
+  FICTION
+  RECONSTRUCTION
+  GENERIC
+  REAL_LABELLED
+}
+
+/// Review state of a cast library item (characters, poses, props, sets).
+enum CastAssetStatus {
+  DRAFT
+  APPROVED
+  RETIRED
+}
+
+/// Where a library music track comes from.
+enum MusicSource {
+  YOUTUBE_AUDIO_LIBRARY
+  EMPORIUM
+  ELEVENLABS
+  OTHER
+}
+
+/// The tone vocabulary tracks are tagged with and channel tone profiles are written in (lower case, as in core).
+enum MusicTone {
+  serious
+  curious
+  dramatic
+  tense
+  melancholy
+  wonder
+  playful
+  novelty
+  uplifting
+  dark
+}
+
+/// Content-ID state of a library track.
+enum MusicClaimStatus {
+  NONE
+  CLAIMED
+  CLEARED
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Project spine
 // ─────────────────────────────────────────────────────────────────────────────
@@ -549,9 +607,13 @@ model Project {
   /// Planning estimate for the whole episode. Actual cost is summed from provider_calls.
   estimatedCostUsd Decimal?       @map("estimated_cost_usd") @db.Decimal(14, 6)
   metadata         Json           @default("{}")
+  /// The channel the episode is made for (its style guide, cast and music profile); null: none yet.
+  channelId        String?        @map("channel_id") @db.Uuid
   createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  channel              Channel?             @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  reviewNotes          ReviewNote[]
   languageVersions     LanguageVersion[]
   jobs                 Job[]
   approvals            Approval[]
@@ -579,6 +641,7 @@ model Project {
   qaReports            QaReport[]
 
   @@index([status])
+  @@index([channelId])
   @@map("projects")
 }
 
@@ -765,9 +828,13 @@ model ProviderCall {
 /// Any stored file: narration audio, images, clips, infographic renders, music, SFX,
 /// subtitles (SRT/VTT), final renders. Bytes live in object storage under `storage_key`.
 /// language_version_id = null means language-neutral (reusable across languages).
+/// project_id = null: a library asset (a channel's cast sprites and sets under channel_id, or the shared music
+/// library), reused by every project.
 model MediaAsset {
   id                String    @id @default(uuid(7)) @db.Uuid
-  projectId         String    @map("project_id") @db.Uuid
+  projectId         String?   @map("project_id") @db.Uuid
+  /// Library assets of a channel (cast sprites, sets); null for project assets and the shared music library.
+  channelId         String?   @map("channel_id") @db.Uuid
   languageVersionId String?   @map("language_version_id") @db.Uuid
   kind              AssetKind
   storageKey        String    @unique @map("storage_key")
@@ -783,7 +850,8 @@ model MediaAsset {
   metadata          Json      @default("{}")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project          Project?         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  channel          Channel?         @relation(fields: [channelId], references: [id], onDelete: Restrict)
   languageVersion  LanguageVersion? @relation(fields: [languageVersionId], references: [id], onDelete: Cascade)
   narration        SceneNarration?
   voiceGeneration  VoiceGeneration?
@@ -792,8 +860,19 @@ model MediaAsset {
   producedBy       ProviderCall[]
   infographics     Infographic[]
   renderOutputs    Render[]
+  castBases        CastCharacter[]  @relation("CastCharacterBase")
+  castOriginals    CastCharacter[]  @relation("CastCharacterOriginal")
+  poseSprites      CastPose[]       @relation("CastPoseSprite")
+  poseOriginals    CastPose[]       @relation("CastPoseOriginal")
+  poseReferences   CastPose[]       @relation("CastPoseReference")
+  propSprites      CastProp[]       @relation("CastPropSprite")
+  propOriginals    CastProp[]       @relation("CastPropOriginal")
+  setImages        CastSet[]        @relation("CastSetImage")
+  setOriginals     CastSet[]        @relation("CastSetOriginal")
+  musicTrack       MusicTrack?
 
   @@index([projectId, kind])
+  @@index([channelId, kind])
   @@map("media_assets")
 }
 
@@ -2242,4 +2321,256 @@ model WritingExample {
   @@index([status])
   @@index([projectId])
   @@map("writing_examples")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Animation library (Animation Engine, Revision 1): channels, style guides,
+// review notes, the cast library and the music library
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A channel the engine makes videos for: its style guide (versioned), cast library and review notes.
+model Channel {
+  id        String        @id @default(uuid(7)) @db.Uuid
+  slug      String        @unique
+  name      String
+  niche     String?
+  status    ChannelStatus @default(ACTIVE)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  guides      ChannelStyleGuide[]
+  reviewNotes ReviewNote[]
+  projects    Project[]
+  characters  CastCharacter[]
+  props       CastProp[]
+  sets        CastSet[]
+  assets      MediaAsset[]
+
+  @@map("channels")
+}
+
+/// One version of a channel's style guide. Never edited once created: a new rule (or any change) is a new version, so
+/// every video and library item keeps the exact guide it was made with. The effective guide is the newest version.
+model ChannelStyleGuide {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  channelId    String   @map("channel_id") @db.Uuid
+  /// Per channel: 1, 2, 3…
+  version      Int
+  /// ChannelStylePack: name, prompt fragment, banned looks.
+  visualStyle  Json     @map("visual_style")
+  /// ChannelCaptionStyle.
+  captionStyle Json     @map("caption_style")
+  /// MusicToneProfile: allowed/banned tones, level rules, wall-to-wall.
+  musicTone    Json     @map("music_tone")
+  /// PacingRules.
+  pacing       Json
+  /// GuideRule[].
+  rules        Json     @default("[]")
+  /// Why this version was made ("seed", "rule music-… added from a review note").
+  note         String?
+  basedOnId    String?  @map("based_on_id") @db.Uuid
+  createdBy    String?  @map("created_by")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  channel     Channel             @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  basedOn     ChannelStyleGuide?  @relation("GuideBasedOn", fields: [basedOnId], references: [id], onDelete: SetNull)
+  derived     ChannelStyleGuide[] @relation("GuideBasedOn")
+  reviewNotes ReviewNote[]
+  characters  CastCharacter[]
+  props       CastProp[]
+  sets        CastSet[]
+
+  @@unique([channelId, version])
+  @@map("channel_style_guides")
+}
+
+/// A person's note on a render (or anything else): stored, then made a rule of the channel's guide or dismissed.
+model ReviewNote {
+  id         String           @id @default(uuid(7)) @db.Uuid
+  channelId  String           @map("channel_id") @db.Uuid
+  projectId  String?          @map("project_id") @db.Uuid
+  /// render | storyboard | cast | other.
+  targetKind String           @map("target_kind")
+  /// The render id, or another reference.
+  targetRef  String           @map("target_ref")
+  text       String
+  author     String
+  status     ReviewNoteStatus @default(OPEN)
+  /// The guide rule it became (status RULED).
+  ruleId     String?          @map("rule_id")
+  /// The guide version that rule was added in.
+  guideId    String?          @map("guide_id") @db.Uuid
+  resolvedBy String?          @map("resolved_by")
+  resolvedAt DateTime?        @map("resolved_at") @db.Timestamptz(3)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  channel Channel            @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  project Project?           @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  guide   ChannelStyleGuide? @relation(fields: [guideId], references: [id], onDelete: SetNull)
+
+  @@index([channelId, status])
+  @@map("review_notes")
+}
+
+/// A recurring character of a channel: a base sprite (keyed out of a plain white background) and poses.
+model CastCharacter {
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  channelId           String          @map("channel_id") @db.Uuid
+  /// Per channel, stable ("pieter", "the-notary").
+  key                 String
+  name                String
+  description         String
+  role                String
+  basis               CastBasis
+  /// How the character may be shown (REAL_LABELLED: never a likeness).
+  likenessRule        String          @map("likeness_rule")
+  /// Shown with its name on screen (always for REAL_LABELLED).
+  nameLabel           Boolean         @default(false) @map("name_label")
+  /// REAL_LABELLED: the generic figure drawn instead of a likeness.
+  genericFigure       String?         @map("generic_figure")
+  /// The guide version whose style pack the base was generated with.
+  styleGuideId        String          @map("style_guide_id") @db.Uuid
+  prompt              String
+  negativePrompt      String?         @map("negative_prompt")
+  seed                Int
+  /// The keyed base sprite (RGBA, trimmed) and the generated original.
+  baseAssetId         String          @map("base_asset_id") @db.Uuid
+  baseOriginalAssetId String          @map("base_original_asset_id") @db.Uuid
+  /// SpriteBox: where the sprite sat in the original.
+  bbox                Json
+  costUsd             Decimal?        @map("cost_usd") @db.Decimal(14, 6)
+  providerCallId      String?         @map("provider_call_id") @db.Uuid
+  status              CastAssetStatus @default(DRAFT)
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel           Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  styleGuide        ChannelStyleGuide @relation(fields: [styleGuideId], references: [id], onDelete: Restrict)
+  baseAsset         MediaAsset        @relation("CastCharacterBase", fields: [baseAssetId], references: [id], onDelete: Restrict)
+  baseOriginalAsset MediaAsset        @relation("CastCharacterOriginal", fields: [baseOriginalAssetId], references: [id], onDelete: Restrict)
+  poses             CastPose[]
+
+  @@unique([channelId, key])
+  @@map("cast_characters")
+}
+
+/// One pose of a character: a sprite generated with the base as reference image, keyed out.
+model CastPose {
+  id               String          @id @default(uuid(7)) @db.Uuid
+  characterId      String          @map("character_id") @db.Uuid
+  /// A core pose (CAST_POSE_KEYS) or a free-form one.
+  poseKey          String          @map("pose_key")
+  description      String
+  prompt           String
+  negativePrompt   String?         @map("negative_prompt")
+  seed             Int
+  spriteAssetId    String          @map("sprite_asset_id") @db.Uuid
+  originalAssetId  String          @map("original_asset_id") @db.Uuid
+  /// The image the pose was generated from (the character's original base).
+  referenceAssetId String?         @map("reference_asset_id") @db.Uuid
+  bbox             Json
+  costUsd          Decimal?        @map("cost_usd") @db.Decimal(14, 6)
+  providerCallId   String?         @map("provider_call_id") @db.Uuid
+  status           CastAssetStatus @default(DRAFT)
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  character      CastCharacter @relation(fields: [characterId], references: [id], onDelete: Cascade)
+  spriteAsset    MediaAsset    @relation("CastPoseSprite", fields: [spriteAssetId], references: [id], onDelete: Restrict)
+  originalAsset  MediaAsset    @relation("CastPoseOriginal", fields: [originalAssetId], references: [id], onDelete: Restrict)
+  referenceAsset MediaAsset?   @relation("CastPoseReference", fields: [referenceAssetId], references: [id], onDelete: SetNull)
+
+  @@unique([characterId, poseKey])
+  @@map("cast_poses")
+}
+
+/// A recurring prop of a channel: a sprite keyed out of a plain white background.
+model CastProp {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  channelId       String          @map("channel_id") @db.Uuid
+  key             String
+  name            String
+  description     String
+  styleGuideId    String          @map("style_guide_id") @db.Uuid
+  prompt          String
+  negativePrompt  String?         @map("negative_prompt")
+  seed            Int
+  spriteAssetId   String          @map("sprite_asset_id") @db.Uuid
+  originalAssetId String          @map("original_asset_id") @db.Uuid
+  bbox            Json
+  costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
+  providerCallId  String?         @map("provider_call_id") @db.Uuid
+  status          CastAssetStatus @default(DRAFT)
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel       Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  styleGuide    ChannelStyleGuide @relation(fields: [styleGuideId], references: [id], onDelete: Restrict)
+  spriteAsset   MediaAsset        @relation("CastPropSprite", fields: [spriteAssetId], references: [id], onDelete: Restrict)
+  originalAsset MediaAsset        @relation("CastPropOriginal", fields: [originalAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([channelId, key])
+  @@map("cast_props")
+}
+
+/// A set (background) of a channel: painted at 1920×1088 with no characters, people or text, cropped to 1920×1080.
+model CastSet {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  channelId       String          @map("channel_id") @db.Uuid
+  key             String
+  name            String
+  description     String
+  styleGuideId    String          @map("style_guide_id") @db.Uuid
+  prompt          String
+  negativePrompt  String?         @map("negative_prompt")
+  seed            Int
+  /// The cropped 1920×1080 background and the generated original.
+  imageAssetId    String          @map("image_asset_id") @db.Uuid
+  originalAssetId String          @map("original_asset_id") @db.Uuid
+  costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
+  providerCallId  String?         @map("provider_call_id") @db.Uuid
+  status          CastAssetStatus @default(DRAFT)
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel       Channel           @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  styleGuide    ChannelStyleGuide @relation(fields: [styleGuideId], references: [id], onDelete: Restrict)
+  imageAsset    MediaAsset        @relation("CastSetImage", fields: [imageAssetId], references: [id], onDelete: Restrict)
+  originalAsset MediaAsset        @relation("CastSetOriginal", fields: [originalAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([channelId, key])
+  @@map("cast_sets")
+}
+
+/// A licensed track of the shared music library, tagged on import (tone, energy, instrumentation) and measured
+/// (duration, integrated loudness). Its licence and attribution travel with every video that uses it.
+model MusicTrack {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  source          MusicSource
+  /// Stable identity for idempotent imports ("emporium:clair-de-lune"); null for one-off uploads.
+  sourceKey       String?          @unique @map("source_key")
+  title           String
+  artist          String?
+  licence         String
+  /// What the video description must credit (null: none required).
+  attribution     String?
+  originUrl       String?          @map("origin_url")
+  tones           MusicTone[]
+  /// 1 = still … 5 = driving.
+  energy          Int
+  instrumentation String[]
+  durationMs      Int              @map("duration_ms")
+  /// Integrated loudness measured on import (EBU R128), LUFS.
+  loudnessLufs    Float?           @map("loudness_lufs")
+  assetId         String           @unique @map("asset_id") @db.Uuid
+  enabled         Boolean          @default(true)
+  claimStatus     MusicClaimStatus @default(NONE) @map("claim_status")
+  createdBy       String?          @map("created_by")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  asset MediaAsset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@index([enabled])
+  @@map("music_tracks")
 }

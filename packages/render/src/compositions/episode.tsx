@@ -7,6 +7,7 @@ import { DocumentScene } from './document.tsx';
 import { MapScene } from './map.tsx';
 import { MotionScene } from './motion.tsx';
 import { PaintedScene } from './painted.tsx';
+import { StageScene } from './stage.tsx';
 import { Grade, Grain } from './parts.tsx';
 import { makeTheme, SceneFramesProvider, ThemeProvider } from './theme.tsx';
 import { type SceneTiming, sceneOpacity, sceneTimings } from './timing.ts';
@@ -26,6 +27,8 @@ const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
       return <TimelineScene params={scene.params} />;
     case 'motion':
       return <MotionScene params={scene.params} />;
+    case 'stage':
+      return <StageScene params={scene.params} seed={scene.id} />;
   }
 };
 

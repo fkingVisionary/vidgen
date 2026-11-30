@@ -1,0 +1,277 @@
+import type { RenderStageParams, StageActor, StageCameraEase, StageCameraKey, StagePose, StageProp, StageRotationKey } from '@docengine/core';
+
+/**
+ * The stage template's motion as pure functions of time (ms from the scene
+ * start): which pose shows, where the camera looks, where a prop is, how high
+ * an actor hops. The composition (stage.tsx) adds only springs and drawing,
+ * so everything here is unit-tested and every frame renders the same in any
+ * order.
+ */
+
+export const STAGE_MOTION = {
+  /** A snap camera move (and a snap rotation) takes this long and arrives on its key's time. */
+  snapMs: 400,
+  /** A pose swap squashes the actor for this long, by this much. */
+  squashMs: 250,
+  squash: 0.12,
+  /** A hop lasts this long and lifts the actor by this fraction of its height. */
+  hopMs: 350,
+  hopLift: 0.11,
+  /** Idle and talking bob, fractions of the actor's height; tilt in degrees. */
+  idleBob: 0.0055,
+  talkBob: 0.0125,
+  idleTilt: 1.2,
+  talkTilt: 2.5,
+  /** A bounce landing: rebounds over this long, the first one this fraction of the prop's height; the squash lasts landingSquashMs. */
+  landingMs: 600,
+  landingBounce: 0.12,
+  landingSquashMs: 200,
+  landingSquash: 0.18,
+  /** How long an entrance, exit, pop or appearance counts as motion for the still check. */
+  actionMs: 600,
+} as const;
+
+// ── Easing ───────────────────────────────────────────────────────────────────
+
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+export const ease = {
+  linear: (t: number) => clamp01(t),
+  inQuad: (t: number) => clamp01(t) ** 2,
+  inOutQuad: (t: number) => {
+    const x = clamp01(t);
+    return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2;
+  },
+  outCubic: (t: number) => 1 - (1 - clamp01(t)) ** 3,
+  inOutSine: (t: number) => -(Math.cos(Math.PI * clamp01(t)) - 1) / 2,
+};
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+// ── Keyed values (camera, shape rotation) ────────────────────────────────────
+
+/**
+ * Progress 0..1 from key a to key b at a time: a smooth move eases over the
+ * whole span, a snap one moves over the last snapMs before b (holding a until then).
+ */
+export const keyProgress = (aMs: number, bMs: number, easeKind: StageCameraEase, ms: number) => {
+  if (ms >= bMs) return 1;
+  if (easeKind === 'smooth') return ease.inOutSine((ms - aMs) / (bMs - aMs));
+  const span = Math.min(STAGE_MOTION.snapMs, bMs - aMs);
+  return ms < bMs - span ? 0 : ease.outCubic((ms - (bMs - span)) / span);
+};
+
+/** The pair of keys around a time and the progress between them (before the first: the first; after the last: the last). */
+const between = <K extends { atMs: number; ease: StageCameraEase }>(keys: readonly K[], ms: number): { a: K; b: K; p: number } => {
+  const first = keys[0]!;
+  if (ms <= first.atMs || keys.length === 1) return { a: first, b: first, p: 1 };
+  const i = keys.findIndex((k) => k.atMs > ms);
+  if (i === -1) {
+    const last = keys[keys.length - 1]!;
+    return { a: last, b: last, p: 1 };
+  }
+  const a = keys[i - 1]!;
+  const b = keys[i]!;
+  return { a, b, p: keyProgress(a.atMs, b.atMs, b.ease, ms) };
+};
+
+export interface CameraPose {
+  zoom: number;
+  x: number;
+  y: number;
+}
+
+/** Where the camera looks at a time. No drift: one key is a still camera. */
+export const cameraAt = (keys: readonly StageCameraKey[], ms: number): CameraPose => {
+  const { a, b, p } = between(keys, ms);
+  return { zoom: lerp(a.zoom, b.zoom, p), x: lerp(a.x, b.x, p), y: lerp(a.y, b.y, p) };
+};
+
+/** A shape's rotation (degrees) at a time; level without keys. */
+export const rotationAt = (keys: readonly StageRotationKey[], ms: number): number => {
+  if (!keys.length) return 0;
+  const { a, b, p } = between(keys, ms);
+  return lerp(a.rotation, b.rotation, p);
+};
+
+/**
+ * The camera as a CSS transform of a frame-sized layer (origin at its centre):
+ * the view centre (0.5 + x, 0.5 + y) of the set comes to the frame centre.
+ */
+export const cameraTransform = (cam: CameraPose, width: number, height: number) =>
+  `scale(${+cam.zoom.toFixed(5)}) translate(${+(-cam.x * width).toFixed(3)}px, ${+(-cam.y * height).toFixed(3)}px)`;
+
+// ── Actors ───────────────────────────────────────────────────────────────────
+
+/** The pose showing at a time: the last one whose time has come (the first before any). */
+export const poseIndexAt = (poses: readonly StagePose[], ms: number): number => {
+  let k = 0;
+  poses.forEach((p, i) => {
+    if (i > 0 && p.atMs <= ms) k = i;
+  });
+  return k;
+};
+
+/** Horizontal stretch of a pose-swap squash (1: none); the vertical is its inverse. */
+export const poseSquash = (poses: readonly StagePose[], ms: number): number => {
+  const i = poseIndexAt(poses, ms);
+  if (i === 0) return 1;
+  const since = ms - poses[i]!.atMs;
+  return since < STAGE_MOTION.squashMs ? 1 + STAGE_MOTION.squash * Math.sin((since / STAGE_MOTION.squashMs) * Math.PI) : 1;
+};
+
+/** How high the actor is off the ground at a time, as a fraction of its height. */
+export const hopLift = (hops: readonly number[], ms: number): number =>
+  hops.reduce((acc, at) => acc + (ms >= at && ms < at + STAGE_MOTION.hopMs ? Math.sin(((ms - at) / STAGE_MOTION.hopMs) * Math.PI) * STAGE_MOTION.hopLift : 0), 0);
+
+export const isTalking = (talk: readonly (readonly [number, number])[], ms: number) => talk.some(([a, b]) => ms >= a && ms <= b);
+
+/** Idle or talking bob (fraction of height, up positive) and tilt (degrees); `phase` keeps actors out of step. */
+export const actorBob = (actor: Pick<StageActor, 'talk'>, ms: number, phase: number) => {
+  const talking = isTalking(actor.talk, ms);
+  return talking
+    ? { lift: Math.sin(ms / 73 + phase) * STAGE_MOTION.talkBob, tilt: Math.sin(ms / 110 + phase) * STAGE_MOTION.talkTilt }
+    : { lift: Math.sin(ms / 300 + phase) * STAGE_MOTION.idleBob, tilt: Math.sin(ms / 767 + phase) * STAGE_MOTION.idleTilt };
+};
+
+/** Off-screen offset (px) an actor slides from or to on a side, given its foot point and height in px. */
+export const sideOffset = (side: StageActor['enter']['from'], footX: number, footY: number, h: number, width: number, height: number) => {
+  switch (side) {
+    case 'left':
+      return { dx: -(footX + h * 0.7), dy: 0 };
+    case 'right':
+      return { dx: width - footX + h * 0.7, dy: 0 };
+    case 'bottom':
+      return { dx: 0, dy: height - footY + h * 1.05 };
+    case 'top':
+      return { dx: 0, dy: -(footY + height * 0.05) };
+    case 'none':
+      return { dx: 0, dy: 0 };
+  }
+};
+
+// ── Props ────────────────────────────────────────────────────────────────────
+
+export interface PropState {
+  /** Centre, 0..1 of the frame (before any attachment). */
+  x: number;
+  y: number;
+  /** Arc height over the current segment, design px. */
+  lift: number;
+  /** Landing rebound, a fraction of the prop's own height. */
+  bounce: number;
+  rotation: number;
+  scale: number;
+  /** Landing squash: horizontal stretch (the vertical is its inverse). */
+  squash: number;
+}
+
+/** Where a prop is at a time; null before its first key. */
+export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'>, ms: number): PropState | null => {
+  const keys = prop.keys;
+  const first = keys[0]!;
+  if (ms < first.atMs) return null;
+  const bounce = prop.landing === 'bounce';
+  const moved = (i: number) => i > 0 && (keys[i]!.x !== keys[i - 1]!.x || keys[i]!.y !== keys[i - 1]!.y);
+  let i = keys.findIndex((k) => k.atMs > ms);
+  if (i === -1) i = keys.length;
+  const a = keys[Math.max(0, i - 1)]!;
+  const b = keys[Math.min(keys.length - 1, i)]!;
+  let state: PropState;
+  if (a === b) {
+    state = { x: a.x, y: a.y, lift: 0, bounce: 0, rotation: a.rotation ?? 0, scale: a.scale ?? 1, squash: 1 };
+  } else {
+    const t = (ms - a.atMs) / (b.atMs - a.atMs);
+    const p = ease.inOutQuad(t);
+    const segMoves = moved(i);
+    const py = bounce && segMoves ? ease.inQuad(t) : p;
+    state = {
+      x: lerp(a.x, b.x, p),
+      y: lerp(a.y, b.y, py),
+      lift: segMoves ? Math.sin(p * Math.PI) * prop.arc : 0,
+      bounce: 0,
+      rotation: lerp(a.rotation ?? 0, b.rotation ?? 0, p),
+      scale: lerp(a.scale ?? 1, b.scale ?? 1, p),
+      squash: 1,
+    };
+  }
+  // A bounce landing after the last arrival, while the prop holds there.
+  const arrived = Math.max(0, i - 1);
+  const holding = a === b || !moved(i);
+  if (bounce && holding && moved(arrived)) {
+    const since = ms - keys[arrived]!.atMs;
+    const m = STAGE_MOTION;
+    if (since >= 0 && since < m.landingMs) {
+      const decay = (1 - since / m.landingMs) ** 2;
+      state.bounce = Math.abs(Math.sin((since / m.landingMs) * 2 * Math.PI)) * m.landingBounce * decay;
+      if (since < m.landingSquashMs) state.squash = 1 + m.landingSquash * Math.sin((since / m.landingSquashMs) * Math.PI);
+    }
+  }
+  return state;
+};
+
+/** A point turned by `deg` about a centre (px; y down, so positive degrees turn clockwise on screen, as CSS rotate does). */
+export const turnAbout = (x: number, y: number, cx: number, cy: number, deg: number) => {
+  const r = (deg * Math.PI) / 180;
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  return { x: cx + (x - cx) * c - (y - cy) * s, y: cy + (x - cx) * s + (y - cy) * c };
+};
+
+// ── Colour ───────────────────────────────────────────────────────────────────
+
+/** Mix two "#rrggbb" colours (t = 0: a, 1: b). */
+export const mixColour = (a: string, b: string, t: number) => {
+  const pa = parseInt(a.slice(1, 7), 16);
+  const pb = parseInt(b.slice(1, 7), 16);
+  const ch = (shift: number) => Math.round(lerp((pa >> shift) & 255, (pb >> shift) & 255, t));
+  return `#${[16, 8, 0].map((s) => ch(s).toString(16).padStart(2, '0')).join('')}`;
+};
+
+// ── The still check (R6) ─────────────────────────────────────────────────────
+
+/**
+ * The longest stretch (ms) of a stage scene in which nothing inside the frame
+ * acts: no entrance or exit, pose swap, hop, talking, prop move or landing,
+ * pop, shape appearing or turning, or camera move. Idle bob and effects do not
+ * count. R6 wants this ≤ ~3 s.
+ */
+export const longestStillMs = (p: RenderStageParams, sceneMs: number): number => {
+  const m = STAGE_MOTION;
+  const spans: [number, number][] = [];
+  for (const a of p.actors) {
+    spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
+    if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
+    a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));
+    a.hops.forEach((t) => spans.push([t, t + m.hopMs]));
+    a.talk.forEach(([s, e]) => spans.push([s, e]));
+  }
+  for (const pr of p.props) {
+    pr.keys.forEach((k, i) => {
+      const prev = pr.keys[i - 1];
+      if (!prev) return spans.push([k.atMs, k.atMs]);
+      const changes = prev.x !== k.x || prev.y !== k.y || (prev.rotation ?? 0) !== (k.rotation ?? 0) || (prev.scale ?? 1) !== (k.scale ?? 1);
+      if (changes) spans.push([prev.atMs, k.atMs + (pr.landing === 'bounce' ? m.landingMs : 0)]);
+    });
+  }
+  for (const pop of p.pops) spans.push([pop.atMs, pop.atMs + m.actionMs]);
+  for (const s of p.shapes) {
+    if (s.atMs > 0) spans.push([s.atMs, s.atMs + m.actionMs]);
+    s.rotationKeys.forEach((k, i) => {
+      const prev = s.rotationKeys[i - 1];
+      if (prev && prev.rotation !== k.rotation) spans.push([k.ease === 'snap' ? Math.max(prev.atMs, k.atMs - m.snapMs) : prev.atMs, k.atMs]);
+    });
+  }
+  p.camera.keys.forEach((k, i) => {
+    const prev = p.camera.keys[i - 1];
+    if (prev && (prev.zoom !== k.zoom || prev.x !== k.x || prev.y !== k.y)) spans.push([k.ease === 'snap' ? Math.max(prev.atMs, k.atMs - m.snapMs) : prev.atMs, k.atMs]);
+  });
+  spans.sort((a, b) => a[0] - b[0]);
+  let longest = 0;
+  let covered = 0;
+  for (const [s, e] of spans) {
+    if (s > covered) longest = Math.max(longest, Math.min(s, sceneMs) - covered);
+    covered = Math.max(covered, e);
+    if (covered >= sceneMs) break;
+  }
+  return Math.max(longest, sceneMs - covered);
+};

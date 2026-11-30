@@ -1,0 +1,23 @@
+{
+  "name": "@docengine/animation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Animation Engine library layer: channels with versioned style guides and review notes that become rules, the per-channel cast library (characters, poses, props, sets generated once through any ImageProvider and keyed out), the licensed music library and the music cue planner.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./seed": "./src/channel/seed.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "import:emporium": "tsx src/music/import-emporium.ts"
+  },
+  "dependencies": {
+    "@docengine/core": "workspace:*",
+    "@docengine/database": "workspace:*",
+    "@docengine/pipeline": "workspace:*",
+    "@docengine/providers": "workspace:*",
+    "sharp": "^0.35.6",
+    "zod": "catalog:"
+  }
+}

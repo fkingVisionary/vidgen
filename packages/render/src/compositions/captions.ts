@@ -4,7 +4,8 @@ import type { RenderCaptionStyle, RenderCaptionWord } from '@docengine/core';
  * Captions are cut into cues on the output timeline. A cue is shown from its
  * first word's start until its hold runs out or the next cue begins.
  * subtitle: up to two lines (~40 characters each), broken at sentence ends,
- * clauses and pauses. shorts: a few words at a time.
+ * clauses and pauses. shorts: a few words at a time. bold: one line of up to
+ * ~34 characters (the cartoon look).
  */
 export interface CaptionCue {
   words: RenderCaptionWord[];
@@ -15,6 +16,7 @@ export interface CaptionCue {
 export const CAPTION_RULES = {
   subtitle: { maxChars: 64, maxWords: 14, sentenceMin: 16, clauseMin: 36, pauseMs: 700, holdMs: 600, lineChars: 40 },
   shorts: { maxChars: 18, maxWords: 3, sentenceMin: 1, clauseMin: 1, pauseMs: 400, holdMs: 250, lineChars: 18 },
+  bold: { maxChars: 34, maxWords: 8, sentenceMin: 14, clauseMin: 14, pauseMs: 500, holdMs: 200, lineChars: 34 },
 } as const;
 
 const TAG = /\[[^\]]*\]/g;

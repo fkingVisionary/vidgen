@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import * as ort from 'onnxruntime-node';
 import sharp, { type Metadata } from 'sharp';
 
+export { KeyoutEmptyError, keyoutWhite, type KeyoutBox, type KeyoutOptions, type KeyoutResult } from './keyout.ts';
+
 /**
  * Local vision tools on onnxruntime-node (CPU), free to run:
  *

@@ -57,6 +57,13 @@ const PAIRS: Record<string, readonly string[]> = {
   StoryboardScope: core.STORYBOARD_SCOPES,
   StoryboardDecisionKind: core.STORYBOARD_DECISIONS,
   ShotClaimRole: core.SHOT_CLAIM_ROLES,
+  ChannelStatus: core.CHANNEL_STATUSES,
+  ReviewNoteStatus: core.REVIEW_NOTE_STATUSES,
+  CastBasis: core.CAST_BASES,
+  CastAssetStatus: core.CAST_ASSET_STATUSES,
+  MusicSource: core.MUSIC_SOURCES,
+  MusicTone: core.MUSIC_TONES,
+  MusicClaimStatus: core.MUSIC_CLAIM_STATUSES,
 };
 
 describe('Prisma enums ↔ core enums', () => {

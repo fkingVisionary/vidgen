@@ -1,0 +1,136 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CARTOON_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec } from '@docengine/core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { longestStillMs } from './compositions/stage-motion.ts';
+import { probeVideo } from './mix.ts';
+import { renderVideo } from './render.ts';
+
+/**
+ * The stage template on real tools: a 2-second 640×360 cartoon scene with a
+ * still camera (sprites made with ffmpeg: keyed PNGs with alpha) → Remotion
+ * render. Motion must come from inside the frame: the middle of the picture
+ * changes over time while a corner of the set stays exactly where it was.
+ */
+
+const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
+const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
+const ffmpeg = process.env.FFMPEG_PATH ?? 'ffmpeg';
+const W = 640;
+const H = 360;
+
+let dir = '';
+
+/** A still PNG from a lavfi source with an alpha expression. */
+const sprite = (out: string, w: number, h: number, rgb: [number, number, number], alpha: string) =>
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=black:s=${w}x${h}`, '-frames:v', '1', '-vf', `format=rgba,geq=r=${rgb[0]}:g=${rgb[1]}:b=${rgb[2]}:a='${alpha}'`, join(dir, out)]);
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'docengine-stage-int-'));
+  execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${W}x${H}:rate=1`, '-frames:v', '1', join(dir, 'bg.png')]);
+  // A "character": a round head on a narrow body; a second pose with an arm out; a ball prop.
+  const figure = "255*(lt(hypot(X-60,Y-50),45)+between(X,40,80)*between(Y,90,240))";
+  sprite('actor.png', 120, 240, [220, 40, 40], figure);
+  sprite('actor-point.png', 120, 240, [220, 40, 40], `${figure}+255*between(X,80,119)*between(Y,120,135)`);
+  sprite('ball.png', 80, 80, [40, 90, 220], "255*lt(hypot(X-40,Y-40),38)");
+});
+
+afterAll(async () => {
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+const spec: RenderSpec = {
+  version: RENDER_SPEC_VERSION,
+  fps: 30,
+  width: W,
+  height: H,
+  durationMs: 2000,
+  transitionMs: 0,
+  style: CARTOON_RENDER_STYLE,
+  scenes: [
+    {
+      id: 'stage',
+      shotKey: 'SH001',
+      startMs: 0,
+      endMs: 2000,
+      transitionIn: 'cut',
+      transitionOut: 'cut',
+      template: 'stage',
+      params: {
+        set: { background: 'bg.png', colour: '#f2d9a6', pattern: 'none' },
+        actors: [
+          {
+            id: 'hero',
+            poses: [{ atMs: 0, sprite: 'actor.png' }, { atMs: 800, sprite: 'actor-point.png' }],
+            x: 0.35,
+            y: 0.92,
+            height: 0.55,
+            enter: { atMs: 0, from: 'left' },
+            hops: [1200],
+            talk: [[800, 1500]],
+            zIndex: 1,
+            label: 'A merchant',
+          },
+        ],
+        props: [
+          {
+            id: 'ball',
+            sprite: 'ball.png',
+            height: 0.15,
+            keys: [{ atMs: 300, x: 0.45, y: 0.55, rotation: 0 }, { atMs: 1100, x: 0.7, y: 0.62, rotation: 180 }],
+            arc: 120,
+            landing: 'bounce',
+            zIndex: 2,
+            attachTo: 'plank',
+          },
+        ],
+        pops: [{ atMs: 600, untilMs: 1700, x: 0.62, y: 0.3, text: '?!', size: 110, colour: '#ffd447', rotation: -8 }],
+        shapes: [
+          { id: 'plank', kind: 'rect', x: 0.6, y: 0.7, w: 0.35, h: 0.03, fill: '#8a5a2b', atMs: 200, rotationKeys: [{ atMs: 0, rotation: 0, ease: 'snap' }, { atMs: 1400, rotation: -8, ease: 'snap' }], zIndex: 0 },
+          { id: 'thought', kind: 'bubble', x: 0.8, y: 0.3, w: 0.2, h: 0.25, tail: { x: 0.65, y: 0.5 }, atMs: 900, rotationKeys: [], zIndex: 3 },
+        ],
+        camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] },
+        effects: [],
+      },
+    },
+  ],
+  captions: { style: 'bold', words: [{ text: 'Paper', startMs: 200, endMs: 600 }, { text: 'changed', startMs: 600, endMs: 1000 }, { text: 'hands.', startMs: 1000, endMs: 1500 }] },
+};
+
+/** One frame as 8-bit grey pixels. */
+const grab = (video: string, sec: number) =>
+  execFileSync(ffmpeg, ['-v', 'error', '-ss', String(sec), '-i', video, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 16 * 1024 * 1024 });
+
+/** Mean absolute difference of two frames over a rectangle (px). */
+const diff = (a: Buffer, b: Buffer, x0: number, y0: number, x1: number, y1: number) => {
+  let sum = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) sum += Math.abs(a[y * W + x]! - b[y * W + x]!);
+  return sum / ((x1 - x0) * (y1 - y0));
+};
+
+describe('stage template render', () => {
+  it('acts inside a still frame', { timeout: 300_000 }, async () => {
+    const scene = spec.scenes[0]!;
+    if (scene.template !== 'stage') throw new Error('unreachable');
+    expect(longestStillMs(scene.params, 2000)).toBeLessThan(500);
+
+    const video = join(dir, 'stage.mp4');
+    const rendered = await renderVideo(spec, { outFile: video, publicDir: dir, browserExecutable, concurrency: 2 });
+    expect(rendered).toMatchObject({ width: W, height: H, frames: 60 });
+    const probe = await probeVideo(video, { width: W, height: H, durationMs: 2000, audio: false });
+    expect(probe.check).toEqual({ ok: true, problems: [] });
+
+    const early = grab(video, 0.4);
+    const late = grab(video, 1.6);
+    const later = grab(video, 1.9);
+    // The middle of the picture moves: the actor walked in, the ball flew, the pop and bubble appeared.
+    expect(diff(early, late, W * 0.2, H * 0.15, W * 0.9, H * 0.8)).toBeGreaterThan(8);
+    // Still acting at the end (idle bob, the pop wobbling), not a frozen hold.
+    expect(diff(late, later, W * 0.2, H * 0.1, W * 0.9, H * 0.8)).toBeGreaterThan(0.05);
+    // The camera is still: the top-left corner of the set is unchanged (encoder noise only).
+    expect(diff(early, late, 0, 0, 80, 50)).toBeLessThan(1.5);
+  });
+});

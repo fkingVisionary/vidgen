@@ -1,0 +1,171 @@
+import {
+  AddGuideRuleInput,
+  AddReviewNoteInput,
+  ChannelStyleGuideContent,
+  CreateChannelInput,
+  type GuideRule,
+  type GuideRuleSource,
+} from '@docengine/core';
+import type { Channel, ChannelStyleGuide, Database, Prisma, ReviewNote, Tx } from '@docengine/database';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
+
+/**
+ * Channels, their versioned style guides and review notes (R5). A guide
+ * version is never edited: adding a rule makes the next version (made under
+ * a lock on the channel, so two rules added at once get versions n+1 and
+ * n+2, never the same number). A review note is stored as written, then a
+ * person turns it into a rule of the channel's guide (status RULED, linked
+ * to the rule and the version it was added in) or dismisses it.
+ */
+
+type Db = Database | Tx;
+const isClient = (db: Db): db is Database => '$transaction' in db;
+const inTx = <T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> => (isClient(db) ? db.$transaction(fn) : fn(db));
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The guide a channel's videos are made with now: its newest version. */
+export interface EffectiveGuide {
+  channelId: string;
+  channelSlug: string;
+  guideId: string;
+  version: number;
+  content: ChannelStyleGuideContent;
+}
+
+const effective = (channel: Pick<Channel, 'id' | 'slug'>, row: ChannelStyleGuide): EffectiveGuide => ({ channelId: channel.id, channelSlug: channel.slug, guideId: row.id, version: row.version, content: guideContent(row) });
+
+async function lockChannel(tx: Tx, channelId: string): Promise<void> {
+  await tx.$queryRaw<{ id: string }[]>`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+}
+
+/** A channel by id or slug. */
+export async function findChannel(db: Db, ref: string): Promise<Channel> {
+  const channel = UUID.test(ref) ? await db.channel.findUnique({ where: { id: ref } }) : await db.channel.findUnique({ where: { slug: ref } });
+  if (!channel) throw new NotFoundError('Channel', ref);
+  return channel;
+}
+
+const guideData = (channelId: string, version: number, content: ChannelStyleGuideContent, extra: { note: string | null; basedOnId: string | null; createdBy: string | null }) => ({
+  channelId,
+  version,
+  visualStyle: json(content.visualStyle),
+  captionStyle: json(content.captionStyle),
+  musicTone: json(content.musicTone),
+  pacing: json(content.pacing),
+  rules: json(content.rules),
+  ...extra,
+});
+
+/** A new channel with its first guide version. */
+export async function createChannel(db: Db, input: CreateChannelInput, actor: string): Promise<EffectiveGuide> {
+  const v = CreateChannelInput.parse(input);
+  return inTx(db, async (tx) => {
+    if (await tx.channel.findUnique({ where: { slug: v.slug }, select: { id: true } })) throw new ConflictError(`A channel "${v.slug}" already exists`);
+    const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche } });
+    const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, 1, v.guide, { note: 'first version', basedOnId: null, createdBy: actor }) });
+    return effective(channel, row);
+  });
+}
+
+/** The channel's effective guide (its newest version). */
+export async function getEffectiveGuide(db: Db, channelRef: string): Promise<EffectiveGuide> {
+  const channel = await findChannel(db, channelRef);
+  const row = await db.channelStyleGuide.findFirst({ where: { channelId: channel.id }, orderBy: { version: 'desc' } });
+  if (!row) throw new ConflictError(`Channel ${channel.slug} has no style guide`);
+  return effective(channel, row);
+}
+
+/** A project's channel guide, or null when the project belongs to no channel. */
+export async function projectGuide(db: Db, projectId: string): Promise<EffectiveGuide | null> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { channelId: true } });
+  if (!project) throw new NotFoundError('Project', projectId);
+  return project.channelId ? getEffectiveGuide(db, project.channelId) : null;
+}
+
+/** Puts a project in a channel (or takes it out, with null). */
+export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null): Promise<void> {
+  const channelId = channelRef === null ? null : (await findChannel(db, channelRef)).id;
+  const r = await db.project.updateMany({ where: { id: projectId }, data: { channelId } });
+  if (r.count === 0) throw new NotFoundError('Project', projectId);
+}
+
+/** Makes the next guide version from the newest one, under the channel's lock. */
+async function nextVersion(tx: Tx, channelId: string, change: (content: ChannelStyleGuideContent) => { content: ChannelStyleGuideContent; note: string }, actor: string): Promise<EffectiveGuide> {
+  await lockChannel(tx, channelId);
+  const channel = await tx.channel.findUniqueOrThrow({ where: { id: channelId } });
+  const current = await tx.channelStyleGuide.findFirst({ where: { channelId }, orderBy: { version: 'desc' } });
+  if (!current) throw new ConflictError(`Channel ${channel.slug} has no style guide`);
+  const { content, note } = change(guideContent(current));
+  const row = await tx.channelStyleGuide.create({ data: guideData(channelId, current.version + 1, content, { note, basedOnId: current.id, createdBy: actor }) });
+  return effective(channel, row);
+}
+
+function ruleAdded(input: AddGuideRuleInput, source: GuideRuleSource, at: Date) {
+  let made: GuideRule | null = null;
+  const change = (content: ChannelStyleGuideContent) => {
+    try {
+      const r = withRule(content, { ...input, source }, at);
+      made = r.rule;
+      return { content: r.content, note: `rule ${r.rule.id} added (${source})` };
+    } catch (err) {
+      if (err instanceof GuideRuleConflictError) throw new ConflictError(err.message);
+      throw err;
+    }
+  };
+  return { change, rule: () => made! };
+}
+
+/** Adds a rule to a channel's guide: a new guide version. */
+export async function addGuideRule(db: Db, channelRef: string, input: AddGuideRuleInput, actor: string, source: GuideRuleSource = 'manual'): Promise<{ guide: EffectiveGuide; rule: GuideRule }> {
+  const v = AddGuideRuleInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  const added = ruleAdded(v, source, new Date());
+  const guide = await inTx(db, (tx) => nextVersion(tx, channel.id, added.change, actor));
+  return { guide, rule: added.rule() };
+}
+
+/** Stores a person's review note on a render (or anything else) of the channel. */
+export async function addReviewNote(db: Db, channelRef: string, input: AddReviewNoteInput, author: string): Promise<ReviewNote> {
+  const v = AddReviewNoteInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  return db.reviewNote.create({ data: { channelId: channel.id, projectId: v.projectId, targetKind: v.target.kind, targetRef: v.target.ref, text: v.text, author } });
+}
+
+/**
+ * Turns an open review note into a rule of its channel's guide (a new
+ * version): the rule's text is the note's unless the person rewrote it as a
+ * general rule. The note becomes RULED, linked to the rule and version.
+ */
+export async function convertNoteToRule(db: Db, noteId: string, rule: { area: AddGuideRuleInput['area']; text?: string; id?: string }, actor: string): Promise<{ note: ReviewNote; guide: EffectiveGuide; rule: GuideRule }> {
+  return inTx(db, async (tx) => {
+    const found = await tx.reviewNote.findUnique({ where: { id: noteId } });
+    if (!found) throw new NotFoundError('Review note', noteId);
+    await lockChannel(tx, found.channelId);
+    const note = await tx.reviewNote.findUniqueOrThrow({ where: { id: noteId } });
+    if (note.status !== 'OPEN') throw new ConflictError(`Review note ${noteId} is ${note.status.toLowerCase()}, not open`);
+    const input = AddGuideRuleInput.parse({ area: rule.area, text: rule.text ?? note.text, ...(rule.id ? { id: rule.id } : {}) });
+    const added = ruleAdded(input, 'review-note', new Date());
+    const guide = await nextVersion(tx, note.channelId, added.change, actor);
+    const made = added.rule();
+    const updated = await tx.reviewNote.update({ where: { id: noteId }, data: { status: 'RULED', ruleId: made.id, guideId: guide.guideId, resolvedBy: actor, resolvedAt: new Date() } });
+    return { note: updated, guide, rule: made };
+  });
+}
+
+/** Closes an open review note without a rule. */
+export async function dismissReviewNote(db: Db, noteId: string, actor: string): Promise<ReviewNote> {
+  const r = await db.reviewNote.updateMany({ where: { id: noteId, status: 'OPEN' }, data: { status: 'DISMISSED', resolvedBy: actor, resolvedAt: new Date() } });
+  if (r.count === 0) {
+    const note = await db.reviewNote.findUnique({ where: { id: noteId } });
+    if (!note) throw new NotFoundError('Review note', noteId);
+    throw new ConflictError(`Review note ${noteId} is ${note.status.toLowerCase()}, not open`);
+  }
+  return db.reviewNote.findUniqueOrThrow({ where: { id: noteId } });
+}
+
+/** A channel's review notes, newest first (open ones only by default). */
+export function listReviewNotes(db: Db, channelId: string, opts: { all?: boolean } = {}): Promise<ReviewNote[]> {
+  return db.reviewNote.findMany({ where: { channelId, ...(opts.all ? {} : { status: 'OPEN' as const }) }, orderBy: { createdAt: 'desc' } });
+}

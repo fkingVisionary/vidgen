@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { checkVideo, measureFileArgs, measureMixArgs, mixGraph, musicEnvelope, muxArgs, parseLoudnorm, parseProbe, probeArgs, renderMixArgs, type VideoProbe } from './mix.ts';
+import {
+  bedCues,
+  checkVideo,
+  cueChain,
+  cueEnvelope,
+  cuePcmArgs,
+  cueProblems,
+  gapsIn,
+  measureFileArgs,
+  measureMixArgs,
+  mixGraph,
+  muxArgs,
+  parseLoudnorm,
+  parseProbe,
+  type PlannedCue,
+  probeArgs,
+  renderMixArgs,
+  silenceArgs,
+  type VideoProbe,
+  voicePcmArgs,
+} from './mix.ts';
 
 const LOUDNORM_LOG = `[Parsed_loudnorm_0 @ 0x5]
 {
@@ -26,26 +46,81 @@ describe('mix arguments', () => {
     expect(args.slice(-3)).toEqual(['-f', 'null', '-']);
   });
 
-  it('music: looped, gained, enveloped per segment and ducked under the voice', () => {
-    const music = { file: 'bed.wav', gainDb: -14, segments: [{ startMs: 0, endMs: 10_000 }, { startMs: 20_000, endMs: 22_000 }] };
-    const graph = mixGraph(30, music);
-    expect(graph.split(';')).toEqual([
-      '[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:30,asetpts=N/SR/TB,asplit=2[v][sc]',
-      "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:30,asetpts=N/SR/TB,volume=-14dB,volume='clip((t-0)/1.5,0,1)*clip((10-t)/2.5,0,1)+clip((t-20)/0.5,0,1)*clip((22-t)/0.5,0,1)':eval=frame[m]",
+  const cue = (extra: Partial<PlannedCue> = {}): PlannedCue => ({
+    file: 'track.mp3',
+    startMs: 2000,
+    endMs: 12_000,
+    offsetMs: 30_000,
+    fadeInMs: 1000,
+    fadeOutMs: 2000,
+    role: 'bed',
+    speechGainDb: -26,
+    gapGainDb: -12,
+    gaps: [{ startMs: 5000, endMs: 8000 }],
+    ...extra,
+  });
+
+  it('a cue envelope: fades, the speech level, rising to the gap level inside each gap', () => {
+    // Gap 5–8 s on the timeline = 3–6 s of the cue; rises over 0.4 s, back down by 0.1 s before speech.
+    expect(cueEnvelope(cue())).toBe('clip(t/1,0,1)*clip((10-t)/2,0,1)*(0.0501187+0.20107*(clip((t-3)/0.4,0,1)*clip((5.9-t)/0.4,0,1)))');
+    expect(cueEnvelope(cue({ fadeInMs: 0, fadeOutMs: 0, gaps: [], speechGainDb: 0, gapGainDb: 0 }))).toBe('1');
+    // A gap too short for both ramps, or equal levels: a flat level.
+    expect(cueEnvelope(cue({ gaps: [{ startMs: 5000, endMs: 5800 }] }))).toBe('clip(t/1,0,1)*clip((10-t)/2,0,1)*0.0501187');
+    expect(cueEnvelope(cue({ gapGainDb: -26 }))).toBe('clip(t/1,0,1)*clip((10-t)/2,0,1)*0.0501187');
+  });
+
+  it('a cue chain: from the track offset, cut, enveloped, delayed to its start and padded', () => {
+    expect(cueChain(2, cue(), 30, 0, 20, 'c1')).toBe(
+      `[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start=30:duration=10,asetpts=N/SR/TB,volume='${cueEnvelope(cue())}':eval=frame,adelay=delays=2000:all=1,apad=whole_dur=20[c1]`,
+    );
+    expect(cueChain(1, cue(), 0, 2000, 10, 'x')).not.toContain('adelay');
+  });
+
+  it('cues: each looped from its own input, summed, ducked under the voice, mixed', () => {
+    const cues = [cue(), cue({ file: 'b.wav', startMs: 0, endMs: 4000, role: 'feature' })];
+    const graph = mixGraph(30, cues, [30, 0]).split(';');
+    expect(graph[0]).toBe('[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:30,asetpts=N/SR/TB,asplit=2[v][sc]');
+    expect(graph[1]).toMatch(/^\[1:a\].*atrim=start=30:duration=10,.*adelay=delays=2000:all=1,apad=whole_dur=30\[c0\]$/);
+    expect(graph[2]).toMatch(/^\[2:a\].*atrim=start=0:duration=4,.*apad=whole_dur=30\[c1\]$/);
+    expect(graph.slice(3)).toEqual([
+      '[c0][c1]amix=inputs=2:normalize=0:duration=longest[m]',
       '[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md]',
       '[v][md]amix=inputs=2:normalize=0:duration=first[mix]',
     ]);
-    const args = renderMixArgs({ narration: 'n.mp3', music, durationSec: 30, gainDb: 3.25, truePeak: -1, out: 'out.m4a' });
-    expect(args.slice(4, 10)).toEqual(['-i', 'n.mp3', '-stream_loop', '-1', '-i', 'bed.wav']);
+    expect(mixGraph(30, [cue()], [1.5])).toContain('[c0][sc]sidechaincompress');
+    const args = renderMixArgs({ narration: 'n.mp3', cues, offsetsSec: [30, 0], durationSec: 30, gainDb: 3.25, truePeak: -1, out: 'out.m4a' });
+    expect(args.slice(4, 14)).toEqual(['-i', 'n.mp3', '-stream_loop', '-1', '-i', 'track.mp3', '-stream_loop', '-1', '-i', 'b.wav']);
     expect(args[args.indexOf('-filter_complex') + 1]).toMatch(
       /\[mix\]volume=3\.25dB,aresample=192000,alimiter=limit=0\.8414:attack=1:release=60:level=false:latency=true,aresample=48000\[out\]$/,
     );
     expect(args.slice(-11)).toEqual(['-map', '[out]', '-t', '30', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', 'out.m4a']);
   });
 
-  it('whole timeline is the default segment', () => {
-    expect(musicEnvelope([{ startMs: 0, endMs: 4000 }])).toBe('clip((t-0)/1,0,1)*clip((4-t)/1,0,1)');
-    expect(mixGraph(4, { gainDb: -12 })).toContain("volume='clip((t-0)/1,0,1)*clip((4-t)/1,0,1)'");
+  it('metering and gap detection read raw 48 kHz stereo floats and the padded voice', () => {
+    expect(voicePcmArgs('n.wav', 12).slice(-11)).toEqual(['-map', '[out]', '-f', 'f32le', '-acodec', 'pcm_f32le', '-ar', '48000', '-ac', '2', '-']);
+    expect(silenceArgs('n.wav', 12)[5]).toMatch(/atrim=0:12,asetpts=N\/SR\/TB,silencedetect=noise=-45dB:d=1\.5\[out\]$/);
+    // A cue metered from the 100 ms block its start falls in: delayed by the remainder only.
+    const pcm = cuePcmArgs(cue({ startMs: 2050, endMs: 4000 }), 1);
+    expect(pcm.slice(3, 7)).toEqual(['-stream_loop', '-1', '-i', 'track.mp3']);
+    expect(pcm[pcm.indexOf('-filter_complex') + 1]).toMatch(/adelay=delays=50:all=1,apad=whole_dur=2\[out\]$/);
+  });
+
+  it('the V1 bed becomes bed cues with its gain as the ceiling', () => {
+    expect(bedCues({ file: 'bed.wav', gainDb: -14, segments: [{ startMs: 0, endMs: 10_000 }, { startMs: 20_000, endMs: 22_000 }] }, 30_000)).toEqual([
+      { file: 'bed.wav', startMs: 0, endMs: 10_000, offsetMs: 0, fadeInMs: 1500, fadeOutMs: 2500, role: 'bed', maxGainDb: -14 },
+      { file: 'bed.wav', startMs: 20_000, endMs: 22_000, offsetMs: 20_000, fadeInMs: 500, fadeOutMs: 500, role: 'bed', maxGainDb: -14 },
+    ]);
+    expect(bedCues({ file: 'bed.wav', gainDb: -12 }, 4000)).toMatchObject([{ startMs: 0, endMs: 4000, fadeInMs: 1000, fadeOutMs: 1000 }]);
+  });
+
+  it('checks cues against the timeline and finds their gaps', () => {
+    expect(cueProblems([cue()], 30_000)).toEqual([]);
+    expect(cueProblems([cue({ endMs: 40_000, id: 'x' }), cue({ fadeInMs: 9000, fadeOutMs: 2000 })], 30_000)).toEqual([
+      'Music cue x must lie inside 0..30000 ms',
+      "Music cue 1's fades are longer than the cue",
+    ]);
+    const gaps = [{ startMs: 0, endMs: 1900 }, { startMs: 5000, endMs: 8000 }, { startMs: 12_000, endMs: 15_000 }];
+    expect(gapsIn(gaps, { startMs: 2000, endMs: 12_000 })).toEqual([{ startMs: 5000, endMs: 8000 }]);
   });
 
   it('never passes a path through a shell', () => {

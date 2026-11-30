@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "catalog:",
+    "@docengine/animation": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
     "@docengine/pipeline": "workspace:*",

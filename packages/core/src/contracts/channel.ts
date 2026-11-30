@@ -1,0 +1,167 @@
+import { z } from 'zod';
+import { MUSIC_TONES, type MusicTone } from './music.ts';
+
+/**
+ * Channels and their style guides (Animation Engine, Revision 1 R5). A
+ * channel's style guide is data: the visual style pack, caption style, the
+ * music tone profile and level rules, pacing rules and the rules a person's
+ * review notes became. Every guide version is immutable: adding a rule makes
+ * a new version, so every video keeps the exact guide it was made with.
+ * Planners and automatic checks read the guide on every video.
+ */
+
+export const CHANNEL_STATUSES = ['ACTIVE', 'PAUSED', 'ARCHIVED'] as const;
+export type ChannelStatus = (typeof CHANNEL_STATUSES)[number];
+
+/** A review note's life: open until it becomes a rule or is dismissed. */
+export const REVIEW_NOTE_STATUSES = ['OPEN', 'RULED', 'DISMISSED'] as const;
+export type ReviewNoteStatus = (typeof REVIEW_NOTE_STATUSES)[number];
+
+/** What part of production a guide rule governs. */
+export const GUIDE_RULE_AREAS = ['visual', 'music', 'pacing', 'captions', 'writing', 'other'] as const;
+export type GuideRuleArea = (typeof GUIDE_RULE_AREAS)[number];
+
+/** Where a guide rule came from. */
+export const GUIDE_RULE_SOURCES = ['review-note', 'seed', 'manual'] as const;
+export type GuideRuleSource = (typeof GUIDE_RULE_SOURCES)[number];
+
+const Text = (max: number) => z.string().trim().min(1).max(max);
+
+export const ChannelSlug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(80);
+
+/** The look every generated picture of the channel is prompted with (described, never imitated by name). */
+export const ChannelStylePack = z.object({
+  name: Text(80),
+  /** Appended to every image prompt. */
+  promptFragment: Text(600),
+  /** Looks never wanted (sent as the negative prompt, checked by the vision pass). */
+  bannedLooks: z.array(Text(80)).max(20),
+});
+export type ChannelStylePack = z.infer<typeof ChannelStylePack>;
+
+export const ChannelCaptionStyle = z.object({
+  preset: z.enum(['subtitle', 'shorts']),
+  maxLines: z.number().int().min(1).max(3),
+  maxCharsPerLine: z.number().int().min(12).max(80),
+  highlightCurrentWord: z.boolean(),
+});
+export type ChannelCaptionStyle = z.infer<typeof ChannelCaptionStyle>;
+
+const ToneList = z.array(z.enum(MUSIC_TONES)).max(MUSIC_TONES.length).refine((t) => new Set(t).size === t.length, 'tones repeat');
+
+/** Which music a channel may use and how loud (R4). */
+export const MusicToneProfile = z
+  .object({
+    allowedTones: ToneList.refine((t) => t.length > 0, 'at least one allowed tone'),
+    bannedTones: ToneList,
+    /** Under speech the music sits at least this far below the voice (short-term loudness of the stems). */
+    underSpeechDbBelowVoice: z.number().min(6).max(40).default(20),
+    /** Between narration it may rise to this far below the voice. */
+    betweenSpeechDbBelowVoice: z.number().min(0).max(40).default(8),
+    /** False: a score, placed where it earns its place; true: a bed may run under everything. */
+    wallToWall: z.boolean().default(false),
+  })
+  .refine((p) => !p.allowedTones.some((t) => p.bannedTones.includes(t)), { message: 'a tone is both allowed and banned', path: ['bannedTones'] })
+  .refine((p) => p.betweenSpeechDbBelowVoice <= p.underSpeechDbBelowVoice, { message: 'between narration music may not be quieter than under speech', path: ['betweenSpeechDbBelowVoice'] });
+export type MusicToneProfile = z.infer<typeof MusicToneProfile>;
+
+export const PacingRules = z.object({
+  /** No static hold longer than this: an actor action, prop move or pop at least this often (R6). */
+  maxStaticHoldMs: z.number().int().min(500).max(20_000).default(3000),
+  /** A shot never runs longer than this. */
+  maxShotMs: z.number().int().min(1000).max(60_000).default(8000),
+  /** A hint for the scene planner: cuts per narrated sentence. */
+  cutsPerSentence: z.number().min(0).max(4).default(1),
+  /** Comic beats (pops, gags) per minute, a hint (null: no target). */
+  jokesPerMinute: z.number().min(0).max(30).nullable().default(null),
+});
+export type PacingRules = z.infer<typeof PacingRules>;
+
+export const GuideRuleId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
+/** One rule of a channel's guide: a person's review note made general, or a seed. */
+export const GuideRule = z.object({
+  id: GuideRuleId,
+  area: z.enum(GUIDE_RULE_AREAS),
+  text: Text(1000),
+  source: z.enum(GUIDE_RULE_SOURCES),
+  /** ISO time. */
+  createdAt: z.iso.datetime(),
+});
+export type GuideRule = z.infer<typeof GuideRule>;
+
+/** One version of a channel's style guide, as stored. */
+export const ChannelStyleGuideContent = z.object({
+  visualStyle: ChannelStylePack,
+  captionStyle: ChannelCaptionStyle,
+  musicTone: MusicToneProfile,
+  pacing: PacingRules,
+  rules: z.array(GuideRule).max(200).refine((r) => new Set(r.map((x) => x.id)).size === r.length, 'rule ids repeat'),
+});
+export type ChannelStyleGuideContent = z.infer<typeof ChannelStyleGuideContent>;
+
+export const DEFAULT_CAPTION_STYLE: ChannelCaptionStyle = { preset: 'subtitle', maxLines: 2, maxCharsPerLine: 40, highlightCurrentWord: true };
+export const DEFAULT_PACING_RULES: PacingRules = { maxStaticHoldMs: 3000, maxShotMs: 8000, cutsPerSentence: 1, jokesPerMinute: null };
+
+/** The default look (R1): cut-out cartoon. */
+export const CARTOON_STYLE_PACK: ChannelStylePack = {
+  name: 'Cut-out cartoon',
+  promptFragment: 'simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline, comedic history web animation',
+  bannedLooks: ['photoreal', 'oil painting', '3D render'],
+};
+
+const HISTORY_TONES: MusicTone[] = ['serious', 'curious', 'dramatic', 'tense', 'melancholy', 'wonder'];
+
+/** The seeded history & economics channel (R5: today's two review notes are its first rules). */
+export const HISTORY_ECONOMICS_CHANNEL = {
+  slug: 'history-economics',
+  name: 'History & Economics',
+  niche: 'Economic history explained with cut-out cartoon storytelling',
+} as const;
+
+export const HISTORY_ECONOMICS_SEED_RULES: readonly Omit<GuideRule, 'createdAt'>[] = [
+  { id: 'no-photoreal-paintings-characters-act', area: 'visual', text: 'No near-photoreal painted look; characters must act on the narration.', source: 'seed' },
+  { id: 'music-score-not-wall-to-wall', area: 'music', text: 'Music: never playful/novelty; a score, not wall-to-wall; at least 20 dB under speech.', source: 'seed' },
+];
+
+export function historyEconomicsGuide(createdAt: string): ChannelStyleGuideContent {
+  return ChannelStyleGuideContent.parse({
+    visualStyle: CARTOON_STYLE_PACK,
+    captionStyle: DEFAULT_CAPTION_STYLE,
+    musicTone: { allowedTones: HISTORY_TONES, bannedTones: ['playful', 'novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false },
+    pacing: DEFAULT_PACING_RULES,
+    rules: HISTORY_ECONOMICS_SEED_RULES.map((r) => ({ ...r, createdAt })),
+  });
+}
+
+// ── Inputs ───────────────────────────────────────────────────────────────────
+
+export const CreateChannelInput = z.object({
+  slug: ChannelSlug,
+  name: Text(120),
+  niche: Text(300).nullable().default(null),
+  guide: ChannelStyleGuideContent,
+});
+export type CreateChannelInput = z.input<typeof CreateChannelInput>;
+
+export const AddGuideRuleInput = z.object({
+  area: z.enum(GUIDE_RULE_AREAS),
+  text: Text(1000),
+  /** Made from the text when omitted. */
+  id: GuideRuleId.optional(),
+});
+export type AddGuideRuleInput = z.infer<typeof AddGuideRuleInput>;
+
+/** What a review note is about: a render (by id) or anything else, by a free reference. */
+export const ReviewNoteTarget = z.object({
+  kind: z.enum(['render', 'storyboard', 'cast', 'other']),
+  ref: Text(200),
+});
+export type ReviewNoteTarget = z.infer<typeof ReviewNoteTarget>;
+
+export const AddReviewNoteInput = z.object({
+  target: ReviewNoteTarget,
+  text: Text(4000),
+  projectId: z.uuid().nullable().default(null),
+});
+export type AddReviewNoteInput = z.input<typeof AddReviewNoteInput>;

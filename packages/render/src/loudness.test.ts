@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BLOCK_SAMPLES,
+  BlockMeter,
+  correctGains,
+  cueGains,
+  cueRatios,
+  energyToLufs,
+  gapsFromWords,
+  MUSIC_LEVEL_RULE,
+  parseSilences,
+  prefixSums,
+  ratiosPass,
+  regionWindows,
+  SAMPLE_RATE,
+  speechFromGaps,
+  voiceLevelLufs,
+  windowLufs,
+} from './loudness.ts';
+
+/** Interleaved stereo sine, both channels. */
+const sine = (hz: number, amp: number, sec: number) => {
+  const n = Math.round(sec * SAMPLE_RATE);
+  const out = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) out[2 * i] = out[2 * i + 1] = amp * Math.sin((2 * Math.PI * hz * i) / SAMPLE_RATE);
+  return out;
+};
+
+/** Block energies giving a constant loudness per block. */
+const blocks = (lufs: (i: number) => number, n: number) => Float64Array.from({ length: n }, (_, i) => (Number.isFinite(lufs(i)) ? 10 ** ((lufs(i) + 0.691) / 10) : 0));
+
+describe('K-weighted block meter', () => {
+  it('reads a 1 kHz stereo sine at its BS.1770 loudness, in 100 ms blocks, across chunk borders', () => {
+    const m = new BlockMeter();
+    const s = sine(997, 0.5, 2);
+    m.push(s.subarray(0, 12_345 * 2));
+    m.push(s.subarray(12_345 * 2));
+    const e = m.energies();
+    expect(e.length).toBe(20);
+    expect(BLOCK_SAMPLES).toBe(4800);
+    // Full scale on both channels ≈ 0 LUFS; half amplitude ≈ −6.02 (filter settling in the first block aside).
+    const p = prefixSums(e);
+    expect(windowLufs(p, 1, 20)).toBeCloseTo(-6.02, 1);
+    expect(energyToLufs(0)).toBe(-Infinity);
+  });
+
+  it('weights lows down and highs up (the K curve)', () => {
+    const level = (hz: number) => {
+      const m = new BlockMeter();
+      m.push(sine(hz, 0.5, 1));
+      return windowLufs(prefixSums(m.energies()), 2, 10);
+    };
+    expect(level(30)).toBeLessThan(level(997) - 1);
+    expect(level(4000)).toBeGreaterThan(level(997) + 2);
+  });
+
+  it('averages windows and treats blocks past the end as silence', () => {
+    const p = prefixSums(blocks(() => -20, 10));
+    expect(windowLufs(p, 0, 10)).toBeCloseTo(-20, 6);
+    expect(windowLufs(p, 0, 20)).toBeCloseTo(-20 - 10 * Math.log10(2), 6);
+    expect(windowLufs(p, 5, 5)).toBe(-Infinity);
+  });
+});
+
+describe('speech and gaps', () => {
+  it('finds gaps longer than 1.5 s from word timings, leading and trailing silence included', () => {
+    const words = [
+      { startMs: 2000, endMs: 2400 },
+      { startMs: 2500, endMs: 3000 },
+      { startMs: 4400, endMs: 5000 }, // 1.4 s pause: still speech
+      { startMs: 7000, endMs: 7500 }, // 2 s pause: a gap
+    ];
+    const gaps = gapsFromWords(words, 10_000);
+    expect(gaps).toEqual([
+      { startMs: 0, endMs: 2000 },
+      { startMs: 5000, endMs: 7000 },
+      { startMs: 7500, endMs: 10_000 },
+    ]);
+    expect(speechFromGaps(gaps, 10_000)).toEqual([
+      { startMs: 2000, endMs: 5000 },
+      { startMs: 7000, endMs: 7500 },
+    ]);
+    expect(gapsFromWords([], 1000)).toEqual([]);
+    expect(gapsFromWords([], 4000)).toEqual([{ startMs: 0, endMs: 4000 }]);
+  });
+
+  it('parses silencedetect, an open silence running to the end', () => {
+    const log = `[silencedetect @ 0x1] silence_start: 3.5\n[silencedetect @ 0x1] silence_end: 6.25 | silence_duration: 2.75\n[silencedetect @ 0x1] silence_start: 9.1\n`;
+    expect(parseSilences(log, 12_000)).toEqual([
+      { startMs: 3500, endMs: 6250 },
+      { startMs: 9100, endMs: 12_000 },
+    ]);
+  });
+});
+
+describe('windows and ratios', () => {
+  it('slides 3 s windows inside a region where they touch the cue; a short region is one window', () => {
+    expect(regionWindows({ startMs: 0, endMs: 2000 }, { startMs: 500, endMs: 900 })).toEqual([[0, 20]]);
+    const w = regionWindows({ startMs: 0, endMs: 10_000 }, { startMs: 6000, endMs: 7000 });
+    expect(w[0]).toEqual([31, 61]);
+    expect(w.at(-1)).toEqual([69, 99]);
+    expect(w.every(([a, b]) => b - a === 30)).toBe(true);
+    expect(regionWindows({ startMs: 0, endMs: 2000 }, { startMs: 3000, endMs: 4000 })).toEqual([]);
+  });
+
+  // Timeline 10 s: speech 0–4 s and 7–10 s (voice −20 LUFS), gap 4–7 s.
+  const speech = [
+    { startMs: 0, endMs: 4000 },
+    { startMs: 7000, endMs: 10_000 },
+  ];
+  const gaps = [{ startMs: 4000, endMs: 7000 }];
+  const voice = prefixSums(blocks((i) => (i >= 40 && i < 70 ? -Infinity : -20), 100));
+
+  it('takes the voice level over speech only', () => {
+    expect(voiceLevelLufs(voice, speech)).toBeCloseTo(-20, 6);
+    expect(voiceLevelLufs(prefixSums(new Float64Array(100)), speech)).toBeNull();
+  });
+
+  it('measures the smallest margin under speech and in gaps', () => {
+    // Music −30 under speech, −15 in the gap (louder than the voice: a negative margin).
+    const music = prefixSums(blocks((i) => (i >= 40 && i < 70 ? -15 : -30), 100));
+    const r = cueRatios(voice, music, -20, speech, gaps, { startMs: 0, endMs: 10_000 });
+    expect(r.speechRatioDb).toBeCloseTo(10, 6);
+    expect(r.gapRatioDb).toBeCloseTo(-5, 6);
+    expect(ratiosPass(r)).toBe(false);
+    // A cue only in the gap has no speech ratio; a silent cue has none at all.
+    expect(cueRatios(voice, music, -20, speech, gaps, { startMs: 4500, endMs: 6500 }).speechRatioDb).toBeNull();
+    expect(cueRatios(voice, prefixSums(new Float64Array(100)), -20, speech, gaps, { startMs: 0, endMs: 10_000 })).toEqual({ speechRatioDb: null, gapRatioDb: null });
+  });
+
+  it('sets gains to the role targets, never louder under speech than in gaps, within the ceiling', () => {
+    const raw = { speechRatioDb: 10, gapRatioDb: 5 };
+    expect(cueGains(raw, 'bed')).toEqual({ speechGainDb: -14, gapGainDb: -9 });
+    expect(cueGains(raw, 'feature')).toEqual({ speechGainDb: -11, gapGainDb: -4 });
+    expect(cueGains({ speechRatioDb: 10, gapRatioDb: 30 }, 'bed', -20)).toEqual({ speechGainDb: -20, gapGainDb: -20 });
+    expect(cueGains({ speechRatioDb: 40, gapRatioDb: 5 }, 'bed')).toEqual({ speechGainDb: -9, gapGainDb: -9 });
+    expect(cueGains({ speechRatioDb: null, gapRatioDb: 20 }, 'feature')).toEqual({ speechGainDb: 11, gapGainDb: 11 });
+    // Applying the gains to the raw ratios lands on the targets, which keep the rule.
+    const g = cueGains(raw, 'feature');
+    expect(ratiosPass({ speechRatioDb: raw.speechRatioDb - g.speechGainDb, gapRatioDb: raw.gapRatioDb - g.gapGainDb })).toBe(true);
+  });
+
+  it('lowers a cue that still breaks the rule by the shortfall plus a margin', () => {
+    expect(correctGains({ speechGainDb: -20, gapGainDb: -10 }, { speechRatioDb: 19, gapRatioDb: 9 })).toEqual({ speechGainDb: -21.5, gapGainDb: -10 });
+    expect(correctGains({ speechGainDb: -20, gapGainDb: -10 }, { speechRatioDb: 25, gapRatioDb: 6 })).toEqual({ speechGainDb: -20, gapGainDb: -12.5 });
+    expect(MUSIC_LEVEL_RULE).toMatchObject({ speechDb: 20, gapDb: 8, gapMinMs: 1500 });
+  });
+});

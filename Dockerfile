@@ -27,6 +27,7 @@ COPY packages/database/package.json packages/database/
 COPY packages/pipeline/package.json packages/pipeline/
 COPY packages/providers/package.json packages/providers/
 COPY packages/render/package.json packages/render/
+COPY modules/animation/package.json modules/animation/
 COPY modules/research/package.json modules/research/
 COPY modules/story/package.json modules/story/
 COPY modules/script/package.json modules/script/
@@ -47,6 +48,7 @@ COPY --from=build /app/packages/database/package.json packages/database/
 COPY --from=build /app/packages/pipeline/package.json packages/pipeline/
 COPY --from=build /app/packages/providers/package.json packages/providers/
 COPY --from=build /app/packages/render/package.json packages/render/
+COPY --from=build /app/modules/animation/package.json modules/animation/
 COPY --from=build /app/modules/research/package.json modules/research/
 COPY --from=build /app/modules/story/package.json modules/story/
 COPY --from=build /app/modules/script/package.json modules/script/

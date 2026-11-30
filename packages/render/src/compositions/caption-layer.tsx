@@ -17,6 +17,9 @@ const currentIndex = (words: readonly { startMs: number }[], ms: number) => {
  * Captions on the output timeline. subtitle: a box at the bottom, ≤ 2 lines,
  * words already spoken full, the current one in the accent colour, the rest
  * dim. shorts: a few big words in the lower middle, the current one pops.
+ * bold: one line of heavy white words with a thick black outline at the
+ * bottom, the words spoken so far in the accent colour, the current one
+ * popping a little.
  */
 export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => {
   const frame = useCurrentFrame();
@@ -54,6 +57,31 @@ export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => 
             }}
           >
             {word.text}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  if (captions.style === 'bold') {
+    const w = cue.words[k];
+    const since = w ? ((ms - w.startMs) * fps) / 1000 : 99;
+    const pop = interpolate(since, [0, 5], [1.12, 1], { easing: Easing.out(Easing.back(2)), ...clamp });
+    return (
+      <div style={{ position: 'absolute', left: width * 0.04, right: width * 0.04, bottom: 56 * u, textAlign: 'center', fontFamily: fonts.caption, fontWeight: 900, fontSize: 58 * u, lineHeight: 1.2, letterSpacing: u }}>
+        {cue.words.map((word, i) => (
+          <span key={i}>
+            <span
+              style={{
+                display: 'inline-block',
+                color: i <= k ? palette.accent : '#ffffff',
+                WebkitTextStroke: `${8 * u}px #111111`,
+                paintOrder: 'stroke fill',
+                transform: i === k ? `scale(${pop})` : undefined,
+              }}
+            >
+              {word.text}
+            </span>{' '}
           </span>
         ))}
       </div>
