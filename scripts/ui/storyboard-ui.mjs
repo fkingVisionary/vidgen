@@ -681,12 +681,14 @@ async function guided(width) {
     check(next.text === 'Review storyboard v1 and approve it.', `${tag}: the Overview says the same ("${next.text}")`);
     await shot('7-overview-after');
     if (width === 1280) {
-      // Approved, the preview leads on to the whole narration.
+      // Approved, the preview leads on to its animated render (the scripted model makes that stage real here), confirmed on the
+      // Animation page — never one click; once rendered, to the whole narration (opened directly here: nothing is rendered).
       await next.button.click();
       await page.locator('#decision').getByRole('button', { name: 'Approve v1' }).click();
-      await until(async () => (await text(page.locator('[data-next-step]'))).includes('Storyboard v1 is approved. Narrate the whole script'), 'the next step after approval');
-      check((await text(page.locator('[data-next-step]').getByRole('link'))).trim() === 'Narrate the whole script →', `${tag}: approved, the next step is to narrate the whole script`);
-      await page.locator('[data-next-step]').getByRole('link').click();
+      await until(async () => /Storyboard v1 is approved: render the animated version/.test(await text(page.locator('[data-next-step]'))), 'the next step after approval');
+      const renderLink = page.locator('[data-next-step]').getByRole('link');
+      check(/^Render the animated version( \(about \$\d+\.\d\d\))? →$/.test((await text(renderLink)).trim()) && (await renderLink.getAttribute('href')) === `/projects/${g.slug}/animation#render`, `${tag}: approved, the next step is to render the animated version, on the Animation page ("${(await text(renderLink)).trim()}")`);
+      await page.goto(`${BASE}/projects/${g.slug}/voice?tab=generate&scope=full`);
       await page.getByRole('tab', { name: 'Audition & generate' }).waitFor();
       await until(async () => (await page.getByRole('tab', { name: 'Audition & generate' }).getAttribute('aria-selected')) === 'true', 'the generate tab open');
       check((await page.getByLabel(/^Scope/).inputValue()) === 'FULL', `${tag}: "Narrate the whole script →" opens the Voice page's Audition & generate tab with the whole script chosen`);

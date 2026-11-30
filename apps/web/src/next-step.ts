@@ -1,4 +1,5 @@
 import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
+import { renderState } from './animation-plan.ts';
 
 /**
  * A project's next step, for a producer who should not need instructions:
@@ -6,8 +7,10 @@ import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunV
  * run chosen. Derived from where the project stands — its status, the
  * chosen voice run (core's chosenRun) and its takes, the whole narration,
  * the newest storyboard version and any job running — from an approved
- * script to an approved storyboard, and a failed narration or planning job
- * (started again from its page). Earlier and later stages keep their own
+ * script to an approved storyboard and its animated render (never started
+ * from here: the button opens the Animation page, where the paid render is
+ * confirmed), and a failed narration or planning job (started again from
+ * its page). Earlier and later stages keep their own
  * next actions (null), as does a stage whose engine is a MOCK placeholder
  * here (it is run from the project page).
  */
@@ -22,7 +25,7 @@ export interface NextStep {
 }
 
 /** Where a next step's button goes on a page: the run's takes, the VOICE gate, the plan form, the decision. */
-export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision' } as const;
+export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render' } as const;
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;
@@ -35,7 +38,14 @@ const BOARD_STEPS: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNIN
 
 type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'>;
 
-export function nextStep(p: Project, realStages: readonly string[]): NextStep | null {
+/** What the Animation page's estimate says a render would cost (null: not known yet), for the render step's words. */
+export interface RenderHint {
+  estimateUsd: number | null;
+}
+
+const dollars = (n: number) => `$${n.toFixed(2)}`;
+
+export function nextStep(p: Project, realStages: readonly string[], render: RenderHint | null = null): NextStep | null {
   const base = `/projects/${p.slug}`;
   const running = (types: readonly JobType[]) => p.jobs.some((j) => types.includes(j.type) && (j.status === 'QUEUED' || j.status === 'RUNNING'));
   const todo = (text: string, label: string, to: string): NextStep => ({ text, action: { label, to }, tone: 'TODO' });
@@ -48,6 +58,28 @@ export function nextStep(p: Project, realStages: readonly string[]): NextStep | 
     planning: (): NextStep => ({ text: 'The storyboard is being planned: the Storyboard page updates when it is saved.', action: { label: 'Watch it on the Storyboard page', to: `${base}/storyboard` }, tone: 'WAIT' }),
     plan: (text: string, run?: number) => todo(text, 'Plan the storyboard', `${base}/storyboard${run ? `?run=${run}` : ''}#${ANCHORS.plan}`),
     review: (v: number) => todo(`Review storyboard v${v} and approve it.`, `Review storyboard v${v}`, `${base}/storyboard?v=${v}#${ANCHORS.decision}`),
+  };
+  /**
+   * An approved storyboard with no finished render: render the animated
+   * version (the button only opens the Animation page, where the paid
+   * render is confirmed); one running: wait; the last one failed: see why.
+   * Null once a render has finished, or where the render is a MOCK stage.
+   */
+  const animate = (v: number): NextStep | null => {
+    if (!realStages.includes('ANIMATION_RENDER')) return null;
+    const page = `${base}/animation`;
+    switch (renderState(p)) {
+      case 'RUNNING':
+        return { text: 'The animated video is being rendered: the Animation page shows its progress.', action: { label: 'Watch it on the Animation page', to: page }, tone: 'WAIT' };
+      case 'FAILED':
+        return todo('Rendering the animated video failed: see why on the Animation page and render it again.', 'Open the Animation page', `${page}#${ANCHORS.render}`);
+      case 'DONE':
+        return null;
+      default: {
+        const about = render?.estimateUsd != null ? ` (about ${dollars(render.estimateUsd)})` : '';
+        return todo(`Storyboard v${v} is approved: render the animated version${about}. You confirm the cost on the Animation page first.`, `Render the animated version${about}`, `${page}#${ANCHORS.render}`);
+      }
+    }
   };
 
   // A failed job is started again from its page (the Overview offers no retry for a stage that has one).
@@ -82,10 +114,10 @@ export function nextStep(p: Project, realStages: readonly string[]): NextStep | 
       case 'CHANGES_REQUESTED':
         return s.narration.approval === 'UNREVIEWED' ? voice.takes(chosen, `approve storyboard v${s.version}`) : board.review(s.version);
       case 'APPROVED':
-        return voice.whole(`Storyboard v${s.version} is approved. `);
+        return animate(s.version) ?? voice.whole(`Storyboard v${s.version} is approved. `);
       default:
         // An approved version stays approved while newer ones are edited (§18): a rejected edit leaves it standing.
-        if (s.approved && !s.approved.stale) return voice.whole(`Storyboard v${s.version} was ${s.status === 'REJECTED' ? 'rejected' : 'not reviewed'}; v${s.approved.version} stays approved. `);
+        if (s.approved && !s.approved.stale) return animate(s.approved.version) ?? voice.whole(`Storyboard v${s.version} was ${s.status === 'REJECTED' ? 'rejected' : 'not reviewed'}; v${s.approved.version} stays approved. `);
         return board.plan(`Storyboard v${s.version} was ${s.status === 'REJECTED' ? 'rejected' : 'not reviewed'}: plan the storyboard for ${runName(chosen)} again.`, chosen.number);
     }
   }
@@ -101,8 +133,14 @@ export function nextStep(p: Project, realStages: readonly string[]): NextStep | 
         return board.plan('The storyboard was sent back: plan it again.');
       case 'STORYBOARD_REVIEW':
         return s ? board.review(s.version) : board.plan('Plan the storyboard.');
-      default:
+      default: {
+        const approved = s ? (s.status === 'APPROVED' ? s.version : s.approved && !s.approved.stale ? s.approved.version : null) : null;
+        const step = approved !== null ? animate(approved) : null;
+        if (step) return step;
+        if (realStages.includes('ANIMATION_RENDER') && renderState(p) === 'DONE')
+          return { text: 'The animated video is rendered: watch it and leave review notes on the Animation page.', action: { label: 'Watch the animated video', to: `${base}/animation` }, tone: 'DONE' };
         return { text: 'The storyboard is approved. Visual generation is the next milestone.', action: { label: 'Open the storyboard', to: `${base}/storyboard` }, tone: 'DONE' };
+      }
     }
   }
   return null;

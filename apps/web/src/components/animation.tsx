@@ -1,0 +1,436 @@
+import type { AnimationEstimateView, AnimationRenderReport, AnimationRenderView, ProjectDetailView } from '@docengine/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
+import { api } from '../api.ts';
+import {
+  RENDER_STATUS_WORDS,
+  castItemText,
+  checkName,
+  confirmKey,
+  confirmText,
+  costText,
+  cueRange,
+  estimateText,
+  levelsText,
+  mockText,
+  plainReason,
+  renderLabel,
+  renderLine,
+  renderRequest,
+  scenesText,
+  sourcesText,
+  speedText,
+  type VersionChoice,
+} from '../animation-plan.ts';
+import { formatDate, formatLength } from '../format.ts';
+import { ANCHORS } from '../next-step.ts';
+import { ReviewNoteItem, useChannelChange } from './review-notes.tsx';
+import { input, pill, primary, secondary } from './ui.ts';
+
+/**
+ * The Animation page's parts: the project's channel, the render form (the
+ * approved version, the server's estimate, the confirmation tied to exactly
+ * that request and estimate, and the paid button), a running render's
+ * progress, the renders, and one render — its video, its report in plain
+ * words and its review notes, each of which can become a channel rule.
+ */
+
+/** The queries a render request makes stale. */
+const KEYS = ['project', 'projects', 'renders', 'animation-estimate'];
+
+const STATUS_TONE: Record<AnimationRenderView['status'], string> = { QUEUED: 'bg-stone-100 text-stone-700', RUNNING: 'bg-sky-100 text-sky-800', SUCCEEDED: 'bg-emerald-100 text-emerald-800', FAILED: 'bg-red-100 text-red-800' };
+
+export function RenderStatusBadge({ status }: { status: AnimationRenderView['status'] }) {
+  return <span className={`${pill} ${STATUS_TONE[status]}`}>{RENDER_STATUS_WORDS[status]}</span>;
+}
+
+// ── The channel ──────────────────────────────────────────────────────────────
+
+/** The channel the project belongs to (its guide, cast and music), or a choice of one: a review note becomes a rule of a channel. */
+export function ChannelLine({ project: p, channel }: { project: ProjectDetailView; channel: AnimationEstimateView['channel'] | undefined }) {
+  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels, enabled: channel === null });
+  const [choice, setChoice] = useState('');
+  const queryClient = useQueryClient();
+  const set = useMutation({
+    mutationFn: (ref: string) => api.setProjectChannel(p.id, ref),
+    onSuccess: () => {
+      for (const key of [...KEYS, 'channels']) void queryClient.invalidateQueries({ queryKey: [key] });
+    },
+  });
+  if (channel === undefined) return null;
+  if (channel)
+    return (
+      <p className="text-sm text-stone-700" data-channel={channel.slug}>
+        Channel:{' '}
+        <Link to={`/channels/${channel.slug}`} className="inline-flex min-h-6 items-center font-medium underline">
+          {channel.name}
+        </Link>{' '}
+        <span className="text-xs text-stone-500">— its style guide, cast and music are used, and review notes become its rules.</span>
+      </p>
+    );
+  const list = channels.data ?? [];
+  return (
+    <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" data-no-channel>
+      <p>This project belongs to no channel: its render uses no channel’s style guide or music, and a review note cannot become a rule.</p>
+      {list.length > 0 && (
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="min-w-0 flex-1 basis-48">
+            <span className="block text-xs">Channel</span>
+            <select value={choice} onChange={(e) => setChoice(e.target.value)} className={input} aria-label="Channel">
+              <option value="">Choose a channel</option>
+              {list.map((c) => (
+                <option key={c.id} value={c.slug}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className={primary} disabled={!choice || set.isPending} onClick={() => set.mutate(choice)}>
+            Put the project in this channel
+          </button>
+        </div>
+      )}
+      {set.error && <p className="text-xs break-words text-red-700">{plainReason(set.error.message)}</p>}
+    </div>
+  );
+}
+
+// ── The render form ──────────────────────────────────────────────────────────
+
+/**
+ * Render an approved version: the server's estimate first, then a
+ * confirmation that belongs to exactly this request and this estimate (a
+ * new version or a new estimate asks again), then the paid button. Refused
+ * with the server's reason where a render cannot start now.
+ */
+export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }: { project: ProjectDetailView; choices: VersionChoice[]; chosen: VersionChoice | null; onChoose: (id: string) => void; onStarted: (renderId: string) => void }) {
+  const estimate = useQuery({ queryKey: ['animation-estimate', p.slug, chosen?.id ?? null], queryFn: () => api.animationEstimate(p.slug, chosen!.id), enabled: !!chosen, retry: false });
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const send = useMutation({
+    mutationFn: (e: AnimationEstimateView) => api.startRender(p.id, renderRequest(e)),
+    onSuccess: (r) => {
+      setConfirmed(null);
+      for (const key of KEYS) void queryClient.invalidateQueries({ queryKey: [key] });
+      onStarted(r.render.id);
+    },
+  });
+  const e = estimate.data;
+  const key = e ? confirmKey(e) : null;
+  const disabled = choices.filter((c) => c.reason);
+  return (
+    <section id={ANCHORS.render} className="scroll-mt-4 space-y-3 rounded-lg border-2 border-sky-300 bg-white p-4 text-sm" data-render-form>
+      <h2 className="text-base font-semibold text-stone-900">Render the animated video</h2>
+      {!choices.some((c) => !c.reason) ? (
+        <p className="text-stone-600" data-render-blocked>
+          No storyboard version is approved yet: only an approved version is rendered.{' '}
+          <Link to={`/projects/${p.slug}/storyboard`} className="inline-flex min-h-6 items-center underline">
+            Open the storyboard
+          </Link>
+        </p>
+      ) : (
+        <>
+          <label className="block min-w-0">
+            <span className="block text-xs text-stone-500">Storyboard version</span>
+            <select value={chosen?.id ?? ''} onChange={(ev) => onChoose(ev.target.value)} className={input} aria-label="Storyboard version to render">
+              {choices.map((c) => (
+                <option key={c.id} value={c.id} disabled={!!c.reason}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {disabled.length > 0 && (
+            <ul className="space-y-0.5 text-xs text-stone-500" data-version-reasons>
+              {disabled.map((c) => (
+                <li key={c.id}>{c.reason}.</li>
+              ))}
+            </ul>
+          )}
+          {estimate.isPending && <p className="text-stone-500">Working out the estimate…</p>}
+          {estimate.isError && <p className="break-words text-red-700">Could not work out the estimate: {plainReason(estimate.error.message)}</p>}
+          {e && (
+            <>
+              <div>
+                <p className="text-xs text-stone-500">Estimate</p>
+                <p className="text-base font-medium text-stone-900" data-estimate>
+                  {estimateText(e)}
+                </p>
+              </div>
+              <ul className="list-disc space-y-0.5 pl-5 text-xs text-stone-600">
+                <li>
+                  {e.shots} shots: {e.stageShots} staged as cartoon scenes, {e.mappedShots} drawn as maps, charts, timelines or titles.
+                </li>
+                <li>
+                  {e.aiCalls} choreography call{e.aiCalls === 1 ? '' : 's'} to the model (one per section){e.aiUsd !== null ? `, about $${e.aiUsd.toFixed(2)}` : ''}.
+                </li>
+                <li>
+                  {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.imagesUsd !== null ? `, about $${e.imagesUsd.toFixed(2)}` : ''} (an upper estimate: the rest is reused).
+                </li>
+                <li>{e.eligibleTracks ? `${e.eligibleTracks} music track${e.eligibleTracks === 1 ? '' : 's'} the channel allows.` : 'No music track the channel allows: the video would be narration only.'}</li>
+                <li>Rendering, the mix and the checks run on our own server: no charge.</li>
+              </ul>
+              {mockText(e.mock) && <p className="text-xs text-amber-900">{mockText(e.mock)}</p>}
+              {e.blocked ? (
+                <>
+                  <p className="rounded-md bg-amber-50 p-2 text-amber-950" data-render-refused>
+                    {plainReason(e.blocked)}.
+                  </p>
+                  <button type="button" disabled className={`${primary} min-h-10 px-4`}>
+                    {renderLabel(e)}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={confirmed === key} onChange={(ev) => setConfirmed(ev.target.checked ? key : null)} data-render-confirm />
+                    <span>{confirmText(e)}</span>
+                  </label>
+                  <button type="button" disabled={send.isPending || confirmed !== key} onClick={() => send.mutate(e)} className={`${primary} min-h-10 px-4`} data-render-button>
+                    {renderLabel(e)}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {send.error && <p className="break-words text-red-700">{plainReason(send.error.message)}</p>}
+        </>
+      )}
+      <p className="text-xs text-stone-500">
+        The render turns the approved storyboard into a cut-out cartoon: the model choreographs each section from the shots, the channel’s cast library supplies characters, poses, props and sets (only what it lacks is generated), the music is placed as a score and kept under the voice, and automatic checks run before you watch it.
+      </p>
+    </section>
+  );
+}
+
+// ── Progress and the renders ─────────────────────────────────────────────────
+
+/** A render waiting or running: what it does now (the job's latest progress), updating as it goes. */
+export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: AnimationRenderView }) {
+  const latest = p.events.find((e) => e.type === 'JOB_PROGRESS');
+  return (
+    <div className="rounded-md bg-sky-50 p-3 text-sm text-sky-900" role="status" data-render-running>
+      <p className="font-medium">
+        {render.status === 'QUEUED' ? 'Waiting to start' : 'Rendering'} the animated video of storyboard v{render.storyboardVersion}: choreography, cast images, the render, the mix, then the checks. This page updates as it goes.
+      </p>
+      {latest && <p className="mt-1 text-xs break-words">Latest: {latest.message}</p>}
+    </div>
+  );
+}
+
+export function RendersList({ renders, selected, onSelect }: { renders: AnimationRenderView[]; selected: string | null; onSelect: (id: string) => void }) {
+  return (
+    <section className="space-y-2" data-renders>
+      <h2 className="text-base font-semibold text-stone-900">Renders</h2>
+      {!renders.length ? (
+        <p className="text-sm text-stone-500">No render yet.</p>
+      ) : (
+        <ul className="space-y-1">
+          {renders.map((r) => (
+            <li key={r.id}>
+              <button
+                type="button"
+                onClick={() => onSelect(r.id)}
+                aria-current={r.id === selected ? 'true' : undefined}
+                className={`flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-left text-sm ring-1 ${r.id === selected ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-800 ring-stone-200 hover:bg-stone-50'}`}
+                data-render-row={r.id}
+              >
+                <span className="min-w-0 break-words">{renderLine(r)}</span>
+                <span className={`text-xs ${r.id === selected ? 'text-white/70' : 'text-stone-500'}`}>{formatDate(r.finishedAt ?? r.createdAt)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ── One render ───────────────────────────────────────────────────────────────
+
+function Row({ label, children, ok }: { label: string; children: ReactNode; ok?: boolean | null }) {
+  return (
+    <div className="grid gap-x-4 gap-y-0.5 py-2 sm:grid-cols-[12rem_1fr]" data-report-row={label}>
+      <dt className="flex flex-wrap items-center gap-2 text-xs font-medium text-stone-500">
+        {label}
+        {ok === true && <span className={`${pill} bg-emerald-100 text-emerald-800`}>pass</span>}
+        {ok === false && <span className={`${pill} bg-red-100 text-red-800`}>fail</span>}
+      </dt>
+      <dd className="min-w-0 text-sm break-words text-stone-800">{children}</dd>
+    </div>
+  );
+}
+
+/** A finished render's report, in plain words. */
+function Report({ report: r }: { report: AnimationRenderReport }) {
+  const levels = levelsText(r);
+  const check = (name: string) => r.checks.find((c) => c.name === name);
+  const probe = check('probe');
+  const others = r.checks.filter((c) => !['probe', 'music-levels', 'motion', 'music'].includes(c.name));
+  const stills = r.stillCheck.scenes.filter((s) => !s.ok);
+  const fixed = r.stillCheck.scenes.filter((s) => s.fixed).length;
+  return (
+    <dl className="divide-y divide-stone-100" data-report>
+      <Row label="Length and size">
+        {formatLength(r.durationMs)} · {r.width}×{r.height}
+      </Row>
+      <Row label="Scenes">
+        {r.scenes.total} scenes: {scenesText(r.scenes.byTemplate)}.
+        <span className="block text-xs text-stone-500">How they were staged: {sourcesText(r.scenes.bySource)}.</span>
+      </Row>
+      <Row label="Fallbacks used">
+        {r.fallbacks.length ? (
+          <ul className="list-disc space-y-0.5 pl-5">
+            {r.fallbacks.map((f) => (
+              <li key={f.shotKey}>
+                {f.shotKey}: {f.reasons.join('; ')}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          'None: every cartoon scene was staged as choreographed.'
+        )}
+      </Row>
+      <Row label="New cast created">
+        {r.newCast.length ? (
+          <ul className="list-disc space-y-0.5 pl-5">
+            {r.newCast.map((c) => (
+              <li key={`${c.kind}:${c.key}`}>{castItemText(c)}</li>
+            ))}
+          </ul>
+        ) : (
+          'None: the channel’s library had everything.'
+        )}
+        {r.missingCast.length > 0 && (
+          <span className="mt-1 block text-xs text-amber-900">
+            Left out (could not be made): {r.missingCast.map((c) => `${castItemText(c)} — ${c.reason}`).join('; ')}.
+          </span>
+        )}
+      </Row>
+      <Row label="Music" ok={r.music.narrationOnly ? false : null}>
+        {r.music.narrationOnly ? (
+          'None: no track the channel allows, so the video is narration only.'
+        ) : (
+          <>
+            {r.music.cues.length} cue{r.music.cues.length === 1 ? '' : 's'}, {Math.round(r.music.coverage * 100)}% of the video:
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              {r.music.cues.map((c, i) => (
+                <li key={i}>
+                  {c.title}, {cueRange(c)}, {c.role === 'bed' ? 'under the narration' : 'in the open'}, {c.tone}
+                  <span className="block text-xs text-stone-500">{c.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Row>
+      {r.music.attributions.length > 0 && (
+        <Row label="Credit lines">
+          <p className="text-xs text-stone-500">For the video description, exactly as written:</p>
+          <ul className="mt-1 space-y-1" data-credits>
+            {r.music.attributions.map((a) => (
+              <li key={a} className="rounded bg-stone-50 px-2 py-1 font-mono text-xs break-words select-all">
+                {a}
+              </li>
+            ))}
+          </ul>
+        </Row>
+      )}
+      <Row label="Music level check" ok={levels.ok}>
+        <span data-levels>{levels.text}</span>
+      </Row>
+      <Row label="Motion check" ok={r.stillCheck.ok}>
+        {r.stillCheck.ok ? `Pass: something moves at least every ${r.stillCheck.maxStaticHoldMs / 1000} s in every cartoon scene.` : `Fail: ${stills.map((s) => `${s.id} holds still for ${(s.longestStillMs / 1000).toFixed(1)} s`).join('; ')} (the limit is ${r.stillCheck.maxStaticHoldMs / 1000} s).`}
+        {fixed > 0 && <span className="block text-xs text-stone-500">{fixed} scene{fixed === 1 ? ' was' : 's were'} given extra motion automatically.</span>}
+      </Row>
+      <Row label="Video file check" ok={probe ? probe.ok : null}>
+        {!probe ? 'Not checked.' : probe.ok ? `Pass: ${r.width}×${r.height}, ${formatLength(r.durationMs)}, with sound, as planned.` : `Fail: ${probe.detail}.`}
+      </Row>
+      {others.map((c) => (
+        <Row key={c.name} label={checkName(c)} ok={c.ok}>
+          {c.detail}
+        </Row>
+      ))}
+      {r.loudness && <Row label="Loudness">{r.loudness.integratedLufs.toFixed(1)} LUFS overall (YouTube plays at −14), peaks at {r.loudness.truePeakDb.toFixed(1)} dB.</Row>}
+      <Row label="Render speed">{speedText(r)}</Row>
+      <Row label="Cost">{costText(r.costs)}</Row>
+    </dl>
+  );
+}
+
+/** A render: the video, the report, and its review notes. */
+export function RenderDetail({ render: r, channel }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined }) {
+  return (
+    <section className="space-y-4 rounded-lg border border-stone-200 bg-white p-4" data-render={r.id}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-semibold text-stone-900">Render of storyboard v{r.storyboardVersion}</h2>
+        <RenderStatusBadge status={r.status} />
+        {r.checksPassed === true && <span className={`${pill} bg-emerald-100 text-emerald-800`}>every check passed</span>}
+        {r.checksPassed === false && <span className={`${pill} bg-red-100 text-red-800`}>a check failed</span>}
+      </div>
+      <p className="text-xs text-stone-500">
+        Requested {formatDate(r.createdAt)}
+        {r.createdBy ? ` by ${r.createdBy}` : ''}
+        {r.finishedAt ? ` · finished ${formatDate(r.finishedAt)}` : ''} · estimate {r.estimateUsd !== null ? `$${r.estimateUsd.toFixed(2)}` : 'not priced'}, at most ${r.maxCostUsd.toFixed(2)}
+      </p>
+      {r.status === 'FAILED' && r.error && (
+        <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
+          The render failed: {plainReason(r.error)}. Render it again with the form above (images and choreography already paid for are reused).
+        </p>
+      )}
+      {r.videoUrl && (
+        // The MP4 from the same-origin media route, which answers byte ranges (seeking without downloading it all).
+        <video controls playsInline preload="metadata" src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video>
+          Your browser cannot play this video.
+        </video>
+      )}
+      {r.report ? <Report report={r.report} /> : r.status === 'SUCCEEDED' && <p className="text-sm text-stone-500">This render has no report.</p>}
+      <RenderNotes render={r} channel={channel} />
+    </section>
+  );
+}
+
+/** Review notes on a render: written here, stored on the project's channel, each to become a rule or be dismissed. */
+function RenderNotes({ render, channel }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined }) {
+  const notes = useQuery({ queryKey: ['review-notes', channel?.slug ?? null, 'all'], queryFn: () => api.reviewNotes(channel!.slug, true), enabled: !!channel });
+  const [text, setText] = useState('');
+  const add = useChannelChange(() => api.addRenderNote(render.id, text.trim()), () => setText(''));
+  const mine = (notes.data ?? []).filter((n) => n.target.kind === 'render' && n.target.ref === render.id);
+  return (
+    <div className="space-y-3 rounded-md border border-stone-200 bg-stone-50 p-3" data-review-notes>
+      <h3 className="text-sm font-semibold text-stone-900">Review notes</h3>
+      {!channel ? (
+        <p className="text-sm text-stone-600">Put the project in a channel first (above): a note becomes a rule of a channel.</p>
+      ) : (
+        <>
+          <p className="text-xs text-stone-600">What is wrong with this render? Every note can become a rule of {channel.name}’s style guide, so the next video gets it right without being told.</p>
+          <form
+            className="space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (text.trim()) add.mutate(undefined);
+            }}
+          >
+            <label className="block">
+              <span className="block text-xs text-stone-500">A note on this render</span>
+              <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={4000} className={`${input} bg-white`} aria-label="A note on this render" />
+            </label>
+            <button type="submit" className={secondary} disabled={!text.trim() || add.isPending}>
+              Save the note
+            </button>
+            {add.error && <p className="text-xs break-words text-red-700">{plainReason(add.error.message)}</p>}
+          </form>
+          {notes.isError && <p className="text-xs text-red-700">Could not load the notes: {plainReason(notes.error.message)}</p>}
+          {mine.length > 0 && (
+            <ul className="space-y-2">
+              {mine.map((n) => (
+                <ReviewNoteItem key={n.id} note={n} channelName={channel.name} />
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

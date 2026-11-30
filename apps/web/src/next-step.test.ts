@@ -179,3 +179,44 @@ describe('"Storyboard this run"', () => {
     expect(storyboardRun(p('VISUAL_GENERATING'), r(11), REAL)).toBeNull();
   });
 });
+
+describe('the animated render as the next step', () => {
+  const ANIMATED = [...REAL, 'ANIMATION_RENDER'];
+  const approved = (over: Partial<ProjectStoryboardView> = {}) => board({ status: 'APPROVED', ...over });
+  const preview = (over: Partial<Pick<ProjectDetailView, 'jobs' | 'storyboard'>> = {}) => project('VOICE_REVIEW', { narration: narration(run3(11)), storyboard: approved(), ...over });
+
+  it('an approved storyboard with no render: render it, about the estimate, on the Animation page (never one click)', () => {
+    expect(nextStep(preview(), ANIMATED, { estimateUsd: 0.4231 })).toEqual({
+      text: 'Storyboard v1 is approved: render the animated version (about $0.42). You confirm the cost on the Animation page first.',
+      action: { label: 'Render the animated version (about $0.42)', to: '/projects/tulip-mania/animation#render' },
+      tone: 'TODO',
+    });
+    // The estimate not known yet: no amount, the same page.
+    expect(nextStep(preview(), ANIMATED)).toMatchObject({ action: { label: 'Render the animated version', to: '/projects/tulip-mania/animation#render' } });
+    expect(stepPage(nextStep(preview(), ANIMATED)!)).toBe('/projects/tulip-mania/animation');
+    // The whole film's storyboard approved: the same step.
+    expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: approved({ version: 4, scope: 'FULL' }) }), ANIMATED, { estimateUsd: 1.2 })).toMatchObject({ text: expect.stringContaining('Storyboard v4 is approved: render the animated version (about $1.20)') });
+    // An approved version a rejected edit leaves standing.
+    expect(nextStep(preview({ storyboard: board({ version: 2, status: 'REJECTED', approved: { version: 1, stale: false } }) }), ANIMATED)?.text).toMatch(/^Storyboard v1 is approved: render/);
+  });
+
+  it('a render running: wait; the last one failed: see why; one finished: the earlier next steps', () => {
+    expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'RUNNING')] }), ANIMATED)).toEqual({
+      text: 'The animated video is being rendered: the Animation page shows its progress.',
+      action: { label: 'Watch it on the Animation page', to: '/projects/tulip-mania/animation' },
+      tone: 'WAIT',
+    });
+    expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'FAILED')] }), ANIMATED)).toMatchObject({ tone: 'TODO', action: { to: '/projects/tulip-mania/animation#render' }, text: expect.stringMatching(/failed/) });
+    expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')] }), ANIMATED)?.action.label).toBe('Narrate the whole script');
+    expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: approved({ scope: 'FULL' }), jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')] }), ANIMATED)).toEqual({
+      text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
+      action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation' },
+      tone: 'DONE',
+    });
+  });
+
+  it('not where the render is a MOCK stage, nor before a version is approved', () => {
+    expect(nextStep(preview(), REAL)?.action.label).toBe('Narrate the whole script');
+    expect(nextStep(project('VOICE_REVIEW', { narration: narration(run3(11)), storyboard: board() }), ANIMATED)?.action.label).toBe('Review storyboard v1');
+  });
+});

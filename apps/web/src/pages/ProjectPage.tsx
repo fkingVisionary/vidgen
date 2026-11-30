@@ -15,12 +15,12 @@ import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
-import { NextStepCard } from '../components/NextStep.tsx';
+import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
 import { ProgressBar, StagePipeline } from '../components/StagePipeline.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
-import { ANCHORS, nextStep } from '../next-step.ts';
+import { ANCHORS } from '../next-step.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
 export function ProjectPage() {
@@ -296,7 +296,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
   // Real narration is approved on the Voice page, where what stops it is said (an audition is never the narration).
   const voiceGate = p.actions.gate?.gate === 'VOICE' && voiceOnItsPage;
-  const guided = health.data ? nextStep(p, realStages) : null;
+  const guided = useNextStep(p);
 
   return (
     <Card title="Next actions">

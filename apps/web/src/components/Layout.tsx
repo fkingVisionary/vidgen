@@ -25,6 +25,9 @@ export function Layout({ children }: { children: ReactNode }) {
             Documentary Engine <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-500">V1</span>
           </Link>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500">
+            <Link to="/channels" className="whitespace-nowrap text-sm text-stone-700 hover:underline">
+              Channels
+            </Link>
             <Link to="/writing" className="whitespace-nowrap text-sm text-stone-700 hover:underline">
               House style
             </Link>

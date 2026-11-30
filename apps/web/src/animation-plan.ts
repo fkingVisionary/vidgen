@@ -1,0 +1,351 @@
+import type {
+  AnimationCheck,
+  AnimationEstimateView,
+  AnimationRenderReport,
+  AnimationRenderView,
+  CastAssetStatus,
+  CastBasis,
+  GuideRuleArea,
+  GuideRuleSource,
+  ImportTrackInput,
+  JobView,
+  MusicTone,
+  ProjectDetailView,
+  StoryboardSummaryView,
+} from '@docengine/core';
+import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
+import { formatLength } from './format.ts';
+
+/**
+ * The Animation and Channel pages' arithmetic, kept out of the components:
+ * which storyboard version a render is of (the newest approved by default),
+ * how the estimate and the paid button read, the confirmation's key (tied to
+ * exactly the request and the estimate shown), a render's report in plain
+ * words, a guide's rules and tone profile, a track upload's licence fields,
+ * and the Emporium import's progress. The server decides what is allowed
+ * and why not; these only put its answers into words.
+ */
+
+/** "$0.39"; a fraction of a cent keeps its digit ("$0.002"), never "$0.00". */
+const usd = (n: number) => `$${n > 0 && n < 0.01 ? String(Number(n.toFixed(3))) : n.toFixed(2)}`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ── Where a render stands in the project ─────────────────────────────────────
+
+/** The project's animated render jobs, newest first. */
+export const renderJobs = (p: Pick<ProjectDetailView, 'jobs'>): JobView[] => p.jobs.filter((j) => j.type === 'ANIMATION_RENDER');
+
+/** The approved storyboard version that stands (the newest version, or the approved one a newer edit leaves standing), or null. */
+export function approvedVersion(p: Pick<ProjectDetailView, 'storyboard'>): number | null {
+  const s = p.storyboard;
+  if (!s) return null;
+  if (s.status === 'APPROVED') return s.version;
+  return s.approved && !s.approved.stale ? s.approved.version : null;
+}
+
+/** True when the project has an approved storyboard to render, or renders to show. */
+export function hasAnimationPage(p: Pick<ProjectDetailView, 'storyboard' | 'jobs'>): boolean {
+  return approvedVersion(p) !== null || renderJobs(p).length > 0;
+}
+
+/** Where the project's renders stand: one running, the newest failed, one finished, or none yet. */
+export function renderState(p: Pick<ProjectDetailView, 'jobs'>): 'RUNNING' | 'FAILED' | 'DONE' | 'NONE' {
+  const jobs = renderJobs(p);
+  if (jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) return 'RUNNING';
+  if (jobs.some((j) => j.status === 'SUCCEEDED')) return 'DONE';
+  return jobs.length ? 'FAILED' : 'NONE';
+}
+
+/** The Animation pill's note: "rendering…", "render failed", "rendered" or "ready to render". */
+export function animationNote(p: Pick<ProjectDetailView, 'jobs' | 'storyboard'>): string | null {
+  switch (renderState(p)) {
+    case 'RUNNING':
+      return 'rendering…';
+    case 'FAILED':
+      return 'render failed';
+    case 'DONE':
+      return 'rendered';
+    default:
+      return approvedVersion(p) !== null ? 'ready to render' : null;
+  }
+}
+
+// ── Choosing the version and confirming the render ───────────────────────────
+
+export interface VersionChoice {
+  id: string;
+  version: number;
+  label: string;
+  /** Why it cannot be rendered (null: it can). */
+  reason: string | null;
+}
+
+const STATUS_WORDS: Record<string, string> = { DRAFT: 'a draft', IN_REVIEW: 'in review', CHANGES_REQUESTED: 'waiting for changes', REJECTED: 'rejected', SUPERSEDED: 'replaced by a newer version', APPROVED: 'approved' };
+
+/** Every version, newest first, each with why it cannot be rendered (only an approved version is). */
+export function versionChoices(versions: readonly Pick<StoryboardSummaryView, 'id' | 'version' | 'status' | 'scope'>[]): VersionChoice[] {
+  return versions.map((v) => {
+    const what = `Storyboard v${v.version}${v.scope === 'PARTIAL' ? ' (preview)' : ''}`;
+    const ok = v.status === 'APPROVED';
+    return { id: v.id, version: v.version, label: ok ? `${what} — approved` : `${what} — ${STATUS_WORDS[v.status] ?? v.status.toLowerCase()}`, reason: ok ? null : `Only an approved version is rendered: v${v.version} is ${STATUS_WORDS[v.status] ?? v.status.toLowerCase()}` };
+  });
+}
+
+/** The version the form starts on: the one asked for when it can be rendered, else the newest approved one. */
+export function defaultVersion(choices: readonly VersionChoice[], asked: string | null = null): VersionChoice | null {
+  return choices.find((c) => c.id === asked && !c.reason) ?? choices.find((c) => !c.reason) ?? null;
+}
+
+/**
+ * A server reason in plain words: the setting names and job ids it names
+ * for operators are left out ("(job 0190…)", ", ANIMATION_MAX_COST_USD").
+ */
+export function plainReason(text: string): string {
+  return text
+    .replace(/\s*\(job [0-9a-f-]{36}\)/gi, '')
+    .replace(/,\s*[A-Z][A-Z0-9]*_[A-Z0-9_]+(=\S+)?/g, '')
+    .replace(/\s*\((?:set )?[A-Z][A-Z0-9]*_[A-Z0-9_]+(=\S+)?\)/g, '')
+    .replace(/\s*\[[A-Z_]+\]/g, '')
+    .trim();
+}
+
+/** "about $0.42: 6 new character/set images and the choreography" (or why it cannot be priced). */
+export function estimateText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImages' | 'aiCalls'>): string {
+  const parts = [e.newImages ? `${plural(e.newImages, 'new character/set image')}` : 'no new character/set images', e.aiCalls ? 'the choreography' : null].filter(Boolean).join(' and ');
+  return e.totalUsd === null ? `Cannot be priced: ${parts}` : `about ${usd(e.totalUsd)}: ${parts}`;
+}
+
+/** The most the render may spend: the server's ceiling per render. */
+export const renderCeiling = (e: Pick<AnimationEstimateView, 'ceilingUsd'>) => e.ceilingUsd;
+
+/** The paid button's words. */
+export const renderLabel = (e: Pick<AnimationEstimateView, 'ceilingUsd'>) => `Render the animated video (paid, at most ${usd(renderCeiling(e))})`;
+
+/** What the render request sends for this estimate. */
+export function renderRequest(e: Pick<AnimationEstimateView, 'storyboardId' | 'version' | 'ceilingUsd'>) {
+  return { storyboardId: e.storyboardId, version: e.version, confirm: true as const, maxCostUsd: renderCeiling(e) };
+}
+
+/** The confirmation belongs to exactly this request and this estimate: another version, a new estimate or ceiling asks again. */
+export function confirmKey(e: Pick<AnimationEstimateView, 'storyboardId' | 'version' | 'totalUsd' | 'newImages' | 'aiCalls' | 'ceilingUsd'>): string {
+  return JSON.stringify({ ...renderRequest(e), totalUsd: e.totalUsd, newImages: e.newImages, aiCalls: e.aiCalls });
+}
+
+/** The confirmation's words. */
+export function confirmText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImages' | 'aiCalls' | 'ceilingUsd' | 'version'>): string {
+  const est = e.totalUsd === null ? 'an estimate that could not be priced' : `an estimate of ${usd(e.totalUsd)}`;
+  return `I confirm a paid render of storyboard v${e.version}: ${est} for ${plural(e.newImages, 'new image')} and ${plural(e.aiCalls, 'choreography model call')}, never more than ${usd(e.ceilingUsd)}. The project's status does not change.`;
+}
+
+/** Which providers are mocks here, in words (null: none). */
+export function mockText(m: AnimationEstimateView['mock']): string | null {
+  const names = [m.ai ? 'the choreographer' : null, m.image ? 'the image generator' : null, m.storage ? 'storage' : null].filter(Boolean);
+  return names.length ? `Mock here: ${names.join(', ')}. A mock render's pictures are labelled placeholders${m.storage ? ', and mock storage is emptied by a restart' : ''}.` : null;
+}
+
+// ── A render in words ────────────────────────────────────────────────────────
+
+export const RENDER_STATUS_WORDS: Record<(typeof ANIMATION_RENDER_STATUSES)[number], string> = { QUEUED: 'Waiting to start', RUNNING: 'Rendering', SUCCEEDED: 'Finished', FAILED: 'Failed' };
+
+/** "Storyboard v1 · Finished · checks passed · $0.03" */
+export function renderLine(r: Pick<AnimationRenderView, 'storyboardVersion' | 'status' | 'checksPassed' | 'costUsd' | 'report'>): string {
+  const checks = r.checksPassed === null ? null : r.checksPassed ? 'checks passed' : 'a check failed';
+  const length = r.report ? formatLength(r.report.durationMs) : null;
+  return [`Storyboard v${r.storyboardVersion}`, RENDER_STATUS_WORDS[r.status], length, checks, r.costUsd !== null ? `spent ${usd(r.costUsd)}` : null].filter(Boolean).join(' · ');
+}
+
+const TEMPLATE_WORDS: Record<string, [string, string]> = {
+  stage: ['cartoon scene', 'cartoon scenes'],
+  map: ['map', 'maps'],
+  chart: ['chart', 'charts'],
+  timeline: ['timeline', 'timelines'],
+  document: ['document', 'documents'],
+  motion: ['title or motion card', 'title or motion cards'],
+  painted: ['painted scene', 'painted scenes'],
+};
+const SOURCE_WORDS: Record<string, string> = { title: 'title card', choreography: 'choreographed by the model', fallback: 'simple staging (fallback)', mapped: 'drawn from the storyboard' };
+
+/** "12 cartoon scenes, 2 maps, 1 chart" — largest first. */
+export function scenesText(byTemplate: Record<string, number>): string {
+  const parts = Object.entries(byTemplate)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([t, n]) => `${n} ${(TEMPLATE_WORDS[t] ?? [t, t])[n === 1 ? 0 : 1]}`);
+  return parts.length ? parts.join(', ') : 'no scenes';
+}
+
+/** "9 choreographed by the model, 2 simple staging (fallback), 1 title card". */
+export function sourcesText(bySource: Record<string, number>): string {
+  const parts = Object.entries(bySource)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([s, n]) => `${n} ${SOURCE_WORDS[s] ?? s}`);
+  return parts.length ? parts.join(', ') : 'none';
+}
+
+const CAST_KIND_WORDS: Record<string, string> = { character: 'Character', pose: 'Pose', prop: 'Prop', set: 'Set' };
+/** "Character pieter ($0.002)", "Pose pieter/talk". */
+export const castItemText = (c: { kind: string; key: string; costUsd?: number | null }) => `${CAST_KIND_WORDS[c.kind] ?? c.kind} ${c.key}${c.costUsd != null ? ` (${usd(c.costUsd)})` : ''}`;
+
+const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music' };
+export const checkName = (c: Pick<AnimationCheck, 'name'>) => CHECK_WORDS[c.name] ?? c.name.replace(/[-_]/g, ' ').replace(/^./, (s) => s.toUpperCase());
+
+/** The mixer's measured levels, read defensively (the report stores it as the mixer wrote it). */
+interface Levels {
+  ok?: boolean;
+  rule?: { speechDb?: number; gapDb?: number };
+  cues?: { speechRatioDb?: number | null; gapRatioDb?: number | null }[];
+  bus?: { speechRatioDb?: number | null; gapRatioDb?: number | null; ok?: boolean };
+}
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const smallest = (xs: unknown[]) => {
+  const f = xs.filter(finite);
+  return f.length ? Math.min(...f) : null;
+};
+
+/** The music level check in words: pass or fail, with the measured dB below the voice under speech and between narration. */
+export function levelsText(report: Pick<AnimationRenderReport, 'levels' | 'music'>): { ok: boolean | null; text: string } {
+  if (report.music.narrationOnly || !report.levels) return { ok: null, text: 'No music: the video is narration only, so there is nothing to measure.' };
+  const l = report.levels as Levels;
+  const all = [...(l.cues ?? []), ...(l.bus ? [l.bus] : [])];
+  const speech = smallest(all.map((c) => c.speechRatioDb));
+  const gaps = smallest(all.map((c) => c.gapRatioDb));
+  const rule = l.rule ?? {};
+  const parts = [
+    speech !== null ? `under speech the music is at least ${speech.toFixed(1)} dB below the voice${finite(rule.speechDb) ? ` (the rule: ${rule.speechDb} dB)` : ''}` : null,
+    gaps !== null ? `between narration at least ${gaps.toFixed(1)} dB below${finite(rule.gapDb) ? ` (the rule: ${rule.gapDb} dB)` : ''}` : null,
+  ].filter(Boolean);
+  const ok = l.ok === true;
+  return { ok, text: `${ok ? 'Pass' : 'Fail'}: ${parts.length ? parts.join('; ') : 'no level was measured'}.` };
+}
+
+/** "Rendered 1 650 frames at 7.2 frames a second (3:49), 4:12 in all." */
+export function speedText(report: Pick<AnimationRenderReport, 'render' | 'stepsMs'>): string {
+  const r = report.render;
+  const total = report.stepsMs.total;
+  if (!r) return 'Render speed not recorded.';
+  return `${r.frames.toLocaleString('en-US')} frames at ${r.framesPerSecond.toFixed(1)} frames a second (${formatLength(r.renderMs)} of rendering)${finite(total) ? `, ${formatLength(total)} in all` : ''}.`;
+}
+
+/** "Spent $0.03 of an estimate of $0.04 (at most $3.00): $0.02 choreography, $0.01 images." */
+export function costText(c: AnimationRenderReport['costs']): string {
+  return `Spent ${usd(c.spentUsd)}${c.estimateUsd !== null ? ` of an estimate of ${usd(c.estimateUsd)}` : ''} (at most ${usd(c.ceilingUsd)}): ${usd(c.aiUsd)} choreography, ${usd(c.imagesUsd)} images.`;
+}
+
+/** "0:04–0:12" for a music cue. */
+export const cueRange = (c: { startMs: number; endMs: number }) => `${formatLength(c.startMs)}–${formatLength(c.endMs)}`;
+
+// ── Channels ─────────────────────────────────────────────────────────────────
+
+export const AREA_WORDS: Record<GuideRuleArea, string> = { visual: 'Visual', music: 'Music', pacing: 'Pacing', captions: 'Captions', writing: 'Writing', other: 'Other' };
+export const RULE_AREAS = GUIDE_RULE_AREAS;
+export const SOURCE_RULE_WORDS: Record<GuideRuleSource, string> = { 'review-note': 'from a review note', seed: 'set up with the channel', manual: 'written by hand' };
+export const BASIS_WORDS: Record<CastBasis, string> = { FICTION: 'Fictional', RECONSTRUCTION: 'Reconstruction', GENERIC: 'Generic figure', REAL_LABELLED: 'Real person (generic figure, labelled)' };
+export const CAST_STATUS_WORDS: Record<CastAssetStatus, string> = { DRAFT: 'Draft', APPROVED: 'Approved', RETIRED: 'Retired' };
+
+/** The area a note most likely belongs to, from its words (the person changes it). */
+export function guessArea(text: string): GuideRuleArea {
+  const t = text.toLowerCase();
+  if (/music|loud|track|score|song|volume/.test(t)) return 'music';
+  if (/caption|subtitle/.test(t)) return 'captions';
+  if (/slow|fast|pace|pacing|long|hold|cut/.test(t)) return 'pacing';
+  if (/script|word|line|narrat|wording/.test(t)) return 'writing';
+  if (/look|style|colou?r|character|picture|image|draw|face|set|background/.test(t)) return 'visual';
+  return 'other';
+}
+
+/** "3 s" / "0.5 s". */
+const secs = (ms: number) => `${Number((ms / 1000).toFixed(1))} s`;
+
+/** The pacing rules in plain words. */
+export function pacingText(p: { maxStaticHoldMs: number; maxShotMs: number; cutsPerSentence: number; jokesPerMinute: number | null }): string[] {
+  return [
+    `Something moves at least every ${secs(p.maxStaticHoldMs)} (no still holds).`,
+    `No shot longer than ${secs(p.maxShotMs)}.`,
+    `About ${p.cutsPerSentence} cut${p.cutsPerSentence === 1 ? '' : 's'} per narrated sentence.`,
+    p.jokesPerMinute === null ? 'No target for comic beats.' : `About ${p.jokesPerMinute} comic beat${p.jokesPerMinute === 1 ? '' : 's'} a minute.`,
+  ];
+}
+
+/** The music level rules in plain words. */
+export function musicRuleText(m: { underSpeechDbBelowVoice: number; betweenSpeechDbBelowVoice: number; wallToWall: boolean }): string[] {
+  return [
+    `Under speech, music sits at least ${m.underSpeechDbBelowVoice} dB below the voice.`,
+    `Between narration it may rise to ${m.betweenSpeechDbBelowVoice} dB below the voice.`,
+    m.wallToWall ? 'Music may run under everything.' : 'A score, not wall-to-wall: music only where it earns its place.',
+  ];
+}
+
+/** "2:48" for a track, "1 of 5" for energy. */
+export const trackLength = (ms: number) => formatLength(ms);
+export const energyText = (e: number) => `energy ${e} of 5`;
+
+export const TONES = MUSIC_TONES;
+
+export interface UploadForm {
+  title: string;
+  artist: string;
+  licence: string;
+  attribution: string;
+  originUrl: string;
+  tones: MusicTone[];
+  energy: number;
+  instrumentation: string;
+}
+
+export const EMPTY_UPLOAD: UploadForm = { title: '', artist: '', licence: '', attribution: '', originUrl: '', tones: [], energy: 2, instrumentation: '' };
+
+/** The upload's licence fields and tags (?meta=), or what is missing, in words. */
+export function uploadMeta(f: UploadForm): { meta: ImportTrackInput; problem: null } | { meta: null; problem: string } {
+  const opt = (s: string) => (s.trim() ? s.trim() : null);
+  if (!f.title.trim()) return { meta: null, problem: 'Give the track a title.' };
+  if (!f.licence.trim()) return { meta: null, problem: 'Say under which licence the track may be used.' };
+  if (!f.tones.length) return { meta: null, problem: 'Choose at least one tone.' };
+  const raw = {
+    source: 'OTHER' as const,
+    title: f.title.trim(),
+    artist: opt(f.artist),
+    licence: f.licence.trim(),
+    attribution: opt(f.attribution),
+    originUrl: opt(f.originUrl),
+    tags: { tones: f.tones, energy: f.energy, instrumentation: f.instrumentation.split(',').map((s) => s.trim()).filter(Boolean) },
+  };
+  const parsed = ImportTrackSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    const field = String(issue.path.at(-1) ?? '');
+    return { meta: null, problem: field === 'originUrl' ? 'The source link must be a full web address (https://…).' : `Check the ${field || 'form'}: ${issue.message}.` };
+  }
+  return { meta: raw, problem: null };
+}
+
+const AUDIO_TYPES: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac', ogg: 'audio/ogg', oga: 'audio/ogg' };
+
+/** The content type an audio file is sent with (from the browser, else its extension), or null when it is not audio. */
+export function audioType(file: { name: string; type: string }): string | null {
+  if (/^audio\//i.test(file.type)) return file.type;
+  return AUDIO_TYPES[file.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? null;
+}
+
+export interface EmporiumProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  imported: number;
+  skipped: number;
+  failed: { key: string; error: string }[];
+  current: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+/** The Emporium import's progress in words (null: never run since the server started). */
+export function emporiumText(e: EmporiumProgress): string | null {
+  if (e.running) return `Importing ${e.done} of ${e.total}${e.current ? ` (now: ${e.current.replace(/-/g, ' ')})` : ''}: ${e.imported} new, ${e.skipped} already in the library${e.failed.length ? `, ${e.failed.length} failed` : ''}.`;
+  if (!e.startedAt) return null;
+  return `Finished: ${e.imported} new, ${e.skipped} already in the library${e.failed.length ? `, ${e.failed.length} failed` : ''} (of ${e.total}).`;
+}
+
+/** The licence caution shown before the Emporium import. */
+export const EMPORIUM_CAUTION =
+  "Free WAV downloads from Lud and Schlatt's Musical Emporium by Philip Milman (PM Music). Every use must credit it as each track's credit line says. The page states no further terms (its footer says \"All Rights Reserved\"): confirm monetised use with PM Music before publishing, and record any Content ID claim on the track. Its cosy game-style tracks are tagged playful/novelty, so a history channel never uses them.";

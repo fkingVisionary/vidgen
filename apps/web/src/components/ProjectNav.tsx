@@ -1,8 +1,8 @@
 import { PROJECT_STATUSES, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
-import { useQuery } from '@tanstack/react-query';
 import { NavLink } from 'react-router';
-import { api } from '../api.ts';
-import { nextStep, stepPage } from '../next-step.ts';
+import { animationNote, hasAnimationPage } from '../animation-plan.ts';
+import { stepPage } from '../next-step.ts';
+import { useNextStep } from './NextStep.tsx';
 import { hasStoryboardPage, storyboardNote } from '../storyboard-plan.ts';
 
 const PROJECT_ORDER: readonly ProjectStatus[] = PROJECT_STATUSES;
@@ -92,14 +92,13 @@ interface NavItem {
 
 /**
  * Links between a project's pages (overview, research dossier, story,
- * script, voice, storyboard), shown under each page's title. Where the
+ * script, voice, storyboard, animation), shown under each page's title. Where the
  * project has a next step (next-step.ts), the page it goes to is the one
  * marked; elsewhere each stage's own rule.
  */
 export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
   const base = `/projects/${p.slug}`;
-  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
-  const step = health.data ? nextStep(p, health.data.realStages) : null;
+  const step = useNextStep(p);
   const marked = (to: string, own: boolean) => (step ? step.tone === 'TODO' && stepPage(step) === to : own);
   const items: NavItem[] = [{ to: base, label: 'Overview', note: null, attention: false, end: true }];
   if (p.research) {
@@ -117,6 +116,9 @@ export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
   }
   if (hasStoryboardPage(p)) {
     items.push({ to: `${base}/storyboard`, label: 'Storyboard', note: storyboardNote(p), attention: marked(`${base}/storyboard`, p.status === 'STORYBOARD_REVIEW' || (p.status === 'VOICE_COMPLETE' && !p.storyboard)) });
+  }
+  if (hasAnimationPage(p)) {
+    items.push({ to: `${base}/animation`, label: 'Animation', note: animationNote(p), attention: marked(`${base}/animation`, false) });
   }
   return (
     <nav aria-label="Project pages" className="mt-3 flex flex-wrap gap-2">

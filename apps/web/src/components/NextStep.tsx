@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router';
 import { api } from '../api.ts';
+import { approvedVersion, renderState } from '../animation-plan.ts';
 import { nextStep, stepPage, type NextStep } from '../next-step.ts';
 
 const TONE: Record<NextStep['tone'], { box: string; head: string; button: string }> = {
@@ -19,10 +20,8 @@ const TONE: Record<NextStep['tone'], { box: string; head: string; button: string
  * its own next actions.
  */
 export function NextStepCard({ project }: { project: ProjectDetailView }) {
-  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const step = useNextStep(project);
   const { pathname } = useLocation();
-  if (!health.data) return null;
-  const step = nextStep(project, health.data.realStages);
   if (!step) return null;
   const tone = TONE[step.tone];
   const below = step.action.to.includes('#') && stepPage(step) === pathname;
@@ -37,6 +36,19 @@ export function NextStepCard({ project }: { project: ProjectDetailView }) {
       </Link>
     </section>
   );
+}
+
+/**
+ * The project's next step (null until the health check has answered). Where
+ * it is to render the animated version, the server's estimate of that render
+ * is read too, for the button's "(about $X)": it never starts anything.
+ */
+export function useNextStep(project: ProjectDetailView): NextStep | null {
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const wanted = !!health.data?.realStages.includes('ANIMATION_RENDER') && approvedVersion(project) !== null && renderState(project) === 'NONE';
+  const estimate = useQuery({ queryKey: ['animation-estimate', project.slug, null], queryFn: () => api.animationEstimate(project.slug), enabled: wanted, retry: false });
+  if (!health.data) return null;
+  return nextStep(project, health.data.realStages, wanted ? { estimateUsd: estimate.data?.totalUsd ?? null } : null);
 }
 
 /** The ring a part of the page wears for a moment when a link opens it: where the button went, even when it was already in view. */

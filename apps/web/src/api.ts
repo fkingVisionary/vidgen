@@ -68,7 +68,97 @@ import type {
   VisualProfileHistoryView,
   VisualProfileLibraryView,
   VisualSelectionInput,
+  AddGuideRuleInput,
+  AnimationEstimateView,
+  AnimationRenderRequest,
+  AnimationRenderView,
+  CastAssetStatus,
+  CastBasis,
+  ChannelStyleGuideContent,
+  GuideRule,
+  GuideRuleArea,
+  ImportTrackInput,
+  MusicClaimStatus,
+  MusicSource,
+  MusicTone,
+  ReviewNoteStatus,
 } from '@docengine/core';
+import type { EmporiumProgress } from './animation-plan.ts';
+
+/** A channel in the list (GET /api/channels). */
+export interface ChannelSummaryView {
+  id: string;
+  slug: string;
+  name: string;
+  niche: string | null;
+  status: string;
+  guideVersion: number | null;
+  projects: number;
+  characters: number;
+}
+
+/** A channel's style guide as its videos are made with it now (its newest version). */
+export interface EffectiveGuideView {
+  channelId: string;
+  channelSlug: string;
+  guideId: string;
+  version: number;
+  content: ChannelStyleGuideContent;
+}
+
+export interface ReviewNoteView {
+  id: string;
+  channelId: string;
+  projectId: string | null;
+  target: { kind: string; ref: string };
+  text: string;
+  author: string;
+  status: ReviewNoteStatus;
+  ruleId: string | null;
+  guideId: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  createdAt: string;
+}
+
+interface CastItem {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  status: CastAssetStatus;
+  costUsd: number | null;
+}
+
+export interface CastLibraryView {
+  channel: { id: string; slug: string; name: string };
+  characters: (CastItem & { role: string; basis: CastBasis; likenessRule: string; nameLabel: boolean; genericFigure: string | null; spriteUrl: string; poses: { id: string; poseKey: string; description: string; status: CastAssetStatus; costUsd: number | null; spriteUrl: string }[] })[];
+  props: (CastItem & { spriteUrl: string })[];
+  sets: (CastItem & { imageUrl: string })[];
+}
+
+export interface MusicTrackView {
+  id: string;
+  source: MusicSource;
+  sourceKey: string | null;
+  title: string;
+  artist: string | null;
+  licence: string;
+  attribution: string | null;
+  originUrl: string | null;
+  tones: MusicTone[];
+  energy: number;
+  instrumentation: string[];
+  durationMs: number;
+  loudnessLufs: number | null;
+  enabled: boolean;
+  claimStatus: MusicClaimStatus;
+  assetId: string;
+  url: string;
+  /** Allowed by the channel's tone profile (null: no channel asked). */
+  eligible: boolean | null;
+  createdAt: string;
+}
 
 /** Thin typed client for the same-origin API. Provider credentials never reach the browser. */
 
@@ -222,4 +312,32 @@ export const api = {
   setVisualSelection: (id: string, input: VisualSelectionInput) => request<VisualProductionView>('PUT', `/api/projects/${id}/visual/selection`, input),
   /** What a content package request would contain (read only; nothing is generated). */
   contentPackage: (id: string, input: { documentary?: boolean; shorts?: number | 'all'; languages?: string[] }) => request<ContentPackageView>('POST', `/api/projects/${id}/content-package`, input),
+  // ── Animation ────────────────────────────────────────────────────────────
+  /** What a render of an approved version would cost, and why it would be refused now (default: the newest approved version). */
+  animationEstimate: (id: string, storyboardId?: string) => request<AnimationEstimateView>('GET', `/api/projects/${encodeURIComponent(id)}/animation/estimate${storyboardId ? `?storyboardId=${storyboardId}` : ''}`),
+  /** Render an approved version (a paid side job, confirmed with the estimate shown and the most it may spend). */
+  startRender: (id: string, input: AnimationRenderRequest) => request<{ render: AnimationRenderView; job: JobView }>('POST', `/api/projects/${id}/animation/renders`, input),
+  renders: (id: string) => request<AnimationRenderView[]>('GET', `/api/projects/${encodeURIComponent(id)}/animation/renders`),
+  render: (renderId: string) => request<AnimationRenderView>('GET', `/api/animation/renders/${renderId}`),
+  /** A review note on a render: stored on the project's channel, to become a rule or be dismissed. */
+  addRenderNote: (renderId: string, text: string) => request<ReviewNoteView>('POST', `/api/animation/renders/${renderId}/notes`, { text }),
+  noteToRule: (noteId: string, input: { area: GuideRuleArea; text?: string }) => request<{ note: ReviewNoteView; rule: GuideRule; guide: EffectiveGuideView }>('POST', `/api/review-notes/${noteId}/rule`, input),
+  dismissNote: (noteId: string) => request<ReviewNoteView>('POST', `/api/review-notes/${noteId}/dismiss`),
+  setProjectChannel: (id: string, channel: string | null) => request<{ projectId: string; channel: { id: string; slug: string; name: string } | null }>('PUT', `/api/projects/${id}/channel`, { channel }),
+  channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
+  channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
+  addGuideRule: (ref: string, input: AddGuideRuleInput) => request<{ guide: EffectiveGuideView; rule: GuideRule }>('POST', `/api/channels/${encodeURIComponent(ref)}/guide/rules`, input),
+  reviewNotes: (ref: string, all = false) => request<ReviewNoteView[]>('GET', `/api/channels/${encodeURIComponent(ref)}/review-notes${all ? '?all=true' : ''}`),
+  cast: (ref: string) => request<CastLibraryView>('GET', `/api/channels/${encodeURIComponent(ref)}/cast`),
+  /** The music library (with a channel: whether its tone profile allows each track). */
+  tracks: (channel?: string) => request<MusicTrackView[]>('GET', `/api/music/tracks${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
+  /** Upload one track: the audio file itself as the body, its licence fields and tags as ?meta=. */
+  uploadTrack: async (file: Blob, contentType: string, meta: ImportTrackInput) => {
+    const res = await fetch(`/api/music/tracks?meta=${encodeURIComponent(JSON.stringify(meta))}`, { method: 'POST', headers: { 'content-type': contentType }, body: file });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new ApiError(res.status, data?.message ?? `HTTP ${res.status}`, data);
+    return data as { track: MusicTrackView; created: boolean };
+  },
+  emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),
+  importEmporium: () => request<EmporiumProgress>('POST', '/api/music/emporium/import'),
 };

@@ -3,6 +3,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router';
 import { Layout } from './components/Layout.tsx';
+import { AnimationPage } from './pages/AnimationPage.tsx';
+import { ChannelPage } from './pages/ChannelPage.tsx';
+import { ChannelsPage } from './pages/ChannelsPage.tsx';
 import './index.css';
 import { ProjectPage } from './pages/ProjectPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
@@ -30,6 +33,9 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/projects/:id/script" element={<ScriptPage />} />
             <Route path="/projects/:id/voice" element={<VoicePage />} />
             <Route path="/projects/:id/storyboard" element={<StoryboardPage />} />
+            <Route path="/projects/:id/animation" element={<AnimationPage />} />
+            <Route path="/channels" element={<ChannelsPage />} />
+            <Route path="/channels/:ref" element={<ChannelPage />} />
             <Route path="/writing" element={<WritingPage />} />
             <Route path="/voice-profiles" element={<VoiceProfilesPage />} />
             <Route path="/voice-profiles/:id" element={<VoiceProfilesPage />} />
