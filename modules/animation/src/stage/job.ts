@@ -500,7 +500,9 @@ class RenderRun {
         this.surfaces.set(path, clean);
         if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
       } catch (err) {
-        if (!(err instanceof ProviderError)) throw err;
+        // Surfaces are an aid, never a reason to fail the render: unknown → props rest on the floor.
+        ctx.signal.throwIfAborted();
+        ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set surfaces could not be read');
         this.surfaces.set(path, null);
       }
     }

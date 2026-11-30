@@ -154,7 +154,7 @@ describe('cast library (MOCK image provider, MOCK storage)', () => {
     const req = requests[1]!;
     expect(req.referenceImages).toHaveLength(1);
     expect(Buffer.from(req.referenceImages![0] as Uint8Array).equals(Buffer.from(base))).toBe(true);
-    expect(req.prompt).toContain('same character as the first reference image, same face, same clothes');
+    expect(req.prompt).toContain('same character as the first reference image, same face, same facial hair and hair');
     expect(req.prompt).toContain('pointing');
     expect(point.item).toMatchObject({ poseKey: 'point', referenceAssetId: c.baseOriginalAssetId });
 
@@ -332,7 +332,7 @@ describe('Revision 2: style anchors, asset QA, approved-only reuse', () => {
     expect(made.qa!.attempts.map((a) => a.passed)).toEqual([false, true]);
     expect(made.qa!.attempts[0]!.reasons).toEqual(['not a single figure', 'three heads on one body']);
 
-    ai.verdicts = [{ periodAppropriate: false, issues: ['a bare blob: no clothes'] }];
+    ai.verdicts = [{ singleFigure: false, issues: ['two people merged into one body'] }];
     const bad = await cast.ensureCharacter({ ...PIETER, key: 'bare' });
     expect(bad.item.status).toBe('REJECTED');
     expect(bad.qa!.attempts).toHaveLength(3);

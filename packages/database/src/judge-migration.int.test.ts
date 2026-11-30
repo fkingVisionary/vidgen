@@ -100,7 +100,8 @@ describe(`migration ${MIGRATION} on existing rows`, () => {
 
   it('adds the enums as core declares them', async () => {
     expect(await enumValues('AutonomyLevel')).toEqual([...AUTONOMY_LEVELS]);
-    expect(await enumValues('JudgeGate')).toEqual([...JUDGE_GATES]);
+    // ANIMATION came later (20261205120000_judge_animation_gate).
+    expect(await enumValues('JudgeGate')).toEqual(JUDGE_GATES.filter((g) => g !== 'ANIMATION'));
     expect(await enumValues('JudgeVerdict')).toEqual([...JUDGE_VERDICTS]);
   });
 

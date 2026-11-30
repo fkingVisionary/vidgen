@@ -56,7 +56,7 @@ class FakeRenderAI extends FakeStoryboardAI {
       return answer({
         period: 'Haarlem, 1637',
         characters: [{ key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null }],
-        props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false }],
+        props: [{ key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 }],
         sets: [{ key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
         notes: [],
       });
@@ -66,10 +66,11 @@ class FakeRenderAI extends FakeStoryboardAI {
       const bulb = Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0);
       return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: bulb ? [{ item: bulb, issue: 'make the bulb rounder and browner' }] : [], notes: [] });
     }
+    if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [{ label: 'quay wall', y: 0.7, x0: 0.2, x1: 0.8 }] });
     if (req.task === 'animation.look-judge') {
       this.lookCalls++;
       const ids = [...user.matchAll(/^- (SH\d+)/gm)].map((m) => m[1]!);
-      return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, issues: [] })) });
+      return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, physics: 8, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     }
     this.choreographies.push(user);
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
@@ -269,7 +270,10 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const images = calls.filter((c) => c.operation === 'image.generate').length;
     expect(images).toBe(report.newCast.length + 1);
     expect(s.ai.animationCalls['animation.cast-qa']).toBe(images);
-    expect(calls.filter((c) => c.operation === 'generateObject')).toHaveLength(1 + 2 + images + 1 + 2);
+    // One surfaces call per set the render may show (and the set anchor), read once and kept on the set.
+    const surfaces = s.ai.animationCalls['animation.set-surfaces'] ?? 0;
+    expect(surfaces).toBeGreaterThanOrEqual(1);
+    expect(calls.filter((c) => c.operation === 'generateObject')).toHaveLength(1 + 2 + images + 1 + 2 + surfaces);
     // The contact sheet is stored with the project.
     expect(await db.mediaAsset.findUnique({ where: { id: report.castReview!.sheetAssetId! } })).toMatchObject({ projectId, kind: 'IMAGE' });
     // A side job: the project did not move.
