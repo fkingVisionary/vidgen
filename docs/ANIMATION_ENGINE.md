@@ -115,3 +115,58 @@ camera mapping; captions; cue plan; render-spec validity; Runware adapter mappin
 construction. Integration: the job end to end with mock image provider + real local depth (small image) + a short real
 Remotion render (a few seconds, low resolution) + ffmpeg mix, asserting the ffprobe check. Docker: ffmpeg + Chrome
 Headless Shell + ONNX models in the image; a build-time smoke render.
+
+---
+
+## Revision 1 (2026-11-30, after the two look tests) — binding, overrides A2–A6 where they differ
+
+Look test 1 (painted 2.5D) read as "AI slideshow": near-photoreal paintings are the signature of AI images, and nothing
+inside the picture acted. Look test 2 (cut-out cartoon, characters acting on narration cues) was accepted as the
+direction. Its music (a cosy novelty track, too loud) made it feel juvenile. Principle from the user: **every review
+note becomes a system rule, never a one-off fix.**
+
+R1 **Default style = cut-out cartoon** (reference energy: comedic animated history channels such as OverSimplified;
+the style is described in prompts, never imitated by name or traced). Giant round heads, stick-thin limbs, dot eyes,
+flat colours, wobbly black outlines, simple flat backgrounds. The painted 2.5D template stays available as a style
+option per channel (e.g. horror), not the default.
+
+R2 **Cast library** (per channel, reused across videos): a `character` (id, name, description, role, fiction/real
+basis, likeness rule, style pack, base image) has `poses` (neutral, point, hold-object, talk-open, shocked, laugh, sad,
+walk, think, … as data) each a sprite generated with the base as reference image (FLUX.2 [klein] reference-to-image,
+~$0.002) and keyed out on its plain white background by edge flood fill (exact for line art; the neural cut-out
+model is for painted art only). Props and set backgrounds likewise. Real historical people are never given an
+invented likeness: they appear as clearly generic cartoon figures labelled by name, or not at all, per the storyboard's
+likeness rules. Assets are versioned, reviewed once, cached in the bucket, and reused; a video only generates what the
+library lacks.
+
+R3 **Stage template** (new, the workhorse): a set (background) + actors (character + pose timeline + entrances/exits,
+talk ranges, hops, flips) + props (keyframed paths, arcs, landings) + pops (comic text: "!", "?", labels, dates) +
+camera (cuts, punch-ins, pans) + light effects. Timing cues are **word ids from the narration**, resolved to times by
+code (never seconds from a model). A scene planner (one AI call per section, under the job ceiling) writes the
+choreography from the storyboard shot (what happens, who is in it, must-show/must-avoid, information class) and the
+cast library; code validates it (known characters/poses/props only, cues exist, no fiction touching real people,
+ABSENCE shots stay empty) and falls back to a simple staging when invalid.
+
+R4 **Music is a score, not wall-to-wall.** A cue planner places music where it earns its place (cold open/title,
+section changes, emotional turns, short beds under some narration) and leaves dense explanation dry or near-dry. Cues
+start/stop on scene cuts with fades.
+- **Levels are measured and enforced:** under speech the music sits ≥ 20 dB below the voice (short-term loudness of
+  the stems); between narration it may rise to ≥ 8 dB below. The mixer measures the real ratio per cue and lowers any
+  cue that breaks it; the render report records the measured ratios. Music never exceeds the voice.
+- **Track choice from a channel tone profile:** every library track is tagged on import with tone (serious, curious,
+  dramatic, tense, melancholy, wonder, playful, novelty), energy, and instrumentation. A channel declares allowed tones;
+  history/economics allows serious, curious, dramatic, tense, melancholy, wonder — never playful/novelty. The Emporium's
+  cosy game-style album is tagged playful/novelty; its classical recordings are eligible.
+
+R5 **Channel style guide + review notes → rules.** Each channel has a style guide (data): visual style pack, cast,
+music tone profile and level rules, caption style, pacing rules (max shot length, cuts per sentence, joke density),
+banned looks (e.g. "photoreal oil painting"), and notes. A person's review note on a render is stored and turned into a
+rule in that channel's guide (by an AI proposal the person approves, or written directly); planners and automatic
+checks read the guide on every video. The two rules from today seed the history/economics guide: "no near-photoreal
+painted look; characters must act on the narration", "music: never playful/novelty; a score not wall-to-wall; ≥ 20 dB
+under speech".
+
+R6 **Automatic checks before a person sees a render:** music-to-voice ratio (R4), every scene has motion inside the
+frame (an actor action, prop move or pop at least every ~3 s — no static holds), caption legibility, a vision pass on
+every newly generated image against the shot's must-avoid list and the period (e.g. "tulips blooming in winter"), and
+the ffprobe check. Failures are fixed automatically where possible (regenerate an image, lower a cue) or reported.
