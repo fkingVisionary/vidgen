@@ -8,6 +8,7 @@ import {
   CastQaRecord,
   RenderStageParams,
   roundUsd,
+  stageIssues,
   type AnimationCheck,
   type AnimationRenderReport,
   type CastPlanReport,
@@ -525,12 +526,21 @@ class RenderRun {
         return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
       }
       const f = finalizeStage(x, has);
+      const sceneMs = x.endMs - x.startMs;
+      // Each post-processing step must leave a valid scene; a step that would not is skipped for this scene (and
+      // noted) rather than failing the render (a camera key rounded 0.0001 past the set once failed a whole video).
+      const guarded = <T extends { params: RenderStageParams }>(before: RenderStageParams, step: string, r: T): T => {
+        const ok = RenderStageParams.safeParse(r.params);
+        if (ok.success && !stageIssues(ok.data, sceneMs).length) return r;
+        f.notes.push(`${step} skipped: it would have made the scene invalid`);
+        return { ...r, params: before };
+      };
       // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-      const settled = settleProps(f.params, this.surfaces.get(f.params.set.background ?? '') ?? null);
+      const settled = guarded(f.params, 'settling the props', settleProps(f.params, this.surfaces.get(f.params.set.background ?? '') ?? null));
       // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
-      const pre = keepActorsInFrame(settled.params);
-      const moved = ensureMotion(pre.params, x.endMs - x.startMs, maxHold);
-      const post = keepActorsInFrame(moved.params);
+      const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
+      const moved = ensureMotion(pre.params, sceneMs, maxHold);
+      const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
       const framed = { params: post.params, changed: pre.changed + post.changed };
       const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs) : moved.longestStillMs };
       stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });

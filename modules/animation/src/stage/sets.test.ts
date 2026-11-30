@@ -99,3 +99,23 @@ describe('a malformed answer never fails the render', () => {
     expect(schemaCorrection(err.message)).toMatch(/a word reference is a plain string id/);
   });
 });
+
+describe('framing always leaves a valid scene', () => {
+  it('never puts a camera key past the set, whatever the actors and keys (randomised)', async () => {
+    const { RenderStageParams: Schema, stageIssues } = await import('@docengine/core');
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let n = 0; n < 500; n++) {
+      const actors = Array.from({ length: 1 + Math.floor(rnd() * 4) }, (_, i) => ({ id: `a${i}`, poses: [{ atMs: 0, sprite: 'cast/characters/x/base.png' }], x: 0.15 + rnd() * 0.7, y: 0.95, height: 0.45 + rnd() * 0.2, enter: { atMs: 0, from: 'left' }, hops: [], talk: [], zIndex: 10 + i }));
+      const keys = Array.from({ length: 1 + Math.floor(rnd() * 5) }, (_, i) => {
+        const zoom = Math.round((1 + rnd() * 0.6) * 1000) / 1000;
+        const room = 0.5 - 0.5 / zoom;
+        return { atMs: i * 700, zoom, x: Math.trunc((rnd() * 2 - 1) * room * 1000) / 1000, y: Math.trunc((rnd() * 2 - 1) * room * 1000) / 1000, ease: 'snap' };
+      });
+      const p = Schema.parse({ ...stage('cast/sets/tavern.png'), actors, camera: { keys } });
+      const r = keepActorsInFrame(p).params;
+      expect(Schema.safeParse(r).success).toBe(true);
+      expect(stageIssues(r, 5000)).toEqual([]);
+    }
+  });
+});

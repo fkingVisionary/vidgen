@@ -192,11 +192,14 @@ export function keepActorsInFrame(p: RenderStageParams): { params: RenderStagePa
     centre = Math.min(centre, lo + half);
     centre = Math.max(centre, hi - half);
     centre = Math.max(half, Math.min(1 - half, centre));
-    const x = Math.round((centre - 0.5) * 1000) / 1000;
     const z = Math.round(zoom * 1000) / 1000;
-    if (z === k.zoom && x === k.x) return k;
+    // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set).
+    const room = Math.max(0, Math.floor((0.5 - 0.5 / z) * 1000) / 1000);
+    const x = Math.max(-room, Math.min(room, Math.trunc((centre - 0.5) * 1000) / 1000));
+    const y = Math.max(-room, Math.min(room, k.y));
+    if (z === k.zoom && x === k.x && y === k.y) return k;
     changed++;
-    return { ...k, zoom: z, x };
+    return { ...k, zoom: z, x, y };
   });
   return { params: changed ? { ...p, camera: { keys } } : p, changed };
 }
