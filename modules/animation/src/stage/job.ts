@@ -48,6 +48,7 @@ import {
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, keepActorsInFrame, spritesOf, withSets } from './motion.ts';
+import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, cleanSurfaces, settleProps, surfacesSystemPrompt, type SetSurfaces } from './surfaces.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -239,7 +240,8 @@ class RenderRun {
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
     const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
 
-    // 6. Final scenes: sprites the job has, then something moving at least every maxStaticHoldMs.
+    // 6. Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
+    await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
     let built = this.build(plan.scenes, cast.available, maxHold, inputs);
     const specHashOf = (spec: unknown) => sha(spec);
@@ -445,6 +447,64 @@ class RenderRun {
   }
 
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
+  /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
+  private readonly surfaces = new Map<string, SetSurfaces | null>();
+
+  /**
+   * The surfaces of every set this render may show (and the set anchor): kept on the set row once read (a vision
+   * call per set, ever), read for the anchor each render. A call that cannot be made leaves the floor.
+   */
+  private async readSurfaces(lib: CastLibrary, cast: CastState): Promise<void> {
+    const { ctx, cfg } = this;
+    const paths = [...cast.files.keys()].filter((p) => needOfPath(p)?.kind === 'set');
+    if (this.anchors.set) paths.push(ANCHOR_SET_PATH);
+    for (const path of paths) {
+      if (this.surfaces.has(path)) continue;
+      const key = path === ANCHOR_SET_PATH ? null : needOfPath(path)!.key;
+      const row = key ? await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key } }, select: { id: true, surfaces: true } }) : null;
+      const stored = SetSurfacesSchema.safeParse(row?.surfaces ?? null);
+      if (stored.success) {
+        this.surfaces.set(path, stored.data);
+        continue;
+      }
+      if (ctx.providers.ai.info.mock) {
+        this.surfaces.set(path, null);
+        continue;
+      }
+      const system = surfacesSystemPrompt();
+      if (!(await this.fitsVision(1, system.length + 400))) {
+        this.surfaces.set(path, null);
+        continue;
+      }
+      try {
+        const bytes = path === ANCHOR_SET_PATH ? this.anchors.set!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+        const image = await forVision(bytes, 1024);
+        const r = await ctx.callProvider(
+          'ai',
+          'generateObject',
+          () =>
+            ctx.providers.ai.generateObject({
+              task: SURFACES_TASK,
+              schema: SurfacesOutput,
+              schemaName: 'SetSurfaces',
+              system,
+              messages: [{ role: 'user', content: 'Map the surfaces of this background.', images: [{ mimeType: 'image/png' as const, data: image, label: 'BACKGROUND' }] }],
+              effort: 'low',
+              maxTokens: 2000,
+              ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
+              signal: ctx.signal,
+            }),
+          { request: { task: SURFACES_TASK, path, promptVersion: SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length }) },
+        );
+        const clean = cleanSurfaces(r.object);
+        this.surfaces.set(path, clean);
+        if (row) await ctx.db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
+      } catch (err) {
+        if (!(err instanceof ProviderError)) throw err;
+        this.surfaces.set(path, null);
+      }
+    }
+  }
   private readonly silentKeys: string[] = [];
 
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
@@ -463,8 +523,10 @@ class RenderRun {
         return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
       }
       const f = finalizeStage(x, has);
+      // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
+      const settled = settleProps(f.params, this.surfaces.get(f.params.set.background ?? '') ?? null);
       // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
-      const pre = keepActorsInFrame(f.params);
+      const pre = keepActorsInFrame(settled.params);
       const moved = ensureMotion(pre.params, x.endMs - x.startMs, maxHold);
       const post = keepActorsInFrame(moved.params);
       const framed = { params: post.params, changed: pre.changed + post.changed };
@@ -993,6 +1055,7 @@ class RenderRun {
     if (!outputs.length) return null;
     const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, outputs);
     await this.ensureCast(lib, replan.scenes, cast);
+    await this.readSurfaces(lib, cast);
     const scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
     return { built: this.build(scenes, cast.available, maxHold, inputs) };
   }

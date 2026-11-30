@@ -11,7 +11,7 @@ import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.2-2026-12-05';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.3-2026-12-06';
 
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -27,7 +27,9 @@ THE STAGE
 - THIS IS A CARTOON, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.
 - A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.
 - NO CARDS: never use shapes as panels, pages, cards, screens or backgrounds. Shapes are small accents only (a plank, an arrow line, a thought bubble no bigger than a fifth of the frame with a pop or a prop inside it). Words on screen are pops (two to four words), never a paragraph.
-- Props are small physical objects at hand scale (height 0.08–0.3), held or moved by a character; never a full-frame picture.
+- PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on a table, counter, shelf or the floor: code puts it on the surface under its x, so give only a sensible x) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on a surface; it may also fly out of the frame). Nothing hangs in the air.
+- A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand"). Never put a prop next to a hand to fake holding it.
+- Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, a hop, a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
@@ -58,7 +60,7 @@ export function planBrief(plan: CastPlan, cast: CastIndex): string {
   return [
     `CAST FOR THIS VIDEO (the art director's plan; period: ${plan.period})`,
     ...plan.characters.map((c) => `- character ${c.key} — ${c.name}${c.subjectKey ? ` (plays ${c.subjectKey})` : ''} [${c.basis}${c.basis === 'REAL_LABELLED' ? ', name label' : ''}]: ${c.costume}; ${c.features}; poses: neutral${poses(c.key).length ? `, ${poses(c.key).join(', ')}` : ''}${c.reuse ? '' : ' (new: ask for other poses in newCast.poses)'}`),
-    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name}: ${p.description.slice(0, 160)}`) : ['- no props']),
+    ...(plan.props.length ? plan.props.map((p) => `- prop ${p.key} — ${p.name} (about ${Math.round(p.sizeVsPerson * 100)}% of a person's height): ${p.description.slice(0, 160)}`) : ['- no props']),
     ...plan.sets.map((x) => `- set ${x.key} — ${x.name}: ${x.description.slice(0, 160)} (shots ${x.shots.join(', ')})`),
   ].join('\n');
 }

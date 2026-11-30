@@ -27,7 +27,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.1-2026-12-05';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.2-2026-12-06';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
 export const MAX_PLAN_CHARACTERS = 12;
 
@@ -62,7 +62,7 @@ export const ArtDirectionOutput = z
           .strict(),
       )
       .max(16),
-    props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean() }).strict()).max(16),
+    props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), sizeVsPerson: z.number() }).strict()).max(16),
     sets: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), shots: z.array(Ref).max(60) }).strict()).max(12),
     notes: z.array(Text(300)).max(10),
   })
@@ -94,7 +94,7 @@ RULES
 - Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic period figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
-- Props: single PHYSICAL objects a character can hold, carry or put on a table (a jug, a pipe, a coin purse, a slate, a bulb). Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
+- Props: single PHYSICAL objects a character can hold, carry or put on a table (a jug, a pipe, a coin purse, a slate, a bulb), each with sizeVsPerson: its height as a share of a standing person's (a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
 - Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video's scenes mostly happen in two or three places.
 - THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a period everyman) unless the storyboard already has one: the cartoon keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.
 - Keep the cast small: only what the shots need.
@@ -157,6 +157,14 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
  * people and fiction kept to their rules, reuse only of APPROVED keys,
  * duplicates and text-in-picture refused, every staged shot given a set.
  */
+/** Parts of a place: they belong in the set picture, never a loose prop (the floating window of the fifth render). */
+export const FIXTURE = /\b(windows?|panes?|doors?|doorways?|walls?|roofs?|houses?|buildings?|facades?|bridges?|fireplaces?|hearths?|chimneys?|streets?|canals?|stairs?|staircases?|gates?|shops?|taverns?|rooms?|floors?|ceilings?|beams?|shutters?|signboards?)\b/i;
+/** A set that is not a place (a document, a painting): the shot stays in the place before it. */
+export const ABSTRACT_SET = /\b(sourced|scan|scans|page|pages|painting|portrait|engraving|print|document|archive|record)\b/i;
+export const DEFAULT_PROP_SIZE = 0.2;
+/** A prop's size against a person, within sensible bounds (a coin 0.04 … a chest 0.5). */
+export const propSize = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(0.6, Math.max(0.04, v)) : DEFAULT_PROP_SIZE);
+
 export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex }): CastPlan {
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
@@ -219,23 +227,34 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     .filter((p) => {
       if (TEXTY.test(p.description)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
       else if (NOT_AN_OBJECT.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: not a physical object the stage can show (a scan, page, painting, reflection or light)`);
-      return !TEXTY.test(p.description) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`);
+      else if (FIXTURE.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: part of a place (a window, door, wall, building), which belongs in the set, never a loose prop`);
+      return !TEXTY.test(p.description) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`) && !FIXTURE.test(`${p.key} ${p.name}`);
     })
     .map((p) => {
       const approved = p.reuse && ctx.cast.props.some((x) => x.key === p.key);
-      return { key: approved ? p.key : CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name), name: p.name, description: p.description, reuse: approved };
+      return { key: approved ? p.key : CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name), name: p.name, description: p.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) };
     });
   const staged = new Set(ctx.shots.filter(choreographed).map((s) => s.key));
   const sets = out.sets
-    .filter((x) => !TEXTY.test(x.description))
+    .filter((x) => !TEXTY.test(x.description) && !ABSTRACT_SET.test(`${x.key} ${x.name}`))
     .map((x) => {
       const approved = x.reuse && ctx.cast.sets.some((y) => y.key === x.key);
       return { key: approved ? x.key : CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set'), name: x.name, description: x.description, reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
     });
-  // A staged shot no set serves gets the derived set of its environment.
+  // A staged shot no set serves gets the derived set of its environment; when that is not a place (a sourced
+  // painting, a page scan) it stays where the shot before it was (the merchants were moved out of the tavern).
+  let previous: (typeof sets)[number] | undefined;
   for (const shot of ctx.shots.filter(choreographed)) {
-    if (sets.some((x) => x.shots.includes(shot.key))) continue;
+    const own = sets.find((x) => x.shots.includes(shot.key));
+    if (own) {
+      previous = own;
+      continue;
+    }
     const need = setNeedOf(shot);
+    if (ABSTRACT_SET.test(`${need.key} ${need.spec.name}`) && previous) {
+      previous.shots.push(shot.key);
+      continue;
+    }
     const same = sets.find((x) => x.key === need.key);
     if (same) same.shots.push(shot.key);
     else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });
@@ -247,7 +266,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (!peopleless || !name) continue;
     const key = castKeyOf(name);
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
-    props.push({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, a period object`, reuse: ctx.cast.props.some((x) => x.key === key) });
+    if (FIXTURE.test(name)) continue;
+    props.push({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, a period object`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE });
   }
   return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), props, sets, notes };
 }

@@ -1,0 +1,121 @@
+import type { RenderStageParams, StageProp } from '@docengine/core';
+import { z } from 'zod';
+import { FLOOR_Y } from './rules.ts';
+
+/**
+ * Prop physics (2026-12-06, after floating windows, parchments, pipes and
+ * chalk in the fifth Tulip render): a prop is never placed freely in the air.
+ *
+ * - A set's SURFACES (the floor line and the tops of tables, counters,
+ *   shelves) are read once from its picture by a vision call and kept on the
+ *   set.
+ * - A prop either RESTS (its bottom sits on the surface under it, behind the
+ *   actors who stand in front of the furniture) or MOVES (a throw, a drop, a
+ *   slide: its path is the choreographer's, but where it comes to rest inside
+ *   the frame it lands on a surface; it may also leave the frame).
+ * - A held object is not a prop at all: it is drawn into the character's pose
+ *   ("holding a clay pipe").
+ */
+
+export const SURFACES_TASK = 'animation.set-surfaces';
+export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
+
+export const SurfacesOutput = z
+  .object({
+    /** Where people's feet meet the ground at the front of the picture (0 top … 1 bottom). */
+    floorY: z.number(),
+    surfaces: z
+      .array(
+        z
+          .object({
+            label: z.string().trim().min(1).max(60),
+            /** The y of the surface's top edge, where an object's bottom would sit (0 top … 1 bottom). */
+            y: z.number(),
+            x0: z.number(),
+            x1: z.number(),
+          })
+          .strict(),
+      )
+      .max(8),
+  })
+  .strict();
+export type SurfacesOutput = z.infer<typeof SurfacesOutput>;
+
+export interface Surface {
+  label: string;
+  y: number;
+  x0: number;
+  x1: number;
+}
+export interface SetSurfaces {
+  floorY: number;
+  surfaces: Surface[];
+}
+
+export const surfacesSystemPrompt = () =>
+  `You map where objects can REST in a cartoon background picture, so small props are placed on furniture instead of floating in the air.
+Give, as fractions of the picture (x 0 left … 1 right, y 0 top … 1 bottom):
+- floorY: where a standing person's feet would touch the ground at the front of the picture;
+- surfaces: the TOP EDGES of horizontal surfaces a small object could stand on and that are clearly visible: table tops, counters, bars, shelves, benches, barrel tops, window sills. For each: a short label, y of the top edge, and x0–x1 of its usable width. Leave out the floor itself, roofs, walls and anything too small or too far away. None is a valid answer for an outdoor street.`;
+
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** The model's answer made safe: plausible numbers only, widest first. */
+export function cleanSurfaces(out: SurfacesOutput): SetSurfaces {
+  const floorY = out.floorY >= 0.6 && out.floorY <= 1 ? round3(out.floorY) : FLOOR_Y;
+  const surfaces = out.surfaces
+    .map((s) => ({ label: s.label, y: round3(s.y), x0: round3(Math.max(0, Math.min(s.x0, s.x1))), x1: round3(Math.min(1, Math.max(s.x0, s.x1))) }))
+    .filter((s) => s.y >= 0.3 && s.y <= 0.95 && s.x1 - s.x0 >= 0.06)
+    .sort((a, b) => b.x1 - b.x0 - (a.x1 - a.x0))
+    .slice(0, 6);
+  return { floorY, surfaces };
+}
+
+export const SetSurfacesSchema = z.object({ floorY: z.number(), surfaces: z.array(z.object({ label: z.string(), y: z.number(), x0: z.number(), x1: z.number() })) });
+
+/** A prop sprite's width as a share of the frame width, from its height (cut-out objects are about as wide as tall). */
+const widthOf = (height: number) => (height * 0.8 * 9) / 16;
+
+/** Inside the frame enough to be seen resting there. */
+const inFrame = (x: number, y: number) => x > 0.02 && x < 0.98 && y > 0.02 && y < 0.98;
+
+/** The resting place for a prop near x: on the surface under it (the nearest one), else on the floor. */
+export function restingPlace(x: number, height: number, s: SetSurfaces | null): { x: number; y: number; on: string } {
+  const half = widthOf(height) / 2;
+  const fits = (surf: Surface) => surf.x1 - surf.x0 >= half * 2;
+  const candidates = (s?.surfaces ?? []).filter(fits);
+  const dist = (surf: Surface) => (x < surf.x0 ? surf.x0 - x : x > surf.x1 ? x - surf.x1 : 0);
+  const best = candidates.sort((a, b) => dist(a) - dist(b))[0];
+  if (best && dist(best) <= 0.25) {
+    const cx = Math.min(best.x1 - half, Math.max(best.x0 + half, x));
+    return { x: round3(cx), y: round3(best.y - height / 2), on: best.label };
+  }
+  const floor = s?.floorY ?? FLOOR_Y;
+  return { x: round3(Math.min(1 - half, Math.max(half, x))), y: round3(floor - height / 2), on: 'the floor' };
+}
+
+/**
+ * Every prop of a scene settled: a resting prop sits on the surface under it,
+ * a moving prop that stops inside the frame lands on one. Resting props go
+ * behind the actors (they stand in front of the furniture). Returns what moved.
+ */
+export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { params: RenderStageParams; notes: string[] } {
+  const notes: string[] = [];
+  const props: StageProp[] = p.props.map((prop) => {
+    const placement = prop.placement ?? 'rests';
+    const keys = [...prop.keys];
+    if (placement === 'rests') {
+      const last = keys[keys.length - 1]!;
+      const spot = restingPlace(last.x, prop.height, s);
+      if (Math.abs(spot.y - last.y) > 0.01 || Math.abs(spot.x - last.x) > 0.01) notes.push(`prop ${prop.id} rests on ${spot.on}`);
+      return { ...prop, keys: [{ atMs: keys[0]!.atMs, x: spot.x, y: spot.y, rotation: 0 }], arc: 0, zIndex: Math.min(prop.zIndex, 9) };
+    }
+    const last = keys[keys.length - 1]!;
+    if (!inFrame(last.x, last.y)) return prop;
+    const spot = restingPlace(last.x, prop.height, s);
+    keys[keys.length - 1] = { ...last, x: spot.x, y: spot.y, rotation: Math.round((last.rotation ?? 0) / 180) * 180 };
+    notes.push(`prop ${prop.id} lands on ${spot.on}`);
+    return { ...prop, keys, landing: prop.landing ?? 'bounce' };
+  });
+  return { params: { ...p, props }, notes };
+}

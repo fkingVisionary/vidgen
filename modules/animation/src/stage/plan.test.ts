@@ -96,7 +96,7 @@ function scene(o: Partial<SceneOutput> = {}): SceneOutput {
         sizeGag: false,
       },
     ],
-    props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: 'w2', x: 0.5, y: -0.2, rotation: 0 }, { at: 'w5', x: 0.55, y: 0.6, rotation: 180 }], arc: 80, landing: 'bounce' }],
+    props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: 'w2', x: 0.5, y: -0.2, rotation: 0 }, { at: 'w5', x: 0.55, y: 0.6, rotation: 180 }], arc: 80, landing: 'bounce', placement: 'moves' }],
     pops: [{ at: 'w5', until: 'w8', text: '!', x: 0.6, y: 0.3, size: 140, colour: null, rotation: -8 }],
     shapes: [],
     camera: [{ at: 'w7', zoom: 1.25, x: 0.05, y: 0, ease: 'snap' }],

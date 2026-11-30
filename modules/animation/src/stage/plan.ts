@@ -1,3 +1,4 @@
+import { FIXTURE } from './direction.ts';
 import { createHash } from 'node:crypto';
 import {
   CastCharacterSpec,
@@ -516,7 +517,7 @@ export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec 
 export function stageFromChoreography(
   scene: SceneOutput,
   shot: ShotInput,
-  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'>,
+  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan'] },
   requested: RequestedCast,
 ): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[] } | { ok: false; reasons: string[]; notes: string[] } {
   const notes: string[] = [];
@@ -649,6 +650,10 @@ export function stageFromChoreography(
       notes.push(`prop "${p.id}": no prop "${p.prop}" in the library or the checked requests; dropped`);
       continue;
     }
+    if (FIXTURE.test(p.prop)) {
+      notes.push(`prop "${p.id}": "${p.prop}" is part of a place (it belongs in the set): dropped`);
+      continue;
+    }
     const off = RENDER_LIMITS.stage.offFrame;
     const keys = strictlyAscending(
       p.keys.flatMap((k) => {
@@ -661,12 +666,20 @@ export function stageFromChoreography(
       continue;
     }
     if (req) needs.set(`prop:${p.prop}`, req);
-    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height: round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT)), keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i });
+    // Its size is the art director's, against a person (the choreographer's guess made pipes the size of heads).
+    const planned = ctx.plan?.props.find((x) => x.key === p.prop);
+    const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, MAX_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
+    props.push({ id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' });
   }
 
   // Pops (comic text is drawn by the renderer, never painted into a sprite).
   const pops: StagePop[] = [];
   for (const p of scene.pops) {
+    // The fiction and illustration labels are code's (one, in the corner): a pop repeating them is dropped.
+    if (LABEL_POP.test(p.text)) {
+      notes.push(`pop "${p.text}" dropped: it repeats a label code adds`);
+      continue;
+    }
     const t = at(p.at, `pop "${p.text}"`);
     if (t === null) continue;
     const until = p.until ? clock.end(p.until) : null;
@@ -674,7 +687,7 @@ export function stageFromChoreography(
       atMs: t,
       ...(until !== null && until > t ? { untilMs: until } : {}),
       // Inside the safe area: a camera punch-in crops the frame's edges, and the captions sit at the bottom.
-      x: round3(clamp(p.x, POP_SAFE.x[0], POP_SAFE.x[1])),
+      x: round3(clamp(p.x, ...popRange(p.text, clamp(p.size, 40, 240)))),
       y: round3(clamp(p.y, POP_SAFE.y[0], POP_SAFE.y[1])),
       text: p.text,
       size: Math.round(clamp(p.size, 40, 240)),
@@ -772,6 +785,18 @@ export function stageFromChoreography(
 /** Where pops and actors may stand: a punch-in (zoom up to 1.25) crops about a tenth off each edge, captions take the bottom. */
 export const POP_SAFE = { x: [0.15, 0.85], y: [0.15, 0.72] } as const;
 export const ACTOR_SAFE_X = [0.15, 0.85] as const;
+
+/** A standing person's height in the frame (the scale every prop's sizeVsPerson is measured against). */
+export const PERSON_HEIGHT = 0.55;
+/** Pops that repeat the labels code adds (fiction, illustration, the record). */
+const LABEL_POP = /\b(invented|illustrat\w*|on record|fiction(al)?|reconstruction)\b/i;
+/** Where a pop's centre may be so its whole text stays inside the safe area (a long pop at x 0.15 ran off the left edge). */
+export function popRange(text: string, size: number): [number, number] {
+  const half = Math.min(0.3, (text.length * size * 0.62) / 1920 / 2);
+  const lo = Math.max(POP_SAFE.x[0], 0.04 + half);
+  const hi = Math.min(POP_SAFE.x[1], 0.96 - half);
+  return lo <= hi ? [lo, hi] : [0.5, 0.5];
+}
 
 /** Props are hand-sized: a prop taller than this read as a full-frame card (the giant blank parchment). */
 export const MAX_PROP_HEIGHT = 0.3;

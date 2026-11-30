@@ -301,3 +301,21 @@ rectangles. Its report and frames showed:
 - **Props that are not objects** ("sourced scan of the passage", "reflections of lit windows on the water") are
   refused; the art director casts one FICTION guide when the storyboard has none.
 - Migration `20261205100000_animation_qa_rejects` retires the items the strict QA rejected.
+
+### Revision 4 (2026-12-06): props obey gravity
+
+The fifth Tulip render had a window floating in a street, a blank parchment hanging in the air, pipes and chalk
+beside faces. Props were placed freely by the choreographer, nothing tied them to a hand or a surface, and parts of
+buildings could be props. Now (`stage/surfaces.ts`):
+- every set's **surfaces** (floor line, table/counter/shelf tops) are read once by a vision call and kept on the set
+  (`cast_sets.surfaces`); the anchor set is read per render;
+- a prop **rests** (code places it with its bottom on the surface under it, behind the actors) or **moves** (a throw
+  or drop whose stop inside the frame lands on a surface; it may leave the frame): nothing floats;
+- a **held object is a pose** of the character drawn holding it, never a prop beside a hand;
+- prop **sizes** come from the art director as a share of a person's height (`sizeVsPerson`), not per-shot guesses;
+- **parts of a place** (windows, doors, walls, buildings…) are never props; existing ones are retired;
+- pops never repeat the labels code adds and stay inside the frame by their text width;
+- a set that is not a place (a sourced painting, a page scan) is never made: the shot stays in the place before it;
+- the look judge scores **physics** (floating objects, implausible sizes, loose building parts, cut-off or
+  duplicated labels); one floating object fails the scene, the render's re-staging and the Judge's ANIMATION gate
+  then act on it.

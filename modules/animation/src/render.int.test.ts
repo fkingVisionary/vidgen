@@ -97,7 +97,7 @@ class FakeRenderAI extends FakeStoryboardAI {
               sizeGag: false,
             },
           ],
-          props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: w(2), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce' }],
+          props: [{ id: 'bulb', prop: 'tulip-bulb', height: 0.12, keys: [{ at: w(2), x: 0.6, y: -0.2, rotation: 0 }, { at: w(4), x: 0.62, y: 0.62, rotation: 90 }], arc: 60, landing: 'bounce', placement: 'moves' }],
           pops: [{ at: w(4), until: null, text: '!', x: 0.7, y: 0.3, size: 120, colour: null, rotation: -8 }],
           shapes: [],
           camera: [{ at: w(7), zoom: 1.2, x: 0, y: 0, ease: 'snap' }],

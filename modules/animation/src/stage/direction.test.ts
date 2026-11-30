@@ -50,7 +50,7 @@ const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
     { key: 'florists', name: 'The florists', subjectKey: 'CS02', basis: 'GENERIC', reuse: false, description: 'merchants', costume: 'black coats, white ruffs, black hats', features: 'clay pipes', role: 'traders', genericFigure: null },
     { key: 'ghost', name: 'Ghost', subjectKey: null, basis: 'FICTION', reuse: true, description: 'a man', costume: 'a coat', features: 'a hat', role: 'x', genericFigure: null },
   ],
-  props: [{ key: 'price-sign', name: 'Sign', description: 'a sign with prices written on it', reuse: false }, { key: 'clay-pipe', name: 'Pipe', description: 'a long white clay pipe', reuse: false }],
+  props: [{ key: 'price-sign', name: 'Sign', description: 'a sign with prices written on it', reuse: false, sizeVsPerson: 0.12 }, { key: 'clay-pipe', name: 'Pipe', description: 'a long white clay pipe', reuse: false, sizeVsPerson: 0.12 }],
   sets: [{ key: 'back-room', name: 'Back room', description: 'a tavern back room with a long table', reuse: false, shots: ['SH001', 'SH999'] }],
   notes: [],
   ...o,
@@ -101,8 +101,10 @@ describe('the look judge (pure parts)', () => {
     expect(sampleTimes({ startMs: 3000, endMs: 6000 })).toEqual([4000, 5000]);
     expect(batches([1, 2, 3, 4, 5]).map((b) => b.length)).toEqual([4, 1]);
     const scene = { id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: 1, brief: 'b' };
-    const s = scoreOf(scene, { id: 'SH001', styleMatch: 8, legibility: 4, composition: 7, onBrief: 9, issues: ['dark on dark'] }, DEFAULT_LOOK_THRESHOLD)!;
+    const s = scoreOf(scene, { id: 'SH001', styleMatch: 8, legibility: 4, composition: 7, onBrief: 9, physics: 8, issues: ['dark on dark'] }, DEFAULT_LOOK_THRESHOLD)!;
     expect(s).toMatchObject({ score: 4, ok: false, restaged: false, issues: ['dark on dark'] });
+    // A floating object fails the scene however good the rest is.
+    expect(scoreOf(scene, { id: 'SH001', styleMatch: 9, legibility: 9, composition: 9, onBrief: 9, physics: 3, issues: ['a pipe floats beside his face'] }, DEFAULT_LOOK_THRESHOLD)).toMatchObject({ score: 3, ok: false });
     expect(scoreOf(scene, undefined, 6)).toBeNull();
     const f = new Uint8Array([1]);
     expect(lookImages([scene], new Map([['SH001', [f, f]]]), f).map((i) => i.label)).toEqual(['STYLE ANCHOR', 'SH001 frame 1', 'SH001 frame 2']);

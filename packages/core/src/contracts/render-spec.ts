@@ -372,6 +372,8 @@ export const StageProp = z.object({
   zIndex: Z,
   /** A shape this prop rides on: its keys are turned with the shape about the shape's centre (a load on a seesaw plank). */
   attachTo: StageId.optional(),
+  /** rests: sits on a surface of the set (placed by code); moves: a throw or drop whose stop inside the frame lands on a surface. */
+  placement: z.enum(['rests', 'moves']).optional(),
 });
 export type StageProp = z.infer<typeof StageProp>;
 

@@ -2594,6 +2594,8 @@ model CastSet {
   providerCallId  String?         @map("provider_call_id") @db.Uuid
   /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
   qa                  Json?
+  /// Where objects can rest in the picture (SetSurfaces: the floor line and table/counter tops), read once by a vision call.
+  surfaces        Json?
   status          CastAssetStatus @default(DRAFT)
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)

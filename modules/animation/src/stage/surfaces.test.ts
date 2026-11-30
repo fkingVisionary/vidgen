@@ -1,0 +1,47 @@
+import type { RenderStageParams } from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { cleanSurfaces, restingPlace, settleProps } from './surfaces.ts';
+import { popRange } from './plan.ts';
+import { FIXTURE } from './direction.ts';
+
+const tavern = { floorY: 0.95, surfaces: [{ label: 'long table', y: 0.6, x0: 0.3, x1: 0.75 }, { label: 'mantel', y: 0.4, x0: 0.8, x1: 0.95 }] };
+const prop = (id: string, keys: { atMs: number; x: number; y: number; rotation?: number }[], placement: 'rests' | 'moves') => ({ id, sprite: 'cast/props/x.png', height: 0.1, keys, arc: 40, zIndex: 31, placement });
+const scene = (props: ReturnType<typeof prop>[]) => ({ set: { colour: '#000', background: 'cast/sets/tavern.png' }, actors: [], props, pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [] }) as unknown as RenderStageParams;
+
+describe('props obey gravity', () => {
+  it('a resting prop sits on the surface under it, its bottom on the top edge, behind the actors', () => {
+    const r = settleProps(scene([prop('pipe', [{ atMs: 0, x: 0.5, y: 0.35 }], 'rests')]), tavern);
+    const p = r.params.props[0]!;
+    expect(p.keys).toEqual([{ atMs: 0, x: 0.5, y: 0.55, rotation: 0 }]);
+    expect(p.zIndex).toBeLessThan(10);
+    expect(r.notes[0]).toMatch(/rests on long table/);
+  });
+
+  it('a prop beside a surface slides onto it; with no surface near it rests on the floor', () => {
+    expect(restingPlace(0.25, 0.1, tavern)).toMatchObject({ on: 'long table', y: 0.55 });
+    expect(restingPlace(0.05, 0.1, { floorY: 0.95, surfaces: [] })).toMatchObject({ on: 'the floor', y: 0.9 });
+    expect(restingPlace(0.5, 0.1, null)).toMatchObject({ on: 'the floor' });
+  });
+
+  it('a thrown prop that stops in the frame lands on a surface; one that flies out keeps its path', () => {
+    const landed = settleProps(scene([prop('chalk', [{ atMs: 0, x: 0.1, y: -0.2 }, { atMs: 900, x: 0.5, y: 0.3, rotation: 170 }], 'moves')]), tavern).params.props[0]!;
+    expect(landed.keys[1]).toMatchObject({ x: 0.5, y: 0.55, rotation: 180 });
+    const gone = prop('coin', [{ atMs: 0, x: 0.5, y: 0.5 }, { atMs: 900, x: 1.2, y: 0.4 }], 'moves');
+    expect(settleProps(scene([gone]), tavern).params.props[0]!.keys).toEqual(gone.keys);
+  });
+
+  it('keeps only plausible surfaces from the vision answer', () => {
+    const c = cleanSurfaces({ floorY: 0.2, surfaces: [{ label: 'sky', y: 0.1, x0: 0, x1: 1 }, { label: 'table', y: 0.62, x0: 0.7, x1: 0.3 }, { label: 'crumb', y: 0.7, x0: 0.5, x1: 0.52 }] });
+    expect(c.floorY).toBe(0.95);
+    expect(c.surfaces).toEqual([{ label: 'table', y: 0.62, x0: 0.3, x1: 0.7 }]);
+  });
+
+  it('parts of a place are never props; long pops stay inside the frame', () => {
+    expect(FIXTURE.test('frosted-leaded-window-pane')).toBe(true);
+    expect(FIXTURE.test('tavern door')).toBe(true);
+    expect(FIXTURE.test('clay-pipe')).toBe(false);
+    const [lo, hi] = popRange('THIJS (INVENTED)', 90);
+    expect(lo).toBeGreaterThan(0.15);
+    expect(hi).toBeLessThan(0.85);
+  });
+});

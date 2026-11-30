@@ -17,7 +17,7 @@ import { z } from 'zod';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.1-2026-12-05';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.2-2026-12-06';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -33,6 +33,7 @@ export const LookJudgeOutput = z
             legibility: z.number().min(0).max(10),
             composition: z.number().min(0).max(10),
             onBrief: z.number().min(0).max(10),
+            physics: z.number().min(0).max(10),
             issues: z.array(z.string().trim().min(1).max(300)).max(6),
           })
           .strict(),
@@ -99,6 +100,7 @@ Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be
 - legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); text pops are readable.
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
 - onBrief: the scene tells the narration's moment as a CARTOON. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the cartoon TRANSLATES it, and that is correct, never a fault: the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.
+- physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (a pipe, paper, chalk or jug hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
 The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.
 issues: short concrete fixes a choreographer can act on in a cartoon (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ("the two merchants overlap: spread them apart", "the florist is black on a black background").`;
 }
@@ -121,7 +123,7 @@ export function lookImages(scenes: readonly LookScene[], frames: ReadonlyMap<str
 /** A scene's score from the judge's answer (missing: null). */
 export function scoreOf(s: LookScene, answer: LookJudgeOutput['scenes'][number] | undefined, threshold: number): LookSceneScore | null {
   if (!answer) return null;
-  const score = Math.min(answer.styleMatch, answer.legibility, answer.composition, answer.onBrief);
+  const score = Math.min(answer.styleMatch, answer.legibility, answer.composition, answer.onBrief, answer.physics);
   return { id: s.id, shotKey: s.shotKey, styleMatch: answer.styleMatch, legibility: answer.legibility, composition: answer.composition, onBrief: answer.onBrief, score, issues: answer.issues, ok: score >= threshold, restaged: false };
 }
 

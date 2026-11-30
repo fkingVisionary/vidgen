@@ -53,6 +53,8 @@ export const PropOutput = z
     /** Hop height over each move, design px (0: straight). */
     arc: z.number(),
     landing: z.enum(['bounce', 'none']),
+    /** rests: it stands on a table, counter or the floor (code places it on the surface); moves: thrown, dropped or slid (its last key lands on a surface or leaves the frame). */
+    placement: z.enum(['rests', 'moves']),
   })
   .strict();
 export type PropOutput = z.infer<typeof PropOutput>;

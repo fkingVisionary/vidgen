@@ -74,7 +74,8 @@ export interface CastPlan {
   source: 'ai' | 'derived';
   period: string;
   characters: CastPlanCharacter[];
-  props: { key: string; name: string; description: string; reuse: boolean }[];
+  /** sizeVsPerson: the object's height as a share of a standing person's (a pipe 0.12, a jug 0.2, a chest 0.35). */
+  props: { key: string; name: string; description: string; reuse: boolean; sizeVsPerson: number }[];
   /** Each set with the shots staged in it. */
   sets: { key: string; name: string; description: string; reuse: boolean; shots: string[] }[];
   notes: string[];
