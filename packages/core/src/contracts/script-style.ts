@@ -47,12 +47,19 @@ This is a comedic cut-out cartoon history channel (think a narrator telling the 
 - Direct address and signposting are welcome ("So here's the problem.", "Remember that price? It matters."). A short rhetorical question to set up a reveal is fine; a short cliffhanger line at the end of a section is fine.
 - Pictures: narration is written for a cartoon stage. Everything the narrator says should be something characters can ACT OUT in a simple set: someone buying, arguing, panicking, counting coins, pointing at a chalk board. The narrator may point at the picture ("this guy", "look at that price") when it lands a joke.
 - Pace: tight. Short sentences, quick turns, nothing explained twice. Each section moves the story; no atmospheric pauses.
+- RETENTION IS THE JOB (watch time decides whether YouTube shows the video at all):
+  - The first 15 seconds: the most surprising true thing in the story and what is at stake, straight away. No greeting, no "in this video", no slow scene-setting, no context first.
+  - Open a loop early (a question or a promise: "by the end, this man will be the most hated person in Paris") and pay it off near the end; open smaller loops along the way and close each one.
+  - Every section starts with a re-hook that makes the viewer need the next minute ("And that was the good news."), and ends on a turn, not a summary.
+  - Never more than about 60 seconds without a reveal, a reversal, a joke or a jump in stakes. Cut anything the viewer could skip without losing the story.
+  - Escalate: each section bigger, stranger or worse than the last; the peak comes late, the payoff lands, then end fast.
 - A fictional guide character (an everyman of the period, clearly labelled as invented) may be the viewer's stand-in who reacts; he never speaks to or trades with real people.
 ${NEVER_OVERRIDDEN}`;
 
 const EXPLAINER_STORY = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER — this replaces every documentary- and film-specific instruction above about format, arc and pictures.
 The video is a comedic cut-out cartoon history explainer, not a cinematic documentary. Structure and pick stories for it:
 - Arc: a hook that is funny or absurd in the first 15 seconds → the setup (who, where, what they wanted) → escalation in clear steps (each step bigger or stranger) → the peak → the crash or twist → the consequences → a payoff that answers the question, ideally with a callback to the hook.
+- Built for retention: the central question is posed in the first 30 seconds as an open loop the ending pays off; every sequence ends on a turn that makes the next one necessary; no sequence is pure context (context is fed in while something happens); the most surprising material is spread through the video, not spent at the start.
 - Think in SCENES CHARACTERS CAN ACT OUT on a simple stage (a tavern, a street, a market, a council room), not in shots: no macros of documents, no hands, no textures, no empty landscapes as the subject. A document becomes a character holding up a paper; a crowd becomes three or four characters.
 - Prefer stories with clear characters, a want, a bad decision and a reversal: they carry the comedy.
 - Beats move fast (about 10–20 seconds each); a scene changes when the idea changes.
@@ -87,10 +94,14 @@ export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleP
     relaxedFindings: ['META_NARRATION', 'MICRO_HOOK', 'RHETORICAL_QUESTIONS', 'VISUAL_IN_NARRATION'],
     blocks: { story: EXPLAINER_STORY, script: EXPLAINER_VOICE, performance: EXPLAINER_PERFORMANCE, storyboard: EXPLAINER_STORYBOARD },
     judgeCriteria: {
-      STORY: [['actable', 'Actable on a cartoon stage', 'Can every beat be acted out by cartoon characters in a simple set (no macros of documents, hands, textures or empty landscapes as the subject)?']],
+      STORY: [
+        ['actable', 'Actable on a cartoon stage', 'Can every beat be acted out by cartoon characters in a simple set (no macros of documents, hands, textures or empty landscapes as the subject)?'],
+        ['retention-shape', 'Shaped for watch time', 'Is the central question an open loop posed in the first 30 seconds and paid off at the end; does every sequence end on a turn that makes the next necessary; is the surprising material spread through the video rather than spent up front?'],
+      ],
       SCRIPT: [
         ['comic-beats', 'Comic beats', 'Does the narration land a light comic beat about every 20–40 seconds that comes out of the history, without adding a fact?'],
         ['talks-to-viewer', 'Talks to the viewer', 'Does the narrator sound like a witty person talking to the viewer, not a documentary voice-over?'],
+        ['retention', 'Built for retention', 'Does the first 15 seconds land the most surprising true thing and the stakes (no greeting, no context first); does an open loop set up early pay off at the end; does every section open with a re-hook and end on a turn; is there never a minute without a reveal, reversal, joke or rise in stakes?'],
       ],
       STORYBOARD: [['stageable', 'Stageable as a cartoon', 'Is every shot a cartoon scene with characters acting in a set, with no shot the stage cannot draw (macro of a page, hands, textures, an empty landscape as the subject, a full-frame painting)?']],
     },

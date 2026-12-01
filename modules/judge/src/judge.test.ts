@@ -92,8 +92,8 @@ describe('the recorded verdict', () => {
   const out = (o: Partial<JudgeOutput>): JudgeOutput => ({ verdict: 'PASS', summary: 'Fine.', scores: scores(8), fixes: [], risks: [], ...o });
 
   it('weights the scores', () => {
-    // accuracy ×3, spoken-flow ×2, house-voice ×2, clarity ×1, ending ×1.
-    expect(weightedScore(rubric, scores(8, { accuracy: 5 }))).toBe(7);
+    // opening-hook ×2, momentum ×2, accuracy ×3, spoken-flow ×2, house-voice ×2, clarity ×1, ending ×1.
+    expect(weightedScore(rubric, scores(8, { accuracy: 5 }))).toBe(7.31);
   });
 
   it('keeps a PASS that clears every bar', () => {
@@ -106,7 +106,7 @@ describe('the recorded verdict', () => {
     expect(low.summary).toMatch(/below the bar: accuracy/);
     // Every criterion at its bar, the mean below the pass score: the criteria below it are the fixes.
     const mean = finalizeJudgement(rubric, out({ scores: scores(7, { ending: 5, clarity: 6 }) }));
-    expect(mean).toMatchObject({ verdict: 'SEND_BACK', score: 6.67 });
+    expect(mean).toMatchObject({ verdict: 'SEND_BACK', score: 6.77 });
     expect(mean.fixes.map((x) => x.instruction)).toEqual(['Clarity: r', 'Ending: r']);
   });
 
@@ -221,7 +221,7 @@ describe('script styles in the rubrics', () => {
   it('an animated explainer channel is judged on its comic beats and a stageable storyboard', () => {
     const explainer = { version: 4, content: { ...guide.content, scriptStyle: 'ANIMATED_EXPLAINER' } };
     const script = rubricFor('SCRIPT', explainer);
-    expect(script.version).toBe('script.1+guide.4+animated_explainer');
+    expect(script.version).toBe('script.2+guide.4+animated_explainer');
     expect(script.criteria.map((c) => c.id)).toEqual(expect.arrayContaining(['style-comic-beats', 'style-talks-to-viewer']));
     expect(rubricFor('STORYBOARD', explainer).criteria.map((c) => c.id)).toContain('style-stageable');
     expect(rubricFor('SCRIPT', guide).criteria.some((c) => c.id.startsWith('style-'))).toBe(false);

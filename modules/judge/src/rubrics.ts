@@ -49,10 +49,12 @@ export const BASE_RUBRICS: Readonly<Record<JudgeGate, Rubric>> = {
   },
   SCRIPT: {
     gate: 'SCRIPT',
-    version: 'script.1',
+    version: 'script.2',
     artifact: 'The script version under review: its narration by section, the script editor’s scores, the quality gate and the fact check.',
     passScore: 7,
     criteria: [
+      c('opening-hook', 'Opening hook', 'Do the first 30 seconds give the viewer a reason to stay (the most surprising true thing, the stakes or the question), with no slow scene-setting, greeting or context first?', 2, 6),
+      c('momentum', 'Momentum', 'Does every section move the story and end on a turn that pulls the viewer into the next, with no stretch the viewer could skip without losing the story?', 2, 6),
       c('accuracy', 'Accuracy and hedging', 'Is every claim worded as its verdict allows (established stated, uncertain hedged, myths investigated), with nothing invented?', 3, 7),
       c('spoken-flow', 'Spoken flow', 'Does it read aloud naturally: varied sentence lengths, clear transitions, no screenplay description of the picture?', 2, 6),
       c('house-voice', 'House voice', 'Is it free of machine-written habits (stock phrases, fake dramatic beats, hype adverbs, micro-hooks)?', 2, 6),
