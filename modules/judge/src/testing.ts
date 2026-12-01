@@ -1,3 +1,4 @@
+import { IDEAS_TASK } from './ideas.ts';
 import { JUDGE_GATES, type JudgeGate, type JudgeOutput } from '@docengine/core';
 import type { ObjectGenerationRequest, ObjectGenerationResult } from '@docengine/providers';
 import { FakeStoryboardAI } from '@docengine/storyboard/testing';
@@ -37,7 +38,30 @@ export class FakeStudioAI extends FakeStoryboardAI {
   /** Make the next Judge call fail (the model could not answer). */
   judgeDown = false;
 
+  /** The Ideas agent's answers, one per batch (the default pitches three distinct ideas). */
+  ideaBatches: { title: string; scores?: Partial<{ interest: number; evidence: number; fit: number; novelty: number }> }[][] = [];
+  /** Ideas prompts in call order. */
+  ideasPrompts: string[] = [];
+
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    if (req.task === IDEAS_TASK) {
+      const user = req.messages.map((m) => m.content).join('\n');
+      this.ideasPrompts.push(user);
+      this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
+      const titles = this.ideaBatches.shift() ?? [{ title: 'The Mississippi Bubble' }, { title: 'The Great Stink of London' }, { title: 'When Holland Banned Coffee' }];
+      const ideas = titles.map((t, i) => ({
+        title: t.title,
+        hook: `A hook for ${t.title} that a viewer feels at once.`,
+        premise: `What the video about ${t.title} tells, in one paragraph of story.`,
+        angle: 'The angle that makes it this channel\'s video.',
+        whyNow: null,
+        thumbnail: 'A worried merchant and a pile of coins',
+        evidenceNotes: 'Well documented in the period records and by modern historians.',
+        risks: [],
+        scores: { interest: 7 + (i % 2), evidence: 7, fit: 8, novelty: 6, ...t.scores },
+      }));
+      return { object: req.schema.parse({ ideas }), meta: { provider: 'fake-ai', model: 'fake-ideas', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 1500 }] } };
+    }
     const gate = JUDGE_GATES.find((g) => judgeTask(g) === req.task);
     if (!gate) return super.generateObject(req);
     this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;

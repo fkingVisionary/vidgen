@@ -40,6 +40,8 @@ async function main() {
 
   await app.listen({ port: env.PORT, host: env.HOST });
   if (env.WORKER_ENABLED) c.runner.start();
+  // The ideas scheduler keeps autonomous channels' ideas topped up (only with the autopilot on).
+  if (env.WORKER_ENABLED) c.ideasScheduler.start();
   logger.info({ version: APP_VERSION, port: env.PORT, worker: env.WORKER_ENABLED, env: env.NODE_ENV }, 'documentary engine started');
 }
 

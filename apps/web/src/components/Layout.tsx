@@ -16,6 +16,8 @@ function ScrollToTop() {
 export function Layout({ children }: { children: ReactNode }) {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 30_000 });
   const h = health.data;
+  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 60_000 });
+  const waiting = (inbox.data?.ideas.length ?? 0) + (inbox.data?.videos.filter((v) => v.judge?.verdict !== 'SEND_BACK').length ?? 0);
   return (
     <div className="min-h-screen">
       <ScrollToTop />
@@ -25,6 +27,9 @@ export function Layout({ children }: { children: ReactNode }) {
             Documentary Engine <span className="ml-1 rounded bg-stone-100 px-1.5 py-0.5 text-xs font-normal text-stone-500">V1</span>
           </Link>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500">
+            <Link to="/inbox" className="whitespace-nowrap text-sm font-medium text-stone-900 hover:underline">
+              Inbox{waiting ? <span className="ml-1 rounded-full bg-amber-500 px-1.5 py-0.5 text-xs text-white">{waiting}</span> : null}
+            </Link>
             <Link to="/channels" className="whitespace-nowrap text-sm text-stone-700 hover:underline">
               Channels
             </Link>

@@ -67,6 +67,7 @@ const PAIRS: Record<string, readonly string[]> = {
   AnimationRenderStatus: core.ANIMATION_RENDER_STATUSES,
   AutonomyLevel: core.AUTONOMY_LEVELS,
   JudgeGate: core.JUDGE_GATES,
+  IdeaStatus: core.IDEA_STATUSES,
   JudgeVerdict: core.JUDGE_VERDICTS,
 };
 

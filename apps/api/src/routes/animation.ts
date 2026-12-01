@@ -192,7 +192,7 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
 
   app.get('/api/channels', async () => {
     const channels = await c.db.channel.findMany({ orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
-    return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
+    return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, targetMinutesMin: ch.targetMinutesMin, targetMinutesMax: ch.targetMinutesMax, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
   });
 
   /** A channel's effective style guide (its newest version) with its rules. */

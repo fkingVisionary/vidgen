@@ -126,3 +126,14 @@ that comes out of the history, beats a cartoon stage can act out, storyboards of
 shots; it relaxes META_NARRATION, MICRO_HOOK, RHETORICAL_QUESTIONS and VISUAL_IN_NARRATION. No style relaxes the
 evidence rules or any blocking check. More styles (e.g. a slow, eerie storyteller for scary stories) are one entry
 in `packages/core/src/contracts/script-style.ts`.
+
+**Ideas agent and Gate 1 (2026-12-07).** Each channel's Ideas agent (`modules/judge/src/ideas.ts`, one model call per
+batch through the ledger) pitches long-video ideas from the channel's niche, script style, writing rules, length and
+its whole history: every idea it pitched, every decision with its reason, every project. Each idea has a title, hook,
+premise, angle, why-now, thumbnail, evidence notes, risks and scores (interest 35%, evidence 25%, fit 25%, novelty
+15%); repeats of the history are dropped by code. The person approves or denies in the **Inbox** (`/inbox`, also on
+each Channel page); a denial's reason is shown to the next batch. An approval makes the idea a project of the channel
+(the channel's length, the premise as its topic) and starts its research at once; for such a project the research
+gate is the Judge's at L1 (Gate 1 was the idea). The ideas scheduler tops up every channel above L0 that has fewer
+than `IDEAS_MIN_WAITING` (3) ideas waiting, every `IDEAS_INTERVAL_MINUTES` (6 h), only with `AUTOPILOT_ENABLED`. The
+Inbox also lists finished videos waiting to be watched (Gate 2) with the Judge's ANIMATION verdict.

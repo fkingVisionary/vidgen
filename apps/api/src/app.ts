@@ -13,6 +13,7 @@ import { animationRoutes } from './routes/animation.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { judgeRoutes } from './routes/judge.ts';
+import { studioRoutes } from './routes/studio.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { storyRoutes } from './routes/story.ts';
 import { scriptRoutes } from './routes/script.ts';
@@ -87,6 +88,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await writingRoutes(app, c);
   await animationRoutes(app, c);
   await judgeRoutes(app, c);
+  await studioRoutes(app, c);
   await jobRoutes(app, c);
 
   const webDir = c.env.WEB_DIST_DIR ?? defaultWebDir();

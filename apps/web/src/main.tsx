@@ -6,6 +6,7 @@ import { Layout } from './components/Layout.tsx';
 import { AnimationPage } from './pages/AnimationPage.tsx';
 import { ChannelPage } from './pages/ChannelPage.tsx';
 import { ChannelsPage } from './pages/ChannelsPage.tsx';
+import { InboxPage } from './pages/InboxPage.tsx';
 import './index.css';
 import { ProjectPage } from './pages/ProjectPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
@@ -34,6 +35,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/projects/:id/voice" element={<VoicePage />} />
             <Route path="/projects/:id/storyboard" element={<StoryboardPage />} />
             <Route path="/projects/:id/animation" element={<AnimationPage />} />
+            <Route path="/inbox" element={<InboxPage />} />
             <Route path="/channels" element={<ChannelsPage />} />
             <Route path="/channels/:ref" element={<ChannelPage />} />
             <Route path="/writing" element={<WritingPage />} />

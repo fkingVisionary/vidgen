@@ -23,6 +23,7 @@ import {
   type UploadForm,
 } from '../animation-plan.ts';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
+import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
 
@@ -55,6 +56,7 @@ export function ChannelPage() {
         <p className="mt-2 text-xs text-stone-500">Every video of the channel is planned, rendered and checked with this guide. A guide version is never changed: a new rule makes the next version, so each video keeps the guide it was made with.</p>
       </div>
       {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
+      <IdeasSection channelRef={ref} />
       <ScriptStyleSection guide={guide.data} />
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} />
@@ -119,6 +121,82 @@ function AutonomySection({ channelRef, level }: { channelRef: string; level: Aut
         </button>
       </form>
       {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+    </Section>
+  );
+}
+
+/** The channel's Ideas agent: its length, a new batch on demand, every idea it pitched and what became of it. */
+function IdeasSection({ channelRef }: { channelRef: string }) {
+  const ideas = useQuery({ queryKey: ['ideas', channelRef], queryFn: () => api.ideas({ channel: channelRef }) });
+  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels });
+  const channel = channels.data?.find((c) => c.slug === channelRef || c.id === channelRef);
+  const [batchId, setBatchId] = useState<string | null>(null);
+  const refresh = useIdeaRefresh();
+  const batch = useQuery({
+    queryKey: ['idea-batch', batchId],
+    queryFn: () => api.ideaBatch(batchId!),
+    enabled: !!batchId,
+    refetchInterval: (q) => (q.state.data?.status === 'RUNNING' ? 3000 : false),
+  });
+  const done = batch.data && batch.data.status !== 'RUNNING';
+  useEffect(() => {
+    if (done) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done]);
+  const generate = useMutation({ mutationFn: () => api.generateIdeas(channelRef, 5), onSuccess: (b) => setBatchId(b.id) });
+  const [min, setMin] = useState<number | null>(null);
+  const [max, setMax] = useState<number | null>(null);
+  const length = useChannelChange(() => api.setChannelLength(channelRef, { targetMinutesMin: min ?? channel?.targetMinutesMin ?? 8, targetMinutesMax: max ?? channel?.targetMinutesMax ?? 12 }), () => undefined);
+  const list = ideas.data ?? [];
+  const waiting = list.filter((i) => i.status === 'PITCHED');
+  const decided = list.filter((i) => i.status !== 'PITCHED');
+  return (
+    <Section title="Ideas">
+      <div className="space-y-3 text-sm" data-ideas>
+        <p className="text-xs text-stone-500">The channel's Ideas agent pitches its next long videos from its niche, script style, rules and history; every denial's reason teaches the next batch. Approve an idea here or in the Inbox and its research starts at once. On autopilot, the channel is kept topped up with ideas.</p>
+        <div className="flex flex-wrap items-end gap-3">
+          <button type="button" disabled={generate.isPending || batch.data?.status === 'RUNNING'} onClick={() => generate.mutate()} className="min-h-10 rounded-md bg-stone-900 px-4 text-sm font-medium text-white disabled:opacity-40">
+            {batch.data?.status === 'RUNNING' ? 'Pitching ideas…' : 'Pitch 5 new ideas'}
+          </button>
+          <label className="text-xs text-stone-600">
+            Video length (min)
+            <span className="mt-1 flex items-center gap-1">
+              <input type="number" min={1} max={180} value={min ?? channel?.targetMinutesMin ?? ''} onChange={(e) => setMin(Number(e.target.value))} className="w-16 rounded border border-stone-300 px-2 py-1" aria-label="Shortest length in minutes" />
+              –
+              <input type="number" min={1} max={180} value={max ?? channel?.targetMinutesMax ?? ''} onChange={(e) => setMax(Number(e.target.value))} className="w-16 rounded border border-stone-300 px-2 py-1" aria-label="Longest length in minutes" />
+            </span>
+          </label>
+          <button type="button" disabled={(min === null && max === null) || length.isPending} onClick={() => length.mutate(undefined)} className="min-h-10 rounded-md border border-stone-300 px-3 text-xs font-medium text-stone-800 disabled:opacity-40">
+            Save length
+          </button>
+        </div>
+        {generate.error && <p className="text-xs break-words text-red-700">{plainReason(generate.error.message)}</p>}
+        {batch.data?.status === 'FAILED' && <p className="text-xs break-words text-red-700">The batch failed: {batch.data.error}</p>}
+        {batch.data?.status === 'SUCCEEDED' && (
+          <p className="text-xs text-stone-600">
+            {batch.data.pitched} new idea{batch.data.pitched === 1 ? '' : 's'}
+            {batch.data.duplicates ? ` (${batch.data.duplicates} dropped as repeats of the channel's history)` : ''}.
+          </p>
+        )}
+        {waiting.length > 0 && (
+          <div className="grid gap-3 lg:grid-cols-2">
+            {waiting.map((i) => (
+              <IdeaCard key={i.id} idea={i} />
+            ))}
+          </div>
+        )}
+        {decided.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-xs font-medium text-stone-600">Decided ideas ({decided.length})</summary>
+            <div className="mt-2 grid gap-3 lg:grid-cols-2">
+              {decided.map((i) => (
+                <IdeaCard key={i.id} idea={i} />
+              ))}
+            </div>
+          </details>
+        )}
+        {ideas.isSuccess && list.length === 0 && <p className="text-xs text-stone-500">No ideas yet.</p>}
+      </div>
     </Section>
   );
 }

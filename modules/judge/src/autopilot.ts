@@ -208,7 +208,9 @@ export class Autopilot {
       return false;
     }
     const gate = GATE_OF_STATUS[project.status];
-    if (gate && HUMAN_GATES.includes(gate)) return false;
+    // The research dossier is the person's gate unless they already approved the idea it came from (Gate 1 is
+    // then the idea, and the Judge decides the research like every gate after it).
+    if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (await this.fromApprovedIdea(project.id)))) return false;
     if (gate) return this.atGate(ctx, gate);
     if (!this.enabled) return false;
     try {
@@ -451,6 +453,11 @@ export class Autopilot {
       await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR);
       return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)})`;
     });
+  }
+
+  /** Whether the project was started from an idea the person approved at Gate 1. */
+  private async fromApprovedIdea(projectId: string): Promise<boolean> {
+    return !!(await this.deps.db.channelIdea.findFirst({ where: { projectId, status: 'STARTED' }, select: { id: true } }));
   }
 
   /** L0: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */

@@ -88,6 +88,10 @@ import type {
   JudgementView,
   SetChannelAutonomyInput,
   ScriptStyleKey,
+  IdeaBatchView,
+  IdeaStatus,
+  IdeaView,
+  InboxView,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
@@ -102,6 +106,9 @@ export interface ChannelSummaryView {
   autonomyLevel: AutonomyLevel;
   /** The voice profile the autopilot narrates its films with (null: each project's own). */
   voiceProfileFamilyId: string | null;
+  /** The length of its long videos (an approved idea's project gets it). */
+  targetMinutesMin: number;
+  targetMinutesMax: number;
   guideVersion: number | null;
   projects: number;
   characters: number;
@@ -336,6 +343,12 @@ export const api = {
   setProjectChannel: (id: string, channel: string | null) => request<{ projectId: string; channel: { id: string; slug: string; name: string } | null }>('PUT', `/api/projects/${id}/channel`, { channel }),
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
+  inbox: () => request<InboxView>('GET', '/api/inbox'),
+  ideas: (q: { channel?: string; status?: IdeaStatus } = {}) => request<IdeaView[]>('GET', `/api/ideas?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()}`),
+  generateIdeas: (ref: string, count = 5) => request<IdeaBatchView>('POST', `/api/channels/${encodeURIComponent(ref)}/ideas/generate`, { count }),
+  ideaBatch: (id: string) => request<IdeaBatchView>('GET', `/api/idea-batches/${id}`),
+  decideIdea: (id: string, input: { decision: 'APPROVE' | 'DENY'; reason?: string }) => request<IdeaView>('POST', `/api/ideas/${id}/decision`, input),
+  setChannelLength: (ref: string, input: { targetMinutesMin: number; targetMinutesMax: number }) => request<{ slug: string; targetMinutesMin: number; targetMinutesMax: number }>('PUT', `/api/channels/${encodeURIComponent(ref)}/length`, input),
   setScriptStyle: (ref: string, style: ScriptStyleKey) => request<EffectiveGuideView>('PUT', `/api/channels/${encodeURIComponent(ref)}/guide/script-style`, { style }),
   addGuideRule: (ref: string, input: AddGuideRuleInput) => request<{ guide: EffectiveGuideView; rule: GuideRule }>('POST', `/api/channels/${encodeURIComponent(ref)}/guide/rules`, input),
   reviewNotes: (ref: string, all = false) => request<ReviewNoteView[]>('GET', `/api/channels/${encodeURIComponent(ref)}/review-notes${all ? '?all=true' : ''}`),

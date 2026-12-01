@@ -1,0 +1,57 @@
+import { GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
+import { findChannel } from '@docengine/animation';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { actorOf } from '../auth.ts';
+import type { AppContainer } from '../container.ts';
+
+/**
+ * Studio routes (STUDIO_PLAN §3, §6): each channel's Ideas agent, Gate 1 (approve or deny an idea; an approval
+ * starts the project and its research) and the approvals inbox (ideas waiting, finished videos waiting).
+ */
+const ChannelParams = z.object({ ref: z.string().min(1).max(200) });
+const IdParams = z.object({ id: z.uuid() });
+const ListQuery = z.object({ channel: z.string().max(200).optional(), status: z.enum(IDEA_STATUSES).optional() });
+const LengthInput = z
+  .object({ targetMinutesMin: z.number().int().min(1).max(180), targetMinutesMax: z.number().int().min(1).max(180) })
+  .strict()
+  .refine((v) => v.targetMinutesMin <= v.targetMinutesMax, { message: 'targetMinutesMin must be ≤ targetMinutesMax', path: ['targetMinutesMin'] });
+
+export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
+  /** The approvals inbox: ideas waiting for a decision (best first) and finished videos waiting to be watched. */
+  app.get('/api/inbox', async () => c.ideas.inbox());
+
+  app.get('/api/ideas', async (req) => c.ideas.list(ListQuery.parse(req.query ?? {})));
+
+  /** A batch of the channel's Ideas agent (a model call in the background): 202 with the batch to poll. */
+  app.post('/api/channels/:ref/ideas/generate', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = GenerateIdeasInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const batch = await c.ideas.generate(ref, input, actor);
+    req.log.info({ actor, channel: ref, batchId: batch.id, count: batch.requested }, 'ideas batch started');
+    return reply.code(202).send(batch);
+  });
+
+  app.get('/api/idea-batches/:id', async (req) => c.ideas.batch(IdParams.parse(req.params).id));
+
+  /** Gate 1: approve (the project and its research start) or deny with a reason (the next batch learns from it). */
+  app.post('/api/ideas/:id/decision', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const input = IdeaDecisionInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const idea = await c.ideas.decide(id, input, actor);
+    req.log.info({ actor, ideaId: id, decision: input.decision, projectId: idea.projectId }, 'idea decided');
+    return idea;
+  });
+
+  /** The length of the channel's long videos (an approved idea's project gets it). */
+  app.put('/api/channels/:ref/length', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = LengthInput.parse(req.body ?? {});
+    const channel = await findChannel(c.db, ref);
+    const updated = await c.db.channel.update({ where: { id: channel.id }, data: input, select: { slug: true, targetMinutesMin: true, targetMinutesMax: true } });
+    req.log.info({ actor: actorOf(req), channel: updated.slug, ...input }, 'channel length set');
+    return updated;
+  });
+}

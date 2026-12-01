@@ -1,0 +1,103 @@
+import { z } from 'zod';
+
+/**
+ * Studio contracts (STUDIO_PLAN §2–§3, §6): the Ideas agent's pitches, the
+ * person's decision at Gate 1, and the approvals inbox (ideas waiting, and
+ * finished videos waiting to be watched at Gate 2).
+ */
+
+export const IDEA_STATUSES = ['PITCHED', 'APPROVED', 'DENIED', 'STARTED', 'EXPIRED'] as const;
+export type IdeaStatus = (typeof IDEA_STATUSES)[number];
+
+/** What the Ideas agent scores, 0–10, and how much each counts. */
+export const IDEA_SCORE_WEIGHTS = { interest: 0.35, evidence: 0.25, fit: 0.25, novelty: 0.15 } as const;
+export const IdeaScores = z.object({
+  /** Would the channel's audience click and stay (hook, curiosity, stakes)? */
+  interest: z.number().min(0).max(10),
+  /** Is the history well enough documented to tell honestly at this length? */
+  evidence: z.number().min(0).max(10),
+  /** Does it fit the channel's niche, style and format? */
+  fit: z.number().min(0).max(10),
+  /** Is it fresh against the channel's own videos and the obvious takes on it? */
+  novelty: z.number().min(0).max(10),
+});
+export type IdeaScores = z.infer<typeof IdeaScores>;
+
+export function ideaScore(s: IdeaScores): number {
+  const w = IDEA_SCORE_WEIGHTS;
+  return Math.round((s.interest * w.interest + s.evidence * w.evidence + s.fit * w.fit + s.novelty * w.novelty) * 100) / 100;
+}
+
+export const IDEA_RISKS = ['SENSITIVE_TOPIC', 'THIN_SOURCES', 'REAL_PEOPLE', 'CONTESTED_HISTORY', 'OVERDONE'] as const;
+export type IdeaRiskKind = (typeof IDEA_RISKS)[number];
+export const IdeaRisk = z.object({ kind: z.enum(IDEA_RISKS), detail: z.string().trim().min(1).max(400) });
+export type IdeaRisk = z.infer<typeof IdeaRisk>;
+
+export const GenerateIdeasInput = z.object({ count: z.number().int().min(1).max(10).default(5) }).strict();
+export type GenerateIdeasInput = z.input<typeof GenerateIdeasInput>;
+
+export const IdeaDecisionInput = z
+  .object({
+    decision: z.enum(['APPROVE', 'DENY']),
+    /** Why: a denial's reason is a lesson the Ideas agent reads on its next batch. */
+    reason: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+export type IdeaDecisionInput = z.infer<typeof IdeaDecisionInput>;
+
+export interface IdeaView {
+  id: string;
+  channel: { id: string; slug: string; name: string };
+  batchId: string | null;
+  status: IdeaStatus;
+  title: string;
+  hook: string;
+  premise: string;
+  angle: string;
+  whyNow: string | null;
+  thumbnail: string | null;
+  evidenceNotes: string;
+  risks: IdeaRisk[];
+  scores: IdeaScores;
+  score: number;
+  targetMinutesMin: number;
+  targetMinutesMax: number;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  reason: string | null;
+  projectId: string | null;
+  createdAt: string;
+}
+
+export interface IdeaBatchView {
+  id: string;
+  channelId: string;
+  status: 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  requested: number;
+  pitched: number;
+  duplicates: number;
+  requestedBy: string;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** A finished video waiting for the person at Gate 2. */
+export interface InboxVideoView {
+  projectId: string;
+  projectTitle: string;
+  channel: { slug: string; name: string } | null;
+  renderId: string;
+  videoUrl: string | null;
+  durationMs: number | null;
+  costUsd: number | null;
+  finishedAt: string | null;
+  /** The Judge's verdict on it (ANIMATION gate), if it has one. */
+  judge: { verdict: string; score: number | null; summary: string } | null;
+}
+
+export interface InboxView {
+  ideas: IdeaView[];
+  videos: InboxVideoView[];
+  batches: IdeaBatchView[];
+}

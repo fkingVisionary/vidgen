@@ -681,6 +681,8 @@ model Project {
   animationRenders     AnimationRender[]
   judgements           Judgement[]
 
+  idea ChannelIdea?
+
   @@index([status])
   @@index([channelId])
   @@map("projects")
@@ -2386,10 +2388,15 @@ model Channel {
   autonomyLevel        AutonomyLevel @default(L0) @map("autonomy_level")
   /// The voice profile the autopilot narrates the channel's films with (null: each project's own choice).
   voiceProfileFamilyId String?       @map("voice_profile_family_id") @db.Uuid
+  /// The length of the channel's long videos (an approved idea's project gets it).
+  targetMinutesMin     Int           @default(8) @map("target_minutes_min")
+  targetMinutesMax     Int           @default(12) @map("target_minutes_max")
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   voiceProfileFamily VoiceProfileFamily? @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
+  ideas              ChannelIdea[]
+  ideaBatches        IdeaBatch[]
   guides             ChannelStyleGuide[]
   reviewNotes        ReviewNote[]
   projects           Project[]
@@ -2531,7 +2538,7 @@ model CastPose {
   costUsd          Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId   String?         @map("provider_call_id") @db.Uuid
   /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
-  qa                  Json?
+  qa               Json?
   status           CastAssetStatus @default(DRAFT)
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2562,7 +2569,7 @@ model CastProp {
   costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId  String?         @map("provider_call_id") @db.Uuid
   /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
-  qa                  Json?
+  qa              Json?
   status          CastAssetStatus @default(DRAFT)
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2593,7 +2600,7 @@ model CastSet {
   costUsd         Decimal?        @map("cost_usd") @db.Decimal(14, 6)
   providerCallId  String?         @map("provider_call_id") @db.Uuid
   /// CastQaRecord (Revision 2): the asset QA of its generation attempts; null: made before QA existed.
-  qa                  Json?
+  qa              Json?
   /// Where objects can rest in the picture (SetSurfaces: the floor line and table/counter tops), read once by a vision call.
   surfaces        Json?
   status          CastAssetStatus @default(DRAFT)
@@ -2736,4 +2743,82 @@ model Judgement {
   @@index([projectId, createdAt])
   @@index([projectId, gate, artifactId])
   @@map("judgements")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Studio: the Ideas agent and Gate 1 (STUDIO_PLAN §2–§3)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Where a channel idea is: pitched by the Ideas agent, approved or denied by the person (Gate 1), started as a project.
+enum IdeaStatus {
+  PITCHED
+  APPROVED
+  DENIED
+  STARTED
+  EXPIRED
+}
+
+/// One idea the channel's Ideas agent pitched: what the video is, why it would work, its scores, and the person's
+/// decision with its reason (a denial's reason teaches the next batch). Approved, it starts a project.
+model ChannelIdea {
+  id               String     @id @default(uuid(7)) @db.Uuid
+  channelId        String     @map("channel_id") @db.Uuid
+  batchId          String?    @map("batch_id") @db.Uuid
+  status           IdeaStatus @default(PITCHED)
+  title            String
+  /// The first seconds: why a viewer stays.
+  hook             String
+  /// What the video is about, in a paragraph (the project's topic).
+  premise          String
+  /// The angle that makes it this channel's video.
+  angle            String
+  whyNow           String?    @map("why_now")
+  /// The thumbnail in words.
+  thumbnail        String?
+  /// What the record is likely to support (the research verifies it).
+  evidenceNotes    String     @map("evidence_notes")
+  /// IdeaRisk[]: sensitive topic, thin sources, real people…
+  risks            Json       @default("[]")
+  /// { interest, evidence, fit, novelty } 0–10.
+  scores           Json
+  /// Weighted 0–10.
+  score            Float
+  targetMinutesMin Int        @map("target_minutes_min")
+  targetMinutesMax Int        @map("target_minutes_max")
+  decidedBy        String?    @map("decided_by")
+  decidedAt        DateTime?  @map("decided_at") @db.Timestamptz(3)
+  /// The person's reason (a denial's reason is a lesson for the next batch).
+  reason           String?
+  projectId        String?    @unique @map("project_id") @db.Uuid
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel Channel    @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  batch   IdeaBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  project Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([channelId, status, createdAt])
+  @@map("channel_ideas")
+}
+
+/// One run of a channel's Ideas agent (a model call through the ledger): RUNNING, SUCCEEDED or FAILED.
+model IdeaBatch {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  channelId      String    @map("channel_id") @db.Uuid
+  status         String    @default("RUNNING")
+  requested      Int
+  pitched        Int       @default(0)
+  /// Ideas dropped as repeats of the channel's history.
+  duplicates     Int       @default(0)
+  requestedBy    String    @map("requested_by")
+  error          String?
+  providerCallId String?   @map("provider_call_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(3)
+
+  channel Channel       @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  ideas   ChannelIdea[]
+
+  @@index([channelId, createdAt])
+  @@map("idea_batches")
 }

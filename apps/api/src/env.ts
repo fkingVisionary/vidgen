@@ -141,6 +141,14 @@ export const EnvSchema = z
     STUDIO_MAX_VIDEO_COST_USD: opt(z.coerce.number().min(0.5).max(500).default(15)),
     /** Optional model for the Judge's calls (unset: AI_MODEL). */
     JUDGE_MODEL: opt(z.string().trim().max(100).optional()),
+    /** Optional model for the Ideas agent (unset: AI_MODEL). */
+    IDEAS_MODEL: opt(z.string().trim().max(100).optional()),
+    /** Keep each autonomous channel's ideas topped up (only with AUTOPILOT_ENABLED, only channels above L0). */
+    IDEAS_AUTOGENERATE: opt(z.stringbool().default(true)),
+    /** How often the ideas scheduler looks (minutes). */
+    IDEAS_INTERVAL_MINUTES: opt(z.coerce.number().int().min(5).max(10_080).default(360)),
+    /** A channel with fewer ideas waiting than this gets a new batch. */
+    IDEAS_MIN_WAITING: opt(z.coerce.number().int().min(1).max(20).default(3)),
 
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),
