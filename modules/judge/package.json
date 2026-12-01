@@ -19,6 +19,7 @@
     "@docengine/providers": "workspace:*",
     "@docengine/storyboard": "workspace:*",
     "@docengine/voice": "workspace:*",
+    "sharp": "^0.35.6",
     "zod": "catalog:"
   }
 }

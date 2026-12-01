@@ -15,6 +15,7 @@ import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/databa
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
+import { toPackageView } from './packaging.ts';
 
 /**
  * The Ideas agent and Gate 1 (STUDIO_PLAN §2–§3). A channel's agent pitches
@@ -384,6 +385,10 @@ export class IdeasService {
         costUsd: r.costUsd === null ? null : Number(r.costUsd),
         finishedAt: iso(r.finishedAt),
         judge: j ? { verdict: j.verdict, score: j.score, summary: j.summary } : null,
+        package: await (async () => {
+          const p = await db.videoPackage.findFirst({ where: { renderId: r.id }, orderBy: { createdAt: 'desc' } });
+          return p ? toPackageView(p, p.thumbnailAssetId ? `/api/media/${p.thumbnailAssetId}` : null) : null;
+        })(),
       });
       if (videos.length >= 20) break;
     }

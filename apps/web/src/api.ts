@@ -92,6 +92,7 @@ import type {
   IdeaStatus,
   IdeaView,
   InboxView,
+  VideoPackageView,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
@@ -344,6 +345,8 @@ export const api = {
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
   inbox: () => request<InboxView>('GET', '/api/inbox'),
+  packageVideo: (projectId: string) => request<VideoPackageView>('POST', `/api/projects/${projectId}/package`, {}),
+  chooseTitle: (packageId: string, title: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/title`, { title }),
   ideas: (q: { channel?: string; status?: IdeaStatus } = {}) => request<IdeaView[]>('GET', `/api/ideas?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()}`),
   generateIdeas: (ref: string, count = 5) => request<IdeaBatchView>('POST', `/api/channels/${encodeURIComponent(ref)}/ideas/generate`, { count }),
   ideaBatch: (id: string) => request<IdeaBatchView>('GET', `/api/idea-batches/${id}`),

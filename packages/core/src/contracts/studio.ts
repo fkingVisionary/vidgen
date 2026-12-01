@@ -94,6 +94,8 @@ export interface InboxVideoView {
   finishedAt: string | null;
   /** The Judge's verdict on it (ANIMATION gate), if it has one. */
   judge: { verdict: string; score: number | null; summary: string } | null;
+  /** Its YouTube package (titles, thumbnail…), once the Packager has made one. */
+  package: VideoPackageView | null;
 }
 
 export interface InboxView {
@@ -101,3 +103,23 @@ export interface InboxView {
   videos: InboxVideoView[];
   batches: IdeaBatchView[];
 }
+
+/** A finished video's YouTube package: what the person sees beside the video at Gate 2. */
+export interface VideoPackageView {
+  id: string;
+  projectId: string;
+  renderId: string;
+  status: string;
+  titles: string[];
+  chosenTitle: string | null;
+  description: string;
+  chapters: { startMs: number; title: string }[];
+  tags: string[];
+  thumbnailText: string | null;
+  thumbnailUrl: string | null;
+  notes: string[];
+  createdAt: string;
+}
+
+export const ChooseTitleInput = z.object({ title: z.string().trim().min(3).max(100) }).strict();
+export type ChooseTitleInput = z.infer<typeof ChooseTitleInput>;

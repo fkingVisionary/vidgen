@@ -15,3 +15,4 @@ export { AUTOPILOT_ACTOR, Autopilot, GATE_OF_STATUS, HUMAN_GATES, JUDGE_ACTOR, b
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
+export { PACKAGE_PROMPT_VERSION, PACKAGE_TASK, PackageOutput, Packager, composeDescription, composeThumbnail, packagePrompt, packageSystemPrompt, thumbLines, toPackageView, youtubeChapters, type PackagerDeps } from './packaging.ts';

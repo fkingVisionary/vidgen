@@ -180,6 +180,8 @@ export const AnimationRenderReport = z.object({
   castQa: z.array(CastQaReport).optional(),
   castReview: CastReviewReport.optional(),
   look: LookReviewReport.optional(),
+  /** Where each storyboard section starts in the video (YouTube chapters), with the first words heard there. */
+  chapters: z.array(z.object({ sectionKey: z.string(), startMs: z.number().int().min(0), firstWords: z.string() })).optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

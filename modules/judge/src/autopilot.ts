@@ -67,6 +67,8 @@ export interface AutopilotDeps {
   voice: VoiceService;
   storyboards: StoryboardService;
   animation: AnimationService;
+  /** Packages a render the Judge passed (titles, description, thumbnail) before the person sees it. */
+  packager?: { package(projectId: string): Promise<unknown> };
   config: AutopilotConfig;
   logger?: Logger;
 }
@@ -507,7 +509,17 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'PASS') {
-      await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}: it is ready for you to watch (Gate 2) — ${short(j.summary, 500)}`);
+      // Packaged before it reaches the person: title options, description with chapters, thumbnail.
+      let packaged = '';
+      if (this.deps.packager) {
+        try {
+          await this.deps.packager.package(project.id);
+          packaged = ', packaged (titles, description, thumbnail)';
+        } catch (err) {
+          packaged = `; packaging failed (${short(err instanceof Error ? err.message : String(err), 200)}): package it from the Inbox`;
+        }
+      }
+      await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}${packaged}: it is ready for you to watch (Gate 2) — ${short(j.summary, 500)}`);
       return false;
     }
     if (j.verdict === 'ESCALATE') {

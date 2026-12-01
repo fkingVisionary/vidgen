@@ -137,3 +137,12 @@ each Channel page); a denial's reason is shown to the next batch. An approval ma
 gate is the Judge's at L1 (Gate 1 was the idea). The ideas scheduler tops up every channel above L0 that has fewer
 than `IDEAS_MIN_WAITING` (3) ideas waiting, every `IDEAS_INTERVAL_MINUTES` (6 h), only with `AUTOPILOT_ENABLED`. The
 Inbox also lists finished videos waiting to be watched (Gate 2) with the Judge's ANIMATION verdict.
+
+**Packager (2026-12-08).** Every render records where each section starts (chapters, with the first words heard).
+The Packager (`modules/judge/src/packaging.ts`, one model call through the ledger) writes 3–5 title options, the
+description's lead and summary, chapter names, tags and the thumbnail idea; code composes the description (chapters at
+the real start times within the platform's rules — from 0:00, at least three, ten seconds each — the cited sources,
+the music credits, the fiction note, the AI disclosure) and the 1280×720 thumbnail from the video's own set and cast
+(the set dimmed, the chosen character pose big and cropped at the waist, two to four huge outlined words). At L1 a
+render the Judge passes is packaged before it reaches the Inbox; any video can be packaged from its Inbox card, where
+the person picks the title and copies the description.

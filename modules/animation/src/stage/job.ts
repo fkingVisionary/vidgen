@@ -426,6 +426,7 @@ class RenderRun {
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
         castPlan: planReport(castPlan, anchorNotes),
+        chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
         castReview,
         look,
@@ -1097,6 +1098,21 @@ export const isSchemaMismatch = (err: ProviderError) => /output did not match|di
 /** The note a second attempt carries: the validation errors of the first answer. */
 export function schemaCorrection(message: string): string {
   return `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. Return the same staging with every field exactly as the schema defines it (a word reference is a plain string id such as "w12", never an object).`;
+}
+
+/** Where each section starts on the output timeline (its first scene), with the first words heard from there. */
+export function chaptersOf(shots: readonly { key: string; sectionKey: string }[], reports: readonly { shotKey: string | null; startMs: number }[], words: readonly { text: string; startMs: number }[]): { sectionKey: string; startMs: number; firstWords: string }[] {
+  const out: { sectionKey: string; startMs: number; firstWords: string }[] = [];
+  for (const s of shots) {
+    if (out.some((c) => c.sectionKey === s.sectionKey)) continue;
+    const r = reports.find((x) => x.shotKey === s.key);
+    if (!r) continue;
+    const firstWords = words.filter((w) => w.startMs >= r.startMs).slice(0, 25).map((w) => w.text).join(' ');
+    out.push({ sectionKey: s.sectionKey, startMs: Math.round(r.startMs), firstWords });
+  }
+  // YouTube's first chapter starts at 0:00.
+  if (out[0]) out[0].startMs = 0;
+  return out.sort((a, b) => a.startMs - b.startMs);
 }
 
 type Built = ReturnType<RenderRun['build']>;

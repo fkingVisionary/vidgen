@@ -69,11 +69,14 @@ describe('the Ideas agent and Gate 1', () => {
     expect(s.ai.ideasPrompts[1]).toMatch(/IDEAS THE OWNER DENIED[\s\S]*When Holland Banned Coffee — reason: too small a story for ten minutes/);
     expect((await s.call('GET', `/api/idea-batches/${again.id}`)).json()).toMatchObject({ status: 'SUCCEEDED', pitched: 1, duplicates: 1 });
 
-    // A second batch while one runs is refused.
-    const first = s.call('POST', `/api/channels/${ref}/ideas/generate`, {});
-    const second = await s.call('POST', `/api/channels/${ref}/ideas/generate`, {});
-    expect([(await first).statusCode, second.statusCode].sort()).toEqual([202, 409]);
+    // A second batch while one runs is refused; a batch left RUNNING by a stopped process is cleared after 15 minutes.
+    const channel = await db.channel.findUniqueOrThrow({ where: { slug: ref } });
+    const running = await db.ideaBatch.create({ data: { channelId: channel.id, requested: 5, requestedBy: 'test' } });
+    expect((await s.call('POST', `/api/channels/${ref}/ideas/generate`, {})).statusCode).toBe(409);
+    await db.ideaBatch.update({ where: { id: running.id }, data: { createdAt: new Date(Date.now() - 16 * 60_000) } });
+    expect((await s.call('POST', `/api/channels/${ref}/ideas/generate`, { count: 1 })).statusCode).toBe(202);
     await s.c.ideas.settled();
+    expect(await db.ideaBatch.findUniqueOrThrow({ where: { id: running.id } })).toMatchObject({ status: 'FAILED' });
 
     // Approve one: a project of the channel, with its length and premise, its research started.
     const bubble = ((await s.call('GET', `/api/ideas?channel=${ref}&status=PITCHED`)).json() as IdeaView[]).find((i) => i.title === 'The Mississippi Bubble')!;

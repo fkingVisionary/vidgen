@@ -1,6 +1,6 @@
 import { AnimationService, createAnimationRenderStage } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
-import { Autopilot, Judge, IdeasScheduler, IdeasService } from '@docengine/judge';
+import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -38,6 +38,7 @@ export interface AppContainer {
   /** The L1 autopilot: acts on the Judge's verdicts and starts the next stage (AUTOPILOT_ENABLED; advice only when off). */
   autopilot: Autopilot;
   ideas: IdeasService;
+  packager: Packager;
   ideasScheduler: IdeasScheduler;
   /** The catalog the storyboard's cost forecasts are priced from (published prices, the user's over them); never called. */
   visualCatalog: VisualCatalog;
@@ -200,7 +201,8 @@ export function createContainer(
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
   const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
-  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
+  const packager = new Packager({ db, providers, logger, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
+  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => void autopilot.advance(projectId, 'idea approved') });
   const ideasScheduler = new IdeasScheduler({ db, ideas, logger }, { enabled: env.AUTOPILOT_ENABLED && env.IDEAS_AUTOGENERATE, intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000, minWaiting: env.IDEAS_MIN_WAITING, batchSize: 5 });
   const runner = new JobRunner({
@@ -240,6 +242,7 @@ export function createContainer(
     autopilot,
     ideas,
     ideasScheduler,
+    packager,
     visualCatalog,
     realStages,
     connectivity,

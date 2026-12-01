@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
 import { IdeaCard } from '../components/ideas.tsx';
+import { PackagePanel } from '../components/package.tsx';
 
 const VERDICT_TONE: Record<string, string> = { PASS: 'bg-emerald-100 text-emerald-800', SEND_BACK: 'bg-amber-100 text-amber-800', ESCALATE: 'bg-red-100 text-red-800' };
 
@@ -70,6 +71,7 @@ export function InboxPage() {
                       {v.costUsd !== null ? ` · $${v.costUsd.toFixed(2)}` : ''}
                     </p>
                     {v.judge && <p className="text-xs break-words text-stone-600">{v.judge.summary}</p>}
+                    <PackagePanel projectId={v.projectId} pkg={v.package} />
                   </li>
                 ))}
               </ul>

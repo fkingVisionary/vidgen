@@ -1,4 +1,4 @@
-import { GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
+import { ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -43,6 +43,24 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
     const idea = await c.ideas.decide(id, input, actor);
     req.log.info({ actor, ideaId: id, decision: input.decision, projectId: idea.projectId }, 'idea decided');
     return idea;
+  });
+
+  /** The project's YouTube package (null: none yet). */
+  app.get('/api/projects/:id/package', async (req) => c.packager.latest(IdParams.parse(req.params).id));
+
+  /** Packages the project's newest finished render (one model call; the thumbnail composed from its set and cast). */
+  app.post('/api/projects/:id/package', async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const pkg = await c.packager.package(id);
+    req.log.info({ actor: actorOf(req), projectId: id, packageId: pkg.id }, 'video packaged');
+    return reply.code(201).send(pkg);
+  });
+
+  /** The title the person picked at Gate 2. */
+  app.put('/api/packages/:id/title', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const { title } = ChooseTitleInput.parse(req.body ?? {});
+    return c.packager.chooseTitle(id, title);
   });
 
   /** The length of the channel's long videos (an approved idea's project gets it). */

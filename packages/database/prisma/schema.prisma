@@ -681,7 +681,8 @@ model Project {
   animationRenders     AnimationRender[]
   judgements           Judgement[]
 
-  idea ChannelIdea?
+  idea     ChannelIdea?
+  packages VideoPackage[]
 
   @@index([status])
   @@index([channelId])
@@ -2821,4 +2822,34 @@ model IdeaBatch {
 
   @@index([channelId, createdAt])
   @@map("idea_batches")
+}
+
+/// A finished video's publishing package (STUDIO_PLAN §2 Packager): title options, the description with chapters,
+/// credits and the AI disclosure, tags, and a thumbnail composed from the video's own set and cast. The person
+/// picks a title at Gate 2; a new render gets a new package.
+model VideoPackage {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  projectId        String    @map("project_id") @db.Uuid
+  renderId         String    @map("render_id") @db.Uuid
+  status           String    @default("DRAFT")
+  /// string[]: the Packager's title options, best first.
+  titles           Json
+  chosenTitle      String?   @map("chosen_title")
+  description      String
+  /// { startMs, title }[]
+  chapters         Json
+  /// string[]
+  tags             Json
+  thumbnailText    String?   @map("thumbnail_text")
+  thumbnailAssetId String?   @map("thumbnail_asset_id") @db.Uuid
+  /// The Packager's notes on the thumbnail and title (why they should be clicked).
+  notes            Json      @default("[]")
+  providerCallId   String?   @map("provider_call_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@map("video_packages")
 }

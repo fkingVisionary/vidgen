@@ -141,6 +141,8 @@ export const EnvSchema = z
     STUDIO_MAX_VIDEO_COST_USD: opt(z.coerce.number().min(0.5).max(500).default(15)),
     /** Optional model for the Judge's calls (unset: AI_MODEL). */
     JUDGE_MODEL: opt(z.string().trim().max(100).optional()),
+    /** Optional model for the Packager (titles, description, thumbnail; unset: AI_MODEL). */
+    PACKAGER_MODEL: opt(z.string().trim().max(100).optional()),
     /** Optional model for the Ideas agent (unset: AI_MODEL). */
     IDEAS_MODEL: opt(z.string().trim().max(100).optional()),
     /** Keep each autonomous channel's ideas topped up (only with AUTOPILOT_ENABLED, only channels above L0). */
