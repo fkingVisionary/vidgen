@@ -1,4 +1,5 @@
 import type { RenderStageParams, StageProp } from '@docengine/core';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { FLOOR_Y } from './rules.ts';
 
@@ -118,4 +119,39 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { para
     return { ...prop, keys, landing: prop.landing ?? 'bounce' };
   });
   return { params: { ...p, props }, notes };
+}
+
+/** The set's own light as channel gains for the sprites (absent: a neutral, bright set needs none). */
+export interface Ambient {
+  r: number;
+  g: number;
+  b: number;
+}
+
+/** A daylight set's mean luminance: sets darker than this dim the sprites in proportion. */
+const DAYLIGHT_LUMA = 0.5;
+/** How much of the set's colour cast the sprites take (0: none, 1: all of it). */
+const CAST_STRENGTH = 0.35;
+
+/** Gains from a set's mean colour (0..1 per channel): darker and tinted like the set, never below 0.55 of daylight. */
+export function ambientFromMean(mean: { r: number; g: number; b: number }): Ambient | null {
+  const luma = 0.2126 * mean.r + 0.7152 * mean.g + 0.0722 * mean.b;
+  const brightness = Math.min(1, Math.max(0.6, luma / DAYLIGHT_LUMA));
+  const avg = (mean.r + mean.g + mean.b) / 3 || 1;
+  const gain = (c: number) => Math.round(Math.min(1.1, Math.max(0.35, brightness * (1 - CAST_STRENGTH + CAST_STRENGTH * (c / avg)))) * 1000) / 1000;
+  const a = { r: gain(mean.r), g: gain(mean.g), b: gain(mean.b) };
+  return Math.max(Math.abs(1 - a.r), Math.abs(1 - a.g), Math.abs(1 - a.b)) < 0.04 ? null : a;
+}
+
+/** A background's light: the mean colour of where the characters stand (its lower two thirds). */
+export async function ambientOf(bytes: Uint8Array): Promise<Ambient | null> {
+  const img = sharp(bytes);
+  const meta = await img.metadata();
+  const w = meta.width ?? 0;
+  const h = meta.height ?? 0;
+  if (!w || !h) return null;
+  const top = Math.floor(h / 3);
+  const stats = await sharp(bytes).extract({ left: 0, top, width: w, height: h - top }).removeAlpha().stats();
+  const [r, g, b] = stats.channels.map((c) => c.mean / 255);
+  return ambientFromMean({ r: r!, g: g!, b: b! });
 }

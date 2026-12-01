@@ -59,3 +59,18 @@ describe('pops never print over each other', () => {
     expect(full.map((p) => p.text)).toEqual(['ONE']);
   });
 });
+
+describe('the cast takes the set light', () => {
+  it('dims and tints the sprites like a dark or warm set, leaves a bright neutral set alone', async () => {
+    const { ambientFromMean } = await import('./surfaces.ts');
+    const night = ambientFromMean({ r: 0.25, g: 0.3, b: 0.42 })!;
+    expect(night.b).toBeGreaterThan(night.r);
+    expect(Math.max(night.r, night.g, night.b)).toBeLessThan(0.9);
+    const fire = ambientFromMean({ r: 0.6, g: 0.4, b: 0.25 })!;
+    expect(fire.r).toBeGreaterThan(fire.b);
+    expect(ambientFromMean({ r: 0.62, g: 0.6, b: 0.6 })).toBeNull();
+    // Never darker than 0.35 of daylight in any channel.
+    const black = ambientFromMean({ r: 0, g: 0, b: 0 })!;
+    expect(Math.min(black.r, black.g, black.b)).toBeGreaterThanOrEqual(0.35);
+  });
+});

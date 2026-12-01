@@ -49,7 +49,7 @@ import {
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, keepActorsInFrame, spritesOf, withSets } from './motion.ts';
-import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, cleanSurfaces, settleProps, surfacesSystemPrompt, type SetSurfaces } from './surfaces.ts';
+import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, settleProps, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
@@ -450,6 +450,8 @@ class RenderRun {
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
   /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
   private readonly surfaces = new Map<string, SetSurfaces | null>();
+  /** Background path → the light its sprites are graded with (null: none). */
+  private readonly ambient = new Map<string, Ambient | null>();
 
   /**
    * The surfaces of every set this render may show (and the set anchor): kept on the set row once read (a vision
@@ -460,6 +462,17 @@ class RenderRun {
     const paths = [...cast.files.keys()].filter((p) => needOfPath(p)?.kind === 'set');
     if (this.anchors.set) paths.push(ANCHOR_SET_PATH);
     for (const path of paths) {
+      if (!this.ambient.has(path)) {
+        // The set's own light, measured from its picture (no model call): the cast is graded to it.
+        try {
+          const bytes = path === ANCHOR_SET_PATH ? this.anchors.set!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+          this.ambient.set(path, await ambientOf(bytes));
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set light could not be measured');
+          this.ambient.set(path, null);
+        }
+      }
       if (this.surfaces.has(path)) continue;
       const key = path === ANCHOR_SET_PATH ? null : needOfPath(path)!.key;
       const row = key ? await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key } }, select: { id: true, surfaces: true } }) : null;
@@ -535,8 +548,11 @@ class RenderRun {
         f.notes.push(`${step} skipped: it would have made the scene invalid`);
         return { ...r, params: before };
       };
+      // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
+      const light = this.ambient.get(f.params.set.background ?? '') ?? null;
+      const lit = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
       // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-      const settled = guarded(f.params, 'settling the props', settleProps(f.params, this.surfaces.get(f.params.set.background ?? '') ?? null));
+      const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, this.surfaces.get(lit.params.set.background ?? '') ?? null));
       // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
       const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
       const moved = ensureMotion(pre.params, sceneMs, maxHold);

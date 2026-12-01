@@ -265,8 +265,17 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
   );
   const ready = usePreload(sprites);
   const cam = cameraAt(params.camera.keys, ms);
+  const amb = params.set.ambient;
+  const ambientId = `ambient-${String(seed).replace(/[^A-Za-z0-9_-]/g, '')}`;
   return (
     <AbsoluteFill style={{ background: params.set.colour, overflow: 'hidden' }}>
+      {amb && (
+        <svg width={0} height={0} style={{ position: 'absolute' }} aria-hidden>
+          <filter id={ambientId} colorInterpolationFilters="sRGB">
+            <feColorMatrix type="matrix" values={`${amb.r} 0 0 0 0  0 ${amb.g} 0 0 0  0 0 ${amb.b} 0 0  0 0 0 1 0`} />
+          </filter>
+        </svg>
+      )}
       {ready && (
         <div style={{ position: 'absolute', left: 0, top: 0, width, height, transform: cameraTransform(cam, width, height), transformOrigin: '50% 50%' }}>
           {/* The world is its own stacking context (zIndex orders the things on stage); effects after it blend over all of it. */}
@@ -277,12 +286,15 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
             {params.shapes.map((s) => (
               <Shape key={s.id} shape={s} />
             ))}
-            {params.actors.map((a) => (
-              <Actor key={a.id} actor={a} seed={seed} />
-            ))}
-            {params.props.map((p) => (
-              <Prop key={p.id} prop={p} shapes={params.shapes} />
-            ))}
+            {/* The cast graded to the set's own light (one colour matrix over every sprite), ordered inside by zIndex. */}
+            <div style={{ position: 'absolute', inset: 0, ...(params.set.ambient ? { filter: `url(#${ambientId})` } : {}) }}>
+              {params.actors.map((a) => (
+                <Actor key={a.id} actor={a} seed={seed} />
+              ))}
+              {params.props.map((p) => (
+                <Prop key={p.id} prop={p} shapes={params.shapes} />
+              ))}
+            </div>
             {params.pops.map((p, i) => (
               <Pop key={i} pop={p} />
             ))}

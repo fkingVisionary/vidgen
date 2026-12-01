@@ -315,6 +315,11 @@ export const StageSet = z.object({
    * into the sprites (which are always drawn in flat even light on white): night, dusk, candlelight.
    */
   tint: z.object({ colour: Colour, opacity: z.number().min(0).max(0.8) }).optional(),
+  /**
+   * The background's own light, measured from its picture: the sprites (always drawn in flat daylight) are graded
+   * with these channel gains so they sit in a dark or warm painted set instead of looking pasted on.
+   */
+  ambient: z.object({ r: z.number().min(0.3).max(1.2), g: z.number().min(0.3).max(1.2), b: z.number().min(0.3).max(1.2) }).optional(),
 });
 export type StageSet = z.infer<typeof StageSet>;
 
