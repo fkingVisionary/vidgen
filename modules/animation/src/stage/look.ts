@@ -17,7 +17,7 @@ import { z } from 'zod';
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.2-2026-12-06';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.3-2026-12-07';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -101,7 +101,7 @@ Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
 - onBrief: the scene tells the narration's moment as a CARTOON. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the cartoon TRANSLATES it, and that is correct, never a fault: the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.
 - physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (a pipe, paper, chalk or jug hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
-The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.
+${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.
 issues: short concrete fixes a choreographer can act on in a cartoon (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ("the two merchants overlap: spread them apart", "the florist is black on a black background").`;
 }
 
