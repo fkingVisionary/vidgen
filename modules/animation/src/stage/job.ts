@@ -84,6 +84,8 @@ export interface AnimationRenderConfig {
   maxTokens: number;
   /** The provider's default model when unset. */
   model?: string;
+  /** The model calls run on when `model` is unset (the provider's default, AI_MODEL): what estimates are priced at. */
+  priceModel?: string;
   /** The pinned assembly's narration as one audio file (the voice engine's assembled audio). */
   narrationAudio: (assemblyId: string) => Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }>;
   /** Remotion tabs at once (default: the CPU count). */
@@ -634,7 +636,7 @@ class RenderRun {
     const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
-      const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, ART_DIRECTION_MAX_TOKENS);
+      const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, ART_DIRECTION_MAX_TOKENS, cfg.model ?? cfg.priceModel);
       if (!(await this.fits(estimate))) return { output: null, note: `the art director call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the ceiling: the cast plan is derived` };
       await ctx.progress('Art direction: designing the cast of this video (a model call)', { step: 'direct' });
       const images = [
@@ -681,7 +683,7 @@ class RenderRun {
     let called = false;
     const saved = await this.steps.step(stepName, Called, async () => {
       called = true;
-      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length));
+      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length), cfg.model ?? cfg.priceModel);
       if (!(await this.fits(estimate))) {
         return { output: null, model: null, note: `section ${section}: the choreographer call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }

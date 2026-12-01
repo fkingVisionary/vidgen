@@ -96,11 +96,18 @@ describe('selection and runtime', () => {
     expect(selectionProblem(11)).toMatch(/at most 10/);
   });
 
-  it('targets the middle of the project range and tolerates 20% outside it', () => {
+  it('targets the middle of the project range, tolerates 20% outside it, never under 8 minutes for a long video', () => {
     const t = runtimeTarget({ targetMinutesMin: 10, targetMinutesMax: 15 });
     expect(t).toEqual({ minSec: 600, maxSec: 900, targetSec: 750 });
     expect(runtimeFit(750, t)).toBe('WITHIN');
     expect(runtimeFit(520, t)).toBe('NEAR');
+    // Never under 8 minutes for a project aiming at 8 or more (mid-roll ads), whatever the tolerance.
+    expect(runtimeFit(470, t)).toBe('OFF');
+    const eight = runtimeTarget({ targetMinutesMin: 8, targetMinutesMax: 15 });
+    expect(runtimeFit(479, eight)).toBe('OFF');
+    expect(runtimeFit(480, eight)).toBe('WITHIN');
+    // A short test project keeps the 20% tolerance under its minimum.
+    expect(runtimeFit(100, runtimeTarget({ targetMinutesMin: 2, targetMinutesMax: 4 }))).toBe('NEAR');
     expect(runtimeFit(1050, t)).toBe('NEAR');
     expect(runtimeFit(300, t)).toBe('OFF');
     expect(runtimeFit(1200, t)).toBe('OFF');

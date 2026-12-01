@@ -146,9 +146,18 @@ export function runtimeTarget(p: { targetMinutesMin: number; targetMinutesMax: n
 /** Outside the target range by up to this share of the range's bound: a warning; further: a failure. */
 export const RUNTIME_TOLERANCE = 0.2;
 
+/** A long video under this cannot carry mid-roll ads on YouTube: a hard floor for any project aiming at it or more. */
+export const MONETISATION_MIN_SEC = 8 * 60;
+
+/** The shortest a project's runtime may be before it is OFF: 8:00 for a project aiming at 8 minutes or more. */
+export function runtimeFloorSec(target: RuntimeTarget): number {
+  const tolerated = target.minSec * (1 - RUNTIME_TOLERANCE);
+  return target.minSec >= MONETISATION_MIN_SEC ? Math.max(tolerated, MONETISATION_MIN_SEC) : tolerated;
+}
+
 export function runtimeFit(estimatedSec: number, target: RuntimeTarget): 'WITHIN' | 'NEAR' | 'OFF' {
   if (estimatedSec >= target.minSec && estimatedSec <= target.maxSec) return 'WITHIN';
-  if (estimatedSec >= target.minSec * (1 - RUNTIME_TOLERANCE) && estimatedSec <= target.maxSec * (1 + RUNTIME_TOLERANCE)) return 'NEAR';
+  if (estimatedSec >= runtimeFloorSec(target) && estimatedSec <= target.maxSec * (1 + RUNTIME_TOLERANCE)) return 'NEAR';
   return 'OFF';
 }
 

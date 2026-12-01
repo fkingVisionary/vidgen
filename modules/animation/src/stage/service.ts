@@ -25,6 +25,8 @@ export interface AnimationServiceDeps {
   realStage: boolean;
   /** ANIMATION_QA_MODEL (the vision checks' model), for the estimate. */
   qaModel?: string;
+  /** The model the render's AI calls run on (ANIMATION_MODEL, else AI_MODEL): the estimate is priced at it. */
+  aiModel?: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -113,7 +115,7 @@ export class AnimationService {
     if (active) blocked.push(`An animated render is already ${active.status.toLowerCase()} (job ${active.id})`);
     try {
       const inputs = await loadRenderInputs(db, { projectId: project.id, storyboardId: row.id, version: row.version });
-      const e = estimateRender(inputs, providers, project.title, this.deps.qaModel ? { qaModel: this.deps.qaModel } : {});
+      const e = estimateRender(inputs, providers, project.title, { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) });
       const tracks = await eligibleTracks(db, inputs.guide);
       Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, eligibleTracks: tracks.length });
       if (e.totalUsd === null) blocked.push('The render cannot be priced (the AI or image provider has no price for it): a render whose spend cannot be bounded is not started');

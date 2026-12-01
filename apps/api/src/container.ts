@@ -189,6 +189,7 @@ export function createContainer(
     handlers.ANIMATION_RENDER = createAnimationRenderStage({
       narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId),
       ...(env.ANIMATION_MODEL ? { model: env.ANIMATION_MODEL } : {}),
+      priceModel: env.AI_MODEL,
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
@@ -197,7 +198,7 @@ export function createContainer(
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
-  const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
+  const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
   const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => void autopilot.advance(projectId, 'idea approved') });

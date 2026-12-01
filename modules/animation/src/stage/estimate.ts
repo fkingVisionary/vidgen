@@ -29,9 +29,11 @@ export const CHOREOGRAPHY_TOKENS_PER_SHOT = 2_400;
 export const choreographyOutputTokens = (shots: number) => Math.min(CHOREOGRAPHY_MAX_TOKENS, Math.max(4_000, shots * CHOREOGRAPHY_TOKENS_PER_SHOT));
 
 /** One AI call's estimated USD: input from its prompt's length, output at the budget, at the dearest model the provider lists (null: no price). */
-export function aiCallUsd(provider: string, rates: readonly Rate[], promptChars: number, outputTokens = CHOREOGRAPHY_MAX_TOKENS): number | null {
+export function aiCallUsd(provider: string, rates: readonly Rate[], promptChars: number, outputTokens = CHOREOGRAPHY_MAX_TOKENS, model?: string): number | null {
   const own = rates.filter((r) => r.provider === provider);
-  const dearest = (unit: Rate['unit']) => own.filter((r) => r.unit === unit).sort((a, b) => b.usdPerUnit - a.usdPerUnit)[0];
+  // The model the call runs on when it is listed (pricing every call at the dearest listed model made the estimate
+  // about three times the spend and refused long videos); else the dearest, to stay on the safe side.
+  const dearest = (unit: Rate['unit']) => (model ? own.find((r) => r.model === model && r.unit === unit) : undefined) ?? own.filter((r) => r.unit === unit).sort((a, b) => b.usdPerUnit - a.usdPerUnit)[0];
   const input = dearest('INPUT_TOKENS');
   const output = dearest('OUTPUT_TOKENS');
   if (!input || !output) return null;
@@ -67,7 +69,7 @@ export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 
  * ceiling's headroom), the contact-sheet review, the look judge's batches
  * (two rounds at most) and one re-staging choreography call.
  */
-export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string, opts: { qaModel?: string } = {}): RenderEstimate {
+export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
   const calls = callGroups(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
@@ -77,14 +79,14 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   let dearestChoreography = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
-    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length));
+    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length), opts.model);
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
   const needs = expectedNeeds(inputs);
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast }).length;
-  add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, ART_DIRECTION_MAX_TOKENS));
+  add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, ART_DIRECTION_MAX_TOKENS, opts.model));
   const qa = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(3, 6000));
   add(qa === null ? null : qa * needs.length);
   add(qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(2, 6000)));

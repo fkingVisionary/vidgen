@@ -2390,7 +2390,7 @@ model Channel {
   voiceProfileFamilyId String?       @map("voice_profile_family_id") @db.Uuid
   /// The length of the channel's long videos (an approved idea's project gets it).
   targetMinutesMin     Int           @default(8) @map("target_minutes_min")
-  targetMinutesMax     Int           @default(12) @map("target_minutes_max")
+  targetMinutesMax     Int           @default(15) @map("target_minutes_max")
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
