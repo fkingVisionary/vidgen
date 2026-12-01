@@ -16,3 +16,5 @@ export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export { PACKAGE_PROMPT_VERSION, PACKAGE_TASK, PackageOutput, Packager, composeDescription, composeThumbnail, packagePrompt, packageSystemPrompt, thumbLines, toPackageView, youtubeChapters, type PackagerDeps } from './packaging.ts';
+export { PublishError, YOUTUBE_SCOPES, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, type YouTubeConfig } from './youtube.ts';
+export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView, type PublicationView, type PublisherDeps } from './publisher.ts';

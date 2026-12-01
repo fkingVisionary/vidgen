@@ -146,3 +146,14 @@ the music credits, the fiction note, the AI disclosure) and the 1280×720 thumbn
 (the set dimmed, the chosen character pose big and cropped at the waist, two to four huge outlined words). At L1 a
 render the Judge passes is packaged before it reaches the Inbox; any video can be packaged from its Inbox card, where
 the person picks the title and copies the description.
+
+**Publisher (2026-12-08).** `modules/judge/src/{youtube,publisher}.ts`, patterned on the Clips system: raw REST, no
+SDK. A channel connects its account once (Channel page → Publishing account): OAuth with offline access and a forced
+consent, the refresh token sealed with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`, else derived from the dashboard password)
+and never returned. Gate 2 (Inbox → Approve and publish): privacy and an optional time it goes public (uploaded private
+with `publishAt`); the video is packaged first if it is not. A loop uploads what is due, one at a time (a resumable
+session, one PUT), sets the custom thumbnail where the account may, declares synthetic media, and waits out limits: an
+account's upload limit 2 h, the API quota 6 h, a transient error 15 min (4 tries); a revoked sign-in fails and marks
+the connection for reconnecting. Over 15 minutes is refused unless the account may upload long videos. Nothing is
+uploaded that a person did not approve. Needs `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` (consent screen in
+production, redirect `<dashboard>/api/oauth/youtube/callback`).

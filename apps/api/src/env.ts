@@ -141,6 +141,13 @@ export const EnvSchema = z
     STUDIO_MAX_VIDEO_COST_USD: opt(z.coerce.number().min(0.5).max(500).default(15)),
     /** Optional model for the Judge's calls (unset: AI_MODEL). */
     JUDGE_MODEL: opt(z.string().trim().max(100).optional()),
+    // Publishing (STUDIO_PLAN §1): a Google Cloud OAuth client with the YouTube Data API v3 (and YouTube Analytics API)
+    // enabled, its consent screen in production (in "Testing" sign-ins die after 7 days), redirect URI
+    // <the dashboard's URL>/api/oauth/youtube/callback. Unset: publishing is off.
+    YOUTUBE_CLIENT_ID: opt(z.string().trim().optional()),
+    YOUTUBE_CLIENT_SECRET: opt(z.string().trim().optional()),
+    /** 32 bytes, base64: seals the publishing accounts' refresh tokens (unset: derived from DASHBOARD_PASSWORD). */
+    TOKEN_ENCRYPTION_KEY: opt(z.string().trim().optional()),
     /** Optional model for the Packager (titles, description, thumbnail; unset: AI_MODEL). */
     PACKAGER_MODEL: opt(z.string().trim().max(100).optional()),
     /** Optional model for the Ideas agent (unset: AI_MODEL). */

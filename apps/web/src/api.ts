@@ -96,6 +96,39 @@ import type {
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
+/** A channel's publishing account (GET /api/channels/:ref/connection). */
+export interface ConnectionView {
+  connected: boolean;
+  externalChannelId: string | null;
+  externalTitle: string | null;
+  status: string | null;
+  lastError: string | null;
+  longUploads: string | null;
+  connectedAt: string | null;
+  configured: boolean;
+}
+
+/** A video approved for publishing at Gate 2. */
+export interface PublicationView {
+  id: string;
+  projectId: string;
+  channelId: string;
+  renderId: string;
+  status: string;
+  privacy: string;
+  title: string;
+  publishAt: string | null;
+  notBefore: string | null;
+  externalVideoId: string | null;
+  url: string | null;
+  thumbnailSet: boolean;
+  attempts: number;
+  error: string | null;
+  approvedBy: string;
+  createdAt: string;
+  uploadedAt: string | null;
+}
+
 /** A channel in the list (GET /api/channels). */
 export interface ChannelSummaryView {
   id: string;
@@ -345,6 +378,10 @@ export const api = {
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
   inbox: () => request<InboxView>('GET', '/api/inbox'),
+  connection: (ref: string) => request<ConnectionView>('GET', `/api/channels/${encodeURIComponent(ref)}/connection`),
+  disconnect: (ref: string) => request<void>('DELETE', `/api/channels/${encodeURIComponent(ref)}/connection`),
+  publish: (projectId: string, input: { title?: string; privacy: 'public' | 'unlisted' | 'private'; publishAt?: string }) => request<PublicationView>('POST', `/api/projects/${projectId}/publish`, input),
+  publications: (projectId?: string) => request<PublicationView[]>('GET', `/api/publications${projectId ? `?projectId=${projectId}` : ''}`),
   packageVideo: (projectId: string) => request<VideoPackageView>('POST', `/api/projects/${projectId}/package`, {}),
   chooseTitle: (packageId: string, title: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/title`, { title }),
   ideas: (q: { channel?: string; status?: IdeaStatus } = {}) => request<IdeaView[]>('GET', `/api/ideas?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()}`),

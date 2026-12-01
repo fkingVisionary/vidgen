@@ -681,8 +681,9 @@ model Project {
   animationRenders     AnimationRender[]
   judgements           Judgement[]
 
-  idea     ChannelIdea?
-  packages VideoPackage[]
+  idea         ChannelIdea?
+  packages     VideoPackage[]
+  publications Publication[]
 
   @@index([status])
   @@index([channelId])
@@ -2398,6 +2399,8 @@ model Channel {
   voiceProfileFamily VoiceProfileFamily? @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
   ideas              ChannelIdea[]
   ideaBatches        IdeaBatch[]
+  connection         ChannelConnection?
+  publications       Publication[]
   guides             ChannelStyleGuide[]
   reviewNotes        ReviewNote[]
   projects           Project[]
@@ -2852,4 +2855,63 @@ model VideoPackage {
 
   @@index([projectId, createdAt])
   @@map("video_packages")
+}
+
+/// A channel's connection to its publishing account (one per channel): the account it is, the scopes granted, and
+/// the refresh token, encrypted at rest (never returned by the API). STUDIO_PLAN §1.
+model ChannelConnection {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  channelId         String    @unique @map("channel_id") @db.Uuid
+  provider          String
+  externalChannelId String    @map("external_channel_id")
+  externalTitle     String    @map("external_title")
+  /// AES-256-GCM: iv.tag.ciphertext, base64.
+  refreshTokenEnc   String    @map("refresh_token_enc")
+  scopes            String
+  status            String    @default("CONNECTED")
+  lastError         String?   @map("last_error")
+  /// Whether the account may upload over 15 minutes and set custom thumbnails (a phone-verified account).
+  longUploads       String?   @map("long_uploads")
+  connectedBy       String?   @map("connected_by")
+  connectedAt       DateTime  @default(now()) @map("connected_at") @db.Timestamptz(3)
+  checkedAt         DateTime? @map("checked_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@map("channel_connections")
+}
+
+/// A finished video the person approved at Gate 2 for publishing: when and how it goes out, and what became of it.
+model Publication {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  projectId       String    @map("project_id") @db.Uuid
+  channelId       String    @map("channel_id") @db.Uuid
+  renderId        String    @map("render_id") @db.Uuid
+  packageId       String?   @map("package_id") @db.Uuid
+  /// SCHEDULED (waiting to upload) | UPLOADING | PUBLISHED (uploaded; public at publishAt) | WAITING (a platform
+  /// limit; tried again later) | FAILED.
+  status          String    @default("SCHEDULED")
+  privacy         String    @default("public")
+  title           String
+  /// When it goes public (null: as soon as it is uploaded).
+  publishAt       DateTime? @map("publish_at") @db.Timestamptz(3)
+  /// The next upload attempt (a WAITING publication's retry).
+  notBefore       DateTime? @map("not_before") @db.Timestamptz(3)
+  externalVideoId String?   @map("external_video_id")
+  url             String?
+  thumbnailSet    Boolean   @default(false) @map("thumbnail_set")
+  attempts        Int       @default(0)
+  error           String?
+  approvedBy      String    @map("approved_by")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  uploadedAt      DateTime? @map("uploaded_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@index([status, notBefore])
+  @@index([projectId, createdAt])
+  @@map("publications")
 }

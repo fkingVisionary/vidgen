@@ -56,6 +56,7 @@ export function ChannelPage() {
         <p className="mt-2 text-xs text-stone-500">Every video of the channel is planned, rendered and checked with this guide. A guide version is never changed: a new rule makes the next version, so each video keeps the guide it was made with.</p>
       </div>
       {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
+      <ConnectionSection channelRef={ref} />
       <IdeasSection channelRef={ref} />
       <ScriptStyleSection guide={guide.data} />
       <GuideSection guide={guide.data} />
@@ -121,6 +122,52 @@ function AutonomySection({ channelRef, level }: { channelRef: string; level: Aut
         </button>
       </form>
       {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+    </Section>
+  );
+}
+
+/** The channel's publishing account: connect it once (a sign-in), and what it is allowed to do. */
+function ConnectionSection({ channelRef }: { channelRef: string }) {
+  const conn = useQuery({ queryKey: ['connection', channelRef], queryFn: () => api.connection(channelRef) });
+  const qc = useQueryClient();
+  const disconnect = useMutation({ mutationFn: () => api.disconnect(channelRef), onSuccess: () => void qc.invalidateQueries({ queryKey: ['connection', channelRef] }) });
+  const c = conn.data;
+  const justConnected = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('connected') === '1';
+  return (
+    <Section title="Publishing account">
+      <div className="space-y-2 text-sm" data-connection>
+        {!c ? (
+          <p className="text-xs text-stone-500">Loading…</p>
+        ) : !c.configured ? (
+          <p className="text-xs break-words text-amber-800">Publishing is not set up on the server yet: it needs a Google Cloud OAuth client (YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET).</p>
+        ) : c.connected ? (
+          <>
+            <p>
+              Connected to <span className="font-medium">{c.externalTitle}</span>
+              {justConnected ? <span className="ml-2 text-xs text-emerald-700">just now</span> : null}
+            </p>
+            <p className="text-xs text-stone-600">
+              {c.longUploads === 'allowed' ? 'Phone-verified: long uploads and custom thumbnails allowed.' : 'Not phone-verified yet: videos over 15 minutes and custom thumbnails need a phone-verified account (YouTube Studio → Settings → Channel → Feature eligibility).'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <a href={`/api/channels/${encodeURIComponent(channelRef)}/youtube/connect`} className="min-h-10 rounded-md border border-stone-300 px-3 py-2 text-xs font-medium text-stone-800">
+                Reconnect
+              </a>
+              <button type="button" disabled={disconnect.isPending} onClick={() => disconnect.mutate()} className="min-h-10 rounded-md border border-stone-300 px-3 text-xs font-medium text-stone-800 disabled:opacity-40">
+                Disconnect
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {c.status === 'ERROR' && <p className="text-xs break-words text-red-700">The sign-in stopped working: {c.lastError}</p>}
+            <p className="text-xs text-stone-600">Connect the channel's account once; approved videos are then uploaded to it on schedule. Nothing is ever uploaded that you did not approve.</p>
+            <a href={`/api/channels/${encodeURIComponent(channelRef)}/youtube/connect`} className="inline-block min-h-10 rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white">
+              Connect the publishing account
+            </a>
+          </>
+        )}
+      </div>
     </Section>
   );
 }

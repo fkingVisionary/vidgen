@@ -180,7 +180,7 @@ export async function composeThumbnail(a: { set: Uint8Array | null; sprite: Uint
   const lines = thumbLines(a.text);
   const boxW = textX1 - textX0;
   const longest = Math.max(...lines.map((l) => l.length), 1);
-  const size = Math.max(64, Math.min(170, Math.floor(boxW / (longest * 0.66)), Math.floor((H * 0.7) / lines.length)));
+  const size = Math.max(64, Math.min(170, Math.floor((boxW - 40) / (longest * 0.84)), Math.floor((H * 0.7) / lines.length)));
   const cx = (textX0 + textX1) / 2;
   const top = H / 2 - (lines.length * size * 1.05) / 2 + size * 0.85;
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">${lines

@@ -1,5 +1,6 @@
 import { ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
+import { ApprovePublishInput } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
@@ -62,6 +63,50 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
     const { title } = ChooseTitleInput.parse(req.body ?? {});
     return c.packager.chooseTitle(id, title);
   });
+
+  // ── Publishing ─────────────────────────────────────────────────────────────
+
+  /** The channel's publishing account (never its token). */
+  app.get('/api/channels/:ref/connection', async (req) => c.publisher.connection(ChannelParams.parse(req.params).ref));
+
+  /** Starts the sign-in: a redirect to the consent page (offline access), back to the callback below. */
+  app.get('/api/channels/:ref/youtube/connect', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const proto = String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]!.trim();
+    const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
+    const url = await c.publisher.connectUrl(ref, `${proto}://${host}/api/oauth/youtube/callback`);
+    return reply.redirect(url);
+  });
+
+  /** The sign-in came back: store the account for the channel, back to the channel page. */
+  app.get('/api/oauth/youtube/callback', async (req, reply) => {
+    const q = z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }).parse(req.query ?? {});
+    if (q.error || !q.code || !q.state) return reply.redirect(`/channels?connectError=${encodeURIComponent(q.error ?? 'the sign-in was cancelled')}`);
+    try {
+      const slug = await c.publisher.completeConnect(q.code, q.state, actorOf(req));
+      return reply.redirect(`/channels/${encodeURIComponent(slug)}?connected=1`);
+    } catch (err) {
+      req.log.warn({ err: err instanceof Error ? err.message : String(err) }, 'channel connection failed');
+      return reply.redirect(`/channels?connectError=${encodeURIComponent(err instanceof Error ? err.message.slice(0, 300) : 'the connection failed')}`);
+    }
+  });
+
+  app.delete('/api/channels/:ref/connection', async (req, reply) => {
+    await c.publisher.disconnect(ChannelParams.parse(req.params).ref);
+    return reply.code(204).send();
+  });
+
+  /** Gate 2: approve the project's newest finished render for publishing (packaged first if it is not). */
+  app.post('/api/projects/:id/publish', async (req, reply) => {
+    const { id } = IdParams.parse(req.params);
+    const input = ApprovePublishInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const pub = await c.publisher.approve(id, input, actor);
+    req.log.info({ actor, projectId: id, publicationId: pub.id, privacy: pub.privacy, publishAt: pub.publishAt }, 'approved for publishing');
+    return reply.code(201).send(pub);
+  });
+
+  app.get('/api/publications', async (req) => c.publisher.list(z.object({ projectId: z.uuid().optional() }).parse(req.query ?? {})));
 
   /** The length of the channel's long videos (an approved idea's project gets it). */
   app.put('/api/channels/:ref/length', async (req) => {

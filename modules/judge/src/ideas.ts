@@ -373,6 +373,7 @@ export class IdeasService {
       if (seen.has(r.projectId)) continue;
       seen.add(r.projectId);
       if (['APPROVED', 'PUBLISHED', 'ARCHIVED'].includes(r.project.status)) continue;
+      if (await db.publication.findFirst({ where: { renderId: r.id, status: { not: 'FAILED' } }, select: { id: true } })) continue;
       const j = await db.judgement.findFirst({ where: { projectId: r.projectId, gate: 'ANIMATION', artifactId: r.id }, orderBy: { createdAt: 'desc' } });
       const asset = r.assetId ? await db.mediaAsset.findUnique({ where: { id: r.assetId }, select: { durationMs: true } }) : null;
       videos.push({
