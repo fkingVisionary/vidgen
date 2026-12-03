@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - investigating, open</title>
+  <desc>Talking mouth, the investigating face, state open: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-investigating-open-clip"><path d="M 470 596 C 500 598, 546 594, 580 581 C 592 610, 566 637, 528 637 C 494 637, 470 620, 470 596 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-investigating-open-cavity" fill="#0B0B0E" d="M 470 596 C 500 598, 546 594, 580 581 C 592 610, 566 637, 528 637 C 494 637, 470 620, 470 596 Z"/>
+        <g clip-path="url(#mouth-investigating-open-clip)"><path id="tongue" fill="#E53935" d="M 488 648 C 494 624, 510 612, 530 612 C 550 612, 566 624, 572 648 Z"/></g>
+        <path id="mouth-investigating-open-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 470 596 C 500 598, 546 594, 580 581 C 592 610, 566 637, 528 637 C 494 637, 470 620, 470 596 Z"/>
+      </g>
+</svg>

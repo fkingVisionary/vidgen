@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - default, open</title>
+  <desc>Talking mouth, the default (presenter) face of mascot_front.svg, state open: the approved mouth of mascot_front.svg, copied byte for byte (ids included). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-default-clip"><path d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-default-cavity" fill="#0B0B0E" d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/>
+        <g clip-path="url(#mouth-default-clip)"><path id="tongue" fill="#E53935" d="M 474 680 C 480 640, 504 622, 532 622 C 560 622, 584 640, 590 680 Z"/></g>
+        <path id="mouth-default-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/>
+      </g>
+</svg>

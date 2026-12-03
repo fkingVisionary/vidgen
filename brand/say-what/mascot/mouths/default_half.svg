@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - default, half</title>
+  <desc>Talking mouth, the default (presenter) face of mascot_front.svg, state half: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-default-half-clip"><path d="M 446 566 C 502 580, 558 580, 614 566 C 618 604, 584 622, 530 622 C 476 622, 442 604, 446 566 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-default-half-cavity" fill="#0B0B0E" d="M 446 566 C 502 580, 558 580, 614 566 C 618 604, 584 622, 530 622 C 476 622, 442 604, 446 566 Z"/>
+        <g clip-path="url(#mouth-default-half-clip)"><path id="tongue" fill="#E53935" d="M 482 632 C 488 610, 508 598, 530 598 C 552 598, 572 610, 578 632 Z"/></g>
+        <path id="mouth-default-half-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 446 566 C 502 580, 558 580, 614 566 C 618 604, 584 622, 530 622 C 476 622, 442 604, 446 566 Z"/>
+      </g>
+</svg>
