@@ -288,6 +288,9 @@ CREATE INDEX "projects_episode_id_idx" ON "projects"("episode_id");
 -- CreateIndex
 CREATE INDEX "projects_kind_archived_at_idx" ON "projects"("kind", "archived_at");
 
+-- CreateIndex
+CREATE UNIQUE INDEX "qa_reports_episode_cut_id_qa_version_key" ON "qa_reports"("episode_cut_id", "qa_version");
+
 -- AddForeignKey
 ALTER TABLE "projects" ADD CONSTRAINT "projects_episode_id_fkey" FOREIGN KEY ("episode_id") REFERENCES "episodes"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 

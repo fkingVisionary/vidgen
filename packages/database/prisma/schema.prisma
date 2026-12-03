@@ -2489,6 +2489,8 @@ model QaReport {
   languageVersion LanguageVersion? @relation(fields: [languageVersionId], references: [id], onDelete: SetNull)
   render          Render?          @relation(fields: [renderId], references: [id], onDelete: SetNull)
 
+  // One report per cut and QA version (an episode's final QA is idempotent on them); a film's reports have neither.
+  @@unique([episodeCutId, qaVersion])
   @@index([projectId])
   @@map("qa_reports")
 }

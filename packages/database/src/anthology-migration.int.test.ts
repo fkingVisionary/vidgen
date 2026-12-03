@@ -278,4 +278,18 @@ describe('an episode', () => {
       { channel_id: OTHER_CHANNEL, n: 1 },
     ]);
   });
+
+  it('gets one final QA report per cut and QA version; a film keeps as many reports as it had', async () => {
+    const cut = id(300);
+    await db.query(`INSERT INTO "episode_cuts" ("id", "episode_id", "version", "order_version", "manifest", "manifest_hash") VALUES ($1, $2, 1, 1, '{}', 'hash-1')`, [cut, id(105)]);
+    const report = (n: number, projectId: string, cutId: string | null, qaVersion: string | null) =>
+      db.query(`INSERT INTO "qa_reports" ("id", "project_id", "findings", "episode_cut_id", "qa_version", "reviewer_model") VALUES ($1, $2, '{}', $3, $4, 'checker-model')`, [id(n), projectId, cutId, qaVersion]);
+    await report(310, id(205), cut, 'episode-qa.1');
+    await expect(report(311, id(205), cut, 'episode-qa.1')).rejects.toMatchObject({ code: '23505', constraint: 'qa_reports_episode_cut_id_qa_version_key' });
+    await report(312, id(205), cut, 'episode-qa.2');
+    // A film's reports name no cut and no version: NULLs are distinct, so the key never refuses one.
+    await report(313, FILM, null, null);
+    await report(314, FILM, null, null);
+    expect((await db.query(`SELECT count(*)::int AS n FROM "qa_reports" WHERE "project_id" = $1`, [FILM])).rows[0]).toEqual({ n: 3 });
+  });
 });
