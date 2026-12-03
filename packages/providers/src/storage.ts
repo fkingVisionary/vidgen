@@ -1,6 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AssetKind } from '@docengine/core';
-import type { ProviderInfo } from './types.ts';
+import { ProviderError, type ProviderInfo } from './types.ts';
 
 export interface PutOptions {
   contentType: string;
@@ -13,6 +16,15 @@ export interface StoredObject {
   contentType: string;
   etag?: string;
   lastModified?: Date;
+}
+
+/** Options of a streamed file transfer. */
+export interface TransferOptions {
+  /**
+   * Cancels the transfer: it rejects with a ProviderError saying "cancelled",
+   * not retryable, and a download leaves no file behind.
+   */
+  signal?: AbortSignal;
 }
 
 export interface SignedUrlOptions {
@@ -35,6 +47,31 @@ export interface StorageProvider {
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<StoredObject[]>;
   getSignedUrl(key: string, opts?: SignedUrlOptions): Promise<string>;
+  /**
+   * Upload a local file in one streamed request, never holding it in memory
+   * (the in-memory mock excepted). No multipart and no resume: a failed
+   * upload is retried whole.
+   * Optional so that test doubles written before it still type-check; the
+   * S3 and mock providers implement it. `fileStorage()` asserts it is there.
+   */
+  putFile?(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject>;
+  /**
+   * Download an object to a local file in one streamed request (parent
+   * directories are created). The file appears only once complete; a failed
+   * download leaves nothing behind and is retried whole.
+   */
+  getToFile?(key: string, path: string, opts?: TransferOptions): Promise<StoredObject>;
+}
+
+/** Storage that streams whole files to and from local disk. */
+export type FileStorageProvider = StorageProvider & Required<Pick<StorageProvider, 'putFile' | 'getToFile'>>;
+
+/** The storage, typed with its streamed file transfers; throws if it has none. */
+export function fileStorage(storage: StorageProvider): FileStorageProvider {
+  if (typeof storage.putFile !== 'function' || typeof storage.getToFile !== 'function') {
+    throw new ProviderError(storage.info.name, 'this storage cannot stream files (putFile and getToFile)', false);
+  }
+  return storage as FileStorageProvider;
 }
 
 export class StorageKeyError extends Error {
@@ -82,18 +119,29 @@ export interface StorageProbe {
 /** Probe objects live here and nowhere else. */
 export const PROBE_PREFIX = 'healthchecks/';
 
+/** The probe's streamed round trip: a few KB, sent and fetched as the episode files are. */
+export const PROBE_FILE_BYTES = 4096;
+
 /**
- * Whether storage really works, end to end, with one tiny object: put, head,
- * get and compare, delete. Never throws; the object is deleted even when a
- * step fails.
+ * Whether storage really works, end to end: one tiny object put, head, get
+ * and compare, delete; then a few KB streamed up and back down as the
+ * episode pipeline moves its files (putFile: one streamed PUT with an
+ * unsigned payload; getToFile), compared and deleted. Never throws; both
+ * objects are deleted and the local scratch files removed even when a step
+ * fails, and the detail names the step.
  */
 export async function probeStorage(storage: StorageProvider): Promise<StorageProbe> {
-  const key = `${PROBE_PREFIX}probe-${randomUUID()}.txt`;
+  const id = randomUUID();
+  const key = `${PROBE_PREFIX}probe-${id}.txt`;
+  const fileKey = `${PROBE_PREFIX}probe-${id}.bin`;
   const body = `storage probe ${new Date().toISOString()}`;
   const started = performance.now();
+  // Keys that may have been written: a failed put may still have written (e.g. a timeout after the upload).
+  const written = new Set<string>();
+  let scratch: string | undefined;
   let step = 'put';
-  let deleted = false;
   try {
+    written.add(key);
     await storage.put(key, body, { contentType: 'text/plain' });
     step = 'head';
     if (!(await storage.head(key))) throw new Error('the object just written is not there');
@@ -101,12 +149,27 @@ export async function probeStorage(storage: StorageProvider): Promise<StoragePro
     if (new TextDecoder().decode(await storage.get(key)) !== body) throw new Error('read back different bytes');
     step = 'delete';
     await storage.delete(key);
-    deleted = true;
-    return { ok: true, detail: `wrote, read back and deleted ${key} in ${Math.round(performance.now() - started)} ms` };
+    written.delete(key);
+
+    step = 'local scratch file';
+    scratch = await mkdtemp(join(tmpdir(), 'storage-probe-'));
+    const bytes = randomBytes(PROBE_FILE_BYTES);
+    await writeFile(join(scratch, 'up.bin'), bytes);
+    step = 'putFile';
+    const files = fileStorage(storage);
+    written.add(fileKey);
+    await files.putFile(fileKey, join(scratch, 'up.bin'), { contentType: 'application/octet-stream' });
+    step = 'getToFile';
+    await files.getToFile(fileKey, join(scratch, 'down.bin'));
+    if (!bytes.equals(await readFile(join(scratch, 'down.bin')))) throw new Error('read back different bytes');
+    step = 'delete';
+    await storage.delete(fileKey);
+    written.delete(fileKey);
+    return { ok: true, detail: `wrote, read back and deleted ${key}, then streamed ${PROBE_FILE_BYTES} bytes up and back as ${fileKey} and deleted it, in ${Math.round(performance.now() - started)} ms` };
   } catch (err) {
     return { ok: false, detail: `${step} failed: ${err instanceof Error ? err.message : String(err)}` };
   } finally {
-    // A failed put may still have written it (e.g. a timeout after the upload).
-    if (!deleted) await storage.delete(key).catch(() => undefined);
+    for (const k of written) await storage.delete(k).catch(() => undefined);
+    if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }
 }

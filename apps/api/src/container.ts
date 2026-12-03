@@ -87,8 +87,9 @@ function heldStage(type: JobType): StageHandler {
 
 /**
  * Reaches real storage and the real voice provider once, spending nothing:
- * a tiny object written, read back and deleted; the configured voice and
- * model looked up. Real image and music providers run their free checks too
+ * a tiny object written, read back and deleted, then a few KB streamed up
+ * and back as the episode files are (`probeStorage`); the configured voice
+ * and model looked up. Real image and music providers run their free checks too
  * (Runware: configuration only; ElevenLabs Music: the key); those are logged,
  * not part of /api/health's fields. Never throws and never blocks startup;
  * MOCK providers are not checked. The result is logged once, without secrets.

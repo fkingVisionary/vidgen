@@ -1626,7 +1626,7 @@ One decode pass over the master: `ffmpeg -i master.mp4 -vf "blackdetect=d=0.5:pi
 `sampleFrameTimes(segments)` picks:
 - 2 frames per connective segment (⅓ and ⅔ of the way through);
 - 1 frame every 20 s across stories (≈ 85);
-- the last frame before and the first frame after every boundary.
+- the frame 0.5 s before and the frame 0.5 s after every boundary. Every join is a dip to black (§7.7), so the frames right at it are the darkest of the episode; half a second out the picture is back, and the frame after the cut is still inside the first GOP of its segment.
 
 That gives ≈ 110 frames. They are extracted at 640 px by ffmpeg (`-ss <t> -frames:v 1 -vf scale=640:-2`), with the same sampling approach as the look judge (`docs/ANIMATION_ENGINE.md:242`), in the new `packages/render/src/episode/frames.ts`. They are composed into contact sheets of 12 (3×4) with sharp, each tile labelled with `segmentKey @ mm:ss`, which makes ≈ 10 sheets.
 

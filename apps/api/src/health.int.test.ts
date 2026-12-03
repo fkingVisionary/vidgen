@@ -20,8 +20,12 @@ let open: { app: FastifyInstance; c: AppContainer }[] = [];
 const S3_SECRET = 'fake-s3-secret-value';
 const VOICE_KEY = 'fake-elevenlabs-key';
 
-/** A fake S3 bucket that records each request; `refuse` answers a method with an S3 error that echoes the secret. */
-function fakeS3(refuse: Record<string, number> = {}) {
+/**
+ * A fake S3 bucket that records each request; `refuse` answers a method with
+ * an S3 error that echoes the secret, `refuseStreamed` answers so an upload
+ * streamed with an unsigned payload (putFile's) and accepts the rest.
+ */
+function fakeS3(refuse: Record<string, number> = {}, refuseStreamed?: number) {
   const objects = new Map<string, Uint8Array>();
   const calls: string[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -29,7 +33,11 @@ function fakeS3(refuse: Record<string, number> = {}) {
     const key = decodeURIComponent(new URL(String(input)).pathname.slice(1));
     calls.push(method);
     if (refuse[method]) return new Response(`<Error><Code>AccessDenied</Code><Message>Denied for ${S3_SECRET}</Message></Error>`, { status: refuse[method] });
-    if (method === 'PUT') objects.set(key, new Uint8Array(init!.body as Uint8Array));
+    if (refuseStreamed && new Headers(init?.headers).get('x-amz-content-sha256') === 'UNSIGNED-PAYLOAD') {
+      return new Response('<Error><Code>NotImplemented</Code><Message>A header you provided implies functionality that is not implemented</Message></Error>', { status: refuseStreamed });
+    }
+    // The body whole, or as streamed.
+    if (method === 'PUT') objects.set(key, new Uint8Array(await new Response(init!.body).arrayBuffer()));
     if (method === 'PUT' || method === 'DELETE') {
       if (method === 'DELETE') objects.delete(key);
       return new Response(null, { status: method === 'PUT' ? 200 : 204 });
@@ -96,11 +104,11 @@ describe('/api/health connectivity', () => {
     for (const { status, body } of replies) {
       expect(status).toBe(200);
       expect(body.storage).toBe('ok');
-      expect(body.storageDetail).toMatch(/^wrote, read back and deleted healthchecks\/probe-[0-9a-f-]{36}\.txt in \d+ ms$/);
+      expect(body.storageDetail).toMatch(/^wrote, read back and deleted healthchecks\/probe-[0-9a-f-]{36}\.txt, then streamed 4096 bytes up and back as healthchecks\/probe-[0-9a-f-]{36}\.bin and deleted it, in \d+ ms$/);
       expect(body).toMatchObject({ voice: 'ok', voiceDetail: 'voice "Documentary Narrator" found; model eleven_v4 listed' });
     }
     // Once, at startup: health requests reach neither the bucket nor ElevenLabs.
-    expect(s3.calls).toEqual(['PUT', 'HEAD', 'GET', 'DELETE']);
+    expect(s3.calls).toEqual(['PUT', 'HEAD', 'GET', 'DELETE', 'PUT', 'GET', 'DELETE']);
     expect(el.calls.sort()).toEqual(['GET /v1/models', 'GET /v1/voices/voice-abc']);
     expect(checks()).toEqual([expect.objectContaining({ level: 30, msg: 'connectivity check passed', storageProvider: 's3', voiceProvider: 'elevenlabs', voiceModel: 'eleven_v4', storage: 'ok', voice: 'ok' })]);
     for (const text of [JSON.stringify(lines), ...replies.map((r) => r.raw)]) {
@@ -121,6 +129,19 @@ describe('/api/health connectivity', () => {
     expect(body.voiceDetail).toBe('voice not confirmed: /v1/voices/voice-abc: HTTP 401: invalid_api_key: Invalid API key [redacted]; model eleven_v4 not confirmed: /v1/models: HTTP 401: invalid_api_key: Invalid API key [redacted]');
     expect(checks()).toEqual([expect.objectContaining({ level: 40, msg: 'connectivity check: a provider is not reachable as configured', storage: 'error', voice: 'error' })]);
     expect(raw + JSON.stringify(lines)).not.toMatch(new RegExp(`${VOICE_KEY}|${S3_SECRET}`));
+  });
+
+  it('reports a bucket that takes small objects but refuses the streamed upload: storage error, the step and the answer, logged once, still HTTP 200', async () => {
+    const s3 = fakeS3({}, 501);
+    const { c, health, checks } = await start({ storage: s3.storage });
+    await c.connectivity.done;
+    const { status, body } = await health();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: 'ok', database: 'ok', storage: 'error', voice: 'mock' });
+    expect(body.storageDetail).toMatch(/^putFile failed: \[s3\] PUT healthchecks\/probe-[0-9a-f-]{36}\.bin: HTTP 501 NotImplemented: A header you provided implies functionality that is not implemented$/);
+    // The small object went through and was deleted; the streamed one is deleted in case it was written.
+    expect(s3.calls).toEqual(['PUT', 'HEAD', 'GET', 'DELETE', 'PUT', 'DELETE']);
+    expect(checks()).toEqual([expect.objectContaining({ level: 40, msg: 'connectivity check: a provider is not reachable as configured', storage: 'error', storageDetail: body.storageDetail })]);
   });
 
   it('does not hold a health request for a check still running: the provider reads as not confirmed', async () => {

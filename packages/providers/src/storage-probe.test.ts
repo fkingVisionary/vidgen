@@ -1,3 +1,5 @@
+import { readdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { MockStorageProvider } from './mock/storage.ts';
 import { S3StorageProvider } from './s3/s3.ts';
@@ -5,18 +7,25 @@ import { PROBE_PREFIX, probeStorage, type StorageProvider } from './storage.ts';
 
 /** The storage probe against the MOCK, a fake S3 endpoint and stores that fail at each step. No network. */
 
-/** A fake S3 bucket; `refuse` answers a method with an S3 error instead. */
-function fakeS3(refuse: Record<string, [number, string]> = {}) {
+/**
+ * A fake S3 bucket; `refuse` answers a method with an S3 error instead, and
+ * `refuseStreamed` answers so an upload streamed with an unsigned payload
+ * (what putFile sends) while accepting the rest.
+ */
+function fakeS3(refuse: Record<string, [number, string]> = {}, refuseStreamed?: [number, string]) {
   const objects = new Map<string, Uint8Array>();
   const calls: string[] = [];
+  const headers: Headers[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const method = init?.method ?? 'GET';
     const key = decodeURIComponent(new URL(String(input)).pathname.slice(1));
     calls.push(`${method} ${key}`);
-    const refused = refuse[method];
+    headers.push(new Headers(init?.headers));
+    const refused = refuse[method] ?? (refuseStreamed && headers.at(-1)!.get('x-amz-content-sha256') === 'UNSIGNED-PAYLOAD' ? refuseStreamed : undefined);
     if (refused) return new Response(`<Error><Code>${refused[1]}</Code><Message>Refused by the fake</Message></Error>`, { status: refused[0] });
     if (method === 'PUT') {
-      objects.set(key, new Uint8Array(init!.body as Uint8Array));
+      // The body whole, or as streamed.
+      objects.set(key, new Uint8Array(await new Response(init!.body).arrayBuffer()));
       return new Response(null, { status: 200, headers: { etag: '"e"' } });
     }
     if (method === 'DELETE') {
@@ -28,28 +37,61 @@ function fakeS3(refuse: Record<string, [number, string]> = {}) {
     return new Response(method === 'HEAD' ? null : o, { status: 200, headers: { 'content-length': String(o.byteLength), 'content-type': 'text/plain' } });
   };
   const s3 = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media-abc', accessKeyId: 'AKID', secretAccessKey: 'SECRET-never-shown', fetch: fetchImpl });
-  return { s3, objects, calls };
+  return { s3, objects, calls, headers };
 }
 
 /** Wraps a store so one operation behaves differently. */
-const tamper = (base: StorageProvider, override: Partial<Pick<StorageProvider, 'put' | 'head' | 'get' | 'delete'>>): StorageProvider =>
+const tamper = (base: StorageProvider, override: Partial<Pick<StorageProvider, 'put' | 'head' | 'get' | 'delete' | 'putFile' | 'getToFile'>>): StorageProvider =>
   Object.assign(Object.create(base) as StorageProvider, override);
 
+/** The probe's local scratch directories left in the temporary directory. */
+const scratch = async () => (await readdir(tmpdir())).filter((f) => f.startsWith('storage-probe-'));
+
 describe('probeStorage', () => {
-  it('writes, reads back, compares and deletes one tiny object under healthchecks/ (MOCK)', async () => {
+  it('writes, reads back, compares and deletes one tiny object, then streams a few KB up and back, all under healthchecks/ (MOCK)', async () => {
     const storage = new MockStorageProvider();
+    const before = await scratch();
     const probe = await probeStorage(storage);
     expect(probe.ok).toBe(true);
-    expect(probe.detail).toMatch(/^wrote, read back and deleted healthchecks\/probe-[0-9a-f-]{36}\.txt in \d+ ms$/);
+    expect(probe.detail).toMatch(/^wrote, read back and deleted healthchecks\/probe-([0-9a-f-]{36})\.txt, then streamed 4096 bytes up and back as healthchecks\/probe-\1\.bin and deleted it, in \d+ ms$/);
     expect(await storage.list(PROBE_PREFIX)).toEqual([]);
+    expect(await scratch()).toEqual(before);
   });
 
-  it('goes through a real S3 provider in order: PUT, HEAD, GET, DELETE, and leaves nothing behind', async () => {
-    const { s3, objects, calls } = fakeS3();
+  it('goes through a real S3 provider in order: PUT, HEAD, GET, DELETE, then the streamed PUT (unsigned payload), GET, DELETE; nothing left behind', async () => {
+    const { s3, objects, calls, headers } = fakeS3();
     expect((await probeStorage(s3)).ok).toBe(true);
-    expect(calls.map((c) => c.split(' ')[0])).toEqual(['PUT', 'HEAD', 'GET', 'DELETE']);
+    expect(calls.map((c) => c.split(' ')[0])).toEqual(['PUT', 'HEAD', 'GET', 'DELETE', 'PUT', 'GET', 'DELETE']);
     expect(calls.every((c) => c.split(' ')[1]!.startsWith(PROBE_PREFIX))).toBe(true);
+    expect(calls.slice(4).every((c) => c.endsWith('.bin'))).toBe(true);
+    // The second upload is the one the episode pipeline makes: streamed, its length signed, its payload unsigned.
+    expect(headers[0]!.get('x-amz-content-sha256')).toMatch(/^[0-9a-f]{64}$/);
+    expect(headers[4]!.get('x-amz-content-sha256')).toBe('UNSIGNED-PAYLOAD');
+    expect(headers[4]!.get('content-length')).toBe('4096');
     expect(objects.size).toBe(0);
+  });
+
+  it('reports a bucket that refuses the streamed upload at putFile, saying why, and deletes the small object', async () => {
+    const bucket = fakeS3({}, [501, 'NotImplemented']);
+    const before = await scratch();
+    const probe = await probeStorage(bucket.s3);
+    expect(probe).toEqual({ ok: false, detail: expect.stringMatching(/^putFile failed: \[s3\] PUT healthchecks\/probe-[0-9a-f-]{36}\.bin: HTTP 501 NotImplemented: Refused by the fake$/) });
+    expect(bucket.objects.size).toBe(0);
+    expect(bucket.calls.at(-1)).toMatch(/^DELETE healthchecks\/probe-.*\.bin$/);
+    expect(await scratch()).toEqual(before);
+  });
+
+  it('reports a store that cannot stream files, or streams back different bytes, and cleans up after it', async () => {
+    const base = new MockStorageProvider();
+    expect((await probeStorage(tamper(base, { putFile: undefined, getToFile: undefined }))).detail).toBe('putFile failed: [mock] this storage cannot stream files (putFile and getToFile)');
+    const garbled = tamper(base, {
+      getToFile: async (key, path) => {
+        await writeFile(path, 'something else');
+        return { key, size: 14, contentType: 'application/octet-stream' };
+      },
+    });
+    expect((await probeStorage(garbled)).detail).toBe('getToFile failed: read back different bytes');
+    expect(await base.list(PROBE_PREFIX)).toEqual([]);
   });
 
   it('fails cleanly, saying which step failed and why, and never shows a secret', async () => {

@@ -133,15 +133,24 @@ export const gapsFromWords = (words: readonly Span[], durationMs: number, gapMin
   return gaps.filter((g) => g.endMs > g.startMs);
 };
 
-/** silencedetect's log as silent spans (an unterminated silence runs to the end). */
+/** A number as ffmpeg prints it in a log, %f or %.6g (`4.16667e-05`), without a capture group. */
+export const FFMPEG_NUMBER = String.raw`-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?`;
+
+/**
+ * silencedetect's log as silent spans (an unterminated silence runs to the
+ * end). Times are read whole, exponent included (silencedetect prints %.6g,
+ * so a silence from the first samples starts at e.g. `4.16667e-05`); a span
+ * that does not end after it starts is dropped.
+ */
 export const parseSilences = (stderr: string, durationMs: number): Span[] => {
   const out: Span[] = [];
   let open: number | null = null;
-  for (const m of stderr.matchAll(/silence_(start|end): (-?[\d.]+)/g)) {
+  for (const m of stderr.matchAll(new RegExp(String.raw`silence_(start|end): (${FFMPEG_NUMBER})`, 'g'))) {
     const ms = Math.max(0, Math.round(Number(m[2]) * 1000));
     if (m[1] === 'start') open = ms;
     else if (open !== null) {
-      out.push({ startMs: open, endMs: Math.min(ms, durationMs) });
+      const endMs = Math.min(ms, durationMs);
+      if (endMs > open) out.push({ startMs: open, endMs });
       open = null;
     }
   }

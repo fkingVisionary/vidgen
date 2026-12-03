@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runStorageContract } from '../contract/index.ts';
 import { S3StorageProvider, presignUrl, signHeaders } from './s3.ts';
+import { startFakeS3 } from './testing.ts';
 
 /**
  * Signature Version 4, checked against the worked examples in the AWS S3
@@ -120,4 +127,144 @@ describe('the S3 storage provider (fake endpoint, no network)', () => {
     expect(url).not.toContain('SECRET');
     expect(() => new S3StorageProvider({ endpoint: 'https://x', region: 'auto', bucket: '', accessKeyId: 'a', secretAccessKey: 'b' })).toThrow(/S3_BUCKET is not set/);
   });
+});
+
+describe('streamed file transfers (a local HTTP endpoint)', () => {
+  const KEYS = { region: 'auto', accessKeyId: 'AKID', secretAccessKey: 'SECRET', date: new Date('2026-10-05T12:00:00Z') };
+  let fake: Awaited<ReturnType<typeof startFakeS3>>;
+  let s3: S3StorageProvider;
+  let dir = '';
+  let file = '';
+  let bytes = new Uint8Array();
+  const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+  const leftovers = async (d: string) => (await readdir(d, { recursive: true })).filter((f) => f.includes('.part-'));
+
+  beforeAll(async () => {
+    fake = await startFakeS3(KEYS);
+    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000 });
+    dir = await mkdtemp(join(tmpdir(), 's3-stream-test-'));
+    bytes = randomBytes(3 * 2 ** 20 + 17);
+    file = join(dir, 'master.mp4');
+    await writeFile(file, bytes);
+  });
+
+  afterAll(async () => {
+    await fake?.close();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('putFile sends the file as one streamed PUT: content-length from the file, UNSIGNED-PAYLOAD, signed', async () => {
+    const key = 'episodes/c1/master.mp4';
+    const put = await s3.putFile(key, file, { contentType: 'video/mp4', metadata: { cut: 'c1' } });
+    expect(put).toEqual({ key, size: bytes.length, contentType: 'video/mp4', etag: sha256(bytes).slice(0, 32) });
+    const [received] = fake.puts;
+    expect(received).toMatchObject({ key, bytes: bytes.length, sha256: sha256(bytes) });
+    expect(received!.headers).toMatchObject({ 'content-length': String(bytes.length), 'content-type': 'video/mp4', 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD', 'x-amz-meta-cut': 'c1' });
+    // A length up front, not a chunked body, and the length is signed with the rest.
+    expect(received!.headers['transfer-encoding']).toBeUndefined();
+    expect(received!.headers.authorization).toMatch(/SignedHeaders=content-length;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-meta-cut, Signature=[0-9a-f]{64}$/);
+    expect(received!.chunks).toBeGreaterThan(1);
+    // The endpoint checks every signature: the same upload with a wrong secret is refused.
+    const forged = new S3StorageProvider({ ...KEYS, secretAccessKey: 'WRONG', endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date });
+    await expect(forged.putFile(key, file, { contentType: 'video/mp4' })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('SignatureDoesNotMatch') });
+  });
+
+  it('putFile refuses redirects, so fetch never keeps a copy of the streamed body', async () => {
+    // Otherwise fetch clones the request and tees the body: the LARGE_IO test saw a 300 MB upload held whole.
+    const seen: RequestInit[] = [];
+    const recording = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, fetch: (input, init) => (seen.push(init ?? {}), fetch(input, init)) });
+    await recording.putFile('episodes/c1/redirect.mp4', file, { contentType: 'video/mp4' });
+    expect(seen[0]).toMatchObject({ method: 'PUT', duplex: 'half', redirect: 'error' });
+  });
+
+  it('getToFile streams the object into the file, creating its directory, and leaves no part file', async () => {
+    const out = join(dir, 'work', 'j1', '0.mp4');
+    const got = await s3.getToFile('episodes/c1/master.mp4', out);
+    expect(got).toEqual({ key: 'episodes/c1/master.mp4', size: bytes.length, contentType: 'video/mp4', etag: sha256(bytes).slice(0, 32), lastModified: KEYS.date });
+    expect(sha256(await readFile(out))).toBe(sha256(bytes));
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('a missing object is a ProviderError with status 404, not retryable, and writes nothing', async () => {
+    const out = join(dir, 'missing', 'x.mp4');
+    await expect(s3.getToFile('episodes/c1/missing.mp4', out)).rejects.toMatchObject({ name: 'ProviderError', status: 404, retryable: false, message: expect.stringMatching(/GET episodes\/c1\/missing\.mp4: HTTP 404 NoSuchKey/) });
+    expect(existsSync(out)).toBe(false);
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('a download that breaks off is retryable and leaves neither the file nor a part file', async () => {
+    await s3.putFile('episodes/c1/cut.mp4', file, { contentType: 'video/mp4' });
+    fake.cutOff.add('episodes/c1/cut.mp4');
+    const out = join(dir, 'cut.mp4');
+    await expect(s3.getToFile('episodes/c1/cut.mp4', out)).rejects.toMatchObject({ name: 'ProviderError', status: 200, retryable: true, message: expect.stringMatching(/GET episodes\/c1\/cut\.mp4: HTTP 200, then reading the response failed/) });
+    expect(existsSync(out)).toBe(false);
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('a download that goes quiet is cut off after the idle timeout, retryable', async () => {
+    await s3.putFile('episodes/c1/stall.mp4', file, { contentType: 'video/mp4' });
+    fake.stall.add('episodes/c1/stall.mp4');
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const started = Date.now();
+    await expect(quick.getToFile('episodes/c1/stall.mp4', join(dir, 'stall.mp4'))).rejects.toMatchObject({ name: 'ProviderError', retryable: true, message: expect.stringContaining('no data moved for 300 ms') });
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(existsSync(join(dir, 'stall.mp4'))).toBe(false);
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('a download cancelled midway stops at once, not retryable, and leaves neither the file nor a part file', async () => {
+    await s3.putFile('episodes/c1/cancel-get.mp4', file, { contentType: 'video/mp4' });
+    fake.stall.add('episodes/c1/cancel-get.mp4');
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const started = Date.now();
+    const out = join(dir, 'cancel-get.mp4');
+    await expect(s3.getToFile('episodes/c1/cancel-get.mp4', out, { signal: stop.signal })).rejects.toMatchObject({ name: 'ProviderError', retryable: false, message: '[s3] GET episodes/c1/cancel-get.mp4: cancelled' });
+    // Well before the idle timeout (2 s) would have cut it off.
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(existsSync(out)).toBe(false);
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('an upload cancelled midway stops at once, not retryable', async () => {
+    fake.stall.add('episodes/c1/cancel-put.mp4');
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const started = Date.now();
+    await expect(s3.putFile('episodes/c1/cancel-put.mp4', file, { contentType: 'video/mp4', signal: stop.signal })).rejects.toMatchObject({ name: 'ProviderError', retryable: false, message: '[s3] PUT episodes/c1/cancel-put.mp4: cancelled' });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('a refused upload is a ProviderError with the status; a file that is not there fails before any request', async () => {
+    fake.refuse.add('episodes/c1/denied.mp4');
+    await expect(s3.putFile('episodes/c1/denied.mp4', file, { contentType: 'video/mp4' })).rejects.toMatchObject({ name: 'ProviderError', status: 403, retryable: false, message: expect.stringContaining('HTTP 403 AccessDenied') });
+    const before = fake.puts.length;
+    await expect(s3.putFile('episodes/c1/none.mp4', join(dir, 'nope.mp4'), { contentType: 'video/mp4' })).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(fake.puts.length).toBe(before);
+  });
+
+  it('an empty file round-trips', async () => {
+    const empty = join(dir, 'empty.vtt');
+    await writeFile(empty, '');
+    expect(await s3.putFile('episodes/c1/empty.vtt', empty, { contentType: 'text/vtt' })).toMatchObject({ size: 0 });
+    expect(fake.puts.at(-1)!.headers['content-length']).toBe('0');
+    expect(await s3.getToFile('episodes/c1/empty.vtt', join(dir, 'empty-back.vtt'))).toMatchObject({ size: 0, contentType: 'text/vtt' });
+    expect((await readFile(join(dir, 'empty-back.vtt'))).length).toBe(0);
+  });
+});
+
+describe('the S3 provider against a local endpoint that checks every signature', () => {
+  const KEYS = { region: 'auto', accessKeyId: 'AKID', secretAccessKey: 'SECRET', date: new Date('2026-10-05T12:00:00Z') };
+  let fake: Awaited<ReturnType<typeof startFakeS3>>;
+  let s3: S3StorageProvider;
+  beforeAll(async () => {
+    fake = await startFakeS3(KEYS);
+    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000 });
+  });
+  afterAll(async () => {
+    await fake?.close();
+  });
+
+  // The same contract as the MOCK: the streamed transfers included.
+  runStorageContract('s3', () => s3);
 });

@@ -6,10 +6,13 @@ import { ProjectService } from '@docengine/pipeline';
 import { createProviders, type StorageProvider } from '@docengine/providers';
 import { parseEnv, providerSelection, providerSettings } from './env.ts';
 import { seedDemoProject } from './demo.ts';
+import { logEpisodeMediaSelfTest } from './media-selftest.ts';
 
 /**
  * `pnpm db:seed` (dev) / `node apps/api/dist/seed.js` (Railway pre-deploy).
- * Only needs DATABASE_URL. Safe to run on every deploy.
+ * Only needs DATABASE_URL. Safe to run on every deploy. Then the episode
+ * media self-test on this image's ffmpeg, logged only (it never fails the
+ * deploy).
  */
 async function main() {
   for (const f of ['.env', '../../.env']) {
@@ -41,6 +44,7 @@ async function main() {
   } finally {
     await db.$disconnect();
   }
+  await logEpisodeMediaSelfTest();
 }
 
 /**

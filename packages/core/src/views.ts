@@ -505,8 +505,9 @@ export interface HealthView {
   /**
    * Connectivity, checked at startup without spending anything (the HTTP
    * status stays tied to the database). Storage writes, reads back and
-   * deletes a tiny object; the voice provider looks up the configured voice
-   * and model. 'mock': nothing real to check.
+   * deletes a tiny object, then streams a few KB up and back (the streamed
+   * upload and download the episode files use); the voice provider looks up
+   * the configured voice and model. 'mock': nothing real to check.
    */
   storage: 'ok' | 'error' | 'mock';
   voice: 'ok' | 'error' | 'mock';

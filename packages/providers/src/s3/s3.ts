@@ -1,5 +1,9 @@
-import { createHash, createHmac } from 'node:crypto';
-import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject } from '../storage.ts';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type TransferOptions } from '../storage.ts';
 import { ProviderError, type ProviderInfo } from '../types.ts';
 
 /**
@@ -27,6 +31,8 @@ export interface S3Options {
 }
 
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+/** The payload hash of a streamed body: not hashed, so the file is read once (presigned URLs use it too). */
+const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD';
 
 const sha256hex = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
 const hmac = (key: Uint8Array | string, data: string) => createHmac('sha256', key).update(data, 'utf8').digest();
@@ -98,9 +104,28 @@ export function presignUrl(input: Omit<SigV4Input, 'payloadHash' | 'headers'> & 
     'X-Amz-Expires': String(input.expiresInSec),
     'X-Amz-SignedHeaders': 'host',
   };
-  const s = signature({ ...input, payloadHash: 'UNSIGNED-PAYLOAD' }, { host: input.host }, query);
+  const s = signature({ ...input, payloadHash: UNSIGNED_PAYLOAD }, { host: input.host }, query);
   return `${input.protocol}//${input.host}${input.path}?${canonicalQuery(query)}&X-Amz-Signature=${s.signature}`;
 }
+
+/**
+ * Aborts a streamed transfer once no bytes have moved for `ms`; call `touch`
+ * on every chunk. A whole-request timeout would cut off a large file that is
+ * still moving.
+ */
+function idleTimeout(ms: number) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const touch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new DOMException(`no data moved for ${ms} ms`, 'TimeoutError')), ms);
+  };
+  touch();
+  return { signal: controller.signal, touch, stop: () => clearTimeout(timer) };
+}
+
+/** A transfer the caller cancelled: not retryable, whatever broke off underneath. */
+const cancelled = (what: string, cause: unknown) => new ProviderError('s3', `${what}: cancelled`, false, { cause });
 
 const decodeXml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const tag = (xml: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
@@ -126,10 +151,32 @@ export class S3StorageProvider implements StorageProvider {
     return { host: `${this.opts.bucket}.${this.endpoint.host}`, path: `/${encoded}` };
   }
 
-  private async send(method: string, key: string | null, opts: { query?: Record<string, string>; body?: Uint8Array; headers?: Record<string, string> } = {}): Promise<Response> {
+  private get timeoutMs(): number {
+    return this.opts.timeoutMs ?? 60_000;
+  }
+
+  /**
+   * One signed request. A `stream` body is sent as it is read, with its length
+   * in a signed content-length and the payload hash UNSIGNED-PAYLOAD (S3
+   * accepts that over HTTPS), so it is never hashed or held in memory.
+   */
+  private async send(
+    method: string,
+    key: string | null,
+    opts: {
+      query?: Record<string, string>;
+      body?: Uint8Array;
+      stream?: { body: AsyncIterable<Uint8Array>; length: number };
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      /** The caller's own signal (inside `signal`): its abort is a cancellation, not a failure. */
+      cancel?: AbortSignal;
+    } = {},
+  ): Promise<Response> {
     const { host, path } = this.target(key);
-    const payloadHash = opts.body ? sha256hex(opts.body) : EMPTY_SHA256;
-    const headers = signHeaders({ method, host, path, query: opts.query ?? {}, headers: opts.headers ?? {}, payloadHash, region: this.opts.region, accessKeyId: this.opts.accessKeyId, secretAccessKey: this.opts.secretAccessKey, date: this.now() });
+    const payloadHash = opts.stream ? UNSIGNED_PAYLOAD : opts.body ? sha256hex(opts.body) : EMPTY_SHA256;
+    const signed = opts.stream ? { ...opts.headers, 'content-length': String(opts.stream.length) } : (opts.headers ?? {});
+    const headers = signHeaders({ method, host, path, query: opts.query ?? {}, headers: signed, payloadHash, region: this.opts.region, accessKeyId: this.opts.accessKeyId, secretAccessKey: this.opts.secretAccessKey, date: this.now() });
     const qs = opts.query && Object.keys(opts.query).length ? `?${canonicalQuery(opts.query)}` : '';
     delete headers.host;
     try {
@@ -137,9 +184,13 @@ export class S3StorageProvider implements StorageProvider {
         method,
         headers,
         ...(opts.body ? { body: opts.body } : {}),
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 60_000),
+        // Unless redirects are refused, fetch clones the request first, teeing a streamed body
+        // into a copy nobody reads: the whole file would end up in memory.
+        ...(opts.stream ? { body: opts.stream.body, duplex: 'half' as const, redirect: 'error' as const } : {}),
+        signal: opts.signal ?? AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (opts.cancel?.aborted) throw cancelled(`${method} ${key ?? '(bucket)'}`, err);
       throw new ProviderError('s3', `${method} ${key ?? '(bucket)'}: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err });
     }
   }
@@ -168,6 +219,89 @@ export class S3StorageProvider implements StorageProvider {
     const res = await this.send('PUT', key, { body: bytes, headers: { 'content-type': opts.contentType, ...meta } });
     if (!res.ok) await this.fail(res, `PUT ${key}`);
     return { key, size: bytes.byteLength, contentType: opts.contentType, ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}) };
+  }
+
+  /** One streamed PUT of the file: content-length from `stat`, the bytes read once as they are sent. */
+  async putFile(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
+    assertValidKey(key);
+    if (opts.signal?.aborted) throw cancelled(`PUT ${key}`, opts.signal.reason);
+    const { size } = await stat(path);
+    const meta: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.metadata ?? {})) meta[`x-amz-meta-${k.toLowerCase()}`] = v;
+    const idle = idleTimeout(this.timeoutMs);
+    const file = createReadStream(path);
+    async function* body() {
+      for await (const chunk of file) {
+        idle.touch();
+        yield chunk as Uint8Array;
+      }
+    }
+    try {
+      const signal = opts.signal ? AbortSignal.any([opts.signal, idle.signal]) : idle.signal;
+      const res = await this.send('PUT', key, { stream: { body: body(), length: size }, headers: { 'content-type': opts.contentType, ...meta }, signal, ...(opts.signal ? { cancel: opts.signal } : {}) });
+      if (!res.ok) await this.fail(res, `PUT ${key}`);
+      return { key, size, contentType: opts.contentType, ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}) };
+    } finally {
+      idle.stop();
+      file.destroy();
+    }
+  }
+
+  /**
+   * One streamed GET piped to `path`. The bytes go to a temporary file beside
+   * it, renamed into place only when complete; a failure removes it.
+   */
+  async getToFile(key: string, path: string, opts: TransferOptions = {}): Promise<StoredObject> {
+    assertValidKey(key);
+    if (opts.signal?.aborted) throw cancelled(`GET ${key}`, opts.signal.reason);
+    const idle = idleTimeout(this.timeoutMs);
+    const part = `${path}.part-${randomUUID().slice(0, 8)}`;
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      const signal = opts.signal ? AbortSignal.any([opts.signal, idle.signal]) : idle.signal;
+      const res = await this.send('GET', key, { signal, ...(opts.signal ? { cancel: opts.signal } : {}) });
+      if (!res.ok) await this.fail(res, `GET ${key}`);
+      let size = 0;
+      let readFailed = false;
+      async function* counted(source: AsyncIterable<Uint8Array>) {
+        try {
+          for await (const chunk of source) {
+            idle.touch();
+            size += chunk.byteLength;
+            yield chunk;
+          }
+        } catch (err) {
+          readFailed = true;
+          throw err;
+        }
+      }
+      try {
+        const source: AsyncIterable<Uint8Array> = res.body ?? (async function* () {})();
+        await pipeline(source, counted, createWriteStream(part));
+        const length = res.headers.get('content-length');
+        if (length !== null && !res.headers.get('content-encoding') && Number(length) !== size) {
+          readFailed = true;
+          throw new Error(`the body ended after ${size} of ${length} bytes`);
+        }
+        await rename(part, path);
+      } catch (err) {
+        await rm(part, { force: true });
+        if (opts.signal?.aborted) throw cancelled(`GET ${key}`, err);
+        // A local write failure (a full disk) is not the storage's: it surfaces as it is.
+        if (!readFailed) throw err;
+        throw new ProviderError('s3', `GET ${key}: HTTP ${res.status}, then reading the response failed: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err, status: res.status });
+      }
+      const modified = res.headers.get('last-modified');
+      return {
+        key,
+        size,
+        contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+        ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}),
+        ...(modified ? { lastModified: new Date(modified) } : {}),
+      };
+    } finally {
+      idle.stop();
+    }
   }
 
   async get(key: string): Promise<Uint8Array> {
