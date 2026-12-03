@@ -1,8 +1,11 @@
-import type { ProjectDetailView } from '@docengine/core';
+import { pinProjectGuide } from '@docengine/channel';
+import { historyEconomicsGuide, type ProjectDetailView } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { FakeScriptAI } from '@docengine/script/testing';
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { buildApp } from '../app.ts';
 import { createContainer } from '../container.ts';
@@ -42,6 +45,51 @@ describe('POST /api/projects/:id/jobs', () => {
       const res = await app.inject({ method: 'POST', url: `/api/projects/${p.id}/jobs`, payload: { type: 'VOICE' } });
       expect(res.statusCode).toBe(409);
       expect(res.json().message).not.toMatch(/voice\/runs/);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+});
+
+describe('POST /api/projects', () => {
+  const target = async (id: string) => {
+    const p = await db.project.findUniqueOrThrow({ where: { id }, select: { targetMinutesMin: true, targetMinutesMax: true, targetMinutesExplicit: true } });
+    return [p.targetMinutesMin, p.targetMinutesMax, p.targetMinutesExplicit] as const;
+  };
+
+  it('gives a project a target of its own only when the request names minutes: without, it follows its channel format', async () => {
+    const { c, app } = await start(false);
+    try {
+      const create = async (payload: object) => {
+        const res = await app.inject({ method: 'POST', url: '/api/projects', payload });
+        expect(res.statusCode).toBe(201);
+        return res.json<ProjectDetailView>();
+      };
+      const follows = await create(tulipInput);
+      // The defaults, named in the request: a target of its own all the same.
+      const own = await create({ ...tulipInput, targetMinutesMin: 10, targetMinutesMax: 15 });
+      const half = await create({ ...tulipInput, targetMinutesMax: 12 });
+      expect(await target(follows.id)).toEqual([10, 15, false]);
+      expect(await target(own.id)).toEqual([10, 15, true]);
+      expect(await target(half.id)).toEqual([10, 12, true]);
+
+      // Bound to Say What?, whose stories run 4–7 minutes: only the project without minutes of its own follows its format.
+      const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+      const json = (v: unknown) => v as Prisma.InputJsonValue;
+      const channel = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?' } });
+      await db.channelStyleGuide.create({ data: { channelId: channel.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'CURIOSITY_DOCUMENTARY', profile: json(SAY_WHAT_PROFILE_V1) } });
+      for (const p of [follows, own, half]) {
+        await db.project.update({ where: { id: p.id }, data: { channelId: channel.id } });
+        await pinProjectGuide(db, p.id);
+      }
+      expect(await target(follows.id)).toEqual([4, 7, false]);
+      expect(await target(own.id)).toEqual([10, 15, true]);
+      expect(await target(half.id)).toEqual([10, 12, true]);
+
+      // Minutes out of order are refused, as before.
+      const bad = await app.inject({ method: 'POST', url: '/api/projects', payload: { ...tulipInput, targetMinutesMin: 20, targetMinutesMax: 5 } });
+      expect(bad.statusCode).toBe(400);
     } finally {
       await app.close();
       await c.close();

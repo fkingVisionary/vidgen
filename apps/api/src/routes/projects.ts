@@ -26,8 +26,13 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.get('/api/projects', async () => listProjects(c.db));
 
   app.post('/api/projects', async (req, reply) => {
-    const input = CreateProjectInput.parse(req.body ?? {});
-    const project = await c.projects.createProject(input, actorOf(req));
+    const body = req.body ?? {};
+    const input = CreateProjectInput.parse(body);
+    // A target of the project's own only when the request names one: the parsed input always has minutes (the
+    // defaults). Without one, the project follows its channel format's minutes while it is in a channel.
+    const named = (key: 'targetMinutesMin' | 'targetMinutesMax') => (body as Record<string, unknown>)[key] !== undefined;
+    const { targetMinutesMin: _min, targetMinutesMax: _max, ...unset } = input;
+    const project = await c.projects.createProject(named('targetMinutesMin') || named('targetMinutesMax') ? input : unset, actorOf(req));
     return reply.code(201).send(await detail(project.id));
   });
 
