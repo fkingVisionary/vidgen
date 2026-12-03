@@ -50,14 +50,23 @@ const K_STAGES = [
 ] as const;
 
 /**
- * Streams interleaved stereo float samples (48 kHz) into K-weighted 100 ms
- * block energies (mean square summed over the two channels).
+ * Streams interleaved stereo float samples (48 kHz) into K-weighted block
+ * energies (mean square summed over the two channels): 100 ms blocks by
+ * default; the presenter's lip-sync meters one block per video frame
+ * (MOUTH_RULE.blockSamples).
  */
 export class BlockMeter {
   private readonly state = new Float64Array(2 * K_STAGES.length * 2);
   private readonly sums = [0, 0];
   private inBlock = 0;
   private readonly blocks: number[] = [];
+
+  private readonly blockSamples: number;
+
+  constructor(blockSamples: number = BLOCK_SAMPLES) {
+    if (!Number.isInteger(blockSamples) || blockSamples < 1) throw new Error(`A block is a whole number of samples (got ${blockSamples})`);
+    this.blockSamples = blockSamples;
+  }
 
   push(samples: Float32Array): void {
     for (let i = 0; i + 1 < samples.length; i += 2) {
@@ -74,12 +83,12 @@ export class BlockMeter {
         }
         this.sums[ch]! += x * x;
       }
-      if (++this.inBlock === BLOCK_SAMPLES) this.flush();
+      if (++this.inBlock === this.blockSamples) this.flush();
     }
   }
 
   private flush() {
-    this.blocks.push((this.sums[0]! + this.sums[1]!) / BLOCK_SAMPLES);
+    this.blocks.push((this.sums[0]! + this.sums[1]!) / this.blockSamples);
     this.sums[0] = 0;
     this.sums[1] = 0;
     this.inBlock = 0;
