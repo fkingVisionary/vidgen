@@ -58,7 +58,9 @@ import {
   outsideNatural,
   overrideProblems,
   plansEstimate,
+  noOwnVoiceLabel,
   productionMode,
+  productionModeWord,
   profileLabel,
   profileNameFor,
   pruneOverrides,
@@ -844,7 +846,7 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
           <span className="block text-xs text-stone-500">Narrate with</span>
           <select value={chosen ? familyId : ''} onChange={(e) => setFamilyId(e.target.value)} aria-label="Profile" className="mt-1 w-full max-w-full rounded-md border border-stone-300 px-2 py-1 sm:w-auto">
             <option value="">
-              Production profile ({named} — {production.mode === 'FOLLOW' ? 'follows' : production.mode === 'PIN' ? 'pinned' : 'library default'})
+              Production profile ({named} — {productionModeWord(production)})
             </option>
             {others.map((f) => (
               <option key={f.id} value={f.id}>
@@ -1298,15 +1300,20 @@ function ProductionCard({ view: v }: { view: VoiceView }) {
 
 /**
  * Choose the production profile — a saved profile following its current
- * version or pinned to one, or the library default — and the project's
- * overrides. Saved at the revision shown: a change made in another tab
- * since is refused, and the form stays as it was until Reload reads the
- * project's choice again. Editing the profile itself is the library's.
+ * version or pinned to one, or none of the project's own: its channel's
+ * voice (in a channel), else the library default — and the project's
+ * overrides. Following the channel saves no profile of the project's, so a
+ * change of the channel's voice reaches the project. Saved at the revision
+ * shown: a change made in another tab since is refused, and the form stays
+ * as it was until Reload reads the project's choice again. Editing the
+ * profile itself is the library's.
  */
 function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: string }) {
   const p = v.production;
   const queryClient = useQueryClient();
-  const [familyId, setFamilyId] = useState(p.mode === 'DEFAULT' ? '' : (p.family?.id ?? ''));
+  // The project's own choice (FOLLOW, PIN); the channel's voice and the library default are no choice of the project's.
+  const own = p.mode === 'FOLLOW' || p.mode === 'PIN';
+  const [familyId, setFamilyId] = useState(own ? (p.family?.id ?? '') : '');
   const [pin, setPin] = useState(p.mode === 'PIN');
   const [versionId, setVersionId] = useState(p.mode === 'PIN' ? (p.profile?.id ?? '') : '');
   const [overrides, setOverrides] = useState<EditedOverrides>(p.overrides);
@@ -1318,14 +1325,13 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
   const history = useQuery({ queryKey: ['voice-profile', familyId], queryFn: () => api.voiceProfile(familyId), enabled: !!familyId && pin });
   const family = families.find((f) => f.id === familyId) ?? null;
   const libraryDefault = v.library.find((f) => f.isDefault) ?? null;
-  const version: VoiceProfileView | null = familyId
-    ? pin
-      ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null))
-      : (family?.current ?? null)
-    : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
+  // No voice of the project's own: the channel's voice (its current version), else — where the channel allows it — the library default.
+  const channelFamily = p.channel?.family ? (v.library.find((f) => f.id === p.channel!.family!.id)?.current ?? (p.mode === 'CHANNEL' ? p.profile : null)) : null;
+  const followed = p.channel?.family ? channelFamily : p.channel?.requireExplicit ? null : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
+  const version: VoiceProfileView | null = familyId ? (pin ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null)) : (family?.current ?? null)) : followed;
   const base = version ? versionEffective(version) : null;
   const next = { familyId: familyId || null, versionId: familyId && pin ? versionId || null : null };
-  const unchanged = next.familyId === (p.mode === 'DEFAULT' ? null : (p.family?.id ?? null)) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameOverrides(overrides, p.overrides);
+  const unchanged = next.familyId === (own ? (p.family?.id ?? null) : null) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameOverrides(overrides, p.overrides);
   const problems = overrideProblems(overrides, v.provider.settings, 'PROJECT');
   const reload = () => {
     for (const key of ['voice', 'voice-profiles', 'voice-profile']) void queryClient.invalidateQueries({ queryKey: [key] });
@@ -1346,7 +1352,7 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
             aria-label="Production profile"
             className="mt-1 w-full rounded-md border border-stone-300 px-2 py-1"
           >
-            <option value="">The library default{libraryDefault?.current ? ` (${libraryDefault.name} v${libraryDefault.current.version})` : ''}</option>
+            <option value="">{noOwnVoiceLabel(p.channel, libraryDefault?.current ? { name: libraryDefault.name, version: libraryDefault.current.version } : null)}</option>
             {families.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
@@ -1381,7 +1387,19 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
       </div>
       <h3 className="mt-4 text-sm font-medium text-stone-800">Project overrides</h3>
       <p className="text-xs text-stone-500">Overrides apply to this project's new runs only; the saved profile is unchanged.</p>
-      <div className="mt-2">{base ? <OverridesEditor base={base} value={overrides} onChange={setOverrides} settings={v.provider.settings} scope="PROJECT" fields={PROJECT_FIELDS} /> : <p className="text-xs text-stone-500">{pin ? 'Choose the version to pin.' : 'There is no profile to override yet: the house profile is made at the first plan.'}</p>}</div>
+      <div className="mt-2">
+        {base ? (
+          <OverridesEditor base={base} value={overrides} onChange={setOverrides} settings={v.provider.settings} scope="PROJECT" fields={PROJECT_FIELDS} />
+        ) : (
+          <p className="text-xs text-stone-500">
+            {familyId && pin
+              ? 'Choose the version to pin.'
+              : !familyId && p.channel && !p.channel.family && p.channel.requireExplicit
+                ? `${p.channel.name} has no voice yet: set the channel's voice, or choose a saved profile for this project.`
+                : 'There is no profile to override yet: the house profile is made at the first plan.'}
+          </p>
+        )}
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button disabled={save.isPending || unchanged || !!problems.length || (!!familyId && pin && !versionId)} onClick={() => save.mutate()} className={`${button} bg-stone-900 text-white hover:bg-stone-800`}>
           Save the production profile

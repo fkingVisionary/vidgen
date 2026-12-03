@@ -903,7 +903,7 @@ export const VoiceSelectionInput = z
   .object({
     /** The language version (default: the master language). */
     language: z.string().trim().min(2).max(10).optional(),
-    /** Null: the library default. */
+    /** Null: no voice of the project's own — its channel's voice, else the library default. */
     familyId: z.uuid().nullable(),
     /** Pinned to this version of the family (null or absent: follow its current version). */
     versionId: z.uuid().nullable().optional(),

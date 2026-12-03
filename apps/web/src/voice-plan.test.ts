@@ -33,7 +33,9 @@ import {
   overrideProblems,
   parseDirections,
   plansEstimate,
+  noOwnVoiceLabel,
   productionMode,
+  productionModeWord,
   productionRefusal,
   profileLabel,
   pruneOverrides,
@@ -334,6 +336,19 @@ describe('the production profile', () => {
 
   it("says when it is the channel's voice (the project chose none)", () => {
     expect(productionMode({ mode: 'CHANNEL', profile, newer: null })).toBe("the channel's voice (follows its current version)");
+    expect(productionMode({ mode: 'CHANNEL', profile, newer: null, channel: { name: 'Say What?', family: { id: 'f', name: 'Say What narrator' }, requireExplicit: true } })).toBe("Say What?'s voice (follows its current version)");
+    expect(['FOLLOW', 'PIN', 'DEFAULT'].map((mode) => productionModeWord({ mode: mode as 'FOLLOW' | 'PIN' | 'DEFAULT' }))).toEqual(['follows', 'pinned', 'library default']);
+    // The channel's voice is never called the library default.
+    expect(productionModeWord({ mode: 'CHANNEL', channel: { name: 'Say What?', family: { id: 'f', name: 'Say What narrator' }, requireExplicit: true } })).toBe("Say What?'s voice");
+  });
+
+  it('offers no voice of the project’s own as following the channel, in a channel; as the library default, out of one', () => {
+    const house = { name: 'House narrator', version: 3 };
+    expect(noOwnVoiceLabel(null, house)).toBe('The library default (House narrator v3)');
+    expect(noOwnVoiceLabel(null, null)).toBe('The library default');
+    expect(noOwnVoiceLabel({ name: 'Say What?', family: { id: 'f', name: 'Say What narrator' }, requireExplicit: true }, house)).toBe("Follow Say What?'s voice (Say What narrator, its current version)");
+    expect(noOwnVoiceLabel({ name: 'Say What?', family: null, requireExplicit: true }, house)).toBe("Follow Say What?'s voice (none set yet: no run until the channel has one)");
+    expect(noOwnVoiceLabel({ name: 'History & Economics', family: null, requireExplicit: false }, house)).toBe("Follow History & Economics's voice (none set: the library default (House narrator v3))");
   });
 
   it('is refused for a run’s chunks with its reason: a problem, another language or another output format', () => {

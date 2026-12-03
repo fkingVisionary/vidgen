@@ -103,11 +103,19 @@ describe("a channel's voice", () => {
     // The autopilot's call (the channel's current version, named): the same version.
     const autopilot = await s.service.plan(projectId, { scope: { kind: 'FULL' }, profileId: narrator.versionId }, 'autopilot');
     expect(autopilot.profile.id).toBe(narrator.versionId);
-    // The production view says so.
-    expect(await loadProduction({ db, providers: s.providers }, await db.project.findUniqueOrThrow({ where: { id: projectId } }))).toMatchObject({ mode: 'CHANNEL', family: { id: narrator.familyId }, problem: null });
+    // The production view says so, and names the channel's voice (never "the library default").
+    expect(await loadProduction({ db, providers: s.providers }, await db.project.findUniqueOrThrow({ where: { id: projectId } }))).toMatchObject({
+      mode: 'CHANNEL',
+      family: { id: narrator.familyId },
+      problem: null,
+      channel: { name: 'History & Economics', family: { id: narrator.familyId, name: 'Channel narrator' }, requireExplicit: false },
+    });
+    // Following the channel, with overrides of the project's: no profile of the project's is saved, so it is still the channel's voice.
+    await s.service.setSelection(projectId, { familyId: null, overrides: { strategy: 'PLAIN' }, revision: 0 }, 'editor');
+    expect(await production(projectId)).toMatchObject({ mode: 'CHANNEL', family: { id: narrator.familyId }, revision: 1, overrides: { strategy: 'PLAIN' } });
 
     // The project's own choice comes first.
-    await s.service.setSelection(projectId, { familyId: own.familyId, revision: 0 }, 'editor');
+    await s.service.setSelection(projectId, { familyId: own.familyId, revision: 1 }, 'editor');
     expect(await production(projectId)).toMatchObject({ mode: 'FOLLOW', family: { id: own.familyId } });
   });
 
@@ -129,7 +137,7 @@ describe("a channel's voice", () => {
     expect(err).toBeInstanceOf(ConflictError);
     expect((err as Error).message).toMatch(reason);
     expect(await db.voiceRun.count({ where: { projectId } })).toBe(0);
-    expect((await loadProduction({ db, providers: s.providers }, await db.project.findUniqueOrThrow({ where: { id: projectId } })))?.problem).toMatch(reason);
+    expect(await loadProduction({ db, providers: s.providers }, await db.project.findUniqueOrThrow({ where: { id: projectId } }))).toMatchObject({ problem: expect.stringMatching(reason), channel: { name: 'Say What?', family: null, requireExplicit: true } });
 
     // A voice of another family, named for the run, is a person's choice: not blocked.
     expect((await s.service.plan(projectId, { scope: AUDITION, profileId: narrator.versionId })).blocked).toBeNull();
