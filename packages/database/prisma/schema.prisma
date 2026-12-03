@@ -2808,6 +2808,8 @@ model ChannelIdea {
   band             String?
   /// The channel's hard failures the agent flagged for it (their texts): any one rejects it.
   hardFailures     Json       @default("[]") @map("hard_failures")
+  /// The channel guide version whose commissioning scored and banded it (null: pitched before it was kept).
+  guideVersion     Int?       @map("guide_version")
   targetMinutesMin Int        @map("target_minutes_min")
   targetMinutesMax Int        @map("target_minutes_max")
   decidedBy        String?    @map("decided_by")

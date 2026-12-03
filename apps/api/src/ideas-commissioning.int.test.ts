@@ -103,6 +103,30 @@ describe("commissioning from the channel's profile", () => {
     await generate(s, 'say-what', 2);
     expect(s.ai.ideasPrompts[1]).toMatch(/IDEAS THE CHANNEL'S COMMISSIONING REJECTED[\s\S]*- The Emu War — Rejected by the channel's commissioning: it scored 5\.50/);
     expect((await s.call('GET', '/api/ideas?channel=say-what&status=REJECTED')).json<IdeaView[]>().map((i) => i.title).sort()).toEqual(['The Emu War', 'The Hollow Earth Expedition']);
+    // Each idea keeps the guide version whose commissioning banded it.
+    expect(by('The Emu War').guideVersion).toBe(1);
+  });
+
+  it('a hard failure number the channel does not list is dropped (the batch is not lost); the bar compares the unrounded score', async () => {
+    const s = await start();
+    expect((await s.call('POST', '/api/channels', { slug: 'say-what', name: 'Say What?', guide: { ...historyEconomicsGuide('2026-12-01T00:00:00.000Z'), profile: SAY_WHAT_PROFILE } })).statusCode).toBe(201);
+    s.ai.ideaBatches.push([
+      // Hard failure 3 of 1 listed: dropped, and the idea is banded by its score.
+      { title: 'The Man Who Sued God', scores: { surprise: 9, sourcing: 8 }, hardFailures: [3, 1] },
+      { title: 'The Great Molasses Flood', scores: { surprise: 9, sourcing: 7 }, hardFailures: [7] },
+      // 7.995 shows as 8.00, under a strong bar of 8: REVIEW, not STRONG.
+      { title: 'The Town That Banned Dying', scores: { surprise: 7.99, sourcing: 8 } },
+      // 5.995 shows as 6.00, under the review bar of 6: rejected, and the reason says 5.9950.
+      { title: 'The Emu War', scores: { surprise: 5.99, sourcing: 6 } },
+    ]);
+    const batch = await generate(s, 'say-what', 4);
+    expect(batch).toMatchObject({ status: 'SUCCEEDED', pitched: 2, rejected: 2 });
+    const ideas = (await s.call('GET', '/api/ideas?channel=say-what')).json<IdeaView[]>();
+    const by = (t: string) => ideas.find((i) => i.title === t)!;
+    expect(by('The Man Who Sued God')).toMatchObject({ status: 'REJECTED', hardFailures: ['The story is a known hoax or urban legend'] });
+    expect(by('The Great Molasses Flood')).toMatchObject({ status: 'PITCHED', band: 'STRONG', hardFailures: [] });
+    expect(by('The Town That Banned Dying')).toMatchObject({ status: 'PITCHED', band: 'REVIEW', score: 8 });
+    expect(by('The Emu War')).toMatchObject({ status: 'REJECTED', band: 'REJECT', score: 6, reason: "Rejected by the channel's commissioning: it scored 5.9950, under the review bar of 6" });
   });
 
   it('History & Economics: no bar and no hard failure, so every idea waits for the person as before', async () => {

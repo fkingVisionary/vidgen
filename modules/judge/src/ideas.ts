@@ -78,6 +78,13 @@ export type CommissionedIdea = Omit<IdeasOutput['ideas'][number], 'scores'> & { 
 const DEFAULT_CRITERIA_KEYS = Object.keys(IdeaScores.shape);
 
 /**
+ * The numbers of the hard failures that apply. The model is told 1..n, at most n of them (its schema says so), but
+ * structured outputs do not hold it to a range: a number outside it is accepted here and dropped in code with a
+ * warning (flaggedHardFailures), never failing the whole paid batch.
+ */
+const hardFailureNumbers = (n: number) => z.array(z.number().int().meta({ minimum: 1, maximum: n })).meta({ maxItems: n });
+
+/**
  * What the Ideas agent answers for a channel's commissioning: one score per criterion key, and (when the channel
  * lists hard failures) the numbers of those that apply. The default criteria with no hard failure: IdeasOutput itself.
  */
@@ -87,13 +94,28 @@ export function ideasOutputFor(c: Pick<CommissioningProfile, 'criteria' | 'hardF
   if (defaults && !c.hardFailures.length) return IdeasOutput;
   const scores = defaults ? IdeaScores : z.object(Object.fromEntries(keys.map((k) => [k, z.number().min(0).max(10)])));
   const n = c.hardFailures.length;
-  const idea = IdeaOutput.extend({ scores, ...(n ? { hardFailures: z.array(z.number().int().min(1).max(n)).max(n) } : {}) });
+  const idea = IdeaOutput.extend({ scores, ...(n ? { hardFailures: hardFailureNumbers(n) } : {}) });
   return z.object({ ideas: z.array(idea).min(1).max(12) }).strict() as unknown as z.ZodType<{ ideas: CommissionedIdea[] }>;
 }
 
-/** The weighted score of an idea (0–10, two decimals), weighed in code from its criterion scores. */
+/** The hard failures an idea's numbers name (each once, in the channel's order of numbers given), and the numbers that name none. */
+export function flaggedHardFailures(numbers: readonly number[], listed: readonly string[]): { flagged: string[]; dropped: number[] } {
+  const unique = [...new Set(numbers)];
+  const dropped = unique.filter((n) => !Number.isInteger(n) || n < 1 || n > listed.length);
+  return { flagged: unique.filter((n) => !dropped.includes(n)).map((n) => listed[n - 1]!), dropped };
+}
+
+/** The weighted score of an idea (0–10, two decimals), weighed in code from its criterion scores: what is stored and shown. */
 export function commissionScore(scores: Readonly<Record<string, number>>, criteria: readonly Pick<CommissioningCriterion, 'key' | 'weight'>[]): number {
   return Math.round(criteria.reduce((sum, c) => sum + (scores[c.key] ?? 0) * c.weight, 0) * 100) / 100;
+}
+
+/**
+ * The weighted score unrounded, as the bands compare it: rounding to two decimals first would lift 7.495 to a bar of
+ * 7.5. Only float noise is removed (to 1e-9), so weights of 0.2 + 0.2 + … never put an 8 just under a bar of 8.
+ */
+export function commissionBandScore(scores: Readonly<Record<string, number>>, criteria: readonly Pick<CommissioningCriterion, 'key' | 'weight'>[]): number {
+  return Math.round(criteria.reduce((sum, c) => sum + (scores[c.key] ?? 0) * c.weight, 0) * 1e9) / 1e9;
 }
 
 /**
@@ -106,10 +128,14 @@ export function commissionBand(score: number, flagged: readonly string[], c: Pic
   return score >= c.strongAt ? 'STRONG' : score >= c.reviewAt ? 'REVIEW' : 'REJECT';
 }
 
-/** Why the commissioning rejected an idea (kept as its reason; the next batch learns from it). */
+/**
+ * Why the commissioning rejected an idea (kept as its reason; the next batch learns from it). The score is the one the
+ * band compared (commissionBandScore), shown to two decimals unless that would read as the bar itself (7.4999, not 7.50).
+ */
 export function rejectionReason(score: number, flagged: readonly string[], c: Pick<CommissioningProfile, 'reviewAt'>): string {
   if (flagged.length) return `Rejected by the channel's commissioning: ${flagged.length === 1 ? 'a hard failure applies' : `${flagged.length} hard failures apply`} — ${flagged.join('; ')}`.slice(0, 1000);
-  return `Rejected by the channel's commissioning: it scored ${score.toFixed(2)}, under the review bar of ${c.reviewAt}`;
+  const shown = c.reviewAt !== null && Number(score.toFixed(2)) >= c.reviewAt ? (Math.floor(score * 10_000) / 10_000).toFixed(4) : score.toFixed(2);
+  return `Rejected by the channel's commissioning: it scored ${shown}, under the review bar of ${c.reviewAt}`;
 }
 
 export interface IdeasDeps {
@@ -243,6 +269,7 @@ export function toIdeaView(row: ChannelIdea & { channel: { id: string; slug: str
     score: row.score,
     band: (IDEA_BANDS as readonly string[]).includes(row.band ?? '') ? (row.band as IdeaBand) : null,
     hardFailures: hardFailures.success ? hardFailures.data : [],
+    guideVersion: row.guideVersion ?? null,
     targetMinutesMin: row.targetMinutesMin,
     targetMinutesMax: row.targetMinutesMax,
     decidedBy: row.decidedBy,
@@ -351,8 +378,10 @@ export class IdeasService {
         for (const idea of fresh.slice(0, count)) {
           // Weighed in code; a flagged hard failure (by its number) or a score under the review bar rejects it.
           const score = commissionScore(idea.scores, commissioning.criteria);
-          const flagged = [...new Set(idea.hardFailures ?? [])].map((n) => commissioning.hardFailures[n - 1]).filter((h): h is string => !!h);
-          const band = commissionBand(score, flagged, commissioning);
+          const banded = commissionBandScore(idea.scores, commissioning.criteria);
+          const { flagged, dropped } = flaggedHardFailures(idea.hardFailures ?? [], commissioning.hardFailures);
+          if (dropped.length) this.logger.warn({ batchId, title: idea.title, dropped, listed: commissioning.hardFailures.length }, 'the Ideas agent flagged hard failures the channel does not list: dropped');
+          const band = commissionBand(banded, flagged, commissioning);
           if (band === 'REJECT') rejected++;
           await tx.channelIdea.create({
             data: {
@@ -370,9 +399,11 @@ export class IdeasService {
               score,
               band,
               hardFailures: flagged,
+              // The guide version whose commissioning scored and banded it.
+              guideVersion: config.guide?.version ?? null,
               targetMinutesMin: channel.targetMinutesMin,
               targetMinutesMax: channel.targetMinutesMax,
-              ...(band === 'REJECT' ? { status: 'REJECTED' as const, reason: rejectionReason(score, flagged, commissioning), decidedBy: COMMISSIONING_ACTOR, decidedAt: new Date() } : {}),
+              ...(band === 'REJECT' ? { status: 'REJECTED' as const, reason: rejectionReason(banded, flagged, commissioning), decidedBy: COMMISSIONING_ACTOR, decidedAt: new Date() } : {}),
             },
           });
         }

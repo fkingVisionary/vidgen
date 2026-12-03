@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { IDEAS_SAMPLE } from './fixtures/default-profile-samples.ts';
-import { commissionBand, commissionScore, ideasOutputFor, ideasPrompt, ideasSystemPrompt, rejectionReason, toIdeaView } from './ideas.ts';
+import { commissionBand, commissionBandScore, commissionScore, flaggedHardFailures, ideasOutputFor, ideasPrompt, ideasSystemPrompt, rejectionReason, toIdeaView } from './ideas.ts';
 import { criterionKeysIn } from './testing.ts';
 
 /**
@@ -68,6 +68,22 @@ describe('the commissioning band', () => {
     expect(rejectionReason(5.99, [], c)).toBe("Rejected by the channel's commissioning: it scored 5.99, under the review bar of 6");
   });
 
+  it('compares the unrounded score with the bar: 7.4951 shows as 7.50 and is still under a bar of 7.5', () => {
+    const near = { surprise: 7.48775, sourcing: 7.5, brevity: 7.5 };
+    expect(commissionScore(near, c.criteria)).toBe(7.5);
+    expect(commissionBandScore(near, c.criteria)).toBe(7.4951);
+    expect(commissionBand(commissionBandScore(near, c.criteria), [], c)).toBe('REVIEW');
+    // Under the review bar: the reason never reads as the bar itself.
+    const under = { surprise: 5.98775, sourcing: 6, brevity: 6 };
+    expect(commissionBand(commissionBandScore(under, c.criteria), [], c)).toBe('REJECT');
+    expect(rejectionReason(commissionBandScore(under, c.criteria), [], c)).toBe("Rejected by the channel's commissioning: it scored 5.9951, under the review bar of 6");
+    // Float noise never puts a score that reaches a bar under it: 8 on every criterion weighs 7.999999999999999 unrounded.
+    const tenths = [{ key: 'a', weight: 0.3 }, { key: 'b', weight: 0.6 }, { key: 'c', weight: 0.1 }];
+    expect(tenths.reduce((sum, x) => sum + 8 * x.weight, 0)).toBeLessThan(8);
+    expect(commissionBandScore({ a: 8, b: 8, c: 8 }, tenths)).toBe(8);
+    expect(commissionBand(commissionBandScore({ a: 8, b: 8, c: 8 }, tenths), [], { strongAt: 8, reviewAt: 6 })).toBe('STRONG');
+  });
+
   it('is REJECT whatever the score once a hard failure is flagged, with or without a bar', () => {
     expect(commissionBand(9.8, ['The story is a known hoax or urban legend'], c)).toBe('REJECT');
     expect(commissionBand(9.8, ['x'], { strongAt: null, reviewAt: null })).toBe('REJECT');
@@ -124,10 +140,14 @@ describe("the Ideas agent's instructions follow the channel's profile", () => {
     const idea = { title: 'The Man Who Sued God', hook: 'He filed the papers himself.', premise: 'A senator sues God to make a point about frivolous lawsuits, and the court has to answer.', angle: 'The law taken literally.', whyNow: null, thumbnail: 'A gavel and a cloud', evidenceNotes: 'Court records of the 2007 filing.', risks: [] };
     expect(schema.parse({ ideas: [{ ...idea, scores: { surprise: 9, sourcing: 8, brevity: 7 }, hardFailures: [2] }] }).ideas[0]!.hardFailures).toEqual([2]);
     expect(() => schema.parse({ ideas: [{ ...idea, scores: { interest: 9, evidence: 8, fit: 7, novelty: 6 }, hardFailures: [] }] })).toThrow();
-    expect(() => schema.parse({ ideas: [{ ...idea, scores: { surprise: 9, sourcing: 8, brevity: 7 }, hardFailures: [3] }] })).toThrow();
+    // A number the channel does not list (or one given twice) never fails the paid batch: it is dropped in code, with a warning.
+    expect(schema.parse({ ideas: [{ ...idea, scores: { surprise: 9, sourcing: 8, brevity: 7 }, hardFailures: [3, 2, 2] }] }).ideas[0]!.hardFailures).toEqual([3, 2, 2]);
+    expect(flaggedHardFailures([3, 2, 2, 0], c.hardFailures)).toEqual({ flagged: ['It mocks a victim of a real tragedy'], dropped: [3, 0] });
+    expect(flaggedHardFailures([2, 1], c.hardFailures)).toEqual({ flagged: ['It mocks a victim of a real tragedy', 'The story is a known hoax or urban legend'], dropped: [] });
     const props = (z.toJSONSchema(schema) as unknown as { properties: { ideas: { items: { properties: Record<string, { properties?: object }> } } } }).properties.ideas.items.properties;
     expect(Object.keys(props.scores!.properties!)).toEqual(['surprise', 'sourcing', 'brevity']);
-    expect(props.hardFailures).toBeDefined();
+    // The model is still told 1..n, at most n of them.
+    expect(props.hardFailures).toMatchObject({ type: 'array', maxItems: 2, items: { type: 'integer', minimum: 1, maximum: 2 } });
   });
 
   it('keeps the default four with hard failures listed, and asks for them', () => {
@@ -149,13 +169,15 @@ describe("the agent's brief learns from what the commissioning rejected", () => 
 
 describe('an idea as the dashboard sees it', () => {
   const row = (over: Partial<ChannelIdea>) =>
-    ({ id: 'i', channelId: 'c', batchId: null, status: 'PITCHED', title: 't', hook: 'h', premise: 'p', angle: 'a', whyNow: null, thumbnail: null, evidenceNotes: 'e', risks: [], scores: { interest: 7, evidence: 7, fit: 8, novelty: 6 }, score: 7.1, band: null, hardFailures: [], targetMinutesMin: 8, targetMinutesMax: 15, decidedBy: null, decidedAt: null, reason: null, projectId: null, createdAt: new Date(0), updatedAt: new Date(0), ...over }) as ChannelIdea;
+    ({ id: 'i', channelId: 'c', batchId: null, status: 'PITCHED', title: 't', hook: 'h', premise: 'p', angle: 'a', whyNow: null, thumbnail: null, evidenceNotes: 'e', risks: [], scores: { interest: 7, evidence: 7, fit: 8, novelty: 6 }, score: 7.1, band: null, hardFailures: [], guideVersion: null, targetMinutesMin: 8, targetMinutesMax: 15, decidedBy: null, decidedAt: null, reason: null, projectId: null, createdAt: new Date(0), updatedAt: new Date(0), ...over }) as ChannelIdea;
   const channel = { id: 'c', slug: 's', name: 'n' };
 
   it('carries its scores per criterion, its band and the hard failures flagged', () => {
     expect(toIdeaView({ ...row({}), channel })).toMatchObject({ scores: { interest: 7, evidence: 7, fit: 8, novelty: 6 }, band: null, hardFailures: [] });
     const rejected = toIdeaView({ ...row({ status: 'REJECTED', scores: { surprise: 9, sourcing: 3, brevity: 8 }, band: 'REJECT', hardFailures: ['The story is a known hoax or urban legend'], decidedBy: 'commissioning' }), channel });
     expect(rejected).toMatchObject({ status: 'REJECTED', scores: { surprise: 9, sourcing: 3, brevity: 8 }, band: 'REJECT', hardFailures: ['The story is a known hoax or urban legend'], decidedBy: 'commissioning' });
+    expect(toIdeaView({ ...row({ guideVersion: 3 }), channel }).guideVersion).toBe(3);
+    expect(toIdeaView({ ...row({}), channel }).guideVersion).toBeNull();
     expect(toIdeaView({ ...row({ band: 'nonsense' }), channel }).band).toBeNull();
   });
 });

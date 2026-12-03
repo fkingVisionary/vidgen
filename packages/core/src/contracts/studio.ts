@@ -72,6 +72,8 @@ export interface IdeaView {
   band: IdeaBand | null;
   /** The channel's hard failures flagged for it (any one rejects it). */
   hardFailures: string[];
+  /** The channel guide version whose commissioning scored and banded it (null: pitched before it was kept). */
+  guideVersion: number | null;
   targetMinutesMin: number;
   targetMinutesMax: number;
   decidedBy: string | null;
