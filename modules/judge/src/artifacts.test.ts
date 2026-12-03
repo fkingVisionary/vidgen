@@ -75,3 +75,51 @@ describe('the story selection the Judge reads', () => {
     }
   });
 });
+
+/** A client that answers the script gate's two queries: version 3 under review, with `content` as stored. */
+function scriptDb(content: unknown) {
+  const row = {
+    id: 'script-3',
+    version: 3,
+    wordCount: 300,
+    estimatedDurationSec: 150,
+    targetDurationSec: 180,
+    scores: {},
+    qualityPassed: false,
+    qualityReport: { checks: [] },
+    content,
+    scenes: [{ sequenceNumber: 1, title: 'The bulb', reviewStatus: 'PENDING' }],
+  };
+  const db = {
+    script: { findFirst: async () => row },
+    scriptBlock: { findMany: async () => [{ blockKey: '1.1', text: 'The price rose past a house.', infoClass: 'DOCUMENTED', speakerId: null, editedAt: null }] },
+  } as unknown as Database;
+  return { db } as unknown as ArtifactDeps;
+}
+
+/** The fact-check section of the script's digest (one line of JSON). */
+const factCheckSection = async (content: unknown) => /## Fact check\n(.*)\n/.exec((await loadGateArtifact(scriptDb(content), 'project-1', 'SCRIPT'))!.digest)?.[1];
+
+describe('the fact check the Judge reads of a script', () => {
+  const own = { ref: '1.1', severity: 'MAJOR', kind: 'VAGUE', note: 'Name the year (test).', resolution: 'open: left for the editor' };
+  const carried = { ref: '1.1', severity: 'CRITICAL', kind: 'WRONG_DATE', note: 'The price never passed a house (test).', resolution: 'open: found in v2; the words it was found in are still spoken', checkedText: 'The price rose past a house.', carriedFrom: 2 };
+
+  it('lists every issue the version answers for: the open critical issues it carries from the versions before it too', async () => {
+    const section = await factCheckSection({ factCheck: { issues: [own], verdict: 'One vague line (test).' }, carriedFactIssues: [carried] });
+    expect(JSON.parse(section!)).toEqual({ issues: [own, carried], verdict: 'One vague line (test).' });
+  });
+
+  it('a version whose fact checker did not answer shows the issues it carries', async () => {
+    expect(JSON.parse((await factCheckSection({ factCheck: null, carriedFactIssues: [carried] }))!)).toEqual({ verdict: 'No fact check of this version answered', issues: [carried] });
+  });
+
+  it('a version that carries nothing, or whose record cannot be read, reads as it is stored', async () => {
+    const factCheck = { issues: [own], verdict: 'One vague line (test).' };
+    expect(await factCheckSection({ factCheck, carriedFactIssues: [] })).toBe(JSON.stringify(factCheck));
+    expect(await factCheckSection({ factCheck })).toBe(JSON.stringify(factCheck));
+    expect(await factCheckSection({ factCheck: null })).toBe('null');
+    expect(await factCheckSection(null)).toBe('null');
+    const unreadable = { verdict: 'v', issues: 'unreadable' };
+    expect(await factCheckSection({ factCheck: unreadable, carriedFactIssues: [carried] })).toBe(JSON.stringify(unreadable));
+  });
+});

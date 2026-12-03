@@ -57,11 +57,25 @@ const StoredFactCheck = z.object({
   factCheck: z.object({ verdict: z.string(), issues: z.array(ScriptIssue) }).nullable().optional(),
   carriedFactIssues: z.array(ScriptIssue).optional(),
 });
+interface StoredFactCheck {
+  factCheck: { verdict: string; issues: ScriptIssue[] } | null;
+  carriedFactIssues?: ScriptIssue[];
+}
 
-/** Every fact issue a stored version answers for (factIssuesOf: its own fact check's and those it carries), or null when its record cannot be read. */
-function storedFactIssues(content: unknown): ScriptIssue[] | null {
+/** A stored version's fact check and the open critical issues it carries (null: its record cannot be read). */
+function storedFactCheck(content: unknown): StoredFactCheck | null {
   const r = StoredFactCheck.safeParse(content ?? {});
-  return r.success ? factIssuesOf({ factCheck: r.data.factCheck ?? null, carriedFactIssues: r.data.carriedFactIssues }) : null;
+  return r.success ? { factCheck: r.data.factCheck ?? null, ...(r.data.carriedFactIssues ? { carriedFactIssues: r.data.carriedFactIssues } : {}) } : null;
+}
+
+/**
+ * The fact check as the Judge reads it: the version's own, its issues every one the version answers for (factIssuesOf:
+ * the open critical issues it carries from the versions before it too, each naming the version it was found in). A
+ * version that carries none, or whose record cannot be read, reads as it is stored.
+ */
+function factCheckRead(raw: unknown, stored: StoredFactCheck | null): unknown {
+  if (!stored?.carriedFactIssues?.length) return raw ?? null;
+  return { ...((raw as object | null) ?? { verdict: 'No fact check of this version answered' }), issues: factIssuesOf(stored) };
 }
 const reportLines = (report: unknown) =>
   checksOf(report)
@@ -165,8 +179,8 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
   const content = s.content as { editor?: unknown; factCheck?: unknown; narration?: { diagnostics?: unknown } } | null;
   const rejected = s.scenes.filter((x) => x.reviewStatus === 'REJECTED' && x.sequenceNumber !== null).map((x) => x.sequenceNumber!);
   // The fact checker's open critical issues on the narration as it is now (a person's edits since the report included).
-  const issues = storedFactIssues(s.content);
-  const factFindings = issues && factIssueFindings(blocks.map((b) => ({ key: b.blockKey, text: b.text, editedAt: b.editedAt?.toISOString() ?? null })), issues).map((f) => f.kind);
+  const stored = storedFactCheck(s.content);
+  const factFindings = stored && factIssueFindings(blocks.map((b) => ({ key: b.blockKey, text: b.text, editedAt: b.editedAt?.toISOString() ?? null })), factIssuesOf(stored)).map((f) => f.kind);
   return {
     gate: 'SCRIPT',
     kind: 'script',
@@ -177,7 +191,7 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
       section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
       section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
       section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
-      section('Fact check', excerpt(content?.factCheck ?? null, 3000)),
+      section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
       section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
       section('Narration', excerpt(text, 14_000)),
     ]),
