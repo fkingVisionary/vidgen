@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HISTORY_ECONOMICS_CHANNEL, NewChannelProfile, historyEconomicsGuide, scriptStyleProfile, type IdeaBatchView, type IdeaView, type ProjectChannelGuideView, type ProjectDetailView } from '@docengine/core';
 import { createChannel, seedAnimationLibrary } from '@docengine/animation';
-import { CHANNEL_GUIDE_EVENTS, resolveChannelConfig } from '@docengine/channel';
+import { CHANNEL_GUIDE_EVENTS, resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import { BASE_RUBRICS, ideasPrompt, type GateArtifact } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
@@ -108,6 +108,32 @@ describe('channel guide versions on a production', () => {
     expect((await s.call('POST', `/api/projects/${projectId}/channel-guide/adopt`)).json()).toMatchObject({ pinned: { version: 3 }, adoptable: false });
     expect(await db.projectEvent.count({ where: { projectId, type: CHANNEL_GUIDE_EVENTS.ADOPTED } })).toBe(1);
     expect((await s.call('POST', `/api/projects/${randomUUID()}/channel-guide/adopt`)).statusCode).toBe(404);
+  });
+
+  it("starts an approved idea's project at its channel format's length, following it; a channel without a guide gives it the idea's own", async () => {
+    const s = await start();
+    await sayWhat();
+    // Say What? tells one story of its anthology per production: 4–7 minutes, whatever length its ideas are pitched at.
+    expect((await s.call('PUT', '/api/channels/say-what/length', { targetMinutesMin: 9, targetMinutesMax: 11 })).statusCode).toBe(200);
+    const strong = { curiosity: 9, 'narrative-depth': 9, evidence: 9, 'visual-potential': 9, originality: 9, runtime: 9 };
+    s.ai.ideaBatches.push([{ title: 'The Dancing Plague of 1518', scores: strong }]);
+    expect((await s.call('POST', '/api/channels/say-what/ideas/generate', { count: 1 })).statusCode).toBe(202);
+    await s.c.ideas.settled();
+    const idea = ((await s.call('GET', '/api/ideas?channel=say-what&status=PITCHED')).json() as IdeaView[])[0]!;
+    expect(idea).toMatchObject({ title: 'The Dancing Plague of 1518', targetMinutesMin: 9, targetMinutesMax: 11 });
+    const approved = (await s.call('POST', `/api/ideas/${idea.id}/decision`, { decision: 'APPROVE' })).json() as IdeaView;
+    const project = await db.project.findUniqueOrThrow({ where: { id: approved.projectId! } });
+    expect(project).toMatchObject({ format: 'ANTHOLOGY', targetMinutesMin: 4, targetMinutesMax: 7, targetMinutesExplicit: false });
+    // Researched, mined and written as one story of the anthology, not as a film of the pitch's length.
+    const config = await resolveChannelConfig(db, project.id);
+    expect(config.minutes).toEqual({ min: 4, max: 7 });
+    expect(sizingMinutes(config.minutes, project)).toEqual({ min: 4, max: 7 });
+
+    // A channel without a guide has no format: the project keeps the length the idea was pitched at as its own target.
+    const bare = await db.channel.create({ data: { slug: 'no-guide', name: 'No Guide', targetMinutesMin: 6, targetMinutesMax: 9 } });
+    const pitched = await db.channelIdea.create({ data: { channelId: bare.id, title: 'The Great Stink of London', hook: 'h', premise: 'The summer the Thames stank Parliament out (test).', angle: 'a', evidenceNotes: 'e', scores: { interest: 8, evidence: 7, fit: 8, novelty: 6 }, score: 7.4, targetMinutesMin: 6, targetMinutesMax: 9 } });
+    const started = (await s.call('POST', `/api/ideas/${pitched.id}/decision`, { decision: 'APPROVE' })).json() as IdeaView;
+    expect(await db.project.findUniqueOrThrow({ where: { id: started.projectId! } })).toMatchObject({ channelId: bare.id, channelGuideId: null, targetMinutesMin: 6, targetMinutesMax: 9, targetMinutesExplicit: true });
   });
 
   it('moves a project between channels until its work starts, and refuses a move after that with the way back', async () => {

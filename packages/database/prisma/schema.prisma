@@ -2402,7 +2402,7 @@ model Channel {
   autonomyLevel        AutonomyLevel @default(L0) @map("autonomy_level")
   /// The voice profile the autopilot narrates the channel's films with (null: each project's own choice).
   voiceProfileFamilyId String?       @map("voice_profile_family_id") @db.Uuid
-  /// The length of the channel's long videos (an approved idea's project gets it).
+  /// The length the channel's ideas are pitched at (an approved idea's project follows its format's minutes; in a channel without a guide it gets this length).
   targetMinutesMin     Int           @default(8) @map("target_minutes_min")
   targetMinutesMax     Int           @default(15) @map("target_minutes_max")
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)

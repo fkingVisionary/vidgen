@@ -242,6 +242,9 @@ importers:
       '@docengine/providers':
         specifier: workspace:*
         version: link:../../packages/providers
+      '@docengine/script':
+        specifier: workspace:*
+        version: link:../script
       '@docengine/storyboard':
         specifier: workspace:*
         version: link:../storyboard

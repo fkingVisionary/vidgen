@@ -1,6 +1,8 @@
-import { selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { ScriptIssue, packSelectionLimits, selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import type { Database } from '@docengine/database';
+import { factIssueFindings, factIssuesOf } from '@docengine/script';
 import { approvedScript } from '@docengine/voice';
+import { z } from 'zod';
 import type { GateFacts, RenderFacts } from './verdict.ts';
 
 /**
@@ -42,12 +44,39 @@ export function excerpt(value: unknown, max: number): string {
 }
 
 interface Check {
+  id?: unknown;
   status: string;
   label: string;
   detail: string;
 }
 const checksOf = (report: unknown): Check[] => ((report as { checks?: Check[] } | null)?.checks ?? []).filter((c) => typeof c?.label === 'string');
-const failed = (report: unknown) => checksOf(report).filter((c) => c.status === 'FAIL').map((c) => ({ label: c.label, detail: c.detail }));
+const failed = (report: unknown) => checksOf(report).filter((c) => c.status === 'FAIL').map((c) => ({ ...(typeof c.id === 'string' ? { id: c.id } : {}), label: c.label, detail: c.detail }));
+
+/** The fact-check part of a stored script version's content (the rest is not read here). */
+const StoredFactCheck = z.object({
+  factCheck: z.object({ verdict: z.string(), issues: z.array(ScriptIssue) }).nullable().optional(),
+  carriedFactIssues: z.array(ScriptIssue).optional(),
+});
+interface StoredFactCheck {
+  factCheck: { verdict: string; issues: ScriptIssue[] } | null;
+  carriedFactIssues?: ScriptIssue[];
+}
+
+/** A stored version's fact check and the open critical issues it carries (null: its record cannot be read). */
+function storedFactCheck(content: unknown): StoredFactCheck | null {
+  const r = StoredFactCheck.safeParse(content ?? {});
+  return r.success ? { factCheck: r.data.factCheck ?? null, ...(r.data.carriedFactIssues ? { carriedFactIssues: r.data.carriedFactIssues } : {}) } : null;
+}
+
+/**
+ * The fact check as the Judge reads it: the version's own, its issues every one the version answers for (factIssuesOf:
+ * the open critical issues it carries from the versions before it too, each naming the version it was found in). A
+ * version that carries none, or whose record cannot be read, reads as it is stored.
+ */
+function factCheckRead(raw: unknown, stored: StoredFactCheck | null): unknown {
+  if (!stored?.carriedFactIssues?.length) return raw ?? null;
+  return { ...((raw as object | null) ?? { verdict: 'No fact check of this version answered' }), issues: factIssuesOf(stored) };
+}
 const reportLines = (report: unknown) =>
   checksOf(report)
     .map((c) => `- [${c.status}] ${c.label}: ${c.detail}`)
@@ -84,6 +113,7 @@ async function research(db: Database, projectId: string): Promise<GateArtifact |
 }
 
 async function selection(db: Database, projectId: string): Promise<GateArtifact | null> {
+  // Every column, its stats included: the selection limits the pack was mined with are recorded there.
   const pack = await db.storyPack.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' } });
   if (!pack) return null;
   const units = await db.storyCandidate.findMany({ where: { packId: pack.id, selected: true, status: { not: 'REJECTED' } }, orderBy: [{ selectionOrder: 'asc' }, { rank: 'asc' }] });
@@ -104,7 +134,8 @@ async function selection(db: Database, projectId: string): Promise<GateArtifact 
       ),
       section(`Mining quality report (${pack.qualityPassed ? 'passed' : 'not passed'})`, reportLines(pack.qualityReport)),
     ]),
-    facts: { gate: 'STORY_SELECTION', qualityPassed: pack.qualityPassed, failedChecks: failed(pack.qualityReport), selectionProblem: selectionProblem(units.length) },
+    // The pack's own limits (a short production's selection is smaller), as the architecture checks them.
+    facts: { gate: 'STORY_SELECTION', qualityPassed: pack.qualityPassed, failedChecks: failed(pack.qualityReport), selectionProblem: selectionProblem(units.length, packSelectionLimits(pack.stats)) },
   };
 }
 
@@ -130,7 +161,7 @@ async function architecture(db: Database, projectId: string): Promise<GateArtifa
 async function script(db: Database, projectId: string): Promise<GateArtifact | null> {
   const s = await db.script.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sortOrder: 'asc' }, select: { sequenceNumber: true, title: true, reviewStatus: true } } } });
   if (!s) return null;
-  const blocks = await db.scriptBlock.findMany({ where: { scriptId: s.id }, orderBy: [{ blockKey: 'asc' }], select: { blockKey: true, text: true, infoClass: true, speakerId: true } });
+  const blocks = await db.scriptBlock.findMany({ where: { scriptId: s.id }, orderBy: [{ blockKey: 'asc' }], select: { blockKey: true, text: true, infoClass: true, speakerId: true, editedAt: true } });
   const bySection = new Map<string, typeof blocks>();
   for (const b of blocks) {
     const k = b.blockKey.split('.')[0] ?? '?';
@@ -147,6 +178,9 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
     .join('\n');
   const content = s.content as { editor?: unknown; factCheck?: unknown; narration?: { diagnostics?: unknown } } | null;
   const rejected = s.scenes.filter((x) => x.reviewStatus === 'REJECTED' && x.sequenceNumber !== null).map((x) => x.sequenceNumber!);
+  // The fact checker's open critical issues on the narration as it is now (a person's edits since the report included).
+  const stored = storedFactCheck(s.content);
+  const factFindings = stored && factIssueFindings(blocks.map((b) => ({ key: b.blockKey, text: b.text, editedAt: b.editedAt?.toISOString() ?? null })), factIssuesOf(stored)).map((f) => f.kind);
   return {
     gate: 'SCRIPT',
     kind: 'script',
@@ -157,11 +191,11 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
       section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
       section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
       section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
-      section('Fact check', excerpt(content?.factCheck ?? null, 3000)),
+      section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
       section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
       section('Narration', excerpt(text, 14_000)),
     ]),
-    facts: { gate: 'SCRIPT', qualityPassed: s.qualityPassed, failedChecks: failed(s.qualityReport), rejectedSections: rejected },
+    facts: { gate: 'SCRIPT', qualityPassed: s.qualityPassed, failedChecks: failed(s.qualityReport), rejectedSections: rejected, ...(factFindings ? { factFindings } : {}) },
   };
 }
 

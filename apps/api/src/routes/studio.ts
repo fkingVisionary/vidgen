@@ -118,7 +118,7 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
 
   app.get('/api/publications', async (req) => c.publisher.list(z.object({ projectId: z.uuid().optional() }).parse(req.query ?? {})));
 
-  /** The length of the channel's long videos (an approved idea's project gets it). */
+  /** The length the channel's ideas are pitched at (an approved idea's project follows its format's minutes; in a channel without a guide it gets this length). */
   app.put('/api/channels/:ref/length', async (req) => {
     const { ref } = ChannelParams.parse(req.params);
     const input = LengthInput.parse(req.body ?? {});

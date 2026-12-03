@@ -142,6 +142,22 @@ async function checkName(db: Db, name: string, family?: string): Promise<void> {
   if (problem) throw new ProfileError(`${problem}: choose another name`);
 }
 
+/**
+ * Serialises the writes that give a family its name (unique ignoring case, which no index holds) for the rest of the
+ * transaction: a name is checked under it, so two requests choosing the same name at once never both have it. A rename
+ * takes it after its family's lock; every other write under it makes new families only, so none waits for a family's
+ * lock while holding it.
+ */
+async function lockNames(tx: Tx): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('voice-profile-names', 0))`;
+}
+
+/** A name checked for a family under the names' lock (the caller's transaction then creates or renames the family). */
+async function claimName(tx: Tx, name: string, family?: string): Promise<void> {
+  await lockNames(tx);
+  await checkName(tx, name, family);
+}
+
 /** A family name for a provider and language that no family or other family's version has: the name, else "name (provider, language)", then numbered. */
 async function freeName(db: Db, name: string, provider: string, language: string, carriedBy: readonly string[] = []): Promise<string> {
   for (let n = 0; ; n++) {
@@ -170,6 +186,7 @@ async function adopt(db: Db, provider: string, language: string, actor: string):
   const hasDefault = !!(await findDefault(db, provider, language));
   try {
     await inTx(db, async (tx) => {
+      await lockNames(tx);
       for (const name of [...new Set(rows.map((r) => r.name))]) {
         const versions = rows.filter((r) => r.name === name);
         const family = await tx.voiceProfileFamily.create({
@@ -190,6 +207,7 @@ async function createHouse(db: Db, provider: VoiceProvider, language: string, ac
   const voiceId = provider.defaults.voiceId;
   if (!voiceId) throw new ProfileError(`No voice chosen for ${provider.info.name}: configure its default voice, or create a voice profile with a voice id`);
   return inTx(db, async (tx) => {
+    await lockNames(tx);
     const name = await freeName(tx, HOUSE_PROFILE, provider.info.name, language);
     const family = await tx.voiceProfileFamily.create({ data: { name, isDefault: true, createdBy: actor } });
     const config: VoiceProfileConfig = { ...structuredClone(DEFAULT_VOICE_PROFILE_CONFIG), providerSettings: provider.normalizeSettings({}).settings };
@@ -415,6 +433,17 @@ async function familyOrThrow(db: Db, familyId: string): Promise<VoiceProfileFami
   return family;
 }
 
+/**
+ * A family read under its row's lock, held for the rest of the transaction: the writes of its versions (an edit, a run
+ * saved into it) and of the family itself (archive, rename, default) take turns, so each checks the family and its
+ * current version as the one before it left them, and numbers its version after theirs. FOR NO KEY UPDATE: rows that
+ * only refer to the family (its versions, a project's choice of it) are still written beside it.
+ */
+async function lockFamily(tx: Tx, familyId: string): Promise<VoiceProfileFamily> {
+  await tx.$queryRaw`SELECT id FROM voice_profile_families WHERE id = ${familyId}::uuid FOR NO KEY UPDATE`;
+  return familyOrThrow(tx, familyId);
+}
+
 async function versionOf(db: Db, family: VoiceProfileFamily, versionId: string | undefined): Promise<ProfileRow> {
   const v = versionId ? await db.voiceProfile.findFirst({ where: { id: versionId, familyId: family.id }, include: { family: true } }) : await familyCurrent(db, family.id);
   if (!v) throw versionId ? new NotFoundError(`Version of voice profile ${family.name}`, versionId) : new ProfileError(`Profile ${family.name} has no version`);
@@ -436,6 +465,8 @@ export async function createProfileFamily(db: Database, provider: VoiceProvider,
   };
   const f = checked(provider, layFields(base, input.fields));
   return db.$transaction(async (tx) => {
+    // Checked again under the names' lock: a name taken at the same time is refused, not doubled in another case.
+    await claimName(tx, input.name);
     const family = await tx.voiceProfileFamily.create({ data: { name: input.name, description: input.description ?? null, createdBy: actor } });
     return createVersion(tx, family, f, { origin: { kind: 'LIBRARY' }, basedOnId: null, notes: input.notes ?? null, actor });
   });
@@ -449,14 +480,18 @@ export async function createProfileFamily(db: Database, provider: VoiceProvider,
  */
 export async function newProfileVersion(db: Database, provider: VoiceProvider, familyId: string, raw: NewVoiceProfileVersionInput, actor: string): Promise<ProfileRow> {
   const input = NewVoiceProfileVersionInput.parse(raw);
-  const family = await familyOrThrow(db, familyId);
-  if (family.archivedAt) throw new ProfileError(`Profile ${family.name} is archived: unarchive it to edit it`);
-  const current = await versionOf(db, family, undefined);
-  if (input.expectedCurrent && input.expectedCurrent !== current.id) throw new ProfileError(`Profile ${family.name} changed since you opened it (now v${current.version}): review it and save again`);
-  const base = input.basedOn ? await versionOf(db, family, input.basedOn) : current;
-  const f = checked(provider, layFields(versionFields(base, provider), input.fields));
-  if (!configDifferences(versionFields(current, provider), f).length) throw new ProfileError(`Nothing changed: v${current.version} of ${family.name} already has this configuration`);
-  return db.$transaction((tx) => createVersion(tx, family, f, { origin: { kind: 'EDIT', basedOnVersion: base.version }, basedOnId: base.id, notes: input.notes ?? null, actor }));
+  // Checked and written under the family's lock: an edit saved at the same time waits for this one, then finds the
+  // version it expected overtaken (or nothing left to change), instead of numbering itself past it.
+  return db.$transaction(async (tx) => {
+    const family = await lockFamily(tx, familyId);
+    if (family.archivedAt) throw new ProfileError(`Profile ${family.name} is archived: unarchive it to edit it`);
+    const current = await versionOf(tx, family, undefined);
+    if (input.expectedCurrent && input.expectedCurrent !== current.id) throw new ProfileError(`Profile ${family.name} changed since you opened it (now v${current.version}): review it and save again`);
+    const base = input.basedOn ? await versionOf(tx, family, input.basedOn) : current;
+    const f = checked(provider, layFields(versionFields(base, provider), input.fields));
+    if (!configDifferences(versionFields(current, provider), f).length) throw new ProfileError(`Nothing changed: v${current.version} of ${family.name} already has this configuration`);
+    return createVersion(tx, family, f, { origin: { kind: 'EDIT', basedOnVersion: base.version }, basedOnId: base.id, notes: input.notes ?? null, actor });
+  });
 }
 
 /** A new saved profile (v1) from any version of another, with `fields` over it (another language allowed). */
@@ -467,6 +502,8 @@ export async function duplicateProfile(db: Database, provider: VoiceProvider, fa
   await checkName(db, input.name);
   const f = checked(provider, layFields(versionFields(from, provider), input.fields));
   return db.$transaction(async (tx) => {
+    // Checked again under the names' lock: a name taken at the same time is refused, not doubled in another case.
+    await claimName(tx, input.name);
     const copy = await tx.voiceProfileFamily.create({ data: { name: input.name, description: input.description ?? null, createdBy: actor } });
     return createVersion(tx, copy, f, { origin: { kind: 'DUPLICATE', fromFamily: family.name, fromVersion: from.version }, basedOnId: from.id, notes: null, actor });
   });
@@ -476,10 +513,11 @@ export async function duplicateProfile(db: Database, provider: VoiceProvider, fa
 export async function updateProfileFamily(db: Database, familyId: string, raw: UpdateVoiceProfileFamilyInput): Promise<VoiceProfileFamily> {
   const input = UpdateVoiceProfileFamilyInput.parse(raw);
   return db.$transaction(async (tx) => {
-    const family = await familyOrThrow(tx, familyId);
+    // Under the family's lock: an archive and a choice of default made at the same time each check what the other left.
+    const family = await lockFamily(tx, familyId);
     const data: Prisma.VoiceProfileFamilyUpdateInput = {};
     if (input.name !== undefined && input.name !== family.name) {
-      await checkName(tx, input.name, family.id);
+      await claimName(tx, input.name, family.id);
       data.name = input.name;
     }
     if (input.description !== undefined) data.description = input.description;
@@ -540,15 +578,22 @@ export async function saveRunAsProfile(db: Database, provider: VoiceProvider, ru
   if (input.name) await checkName(db, input.name);
   return db.$transaction(async (tx) => {
     let family: VoiceProfileFamily;
-    if (input.name) family = await tx.voiceProfileFamily.create({ data: { name: input.name, description: input.description ?? null, createdBy: actor } });
-    else {
-      family = await familyOrThrow(tx, input.familyId!);
+    if (input.name) {
+      // Checked again under the names' lock: a name taken at the same time is refused, not doubled in another case.
+      await claimName(tx, input.name);
+      family = await tx.voiceProfileFamily.create({ data: { name: input.name, description: input.description ?? null, createdBy: actor } });
+    } else {
+      // Under the family's lock: an edit or an archive of it at the same time waits, and this checks it as it is now.
+      family = await lockFamily(tx, input.familyId!);
       if (family.archivedAt) throw new ProfileError(`Profile ${family.name} is archived: unarchive it to add a version`);
       const current = await familyCurrent(tx, family.id);
       if (current && (current.provider !== f.provider || current.language !== f.language)) throw new ProfileError(`Profile ${family.name} is for ${current.provider} (${current.language}); voice run ${run.number} is ${f.provider} (${f.language}): save it as a new profile`);
     }
     const version = await createVersion(tx, family, f, { origin, basedOnId: null, notes, actor });
     if (!input.use) return { version, run, selected: false, clearedOverrides: null, revision: null };
+    // Under the choice's lock: a choice saved at the same time is saved before this (and its overrides are the ones
+    // cleared and returned) or after it (refused at the revision it was made at).
+    await tx.$queryRaw`SELECT id FROM voice_selections WHERE language_version_id = ${run.languageVersionId}::uuid FOR UPDATE`;
     const sel = await tx.voiceSelection.findUnique({ where: { languageVersionId: run.languageVersionId } });
     const before = VoiceConfigOverrides.catch({}).parse(sel?.overrides ?? {});
     const after = sel

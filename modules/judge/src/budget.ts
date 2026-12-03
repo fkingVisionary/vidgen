@@ -13,12 +13,13 @@ import type { Database, Tx } from '@docengine/database';
 
 /**
  * The paid steps the autopilot starts. JUDGE is the Judge's own call; PACKAGE is the Packager's (titles, description,
- * thumbnails: one call, and a second, the pays-off check, for a channel with honest titles).
+ * thumbnails: one call, and a second, the pays-off check, for a channel with honest titles); FACT_CHECK is a SCRIPT job
+ * that only asks the fact checker (a version checked again as it stands: no writer, no editor).
  */
-export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE';
+export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE' | 'FACT_CHECK';
 
-/** The paid steps that run as a project's jobs. */
-export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE'>;
+/** The paid steps that run as a project's jobs, each its own type of job. */
+export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE' | 'FACT_CHECK'>;
 
 /**
  * What a model-only step typically costs (USD), used when nothing better is
@@ -35,6 +36,7 @@ export const STEP_ESTIMATES_USD: Readonly<Record<PaidStep, number>> = {
   ANIMATION_RENDER: 1,
   JUDGE: 0.15,
   PACKAGE: 0.3,
+  FACT_CHECK: 0.5,
 };
 
 /** The pays-off check's call, the second call of packaging for a channel with honest titles. */
@@ -168,4 +170,26 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
 export async function stepEstimateUsd(db: Db, projectId: string, step: JobStep): Promise<number> {
   const last = await lastJobSpendUsd(db, projectId, step);
   return Math.max(STEP_ESTIMATES_USD[step], last ?? 0);
+}
+
+/** The ledger task of the script's fact checker. */
+const FACT_CHECK_TASK = 'script.factCheck';
+
+/**
+ * The recorded spend of the project's latest fact check of a script: the fact checker's calls of the latest job that
+ * made one (a draft's or a revision's own fact check counts: it reads a script of the same length), never the writer's
+ * (null: no fact check has run).
+ */
+export async function lastFactCheckSpendUsd(db: Db, projectId: string): Promise<number | null> {
+  const last = await db.providerCall.findFirst({ where: { projectId, jobId: { not: null }, request: { path: ['task'], equals: FACT_CHECK_TASK } }, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }], select: { jobId: true } });
+  if (!last?.jobId) return null;
+  const rows = await db.$queryRaw<{ total: string | null }[]>`
+    SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd, 0))::text AS total FROM provider_calls WHERE job_id = ${last.jobId}::uuid AND request->>'task' = ${FACT_CHECK_TASK}`;
+  return rows[0]?.total ? Number(rows[0].total) : 0;
+}
+
+/** A fact check of a script version as it stands: the default, or the project's last fact check when that cost more. */
+export async function factCheckEstimateUsd(db: Db, projectId: string): Promise<number> {
+  const last = await lastFactCheckSpendUsd(db, projectId);
+  return Math.max(STEP_ESTIMATES_USD.FACT_CHECK, last ?? 0);
 }

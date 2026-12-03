@@ -15,7 +15,7 @@ import { parseEnv } from './env.ts';
  * Gate 1 on the production wiring with a scripted Ideas agent: a channel's
  * agent pitches ideas (repeats of its history dropped); the person denies one
  * with a reason, which the next batch reads; approves another, which becomes a
- * project of the channel with the channel's length and starts its research;
+ * project of the channel following its format's length and starts its research;
  * at L1 the autopilot treats that project's research as the Judge's gate.
  */
 
@@ -79,12 +79,13 @@ describe('the Ideas agent and Gate 1', () => {
     await s.c.ideas.settled();
     expect(await db.ideaBatch.findUniqueOrThrow({ where: { id: running.id } })).toMatchObject({ status: 'FAILED' });
 
-    // Approve one: a project of the channel, with its length and premise, its research started.
+    // Approve one: a project of the channel, with its premise, its research started. Pitched at the channel's length,
+    // it is made in the guide's format: it follows the format's minutes (a single film, 8–15), not a target of its own.
     const bubble = ((await s.call('GET', `/api/ideas?channel=${ref}&status=PITCHED`)).json() as IdeaView[]).find((i) => i.title === 'The Mississippi Bubble')!;
     const approved = (await s.call('POST', `/api/ideas/${bubble.id}/decision`, { decision: 'APPROVE' })).json() as IdeaView;
     expect(approved.status).toBe('STARTED');
     const project = await db.project.findUniqueOrThrow({ where: { id: approved.projectId! }, include: { channel: true } });
-    expect(project).toMatchObject({ title: 'The Mississippi Bubble', targetMinutesMin: 9, targetMinutesMax: 11, channel: { slug: ref } });
+    expect(project).toMatchObject({ title: 'The Mississippi Bubble', format: 'SINGLE_FILM', targetMinutesMin: 8, targetMinutesMax: 15, targetMinutesExplicit: false, channel: { slug: ref } });
     expect(project.topic).toMatch(/Mississippi Bubble/);
     expect(await db.job.findFirst({ where: { projectId: project.id, type: 'RESEARCH' } })).not.toBeNull();
     // Decided once only.

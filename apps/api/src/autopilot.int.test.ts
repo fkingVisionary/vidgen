@@ -1,5 +1,6 @@
-import { HISTORY_ECONOMICS_CHANNEL, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
-import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { HISTORY_ECONOMICS_CHANNEL, QualityReport, historyEconomicsGuide, packSelectionLimits, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
+import { createChannel, seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { STEP_ESTIMATES_USD, factCheckEstimateUsd, spentUsd } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, MockStorageProvider, MockVoiceProvider, ProviderError, createProviders, type NarrationRequest, type NarrationResult } from '@docengine/providers';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -7,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { truncateAll } from '@docengine/database/testing';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -94,6 +96,36 @@ async function drive(c: AppContainer, maxJobs = 60): Promise<void> {
   }
   throw new Error('drive: too many jobs');
 }
+
+/**
+ * A project at L0 the person takes to its script's review (v1): the first draft's fact checker flags the second block
+ * of the first section that has one as critically wrong; every later fact check finds nothing.
+ */
+async function flaggedScript(s: Studio): Promise<{ id: string; flagged: string }> {
+  let flagged: string | null = null;
+  s.ai.factChecker = (prompt) => {
+    const key = flagged === null ? /^\[(\d+\.2)\] /m.exec(prompt)?.[1] : undefined;
+    if (!key) return { verdict: 'Every block matches its evidence (test).', issues: [], edits: [], removals: [], insertions: [] };
+    flagged = key;
+    return { verdict: 'One date is wrong (test).', issues: [{ ref: key, severity: 'CRITICAL', kind: 'WRONG_DATE', note: 'The block misstates the claim (test).' }], edits: [], removals: [], insertions: [] };
+  };
+  const id = await approvedDossier(s, 'L0');
+  await s.c.projects.enqueueJob(id, { type: 'STORY_MINING' }, 'editor');
+  await drive(s.c);
+  await s.c.projects.enqueueJob(id, { type: 'STORY_ARCHITECTURE' }, 'editor');
+  await drive(s.c);
+  await s.c.projects.recordApproval(id, { gate: 'STORY', decision: 'APPROVED' }, 'editor');
+  await s.c.projects.generateScript(id, {}, 'editor');
+  await drive(s.c);
+  expect(await status(id)).toBe('SCRIPT_REVIEW');
+  expect(flagged).not.toBeNull();
+  return { id, flagged: flagged! };
+}
+
+/** The ids of a script version's failing checks. */
+const failingChecks = async (projectId: string, version: number) => QualityReport.parse((await db.script.findFirstOrThrow({ where: { projectId, version } })).qualityReport).checks.filter((c) => c.status === 'FAIL').map((c) => c.id);
+/** Model calls of the script stage since `before`. */
+const scriptCalls = (ai: FakeStudioAI, before: Record<string, number>) => Object.fromEntries(Object.entries(ai.calls).filter(([k]) => k.startsWith('script.')).map(([k, n]) => [k, n - (before[k] ?? 0)]).filter(([, n]) => n !== 0));
 
 const truncate = () => truncateAll(db);
 const status = async (id: string) => (await db.project.findUniqueOrThrow({ where: { id } })).status;
@@ -272,5 +304,112 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect((await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().autopilot.state).toBe('OFF');
     const channels = (await s.call('GET', '/api/channels')).json<{ slug: string; autonomyLevel: string }[]>();
     expect(channels.find((ch) => ch.slug === HISTORY_ECONOMICS_CHANNEL.slug)!.autonomyLevel).toBe('L0');
+  });
+
+  it("sends a script back for a fact check of it as it stands when all it lacks is the fact checker's verdict on changed narration, priced as a fact check", { timeout: 120_000 }, async () => {
+    const s = await start();
+    const { id, flagged } = await flaggedScript(s);
+    expect(await failingChecks(id, 1)).toEqual(['fact_check']);
+    // The person changes the flagged narration: the gate now waits only for a fact check of the new words.
+    const v1 = await db.script.findFirstOrThrow({ where: { projectId: id, version: 1 } });
+    const block = await db.scriptBlock.findFirstOrThrow({ where: { scriptId: v1.id, blockKey: flagged } });
+    await s.c.scripts.editBlock(block.id, { text: 'The record shows what happened next (edited, test).' }, 'editor');
+    expect(await failingChecks(id, 1)).toEqual(['fact_check']);
+    expect(QualityReport.parse((await db.script.findUniqueOrThrow({ where: { id: v1.id } })).qualityReport).checks.find((c) => c.id === 'fact_check')!.detail).toMatch(/its narration changed after the fact checker found/);
+
+    // A fact check is priced as one (its default, or the last fact check's spend when more), not as a revision of the script.
+    const estimate = await factCheckEstimateUsd(db, id);
+    expect(estimate).toBe(STEP_ESTIMATES_USD.FACT_CHECK);
+    expect(estimate).toBeLessThan(STEP_ESTIMATES_USD.SCRIPT);
+    // $1 of the video's budget is left: the fact check fits, a revision of the script would not.
+    await db.providerCall.create({ data: { projectId: id, kind: 'AI', provider: 'earlier', operation: 'generateObject', status: 'SUCCEEDED', estimatedCostUsd: 14 - (await spentUsd(db, id)), costBasis: 'ESTIMATED' } });
+
+    expect((await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    const before = { ...s.ai.calls };
+    await s.c.autopilot.advance(id);
+    await s.c.autopilot.settled();
+    const judged = await db.judgement.findFirstOrThrow({ where: { projectId: id, gate: 'SCRIPT' } });
+    expect(judged).toMatchObject({ artifactVersion: 1, verdict: 'SEND_BACK', precheck: true });
+    const log = await actions(id);
+    expect(log.filter((a) => a.action === 'ESCALATED')).toEqual([]);
+    const job = await db.job.findFirstOrThrow({ where: { projectId: id, type: 'SCRIPT', status: 'QUEUED' } });
+    expect(job.input).toEqual({ revise: { baseVersion: 1, sections: [], factCheck: true } });
+    // The activity says which path the send-back took.
+    const sent = log.find((a) => a.action === 'SENT_BACK')!;
+    expect(sent).toMatchObject({ gate: 'SCRIPT', revision: 'FACT_CHECK' });
+    expect(sent.message).toMatch(new RegExp(`^Judge sent the script v1 back \\(1 of 2\\) for a fact check of v1 as it stands: The fact checker's critical issues are fixed: Block ${flagged.replace('.', '\\.')}: its narration changed`));
+
+    // The fact checker's call alone; the new version passes, and the Judge approves it.
+    await s.c.runner.runOnce();
+    await s.c.autopilot.settled();
+    expect(scriptCalls(s.ai, before)).toEqual({ 'script.factCheck': 1 });
+    const v2 = await db.script.findFirstOrThrow({ where: { projectId: id, version: 2 } });
+    expect(v2).toMatchObject({ status: 'APPROVED', qualityPassed: true });
+    expect(await db.approval.findFirstOrThrow({ where: { projectId: id, gate: 'SCRIPT' } })).toMatchObject({ decision: 'APPROVED', decidedBy: 'judge', scriptId: v2.id });
+  });
+
+  it('sends a script back for a revision when the words the fact checker found wrong are still spoken', { timeout: 120_000 }, async () => {
+    const s = await start();
+    const { id, flagged } = await flaggedScript(s);
+    expect(await failingChecks(id, 1)).toEqual(['fact_check']);
+    expect((await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    await s.c.autopilot.advance(id);
+    await s.c.autopilot.settled();
+    const job = await db.job.findFirstOrThrow({ where: { projectId: id, type: 'SCRIPT', status: 'QUEUED' } });
+    expect(job.input).toMatchObject({ revise: { baseVersion: 1, sections: [] } });
+    expect((job.input as { revise: { factCheck?: boolean } }).revise.factCheck).toBeUndefined();
+    const sent = (await actions(id)).find((a) => a.action === 'SENT_BACK')!;
+    expect(sent).toMatchObject({ gate: 'SCRIPT', revision: 'REVISION' });
+    expect(sent.message).toMatch(new RegExp(`^Judge sent the script v1 back \\(1 of 2\\) for a revision of the whole script: The fact checker's critical issues are fixed: Block ${flagged.replace('.', '\\.')}: the fact checker found .* and it is not fixed`));
+  });
+
+  it("prices a fact check of a script at its default, or at the project's latest fact check when that cost more", async () => {
+    const s = await start();
+    const id = await approvedDossier(s, 'L0');
+    expect(await factCheckEstimateUsd(db, id)).toBe(STEP_ESTIMATES_USD.FACT_CHECK);
+    const job = async () => (await db.job.create({ data: { projectId: id, type: 'SCRIPT', status: 'SUCCEEDED', phaseSeq: 2 } })).id;
+    const call = (jobId: string, task: string, usd: number) => db.providerCall.create({ data: { projectId: id, jobId, kind: 'AI', provider: 'test', operation: 'generateObject', status: 'SUCCEEDED', request: { task, step: 'test' }, estimatedCostUsd: usd, costBasis: 'ESTIMATED' } });
+    const draft = await job();
+    // The writer's spend is not the fact checker's.
+    await call(draft, 'script.write', 3);
+    await call(draft, 'script.factCheck', 0.3);
+    expect(await factCheckEstimateUsd(db, id)).toBe(STEP_ESTIMATES_USD.FACT_CHECK);
+    // The fact checker's calls of one job count together (a call tried again).
+    await call(draft, 'script.factCheck', 0.6);
+    expect(await factCheckEstimateUsd(db, id)).toBeCloseTo(0.9, 6);
+    // The latest fact check is the one that counts.
+    await call(await job(), 'script.factCheck', 0.2);
+    expect(await factCheckEstimateUsd(db, id)).toBe(STEP_ESTIMATES_USD.FACT_CHECK);
+  });
+
+  it("approves a short story's selection by its pack's own limits: three units of a 4–7 minute Say What? story go on to the architecture", { timeout: 120_000 }, async () => {
+    const s = await start();
+    const channel = await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: { ...historyEconomicsGuide(new Date().toISOString()), profile: SAY_WHAT_PROFILE_V1 } }, 'test');
+    const p = await s.c.projects.createProject(tulipInput, 'test');
+    const id = p.id;
+    await db.project.update({ where: { id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
+    await seedFakeDossier(db, id);
+    await setProjectChannel(db, id, channel.channelId);
+
+    // At L0 the person mines; the pack is sized for one anthology story: 2–5 units are told.
+    await s.c.projects.enqueueJob(id, { type: 'STORY_MINING' }, 'editor');
+    await drive(s.c);
+    expect(await status(id)).toBe('STORY_SELECTION');
+    const pack = await db.storyPack.findFirstOrThrow({ where: { projectId: id }, orderBy: { version: 'desc' } });
+    expect(packSelectionLimits(pack.stats)).toEqual({ min: 2, max: 5 });
+    // They narrow the selection to three units: enough for the pack, under a full film's five.
+    const selected = await db.storyCandidate.findMany({ where: { packId: pack.id, selected: true }, orderBy: { candidateKey: 'asc' } });
+    expect(selected.length).toBeGreaterThan(3);
+    for (const c of selected.slice(3)) await s.c.projects.editStoryCandidate(c.id, { selected: false }, 'editor');
+
+    // At L1 the Judge passes the selection and the autopilot approves it: the architecture is asked for.
+    expect((await s.call('PUT', '/api/channels/say-what/autonomy', { level: 'L1' })).statusCode).toBe(200);
+    await s.c.autopilot.advance(id);
+    await s.c.autopilot.settled();
+    expect((await db.judgement.findFirstOrThrow({ where: { projectId: id, gate: 'STORY_SELECTION' } })).verdict).toBe('PASS');
+    const log = await actions(id);
+    expect(log.filter((a) => a.action === 'ESCALATED')).toEqual([]);
+    expect(log).toContainEqual(expect.objectContaining({ action: 'APPROVED', gate: 'STORY_SELECTION' }));
+    expect(await db.job.count({ where: { projectId: id, type: 'STORY_ARCHITECTURE', status: 'QUEUED' } })).toBe(1);
   });
 });

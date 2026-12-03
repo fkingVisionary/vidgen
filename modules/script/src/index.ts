@@ -6,7 +6,7 @@ export { uncertaintyOf } from './narration.ts';
 export { ScriptEditing, scopeFor, recheck, recheckForApproval } from './editing.ts';
 export { compareDrafts, diffBlocks, evidenceChanges, voicePlan, wordDiff } from './compare.ts';
 export { SCRIPT_INCLUDE, loadById, loadVersion, toDraft, type LoadedScript, type ScriptRow } from './store.ts';
-export { SCRIPT_BLOCKING, SCRIPT_FINDING_KINDS, SCRIPT_WARNINGS, checkScript, type ScriptFinding, type ScriptFindingKind } from './rules.ts';
+export { SCRIPT_BLOCKING, SCRIPT_FINDING_KINDS, SCRIPT_WARNINGS, checkScript, factIssueFindings, type ScriptFinding, type ScriptFindingKind } from './rules.ts';
 export { blockingDetails, computeScriptReport } from './quality.ts';
 export { factIssuesOf } from './carry.ts';
 export { beatClasses, buildScope, type ScriptScope } from './scope.ts';
