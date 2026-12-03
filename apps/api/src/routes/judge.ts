@@ -1,6 +1,6 @@
 import { AskJudgeInput, SetChannelAutonomyInput, type JudgePanelView } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
-import { GATE_OF_STATUS, JudgeUnavailableError, loadJudgePanel, toJudgementView } from '@docengine/judge';
+import { GATE_OF_STATUS, JudgeUnavailableError, loadJudgePanel, renderArtifact, toJudgementView } from '@docengine/judge';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -10,12 +10,14 @@ import { findProject } from '../views.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
+const RenderParams = z.object({ id: z.uuid() });
 
 /**
  * The Judge and the autopilot: a project's Judge panel (where the autopilot
  * stands, every judgement with its scores, fixes and cost, every autopilot
  * action), asking the Judge for its opinion on the gate the project is at
- * (advice: recorded and shown; the autopilot may act on it at L1), nudging
+ * (advice: recorded and shown; the autopilot may act on it at L1) or on one
+ * finished render (advice only), nudging
  * the autopilot, and a channel's autonomy level (and the voice profile the
  * autopilot narrates its films with).
  */
@@ -45,6 +47,28 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
       if (!r) throw new ConflictError(`Nothing is under review at the ${gate} gate`);
       req.log.info({ actor, projectId: project.id, gate, judgementId: r.judgement.id, verdict: r.judgement.verdict }, 'judge asked');
       return reply.code(201).send({ judgement: toJudgementView(r.judgement), panel: await loadJudgePanel(c.db, c.autopilot, project.id) });
+    } catch (err) {
+      if (err instanceof JudgeUnavailableError) throw new DomainError(err.message, 503, 'JUDGE_UNAVAILABLE');
+      throw err;
+    }
+  });
+
+  /**
+   * The Judge's opinion on one finished render (any of the project's, not only the newest): one ANIMATION
+   * judgement, advice only, whatever the level and the kill switch.
+   */
+  app.post('/api/animation/renders/:id/judge', async (req, reply) => {
+    const { id } = RenderParams.parse(req.params);
+    const render = await c.db.animationRender.findUnique({ where: { id }, select: { id: true, projectId: true, status: true, project: { select: { channel: { select: { autonomyLevel: true } } } } } });
+    if (!render) throw new NotFoundError('Render', id);
+    const artifact = await renderArtifact(c, render.projectId, render.id);
+    if (!artifact) throw new ConflictError(`The render is ${render.status.toLowerCase()}: only a finished render can be judged`);
+    const actor = actorOf(req);
+    try {
+      const r = await c.judge.judge(render.projectId, 'ANIMATION', { level: render.project.channel?.autonomyLevel ?? 'L0', advisory: true, capUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, artifact });
+      if (!r) throw new ConflictError('Only a finished render can be judged');
+      req.log.info({ actor, projectId: render.projectId, renderId: render.id, judgementId: r.judgement.id, verdict: r.judgement.verdict }, 'judge asked about a render');
+      return reply.code(201).send({ judgement: toJudgementView(r.judgement), panel: await loadJudgePanel(c.db, c.autopilot, render.projectId) });
     } catch (err) {
       if (err instanceof JudgeUnavailableError) throw new DomainError(err.message, 503, 'JUDGE_UNAVAILABLE');
       throw err;

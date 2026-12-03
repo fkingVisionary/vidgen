@@ -416,6 +416,8 @@ export const api = {
   judgePanel: (id: string) => request<JudgePanelView>('GET', `/api/projects/${encodeURIComponent(id)}/judge`),
   /** The Judge's opinion on the gate the project is at (advice: one paid model call unless the pre-checks decide). */
   askJudge: (id: string, input: AskJudgeInput = {}) => request<{ judgement: JudgementView; panel: JudgePanelView }>('POST', `/api/projects/${encodeURIComponent(id)}/judge`, input),
+  /** The Judge's opinion on one finished render (advice only, whatever the level and the kill switch). */
+  askJudgeAboutRender: (renderId: string) => request<{ judgement: JudgementView; panel: JudgePanelView }>('POST', `/api/animation/renders/${encodeURIComponent(renderId)}/judge`),
   /** Let the autopilot look at the project now. */
   runAutopilot: (id: string) => request<JudgePanelView>('POST', `/api/projects/${encodeURIComponent(id)}/autopilot/run`),
   emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),

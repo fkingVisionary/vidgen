@@ -44,7 +44,8 @@ import { JudgeUnavailableError, type Judge } from './judge.ts';
  * Before every paid step it checks spent-so-far (the ledger) + the step's
  * estimate against the per-video cap, and escalates instead. With the kill
  * switch off (AUTOPILOT_ENABLED=false) the Judge only advises: judgements
- * are recorded and shown, nothing is approved, sent back or started. Every
+ * are recorded and shown (every finished render's included), nothing is
+ * approved, sent back or started. Every
  * action is one log line and one AUTOPILOT_ACTION event.
  */
 
@@ -96,6 +97,9 @@ const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEA
 const REVISION_STEP: Readonly<Record<JudgeGate, Exclude<PaidStep, 'JUDGE'> | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
+
+/** The trigger a finished render's job settles with. */
+const RENDER_FINISHED = 'ANIMATION_RENDER succeeded';
 
 /** The fixes as a revision brief ("1. … (section 3)"), at least a sentence and at most `max` characters. */
 export function briefOf(fixes: readonly JudgeFix[], summary: string, max = 5000): string {
@@ -182,11 +186,11 @@ export class Autopilot {
     for (let i = 0; i < 8; i++) {
       const ctx = await this.context(projectId);
       if (!ctx) return;
-      if (effectiveLevel(ctx.level) === 'L0') {
-        // Every finished render is judged, whatever the level: at L0 as advice the person sees beside the video.
-        if (i === 0 && trigger.startsWith('ANIMATION_RENDER succeeded')) await this.adviseOnRender(ctx);
-        return;
-      }
+      // Every finished render is judged, whatever the level: at L0, and at L1 with the kill switch off, as advice the
+      // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts).
+      const l0 = effectiveLevel(ctx.level) === 'L0';
+      if ((l0 || !this.enabled) && i === 0 && trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
+      if (l0) return;
       if (!(await this.step(ctx, trigger))) return;
     }
   }
@@ -199,7 +203,7 @@ export class Autopilot {
   }
 
   /** One step; true when the project moved and nothing was queued (look again). */
-  private async step(ctx: Ctx, _trigger: string): Promise<boolean> {
+  private async step(ctx: Ctx, trigger: string): Promise<boolean> {
     const { db } = this.deps;
     const { project } = ctx;
     const active = await db.job.findFirst({ where: { projectId: project.id, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } });
@@ -214,7 +218,11 @@ export class Autopilot {
     // then the idea, and the Judge decides the research like every gate after it).
     if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (await this.fromApprovedIdea(project.id)))) return false;
     if (gate) return this.atGate(ctx, gate);
-    if (!this.enabled) return false;
+    if (!this.enabled) {
+      // The kill switch stops every action, never the Judge: a finished render not judged yet is judged as advice.
+      if (project.status === 'STORYBOARD_APPROVED' && !trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
+      return false;
+    }
     try {
       switch (project.status) {
         case 'RESEARCH_COMPLETE':
@@ -462,7 +470,7 @@ export class Autopilot {
     return !!(await this.deps.db.channelIdea.findFirst({ where: { projectId, status: 'STARTED' }, select: { id: true } }));
   }
 
-  /** L0: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */
+  /** L0, or the kill switch off: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */
   private async adviseOnRender(ctx: Ctx): Promise<void> {
     const { db, judge, config } = this.deps;
     const artifact = await loadGateArtifact(this.deps, ctx.project.id, 'ANIMATION');
