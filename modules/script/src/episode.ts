@@ -1,13 +1,13 @@
 import {
   EpisodeScriptMeta,
   EpisodeSettings,
-  PRESENTER_EXPRESSIONS,
-  PRESENTER_POSES,
   PlannedSec,
   ScriptContent,
   ScriptDelivery,
   ScriptJobInput,
+  ScriptPresenter,
   StoryDesign,
+  TRANSITION_MS,
   blockDurationSec,
   fmtClock,
   scaledRuntimeWindow,
@@ -60,9 +60,9 @@ import { loadById, saveVersion, toDraft } from './store.ts';
 export const FRAME_BLOCK_CLASSES = ['FRAMING', 'DOCUMENTED', 'UNCERTAIN'] as const;
 export type FrameBlockClass = (typeof FRAME_BLOCK_CLASSES)[number];
 
-/** How the presenter looks while a block is spoken (the presenter template's expressions and poses). */
-export const FramePresenter = z.object({ expression: z.enum(PRESENTER_EXPRESSIONS), pose: z.enum(PRESENTER_POSES) });
-export type FramePresenter = z.infer<typeof FramePresenter>;
+/** How the presenter looks while a block is spoken (the presenter template's expressions and poses): a block visual's `presenter`. */
+export const FramePresenter = ScriptPresenter;
+export type FramePresenter = ScriptPresenter;
 
 export const EpisodeScriptBlock = z.object({
   text: z.string(),
@@ -97,8 +97,8 @@ export const FRAME_WORDS_PER_SECOND = 2.5;
 export const WORD_BUDGET_TOLERANCE = 0.15;
 /** The share of a story's measured narration at its end whose claims are its payoff. */
 export const PAYOFF_SHARE = 0.2;
-/** Seconds a story's segment adds to its narration: the member variant's fade in and out (2 × 400 ms). */
-export const MEMBER_FADES_SEC = 0.8;
+/** Seconds a story's segment adds to its narration: the member variant's fade in and its fade out (2 × TRANSITION_MS). */
+export const MEMBER_FADES_SEC = (2 * TRANSITION_MS) / 1000;
 
 export interface WordBudget {
   min: number;
@@ -390,7 +390,7 @@ export interface FrameStory {
   voiceAssemblyId: string | null;
   /** True: the payoff comes from the narration's word timings; false: from the script's estimate. */
   measured: boolean;
-  /** Narration plus the segment's fades (measured), else the script's estimate. */
+  /** The segment's length: its narration (measured, else the script's estimate) plus the member variant's fades. */
   seconds: number;
   hook: StoryBlockView[];
   ending: StoryBlockView[];
@@ -560,7 +560,7 @@ async function loadFrameStory(db: Database, key: string, projectId: string): Pro
     scriptVersion: script.row.version,
     voiceAssemblyId: assembly?.id ?? null,
     measured,
-    seconds: measured ? round1(totalMs / 1000 + MEMBER_FADES_SEC) : round1(script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0)),
+    seconds: round1((measured ? totalMs / 1000 : (script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0))) + MEMBER_FADES_SEC),
     hook: blocks.slice(0, 2).map(view),
     ending: blocks.slice(-2).map(view),
     cited: inDossierOrder(sets.cited),
@@ -656,7 +656,7 @@ export function renderFrameDraft(sections: readonly DraftSection[], only: Readon
     .map((s) => {
       const words = s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
       const lines = s.blocks.map((b) => {
-        const presenter = (b.visual as Partial<FrameVisual>).presenter;
+        const presenter = b.visual.presenter;
         return `[${b.key} ${b.infoClass}${b.claimKeys.length ? ` · ${b.claimKeys.join(', ')}` : ''}${presenter ? ` · ${presenter.expression}/${presenter.pose}` : ''}] ${b.text}`;
       });
       return `## ${s.sequence}. ${s.key} — ${s.title} (${words} words)\n${lines.join('\n') || '(empty)'}`;
@@ -752,21 +752,18 @@ function frameOf(row: FrameRow): LoadedFrame | null {
   const meta = EpisodeScriptMeta.safeParse((row.content as { episode?: unknown } | null)?.episode);
   if (!meta.success) return null;
   const storyOf = new Map(meta.data.stories.map((s, i) => [s.projectId, { key: s.key, index: i }] as const));
-  // toDraft reads everything but the claims, which it keys by the story's own claim key: re-key them by story.
+  // toDraft reads everything (the visual with the presenter's direction) but the claims, which it keys by the story's own claim key: re-key them by story.
   const base = toDraft(row as unknown as Parameters<typeof toDraft>[0]);
   const sections = base.draft.sections.map((s, si) => {
-    const scene = row.scenes[si]!;
-    const narration = scene.narrations[0];
+    const narration = row.scenes[si]!.narrations[0];
     return {
       ...s,
       blocks: s.blocks.map((b, bi) => {
-        const stored = narration?.blocks[bi];
-        const claims = [...(stored?.claims ?? [])]
+        const claims = [...(narration?.blocks[bi]?.claims ?? [])]
           .map((c) => ({ story: storyOf.get(c.claim.dossier.projectId), c }))
           .sort((x, y) => (x.story?.index ?? 99) - (y.story?.index ?? 99) || x.c.claim.sortOrder - y.c.claim.sortOrder)
           .map(({ story, c }) => `${story?.key ?? '?'}:${c.claim.claimKey}`);
-        // The stored delivery and visual as they are (the visual carries the presenter's direction).
-        return { ...b, claimKeys: claims, delivery: (stored?.delivery ?? b.delivery) as ScriptDelivery, visual: (stored?.visual ?? b.visual) as ScriptVisual };
+        return { ...b, claimKeys: claims };
       }),
     };
   });

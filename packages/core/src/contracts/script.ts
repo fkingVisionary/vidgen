@@ -21,6 +21,7 @@ import {
 } from '../enums.ts';
 import { ChannelGuideRef } from './channel-profile.ts';
 import { SegmentKey } from './episode.ts';
+import { PRESENTER_EXPRESSIONS, PRESENTER_POSES } from './render-spec.ts';
 import { NarrationRecord } from './writing.ts';
 
 /**
@@ -55,6 +56,10 @@ export const ScriptDelivery = z.object({
 export type ScriptDelivery = z.infer<typeof ScriptDelivery>;
 export const DEFAULT_DELIVERY: ScriptDelivery = { pace: 'NORMAL', energy: 'MEDIUM', emotion: 'NEUTRAL', emphasis: [], pauseBefore: NO_PAUSE, pauseAfter: NO_PAUSE };
 
+/** How an anthology episode's presenter looks while a frame block is spoken: one of the presenter template's expressions and poses. */
+export const ScriptPresenter = z.object({ expression: z.enum(PRESENTER_EXPRESSIONS), pose: z.enum(PRESENTER_POSES) });
+export type ScriptPresenter = z.infer<typeof ScriptPresenter>;
+
 /** The handoff to the future storyboard: what the viewer should see while hearing the block. */
 export const ScriptVisual = z.object({
   intent: z.enum(VISUAL_INTENTS),
@@ -65,6 +70,8 @@ export const ScriptVisual = z.object({
   /** A fictional device is in the block: never show it as a historical record. */
   fictional: z.boolean(),
   note: z.string(),
+  /** An episode frame block only (the presenter on screen): the presenter's expression and pose. Absent on every film and story block. */
+  presenter: ScriptPresenter.optional(),
 });
 export type ScriptVisual = z.infer<typeof ScriptVisual>;
 

@@ -292,9 +292,10 @@ describe('episode script writer (mock AI, real database)', () => {
     const report = QualityReport.parse(v1.row.qualityReport);
     expect(report.passed).toBe(true);
     expect(report.checks.find((c) => c.id === 'episode.narration')).toMatchObject({ status: 'WARN', metric: 1 });
-    expect(v1.row.stats).toMatchObject({ frame: { tight: true } });
+    // Each segment's length is its narration (S2: the script's estimate) plus the member variant's fades (2 × 400 ms).
+    expect(v1.row.stats).toMatchObject({ frame: { tight: true, storiesSec: 601.6 } });
     const prompt = s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[0]!;
-    expect(prompt).toContain('S1 5:01, S2 5:00 estimated');
+    expect(prompt).toContain('S1 5:01, S2 5:01 estimated');
     expect(prompt).toContain('The stories ran long: aim for the low end of every budget.');
     expect(prompt).toContain('1. COLD_OPEN — Cold open: 75–150 words, aim for about 94 (30–60 s)');
   });

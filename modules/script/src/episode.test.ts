@@ -1,9 +1,9 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { EvidenceBase } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
-import type { DraftBlock, DraftSection, ScriptDraft } from './draft.ts';
+import { allBlocks, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
 import { episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import {
@@ -32,6 +32,7 @@ import {
   type FrameRules,
 } from './episode.ts';
 import type { FactCheckOutput } from './schemas.ts';
+import { fixtureDraft } from './testing.ts';
 
 const framing = (text: string): FrameCheckBlock => ({ text, infoClass: 'FRAMING', claimKeys: [] });
 const doc = (text: string, claimKeys: string[]): FrameCheckBlock => ({ text, infoClass: 'DOCUMENTED', claimKeys });
@@ -390,6 +391,22 @@ describe('the rubric and the prompts', () => {
     expect(writer).toContain('cited in the block by its key ("S2:C014"');
     expect(episodeRepairSystemPrompt().startsWith(writer)).toBe(true);
     expect(episodeFactCheckSystemPrompt()).toContain('Propose no insertions');
+  });
+});
+
+describe("a block visual's presenter (ScriptVisual)", () => {
+  it("a film's block visual parses unchanged, with no presenter; a frame block's keeps its presenter", () => {
+    const film = allBlocks(fixtureDraft());
+    expect(film.length).toBeGreaterThan(5);
+    for (const b of film) {
+      const parsed = ScriptVisual.parse(b.visual);
+      expect(parsed).toStrictEqual(b.visual);
+      expect(JSON.stringify(parsed)).toBe(JSON.stringify(b.visual));
+      expect(parsed).not.toHaveProperty('presenter');
+    }
+    const frame = { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: 'The channel title card', presenter: { expression: 'excited', pose: 'presenting' } };
+    expect(ScriptVisual.parse(frame)).toStrictEqual(frame);
+    expect(ScriptVisual.safeParse({ ...frame, presenter: { expression: 'grinning', pose: 'presenting' } }).success).toBe(false);
   });
 });
 
