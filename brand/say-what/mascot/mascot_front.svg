@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="0 0 1000 1400">
+  <title>Say What? TV mascot - canonical front master</title>
+  <desc>Canonical hand-authored master of the Say What? TV mascot: full-body front view (very slight turn: the left side panel with its speaker vents shows), friendly default expression. Named groups are rig layers; rig pivots are given in comments. Side names follow the CHARACTER (arm-left, shoe-left, antenna-left = character left = viewer right). The #head markup is identical in every head_*.svg except #face and prop-* overlays.</desc>
+  <defs>
+    <path id="casing-shape" d="M 312 284 C 420 279, 580 279, 688 284 C 776 288, 814 318, 816 396 C 819 470, 819 566, 816 640 C 814 716, 776 746, 688 750 C 580 755, 420 755, 312 750 C 224 746, 186 716, 184 640 C 181 566, 181 470, 184 396 C 186 318, 224 288, 312 284 Z"/>
+    <clipPath id="casing-clip"><use xlink:href="#casing-shape"/></clipPath>
+    <path id="screen-shape" d="M 370 330 C 462 326, 594 326, 688 330 C 740 332, 766 356, 768 408 C 771 480, 771 548, 768 620 C 766 672, 740 695, 688 697 C 594 701, 462 701, 370 697 C 320 695, 296 672, 294 620 C 291 548, 291 480, 294 408 C 296 356, 320 332, 370 330 Z"/>
+    <clipPath id="mouth-default-clip"><path d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/></clipPath>
+    <clipPath id="torso-clip"><path d="M 336 790 C 326 870, 316 960, 314 1022 C 313 1041, 324 1051, 344 1052 C 450 1057, 550 1057, 656 1052 C 676 1051, 687 1041, 686 1022 C 684 960, 674 870, 664 790 C 600 774, 400 774, 336 790 Z"/></clipPath>
+    <clipPath id="shoe-right-clip"><path d="M 478 1214 C 472 1188, 430 1170, 368 1170 C 306 1170, 256 1194, 238 1232 C 224 1260, 218 1294, 222 1318 C 226 1340, 242 1350, 268 1350 L 456 1350 C 472 1350, 480 1340, 480 1320 C 480 1284, 480 1240, 478 1214 Z"/></clipPath>
+    <clipPath id="shoe-left-clip"><path d="M 522 1214 C 528 1188, 570 1170, 632 1170 C 694 1170, 744 1194, 762 1232 C 776 1260, 782 1294, 778 1318 C 774 1340, 758 1350, 732 1350 L 544 1350 C 528 1350, 520 1340, 520 1320 C 520 1284, 520 1240, 522 1214 Z"/></clipPath>
+    <clipPath id="arm-right-sleeve-clip"><path d="M 334 840 C 318 834, 304 822, 298 806 C 262 818, 230 846, 212 886 C 196 922, 192 964, 198 1006 C 232 1016, 272 1016, 306 1006 C 306 972, 310 934, 316 902 C 320 880, 326 860, 334 840 Z"/></clipPath>
+    <clipPath id="arm-left-sleeve-clip"><path d="M 666 840 C 682 834, 696 822, 702 806 C 738 818, 770 846, 788 886 C 804 922, 808 964, 802 1006 C 768 1016, 728 1016, 694 1006 C 694 972, 690 934, 684 902 C 680 880, 674 860, 666 840 Z"/></clipPath>
+    <clipPath id="arm-right-glove-clip"><path d="M 214 1000 C 188 1016, 180 1046, 184 1074 C 188 1100, 212 1114, 244 1112 C 278 1110, 302 1094, 306 1066 C 310 1040, 300 1016, 284 1000 Z"/></clipPath>
+    <clipPath id="arm-left-glove-clip"><path d="M 786 1000 C 812 1016, 820 1046, 816 1074 C 812 1100, 788 1114, 756 1112 C 722 1110, 698 1094, 694 1066 C 690 1040, 700 1016, 716 1000 Z"/></clipPath>
+  </defs>
+  <g id="character">
+  <!-- draw order, back to front: backpack, legs, shoes, body (torso, hood), straps, question mark, arms, head -->
+  <g id="backpack">
+    <path id="backpack-bag" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 262 820 C 214 826, 176 850, 164 894 C 152 940, 154 992, 170 1024 C 182 1046, 210 1052, 240 1048 L 420 1040 L 420 820 Z"/>
+  </g>
+  <g id="legs">
+    <!-- rig pivot (hips): 500 1056 -->
+    <path id="trousers" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 318 1030 L 682 1030 C 684 1080, 682 1140, 678 1196 L 524 1196 L 524 1122 C 524 1112, 514 1104, 500 1104 C 486 1104, 476 1112, 476 1122 L 476 1196 L 322 1196 C 318 1140, 316 1080, 318 1030 Z"/>
+  </g>
+  <g id="shoes">
+    <g id="shoe-right">
+      <path id="shoe-right-upper" fill="#FFFFFF" d="M 478 1214 C 472 1188, 430 1170, 368 1170 C 306 1170, 256 1194, 238 1232 C 224 1260, 218 1294, 222 1318 C 226 1340, 242 1350, 268 1350 L 456 1350 C 472 1350, 480 1340, 480 1320 C 480 1284, 480 1240, 478 1214 Z"/>
+      <g clip-path="url(#shoe-right-clip)"><path id="shoe-right-sole" fill="#D4DEE8" d="M 200 1324 C 300 1334, 420 1334, 500 1326 L 500 1370 L 200 1370 Z"/></g>
+      <path id="shoe-right-sole-line" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linecap="round" d="M 230 1322 C 320 1331, 410 1331, 472 1325"/>
+      <path id="shoe-right-toe-line" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" d="M 286 1238 C 326 1214, 400 1206, 462 1222"/>
+      <path id="shoe-right-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 478 1214 C 472 1188, 430 1170, 368 1170 C 306 1170, 256 1194, 238 1232 C 224 1260, 218 1294, 222 1318 C 226 1340, 242 1350, 268 1350 L 456 1350 C 472 1350, 480 1340, 480 1320 C 480 1284, 480 1240, 478 1214 Z"/>
+    </g>
+    <g id="shoe-left">
+      <path id="shoe-left-upper" fill="#FFFFFF" d="M 522 1214 C 528 1188, 570 1170, 632 1170 C 694 1170, 744 1194, 762 1232 C 776 1260, 782 1294, 778 1318 C 774 1340, 758 1350, 732 1350 L 544 1350 C 528 1350, 520 1340, 520 1320 C 520 1284, 520 1240, 522 1214 Z"/>
+      <g clip-path="url(#shoe-left-clip)"><path id="shoe-left-sole" fill="#D4DEE8" d="M 800 1324 C 700 1334, 580 1334, 500 1326 L 500 1370 L 800 1370 Z"/></g>
+      <path id="shoe-left-sole-line" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linecap="round" d="M 770 1322 C 680 1331, 590 1331, 528 1325"/>
+      <path id="shoe-left-toe-line" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" d="M 714 1238 C 674 1214, 600 1206, 538 1222"/>
+      <path id="shoe-left-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 522 1214 C 528 1188, 570 1170, 632 1170 C 694 1170, 744 1194, 762 1232 C 776 1260, 782 1294, 778 1318 C 774 1340, 758 1350, 732 1350 L 544 1350 C 528 1350, 520 1340, 520 1320 C 520 1284, 520 1240, 522 1214 Z"/>
+    </g>
+  </g>
+  <g id="body">
+    <g id="torso">
+      <path id="torso-fill" fill="#FFD700" d="M 336 790 C 326 870, 316 960, 314 1022 C 313 1041, 324 1051, 344 1052 C 450 1057, 550 1057, 656 1052 C 676 1051, 687 1041, 686 1022 C 684 960, 674 870, 664 790 C 600 774, 400 774, 336 790 Z"/>
+      <g clip-path="url(#torso-clip)">
+        <path id="under-hood-shadow" fill="#F2AE00" d="M 290 832 C 384 842, 444 854, 500 880 C 556 854, 616 842, 710 832 L 710 770 L 290 770 Z"/>
+        <path id="hem-band" fill="#F2AE00" d="M 296 1022 C 440 1036, 560 1036, 704 1022 L 704 1080 L 296 1080 Z"/>
+      </g>
+      <path id="hem-line" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linecap="round" d="M 314 1022 C 440 1035, 560 1035, 686 1022"/>
+      <path id="zipper" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" d="M 500 866 C 501 930, 501 994, 500 1051"/>
+      <path id="torso-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 336 790 C 326 870, 316 960, 314 1022 C 313 1041, 324 1051, 344 1052 C 450 1057, 550 1057, 656 1052 C 676 1051, 687 1041, 686 1022 C 684 960, 674 870, 664 790 C 600 774, 400 774, 336 790 Z"/>
+    </g>
+    <g id="hood">
+      <!-- Shawl hood: two wings meeting in a V under the head; the dark V is the neck opening. -->
+      <path id="hood-collar" fill="#FFD700" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 290 798 C 286 780, 298 766, 320 764 L 680 764 C 702 766, 714 780, 710 798 C 706 812, 694 818, 676 820 C 616 826, 556 836, 500 856 C 444 836, 384 826, 324 820 C 306 818, 294 812, 290 798 Z"/>
+      <path id="hood-opening" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 410 760 C 436 792, 468 816, 500 834 C 532 816, 564 792, 590 760 Z"/>
+    </g>
+  </g>
+  <g id="backpack-straps" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round">
+    <path id="strap-right" d="M 330 836 C 342 840, 354 842, 366 844 C 358 886, 350 934, 344 992 L 318 992 C 322 934, 326 886, 330 836 Z"/>
+    <path id="strap-left" d="M 670 836 C 658 840, 646 842, 634 844 C 642 886, 650 934, 656 992 L 682 992 C 678 934, 674 886, 670 836 Z"/>
+  </g>
+  <g id="question-mark">
+    <path id="question-mark-hook" fill="none" stroke="#E53935" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" d="M 552 894 C 551 876, 564 866, 580 866 C 598 866, 610 878, 610 893 C 610 908, 598 916, 590 922 C 582 929, 578 935, 578 948"/>
+    <circle id="question-mark-dot" cx="578" cy="975" r="12" fill="#E53935"/>
+  </g>
+  <g id="arm-right">
+    <!-- rig pivots: shoulder 330 812, wrist 247 1004 -->
+    <g id="arm-right-sleeve">
+      <path id="arm-right-sleeve-shade" fill="#F2AE00" d="M 334 840 C 318 834, 304 822, 298 806 C 262 818, 230 846, 212 886 C 196 922, 192 964, 198 1006 C 232 1016, 272 1016, 306 1006 C 306 972, 310 934, 316 902 C 320 880, 326 860, 334 840 Z"/>
+      <g clip-path="url(#arm-right-sleeve-clip)">
+        <path id="arm-right-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 334 840 C 318 834, 304 822, 298 806 C 262 818, 230 846, 212 886 C 196 922, 192 964, 198 1006 C 232 1016, 272 1016, 306 1006 C 306 972, 310 934, 316 902 C 320 880, 326 860, 334 840 Z"/>
+        <path id="arm-right-cuff" fill="#F2AE00" d="M 180 970 C 232 982, 274 982, 330 968 L 330 1030 L 180 1030 Z"/>
+        <path id="arm-right-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 186 969 C 232 981, 274 981, 322 969"/>
+      </g>
+      <path id="arm-right-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 334 840 C 318 834, 304 822, 298 806 C 262 818, 230 846, 212 886 C 196 922, 192 964, 198 1006 C 232 1016, 272 1016, 306 1006 C 306 972, 310 934, 316 902 C 320 880, 326 860, 334 840 Z"/>
+    </g>
+      <g id="arm-right-glove">
+        <path id="arm-right-glove-shade" fill="#D4DEE8" d="M 214 1000 C 188 1016, 180 1046, 184 1074 C 188 1100, 212 1114, 244 1112 C 278 1110, 302 1094, 306 1066 C 310 1040, 300 1016, 284 1000 Z"/>
+        <g clip-path="url(#arm-right-glove-clip)"><path id="arm-right-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 214 1000 C 188 1016, 180 1046, 184 1074 C 188 1100, 212 1114, 244 1112 C 278 1110, 302 1094, 306 1066 C 310 1040, 300 1016, 284 1000 Z"/></g>
+        <g id="arm-right-glove-creases" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round">
+          <path d="M 302 1042 C 280 1040, 264 1052, 264 1068 C 264 1082, 272 1090, 284 1092"/>
+          <path d="M 200 1086 C 212 1096, 228 1100, 242 1098"/>
+        </g>
+        <path id="arm-right-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 214 1000 C 188 1016, 180 1046, 184 1074 C 188 1100, 212 1114, 244 1112 C 278 1110, 302 1094, 306 1066 C 310 1040, 300 1016, 284 1000 Z"/>
+      </g>
+  </g>
+  <g id="arm-left">
+    <!-- rig pivots: shoulder 670 812, wrist 753 1004 -->
+    <g id="arm-left-sleeve">
+      <path id="arm-left-sleeve-shade" fill="#F2AE00" d="M 666 840 C 682 834, 696 822, 702 806 C 738 818, 770 846, 788 886 C 804 922, 808 964, 802 1006 C 768 1016, 728 1016, 694 1006 C 694 972, 690 934, 684 902 C 680 880, 674 860, 666 840 Z"/>
+      <g clip-path="url(#arm-left-sleeve-clip)">
+        <path id="arm-left-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 666 840 C 682 834, 696 822, 702 806 C 738 818, 770 846, 788 886 C 804 922, 808 964, 802 1006 C 768 1016, 728 1016, 694 1006 C 694 972, 690 934, 684 902 C 680 880, 674 860, 666 840 Z"/>
+        <path id="arm-left-cuff" fill="#F2AE00" d="M 820 970 C 768 982, 726 982, 670 968 L 670 1030 L 820 1030 Z"/>
+        <path id="arm-left-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 814 969 C 768 981, 726 981, 678 969"/>
+      </g>
+      <path id="arm-left-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 666 840 C 682 834, 696 822, 702 806 C 738 818, 770 846, 788 886 C 804 922, 808 964, 802 1006 C 768 1016, 728 1016, 694 1006 C 694 972, 690 934, 684 902 C 680 880, 674 860, 666 840 Z"/>
+    </g>
+      <g id="arm-left-glove">
+        <path id="arm-left-glove-shade" fill="#D4DEE8" d="M 786 1000 C 812 1016, 820 1046, 816 1074 C 812 1100, 788 1114, 756 1112 C 722 1110, 698 1094, 694 1066 C 690 1040, 700 1016, 716 1000 Z"/>
+        <g clip-path="url(#arm-left-glove-clip)"><path id="arm-left-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 786 1000 C 812 1016, 820 1046, 816 1074 C 812 1100, 788 1114, 756 1112 C 722 1110, 698 1094, 694 1066 C 690 1040, 700 1016, 716 1000 Z"/></g>
+        <g id="arm-left-glove-creases" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round">
+          <path d="M 698 1042 C 720 1040, 736 1052, 736 1068 C 736 1082, 728 1090, 716 1092"/>
+          <path d="M 800 1086 C 788 1096, 772 1100, 758 1098"/>
+        </g>
+        <path id="arm-left-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 786 1000 C 812 1016, 820 1046, 816 1074 C 812 1100, 788 1114, 756 1112 C 722 1110, 698 1094, 694 1066 C 690 1040, 700 1016, 716 1000 Z"/>
+      </g>
+  </g>
+  <g id="head">
+    <!-- rig pivot (neck): 500 766 -->
+    <g id="antennae">
+      <g id="antenna-right">
+        <!-- rig pivot (base): 462 300 -->
+        <path id="antenna-right-stalk-outline" fill="none" stroke="#0B0B0E" stroke-width="40" stroke-linecap="round" d="M 462 300 C 446 262, 410 196, 384 154"/>
+        <path id="antenna-right-stalk" fill="none" stroke="#FFD700" stroke-width="18" stroke-linecap="round" d="M 462 300 C 446 262, 410 196, 384 154"/>
+        <circle id="antenna-right-tip-shade" cx="378" cy="143" r="43" fill="#F2AE00"/>
+        <circle id="antenna-right-tip" cx="372" cy="136" r="34" fill="#FFD700"/>
+        <ellipse id="antenna-right-tip-glint" cx="362" cy="128" rx="12" ry="8" fill="#FFFFFF" transform="rotate(-35 362 128)"/>
+        <circle id="antenna-right-tip-outline" cx="378" cy="143" r="43" fill="none" stroke="#0B0B0E" stroke-width="20"/>
+      </g>
+      <g id="antenna-left">
+        <!-- rig pivot (base): 538 300 -->
+        <path id="antenna-left-stalk-outline" fill="none" stroke="#0B0B0E" stroke-width="40" stroke-linecap="round" d="M 538 300 C 554 262, 590 196, 616 154"/>
+        <path id="antenna-left-stalk" fill="none" stroke="#FFD700" stroke-width="18" stroke-linecap="round" d="M 538 300 C 554 262, 590 196, 616 154"/>
+        <circle id="antenna-left-tip-shade" cx="622" cy="143" r="43" fill="#F2AE00"/>
+        <circle id="antenna-left-tip" cx="616" cy="136" r="34" fill="#FFD700"/>
+        <ellipse id="antenna-left-tip-glint" cx="606" cy="128" rx="12" ry="8" fill="#FFFFFF" transform="rotate(-35 606 128)"/>
+        <circle id="antenna-left-tip-outline" cx="622" cy="143" r="43" fill="none" stroke="#0B0B0E" stroke-width="20"/>
+      </g>
+    </g>
+    <g id="casing">
+      <use id="casing-side" xlink:href="#casing-shape" fill="#F2AE00"/>
+      <g id="casing-front-clip" clip-path="url(#casing-clip)">
+        <path id="casing-front" fill="#FFD700" d="M 326 258 L 850 258 L 850 606 C 840 690, 800 716, 688 718 C 580 722, 420 722, 330 718 C 292 716, 268 700, 264 664 C 259 596, 259 452, 262 386 C 264 322, 280 292, 314 283 Z"/>
+        <path id="casing-side-edge" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 318 752 C 280 744, 264 712, 262 650 C 259 580, 259 452, 262 386 C 264 322, 280 292, 314 283"/>
+      </g>
+      <path id="casing-gloss" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" d="M 290 318 C 306 306, 326 302, 350 301"/>
+      <use id="casing-outline" xlink:href="#casing-shape" fill="none" stroke="#0B0B0E" stroke-width="24" stroke-linejoin="round"/>
+    </g>
+    <g id="vents" fill="none" stroke="#0B0B0E" stroke-width="14" stroke-linecap="round">
+      <path id="vent-1" d="M 212 476 L 242 470"/>
+      <path id="vent-2" d="M 212 516 L 242 512"/>
+      <path id="vent-3" d="M 212 556 L 242 556"/>
+      <path id="vent-4" d="M 212 596 L 242 600"/>
+    </g>
+    <g id="screen">
+      <use id="screen-glass" xlink:href="#screen-shape" fill="#FFFFFF"/>
+      <use id="screen-outline" xlink:href="#screen-shape" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round"/>
+    </g>
+    <g id="face">
+      <!-- expression: default -->
+      <g id="brows" fill="none" stroke="#0B0B0E" stroke-width="24" stroke-linecap="round">
+        <path id="brow-right" d="M 402 394 C 424 374, 462 378, 492 404"/>
+        <path id="brow-left" d="M 658 394 C 636 374, 598 378, 568 404"/>
+      </g>
+      <g id="eyes" fill="#0B0B0E">
+        <ellipse id="eye-right" cx="456" cy="482" rx="23" ry="55"/>
+        <ellipse id="eye-left" cx="604" cy="482" rx="23" ry="55"/>
+      </g>
+      <g id="mouth">
+        <path id="mouth-default-cavity" fill="#0B0B0E" d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/>
+        <g clip-path="url(#mouth-default-clip)"><path id="tongue" fill="#E53935" d="M 474 680 C 480 640, 504 622, 532 622 C 560 622, 584 640, 590 680 Z"/></g>
+        <path id="mouth-default-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z"/>
+      </g>
+    </g>
+  </g>
+  </g>
+</svg>

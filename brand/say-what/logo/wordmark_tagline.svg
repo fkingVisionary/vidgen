@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="-85 -163 3082 226">
+  <title>Say What? tagline wordmark</title>
+  <desc>Tagline THAT ACTUALLY HAPPENED. in widely spaced white italic caps (Montserrat ExtraBold Italic 800) on a slanted near-black plate with a white sticker halo. Lettering is live SVG text (Montserrat Black Italic 900) so it stays editable; production exports must use the outlined twin in brand/outlined/, where the text is converted to paths.</desc>
+  <defs>
+    <text id="tagline-text" x="0" y="0" font-family="Montserrat" font-weight="800" font-style="italic" font-size="142.857" letter-spacing="57.14">THAT ACTUALLY HAPPENED.</text>
+    <path id="tagline-plate-shape" d="M -58.4 36.0 L 2920.3 36.0 L 2969.8 -136.0 L -8.9 -136.0 Z"/>
+  </defs>
+  <g id="wordmark-tagline">
+    <use id="tagline-halo" xlink:href="#tagline-plate-shape" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="44" stroke-linejoin="round"/>
+    <use id="tagline-plate" xlink:href="#tagline-plate-shape" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="16" stroke-linejoin="round"/>
+    <use id="tagline-lettering" xlink:href="#tagline-text" fill="#FFFFFF" transform="matrix(0.84 0 -0.12 1 0 0)"/>
+  </g>
+</svg>

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="-44 -308 1542 416">
+  <title>Say What? logo - horizontal</title>
+  <desc>One-line wordmark: SAY (white) WHAT (yellow) ? (red) in heavy condensed italic with a black outline and offset, a red brush underline and a white sticker halo. Layers: sticker-halo, plate (offset + outline), swoosh, lettering. Production export: all lettering is converted to outlines (paths); no font is needed to render it.</desc>
+  <defs>
+    <path id="wm-say" d="M80 4.57Q62.29 4.57 46 2Q29.71 -0.57 16.43 -5.29Q3.14 -10 -6.57 -15.71L19.43 -65.43Q30.57 -59.14 41.86 -55Q53.14 -50.86 64.43 -48.86Q75.71 -46.86 86.86 -46.86Q95.71 -46.86 101.57 -48.29Q107.43 -49.71 110.43 -52.43Q113.43 -55.14 113.43 -58.57Q113.43 -63.14 108.29 -66Q103.14 -68.86 94.71 -71.14Q86.29 -73.43 76.14 -75.86Q66 -78.29 55.71 -82.14Q45.43 -86 37 -92Q28.57 -98 23.43 -107.14Q18.29 -116.29 18.29 -129.43Q18.29 -152.29 30.43 -169.14Q42.57 -186 65.29 -195.29Q88 -204.57 119.43 -204.57Q141.71 -204.57 161 -200.14Q180.29 -195.71 194.29 -187.43L170 -138.29Q158 -145.71 143.86 -149.43Q129.71 -153.14 115.14 -153.14Q105.43 -153.14 98.86 -151.29Q92.29 -149.43 89 -146.29Q85.71 -143.14 85.71 -139.71Q85.71 -135.14 90.86 -132.14Q96 -129.14 104.57 -127Q113.14 -124.86 123.29 -122.43Q133.43 -120 143.57 -116.43Q153.71 -112.86 162.29 -107Q170.86 -101.14 176 -92.14Q181.14 -83.14 181.14 -70Q181.14 -47.71 168.86 -31Q156.57 -14.29 133.86 -4.86Q111.14 4.57 80 4.57Z M162.57 0 290 -200H356.29L403.71 0H336.57L304.29 -168.86H330.57L233.71 0ZM221.43 -34.86 248.29 -83.43H340.29L347.71 -34.86Z M448.29 0 465.71 -87.71 473.14 -47.43 412.86 -200H480.57L521.71 -95.14H479.14L563.43 -200H631.14L510.29 -47.43L533.14 -87.71L515.71 0Z"/>
+    <path id="wm-what" d="M50 0 26 -200H92.57L111.71 -31.14H76.86L164.86 -200H226.86L243.71 -31.14H210.86L298.57 -200H364.86L260.86 0H188.57L173.43 -138.29H194L122.29 0Z M504.29 -200H571.71L531.71 0H464.29ZM402 0H334.57L374.57 -200H442ZM483.43 -73.71H412.29L423.43 -129.14H494.57Z M538.57 0 666 -200H732.29L779.71 0H712.57L680.29 -168.86H706.57L609.71 0ZM597.43 -34.86 624.29 -83.43H716.29L723.71 -34.86Z M820 0 849.43 -147.71H790.86L801.43 -200H986L975.43 -147.71H916.86L887.43 0Z"/>
+    <path id="wm-q" d="M58.86 -76.57Q60.57 -85.71 64.86 -92.57Q69.14 -99.43 74.71 -104.57Q80.29 -109.71 86.14 -114.14Q92 -118.57 96.86 -122.57Q101.71 -126.57 104.86 -130.86Q108 -135.14 108 -140.57Q108 -146 103.71 -149.14Q99.43 -152.29 90.86 -152.29Q81.14 -152.29 72 -147Q62.86 -141.71 56.86 -132.29L13.43 -159.14Q26.29 -179.43 50.71 -192Q75.14 -204.57 106.29 -204.57Q128 -204.57 144.14 -198.43Q160.29 -192.29 169.14 -181Q178 -169.71 178 -154.29Q178 -142.86 173.86 -134.14Q169.71 -125.43 163.29 -118.86Q156.86 -112.29 149.43 -107Q142 -101.71 135.14 -97Q128.29 -92.29 123.57 -87.43Q118.86 -82.57 117.71 -76.57ZM77.14 2.86Q61.43 2.86 51.43 -6.29Q41.43 -15.43 41.43 -28.57Q41.43 -44.57 52.86 -54.86Q64.29 -65.14 81.14 -65.14Q97.14 -65.14 107 -56.29Q116.86 -47.43 116.86 -34.29Q116.86 -24 111.57 -15.57Q106.29 -7.14 97.43 -2.14Q88.57 2.86 77.14 2.86Z"/>
+    <path id="swoosh-1-shape" d="M 509.4 52.0 C 660.2 31.0 961.9 15.0 1357.8 9.6 L 1406.9 8.4 C 1429.5 11.6 1433.3 16.0 1412.5 20.8 L 1449.3 30.0 L 1410.6 38.4 L 1435.1 47.6 L 1395.5 54.0 C 1406.9 58.4 1399.3 62.8 1369.2 64.4 C 1075.0 69.2 735.6 63.6 509.4 52.0 Z"/>
+    <path id="plate-fill-1-shape" d="M 37.1 8.0 L 1241.4 8.0 L 1285.0 -148.0 L 80.8 -148.0 Z"/>
+    <path id="plate-fill-2-shape" d="M 583.4 32.0 L 1350.1 32.0 L 1375.9 -60.0 L 609.1 -60.0 Z"/>
+    <mask id="mask-wm-say" maskUnits="userSpaceOnUse" x="-4000" y="-4000" width="12000" height="8000"><use xlink:href="#wm-say" transform="matrix(0.75 0 -0.13 1 0.00 0.00)" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round"/></mask>
+    <mask id="mask-wm-what" maskUnits="userSpaceOnUse" x="-4000" y="-4000" width="12000" height="8000"><use xlink:href="#wm-what" transform="matrix(0.75 0 -0.13 1 495.86 0.00)" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="10" stroke-linejoin="round"/></mask>
+  </defs>
+  <g id="logo-horizontal">
+    <g id="wordmark" transform="rotate(-2 718.6 0)">
+      <g id="sticker-halo" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="86" stroke-linejoin="round">
+        <use xlink:href="#wm-say" transform="translate(-4 18) matrix(0.75 0 -0.13 1 0.00 0.00)"/>
+        <use xlink:href="#wm-what" transform="translate(-4 18) matrix(0.75 0 -0.13 1 495.86 0.00)"/>
+        <use xlink:href="#wm-q" stroke-width="63.24" transform="translate(-4 18) rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+        <use xlink:href="#wm-say" transform="matrix(0.75 0 -0.13 1 0.00 0.00)"/>
+        <use xlink:href="#wm-what" transform="matrix(0.75 0 -0.13 1 495.86 0.00)"/>
+        <use xlink:href="#wm-q" stroke-width="63.24" transform="rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+        <use xlink:href="#swoosh-1-shape"/>
+        <use xlink:href="#plate-fill-1-shape"/>
+        <use xlink:href="#plate-fill-2-shape"/>
+      </g>
+      <g id="plate" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="50" stroke-linejoin="round">
+        <g id="offset">
+          <use xlink:href="#wm-say" transform="translate(-4 18) matrix(0.75 0 -0.13 1 0.00 0.00)"/>
+          <use xlink:href="#wm-what" transform="translate(-4 18) matrix(0.75 0 -0.13 1 495.86 0.00)"/>
+          <use xlink:href="#wm-q" stroke-width="36.76" transform="translate(-4 18) rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+        </g>
+        <g id="outline">
+          <use xlink:href="#wm-say" transform="matrix(0.75 0 -0.13 1 0.00 0.00)"/>
+          <use xlink:href="#wm-what" transform="matrix(0.75 0 -0.13 1 495.86 0.00)"/>
+          <use xlink:href="#wm-q" stroke-width="36.76" transform="rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+          <use xlink:href="#swoosh-1-shape"/>
+          <use xlink:href="#plate-fill-1-shape"/>
+          <use xlink:href="#plate-fill-2-shape"/>
+        </g>
+      </g>
+      <g id="swoosh">
+        <use xlink:href="#swoosh-1-shape" fill="#E53935"/>
+        <path id="swoosh-1-brush-gaps" fill="#0B0B0E" d="M 1169.3 36.4 L 1421.9 33.2 L 1416.3 37.2 Z"/>
+      </g>
+      <g id="lettering" stroke-width="10" stroke-linejoin="round">
+        <g id="word-say">
+          <use xlink:href="#wm-say" fill="#D4DEE8" stroke="#D4DEE8" transform="matrix(0.75 0 -0.13 1 0.00 0.00)"/>
+          <g mask="url(#mask-wm-say)"><use xlink:href="#wm-say" fill="#FFFFFF" stroke="#FFFFFF" transform="translate(-2 -9) matrix(0.75 0 -0.13 1 0.00 0.00)"/></g>
+        </g>
+        <g id="word-what">
+          <use xlink:href="#wm-what" fill="#F2AE00" stroke="#F2AE00" transform="matrix(0.75 0 -0.13 1 495.86 0.00)"/>
+          <g mask="url(#mask-wm-what)"><use xlink:href="#wm-what" fill="#FFD700" stroke="#FFD700" transform="translate(-2 -9) matrix(0.75 0 -0.13 1 495.86 0.00)"/></g>
+        </g>
+        <use id="word-question-keyline" xlink:href="#wm-q" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="19.12" transform="rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+        <use id="word-question" xlink:href="#wm-q" fill="#E53935" stroke="#E53935" stroke-width="7.35" transform="rotate(8 1344.67 -100.00) translate(1344.67 -100.00) scale(1.36) translate(-1344.67 100.00) matrix(0.75 0 -0.13 1 1252.23 0.86)"/>
+      </g>
+    </g>
+  </g>
+</svg>
