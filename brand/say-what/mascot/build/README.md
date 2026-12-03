@@ -33,6 +33,17 @@ Each prints `ALL CHECKS PASS` or lists the failures and exits non-zero. They che
 1.1, the required layer ids, palette-only colours, the byte-identical shared head, faces and locked
 body groups, the head tilt in poses, canvas margins and the floor line (measured from renders).
 
+The repository's unit tests (`pnpm test` at the root) cover the same ground for every SVG in
+`../` and `../../logo/`, logos included, in
+`modules/animation/src/brand/say-what-brand.test.ts`: well-formed SVG, palette tokens only, the
+required layer ids, the shared head geometry, and a small render of each file compared with its
+stored fingerprint in `../../fingerprints/`. After an intended change to the art, regenerate the
+fingerprints from the repository root and commit them with the change:
+
+```
+UPDATE_BRAND_FINGERPRINTS=1 pnpm exec vitest run --project unit modules/animation/src/brand/say-what-brand.test.ts
+```
+
 ## Review sheets
 
 ```
