@@ -768,7 +768,7 @@ model CatalogueStory {
 |---|---|---|
 | `approvals` | `episode_cut_id uuid NULL` (FK `episode_cuts`, SetNull) | The Gate 2 decision on a cut (gate `FINAL_VIDEO`, frame project) |
 | `qa_reports` | `episode_cut_id uuid NULL`, `qa_version text NULL`, `reviewer_model text NULL` | Final QA of a cut, reusing `QaFindings`. `reviewer_model` records the vision reviewer's model, which proves it differs from the creators' (§9.2). |
-| `video_packages` | `episode_cut_id uuid NULL`, `thumbnails jsonb NOT NULL DEFAULT '[]'`, `payoff jsonb NULL`, `schedule_proposal jsonb NULL` | Episode packages: 3 thumbnail variants, the pays-off check, the proposed date. `render_id` (`schema.prisma:2851`, no FK) holds the cut id. |
+| `video_packages` | `episode_cut_id uuid NULL`, `schedule_proposal jsonb NULL`; it reuses the existing `thumbnails` (`[{layout, assetId, text, paysOff, reason}]`) and `pay_off_check` (`{status, items: [{kind, text, paysOff, reason}], error}`) | Episode packages: 3 thumbnail variants, the pays-off check, the proposed date. `render_id` (`schema.prisma:2851`, no FK) holds the cut id. |
 | `publications` | `episode_cut_id uuid NULL` | Episode uploads through the existing publisher loop (§10.6) |
 | `projects` | `kind`, `episode_id`, `archived_at`, `autopilot_lease_owner`, `autopilot_lease_until` | §2.4 |
 
@@ -811,7 +811,7 @@ model CatalogueStory {
 | §11 QA independent; rejection with a reason | `qa_reports` + Judgement `EPISODE_FINAL` + `episode_cuts.rejection_reason` + `approvals` |
 | §11 renders reproducible from recorded inputs | `episode_segments.input_hash`, `episode_cuts.manifest`, render specs on `animation_renders.spec` |
 | §12 the approved story is the unit; preserve dossier, script, narration, visuals, metadata, rights, QA status, original episode | `catalogue_stories` (one row each) |
-| §13 packages | `video_packages` (+ `thumbnails`, `payoff`, `schedule_proposal`), `episode_cuts.chapters`, SRT/VTT assets |
+| §13 packages | `video_packages` (+ `schedule_proposal`; the existing `thumbnails` and `pay_off_check`), `episode_cuts.chapters`, SRT/VTT assets |
 | §16 "retrieve final production and its inputs" | `GET /api/episodes/:id/production`: cut manifest → segments → catalogue stories → their artifact versions → assets |
 
 ### 2.14 Ready for compilations, not built
@@ -1745,7 +1745,7 @@ The description is built by `composeDescription()` (`packaging.ts:122`): the lea
 - **mascot-reaction**: the key art on the left two-thirds and the mascot pose on the right. The pose is rasterised from the vector master with resvg/sharp at 720 px, never generated.
 - **character-side**: the key art with the mascot small, in the corner opposite the text.
 
-Text is set in Bebas Neue `#FFD700` with a `#0B0B0E` stroke and a `#E53935` accent bar (profile `thumbnail.*`), using `thumbLines()` for line breaks. Each variant is stored in `video_packages.thumbnails` as `[{assetId, layout, text, claimKeys}]`. `thumbnailAssetId` is variant 1. The owner picks a variant at Gate 2.
+Text is set in Bebas Neue `#FFD700` with a `#0B0B0E` stroke and a `#E53935` accent bar (profile `thumbnail.*`), using `thumbLines()` for line breaks. Each variant is stored in the existing `video_packages.thumbnails` shape, `[{layout, assetId, text, paysOff, reason}]`, with its pays-off verdict (§10.4). `thumbnailAssetId` is variant 1. The owner picks a variant at Gate 2.
 
 ### 10.4 The "pays off" check (deterministic, before FINAL)
 
@@ -1755,7 +1755,7 @@ Text is set in Bebas Neue `#FFD700` with a `#0B0B0E` stroke and a `#E53935` acce
 3. That claim must be cited by a script block **in this cut's segments** (`script_block_claims` across the stories and the frame), so the video says it.
 4. Each figure or name in the text must occur in the claim's text (`extractFigures`).
 
-Options that fail are dropped and recorded in `video_packages.payoff = {dropped: [{text, reason}]}`. If fewer than 2 titles or no thumbnail survive, one repair call is made. If that still fails, the FINAL pre-check sends the package back (§9.4). The surviving options are judged once, with the cut, by `EPISODE_FINAL` (criterion `pays-off`).
+Options that fail are dropped. Each is recorded in the existing `video_packages.pay_off_check` (`{status, items: [{kind: 'title'|'thumbnail', text, paysOff, reason}], error}`) as an item with `paysOff: false` and its reason, and a failing thumbnail variant carries the same verdict in `thumbnails[].paysOff`. If fewer than 2 titles or no thumbnail survive, one repair call is made. If that still fails, the FINAL pre-check sends the package back (§9.4). The surviving options are judged once, with the cut, by `EPISODE_FINAL` (criterion `pays-off`).
 
 ### 10.5 Scheduling proposal
 
@@ -2001,7 +2001,7 @@ The project lease, the `APPROVAL_GATE_OF` table and the stronger escalation dedu
 9. **Assembly, QA, first send-back.** The mock renderer injects 2 s of black into S2's render on its first attempt.
    - QA reports the blocking error `black-frames` with `segmentKey S2`. The FINAL pre-check sends it back: cut v1 is `REJECTED` with `rejected_by 'qa'`.
    - S2 is re-rendered through the story-visual route, with a grant recorded. **Assert that the frame segments are not re-rendered** (render count unchanged, `inputHash` equal).
-   - Cut v2 → QA clean → package. The scripted package includes one title citing a claim no segment cites; **assert** it is in `payoff.dropped`.
+   - Cut v2 → QA clean → package. The scripted package includes one title citing a claim no segment cites; **assert** that its `pay_off_check` item has `paysOff: false`.
    - FINAL judges the cut and the package in **one** call → PASS → `AWAITING_APPROVAL`.
 10. **Crash and stale writes.** During cut v2's assembly, the test throws once after the video concat. The retry re-runs from scratch, and the cut becomes `READY` exactly once. A second, stale invocation of the handler with the first job id writes nothing (the conditional write).
 11. **Gate 2.**
