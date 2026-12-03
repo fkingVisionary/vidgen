@@ -1,8 +1,8 @@
-import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
+import { configScriptStyle, resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import type { MinuteRange, ScriptStyleProfile } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
 
-export { configScriptStyle };
+export { configScriptStyle, sizingMinutes };
 
 /**
  * The script style of a project's channel, read by every writing stage: the
@@ -20,6 +20,7 @@ export async function projectScriptStyle(db: Database | Tx, projectId: string): 
 export interface StoryChannel {
   style: ScriptStyleProfile;
   framing: string;
+  /** The production's minutes by its format (a project's own longer target sizes it up: sizingMinutes). */
   minutes: MinuteRange;
 }
 

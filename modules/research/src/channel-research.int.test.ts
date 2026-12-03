@@ -40,8 +40,8 @@ function setup() {
   return { ai, research, projects, runner };
 }
 
-async function research(s: ReturnType<typeof setup>, channel: { slug: string; name: string; profile: unknown } | null, before?: (jobId: string) => Promise<void>) {
-  const p = await s.projects.createProject(tulipInput, 'test');
+async function research(s: ReturnType<typeof setup>, channel: { slug: string; name: string; profile: unknown } | null, opts: { before?: (jobId: string) => Promise<void>; own?: { targetMinutesMin: number; targetMinutesMax: number } } = {}) {
+  const p = await s.projects.createProject({ ...tulipInput, ...opts.own }, 'test');
   if (channel) {
     const ch = await db.channel.create({ data: { slug: channel.slug, name: channel.name } });
     await db.channelStyleGuide.create({ data: { channelId: ch.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'CURIOSITY_DOCUMENTARY', profile: json(channel.profile) } });
@@ -49,7 +49,7 @@ async function research(s: ReturnType<typeof setup>, channel: { slug: string; na
     await pinProjectGuide(db, p.id);
   }
   const job = await s.projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
-  await before?.(job.id);
+  await opts.before?.(job.id);
   await s.runner.drain();
   expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('SUCCEEDED');
   return db.researchDossier.findFirstOrThrow({ where: { projectId: p.id }, include: { claims: true } });
@@ -121,8 +121,15 @@ describe("research and the project's channel", () => {
     // Saved before research read the channel (no framing on it): its plan was made for History & Economics.
     const stale = setup();
     const plan = [{ id: 'Q1', category: 'prices', question: 'What did a bulb cost in February 1637? (planned as History & Economics, test)', rationale: 'test', queries: ['tulip bulb prices 1637'] }];
-    const fresh = await research(stale, { ...sayWhat, slug: 'say-what-2' }, (jobId) => db.job.update({ where: { id: jobId }, data: { checkpoint: json({ version: CHECKPOINT_VERSION, promptVersion: PROMPT_VERSION, plan }) } }).then(() => undefined));
+    const fresh = await research(stale, { ...sayWhat, slug: 'say-what-2' }, { before: (jobId) => db.job.update({ where: { id: jobId }, data: { checkpoint: json({ version: CHECKPOINT_VERSION, promptVersion: PROMPT_VERSION, plan }) } }).then(() => undefined) });
     expect(fresh.stats).toMatchObject({ resumedSteps: [] });
     expect(stale.ai.calls['research.plan']).toBe(1);
+  });
+
+  it("a Say What? project with a longer target of its own is researched for its own minutes; a shorter one, for its format's", async () => {
+    const longer = await research(setup(), { slug: 'say-what', name: 'Say What?', profile: SAY_WHAT_PROFILE_V1 }, { own: { targetMinutesMin: 10, targetMinutesMax: 15 } });
+    expect((longer.stats as { config: Record<string, unknown> }).config).toMatchObject({ minutes: { min: 10, max: 15 }, scale: 1, maxQuestions: DEFAULT_RESEARCH_CONFIG.maxQuestions, maxSourcesToRetrieve: DEFAULT_RESEARCH_CONFIG.maxSourcesToRetrieve });
+    const shorter = await research(setup(), { slug: 'say-what-2', name: 'Say What?', profile: SAY_WHAT_PROFILE_V1 }, { own: { targetMinutesMin: 3, targetMinutesMax: 5 } });
+    expect((shorter.stats as { config: Record<string, unknown> }).config).toMatchObject({ minutes: { min: 4, max: 7 }, scale: 0.467, maxSourcesToRetrieve: 21 });
   });
 });

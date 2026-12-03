@@ -1,4 +1,4 @@
-import { resolveChannelConfig } from '@docengine/channel';
+import { resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import {
   CLAIM_VERDICTS,
   QualityReport,
@@ -52,8 +52,9 @@ import { countBy, errorMessage, mapLimit } from './util.ts';
  * The project's channel profile shapes it (resolveChannelConfig): its focus
  * areas, the kind of film the prompts name, its research lens, and the
  * configuration, scaled to the production's minutes (a short story reads
- * fewer sources than a film) and recorded in the dossier's stats. The
- * default profile, and a production of 15 minutes or more, change nothing.
+ * fewer sources than a film; sizingMinutes: its format's, or the project's
+ * own longer target) and recorded in the dossier's stats. The default
+ * profile, and a production of 15 minutes or more, change nothing.
  */
 export function createResearchStage(overrides: Partial<ResearchConfig> = {}): StageHandler {
   const cfg: ResearchConfig = { ...DEFAULT_RESEARCH_CONFIG, ...overrides, gate: { ...DEFAULT_RESEARCH_CONFIG.gate, ...overrides.gate } };
@@ -62,7 +63,8 @@ export function createResearchStage(overrides: Partial<ResearchConfig> = {}): St
     mock: false,
     run: async (ctx) => {
       const channel = await resolveChannelConfig(ctx.db, ctx.project.id);
-      return new ResearchRun(ctx, scaleResearchConfig(cfg, channel.minutes), channel.profile, channel.minutes).run();
+      const minutes = sizingMinutes(channel.minutes, ctx.project);
+      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes).run();
     },
   };
 }

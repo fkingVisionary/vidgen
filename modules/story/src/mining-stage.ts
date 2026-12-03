@@ -1,5 +1,5 @@
 import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
-import { projectStoryChannel } from './style.ts';
+import { projectStoryChannel, sizingMinutes } from './style.ts';
 import {
   CURRENT_STORY_ENGINE,
   HumanStakes,
@@ -118,8 +118,10 @@ class MiningRun {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
     this.style = channel.style;
     this.framing = channel.framing;
-    this.minutes = { ...channel.minutes };
-    this.cfg = scaleStoryConfig(this.cfg, channel.minutes);
+    // Sized for the production's minutes: its format's, or the project's own longer target.
+    const minutes = sizingMinutes(channel.minutes, this.ctx.project);
+    this.minutes = { ...minutes };
+    this.cfg = scaleStoryConfig(this.cfg, minutes);
     const started = Date.now();
     const { ctx, cfg } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});

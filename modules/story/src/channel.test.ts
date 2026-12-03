@@ -2,6 +2,7 @@ import { STORY_LIMITS } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { DEFAULT_STORY_CONFIG, scaleStoryConfig } from './config.ts';
+import { sizingMinutes } from './style.ts';
 import {
   DEFAULT_STORY_FRAMING,
   anglesSystemPrompt,
@@ -48,6 +49,17 @@ describe('the story configuration for the production\'s minutes', () => {
 
   it('never mines more than the base configuration', () => {
     for (let max = 1; max <= 20; max++) expect(scaleStoryConfig(DEFAULT_STORY_CONFIG, { min: 1, max }).mineCount).toBeLessThanOrEqual(DEFAULT_STORY_CONFIG.mineCount);
+  });
+
+  it("is sized for the project's own target when it set a longer one, never below its format's", () => {
+    const story = { min: 4, max: 7 };
+    const own = (min: number, max: number, explicit = true) => ({ targetMinutesExplicit: explicit, targetMinutesMin: min, targetMinutesMax: max });
+    expect(sizingMinutes(story, own(10, 15))).toEqual({ min: 10, max: 15 });
+    expect(sizingMinutes(story, own(3, 5))).toBe(story);
+    // Following its format: the format's minutes.
+    expect(sizingMinutes(story, own(4, 7, false))).toBe(story);
+    // A 15-minute format (History & Economics, no channel) is sized in full whatever the project's own target.
+    for (const [min, max] of [[3, 5], [8, 12], [10, 15]] as const) expect(scaleStoryConfig(DEFAULT_STORY_CONFIG, sizingMinutes({ min: 8, max: 15 }, own(min, max)))).toBe(DEFAULT_STORY_CONFIG);
   });
 });
 

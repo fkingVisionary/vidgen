@@ -132,6 +132,16 @@ function followedTarget(project: { targetMinutesExplicit: boolean }, format: Cha
 }
 
 /**
+ * The minutes a production's research and story mining are sized for: its format's (productionMinutes), or the
+ * project's own target when it set a longer one (a longer film needs more sources and story units). Never fewer than
+ * its format's, so a production of a 15-minute format (History & Economics, every project in no channel) is sized in
+ * full, as it always was, whatever its own target.
+ */
+export function sizingMinutes(format: MinuteRange, project: { targetMinutesExplicit: boolean; targetMinutesMin: number; targetMinutesMax: number }): MinuteRange {
+  return project.targetMinutesExplicit && project.targetMinutesMax > format.max ? { min: project.targetMinutesMin, max: project.targetMinutesMax } : format;
+}
+
+/**
  * Pins a project that is in a channel but not pinned to the channel's newest
  * guide version, and fixes its format (the project's own, else that version's
  * default format); a project in no channel is unpinned. Called when a project

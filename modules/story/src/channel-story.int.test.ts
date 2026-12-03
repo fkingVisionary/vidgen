@@ -38,8 +38,8 @@ function setup() {
 }
 type Setup = ReturnType<typeof setup>;
 
-async function researched(s: Setup, sayWhat: boolean) {
-  const p = await s.projects.createProject(tulipInput, 'test');
+async function researched(s: Setup, sayWhat: boolean, own?: { targetMinutesMin: number; targetMinutesMax: number }) {
+  const p = await s.projects.createProject({ ...tulipInput, ...own }, 'test');
   if (sayWhat) {
     const ch = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?' } });
     await db.channelStyleGuide.create({ data: { channelId: ch.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'CURIOSITY_DOCUMENTARY', profile: json(SAY_WHAT_PROFILE_V1) } });
@@ -100,6 +100,18 @@ describe("story mining and the project's channel", () => {
     const tooMany = await run(s, projectId, 'STORY_ARCHITECTURE');
     expect(tooMany.status).toBe('FAILED');
     expect(tooMany.error).toMatch(/Cannot build the architecture: Select at most 5 story units \(6 selected\)/);
+  });
+
+  it("a Say What? project with a longer target of its own is mined for its own minutes; a shorter one, for its format's", async () => {
+    const s = setup();
+    const longer = await researched(s, true, { targetMinutesMin: 10, targetMinutesMax: 15 });
+    expect((await run(s, longer, 'STORY_MINING')).status).toBe('SUCCEEDED');
+    expect((await latestPack(longer)).stats).toMatchObject({ limits: STORY_LIMITS, minutes: { min: 10, max: 15 } });
+    expect(s.ai.systems['story.select']!.at(-1)).toContain('select between 5 and 10 primary units');
+    await db.channel.update({ where: { slug: 'say-what' }, data: { slug: 'say-what-longer' } });
+    const shorter = await researched(s, true, { targetMinutesMin: 3, targetMinutesMax: 5 });
+    expect((await run(s, shorter, 'STORY_MINING')).status).toBe('SUCCEEDED');
+    expect((await latestPack(shorter)).stats).toMatchObject({ limits: { candidates: { fail: 5, min: 7, max: 14 }, selection: { min: 2, max: 5 } }, minutes: { min: 4, max: 7 } });
   });
 
   it('three units are enough for a Say What? story (fewer than the five a long film needs)', async () => {
