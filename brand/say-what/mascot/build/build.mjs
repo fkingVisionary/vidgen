@@ -124,7 +124,7 @@ const openMouth = (id, d, tongue) => `
         <path id="${id}-rim" fill="none" stroke="${ink}" stroke-width="${W.inner}" stroke-linejoin="round" d="${d}"/>`;
 
 const M_DEFAULT = 'M 446 566 C 502 580, 558 580, 614 566 C 622 626, 590 672, 530 672 C 470 672, 438 626, 446 566 Z';
-const M_SHOCKED = 'M 544 528 C 568 528, 583 559, 583 595 C 583 632, 568 655, 544 655 C 521 655, 506 632, 506 595 C 506 559, 521 528, 544 528 Z';
+const M_SHOCKED = 'M 531 528 C 555 528, 570 559, 570 595 C 570 632, 555 655, 531 655 C 508 655, 493 632, 493 595 C 493 559, 508 528, 531 528 Z';
 const M_EXCITED = 'M 419 512 C 490 539, 575 539, 647 512 C 674 553, 649 664, 533 664 C 417 664, 392 553, 419 512 Z';
 
 export const FACES = {
@@ -174,18 +174,19 @@ export const FACES = {
       </g>`,
   },
   // SHOCKED: brows popped up into small high arches, tall eyes set high, tall O-mouth with tongue.
+  // Centred on x = 530 like the other faces (eyes 466 / 593, mouth x 493-570).
   shocked: {
     clip: M_SHOCKED,
     face: `
       <g id="brows" fill="${ink}">
-        <path id="brow-right" d="M 448 371 C 454 353, 467 346, 477 346 C 488 346, 500 353, 504 369 C 506 375, 498 377, 495 372 C 490 362, 485 358, 477 358 C 467 358, 460 363, 456 373 C 454 378, 446 377, 448 371 Z"/>
-        <path id="brow-left" d="M 637 371 C 632 353, 618 346, 608 346 C 597 346, 585 353, 581 369 C 579 375, 587 377, 590 372 C 595 362, 601 358, 608 358 C 618 358, 625 363, 629 373 C 632 378, 639 377, 637 371 Z"/>
+        <path id="brow-right" d="M 435 371 C 441 353, 454 346, 464 346 C 475 346, 487 353, 491 369 C 493 375, 485 377, 482 372 C 477 362, 472 358, 464 358 C 454 358, 447 363, 443 373 C 441 378, 433 377, 435 371 Z"/>
+        <path id="brow-left" d="M 624 371 C 619 353, 605 346, 595 346 C 584 346, 572 353, 568 369 C 566 375, 574 377, 577 372 C 582 362, 588 358, 595 358 C 605 358, 612 363, 616 373 C 619 378, 626 377, 624 371 Z"/>
       </g>
       <g id="eyes" fill="${ink}">
-        <ellipse id="eye-right" cx="479" cy="448" rx="26" ry="58"/>
-        <ellipse id="eye-left" cx="606" cy="448" rx="26" ry="58"/>
+        <ellipse id="eye-right" cx="466" cy="448" rx="26" ry="58"/>
+        <ellipse id="eye-left" cx="593" cy="448" rx="26" ry="58"/>
       </g>
-      <g id="mouth">${openMouth('mouth-shocked', M_SHOCKED, 'M 508 669 C 512 632, 527 620, 546 620 C 566 620, 579 632, 583 669 Z')}
+      <g id="mouth">${openMouth('mouth-shocked', M_SHOCKED, 'M 495 669 C 499 632, 514 620, 533 620 C 553 620, 566 632, 570 669 Z')}
       </g>`,
   },
   // EXCITED: eyes squeezed into happy arches, no brows, huge open grin with a big tongue.
