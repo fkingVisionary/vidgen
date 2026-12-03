@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { seedAnimationLibrary, seedSayWhat, type SayWhatSeedResult } from '@docengine/animation/seed';
 import { pinProjectGuide } from '@docengine/channel';
 import { createDatabase } from '@docengine/database';
@@ -12,10 +13,14 @@ import { logEpisodeMediaSelfTest } from './media-selftest.ts';
  * `pnpm db:seed` (dev) / `node apps/api/dist/seed.js` (Railway pre-deploy).
  * Only needs DATABASE_URL. Safe to run on every deploy. After History &
  * Economics, the Say What? channel (Stage 3): its brand files need durable
- * storage, so with MOCK storage it is not seeded (said so); with configured
- * storage that cannot be used, or a Say What? seed that cannot finish, the
- * seed fails (nothing of Say What? is half-written). Then the episode media
- * self-test on this image's ffmpeg, logged only (it never fails the deploy).
+ * storage, so with MOCK storage, storage that is not configured right, or
+ * storage that cannot take the files when the channel is made, it is not
+ * seeded this deploy (a WARNING line says why; nothing of it is written, and
+ * the next deploy makes it). A channel already made is filled in with what
+ * storage can take, the rest left for the next deploy. Only a defect of the
+ * code or the image (a brand file missing when the channel is made) fails the
+ * seed. Then the episode media self-test on this image's ffmpeg, logged only
+ * (it never fails the deploy).
  */
 async function main() {
   for (const f of ['.env', '../../.env']) {
@@ -46,13 +51,16 @@ async function main() {
       console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
     }
     if (storage.kind === 'mock') console.log('Storage is MOCK (in memory): the channel "Say What?" is not seeded (its brand files need durable storage)');
-    else if (storage.kind === 'error') throw new Error(`The channel "Say What?" cannot be seeded: ${storage.message}`);
-    else logSayWhat(await seedSayWhat(db, storage.storage, { voice: { model: storage.env.ELEVENLABS_MODEL_ID, outputFormat: storage.env.ELEVENLABS_OUTPUT_FORMAT } }));
+    else if (storage.kind === 'error') sayWhatSkipped(`its storage cannot be set up (${storage.message})`);
+    else logSayWhat(await seedSayWhat(db, storage.storage, { voice: { model: storage.env.ELEVENLABS_MODEL_ID, outputFormat: storage.env.ELEVENLABS_OUTPUT_FORMAT }, root: BRAND_ROOT }));
   } finally {
     await db.$disconnect();
   }
   await logEpisodeMediaSelfTest();
 }
+
+/** The repository's root as the image lays it out (/app, from /app/apps/api/dist), where the brand files are read. */
+const BRAND_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 /** What the seed stores library files with: the configured object storage when it is durable; MOCK (in memory); or why it cannot be had. */
 type SeedStorage = { kind: 'durable'; storage: StorageProvider; env: Env } | { kind: 'mock' } | { kind: 'error'; message: string };
@@ -77,12 +85,18 @@ function seedStorage(): SeedStorage {
   }
 }
 
+/** Say What? left out of this deploy, loudly: nothing of it was written, and the next deploy seeds it. */
+function sayWhatSkipped(reason: string): void {
+  console.warn(`WARNING: the channel "Say What?" is not seeded this deploy: ${reason}`);
+}
+
 /** What the Say What? seed did, one line per change, then what it found and left as it is. */
 function logSayWhat(r: SayWhatSeedResult): void {
+  if (r.skipped) return sayWhatSkipped(r.reason);
   if (r.created) {
     console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the illustrated-documentary visual profile (${r.visualProfileFamilyId})`);
   } else {
-    console.log(`Channel "Say What?" already exists (${r.channelId}); its guide versions are left unchanged`);
+    console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); its guide versions are left unchanged`);
     if (r.registered) console.log(`Registered ${r.registered} missing Say What? brand file(s) (${r.uploaded} uploaded)`);
     if (r.voiceFamilyCreated) console.log(`Made the Say What? voice family and bound it to the channel (${r.voiceFamilyId})`);
     if (r.presenterImported) console.log('Imported the Say What? presenter from its vector master into the cast library');

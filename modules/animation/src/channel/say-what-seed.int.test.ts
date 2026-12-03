@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   BRAND_REGISTRY,
   SAY_WHAT_BRAND_FILES,
@@ -17,29 +19,42 @@ import {
   sayWhatProfile,
 } from '@docengine/channel';
 import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_PROFILE, NewChannelProfile, PresenterMascotFiles, VoiceProfileOrigin, readProfileConfig } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
-import { ALL_MOCK, MockStorageProvider, createProviders, type PutOptions } from '@docengine/providers';
+import { ALL_MOCK, MockStorageProvider, createProviders, type PutOptions, type StorageProvider } from '@docengine/providers';
 import { libraryDefault } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
-import { isImportedVectorMaster } from '../cast/import.ts';
-import { brandRoot, seedSayWhat } from './say-what-seed.ts';
+import { PAINTED_ROW_FREES_KEY, importPresenterMaster, isImportedVectorMaster } from '../cast/import.ts';
+import { brandRoot, seedSayWhat, type SayWhatSeeded } from './say-what-seed.ts';
 import { seedAnimationLibrary } from './seed.ts';
 import { createChannel, getEffectiveGuide, setChannelProfile, setProjectChannel } from './service.ts';
 
 /**
- * The Say What? seed against a real database with MOCK storage (in memory):
- * what a fresh deploy makes, what a second deploy leaves alone, what it fills
- * in, what it refuses, and that History & Economics is untouched. The voice
- * family is made from the provider's settings descriptors; no provider is
- * called.
+ * The Say What? seed against a real database with MOCK storage (in memory, or
+ * failing as a bucket can): what a fresh deploy makes, what a second deploy
+ * leaves alone, what it fills in, what it notes and goes on from (storage
+ * that fails, a person's later edits, a file missing from the image), what it
+ * refuses (a defect only), and that History & Economics is untouched. The
+ * voice family is made from the provider's settings descriptors; no provider
+ * is called.
  */
 
 const db = useTestDatabase();
 /** The deployment's voice defaults (a placeholder model: nothing is called). */
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 const ROOT = brandRoot();
+const FILES = SAY_WHAT_BRAND_FILES.length;
 const fileSha = (path: string) => createHash('sha256').update(readFileSync(`${ROOT}/${path}`)).digest('hex');
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const meta = (row: { metadata: unknown }) => row.metadata as Record<string, Prisma.InputJsonValue>;
+
+/** A deploy's Say What? seed that ran (a test that expects it not to be skipped). */
+async function seed(storage: StorageProvider = new MockStorageProvider(), root?: string): Promise<SayWhatSeeded> {
+  const r = await seedSayWhat(db, storage, { voice: VOICE, ...(root ? { root } : {}) });
+  if (r.skipped) throw new Error(`The seed was skipped: ${r.reason}`);
+  return r;
+}
 
 const counts = async () => ({
   channels: await db.channel.count(),
@@ -51,11 +66,12 @@ const counts = async () => ({
   visualVersions: await db.visualProfile.count(),
   cast: await db.castCharacter.count(),
 });
+const EMPTY = { channels: 0, guides: 0, assets: 0, voiceFamilies: 0, voiceVersions: 0, visualFamilies: 0, visualVersions: 0, cast: 0 };
 
-/** Storage that fails after `ok` writes (a deploy that loses its storage half way). */
+/** Storage that fails every write after `ok` of them (a deploy that loses its storage half way); `ok` raised, it works again. */
 class FailingStorage extends MockStorageProvider {
   writes = 0;
-  constructor(private readonly ok: number) {
+  constructor(public ok: number) {
     super();
   }
   override async put(key: string, body: Uint8Array | string, opts: PutOptions) {
@@ -64,11 +80,43 @@ class FailingStorage extends MockStorageProvider {
   }
 }
 
+/** Storage briefly unavailable while `down`: every check and every write fails, as a bucket answering 503 does. */
+class BlipStorage extends MockStorageProvider {
+  down = false;
+  private blip(op: string): void {
+    if (this.down) throw new Error(`${op}: HTTP 503 Service Unavailable (the bucket is briefly down)`);
+  }
+  override async head(key: string) {
+    this.blip('HEAD');
+    return super.head(key);
+  }
+  override async put(key: string, body: Uint8Array | string, opts: PutOptions) {
+    this.blip('PUT');
+    return super.put(key, body, opts);
+  }
+}
+
+/** A copy of the image's brand files (and the fonts' licences) under a root of its own, to take files away from. */
+function brandTree(): string {
+  const tree = mkdtempSync(join(tmpdir(), 'say-what-brand-'));
+  for (const p of new Set(SAY_WHAT_BRAND_FILES.flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))) {
+    mkdirSync(join(tree, dirname(p)), { recursive: true });
+    cpSync(join(ROOT, p), join(tree, p));
+  }
+  return tree;
+}
+
+/** The fill-in's note when storage fails it (the key it failed on, and why). */
+const STORAGE_FAILED = /^Storage could not be checked or written \(library\/brand\/say-what\/v1\/\S+: .+\): left for the next deploy$/;
+const registeredNote = (roles: readonly string[]) => `${roles.length} brand file(s) registered (${roles.join(', ')}); the channel's profile is a person's, so it names them only once they set it`;
+const presenterWhere = (channelId: string) => ({ channelId_key: { channelId, key: SAY_WHAT_PRESENTER.castKey } });
+const personMade = () => createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
+
 describe('seedSayWhat on an empty database', () => {
   it('creates the channel at guide v1 and L0 with its voice bound, its look, its brand files registered and its presenter imported', async () => {
     const storage = new MockStorageProvider();
-    const r = await seedSayWhat(db, storage, { voice: VOICE });
-    expect(r).toMatchObject({ created: true, uploaded: SAY_WHAT_BRAND_FILES.length, registered: SAY_WHAT_BRAND_FILES.length, voiceFamilyCreated: true, presenterImported: true, notes: [] });
+    const r = await seed(storage);
+    expect(r).toMatchObject({ skipped: false, slug: 'say-what', created: true, uploaded: FILES, registered: FILES, voiceFamilyCreated: true, presenterImported: true, notes: [] });
 
     // The channel: guide version 1, autonomy L0, its own voice bound.
     const channel = await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } });
@@ -81,21 +129,21 @@ describe('seedSayWhat on an empty database', () => {
 
     // The brand registry: every approved file, as the channel's own library asset, with its provenance and checksum.
     const registry = await channelBrandAssets(db, channel.id);
-    expect(registry.size).toBe(SAY_WHAT_BRAND_FILES.length);
-    expect(await db.mediaAsset.count({ where: { channelId: channel.id, projectId: null } })).toBe(SAY_WHAT_BRAND_FILES.length);
+    expect(registry.size).toBe(FILES);
+    expect(await db.mediaAsset.count({ where: { channelId: channel.id, projectId: null } })).toBe(FILES);
     for (const f of SAY_WHAT_BRAND_FILES) {
       const a = registry.get(f.role)!;
       const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: a.assetId } });
       const sha = fileSha(f.path);
       expect(row).toMatchObject({ channelId: channel.id, projectId: null, kind: f.kind, mimeType: f.mimeType, checksumSha256: sha, sizeBytes: BigInt(readFileSync(`${ROOT}/${f.path}`).byteLength), provider: 'brand' });
       expect(createHash('sha256').update(await storage.get(row.storageKey)).digest('hex')).toBe(sha);
-      expect(row.metadata).toMatchObject({ registry: BRAND_REGISTRY, role: f.role, brandSet: 'say-what', version: 1, licence: f.licence, source: f.path, approval: f.approval });
+      expect(row.metadata).toMatchObject({ registry: BRAND_REGISTRY, role: f.role, brandSet: 'say-what', version: 1, licence: f.licence, source: f.path, approval: 'approved', approvedBy: `${f.approvedBy!.decision} (${f.approvedBy!.date})` });
+      expect(a).toMatchObject({ sizeBytes: Number(row.sizeBytes), width: row.width, height: row.height, source: f.path, awaitingApproval: false });
       if (f.kind === 'VECTOR') expect(row.width! * row.height!).toBeGreaterThan(0);
       if (f.licenceFile) expect(row.metadata).toMatchObject({ licenceFile: { path: f.licenceFile, sha256: fileSha(f.licenceFile) } });
     }
-    // The mouths are registered awaiting the owner's approval; nothing else is.
-    expect([...registry.values()].filter((a) => a.awaitingApproval).map((a) => a.role)).toEqual(SAY_WHAT_BRAND_FILES.filter((f) => f.role.startsWith('mascot.mouth.')).map((f) => f.role));
-    expect((await db.mediaAsset.findUniqueOrThrow({ where: { id: registry.get('mascot.mouth.default_open')!.assetId } })).metadata).toMatchObject({ approval: 'awaiting-owner' });
+    // Every file is approved art: the set with SW-013, the talking mouths on their own with SW-014.
+    expect((await db.mediaAsset.findUniqueOrThrow({ where: { id: registry.get('mascot.mouth.default_open')!.assetId } })).metadata).toMatchObject({ approval: 'approved', approvedBy: 'SW-014 (2026-12-03)' });
     expect((await db.mediaAsset.findUniqueOrThrow({ where: { id: registry.get('mascot.master')!.assetId } })).metadata).toMatchObject({ approval: 'approved', approvedBy: 'SW-013 (2026-12-03)', castImport: 'vector-master', viewBox: '0 0 1000 1400' });
 
     // The profile is the canonical one, naming each stored asset and the illustrated look's family.
@@ -103,7 +151,7 @@ describe('seedSayWhat on an empty database', () => {
     expect(guide.content.profile).toEqual(NewChannelProfile.parse(sayWhatProfile({ assets: ids, visualProfileFamilyId: r.visualProfileFamilyId })));
     for (const a of guide.content.profile.brand.assets) expect(a.assetId).toBe(ids.get(SAY_WHAT_BRAND_FILES.find((f) => brandAssetKey(f.role) === a.key)!.role));
     // The look: the storyboard library's illustrated preset (KI-54), never the library default.
-    const visual = await db.visualProfileFamily.findUniqueOrThrow({ where: { id: r.visualProfileFamilyId }, include: { versions: true } });
+    const visual = await db.visualProfileFamily.findUniqueOrThrow({ where: { id: r.visualProfileFamilyId! }, include: { versions: true } });
     expect(visual).toMatchObject({ name: 'Illustrated Documentary', isDefault: false, archivedAt: null });
     expect(visual.versions.map((v) => [v.version, v.origin])).toEqual([[1, { kind: 'PRESET', preset: 'illustrated-documentary' }]]);
 
@@ -119,7 +167,7 @@ describe('seedSayWhat on an empty database', () => {
     expect(config.config).toMatchObject({ strategy: 'EXPRESSIVE', chunking: { minWords: 20, maxWords: 30 }, numberStyle: 'UK', providerSettings: { stability: 0.5, similarity: 0.75, style: 0, speakerBoost: true, speed: 1 } });
 
     // The presenter: imported from the vector master, never painted, and it counts.
-    const presenter = await db.castCharacter.findUniqueOrThrow({ where: { channelId_key: { channelId: channel.id, key: SAY_WHAT_PRESENTER.castKey } }, include: { baseAsset: true } });
+    const presenter = await db.castCharacter.findUniqueOrThrow({ where: presenterWhere(channel.id), include: { baseAsset: true } });
     expect(presenter).toMatchObject({ role: 'presenter', status: 'APPROVED', baseAssetId: registry.get('mascot.master')!.assetId, baseOriginalAssetId: registry.get('mascot.master')!.assetId, styleGuideId: guide.guideId, seed: 0, providerCallId: null, bbox: { x: 0, y: 0, width: 1000, height: 1400 } });
     expect(isImportedVectorMaster(presenter, channel.id)).toBe(true);
     expect(await db.castPose.count()).toBe(0);
@@ -135,7 +183,7 @@ describe('seedSayWhat on an empty database', () => {
   });
 
   it("resolves every file of the presenter's vector set from the registry by role", async () => {
-    const r = await seedSayWhat(db, new MockStorageProvider(), { voice: VOICE });
+    const r = await seed();
     const registry = await channelBrandAssets(db, r.channelId);
     const files = presenterMascotAssets(registry);
     // The master, each head, each pose and each mouth, as the presenter rig takes them.
@@ -149,31 +197,79 @@ describe('seedSayWhat on an empty database', () => {
     expect(Object.keys(keys.poses)).toHaveLength(5);
     expect(Object.keys(keys.mouths)).toHaveLength(18);
     expect(files.master.assetId).toBe(registry.get(brandRole.mascotMaster)!.assetId);
-    expect(files.mouths.skeptical_open).toEqual({ assetId: registry.get('mascot.mouth.skeptical_open')!.assetId, storageKey: registry.get('mascot.mouth.skeptical_open')!.storageKey, awaitingApproval: true });
-    // Only the talking mouths await the owner's approval: the rig can tell, with no lookup of its own.
-    expect(Object.values(files.mouths).every((m) => m.awaitingApproval)).toBe(true);
-    expect([files.master, ...Object.values(files.heads), ...Object.values(files.poses)].some((f) => f.awaitingApproval)).toBe(false);
+    expect(files.mouths.skeptical_open).toEqual({ assetId: registry.get('mascot.mouth.skeptical_open')!.assetId, storageKey: registry.get('mascot.mouth.skeptical_open')!.storageKey, awaitingApproval: false });
+    // Every file of the rig is approved art (the talking mouths since SW-014).
+    expect([files.master, ...Object.values(files.heads), ...Object.values(files.poses), ...Object.values(files.mouths)].some((f) => f.awaitingApproval)).toBe(false);
     expect(keys.poses.reading_question).toMatch(/^library\/brand\/say-what\/v1\/mascot\.pose\.reading_question\.[0-9a-f]{16}\.svg$/);
+    // A file registered ahead of its owner's approval is flagged, so the rig can tell with no lookup of its own (none is today).
+    const mouth = registry.get('mascot.mouth.thinking_open')!;
+    const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: mouth.assetId } });
+    await db.mediaAsset.update({ where: { id: mouth.assetId }, data: { metadata: { ...meta(row), approval: 'awaiting-owner' } } });
+    const flagged = presenterMascotAssets(await channelBrandAssets(db, r.channelId));
+    expect(Object.entries(flagged.mouths).filter(([, m]) => m.awaitingApproval).map(([k]) => k)).toEqual(['thinking_open']);
+    expect([flagged.master, ...Object.values(flagged.heads), ...Object.values(flagged.poses)].some((f) => f.awaitingApproval)).toBe(false);
     // A registry without one of them names what is missing.
     const partial = new Map(registry);
     partial.delete('mascot.head.skeptical');
     partial.delete('mascot.mouth.thinking_half');
     expect(() => presenterMascotAssets(partial)).toThrow("The brand registry lacks 2 file(s) of the presenter's vector set: mascot.head.skeptical, mascot.mouth.thinking_half");
   });
+
+  it('skips this deploy when storage cannot take the brand files as it makes the channel: nothing written, and the next deploy makes it', async () => {
+    // Storage lost half way: nothing in the database, and the deploy goes on.
+    const storage = new FailingStorage(10);
+    expect(await seedSayWhat(db, storage, { voice: VOICE })).toEqual({
+      skipped: true,
+      reason: expect.stringMatching(/^storage could not take its brand files \(library\/brand\/say-what\/v1\/\S+: storage is unreachable\): nothing of it was written, and the next deploy creates it$/),
+    });
+    expect(await counts()).toEqual(EMPTY);
+    // Storage down altogether (its checks fail too): the same.
+    const blip = new BlipStorage();
+    blip.down = true;
+    expect(await seedSayWhat(db, blip, { voice: VOICE })).toEqual({ skipped: true, reason: expect.stringContaining('HTTP 503 Service Unavailable') });
+    expect(await counts()).toEqual(EMPTY);
+    // The next deploy, with storage back: the channel made, the files the failed run stored found and not written again.
+    storage.ok = Infinity;
+    expect(await seed(storage)).toMatchObject({ created: true, uploaded: FILES - 10, registered: FILES, notes: [] });
+  });
+
+  it('refuses a defect loudly and leaves nothing half-written: a brand file missing from the image, a storage key another asset holds', async () => {
+    // An image without its brand files (or a wrong root): the error names the file and where it looked.
+    const none = mkdtempSync(join(tmpdir(), 'say-what-none-'));
+    try {
+      await expect(seedSayWhat(db, new MockStorageProvider(), { voice: VOICE, root: none })).rejects.toThrow(`The Say What? brand file ${SAY_WHAT_BRAND_FILES[0]!.path} cannot be read under ${none} (ENOENT`);
+    } finally {
+      rmSync(none, { recursive: true, force: true });
+    }
+    expect(await counts()).toEqual(EMPTY);
+
+    // A write refused inside the transaction (a storage key already taken): every row of it rolled back.
+    const he = await seedAnimationLibrary(db);
+    const font = SAY_WHAT_BRAND_FILES.find((f) => f.role === 'font.montserrat-italic-100-900')!;
+    const taken = await db.mediaAsset.create({ data: { channelId: he.channelId, kind: 'FONT', mimeType: 'font/ttf', storageKey: `library/brand/say-what/v1/${font.role}.${fileSha(font.path).slice(0, 16)}.ttf` } });
+    const working = new MockStorageProvider();
+    await expect(seedSayWhat(db, working, { voice: VOICE })).rejects.toThrow();
+    expect(await db.channel.findUnique({ where: { slug: 'say-what' } })).toBeNull();
+    expect(await counts()).toEqual({ ...EMPTY, channels: 1, guides: 1, assets: 1 });
+
+    // The retry finds every file stored by the failed run and uploads nothing again.
+    await db.mediaAsset.delete({ where: { id: taken.id } });
+    expect(await seed(working)).toMatchObject({ created: true, uploaded: 0, registered: FILES });
+  });
 });
 
 describe('seedSayWhat again (every deploy)', () => {
   it('creates nothing new, and a guide version, the autonomy level and the voice choice a person made after it survive', async () => {
     const storage = new MockStorageProvider();
-    const first = await seedSayWhat(db, storage, { voice: VOICE });
+    const first = await seed(storage);
     const seeded = await counts();
-    const again = await seedSayWhat(db, storage, { voice: VOICE });
+    const again = await seed(storage);
     expect(again).toEqual({ ...first, created: false, uploaded: 0, registered: 0, voiceFamilyCreated: false, presenterImported: false, notes: [] });
     expect(await counts()).toEqual(seeded);
     // A stored copy lost from storage is stored again under its key; its row is left as it is.
     const lost = (await channelBrandAssets(db, first.channelId)).get('mascot.head.thinking')!;
     await storage.delete(lost.storageKey);
-    const healed = await seedSayWhat(db, storage, { voice: VOICE });
+    const healed = await seed(storage);
     expect(healed).toMatchObject({ created: false, uploaded: 1, registered: 0, notes: ['1 registered brand file(s) were missing from storage and were stored again under their keys'] });
     expect(createHash('sha256').update(await storage.get(lost.storageKey)).digest('hex')).toBe(lost.checksumSha256);
     expect(await counts()).toEqual(seeded);
@@ -184,8 +280,8 @@ describe('seedSayWhat again (every deploy)', () => {
     expect((await setChannelProfile(db, 'say-what', { profile: edited }, 'editor')).guide.version).toBe(2);
     await db.channel.update({ where: { id: first.channelId }, data: { autonomyLevel: 'L2', voiceProfileFamilyId: null } });
     const before = await db.channelStyleGuide.findMany({ where: { channelId: first.channelId }, orderBy: { version: 'asc' } });
-    const third = await seedSayWhat(db, storage, { voice: VOICE });
-    expect(third).toMatchObject({ created: false, registered: 0, voiceFamilyCreated: false, voiceFamilyId: null, presenterImported: false });
+    const third = await seed(storage);
+    expect(third).toMatchObject({ created: false, registered: 0, voiceFamilyCreated: false, voiceFamilyId: null, presenterImported: false, visualProfileFamilyId: first.visualProfileFamilyId });
     expect(third.notes).toEqual([`The channel has no voice bound; its family "Say What? presenter" exists, so a person unbound it: left as it is`]);
     // Untouched: the versions (v2 the newest, as the person wrote it), the autonomy level, the voice left unbound.
     expect(await db.channelStyleGuide.findMany({ where: { channelId: first.channelId }, orderBy: { version: 'asc' } })).toEqual(before);
@@ -194,64 +290,189 @@ describe('seedSayWhat again (every deploy)', () => {
     expect(await counts()).toEqual({ ...seeded, guides: seeded.guides + 1 });
   });
 
-  it("fills in only what is missing on a channel a person made: the brand files, its voice, its presenter; never its profile", async () => {
-    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
+  it('fills in only what is missing on a channel a person made: the brand files, its voice, its presenter; never its profile or its look', async () => {
+    const made = await personMade();
     await db.channel.update({ where: { id: made.channelId }, data: { autonomyLevel: 'L1' } });
-    const r = await seedSayWhat(db, new MockStorageProvider(), { voice: VOICE });
-    expect(r).toMatchObject({ channelId: made.channelId, created: false, registered: SAY_WHAT_BRAND_FILES.length, voiceFamilyCreated: true, presenterImported: true });
-    expect(r.notes).toEqual([`${SAY_WHAT_BRAND_FILES.length} brand file(s) registered (${SAY_WHAT_BRAND_FILES.map((f) => f.role).join(', ')}); the channel's profile is a person's, so it names them only once they set it`]);
+    const r = await seed();
+    // The visual profile family reported is the one its profile names (none): the seed makes no look of its own here.
+    expect(r).toMatchObject({ channelId: made.channelId, slug: 'say-what', created: false, registered: FILES, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: null });
+    expect(r.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.map((f) => f.role))]);
     const guide = await getEffectiveGuide(db, 'say-what');
     expect(guide).toMatchObject({ version: 1, guideId: made.guideId });
     expect(guide.content.profile).toEqual(NewChannelProfile.parse(SAY_WHAT_PROFILE));
     expect(await db.channel.findUniqueOrThrow({ where: { id: made.channelId } })).toMatchObject({ autonomyLevel: 'L1', voiceProfileFamilyId: r.voiceFamilyId });
-    expect(await db.castCharacter.findUniqueOrThrow({ where: { channelId_key: { channelId: made.channelId, key: SAY_WHAT_PRESENTER.castKey } } })).toMatchObject({ styleGuideId: made.guideId, status: 'APPROVED' });
+    expect(await db.castCharacter.findUniqueOrThrow({ where: presenterWhere(made.channelId) })).toMatchObject({ styleGuideId: made.guideId, status: 'APPROVED' });
+    expect(await db.visualProfileFamily.count()).toBe(0);
   });
 
   it('two deploys at once on an empty database: one creates the channel, the other finds it; nothing is made twice', async () => {
     const storage = new MockStorageProvider();
-    const [a, b] = await Promise.all([seedSayWhat(db, storage, { voice: VOICE }), seedSayWhat(db, storage, { voice: VOICE })]);
+    const [a, b] = await Promise.all([seed(storage), seed(storage)]);
     expect([a.created, b.created].sort()).toEqual([false, true]);
     expect(b.channelId).toBe(a.channelId);
-    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: SAY_WHAT_BRAND_FILES.length, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
+    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: FILES, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
   });
 
-  it("two deploys at once on a channel a person made: its brand files, its voice family and its presenter, each filled in once", async () => {
-    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
+  it('two deploys at once on a channel a person made: its brand files, its voice family and its presenter, each filled in once', async () => {
+    const made = await personMade();
     const storage = new MockStorageProvider();
-    const runs = await Promise.all([seedSayWhat(db, storage, { voice: VOICE }), seedSayWhat(db, storage, { voice: VOICE })]);
+    const runs = await Promise.all([seed(storage), seed(storage)]);
     // The one that took the channel's lock first fills everything in; the other finds it done.
-    expect(runs.map((r) => r.registered).sort((x, y) => x - y)).toEqual([0, SAY_WHAT_BRAND_FILES.length]);
+    expect(runs.map((r) => r.registered).sort((x, y) => x - y)).toEqual([0, FILES]);
     expect(runs.filter((r) => r.voiceFamilyCreated)).toHaveLength(1);
     expect(runs.filter((r) => r.presenterImported)).toHaveLength(1);
     expect(runs[0]!.voiceFamilyId).toBe(runs[1]!.voiceFamilyId);
-    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: SAY_WHAT_BRAND_FILES.length, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
+    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: FILES, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 0, visualVersions: 0, cast: 1 });
     expect(await db.channel.findUniqueOrThrow({ where: { id: made.channelId } })).toMatchObject({ voiceProfileFamilyId: runs[0]!.voiceFamilyId });
-  });
-
-  it('refuses loudly and leaves nothing half-written; a retry reuses what reached storage', async () => {
-    // Storage lost half way: nothing in the database.
-    const storage = new FailingStorage(10);
-    await expect(seedSayWhat(db, storage, { voice: VOICE })).rejects.toThrow('storage is unreachable');
-    const empty = { channels: 0, guides: 0, assets: 0, voiceFamilies: 0, voiceVersions: 0, visualFamilies: 0, visualVersions: 0, cast: 0 };
-    expect(await counts()).toEqual(empty);
-
-    // A write refused inside the transaction (a storage key already taken): every row of it rolled back.
-    const he = await seedAnimationLibrary(db);
-    const master = SAY_WHAT_BRAND_FILES.find((f) => f.role === 'font.montserrat-italic-100-900')!;
-    const taken = await db.mediaAsset.create({ data: { channelId: he.channelId, kind: 'FONT', mimeType: 'font/ttf', storageKey: `library/brand/say-what/v1/${master.role}.${fileSha(master.path).slice(0, 16)}.ttf` } });
-    const working = new MockStorageProvider();
-    await expect(seedSayWhat(db, working, { voice: VOICE })).rejects.toThrow();
-    expect(await db.channel.findUnique({ where: { slug: 'say-what' } })).toBeNull();
-    expect(await counts()).toEqual({ ...empty, channels: 1, guides: 1, assets: 1 });
-
-    // The retry finds every file stored by the failed run and uploads nothing again.
-    await db.mediaAsset.delete({ where: { id: taken.id } });
-    const retried = await seedSayWhat(db, working, { voice: VOICE });
-    expect(retried).toMatchObject({ created: true, uploaded: 0, registered: SAY_WHAT_BRAND_FILES.length });
   });
 });
 
-describe("History & Economics beside Say What?", () => {
+/** The rule the fill-in keeps: a deploy fails only on a defect of the code, never on storage that fails or a person's later edit. */
+describe('seedSayWhat when storage fails on a channel that exists', () => {
+  it('a blip at the bucket on a seeded channel: noted, nothing written, and the deploy goes on', async () => {
+    const storage = new BlipStorage();
+    await seed(storage);
+    const seeded = await counts();
+    storage.down = true;
+    const r = await seed(storage);
+    expect(r).toMatchObject({ created: false, uploaded: 0, registered: 0, voiceFamilyCreated: false, presenterImported: false });
+    expect(r.notes).toEqual([expect.stringMatching(STORAGE_FAILED)]);
+    expect(r.notes[0]).toContain('HEAD: HTTP 503 Service Unavailable');
+    expect(await counts()).toEqual(seeded);
+    // Back up: the next deploy has nothing to say.
+    storage.down = false;
+    expect(await seed(storage)).toMatchObject({ uploaded: 0, registered: 0, notes: [] });
+  });
+
+  it('a channel a person made, with storage down: no file registered, its voice made; the next deploy registers them and imports the presenter', async () => {
+    const made = await personMade();
+    const storage = new BlipStorage();
+    storage.down = true;
+    const r = await seed(storage);
+    expect(r).toMatchObject({ channelId: made.channelId, created: false, uploaded: 0, registered: 0, voiceFamilyCreated: true, presenterImported: false });
+    expect(r.notes).toEqual([
+      expect.stringMatching(STORAGE_FAILED),
+      'The vector master is not registered yet: the presenter is imported once it is',
+      'Pending: the presenter The Say What? presenter (say-what-presenter) is not in the say-what cast library yet',
+    ]);
+    expect(await db.mediaAsset.count()).toBe(0);
+    storage.down = false;
+    const next = await seed(storage);
+    expect(next).toMatchObject({ uploaded: FILES, registered: FILES, voiceFamilyCreated: false, voiceFamilyId: r.voiceFamilyId, presenterImported: true });
+    expect(next.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.map((f) => f.role))]);
+  });
+
+  it('storage that fails half way: only the files it stored are registered, the rest left for the next deploy', async () => {
+    const made = await personMade();
+    const storage = new FailingStorage(10);
+    const r = await seed(storage);
+    const stored = SAY_WHAT_BRAND_FILES.slice(0, 10).map((f) => f.role);
+    expect(stored[0]).toBe(brandRole.mascotMaster);
+    expect(r).toMatchObject({ uploaded: 10, registered: 10, presenterImported: true });
+    expect(r.notes).toEqual([expect.stringMatching(STORAGE_FAILED), registeredNote(stored)]);
+    expect(r.notes[0]).toContain('storage is unreachable');
+    const registry = await channelBrandAssets(db, made.channelId);
+    expect([...registry.keys()].sort()).toEqual([...stored].sort());
+    for (const a of registry.values()) expect(await storage.head(a.storageKey)).toMatchObject({ size: a.sizeBytes });
+    storage.ok = Infinity;
+    const next = await seed(storage);
+    expect(next).toMatchObject({ uploaded: FILES - 10, registered: FILES - 10 });
+    expect(next.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.slice(10).map((f) => f.role))]);
+    expect((await channelBrandAssets(db, made.channelId)).size).toBe(FILES);
+  });
+});
+
+describe("seedSayWhat after a person's edits, and with files missing from the image", () => {
+  it('fills in the channel a person gave another slug (the one holding the brand set), never a second Say What?', async () => {
+    const storage = new MockStorageProvider();
+    const first = await seed(storage);
+    const seeded = await counts();
+    await db.channel.update({ where: { id: first.channelId }, data: { slug: 'say-what-classic' } });
+    const renamed = `The channel's slug is "say-what-classic" (a person changed it from "say-what"): it holds the brand set's registered files, so it is filled in as Say What?, and no second channel is made`;
+    for (let deploy = 0; deploy < 2; deploy++) {
+      const r = await seed(storage);
+      expect(r).toMatchObject({ channelId: first.channelId, slug: 'say-what-classic', created: false, uploaded: 0, registered: 0, voiceFamilyCreated: false, presenterImported: false });
+      expect(r.notes).toEqual([renamed]);
+    }
+    expect(await counts()).toEqual(seeded);
+
+    // Two channels holding the brand set, neither of them say-what: both left as they are, and none made.
+    const other = await createChannel(db, { ...SAY_WHAT_CHANNEL, slug: 'say-what-shorts', name: 'Say What? Shorts', guide: sayWhatGuide() }, 'editor');
+    await db.mediaAsset.create({ data: { channelId: other.channelId, kind: 'VECTOR', mimeType: 'image/svg+xml', storageKey: `test/${randomUUID()}.svg`, metadata: { registry: BRAND_REGISTRY, role: 'logo.extra', brandSet: 'say-what', version: 1 } } });
+    const before = await counts();
+    expect(await seedSayWhat(db, storage, { voice: VOICE })).toEqual({
+      skipped: true,
+      reason: `the brand set's registered files are in 2 channels ("say-what-classic", "say-what-shorts") and none has the slug "say-what": they are left as they are, and no channel is made`,
+    });
+    expect(await counts()).toEqual(before);
+  });
+
+  it('notes every reference of the profile that no longer holds, not only the first, and goes on', async () => {
+    const storage = new MockStorageProvider();
+    const first = await seed(storage);
+    const logo = (await channelBrandAssets(db, first.channelId)).get(SAY_WHAT_BRAND_FILES.find((f) => f.role.startsWith('logo.'))!.role)!;
+    // A person deletes a logo row the profile names, archives the look, and rejects the imported presenter.
+    await db.mediaAsset.delete({ where: { id: logo.assetId } });
+    await db.visualProfileFamily.update({ where: { id: first.visualProfileFamilyId! }, data: { archivedAt: new Date() } });
+    await db.castCharacter.update({ where: presenterWhere(first.channelId), data: { status: 'REJECTED' } });
+    const r = await seed(storage);
+    // The file is registered again (it was missing; its copy is still stored), and each reference that does not hold is said.
+    expect(r).toMatchObject({ created: false, uploaded: 0, registered: 1, presenterImported: false, visualProfileFamilyId: first.visualProfileFamilyId });
+    expect(r.notes).toEqual([
+      registeredNote([logo.role]),
+      `The profile's reference does not hold: Media asset ${logo.assetId} not found`,
+      `The profile's reference does not hold: The visual profile "Illustrated Documentary" is archived`,
+      `The profile's reference does not hold: The presenter say-what-presenter was rejected in the say-what cast library`,
+    ]);
+    expect(await db.castCharacter.findUniqueOrThrow({ where: presenterWhere(first.channelId) })).toMatchObject({ status: 'REJECTED' });
+  });
+
+  it("imports the presenter from the registered master's own values, whatever the image's file is now", async () => {
+    const storage = new MockStorageProvider();
+    const first = await seed(storage);
+    const master = (await channelBrandAssets(db, first.channelId)).get(brandRole.mascotMaster)!;
+    // A person deleted the imported item; the master was registered from an earlier drawing (another size, another file).
+    await db.castCharacter.delete({ where: presenterWhere(first.channelId) });
+    const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: master.assetId } });
+    await db.mediaAsset.update({ where: { id: master.assetId }, data: { width: 900, height: 1260, metadata: { ...meta(row), source: 'brand/say-what/mascot/mascot_front_v0.svg' } } });
+    expect(await seed(storage)).toMatchObject({ presenterImported: true, notes: [] });
+    expect(await db.castCharacter.findUniqueOrThrow({ where: presenterWhere(first.channelId) })).toMatchObject({
+      baseAssetId: master.assetId,
+      bbox: { x: 0, y: 0, width: 900, height: 1260 },
+      prompt: 'Imported from the canonical vector master (brand/say-what/mascot/mascot_front_v0.svg); never painted.',
+    });
+  });
+
+  it('reads only the files it needs: one missing from the image is noted on a seeded channel, never a failure', async () => {
+    const tree = brandTree();
+    try {
+      const storage = new MockStorageProvider();
+      const first = await seed(storage, tree);
+      rmSync(join(tree, 'brand/say-what/logo/outlined'), { recursive: true });
+      // Every file registered and stored: none is read, and there is nothing to say.
+      expect(await seed(storage, tree)).toMatchObject({ created: false, uploaded: 0, registered: 0, notes: [] });
+      // A row a person deleted, and a stored copy storage lost, of files this image lacks: each noted, the rest goes on.
+      const registry = await channelBrandAssets(db, first.channelId);
+      const [gone, lost] = SAY_WHAT_BRAND_FILES.filter((f) => f.path.startsWith('brand/say-what/logo/outlined/'));
+      const goneId = registry.get(gone!.role)!.assetId;
+      const lostKey = registry.get(lost!.role)!.storageKey;
+      await db.mediaAsset.delete({ where: { id: goneId } });
+      await storage.delete(lostKey);
+      const r = await seed(storage, tree);
+      expect(r).toMatchObject({ created: false, uploaded: 0, registered: 0, presenterImported: false });
+      const unreadable = (path: string) => `The Say What\\? brand file ${esc(path)} cannot be read under ${esc(tree)} \\(ENOENT[^)]*\\)`;
+      expect(r.notes).toEqual([
+        expect.stringMatching(new RegExp(`^${unreadable(gone!.path)}: ${esc(gone!.role)} is left unregistered$`)),
+        expect.stringMatching(new RegExp(`^The stored copy of ${esc(lost!.role)} \\(${esc(lostKey)}\\) is gone and cannot be stored again: ${unreadable(lost!.path)}$`)),
+        `The profile's reference does not hold: Media asset ${goneId} not found`,
+      ]);
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('History & Economics beside Say What?', () => {
   it('keeps its seed output, its guide, its voice and the library default exactly as they were', async () => {
     const storage = new MockStorageProvider();
     const he = await seedAnimationLibrary(db, storage);
@@ -275,7 +496,7 @@ describe("History & Economics beside Say What?", () => {
     ]);
     expect(before.guides[0]!.profile).toEqual(JSON.parse(JSON.stringify(HISTORY_ECONOMICS_PROFILE)));
 
-    const sw = await seedSayWhat(db, storage, { voice: VOICE });
+    const sw = await seed(storage);
     expect(await snapshot()).toEqual(before);
     // The library default is still the house family; Say What?'s is its own.
     expect((await libraryDefault(db, voice, 'en', { create: false, actor: 'system' }))!.familyId).toBe(house.familyId);
@@ -292,15 +513,17 @@ describe("History & Economics beside Say What?", () => {
  * KNOWN_ISSUES KI-57: the presenter readiness check counted any row under the
  * presenter's key. Only the item imported from its vector master counts now;
  * a row painted before painting the presenter was refused does not, whatever
- * its status.
+ * its status, and it keeps the key until a person deletes it: neither the seed
+ * nor the importer ever takes it.
  */
 describe("the presenter's readiness (setChannelProfile)", () => {
-  it('counts only the presenter imported from its vector master: a painted row under its key does not', async () => {
-    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
+  it('counts only the presenter imported from its vector master: a painted row under its key does not, and only deleting it frees the key', async () => {
+    const made = await personMade();
     const png = await db.mediaAsset.create({ data: { channelId: made.channelId, kind: 'IMAGE', storageKey: `test/${randomUUID()}.png`, mimeType: 'image/png' } });
     const painted = await db.castCharacter.create({
       data: { channelId: made.channelId, key: SAY_WHAT_PRESENTER.castKey, name: SAY_WHAT_PRESENTER.name, description: 'painted before painting the presenter was refused', role: 'host', basis: 'FICTION', likenessRule: 'Invented character', styleGuideId: made.guideId, prompt: 'a retro television presenter', seed: 7, baseAssetId: png.id, baseOriginalAssetId: png.id, bbox: { x: 0, y: 0, width: 10, height: 10 }, status: 'APPROVED' },
     });
+    await db.castPose.create({ data: { characterId: painted.id, poseKey: 'neutral', description: 'standing', prompt: 'standing', seed: 7, spriteAssetId: png.id, originalAssetId: png.id, bbox: { x: 0, y: 0, width: 10, height: 10 } } });
     const set = (maxWords: number) => setChannelProfile(db, 'say-what', { profile: { ...SAY_WHAT_PROFILE, thumbnail: { ...SAY_WHAT_PROFILE.thumbnail, maxWords } } }, 'editor');
     const paintedPending = `the presenter The Say What? presenter (say-what-presenter) is not in the say-what cast library yet: the row under its key was painted, and only the item imported from its vector master counts`;
     expect((await set(3)).pending).toEqual([paintedPending]);
@@ -308,18 +531,35 @@ describe("the presenter's readiness (setChannelProfile)", () => {
     await db.castCharacter.update({ where: { id: painted.id }, data: { status: 'REJECTED' } });
     expect((await set(2)).pending).toEqual([paintedPending]);
 
-    // The seed leaves the painted row to the person (and says so), filling in the rest.
+    // The seed leaves the painted row to the person, says what frees the key, and fills in the rest.
+    const paintedNote = (status: string) =>
+      `The presenter's key say-what-presenter is held by a painted row (${status}), which never counts as the presenter (KI-57) and keeps the vector master from being imported. ${PAINTED_ROW_FREES_KEY}; the next deploy then imports the master`;
     const storage = new MockStorageProvider();
-    const seeded = await seedSayWhat(db, storage, { voice: VOICE });
+    const seeded = await seed(storage);
     expect(seeded).toMatchObject({ created: false, presenterImported: false });
-    expect(seeded.notes).toContain(`The presenter's key say-what-presenter is held by a painted row (REJECTED): it does not count as the presenter (KI-57), and it is a person's to retire`);
-    expect(seeded.notes).toContain(`Pending: ${paintedPending}`);
-    // Once the person removes it, the next deploy imports the master, and it counts.
+    expect(seeded.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.map((f) => f.role)), paintedNote('REJECTED'), `Pending: ${paintedPending}`]);
+    // Retired, it still holds the key: never taken, deploy after deploy, by the seed or the importer.
+    await db.castCharacter.update({ where: { id: painted.id }, data: { status: 'RETIRED' } });
+    for (let deploy = 0; deploy < 2; deploy++) expect(await seed(storage)).toMatchObject({ presenterImported: false, notes: [paintedNote('RETIRED'), `Pending: ${paintedPending}`] });
+    const master = (await channelBrandAssets(db, made.channelId)).get(brandRole.mascotMaster)!;
+    const importIt = () =>
+      db.$transaction((tx) =>
+        importPresenterMaster(tx, { channelId: made.channelId, styleGuideId: made.guideId, castKey: SAY_WHAT_PRESENTER.castKey, name: SAY_WHAT_PRESENTER.name, description: 'the presenter', features: 'its traits', costume: 'its hoodie', master: { assetId: master.assetId, width: 1000, height: 1400, source: 'brand/say-what/mascot/mascot_front.svg' } }),
+      );
+    await expect(importIt()).rejects.toThrow(`(RETIRED): `);
+    await expect(importIt()).rejects.toThrow(`${PAINTED_ROW_FREES_KEY}, then import again`);
+    expect(await db.castCharacter.findUniqueOrThrow({ where: { id: painted.id } })).toMatchObject({ status: 'RETIRED', baseAssetId: png.id });
+
+    // Deleted (its poses with it), the key is free: the next deploy imports the master, and it counts.
     await db.castCharacter.delete({ where: { id: painted.id } });
-    expect(await seedSayWhat(db, storage, { voice: VOICE })).toMatchObject({ presenterImported: true, notes: [] });
+    expect(await db.castPose.count()).toBe(0);
+    expect(await seed(storage)).toMatchObject({ presenterImported: true, notes: [] });
     expect((await set(1)).pending).toEqual([]);
-    // An imported master a person rejected is refused, as before.
-    await db.castCharacter.update({ where: { channelId_key: { channelId: made.channelId, key: SAY_WHAT_PRESENTER.castKey } }, data: { status: 'REJECTED' } });
+    // An imported master a person rejected or retired is refused (it is not ready), and the seed says so.
+    await db.castCharacter.update({ where: presenterWhere(made.channelId), data: { status: 'REJECTED' } });
     await expect(set(4)).rejects.toThrow('The presenter say-what-presenter was rejected in the say-what cast library');
+    await db.castCharacter.update({ where: presenterWhere(made.channelId), data: { status: 'RETIRED' } });
+    await expect(set(5)).rejects.toThrow('The presenter say-what-presenter was retired in the say-what cast library');
+    expect(await seed(storage)).toMatchObject({ presenterImported: false, notes: ["The profile's reference does not hold: The presenter say-what-presenter was retired in the say-what cast library"] });
   });
 });

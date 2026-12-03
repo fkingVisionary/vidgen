@@ -14,7 +14,7 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
 
 /**
  * The Say What? channel as its bible decides it (docs/channels/SAY_WHAT.md
- * v1, with DECISIONS SW-001…SW-013): the one canonical configuration the
+ * v1, with DECISIONS SW-001…SW-014): the one canonical configuration the
  * seed writes into the database (seedSayWhat, @docengine/animation/seed) and
  * the test fixture is derived from. When the bible and this file disagree,
  * fix one of them (a unit test holds the decided numbers to the bible).
@@ -34,8 +34,18 @@ export const SAY_WHAT_CHANNEL = {
 /** The approved brand set the registry holds: its name and version (every file of it carries them). */
 export const SAY_WHAT_BRAND_SET = { name: 'say-what', version: 1, approved: '2026-12-03', decision: 'SW-013' } as const;
 
-const ART_LICENCE = "Owner-commissioned art: the channel owner's own brand, drawn for the owner (SW-013)";
-const LOGO_LICENCE = "Owner-commissioned art: the channel owner's own brand, drawn for the owner (SW-013); its lettering is set in Montserrat (SIL OFL 1.1)";
+/** An owner's approval of brand files: the decision that records it and its date. */
+export interface BrandApproval {
+  decision: string;
+  date: string;
+}
+/** The brand set: the vector master, its heads, views and poses, and the logo set (SW-013). */
+const SET_APPROVAL: BrandApproval = { decision: SAY_WHAT_BRAND_SET.decision, date: SAY_WHAT_BRAND_SET.approved };
+/** The talking mouths, drawn after the set and approved by the owner on their own (SW-014: option b, a short flat line between words for the mouthless skeptical face). */
+export const SAY_WHAT_MOUTHS_APPROVAL: BrandApproval = { decision: 'SW-014', date: '2026-12-03' };
+
+const artLicence = (a: BrandApproval | null) => `Owner-commissioned art: the channel owner's own brand, drawn for the owner${a ? ` (${a.decision})` : ''}`;
+const LOGO_LICENCE = `${artLicence(SET_APPROVAL)}; its lettering is set in Montserrat (SIL OFL 1.1)`;
 const FONT_LICENCE = 'SIL Open Font License 1.1';
 
 /** One file of the brand set as the registry stores it. */
@@ -48,8 +58,13 @@ export interface BrandFile {
   mimeType: 'image/svg+xml' | 'font/ttf';
   /** The role the profile's brand asset entry gives it (mascot-master, mascot-head, …, logo, font). */
   profileRole: string;
-  /** Approved with the set (SW-013), or registered while it awaits the owner's approval (the talking mouths). */
+  /**
+   * Approved by the owner, or registered while it awaits the owner's approval (a reader must not use such a file as
+   * approved art). Every file of the set is approved today: the set with SW-013, the talking mouths with SW-014.
+   */
   approval: 'approved' | 'awaiting-owner';
+  /** The decision that approved it (null while it awaits the owner). */
+  approvedBy: BrandApproval | null;
   licence: string;
   /** A font's licence file (the SIL OFL travels with the font), relative to the repository root. */
   licenceFile?: string;
@@ -59,8 +74,8 @@ const MASCOT = 'brand/say-what/mascot';
 const LOGO = 'brand/say-what/logo';
 const FONTS = 'packages/render/fonts';
 
-const art = (role: string, path: string, profileRole: string, approval: BrandFile['approval'] = 'approved', licence = ART_LICENCE): BrandFile => ({ role, path, kind: 'VECTOR', mimeType: 'image/svg+xml', profileRole, approval, licence });
-const font = (role: string, file: string, licenceFile: string): BrandFile => ({ role, path: `${FONTS}/${file}`, kind: 'FONT', mimeType: 'font/ttf', profileRole: 'font', approval: 'approved', licence: FONT_LICENCE, licenceFile: `${FONTS}/${licenceFile}` });
+const art = (role: string, path: string, profileRole: string, approvedBy: BrandApproval | null = SET_APPROVAL, licence = artLicence(approvedBy)): BrandFile => ({ role, path, kind: 'VECTOR', mimeType: 'image/svg+xml', profileRole, approval: approvedBy ? 'approved' : 'awaiting-owner', approvedBy, licence });
+const font = (role: string, file: string, licenceFile: string): BrandFile => ({ role, path: `${FONTS}/${file}`, kind: 'FONT', mimeType: 'font/ttf', profileRole: 'font', approval: 'approved', approvedBy: SET_APPROVAL, licence: FONT_LICENCE, licenceFile: `${FONTS}/${licenceFile}` });
 
 /** The mascot's other views (not part of the presenter rig). */
 export const SAY_WHAT_MASCOT_VIEWS = ['three_quarter', 'side', 'back'] as const;
@@ -87,7 +102,7 @@ export const SAY_WHAT_REACTION_POSE = 'shocked' satisfies (typeof PRESENTER_POSE
 
 /**
  * Every file of the brand set the registry holds: the mascot's vector master, its six expression heads, its three
- * other views, its five poses, its eighteen talking mouths (awaiting the owner's approval), the logo set (live-text and
+ * other views, its five poses, its eighteen talking mouths (approved on their own, SW-014), the logo set (live-text and
  * outlined) and the fonts bundled with the renderer. Nothing here is generated.
  */
 export const SAY_WHAT_BRAND_FILES: readonly BrandFile[] = Object.freeze([
@@ -95,9 +110,9 @@ export const SAY_WHAT_BRAND_FILES: readonly BrandFile[] = Object.freeze([
   ...PRESENTER_HEAD_EXPRESSIONS.map((e) => art(brandRole.mascotHead(e), `${MASCOT}/heads/head_${e}.svg`, 'mascot-head')),
   ...SAY_WHAT_MASCOT_VIEWS.map((v) => art(brandRole.mascotView(v), `${MASCOT}/views/mascot_${v}.svg`, 'mascot-view')),
   ...PRESENTER_POSE_FILES.map((p) => art(brandRole.mascotPose(p), `${MASCOT}/poses/pose_${p}.svg`, p === SAY_WHAT_REACTION_POSE ? 'mascot-reaction' : 'mascot-pose')),
-  ...PRESENTER_MOUTH_KEYS.map((k) => art(brandRole.mascotMouth(k), `${MASCOT}/mouths/${k}.svg`, 'mascot-mouth', 'awaiting-owner')),
-  ...LOGOS.map(([name, file]) => art(brandRole.logo(name), `${LOGO}/${file}`, 'logo', 'approved', LOGO_LICENCE)),
-  ...OUTLINED_LOGOS.map(([name, file]) => art(brandRole.logoOutlined(name), `${LOGO}/outlined/${file}`, 'logo', 'approved', LOGO_LICENCE)),
+  ...PRESENTER_MOUTH_KEYS.map((k) => art(brandRole.mascotMouth(k), `${MASCOT}/mouths/${k}.svg`, 'mascot-mouth', SAY_WHAT_MOUTHS_APPROVAL)),
+  ...LOGOS.map(([name, file]) => art(brandRole.logo(name), `${LOGO}/${file}`, 'logo', SET_APPROVAL, LOGO_LICENCE)),
+  ...OUTLINED_LOGOS.map(([name, file]) => art(brandRole.logoOutlined(name), `${LOGO}/outlined/${file}`, 'logo', SET_APPROVAL, LOGO_LICENCE)),
   font(brandRole.font('bebas-neue', '400'), 'BebasNeue-Regular.ttf', 'OFL-BebasNeue.txt'),
   font(brandRole.font('montserrat', '100-900'), 'Montserrat-Variable.ttf', 'OFL-Montserrat.txt'),
   font(brandRole.font('montserrat-italic', '100-900'), 'Montserrat-Italic-Variable.ttf', 'OFL-Montserrat.txt'),
@@ -265,7 +280,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
         assetId: ids.assets?.get(f.role) ?? null,
         version: SAY_WHAT_BRAND_SET.version,
         licence: f.licenceFile ? `${f.licence} (${f.licenceFile})` : f.licence,
-        source: `${f.path} (Say What? brand set v${SAY_WHAT_BRAND_SET.version}${f.approval === 'awaiting-owner' ? ", awaiting the owner's approval" : `, approved ${SAY_WHAT_BRAND_SET.approved}`})`,
+        source: `${f.path} (Say What? brand set v${SAY_WHAT_BRAND_SET.version}, ${f.approvedBy ? `approved ${f.approvedBy.date}, ${f.approvedBy.decision}` : "awaiting the owner's approval"})`,
       })),
     },
     thumbnail: {

@@ -263,34 +263,53 @@ export interface ProfileSet {
   pending: string[];
 }
 
+/** What a profile names that does not hold: each refusal (as the error setChannelProfile throws), and what is pending. */
+export interface ProfileReferenceProblems {
+  refused: (NotFoundError | ConflictError)[];
+  pending: string[];
+}
+
 /**
- * What a profile names, checked against the channel (setChannelProfile's
- * checks, also the Say What? seed's before it commits): each brand asset a
- * stored media asset of the channel's library, of a type its role allows; the
- * visual profile family one the storyboard library has and has not archived;
- * the presenter the cast library's item imported from its vector master. A
- * reference that is wrong is refused; one the channel does not have yet (no
- * imported presenter: none, or only a painted row under its key, which never
- * counts, KI-57) is returned as pending.
+ * Every reference a profile makes, checked against the channel (setChannelProfile's checks, also the Say What? seed's):
+ * each brand asset a stored media asset of the channel's library, of a type its role allows; the visual profile family
+ * one the storyboard library has and has not archived; the presenter the cast library's item imported from its vector
+ * master. A reference that is wrong is refused; one the channel does not have yet (no imported presenter: none, or only
+ * a painted row under its key, which never counts, KI-57) is pending. An imported presenter a person rejected or
+ * retired is refused. All of them, not only the first.
  */
-export async function checkProfileReferences(db: Db, channel: Pick<Channel, 'id' | 'slug'>, profile: ChannelProfile): Promise<string[]> {
+export async function profileReferenceProblems(db: Db, channel: Pick<Channel, 'id' | 'slug'>, profile: ChannelProfile): Promise<ProfileReferenceProblems> {
+  const refused: (NotFoundError | ConflictError)[] = [];
   const pending: string[] = [];
   for (const a of profile.brand.assets) {
     if (!a.assetId) continue;
     const asset = await db.mediaAsset.findUnique({ where: { id: a.assetId }, select: { channelId: true, mimeType: true } });
-    if (!asset) throw new NotFoundError('Media asset', a.assetId);
-    if (asset.channelId !== channel.id) throw new ConflictError(`Brand asset ${a.key}: asset ${a.assetId} is not in the ${channel.slug} library`);
-    const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
-    if (!allowed.includes(asset.mimeType)) throw new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`);
+    if (!asset) refused.push(new NotFoundError('Media asset', a.assetId));
+    else if (asset.channelId !== channel.id) refused.push(new ConflictError(`Brand asset ${a.key}: asset ${a.assetId} is not in the ${channel.slug} library`));
+    else {
+      const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
+      if (!allowed.includes(asset.mimeType)) refused.push(new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`));
+    }
   }
-  await checkVisualFamily(db, profile.visual.visualProfileFamilyId);
+  try {
+    await checkVisualFamily(db, profile.visual.visualProfileFamilyId);
+  } catch (err) {
+    if (err instanceof NotFoundError || err instanceof ConflictError) refused.push(err);
+    else throw err;
+  }
   const presenter = profile.identity.presenter;
   if (presenter) {
     const cast = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: channel.id, key: presenter.castKey } }, select: { status: true, ...CAST_IMPORT_SELECT } });
     if (!cast) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet`);
     else if (!isImportedVectorMaster(cast, channel.id)) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet: the row under its key was painted, and only the item imported from its vector master counts`);
-    else if (cast.status === 'REJECTED') throw new ConflictError(`The presenter ${presenter.castKey} was rejected in the ${channel.slug} cast library`);
+    else if (cast.status === 'REJECTED' || cast.status === 'RETIRED') refused.push(new ConflictError(`The presenter ${presenter.castKey} was ${cast.status === 'REJECTED' ? 'rejected' : 'retired'} in the ${channel.slug} cast library`));
   }
+  return { refused, pending };
+}
+
+/** The profile's references as setChannelProfile needs them: the first that does not hold is thrown; what is pending is returned. */
+export async function checkProfileReferences(db: Db, channel: Pick<Channel, 'id' | 'slug'>, profile: ChannelProfile): Promise<string[]> {
+  const { refused, pending } = await profileReferenceProblems(db, channel, profile);
+  if (refused[0]) throw refused[0];
   return pending;
 }
 
@@ -302,8 +321,8 @@ export async function checkProfileReferences(db: Db, channel: Pick<Channel, 'id'
  * library, of a type its role allows; the visual profile family one the
  * storyboard library has and has not archived; the presenter the channel's
  * cast library item imported from its vector master (none yet, or only a
- * painted row under its key, is reported as pending; a rejected one is
- * refused); the image model one the image provider has a
+ * painted row under its key, is reported as pending; one a person rejected
+ * or retired is refused); the image model one the image provider has a
  * price for, when the provider is given and real (a picture without a price
  * could not be kept under a render's ceiling; the render's estimate checks
  * it again, against the provider of the day). Projects keep the version they

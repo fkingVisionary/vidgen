@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   NewChannelGuideContent,
@@ -12,7 +13,18 @@ import {
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_FONTS } from '../../../../packages/render/src/fonts.ts';
 import { brandAssetKey, brandRole } from '../brand-roles.ts';
-import { SAY_WHAT_BRAND_FILES, SAY_WHAT_EPISODE_CAP_USD, SAY_WHAT_PROFILE, SAY_WHAT_REACTION_POSE, SAY_WHAT_VIDEO_CAP_USD, SAY_WHAT_VOICE, sayWhatGuide, sayWhatProfile } from './say-what.ts';
+import {
+  SAY_WHAT_BRAND_FILES,
+  SAY_WHAT_BRAND_SET,
+  SAY_WHAT_EPISODE_CAP_USD,
+  SAY_WHAT_MOUTHS_APPROVAL,
+  SAY_WHAT_PROFILE,
+  SAY_WHAT_REACTION_POSE,
+  SAY_WHAT_VIDEO_CAP_USD,
+  SAY_WHAT_VOICE,
+  sayWhatGuide,
+  sayWhatProfile,
+} from './say-what.ts';
 
 /**
  * The canonical Say What? configuration held to its bible
@@ -164,8 +176,12 @@ describe('the brand set the registry holds', () => {
     for (const e of PRESENTER_HEAD_EXPRESSIONS) expect(pathOf(brandRole.mascotHead(e))).toBe(rig.heads[e]);
     for (const p of PRESENTER_POSE_FILES) expect(pathOf(brandRole.mascotPose(p))).toBe(rig.poses[p]);
     for (const k of PRESENTER_MOUTH_KEYS) expect(pathOf(brandRole.mascotMouth(k))).toBe(rig.mouths[k]);
-    // Only the talking mouths await the owner (README "Awaiting approval").
-    expect(SAY_WHAT_BRAND_FILES.filter((f) => f.approval === 'awaiting-owner').map((f) => f.role)).toEqual(PRESENTER_MOUTH_KEYS.map((k) => brandRole.mascotMouth(k)));
+    // Every file approved by the owner, none awaiting: the set with SW-013, the talking mouths on their own with SW-014.
+    expect(SAY_WHAT_BRAND_FILES.filter((f) => f.approval !== 'approved' || !f.approvedBy).map((f) => f.role)).toEqual([]);
+    expect(SAY_WHAT_MOUTHS_APPROVAL).toEqual({ decision: 'SW-014', date: '2026-12-03' });
+    expect(SAY_WHAT_BRAND_FILES.filter((f) => f.approvedBy === SAY_WHAT_MOUTHS_APPROVAL).map((f) => f.role)).toEqual(PRESENTER_MOUTH_KEYS.map((k) => brandRole.mascotMouth(k)));
+    for (const f of SAY_WHAT_BRAND_FILES.filter((x) => x.approvedBy !== SAY_WHAT_MOUTHS_APPROVAL)) expect(f.approvedBy, f.role).toEqual({ decision: SAY_WHAT_BRAND_SET.decision, date: SAY_WHAT_BRAND_SET.approved });
+    for (const f of SAY_WHAT_BRAND_FILES.filter((x) => x.kind === 'VECTOR')) expect(f.licence, f.role).toContain(`drawn for the owner (${f.approvedBy!.decision})`);
     expect(SAY_WHAT_BRAND_FILES.filter((f) => f.kind === 'FONT').map((f) => f.role)).toEqual(['font.bebas-neue-400', 'font.montserrat-100-900', 'font.montserrat-italic-100-900']);
     expect(SAY_WHAT_BRAND_FILES).toHaveLength(1 + 6 + 3 + 5 + 18 + 6 + 3 + 3);
   });
@@ -174,12 +190,48 @@ describe('the brand set the registry holds', () => {
     expect(profile.brand.assets.map((a) => a.key)).toEqual(SAY_WHAT_BRAND_FILES.map((f) => brandAssetKey(f.role)));
     expect(profile.brand.assets.find((a) => a.key === 'mascot-master')).toMatchObject({ role: 'mascot-master', version: 1 });
     expect(profile.brand.assets.filter((a) => a.role === 'mascot-reaction').map((a) => a.key)).toEqual([brandAssetKey(brandRole.mascotPose(SAY_WHAT_REACTION_POSE))]);
-    expect(profile.brand.assets.find((a) => a.key === 'mascot-mouth-default-closed')!.source).toMatch(/awaiting the owner's approval/);
+    expect(profile.brand.assets.find((a) => a.key === 'mascot-mouth-default-closed')!.source).toBe('brand/say-what/mascot/mouths/default_closed.svg (Say What? brand set v1, approved 2026-12-03, SW-014)');
+    expect(profile.brand.assets.find((a) => a.key === 'mascot-master')!.source).toBe('brand/say-what/mascot/mascot_front.svg (Say What? brand set v1, approved 2026-12-03, SW-013)');
     // With the seed's ids, each entry names its file's asset.
     const ids = new Map(SAY_WHAT_BRAND_FILES.map((f, i) => [f.role, `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`]));
     const stored = NewChannelProfile.parse(sayWhatProfile({ assets: ids, visualProfileFamilyId: '00000000-0000-4000-8000-999999999999' }));
     expect(stored.brand.assets.map((a) => a.assetId)).toEqual([...ids.values()]);
     expect(stored.visual.visualProfileFamilyId).toBe('00000000-0000-4000-8000-999999999999');
+  });
+
+  it("is in the runtime image: the Dockerfile's runtime stage copies every file the seed reads", () => {
+    // The runtime stage's COPY --from=build lines (WORKDIR /app, the seed's root), their sources expanded against the
+    // repository as the build stage has it (COPY . .).
+    const dockerfile = doc('Dockerfile');
+    const runtime = dockerfile.slice(dockerfile.indexOf('\nFROM base AS runtime'));
+    expect(runtime.length).toBeLessThan(dockerfile.length);
+    const walk = (dir: string): string[] => readdirSync(join(ROOT, dir)).flatMap((n) => (statSync(join(ROOT, dir, n)).isDirectory() ? walk(join(dir, n)) : [join(dir, n)]));
+    const inImage = new Set<string>();
+    for (const m of runtime.matchAll(/^COPY --from=build ((?:\S+ )+)(\S+)$/gm)) {
+      const sources = m[1]!.trim().split(' ').map((s) => s.replace(/^\/app\//, ''));
+      const dest = m[2]!.replace(/\/$/, '');
+      for (const src of sources) {
+        const at = src.lastIndexOf('/');
+        if (src.includes('*')) {
+          const name = new RegExp(`^${src.slice(at + 1).replace(/\./g, '\\.').replace(/\*/g, '[^/]*')}$`);
+          for (const n of readdirSync(join(ROOT, src.slice(0, at)))) if (name.test(n) && statSync(join(ROOT, src.slice(0, at), n)).isFile()) inImage.add(join(dest, n));
+        } else if (existsSync(join(ROOT, src)) && statSync(join(ROOT, src)).isDirectory()) {
+          for (const f of walk(src)) inImage.add(join(dest, f.slice(src.length + 1)));
+        } else if (existsSync(join(ROOT, src))) {
+          inImage.add(m[2]!.endsWith('/') || sources.length > 1 ? join(dest, src.slice(at + 1)) : dest);
+        }
+      }
+    }
+    const read = [...new Set(SAY_WHAT_BRAND_FILES.flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))];
+    expect(read).toHaveLength(SAY_WHAT_BRAND_FILES.length + 2);
+    expect(read.filter((p) => !inImage.has(p))).toEqual([]);
+    // Nor does .dockerignore keep one of them out of the build stage.
+    const ignored = doc('.dockerignore')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'))
+      .map((p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*\//g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '(?:.*/)?')}(?:/.*)?$`));
+    expect(read.filter((p) => ignored.some((re) => re.test(p)))).toEqual([]);
   });
 
   it('registers exactly the fonts the renderer bundles, with their licences', () => {

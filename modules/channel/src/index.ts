@@ -18,6 +18,7 @@ export {
   SAY_WHAT_DELIVERY,
   SAY_WHAT_EPISODE_CAP_USD,
   SAY_WHAT_MASCOT_VIEWS,
+  SAY_WHAT_MOUTHS_APPROVAL,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
   SAY_WHAT_PROFILE,
@@ -28,6 +29,7 @@ export {
   sayWhatBrandFile,
   sayWhatGuide,
   sayWhatProfile,
+  type BrandApproval,
   type BrandFile,
   type SayWhatIds,
 } from './channels/say-what.ts';

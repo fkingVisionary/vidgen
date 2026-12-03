@@ -15,13 +15,19 @@ import { PRESENTER_NEVER_PAINTED } from '../visual-policy.ts';
  *
  * Only such an item counts as the presenter (setChannelProfile's readiness
  * check, KNOWN_ISSUES KI-57); a row painted under the presenter's key before
- * painting it was refused does not.
+ * painting it was refused does not, and it keeps the key until it is deleted.
+ * The importer never takes the key from a row, whatever its status.
  */
 
 /** The import marker on a vector master asset's metadata (`castImport`). */
 export const VECTOR_MASTER_IMPORT = 'vector-master';
 /** The role of an imported presenter item. */
 export const PRESENTER_CAST_ROLE = 'presenter';
+/**
+ * What frees a presenter's key held by a painted row: deleting the row (cast items are unique by channel and key, so a
+ * retired or rejected row keeps holding it). Its poses are deleted with it. No route deletes a cast item yet.
+ */
+export const PAINTED_ROW_FREES_KEY = 'Only deleting that row frees the key (its poses are deleted with it; retiring or rejecting it does not, and no route deletes a cast item yet)';
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -58,15 +64,15 @@ export interface PresenterImport {
 
 /**
  * The presenter's cast item, imported from its vector master (APPROVED with the brand set): made when the key is free,
- * returned when it is already the imported master, refused when another row holds the key (a painted one is a person's
- * to retire or keep, never overwritten here).
+ * returned when it is already the imported master, refused when another row holds the key (a painted one is a person's:
+ * it is never overwritten or taken here, whatever its status, and only deleting it frees the key).
  */
 export async function importPresenterMaster(tx: Tx, a: PresenterImport): Promise<{ item: CastCharacter; created: boolean }> {
   const where = { channelId_key: { channelId: a.channelId, key: a.castKey } };
   const existing = await tx.castCharacter.findUnique({ where, include: { baseAsset: { select: { kind: true, channelId: true, metadata: true } } } });
   if (existing) {
     if (isImportedVectorMaster(existing, a.channelId)) return { item: existing, created: false };
-    throw new ConflictError(`The cast key ${a.castKey} is held by a row that was not imported from the vector master (${existing.status}): ${PRESENTER_NEVER_PAINTED}. Retire or remove that row, then import again`);
+    throw new ConflictError(`The cast key ${a.castKey} is held by a row that was not imported from the vector master (${existing.status}): ${PRESENTER_NEVER_PAINTED}. ${PAINTED_ROW_FREES_KEY}, then import again`);
   }
   const asset = await tx.mediaAsset.findUnique({ where: { id: a.master.assetId }, select: { kind: true, channelId: true, metadata: true } });
   if (!asset || !isImportedVectorMaster({ baseAssetId: a.master.assetId, baseOriginalAssetId: a.master.assetId, baseAsset: asset }, a.channelId)) {

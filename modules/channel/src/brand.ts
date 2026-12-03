@@ -32,6 +32,13 @@ export interface RegisteredBrandAsset {
   kind: string;
   mimeType: string;
   checksumSha256: string | null;
+  /** Its size in bytes, as registered. */
+  sizeBytes: number | null;
+  /** A vector file's own size (its viewBox), as registered. */
+  width: number | null;
+  height: number | null;
+  /** The file it was registered from, relative to the repository root. */
+  source: string | null;
   /** The brand set's version the file belongs to. */
   version: number;
   /** Registered while it awaits the owner's approval: a reader must not use it as approved art. */
@@ -50,7 +57,7 @@ export interface BrandAssetMetadata {
   /** The file it was registered from, relative to the repository root. */
   source: string;
   approval: 'approved' | 'awaiting-owner';
-  /** The decision or date that approved it, for an approved file. */
+  /** The decision that approved it and its date (e.g. "SW-014 (2026-12-03)"), for an approved file. */
   approvedBy?: string;
   /** Set on the presenter's vector master: the cast library's presenter item is imported from it (never painted). */
   castImport?: string;
@@ -67,7 +74,7 @@ export async function channelBrandAssets(db: Db, channelId: string): Promise<Map
   const rows = await db.mediaAsset.findMany({
     where: { channelId, projectId: null, metadata: { path: ['registry'], equals: BRAND_REGISTRY } },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, storageKey: true, kind: true, mimeType: true, checksumSha256: true, metadata: true },
+    select: { id: true, storageKey: true, kind: true, mimeType: true, checksumSha256: true, sizeBytes: true, width: true, height: true, metadata: true },
   });
   const byRole = new Map<string, RegisteredBrandAsset>();
   for (const row of rows) {
@@ -76,7 +83,20 @@ export async function channelBrandAssets(db: Db, channelId: string): Promise<Map
     const version = typeof m.version === 'number' ? m.version : 1;
     const seen = byRole.get(m.role);
     if (seen && seen.version > version) continue;
-    byRole.set(m.role, { role: m.role, assetId: row.id, storageKey: row.storageKey, kind: row.kind, mimeType: row.mimeType, checksumSha256: row.checksumSha256, version, awaitingApproval: m.approval === 'awaiting-owner' });
+    byRole.set(m.role, {
+      role: m.role,
+      assetId: row.id,
+      storageKey: row.storageKey,
+      kind: row.kind,
+      mimeType: row.mimeType,
+      checksumSha256: row.checksumSha256,
+      sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
+      width: row.width,
+      height: row.height,
+      source: typeof m.source === 'string' ? m.source : null,
+      version,
+      awaitingApproval: m.approval === 'awaiting-owner',
+    });
   }
   return byRole;
 }
@@ -85,7 +105,10 @@ export async function channelBrandAssets(db: Db, channelId: string): Promise<Map
 export interface BrandFileRef {
   assetId: string;
   storageKey: string;
-  /** The talking mouths are registered before the owner approves them: a render must not use such a file as approved art. */
+  /**
+   * Registered before the owner approved it: a render must not use such a file as approved art. None is today (the
+   * talking mouths were approved with SW-014); the flag is there for the next file registered ahead of its approval.
+   */
   awaitingApproval: boolean;
 }
 
