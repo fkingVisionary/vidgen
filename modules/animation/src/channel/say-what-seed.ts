@@ -44,10 +44,12 @@ import { checkProfileReferences, createChannel, getEffectiveGuide } from './serv
  *
  * Channel present: no new guide version, no profile change, the autonomy
  * level and the voice binding left as a person set them. Only what is missing
- * is filled in: a brand file not registered yet (by role), the voice family
- * and its binding when the channel has no voice and the seed never made its
- * family (a family it made that is no longer bound was unbound by a person),
- * the presenter's imported item when its key is free.
+ * is filled in: a brand file not registered yet (by role), the stored copy of
+ * a registered file that storage no longer has (the same file under the same
+ * key; the row is left as it is), the voice family and its binding when the
+ * channel has no voice and the seed never made its family (a family it made
+ * that is no longer bound was unbound by a person), the presenter's imported
+ * item when its key is free.
  *
  * It refuses loudly (throws) when it cannot finish, and leaves nothing
  * half-written: every row is written in one transaction. The brand files are
@@ -260,8 +262,12 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
 /** The channel present: only what is missing, never a new guide version, the profile, the autonomy level or a person's voice choice. */
 async function complete(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions, files: readonly ReadFile[], master: ReadFile, channelId: string): Promise<SayWhatSeedResult> {
   const notes: string[] = [];
-  const unregistered = await channelBrandAssets(db, channelId).then((r) => files.filter((f) => !r.has(f.file.role)));
-  const uploaded = await upload(storage, unregistered);
+  const before = await channelBrandAssets(db, channelId);
+  const unregistered = files.filter((f) => !before.has(f.file.role));
+  // A registered file whose row names this very file (its key is the file's checksum) but whose stored copy is gone.
+  const restored = await upload(storage, files.filter((f) => before.get(f.file.role)?.storageKey === f.storageKey));
+  if (restored) notes.push(`${restored} registered brand file(s) were missing from storage and were stored again under their keys`);
+  const uploaded = restored + (await upload(storage, unregistered));
   return db.$transaction(async (tx) => {
     // The channel's lock first (as every guide write takes it): a seed run at the same time waits, then finds this one's
     // rows, so nothing is registered, made or imported twice.

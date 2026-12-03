@@ -170,6 +170,13 @@ describe('seedSayWhat again (every deploy)', () => {
     const again = await seedSayWhat(db, storage, { voice: VOICE });
     expect(again).toEqual({ ...first, created: false, uploaded: 0, registered: 0, voiceFamilyCreated: false, presenterImported: false, notes: [] });
     expect(await counts()).toEqual(seeded);
+    // A stored copy lost from storage is stored again under its key; its row is left as it is.
+    const lost = (await channelBrandAssets(db, first.channelId)).get('mascot.head.thinking')!;
+    await storage.delete(lost.storageKey);
+    const healed = await seedSayWhat(db, storage, { voice: VOICE });
+    expect(healed).toMatchObject({ created: false, uploaded: 1, registered: 0, notes: ['1 registered brand file(s) were missing from storage and were stored again under their keys'] });
+    expect(createHash('sha256').update(await storage.get(lost.storageKey)).digest('hex')).toBe(lost.checksumSha256);
+    expect(await counts()).toEqual(seeded);
 
     // A person writes a new guide version (a profile edit and a rule), raises the autonomy and unbinds the voice.
     const v1 = await getEffectiveGuide(db, 'say-what');

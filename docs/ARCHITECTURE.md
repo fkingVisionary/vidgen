@@ -2854,10 +2854,12 @@ first, then in one transaction ensures the illustrated-documentary visual
 profile, creates the channel at guide v1 and L0 (its profile names the brand
 files and that family), registers the files, makes and binds the channel's
 own voice profile family, and imports the presenter from the vector master.
-On a channel that exists it only fills in what is missing (brand files, the
-voice family, the presenter): it never writes a guide version, changes the
-profile or the autonomy level, or rebinds a voice a person unbound, and it
-says what it left. With MOCK storage the deploy seed skips it, said so.
+On a channel that exists it only fills in what is missing (a brand file not
+registered yet, a registered file's stored copy that storage lost, the voice
+family, the presenter), under the channel's lock, so two deploys at once
+fill it in once. It never writes a guide version, changes the profile or the
+autonomy level, or rebinds a voice a person unbound, and it says what it
+left. With MOCK storage the deploy seed skips it, said so.
 
 **The brand asset registry.** A brand file is a library media asset of its
 channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
