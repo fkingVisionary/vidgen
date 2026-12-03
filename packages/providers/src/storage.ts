@@ -18,6 +18,15 @@ export interface StoredObject {
   lastModified?: Date;
 }
 
+/** Options of a streamed file transfer. */
+export interface TransferOptions {
+  /**
+   * Cancels the transfer: it rejects with a ProviderError saying "cancelled",
+   * not retryable, and a download leaves no file behind.
+   */
+  signal?: AbortSignal;
+}
+
 export interface SignedUrlOptions {
   /** Default 3600. */
   expiresInSec?: number;
@@ -45,13 +54,13 @@ export interface StorageProvider {
    * Optional so that test doubles written before it still type-check; the
    * S3 and mock providers implement it. `fileStorage()` asserts it is there.
    */
-  putFile?(key: string, path: string, opts: PutOptions): Promise<StoredObject>;
+  putFile?(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject>;
   /**
    * Download an object to a local file in one streamed request (parent
    * directories are created). The file appears only once complete; a failed
    * download leaves nothing behind and is retried whole.
    */
-  getToFile?(key: string, path: string): Promise<StoredObject>;
+  getToFile?(key: string, path: string, opts?: TransferOptions): Promise<StoredObject>;
 }
 
 /** Storage that streams whole files to and from local disk. */

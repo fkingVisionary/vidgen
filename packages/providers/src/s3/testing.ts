@@ -37,7 +37,8 @@ const escapeXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').
  * request's signature against the headers it received, keeps uploads as
  * files (streamed through, never held whole), and serves them back streamed;
  * HEAD, DELETE and listing (ListObjectsV2, one page) work as on S3.
- * On cue it refuses a key, breaks a download off halfway, or stalls one.
+ * On cue it refuses a key, breaks a download off halfway, or stalls one
+ * (a download: half the body, then quiet; an upload: never read, never answered).
  */
 export async function startFakeS3(opts: FakeS3Options) {
   const dir = await mkdtemp(join(tmpdir(), 'fake-s3-'));
@@ -68,6 +69,7 @@ export async function startFakeS3(opts: FakeS3Options) {
       return xmlError(res, 403, 'AccessDenied', 'Access Denied');
     }
     if (req.method === 'PUT') {
+      if (stall.has(key)) return req.pause();
       const hash = createHash('sha256');
       const file = join(dir, randomUUID());
       const put: ReceivedPut = { key, headers: req.headers, bytes: 0, chunks: 0, sha256: '' };

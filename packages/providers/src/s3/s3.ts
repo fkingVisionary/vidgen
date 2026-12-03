@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject } from '../storage.ts';
+import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type TransferOptions } from '../storage.ts';
 import { ProviderError, type ProviderInfo } from '../types.ts';
 
 /**
@@ -124,6 +124,9 @@ function idleTimeout(ms: number) {
   return { signal: controller.signal, touch, stop: () => clearTimeout(timer) };
 }
 
+/** A transfer the caller cancelled: not retryable, whatever broke off underneath. */
+const cancelled = (what: string, cause: unknown) => new ProviderError('s3', `${what}: cancelled`, false, { cause });
+
 const decodeXml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const tag = (xml: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
 
@@ -160,7 +163,15 @@ export class S3StorageProvider implements StorageProvider {
   private async send(
     method: string,
     key: string | null,
-    opts: { query?: Record<string, string>; body?: Uint8Array; stream?: { body: AsyncIterable<Uint8Array>; length: number }; headers?: Record<string, string>; signal?: AbortSignal } = {},
+    opts: {
+      query?: Record<string, string>;
+      body?: Uint8Array;
+      stream?: { body: AsyncIterable<Uint8Array>; length: number };
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      /** The caller's own signal (inside `signal`): its abort is a cancellation, not a failure. */
+      cancel?: AbortSignal;
+    } = {},
   ): Promise<Response> {
     const { host, path } = this.target(key);
     const payloadHash = opts.stream ? UNSIGNED_PAYLOAD : opts.body ? sha256hex(opts.body) : EMPTY_SHA256;
@@ -179,6 +190,7 @@ export class S3StorageProvider implements StorageProvider {
         signal: opts.signal ?? AbortSignal.timeout(this.timeoutMs),
       });
     } catch (err) {
+      if (opts.cancel?.aborted) throw cancelled(`${method} ${key ?? '(bucket)'}`, err);
       throw new ProviderError('s3', `${method} ${key ?? '(bucket)'}: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err });
     }
   }
@@ -210,8 +222,9 @@ export class S3StorageProvider implements StorageProvider {
   }
 
   /** One streamed PUT of the file: content-length from `stat`, the bytes read once as they are sent. */
-  async putFile(key: string, path: string, opts: PutOptions): Promise<StoredObject> {
+  async putFile(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
     assertValidKey(key);
+    if (opts.signal?.aborted) throw cancelled(`PUT ${key}`, opts.signal.reason);
     const { size } = await stat(path);
     const meta: Record<string, string> = {};
     for (const [k, v] of Object.entries(opts.metadata ?? {})) meta[`x-amz-meta-${k.toLowerCase()}`] = v;
@@ -224,7 +237,8 @@ export class S3StorageProvider implements StorageProvider {
       }
     }
     try {
-      const res = await this.send('PUT', key, { stream: { body: body(), length: size }, headers: { 'content-type': opts.contentType, ...meta }, signal: idle.signal });
+      const signal = opts.signal ? AbortSignal.any([opts.signal, idle.signal]) : idle.signal;
+      const res = await this.send('PUT', key, { stream: { body: body(), length: size }, headers: { 'content-type': opts.contentType, ...meta }, signal, ...(opts.signal ? { cancel: opts.signal } : {}) });
       if (!res.ok) await this.fail(res, `PUT ${key}`);
       return { key, size, contentType: opts.contentType, ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}) };
     } finally {
@@ -237,13 +251,15 @@ export class S3StorageProvider implements StorageProvider {
    * One streamed GET piped to `path`. The bytes go to a temporary file beside
    * it, renamed into place only when complete; a failure removes it.
    */
-  async getToFile(key: string, path: string): Promise<StoredObject> {
+  async getToFile(key: string, path: string, opts: TransferOptions = {}): Promise<StoredObject> {
     assertValidKey(key);
+    if (opts.signal?.aborted) throw cancelled(`GET ${key}`, opts.signal.reason);
     const idle = idleTimeout(this.timeoutMs);
     const part = `${path}.part-${randomUUID().slice(0, 8)}`;
     try {
       await mkdir(dirname(path), { recursive: true });
-      const res = await this.send('GET', key, { signal: idle.signal });
+      const signal = opts.signal ? AbortSignal.any([opts.signal, idle.signal]) : idle.signal;
+      const res = await this.send('GET', key, { signal, ...(opts.signal ? { cancel: opts.signal } : {}) });
       if (!res.ok) await this.fail(res, `GET ${key}`);
       let size = 0;
       let readFailed = false;
@@ -270,6 +286,7 @@ export class S3StorageProvider implements StorageProvider {
         await rename(part, path);
       } catch (err) {
         await rm(part, { force: true });
+        if (opts.signal?.aborted) throw cancelled(`GET ${key}`, err);
         // A local write failure (a full disk) is not the storage's: it surfaces as it is.
         if (!readFailed) throw err;
         throw new ProviderError('s3', `GET ${key}: HTTP ${res.status}, then reading the response failed: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err, status: res.status });

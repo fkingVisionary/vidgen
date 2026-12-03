@@ -134,6 +134,24 @@ export function runStorageContract(name: string, factory: Factory<StorageProvide
       });
     });
 
+    it('a transfer cancelled before it starts rejects as cancelled, not retryable, and writes nothing', async () => {
+      const s = fileStorage(await factory());
+      await withDir(async (dir) => {
+        await writeFile(join(dir, 'in.bin'), randomBytes(1000));
+        const stop = new AbortController();
+        stop.abort();
+        const cancelled = { name: 'ProviderError', retryable: false, message: expect.stringContaining('cancelled') };
+        const key = `${prefix}/cancelled.bin`;
+        await expect(s.putFile(key, join(dir, 'in.bin'), { contentType: 'video/mp4', signal: stop.signal })).rejects.toMatchObject(cancelled);
+        expect(await s.head(key)).toBeNull();
+        await s.put(key, 'x', { contentType: 'text/plain' });
+        const out = join(dir, 'out', 'cancelled.bin');
+        await expect(s.getToFile(key, out, { signal: stop.signal })).rejects.toMatchObject(cancelled);
+        expect(existsSync(out)).toBe(false);
+        expect(await partFiles(dir)).toEqual([]);
+      });
+    });
+
     it('getToFile of a missing object rejects as get does (status 404, not retryable) and writes nothing', async () => {
       const s = fileStorage(await factory());
       await withDir(async (dir) => {

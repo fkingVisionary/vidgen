@@ -212,6 +212,29 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
     expect(await leftovers(dir)).toEqual([]);
   });
 
+  it('a download cancelled midway stops at once, not retryable, and leaves neither the file nor a part file', async () => {
+    await s3.putFile('episodes/c1/cancel-get.mp4', file, { contentType: 'video/mp4' });
+    fake.stall.add('episodes/c1/cancel-get.mp4');
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const started = Date.now();
+    const out = join(dir, 'cancel-get.mp4');
+    await expect(s3.getToFile('episodes/c1/cancel-get.mp4', out, { signal: stop.signal })).rejects.toMatchObject({ name: 'ProviderError', retryable: false, message: '[s3] GET episodes/c1/cancel-get.mp4: cancelled' });
+    // Well before the idle timeout (2 s) would have cut it off.
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(existsSync(out)).toBe(false);
+    expect(await leftovers(dir)).toEqual([]);
+  });
+
+  it('an upload cancelled midway stops at once, not retryable', async () => {
+    fake.stall.add('episodes/c1/cancel-put.mp4');
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 200);
+    const started = Date.now();
+    await expect(s3.putFile('episodes/c1/cancel-put.mp4', file, { contentType: 'video/mp4', signal: stop.signal })).rejects.toMatchObject({ name: 'ProviderError', retryable: false, message: '[s3] PUT episodes/c1/cancel-put.mp4: cancelled' });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
   it('a refused upload is a ProviderError with the status; a file that is not there fails before any request', async () => {
     fake.refuse.add('episodes/c1/denied.mp4');
     await expect(s3.putFile('episodes/c1/denied.mp4', file, { contentType: 'video/mp4' })).rejects.toMatchObject({ name: 'ProviderError', status: 403, retryable: false, message: expect.stringContaining('HTTP 403 AccessDenied') });

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject } from '../storage.ts';
+import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type TransferOptions } from '../storage.ts';
 import { ProviderError } from '../types.ts';
 import { mockInfo } from './common.ts';
 
@@ -15,6 +15,8 @@ interface Entry {
 
 /** A missing object fails as it does on S3: a ProviderError with status 404, not retryable. */
 const notFound = (key: string) => new ProviderError('mock', `GET ${key}: object not found (MOCK storage, in memory)`, false, { status: 404 });
+/** A transfer the caller cancelled, as on S3. */
+const cancelled = (what: string, cause: unknown) => new ProviderError('mock', `${what}: cancelled`, false, { cause });
 
 /**
  * MOCK storage: in-memory, per process. Contents vanish on restart. Signed
@@ -47,26 +49,37 @@ export class MockStorageProvider implements StorageProvider {
   }
 
   /** The mock keeps objects in memory, so it reads the file whole. */
-  async putFile(key: string, path: string, opts: PutOptions): Promise<StoredObject> {
+  async putFile(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
     assertValidKey(key);
-    return this.put(key, await readFile(path), opts);
+    if (opts.signal?.aborted) throw cancelled(`PUT ${key}`, opts.signal.reason);
+    let bytes: Uint8Array;
+    try {
+      bytes = await readFile(path, opts.signal ? { signal: opts.signal } : {});
+    } catch (err) {
+      if (opts.signal?.aborted) throw cancelled(`PUT ${key}`, err);
+      throw err;
+    }
+    return this.put(key, bytes, { contentType: opts.contentType, ...(opts.metadata ? { metadata: opts.metadata } : {}) });
   }
 
   /**
    * As on S3: the bytes go to a temporary file beside `path`, renamed into
    * place only when complete; a failure removes it and leaves `path` as it was.
    */
-  async getToFile(key: string, path: string): Promise<StoredObject> {
+  async getToFile(key: string, path: string, opts: TransferOptions = {}): Promise<StoredObject> {
     assertValidKey(key);
+    if (opts.signal?.aborted) throw cancelled(`GET ${key}`, opts.signal.reason);
     const entry = this.objects.get(key);
     if (!entry) throw notFound(key);
     await mkdir(dirname(path), { recursive: true });
     const part = `${path}.part-${randomUUID().slice(0, 8)}`;
     try {
-      await writeFile(part, entry.body);
+      await writeFile(part, entry.body, opts.signal ? { signal: opts.signal } : {});
+      opts.signal?.throwIfAborted();
       await rename(part, path);
     } catch (err) {
       await rm(part, { force: true });
+      if (opts.signal?.aborted) throw cancelled(`GET ${key}`, err);
       throw err;
     }
     return this.describe(key, entry);
