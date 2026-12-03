@@ -84,6 +84,18 @@ export function computeScriptReport(args: {
     metric: timing.totalSec,
     threshold: timing.targetSec,
   });
+  // The fact checker must have reviewed the version (fail closed): a checker that could not answer (a truncated
+  // answer, a refusal, an overflowing context) leaves the facts unchecked, so approval waits for a fact check.
+  checks.splice(checks.findIndex((c) => c.id === 'fact_check') + 1, 0, {
+    id: 'fact_checked',
+    label: 'The fact checker reviewed this version',
+    status: content.factCheck ? 'PASS' : 'FAIL',
+    detail: content.factCheck
+      ? 'Reviewed'
+      : `Not fact-checked${args.reviewers?.factCheck ? ` (${args.reviewers.factCheck})` : ''}: approval waits until a fact check of this version answers (run a fact check, or make a new version)`,
+    metric: content.factCheck ? 1 : 0,
+    threshold: 1,
+  });
   const coherenceIssues: CoherenceIssue[] = [...(content.factCheck?.issues ?? []), ...(content.editor?.issues ?? [])].map((i) => ({
     severity: i.severity,
     description: `${i.ref ? `${i.ref}: ` : ''}[${i.kind}] ${i.note}`,

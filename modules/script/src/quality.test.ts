@@ -45,3 +45,25 @@ describe('the checklist judgment', () => {
     expect(checklistLabel([...REFINEMENT_CHECKLIST.slice(0, 2), ...shared], 'RESTORE')).toBe('Refinement checklist');
   });
 });
+
+describe('the fact check is required (fail closed)', () => {
+  const report = (factCheck: ScriptContent['factCheck'], reason: string | null = null) => {
+    const d = fixtureDraft();
+    return computeScriptReport({ findings: [], timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck }, notes: [], reviewers: { editor: null, factCheck: reason } });
+  };
+
+  it('a version the fact checker reviewed passes the check', () => {
+    const r = report({ verdict: 'Sound (test).', issues: [] });
+    expect(r.checks.find((c) => c.id === 'fact_checked')).toMatchObject({ status: 'PASS' });
+    expect(r.passed).toBe(true);
+  });
+
+  it('a fact checker that could not answer (truncated, refused, overflowing) blocks approval instead of passing on the rules alone', () => {
+    const r = report(null, 'The answer was cut off at the output limit (test)');
+    expect(r.passed).toBe(false);
+    expect(r.checks.find((c) => c.id === 'fact_checked')).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Not fact-checked \(The answer was cut off at the output limit \(test\)\): approval waits/) });
+    // Still recorded as a judgment, beside the failing check.
+    expect(r.judgments?.find((j) => j.id === 'fact_checker')).toMatchObject({ value: 'not reviewed' });
+    expect(report(null).checks.find((c) => c.id === 'fact_checked')?.detail).toMatch(/^Not fact-checked: approval waits/);
+  });
+});

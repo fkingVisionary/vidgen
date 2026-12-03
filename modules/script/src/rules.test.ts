@@ -27,7 +27,7 @@ describe('the script rules', () => {
   it('pass a script that tells every beat as its class and verdicts require', () => {
     const d = fixtureDraft();
     expect(blocking(d)).toEqual([]);
-    const report = computeScriptReport({ findings: checkScript(d, scope, { target }), timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck: null }, notes: [] });
+    const report = computeScriptReport({ findings: checkScript(d, scope, { target }), timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck: { verdict: 'Sound (test).', issues: [] } }, notes: [] });
     expect(report.passed).toBe(true);
     expect(report.checks.find((c) => c.id === 'runtime')?.detail).toMatch(/^Target 1:00 \(0:40–1:20\) · script 0:\d\d · variance /);
   });
