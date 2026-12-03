@@ -1,0 +1,180 @@
+# Say What? — channel bible (v1)
+
+The human-readable source of the `say-what` channel's configuration. The
+versioned configuration in the database is generated from this document's
+decisions; when they disagree, fix one of them, never leave both.
+
+Sources: the owner's build mandate (December 2026, §5–§13) and the brand pack
+(`SAY_WHAT_BRAND_ASSETS_FOR_CLAUDE.zip`: the final white-screen brand board is
+the primary visual reference). Items marked **PENDING** need the owner;
+items marked **ASSUMPTION** are my calls, open to change.
+
+## 1. Identity
+
+| | |
+|---|---|
+| Name | Say What? |
+| Tagline | That Actually Happened. |
+| Promise | Extraordinary stories and unexpected truths. |
+| Category | Broad, curiosity-driven documentary entertainment (not a history channel) |
+| Subjects | History, science, business and economics, mysteries, strange human stories, geography, discoveries, disasters, extraordinary true events |
+| Personality | Conversational, intelligent, curious, entertaining, clear, dramatically structured, occasionally cheeky, evidence-led |
+| Never | Generic AI fact-reading, listicle hype ("15 CRAZY STORIES"), mockery of victims, invented drama |
+
+**Audience (ASSUMPTION):** English-speaking general audience, roughly 18–44,
+who watch long-form documentary entertainment on TV, desktop and phone; curious
+non-specialists who want to come away having learned something genuinely
+surprising. They give a long video their evening if the first minute earns it.
+
+## 2. Formats
+
+### Flagship: the five-story anthology
+
+| Part | Length | Job |
+|---|---|---|
+| Cold open | 30–60 s | The episode's most arresting verified moments, as a tease the episode pays off |
+| Introduction | 20–40 s | The presenter, the tagline, what is coming — short |
+| Stories ×5 (6 allowed) | 4–7 min each | Five independently researched and approved stories |
+| Transitions | 5–15 s each | A natural bridge from one story's payoff to the next story's hook |
+| Conclusion | 45–90 s | What ties the episode together, a last surprise, the sign-off |
+
+- Episode runtime **25–36 minutes**. Never pad: a story that cannot sustain
+  four honest minutes is rejected, not stretched.
+- Every story has a beginning (hook and setup), development, escalation and a
+  payoff — the "say what?" moment and its resolution.
+- **Ordering:** open with a strong, broadly appealing story; vary subject,
+  era, geography and tone; never put two similar stories side by side; keep a
+  top story for the end.
+- Five strong stories do not automatically make a strong episode: the episode
+  is evaluated on its own (§4).
+
+### Future: compilations
+
+Thematic compilations and marathons built from approved stories, with their
+own selection, introduction, transitions, chapters, title, thumbnail and QA —
+never old videos concatenated. The data model keeps each story reusable; the
+format itself is not built yet.
+
+## 3. Commissioning profile
+
+The research engine acts as a commissioning editor, not a content mill.
+
+| Criterion | Weight |
+|---|---|
+| Curiosity and clickability | 20% |
+| Narrative depth | 20% |
+| Evidence quality | 20% |
+| Visual potential | 15% |
+| Originality | 15% |
+| Runtime viability | 10% |
+
+Each criterion is scored 0–10. **8.5–10** strong candidate · **7.5–8.4**
+further review · **below 7.5** reject or archive. These are adjustable
+settings, not fixed rules.
+
+**Hard failures override any score** — reject when the central claims cannot
+be supported, the evidence is insufficient, the runtime would need padding,
+the title would need exaggeration, the idea duplicates existing work without a
+meaningful new angle, or rights/policy issues cannot be resolved.
+
+Every rejection is recorded with the story, its version, the stage, the
+reason, the evidence, whether more research could resolve it, and whether the
+idea is retired. A rejected idea does not come back without new evidence.
+
+## 4. Episode evaluation
+
+Independent of the story scores: cohesion, variety, ordering, cold-open
+potential, transitions, ending, runtime and audience appeal.
+
+## 5. Narrative profile
+
+- Conversational documentary storytelling, spoken to one viewer; dramatic
+  structure inside every story; occasional cheek (an aside, never a sneer).
+- Evidence language is part of the voice: what the records show, what
+  historians argue, what nobody knows. Verified facts, interpretations,
+  disputed claims and unknowns are distinguished in the script.
+- **No invented dialogue, motives or inner thoughts.** Quotations come from
+  the sources, attributed.
+- The presenter speaks the cold open, introduction, transitions and conclusion
+  in the first person; the stories are narrated by the same voice.
+
+## 6. Voice
+
+- Provider: ElevenLabs. **PENDING: the approved voice ID** (the mandate says an
+  approved voice direction exists; it is not in the supplied material). Until
+  it is set, nothing is narrated for this channel.
+- Delivery: warm, curious, confident and conversational; a lift on reveals;
+  measured and respectful on tragedies.
+- No voice auditions during ordinary production.
+
+## 7. Visual style profile — `say-what/illustrated`
+
+A **fully illustrated visual universe: premium illustrated documentary /
+graphic-novel-inspired cartoon environments.**
+
+- Fully illustrated environments, people and objects; bold controlled
+  outlines; rich cel shading; dramatic lighting and perspective; depth and
+  atmosphere; cinematic colour; one consistent illustrated language.
+- Not flat vector clipart, not photorealistic AI backgrounds, never a cartoon
+  mascot pasted on a photo.
+- Direction (not compositions to copy): abandoned towns, lost ships, missing
+  expeditions, ancient machinery, mysterious trains, underground laboratories.
+- The mascot is drawn only from its canonical vector master — never
+  re-generated from a text prompt.
+
+### The mascot (locked traits)
+
+Retro television presenter: yellow casing, **white screen** (the black-screen
+version is rejected), black facial features, red mouth and accents, two short
+antennae with round tips, side speaker vents, strong black outlines, yellow
+hoodie with a red question mark, dark backpack, white gloves, light chunky
+shoes. A recurring presenter and personality — not the subject of every story.
+Initial expressions: neutral, thinking, shocked, excited, skeptical,
+investigating.
+
+### Brand tokens
+
+| Token | Value |
+|---|---|
+| Primary yellow | `#FFD700` |
+| White | `#FFFFFF` |
+| Near-black | `#0B0B0E` |
+| Accent red | `#E53935` |
+| Titles, thumbnails | Bebas Neue (SIL OFL 1.1) |
+| Headlines | Montserrat ExtraBold (SIL OFL 1.1) |
+| Support text | Montserrat Regular / Medium (SIL OFL 1.1) |
+
+## 8. Thumbnails and titles
+
+- The story decides the composition; the brand provides continuity. Strong
+  focal subject, clear hierarchy, dramatic story-specific composition, bold
+  type, yellow/black/white/red accents, an expressive mascot pose when it helps.
+- Built to win the click, honestly: a curiosity gap built on a verified,
+  surprising fact. **The video must pay off every word of the title and every
+  element of the thumbnail** — the Judge checks both against the approved
+  claims.
+- Never generic packaging ("15 CRAZY STORIES"); never a title that needs
+  exaggeration (that is a commissioning hard failure).
+
+## 9. Quality standards
+
+Independent QA at every stage (research, script, voice, visuals, final video)
+plus the episode evaluation; a technically successful render can still be
+rejected, with the reason recorded.
+
+## 10. Publishing
+
+- Nothing is published without the owner's approval (Gate 2).
+- **PENDING:** the channel's YouTube connection (an OAuth client in the
+  owner's Google Cloud project).
+- Packages: titles, description, chapters, captions, thumbnail variants,
+  metadata and a scheduling proposal.
+
+## 11. Pending owner inputs
+
+1. The separate branding / visual identity document (not in the uploads).
+2. The approved ElevenLabs voice ID.
+3. The budget for a 25–36 minute episode (above the platform's current
+   $15-per-video cap).
+4. The YouTube OAuth client, for publishing.
+5. Visual approval of the vector mascot master and its derived set.
