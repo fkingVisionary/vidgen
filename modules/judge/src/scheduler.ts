@@ -1,12 +1,16 @@
 import type { Database } from '@docengine/database';
 import { silentLogger, type Logger } from '@docengine/pipeline';
-import type { IdeasService } from './ideas.ts';
+import { ideasPause, type IdeasService } from './ideas.ts';
 
 /**
  * Keeps each autonomous channel's pipeline full (STUDIO_PLAN §3): on every
  * tick, a channel above L0 with fewer than `minWaiting` ideas waiting for the
- * person, and no batch running, gets a new batch from its Ideas agent. Off
- * when the autopilot is off (AUTOPILOT_ENABLED=false) or IDEAS_AUTOGENERATE is.
+ * person, and no batch running, gets a new batch from its Ideas agent —
+ * unless its agent rests: its last batches pitched nothing to decide (the
+ * commissioning rejected everything, or they repeated or failed), so none is
+ * started for a day after the last (ideasPause; the inbox says why, and a
+ * person can ask at any time). Off when the autopilot is off
+ * (AUTOPILOT_ENABLED=false) or IDEAS_AUTOGENERATE is.
  */
 export interface IdeasSchedulerConfig {
   enabled: boolean;
@@ -43,10 +47,15 @@ export class IdeasScheduler {
   async tick(): Promise<string[]> {
     const started: string[] = [];
     try {
-      const channels = await this.deps.db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true } });
+      const channels = await this.deps.db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true } });
       for (const c of channels) {
         const waiting = await this.deps.db.channelIdea.count({ where: { channelId: c.id, status: 'PITCHED' } });
         if (waiting >= this.config.minWaiting) continue;
+        const pause = await ideasPause(this.deps.db, c);
+        if (pause) {
+          this.logger.info({ channel: c.slug, until: pause.until, why: pause.message }, 'ideas scheduler: the channel\'s last batches pitched nothing; it rests');
+          continue;
+        }
         try {
           await this.deps.ideas.generate(c.id, { count: this.config.batchSize }, 'scheduler');
           started.push(c.slug);

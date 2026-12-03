@@ -12,6 +12,7 @@ import {
   type IdeaBand,
   type IdeaBatchView,
   type IdeaView,
+  type IdeasPauseView,
   type InboxVideoView,
   type InboxView,
 } from '@docengine/core';
@@ -55,6 +56,10 @@ const IDEAS_MAX_TOKENS = 16_000;
 const STALE_BATCH_MS = 15 * 60_000;
 /** Title/premise word overlap at which an idea repeats one in the channel's history. */
 const DUPLICATE_OVERLAP = 0.5;
+/** A channel whose last this many batches pitched nothing to decide… */
+export const IDLE_BATCHES = 2;
+/** …gets no batch started on its own for this long after the last one (a person can ask at any time). */
+export const IDLE_WAIT_MS = 24 * 3_600_000;
 
 const IdeaOutput = z
   .object({
@@ -296,6 +301,34 @@ export function toBatchView(row: IdeaBatch): IdeaBatchView {
   };
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Whether a channel's Ideas agent rests (null: it does not): its last IDLE_BATCHES finished batches pitched nothing
+ * for the person to decide — the commissioning rejected every idea, they repeated earlier ones, or the batch failed —
+ * so another batch on the same brief would most likely be paid for nothing. The scheduler starts none until
+ * IDLE_WAIT_MS after the last of them; a person can ask at any time, and a batch that pitches something ends the rest.
+ */
+export async function ideasPause(db: Database, channel: { id: string; slug: string; name: string }, now: Date = new Date()): Promise<IdeasPauseView | null> {
+  const last = await db.ideaBatch.findMany({ where: { channelId: channel.id, status: { in: ['SUCCEEDED', 'FAILED'] } }, orderBy: { createdAt: 'desc' }, take: IDLE_BATCHES, select: { status: true, pitched: true, rejected: true, duplicates: true, createdAt: true, finishedAt: true } });
+  if (last.length < IDLE_BATCHES || last.some((b) => b.status === 'SUCCEEDED' && b.pitched > 0)) return null;
+  const newest = last[0]!;
+  const until = new Date((newest.finishedAt ?? newest.createdAt).getTime() + IDLE_WAIT_MS);
+  if (until.getTime() <= now.getTime()) return null;
+  const done = last.filter((b) => b.status === 'SUCCEEDED');
+  const rejected = done.reduce((n, b) => n + b.rejected, 0);
+  const duplicates = done.reduce((n, b) => n + b.duplicates, 0);
+  const failed = last.length - done.length;
+  const batches = `its last ${last.length} batches`;
+  const message =
+    rejected && !duplicates && !failed
+      ? `The channel's commissioning rejected every idea of ${batches} (${plural(rejected, 'idea')}).`
+      : failed === last.length
+        ? `${batches[0]!.toUpperCase()}${batches.slice(1)} failed.`
+        : `${batches[0]!.toUpperCase()}${batches.slice(1)} pitched nothing to decide: ${[rejected ? `the commissioning rejected ${plural(rejected, 'idea')}` : null, duplicates ? `${plural(duplicates, 'idea')} repeated earlier ones` : null, failed ? `${plural(failed, 'batch', 'batches')} failed` : null].filter(Boolean).join(', ')}.`;
+  return { channel: { slug: channel.slug, name: channel.name }, batches: last.length, rejected, duplicates, failed, message, until: until.toISOString() };
+}
+
 const channelSelect = { select: { id: true, slug: true, name: true } } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -478,11 +511,13 @@ export class IdeasService {
     return toIdeaView(row);
   }
 
-  /** The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches. */
+  /** The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches, the autonomous channels whose Ideas agent rests. */
   async inbox(): Promise<InboxView> {
     const { db } = this.deps;
     const ideas = (await db.channelIdea.findMany({ where: { status: 'PITCHED' }, orderBy: [{ score: 'desc' }, { createdAt: 'desc' }], take: 100, include: { channel: channelSelect } })).map(toIdeaView);
     const batches = (await db.ideaBatch.findMany({ orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
+    const autonomous = await db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true }, orderBy: { name: 'asc' } });
+    const ideasPaused = (await Promise.all(autonomous.map((c) => ideasPause(db, c)))).filter((p): p is IdeasPauseView => p !== null);
     // Gate 2: each project's newest finished render that no approval of a later phase has passed.
     const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
     const seen = new Set<string>();
@@ -518,6 +553,6 @@ export class IdeasService {
       });
       if (videos.length >= 20) break;
     }
-    return { ideas, videos, batches };
+    return { ideas, videos, batches, ideasPaused };
   }
 }

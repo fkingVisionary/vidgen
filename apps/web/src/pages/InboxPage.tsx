@@ -30,6 +30,15 @@ export function InboxPage() {
             </h2>
             {d.batches.some((b) => b.status === 'RUNNING') && <p className="text-sm text-stone-600">An Ideas agent is working on a batch…</p>}
             {d.batches[0]?.status === 'FAILED' && <p className="text-sm break-words text-red-700">The last batch failed: {d.batches[0].error}</p>}
+            {(d.ideasPaused ?? []).map((p) => (
+              <p key={p.channel.slug} className="text-sm break-words text-amber-800" data-ideas-paused={p.channel.slug}>
+                {p.channel.name}: {p.message} No new batch starts on its own before {new Date(p.until).toLocaleString()};{' '}
+                <Link to={`/channels/${p.channel.slug}`} className="underline">
+                  ask for ideas
+                </Link>{' '}
+                to try again now, or change what the commissioning asks for.
+              </p>
+            ))}
             {d.ideas.length === 0 ? (
               <p className="text-sm text-stone-500">
                 No ideas waiting. Ask a channel for some on its <Link to="/channels" className="underline">channel page</Link>; channels on autopilot get new ones automatically.

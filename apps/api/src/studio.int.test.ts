@@ -1,5 +1,6 @@
 import { HISTORY_ECONOMICS_CHANNEL, type IdeaBatchView, type IdeaView, type InboxView } from '@docengine/core';
 import { seedAnimationLibrary } from '@docengine/animation';
+import { IDEAS_TASK } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
@@ -101,5 +102,41 @@ describe('the Ideas agent and Gate 1', () => {
     expect(await db.channelIdea.count({ where: { status: 'PITCHED' } })).toBe(3);
     // Three waiting: nothing more until some are decided.
     expect(await s.c.ideasScheduler.tick()).toEqual([]);
+  });
+
+  it('rests a channel whose last batches pitched nothing (no paid batch every interval); the inbox says why; a person can ask at once', async () => {
+    const s = await start();
+    await seedAnimationLibrary(db);
+    const ref = HISTORY_ECONOMICS_CHANNEL.slug;
+    expect((await s.call('PUT', `/api/channels/${ref}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    const channel = await db.channel.findUniqueOrThrow({ where: { slug: ref } });
+    const nothing = (hoursAgo: number) => {
+      const at = new Date(Date.now() - hoursAgo * 3_600_000);
+      return db.ideaBatch.create({ data: { channelId: channel.id, requested: 5, requestedBy: 'scheduler', status: 'SUCCEEDED', pitched: 0, rejected: 5, createdAt: at, finishedAt: at } });
+    };
+    await nothing(7);
+    await nothing(1);
+    // Two batches in a row the commissioning rejected everything of: the scheduler does not pay for a third.
+    expect(await s.c.ideasScheduler.tick()).toEqual([]);
+    expect(s.ai.calls[IDEAS_TASK]).toBeUndefined();
+    const inbox = (await s.call('GET', '/api/inbox')).json() as InboxView;
+    expect(inbox.ideasPaused).toEqual([{ channel: { slug: ref, name: channel.name }, batches: 2, rejected: 10, duplicates: 0, failed: 0, message: "The channel's commissioning rejected every idea of its last 2 batches (10 ideas).", until: expect.any(String) }]);
+    const until = new Date(inbox.ideasPaused[0]!.until).getTime();
+    expect(until).toBeGreaterThan(Date.now() + 22.9 * 3_600_000);
+    expect(until).toBeLessThan(Date.now() + 23.1 * 3_600_000);
+
+    // A day after the last one, the rest is over (the scheduler would ask again).
+    await db.ideaBatch.updateMany({ where: { channelId: channel.id }, data: { finishedAt: new Date(Date.now() - 25 * 3_600_000) } });
+    expect(((await s.call('GET', '/api/inbox')).json() as InboxView).ideasPaused).toEqual([]);
+    await nothing(1);
+    await nothing(0.5);
+    expect(await s.c.ideasScheduler.tick()).toEqual([]);
+    // A person can ask at any time; a batch that pitches something ends the rest.
+    expect((await s.call('POST', `/api/channels/${ref}/ideas/generate`, { count: 3 })).statusCode).toBe(202);
+    await s.c.ideas.settled();
+    expect(((await s.call('GET', '/api/inbox')).json() as InboxView).ideasPaused).toEqual([]);
+    await db.channelIdea.updateMany({ where: { channelId: channel.id }, data: { status: 'DENIED' } });
+    expect(await s.c.ideasScheduler.tick()).toEqual([ref]);
+    await s.c.ideas.settled();
   });
 });

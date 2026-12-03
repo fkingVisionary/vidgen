@@ -116,10 +116,29 @@ export interface InboxVideoView {
   defaultPrivacy?: 'public' | 'unlisted' | 'private' | null;
 }
 
+/**
+ * An autonomous channel whose Ideas agent is resting: its last batches pitched nothing for the person to decide (the
+ * commissioning rejected every idea, they repeated earlier ones, or they failed), so none is started on its own until
+ * `until`; a person can ask for ideas at any time, and a batch that pitches something ends the rest.
+ */
+export interface IdeasPauseView {
+  channel: { slug: string; name: string };
+  /** The batches in a row that pitched nothing. */
+  batches: number;
+  rejected: number;
+  duplicates: number;
+  failed: number;
+  /** Why, in a sentence ("The channel's commissioning rejected every idea of its last 2 batches (10 ideas)."). */
+  message: string;
+  until: string;
+}
+
 export interface InboxView {
   ideas: IdeaView[];
   videos: InboxVideoView[];
   batches: IdeaBatchView[];
+  /** Autonomous channels whose Ideas agent is resting, and why. */
+  ideasPaused: IdeasPauseView[];
 }
 
 /** A finished video's YouTube package: what the person sees beside the video at Gate 2. */
