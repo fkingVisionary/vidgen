@@ -1,6 +1,7 @@
 # Implementation plan: Say What? on the platform
 
-Last updated: 2026-12-03, after the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-03 (Stage 2A merged; Stage 2B in progress; the anthology
+design written). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -57,7 +58,7 @@ retrieved.**
   `env-docs-drift`, `doc-dates-inconsistent`, `readme-modules-readme-stale`)
   are listed in KNOWN_ISSUES.md (KI-96) and not yet fixed.
 
-## Stage 2A: channel profiles, resolver, pinning (IN PROGRESS, branch `saywhat/stage2`)
+## Stage 2A: channel profiles, resolver, pinning (DONE, merged `5718ecc` and deployed)
 
 | Item | Gaps | Files |
 |---|---|---|
@@ -68,7 +69,12 @@ retrieved.**
 Done when typecheck, unit and integration tests pass on the branch and
 History & Economics output is unchanged.
 
-## Stage 2B: wire the profile into every stage (PLANNED)
+## Stage 2B: wire the profile into every stage (IN PROGRESS)
+
+Three branches, each reviewed independently before merging:
+`saywhat/2b-content` (#1–#4), `saywhat/2b-judge` (#7–#9, #11, and the Judge's
+ANIMATION gate fix, KI-03) and `saywhat/2b-visual` (#5, #6, #10). Item #7 is
+the same item as work package A3 of the anthology design (Stage 4).
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
@@ -87,18 +93,35 @@ History & Economics output is unchanged.
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (PLANNED; the mascot master is IN PROGRESS)
+## Stage 3: Say What? configuration and brand (PLANNED; the mascot master is built and awaits the owner's approval)
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
 | 1 | Say What? seed: `say-what`, identity, the anthology format, commissioning weights 20/20/20/15/15/10 with bands at 8.5/7.5, the illustrated look, dramatic lighting, presenter-only presence, the palette and fonts, voice `requireExplicit`, 25–36 min. A unit test keeps the seed in line with the channel bible. | `say-what-channel-seed`, `say-what-bible-unbacked` | `modules/animation/src/channel/seed.ts:26-66` (or `modules/channel`); `apps/api/src/seed.ts:30-34`; `docs/channels/SAY_WHAT.md` |
 | 2 | Brand asset registry: MediaAsset accepts svg and ttf (new asset kinds VECTOR and FONT); each asset has a role, version, licence and source | `brand-asset-registry`, `asset-rights-provenance` (brand assets) | `schema.prisma:341-353,880-925`; `modules/animation/src/assets.ts:14`, `cast/anchors.ts` |
 | 3 | Brand fonts (Bebas Neue, Montserrat, with OFL.txt) in the Docker image and in Remotion, plus a startup check that they are installed | `brand-fonts-and-motion-graphics` (fonts) | `Dockerfile:48`; `packages/core/src/contracts/render-spec.ts:149,167`; `packages/render/src/compositions/`; `modules/judge/src/packaging.ts:187` |
-| 4 | Import the mascot master. IN PROGRESS: the vector master (SVG, six expressions, views, poses, logo set) is being drawn from the brand board and awaits the owner's visual approval. Still needed: a cast import path, a presenter role and new pose keys. | `canonical-mascot-import` | `modules/animation/src/cast/service.ts:156-330`; `schema.prisma:2501,2503`; `packages/core/src/contracts/cast.ts:28`; `apps/api/src/routes/animation.ts:232` |
+| 4 | Import the mascot master. The vector master (SVG, six expressions, views, poses, logo set) is in `brand/say-what/` and awaits the owner's visual approval. Still needed: a cast import path, a presenter role and new pose keys. | `canonical-mascot-import` | `modules/animation/src/cast/service.ts:156-330`; `schema.prisma:2501,2503`; `packages/core/src/contracts/cast.ts:28`; `apps/api/src/routes/animation.ts:232` |
 | 5 | A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (PLANNED)
+## Stage 4: the anthology (DESIGNED, not started)
+
+The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
+(v2, revised after an adversarial critique; its Appendix A answers each
+point). It is built as the work packages in its §12.1: A1–A7 (the control
+plane: schema, the frame path, commissioning, pitch, the EpisodeDirector, the
+Autopilot, the API) and B1–B6 (the media plane: FFmpeg, streamed storage, the
+presenter rig, the episode script, assembly and QA, packaging), then the
+end-to-end test J. A1–A4 and B1–B4 can run alongside Stage 2B; A5, A6 and B5
+wait for Stage 2B and the Stage 3 seed.
+
+The design changes three items below: captions are sidecar SRT/VTT files only
+(nothing burned in, no caption upload for now, #9); the final Judge reads the
+connective script and per-story summaries rather than every transcript (#12);
+and the story renders inside an episode are a member variant with no title
+card and no captions (#7).
+
+The gap mapping:
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
@@ -149,9 +172,9 @@ channel or in pinned productions.
 | Input | Blocks | Notes |
 |---|---|---|
 | ~~The approved ElevenLabs voice~~ | — | **Supplied 2026-12-03:** Jarnathan (`c6SfcYrb2t09NHXiT80T`). The Stage 3 seed binds it through Say What?'s own voice profile family (SW-011) |
-| The episode budget | Autopilot runs past the $15 per-video cap; render ceilings | Planning estimate (not measured): $30–55 per 25–36 min episode. Option A: a $60 cap per episode. Option B: a 3-story pilot first |
+| The episode budget | Any live episode; the per-video cap ($15) is below one story's estimate | ESTIMATE (design §11.3, with thinking tokens): ≈ $12.40 per story, ≈ $69 per five-story episode, ≈ $76 with typical send-backs. Option A: $16 per story and a $110 episode cap. Option B: a 3-story pilot first (cap ≈ $62, expected ≈ $45). The earlier $30–55 figure left out thinking tokens |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
-| The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback` |
+| The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback`; the YouTube channel must be verified to upload videos longer than 15 minutes |
 | Visual approval of the mascot master | Stage 3 items 4–6 | The master is IN PROGRESS |
 
 ## Audit gaps not yet placed (outside M1's critical path)
