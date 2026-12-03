@@ -1,5 +1,5 @@
 export { renderEntryPoint, renderVideo, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
-export { BUNDLED_FONTS, FontUnavailableError, bundledFaces, isGenericFamily, styleFontFamilies, type BundledFont, type FontRole } from './fonts.ts';
+export { BUNDLED_FONTS, FontUnavailableError, bundledFaces, familyHasFace, isGenericFamily, styleFontFamilies, type BundledFont, type FontRole } from './fonts.ts';
 export {
   bedCues,
   busEnergies,

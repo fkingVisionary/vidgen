@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CARTOON_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec, type RenderStylePack } from '@docengine/core';
@@ -73,6 +73,26 @@ describe('render fonts', () => {
     for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 40) differ++;
     // The condensed display face sets the title differently from the fallback.
     expect(differ).toBeGreaterThan(200);
+  });
+
+  it("renders a family that is the machine's only font, never taking it for missing (the cut-out cartoon's DejaVu Sans)", { timeout: 300_000 }, async () => {
+    // A machine whose only font is DejaVu Sans: every generic family is DejaVu Sans too.
+    const only = join(dir, 'only-dejavu');
+    await mkdir(join(only, 'fonts'), { recursive: true });
+    await mkdir(join(only, 'fc-cache'));
+    await copyFile('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', join(only, 'fonts', 'DejaVuSans.ttf'));
+    const conf = join(only, 'fonts.conf');
+    await writeFile(conf, `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n  <dir>${join(only, 'fonts')}</dir>\n  <cachedir>${join(only, 'fc-cache')}</cachedir>\n</fontconfig>\n`);
+    process.env.FONTCONFIG_FILE = conf;
+    try {
+      const listed = spawnSync('fc-list', [':', 'family'], { env: { ...process.env, FONTCONFIG_FILE: conf } });
+      if (listed.status === 0) expect(listed.stdout.toString().trim()).toBe('DejaVu Sans');
+      const out = join(only, 'cartoon.mp4');
+      await renderVideo(spec(CARTOON_RENDER_STYLE), { outFile: out, browserExecutable, concurrency: 1 });
+      expect(greyFrame(out).length).toBe(320 * 180);
+    } finally {
+      process.env.FONTCONFIG_FILE = join(dir, 'fonts.conf');
+    }
   });
 
   it('fails loudly on a family that is neither bundled nor installed', { timeout: 300_000 }, async () => {

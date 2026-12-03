@@ -84,14 +84,16 @@ COPY --from=build /app/packages/core/tsconfig.json packages/core/
 COPY --from=build /app/packages/render/src packages/render/src
 COPY --from=build /app/packages/render/tsconfig.json packages/render/
 # The fonts bundled with the renderer (SIL OFL 1.1, with their licences): the compositions load them from the
-# bundle; they are installed system-wide too, so sharp/librsvg text can name them. The build fails if fontconfig
-# does not list them.
+# bundle; they are installed system-wide too, so sharp/librsvg text can name them. The build fails, naming the
+# family, if fontconfig does not list them, or the DejaVu families the built-in render styles name (the cut-out
+# cartoon's and the default style's: fonts-dejavu-core above; they are not bundled).
 COPY --from=build /app/packages/render/fonts packages/render/fonts
 RUN mkdir -p /usr/local/share/fonts/docengine \
  && cp packages/render/fonts/*.ttf packages/render/fonts/OFL-*.txt packages/render/fonts/README.md /usr/local/share/fonts/docengine/ \
  && fc-cache -f \
- && fc-list : family | grep -q "Bebas Neue" \
- && fc-list : family | grep -q "Montserrat"
+ && for family in "Bebas Neue" "Montserrat" "DejaVu Sans" "DejaVu Serif"; do \
+      fc-list : family | tr ',' '\n' | grep -qx "$family" || { echo "fontconfig does not list the font family $family" >&2; exit 1; }; \
+    done
 # Chrome Headless Shell, downloaded at build time (never at runtime) into /app/node_modules/.remotion, where
 # Remotion looks from the app's working directory (/app); a failed download fails the build. The bundler's webpack
 # cache (/app/node_modules/.cache) must be writable by the runtime user.

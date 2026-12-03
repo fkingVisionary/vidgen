@@ -26,6 +26,27 @@ export const BUNDLED_FONTS: readonly BundledFont[] = Object.freeze([
   { family: 'Montserrat', file: 'Montserrat-Italic-Variable.ttf', weight: '100 900', style: 'italic' },
 ]);
 
+/**
+ * The bundled family a probe for an installed one also compares against
+ * (the compositions load it first): on a machine whose only font is the
+ * family asked for, every generic family is that font.
+ */
+export const PROBE_REFERENCE_FAMILY = 'Bebas Neue';
+
+/**
+ * Whether a family has a face, from how text measures (`width` of the sample
+ * set in a CSS font shorthand): set in the family with a fallback, it
+ * measures differently from the fallback alone, for one of the generic
+ * families or the bundled reference family (loaded before the probe). The
+ * generic families alone are not enough: a machine whose only font is the
+ * family asked for maps every one of them to it, and the family would be
+ * reported missing.
+ */
+export function familyHasFace(family: string, width: (font: string) => number): boolean {
+  const quoted = `"${family.replace(/["\\]/g, '\\$&')}"`;
+  return ['monospace', 'serif', 'sans-serif', `"${PROBE_REFERENCE_FAMILY}"`].some((g) => width(`72px ${quoted}, ${g}`) !== width(`72px ${g}`));
+}
+
 const GENERIC = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong']);
 
 /** A generic CSS family (always available: the browser maps it to an installed face). */

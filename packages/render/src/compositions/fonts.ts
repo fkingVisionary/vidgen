@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import bebasNeue from '../../fonts/BebasNeue-Regular.ttf';
 import montserratItalic from '../../fonts/Montserrat-Italic-Variable.ttf';
 import montserrat from '../../fonts/Montserrat-Variable.ttf';
-import { FontUnavailableError, bundledFaces, isGenericFamily, styleFontFamilies, type BundledFont } from '../fonts.ts';
+import { FontUnavailableError, PROBE_REFERENCE_FAMILY, bundledFaces, familyHasFace, isGenericFamily, styleFontFamilies, type BundledFont } from '../fonts.ts';
 
 /**
  * The style pack's fonts in the browser: a bundled family (packages/render/
@@ -47,16 +47,14 @@ function loadFace(f: BundledFont): Promise<void> {
 
 const SAMPLE = 'mmmmmmmmmmlli1WQ@#&%ABCxyz';
 
-/** Whether the browser has a face for a family: text set in it measures differently from a generic fallback. */
+/** Whether the browser has a face for a family (familyHasFace, measured on a canvas); the bundled reference family must be loaded first. */
 export function familyInstalled(family: string): boolean {
   const ctx = document.createElement('canvas').getContext('2d');
   if (!ctx) return true;
-  const quoted = `"${family.replace(/["\\]/g, '\\$&')}"`;
-  const width = (font: string) => {
+  return familyHasFace(family, (font) => {
     ctx.font = font;
     return ctx.measureText(SAMPLE).width;
-  };
-  return (['monospace', 'serif', 'sans-serif'] as const).some((g) => width(`72px ${quoted}, ${g}`) !== width(`72px ${g}`));
+  });
 }
 
 /** Loads the bundled fonts a style pack asks for; throws FontUnavailableError for a family neither bundled nor installed. */
@@ -64,8 +62,13 @@ export async function loadStyleFonts(style: RenderStylePack): Promise<void> {
   for (const { family, roles } of styleFontFamilies(style)) {
     if (isGenericFamily(family)) continue;
     const faces = bundledFaces(family);
-    if (faces.length) await Promise.all(faces.map(loadFace));
-    else if (!familyInstalled(family)) throw new FontUnavailableError(family, roles, style.name);
+    if (faces.length) {
+      await Promise.all(faces.map(loadFace));
+      continue;
+    }
+    // The probe compares against the bundled reference face too: a machine whose only font is this family maps every generic family to it.
+    await Promise.all(bundledFaces(PROBE_REFERENCE_FAMILY).map(loadFace));
+    if (!familyInstalled(family)) throw new FontUnavailableError(family, roles, style.name);
   }
 }
 
