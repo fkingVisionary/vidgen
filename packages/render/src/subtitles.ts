@@ -99,7 +99,8 @@ export const CHAPTER_TITLES: Record<Exclude<SegmentRole, 'STORY' | 'TRANSITION'>
  * The episode's chapters from its timeline: the cold open, the introduction,
  * each story under its title, and the conclusion. A story's chapter starts
  * at the transition before it (a 5–15 s transition is never a chapter of its
- * own, so none is too short for YouTube). `titles`: story titles by segment key.
+ * own, so none is shorter than a video platform's minimum chapter length).
+ * `titles`: story titles by segment key.
  */
 export const episodeChapters = (segments: readonly SegmentTiming[], titles: Readonly<Record<string, string>> = {}): Chapter[] =>
   segments.flatMap((s, i) => {

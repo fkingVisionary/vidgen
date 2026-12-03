@@ -14,7 +14,7 @@ import {
   wavArgs,
 } from './normalise.ts';
 
-/** ffprobe's JSON for a Remotion render as probeArgs asks for it (profile and stream durations included). */
+/** ffprobe's JSON for a rendered segment as probeArgs asks for it (profile and stream durations included). */
 const RENDER_PROBE = JSON.stringify({
   programs: [],
   streams: [
