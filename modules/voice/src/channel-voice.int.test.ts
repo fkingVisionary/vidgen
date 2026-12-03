@@ -13,6 +13,7 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { voiceGate } from './gate.ts';
 import { resolveProduction } from './profiles.ts';
 import { VoiceService } from './service.ts';
+import { createVoiceStage } from './stage.ts';
 import { loadProduction } from './views.ts';
 
 /**
@@ -36,7 +37,7 @@ function setup() {
     queue: new PostgresJobQueue(db),
     projects,
     providers,
-    handlers: { ...createMockStageHandlers(), STORY_MINING: createStoryMiningStage(), STORY_ARCHITECTURE: createStoryArchitectureStage(), SCRIPT: createScriptStage() },
+    handlers: { ...createMockStageHandlers(), STORY_MINING: createStoryMiningStage(), STORY_ARCHITECTURE: createStoryArchitectureStage(), SCRIPT: createScriptStage(), VOICE: createVoiceStage({ concurrency: 2 }) },
     retryBaseDelayMs: 0,
   });
   const service = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
@@ -130,7 +131,7 @@ describe("a channel's voice", () => {
     expect(await db.voiceRun.count({ where: { projectId } })).toBe(0);
     expect((await loadProduction({ db, providers: s.providers }, await db.project.findUniqueOrThrow({ where: { id: projectId } })))?.problem).toMatch(reason);
 
-    // A voice named for the run is a person's choice: not blocked.
+    // A voice of another family, named for the run, is a person's choice: not blocked.
     expect((await s.service.plan(projectId, { scope: AUDITION, profileId: narrator.versionId })).blocked).toBeNull();
     // The channel's voice unblocks it.
     await db.channel.update({ where: { id: channel.id }, data: { voiceProfileFamilyId: narrator.familyId } });
@@ -140,5 +141,54 @@ describe("a channel's voice", () => {
     await db.channel.update({ where: { id: channel.id }, data: { voiceProfileFamilyId: null } });
     await s.service.setSelection(projectId, { familyId: narrator.familyId, revision: 0 }, 'editor');
     expect(await production(projectId)).toMatchObject({ mode: 'FOLLOW', blocked: null });
+  });
+
+  it('while the channel blocks production, the library default is never heard: not named, not in a comparison, not on a retake — a voice someone chose is', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    // A run with the library default, made before the project joined the channel.
+    const planned = await s.service.plan(projectId, { scope: AUDITION });
+    const library = planned.profile;
+    expect(planned.configuration.mode).toBe('DEFAULT');
+    const { run: old } = await s.service.createRun(projectId, { scope: AUDITION, productionVersionId: library.id }, 'editor');
+    await s.runner.drain();
+    const narrator = await s.service.createProfileFamily({ name: 'Say What narrator' }, 'editor');
+    await inChannel(projectId, 'say-what', 'Say What?', SAY_WHAT_PROFILE_V1);
+    const reason = /Say What\? narrates only with a voice chosen for it, and none is/;
+
+    // The library default named (as the dashboard sent the version it planned with) is still blocked.
+    expect((await s.service.plan(projectId, { scope: AUDITION, profileId: library.id })).blocked).toMatch(reason);
+    await expect(s.service.createRun(projectId, { scope: AUDITION, profileId: library.id }, 'editor')).rejects.toThrow(reason);
+    await expect(s.service.createExperiment(projectId, { scope: AUDITION, name: 'Two voices', confirm: true, variants: [{ label: 'A', profileId: library.id }, { label: 'B', profileId: narrator.versionId }] }, 'editor')).rejects.toThrow(reason);
+    // A retake of the run made with it, on the run's own voice.
+    const oldRun = await db.voiceRun.findFirstOrThrow({ where: { projectId, number: old }, include: { chunks: { orderBy: { chunkIndex: 'asc' } } } });
+    await expect(s.service.regenerate(oldRun.id, { chunkIds: [oldRun.chunks[0]!.id] }, 'editor')).rejects.toThrow(new RegExp(`^Voice run ${old} narrates with ${library.name} v${library.version}, which nobody chose for this channel: ${reason.source}`));
+    expect(await db.voiceRun.count({ where: { projectId } })).toBe(1);
+    expect(await db.voiceGeneration.count({ where: { runId: oldRun.id } })).toBe(oldRun.chunks.length);
+
+    // A voice someone chose is heard: a run with it, and a retake on it.
+    const { run: chosen } = await s.service.createRun(projectId, { scope: AUDITION, profileId: narrator.versionId }, 'editor');
+    await s.runner.drain();
+    const chosenRun = await db.voiceRun.findFirstOrThrow({ where: { projectId, number: chosen }, include: { chunks: { orderBy: { chunkIndex: 'asc' } } } });
+    expect(chosenRun.profileId).toBe(narrator.versionId);
+    expect((await s.service.regenerate(chosenRun.id, { chunkIds: [chosenRun.chunks[0]!.id] }, 'editor')).takes).toBe(1);
+  });
+
+  it('a run planned on the production profile names no version: it is guarded to the version planned, refused once production moved on', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    const own = await s.service.createProfileFamily({ name: 'Project narrator' }, 'editor');
+    await s.service.setSelection(projectId, { familyId: own.familyId, revision: 0 }, 'editor');
+    const plan = await s.service.plan(projectId, { scope: AUDITION });
+    expect(plan.profile.id).toBe(own.versionId);
+    // A newer version of the family it follows, saved in another tab: production narrates with it now.
+    await s.service.newProfileVersion(own.familyId, { fields: { strategy: 'EXPRESSIVE' } }, 'editor');
+    const request = { scope: AUDITION, productionVersionId: plan.profile.id, selectionRevision: plan.configuration.selectionRevision };
+    await expect(s.service.createRun(projectId, request, 'editor')).rejects.toThrow(/^The production profile is now Project narrator v2, not the version this was planned with: plan again$/);
+    await expect(s.service.createExperiment(projectId, { ...request, name: 'Two ways', confirm: true, variants: [{ label: 'A', strategy: 'PLAIN' }, { label: 'B', strategy: 'RESTRAINED' }] }, 'editor')).rejects.toThrow(/plan again$/);
+    expect(await db.voiceRun.count({ where: { projectId } })).toBe(0);
+    const again = await s.service.plan(projectId, { scope: AUDITION });
+    const { run } = await s.service.createRun(projectId, { scope: AUDITION, productionVersionId: again.profile.id, selectionRevision: again.configuration.selectionRevision }, 'editor');
+    expect((await db.voiceRun.findFirstOrThrow({ where: { projectId, number: run } })).config).toMatchObject({ selection: { mode: 'FOLLOW' } });
   });
 });

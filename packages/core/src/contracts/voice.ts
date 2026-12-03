@@ -638,6 +638,11 @@ export const PlanVoiceRunInput = z.object({
   scope: VoiceScope,
   /** A profile version to narrate with (default: the project's production profile). */
   profileId: z.uuid().optional(),
+  /**
+   * With no `profileId`: the production version the request was planned with, refused when production now narrates
+   * with another (plan again). A guard, not a choice of voice: production's channel block still applies.
+   */
+  productionVersionId: z.uuid().optional(),
   options: VoiceRunOptions.optional(),
   selectionRevision: SelectionRevision.optional(),
 });
@@ -678,6 +683,8 @@ export type VoiceExperimentVariant = z.input<typeof VoiceExperimentVariant>;
 export const VoiceExperimentInput = z.object({
   scope: VoiceScope,
   profileId: z.uuid().optional(),
+  /** For the variants that name no version: the production version they were planned with (a guard, as on a run). */
+  productionVersionId: z.uuid().optional(),
   name: z.string().trim().min(1).max(80),
   variants: z
     .array(VoiceExperimentVariant)
