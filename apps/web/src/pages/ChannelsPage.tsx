@@ -1,9 +1,9 @@
-import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
+import { newChannelGuideTemplate } from '../channel-template.ts';
 
 /** Every channel: its style guide, cast and music are used by the projects in it. /channels */
 export function ChannelsPage() {
@@ -38,12 +38,6 @@ export function ChannelsPage() {
   );
 }
 
-/** The guide a new channel starts from: the history channel's look and rules, a profile to rewrite (every creative field is stated). */
-function guideTemplate(): string {
-  const guide = historyEconomicsGuide(new Date().toISOString());
-  return JSON.stringify({ ...guide, profile: { ...HISTORY_ECONOMICS_PROFILE, identity: { ...HISTORY_ECONOMICS_PROFILE.identity, descriptor: 'describe the new channel here' } } }, null, 2);
-}
-
 /** A minimal form for a new channel: slug, name, niche and its first guide (JSON), validated by the server. */
 function NewChannelForm() {
   const queryClient = useQueryClient();
@@ -60,8 +54,10 @@ function NewChannelForm() {
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // An empty box is never sent as the template: the guide is the new channel's, written.
+    if (!guide.trim()) return void setParseError('Write the first guide version: click the box to start from the template, then fill in every blank ("") of its profile.');
     try {
-      const parsed: unknown = JSON.parse(guide || guideTemplate());
+      const parsed: unknown = JSON.parse(guide);
       setParseError(null);
       create.mutate(parsed);
     } catch (err) {
@@ -86,8 +82,8 @@ function NewChannelForm() {
           <input className={input} value={form.niche} onChange={(e) => setForm({ ...form, niche: e.target.value })} />
         </label>
         <label className="text-sm sm:col-span-3">
-          First guide version (JSON): its look, rules and profile. The profile states every creative field — identity, commissioning, thumbnail and publishing included; nothing is inherited.
-          <textarea rows={12} className={`${input} font-mono text-xs`} value={guide} onChange={(e) => setGuide(e.target.value)} onFocus={() => guide || setGuide(guideTemplate())} placeholder="Click to start from the History & Economics guide, then rewrite its profile" spellCheck={false} />
+          First guide version (JSON): its look, rules and profile. The profile states every creative field — identity, commissioning, thumbnail and publishing included; nothing is inherited. The template leaves each of them blank ("") for you to write.
+          <textarea rows={12} className={`${input} font-mono text-xs`} value={guide} onChange={(e) => setGuide(e.target.value)} onFocus={() => guide || setGuide(newChannelGuideTemplate())} placeholder="Click to start from the template: the History & Economics guide, its profile's creative fields blank" spellCheck={false} />
         </label>
         <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
           <button disabled={create.isPending} className="min-h-10 rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700 disabled:opacity-50">

@@ -177,6 +177,10 @@ describe('a new channel states its creative fields', () => {
     const personDecides = NewChannelProfile.parse(commissioning({ ...SAY_WHAT_PROFILE_V1.editorial!.commissioning, strongAt: null, reviewAt: null }));
     expect(personDecides.editorial.commissioning).toMatchObject({ strongAt: null, reviewAt: null });
     expect(personDecides.editorial.commissioning.criteria.map((x) => x.key)).not.toContain('interest');
+    // A blank (as the new-channel template leaves these fields) or the placeholder descriptor is not stated.
+    const descriptor = (d: string) => issues(NewChannelProfile.safeParse({ ...SAY_WHAT_PROFILE_V1, identity: { ...SAY_WHAT_PROFILE_V1.identity, descriptor: d } }));
+    for (const d of ['', '  ', 'describe the new channel here', 'Describe the new channel here ']) expect(descriptor(d)).toEqual(['identity.descriptor: a new profile states this (it has no default)']);
+    expect(issues(NewChannelProfile.safeParse(commissioning({ ...SAY_WHAT_PROFILE_V1.editorial!.commissioning, criteria: '' })))).toEqual(['editorial.commissioning.criteria: a new profile states this (it has no default)']);
     expect(NewChannelProfile.safeParse(null).success).toBe(false);
     // Creating a channel goes through it; reading a stored version does not (the defaults are for versions stored before profiles).
     const { profile: _p, ...stored } = historyEconomicsGuide('2026-12-01T00:00:00.000Z');

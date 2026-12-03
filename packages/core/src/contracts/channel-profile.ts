@@ -439,13 +439,21 @@ export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
   ['publishing', 'disclosureLine'],
 ] as const satisfies readonly (readonly [keyof typeof PROFILE_SHAPE, string, ...string[]])[];
 
-/** Whether the value at `path` is written (null counts: it is stated as none). */
+/** An earlier new-channel template's descriptor: a placeholder, never a channel's own. */
+const PLACEHOLDER_DESCRIPTOR = 'describe the new channel here';
+
+/**
+ * Whether the value at `path` is written (null counts: it is stated as none).
+ * A blank is not (a template leaves these fields blank for the new channel to
+ * write; no field without default may be blank), nor the placeholder.
+ */
 const stated = (v: unknown, path: readonly string[]): boolean => {
   let at: unknown = v;
   for (const key of path) {
     if (typeof at !== 'object' || at === null || Array.isArray(at) || !(key in at)) return false;
     at = (at as Record<string, unknown>)[key];
   }
+  if (typeof at === 'string' && (at.trim() === '' || at.trim().toLowerCase() === PLACEHOLDER_DESCRIPTOR)) return false;
   return at !== undefined;
 };
 
