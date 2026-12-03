@@ -57,11 +57,34 @@ export interface RouteResult {
   reasons: string[];
 }
 
-/** The methods a treatment may be made with for this shot: a real person's portrait is sourced, a fictional one generated. */
-export function allowedMethods(treatment: VisualTreatment, o: { realPerson: boolean; fictionalSubject: boolean }, profile: Pick<VisualStyleProfileConfig, 'generation'>): ProductionMethod[] {
+/** A treatment only archival sourcing can make (archival images and film, news footage). */
+export const archivalOnly = (treatment: VisualTreatment): boolean => TREATMENT_METHODS[treatment].every((m) => m === 'ARCHIVAL_SOURCING');
+
+/** A treatment the profile never plans: one only archival sourcing makes, on a look that uses no archival material at all (archival NEVER). */
+export const excludedTreatment = (treatment: VisualTreatment, profile: Partial<Pick<VisualStyleProfileConfig, 'archival'>>): boolean => profile.archival === 'NEVER' && archivalOnly(treatment);
+
+/**
+ * What a look that never uses archival material draws where archival
+ * material was asked for: a drawn still for an archival image, a drawn
+ * reconstruction for archival film or news footage. The class rules then
+ * judge it as any drawn shot.
+ */
+export const drawnInstead = (treatment: VisualTreatment): VisualTreatment => (treatment === 'ARCHIVAL_VIDEO' || treatment === 'NEWS_FOOTAGE' ? 'CINEMATIC_RECONSTRUCTION' : 'GENERATED_STILL');
+
+/**
+ * The methods a treatment may be made with for this shot: a real person's
+ * portrait is sourced (a documented likeness), a fictional one generated; a
+ * look that uses no archival material (archival NEVER) is never routed to
+ * archival sourcing while another method can make the treatment, so a real
+ * person's portrait there is drawn, as a figure that does not identify them
+ * (the likeness rules hold it to that).
+ */
+export function allowedMethods(treatment: VisualTreatment, o: { realPerson: boolean; fictionalSubject: boolean }, profile: Pick<VisualStyleProfileConfig, 'generation'> & Partial<Pick<VisualStyleProfileConfig, 'archival'>>): ProductionMethod[] {
+  const never = profile.archival === 'NEVER';
   let methods = [...TREATMENT_METHODS[treatment]];
-  if (treatment === 'PORTRAIT' && o.realPerson) methods = methods.filter((m) => m === 'ARCHIVAL_SOURCING');
+  if (treatment === 'PORTRAIT' && o.realPerson) methods = methods.filter((m) => (never ? GENERATIVE_METHODS.includes(m) : m === 'ARCHIVAL_SOURCING'));
   else if (treatment === 'PORTRAIT' && o.fictionalSubject) methods = methods.filter((m) => GENERATIVE_METHODS.includes(m));
+  if (never && methods.some((m) => m !== 'ARCHIVAL_SOURCING')) methods = methods.filter((m) => m !== 'ARCHIVAL_SOURCING');
   if (profile.generation.preferStillMotion && methods.includes('STILL_MOTION')) methods = ['STILL_MOTION', ...methods.filter((m) => m !== 'STILL_MOTION')];
   return methods;
 }
@@ -173,6 +196,7 @@ export function routeShot(req: RouteRequest, profile: VisualStyleProfileConfig, 
   let method = methods[0]!;
   if (req.method && methods.includes(req.method)) method = req.method;
   else if (req.method) reasons.push(`${req.method} cannot make ${req.treatment} here: ${method} instead`);
+  if (req.treatment === 'PORTRAIT' && req.realPerson && profile.archival === 'NEVER') reasons.push("a real person's portrait is drawn, never sourced: the visual profile never uses archival material");
 
   if (req.reuseOf) {
     const rerollAllowance = rerollsFor(method, profile);

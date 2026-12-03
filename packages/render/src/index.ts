@@ -1,4 +1,5 @@
 export { renderEntryPoint, renderVideo, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
+export { BUNDLED_FONTS, FontUnavailableError, bundledFaces, familyHasFace, isGenericFamily, styleFontFamilies, type BundledFont, type FontRole } from './fonts.ts';
 export {
   bedCues,
   busEnergies,
@@ -35,5 +36,5 @@ export {
   type MusicRole,
   type Span,
 } from './loudness.ts';
-export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, type CameraPose, type PropState } from './compositions/stage-motion.ts';
+export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';

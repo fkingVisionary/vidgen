@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { groupWords, type StageActor, type StageCameraKey, type StagePop, type StageProp } from '@docengine/core';
-import { tintOf } from '../cast/prompts.ts';
+import { lightOf, tintOf, type TimeOfDayLight } from '../cast/prompts.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
 
 /**
@@ -17,7 +17,8 @@ import type { CastPlanCharacter, ShotInput } from './types.ts';
  * - a shot with no actors still shows something: a prop or a pop (a
  *   legend gets "THE LEGEND SAYS…" and a document, an ABSENCE shot question
  *   marks), with a camera move across the set;
- * - time of day is a tint on the set, never painted.
+ * - time of day is a tint on the set, never painted (flat even light; under
+ *   dramatic light the set is drawn in its own light and gets no tint).
  */
 
 export const FLOOR_Y = 0.95;
@@ -160,6 +161,11 @@ export function panAcross(sceneMs: number): StageCameraKey[] {
 /** The tint a shot's light asks for (night, dusk, candlelight), from its lighting, environment and mood. */
 export function shotTint(shot: ShotInput): { colour: string; opacity: number } | null {
   return tintOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
+}
+
+/** The time-of-day light a shot names (the words shotTint reads; null: daylight). */
+export function shotLight(shot: ShotInput): TimeOfDayLight | null {
+  return lightOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
 }
 
 // ── Groups: one person per character ─────────────────────────────────────────

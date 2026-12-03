@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RenderAsset, RenderScene, RenderSpec, RenderStageParams, stageIssues } from './render-spec.ts';
+import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RenderAsset, RenderScene, RenderSpec, RenderStageParams, RenderStylePack, stageIssues } from './render-spec.ts';
 
 type SceneInput = Record<string, unknown>;
 
@@ -233,5 +233,16 @@ describe('RenderAsset', () => {
     for (const bad of ['/etc/passwd', '../a.png', 'art/../../a.png', 'file:///a.png', 'data:image/png;base64,AAA', '']) {
       expect(RenderAsset.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe("a style pack's stage motion", () => {
+  it("is absent from the shipped packs and every stored spec (the cut-out cartoon's acting), and only cartoon or calm", () => {
+    expect(CARTOON_RENDER_STYLE).not.toHaveProperty('motion');
+    expect(DEFAULT_RENDER_STYLE).not.toHaveProperty('motion');
+    expect(RenderStylePack.parse(CARTOON_RENDER_STYLE)).not.toHaveProperty('motion');
+    expect(RenderStylePack.parse({ ...CARTOON_RENDER_STYLE, motion: 'calm' }).motion).toBe('calm');
+    expect(RenderStylePack.parse({ ...CARTOON_RENDER_STYLE, motion: 'cartoon' }).motion).toBe('cartoon');
+    expect(RenderStylePack.safeParse({ ...CARTOON_RENDER_STYLE, motion: 'bouncy' }).success).toBe(false);
   });
 });

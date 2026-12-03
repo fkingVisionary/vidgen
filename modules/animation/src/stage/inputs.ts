@@ -3,6 +3,8 @@ import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { createVisualCatalog } from '@docengine/providers';
 import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
 import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
+import { visualPolicy } from '../visual-policy.ts';
+import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
 import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
 
@@ -11,7 +13,8 @@ import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
  * database: the version (its shots on the narration clock, its subjects,
  * the beats' functions), the narration's words of its pinned assembly with
  * their ids (the storyboard's own spine), the project's channel guide and
- * the channel's cast library index. Shared by the job and the estimate.
+ * the channel's cast library index (without the channel's presenter: it is
+ * never cast in a story scene). Shared by the job and the estimate.
  */
 
 type Db = Database | Tx;
@@ -98,7 +101,7 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     shots: tiled.shots,
     subjects: storyboard.planned.subjects.map((x) => ({ key: x.key, spec: x.spec })),
     words,
-    cast: await castIndex(db, guide.channelId),
+    cast: storyCast(await castIndex(db, guide.channelId), visualPolicy(guide.content.profile)),
     sourced,
     notes: tiled.notes,
   };

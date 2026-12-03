@@ -1010,13 +1010,14 @@ export const VISUAL_REALISM_LABELS: Record<VisualRealism, string> = { PHOTOREAL:
 export const CAMERA_STYLE_LABELS: Record<CameraStyle, string> = { OBSERVATIONAL: 'Observational', CLASSICAL: 'Classical', HANDHELD: 'Handheld', STYLISED: 'Stylised', MINIMAL: 'Minimal' };
 export const FILM_GRAIN_LABELS: Record<FilmGrain, string> = { NONE: 'None', LIGHT: 'Light', MEDIUM: 'Medium', HEAVY: 'Heavy' };
 export const VISUAL_DENSITY_LABELS: Record<VisualDensity, string> = { SPARSE: 'Sparse (long shots)', BALANCED: 'Balanced', DENSE: 'Dense (short shots)' };
-export const ARCHIVAL_PREFERENCE_LABELS: Record<ArchivalPreference, string> = { AVOID: 'Avoid archival', WHEN_AVAILABLE: 'Archival when available', PREFER: 'Prefer archival' };
+export const ARCHIVAL_PREFERENCE_LABELS: Record<ArchivalPreference, string> = { NEVER: 'Never archival', AVOID: 'Avoid archival', WHEN_AVAILABLE: 'Archival when available', PREFER: 'Prefer archival' };
 export const GRAPHICS_PREFERENCE_LABELS: Record<GraphicsPreference, string> = { MINIMAL: 'Minimal graphics', BALANCED: 'Balanced graphics', RICH: 'Rich graphics' };
 /** How a project's visual profile version was chosen. */
 export const VISUAL_SELECTION_MODE_LABELS: Record<VisualSelectionMode, string> = {
   FOLLOW: 'follows the current version',
   PIN: 'pinned to a version',
   DEFAULT: 'library default',
+  CHANNEL: "the channel's visual profile",
 };
 export const VISUAL_CONFIG_SOURCE_LABELS: Record<VisualConfigSource, string> = { PROFILE: 'profile', PROJECT: 'project' };
 /** How a visual profile version was made. */

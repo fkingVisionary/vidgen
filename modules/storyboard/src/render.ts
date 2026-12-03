@@ -2,6 +2,7 @@ import { VISUAL_APPROACH_LABELS, type StoryboardInputs, type StoryboardQaFinding
 import type { DraftBlock } from '@docengine/script';
 import type { DraftBeat, DraftShot, DraftSubject, StoryboardFacts } from './draft.ts';
 import { blockFacts } from './inherit.ts';
+import { excludedTreatment } from './route.ts';
 import type { CutPoint, SpineBlock } from './spine.ts';
 
 /**
@@ -80,7 +81,7 @@ export function blockBrief(facts: StoryboardFacts, b: SpineBlock): string {
     ...(f.mustShow.length ? [`Must show: ${f.mustShow.map((m) => `"${m.detail}"${m.claimKeys.length ? ` [${m.claimKeys.join(', ')}]` : ''}${m.caution ? ` — ${m.caution}` : ''} (${m.origin.toLowerCase()})`).join('; ')}`] : []),
     ...(f.mustAvoid.length ? [`Must avoid: ${f.mustAvoid.map((m) => m.text).join('; ')}`] : []),
     `Delivery: ${d.emotion.toLowerCase()}, ${d.pace.toLowerCase()} pace${list(pauses) ? `; ${list(pauses)}` : ''}`,
-    `Treatments allowed over ${block.infoClass} words: ${f.treatments.join(', ')}${f.seed ? `; the script's intent suggests ${f.seed}` : ''}`,
+    `Treatments allowed over ${block.infoClass} words: ${f.treatments.filter((t) => !excludedTreatment(t, facts.profile.effective)).join(', ')}${f.seed && !excludedTreatment(f.seed, facts.profile.effective) ? `; the script's intent suggests ${f.seed}` : ''}`,
     ...(f.labelObligation ? ['Label obligation: the script promised an on-screen label for the fictional device here (code adds it to the first shot over the block).'] : []),
     `Words (° = not timed, never a cut):\n${markedText(facts, b)}`,
   ];

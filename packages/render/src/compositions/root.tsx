@@ -2,6 +2,7 @@ import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec } from '@doc
 import type { FC } from 'react';
 import { Composition } from 'remotion';
 import { Episode } from './episode.tsx';
+import { loadStyleFonts } from './fonts.ts';
 import { EPISODE_COMPOSITION_ID, specFrames } from './timing.ts';
 
 /** Studio preview only; a render always passes its spec as input props. */
@@ -27,6 +28,10 @@ export const Root: FC = () => (
     fps={PREVIEW.fps}
     width={PREVIEW.width}
     height={PREVIEW.height}
-    calculateMetadata={({ props }) => ({ durationInFrames: specFrames(props), fps: props.fps, width: props.width, height: props.height })}
+    calculateMetadata={async ({ props }) => {
+      // A font the style pack asks for and the machine cannot give fails the render here, before any frame.
+      await loadStyleFonts(props.style);
+      return { durationInFrames: specFrames(props), fps: props.fps, width: props.width, height: props.height };
+    }}
   />
 );

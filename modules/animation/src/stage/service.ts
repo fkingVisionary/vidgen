@@ -4,7 +4,7 @@ import type { AnimationRender, Database, Job, Project } from '@docengine/databas
 import { ConflictError, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { eligibleTracks } from '../music/library.ts';
-import { estimateRender } from './estimate.ts';
+import { estimateRender, unpricedImageModel } from './estimate.ts';
 import { loadRenderInputs } from './inputs.ts';
 
 /**
@@ -118,7 +118,9 @@ export class AnimationService {
       const e = estimateRender(inputs, providers, project.title, { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) });
       const tracks = await eligibleTracks(db, inputs.guide);
       Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, eligibleTracks: tracks.length });
-      if (e.totalUsd === null) blocked.push('The render cannot be priced (the AI or image provider has no price for it): a render whose spend cannot be bounded is not started');
+      const unpriced = unpricedImageModel(inputs.guide, providers.image);
+      if (unpriced) blocked.push(unpriced);
+      else if (e.totalUsd === null) blocked.push('The render cannot be priced (the AI or image provider has no price for it): a render whose spend cannot be bounded is not started');
       else if (e.totalUsd > ceilingUsd) blocked.push(`The estimate ($${e.totalUsd.toFixed(2)}) is above the ceiling per render ($${ceilingUsd}, ANIMATION_MAX_COST_USD)`);
     } catch (err) {
       if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;

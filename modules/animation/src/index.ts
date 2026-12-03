@@ -58,7 +58,7 @@ export {
 } from './stage/plan.ts';
 export { ensureMotion, finalizeStage, spritesOf, withoutMissing, type MotionFix } from './stage/motion.ts';
 export { CHOREOGRAPHY_PROMPT_VERSION, castBrief, choreographyPrompt, choreographySystemPrompt, shotBrief } from './stage/prompts.ts';
-export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, tileShots, type AssembledSpec, type SpecScene } from './stage/spec.ts';
+export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, renderLookOf, tileShots, type AssembledSpec, type SpecScene } from './stage/spec.ts';
 export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stage/inputs.ts';
 export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
 export { DEFAULT_ANIMATION_RENDER_CONFIG, createAnimationRenderStage, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';

@@ -1,4 +1,6 @@
+import { resolveChannelConfig } from '@docengine/channel';
 import {
+  CHANNEL_VISUAL_PRESETS,
   CreateVisualProfileFamilyInput,
   DEFAULT_VISUAL_PRESET,
   DEFAULT_VISUAL_PROFILE_CONFIG,
@@ -13,8 +15,10 @@ import {
   type ProductionMethod,
   type VisualCatalog,
   type VisualConfigProvenance,
+  type VisualProfilePreset,
   type VisualProfileSnapshot,
   type VisualSelectionMode,
+  visualPreset,
 } from '@docengine/core';
 import type { Database, Prisma, Project, Tx, VisualProfile, VisualProfileFamily } from '@docengine/database';
 import { EVENT, NotFoundError } from '@docengine/pipeline';
@@ -27,10 +31,13 @@ import { EVENT, NotFoundError } from '@docengine/pipeline';
  * generation limits, the approach, provider preferences and a cost ceiling —
  * and is never edited: an edit is a new version, so every storyboard keeps
  * the exact version it used. A project chooses a family (following its
- * current version, or pinned to one) or the library default, and may
- * override settings without changing the profile. The five presets are made
- * on the library's first use, once, whatever runs at the same time; the
- * first is the library default until the user chooses another. Provider and
+ * current version, or pinned to one); one that chose none follows the family
+ * its channel's profile names, else the library default; and it may override
+ * settings without changing the profile. The five presets are made on the
+ * library's first use, once, whatever runs at the same time; the first is
+ * the library default until the user chooses another. A preset a channel's
+ * look asks for (CHANNEL_VISUAL_PRESETS) is made the same way when it is
+ * first asked for (ensureVisualPreset). Provider and
  * model preferences are free strings checked against the visual catalog
  * (an unknown one is a notice, never an error).
  */
@@ -141,24 +148,26 @@ async function freeName(tx: Tx, name: string): Promise<string> {
   }
 }
 
+/** The presets in the library, by key (a preset is known by its version's origin). */
+async function knownPresets(q: Db): Promise<Set<string>> {
+  const rows = await q.visualProfile.findMany({ where: { origin: { path: ['kind'], equals: 'PRESET' } }, select: { origin: true } });
+  return new Set(rows.flatMap((r) => (isRecord(r.origin) && typeof r.origin.preset === 'string' ? [r.origin.preset] : [])));
+}
+
 /**
- * The five presets of §21 in the library, made once at its first use (a
- * preset is known by its version's origin, so a renamed or archived one is
- * not made again); the first is the library default when there is none.
- * Concurrent first uses wait for each other and make them once.
+ * Makes the presets the library does not have yet (a renamed or archived one
+ * is still had), each a family with its v1; the default preset becomes the
+ * library default when there is none. Concurrent calls wait for each other
+ * and make each once.
  */
-export async function ensurePresets(db: Db, actor = 'system'): Promise<void> {
-  const known = async (q: Db) => {
-    const rows = await q.visualProfile.findMany({ where: { origin: { path: ['kind'], equals: 'PRESET' } }, select: { origin: true } });
-    return new Set(rows.flatMap((r) => (isRecord(r.origin) && typeof r.origin.preset === 'string' ? [r.origin.preset] : [])));
-  };
-  const made = await known(db);
-  if (VISUAL_PROFILE_PRESETS.every((p) => made.has(p.key))) return;
+async function makePresets(db: Db, presets: readonly VisualProfilePreset[], actor: string): Promise<void> {
+  const made = await knownPresets(db);
+  if (presets.every((p) => made.has(p.key))) return;
   await inTx(db, async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PRESET_LOCK}::bigint)`;
-    const have = await known(tx);
+    const have = await knownPresets(tx);
     const hasDefault = !!(await tx.visualProfileFamily.findFirst({ where: { isDefault: true }, select: { id: true } }));
-    for (const p of VISUAL_PROFILE_PRESETS) {
+    for (const p of presets) {
       if (have.has(p.key)) continue;
       const name = await freeName(tx, p.name);
       const family = await tx.visualProfileFamily.create({ data: { name, description: p.description, isDefault: !hasDefault && p.key === DEFAULT_VISUAL_PRESET, createdBy: actor } });
@@ -177,6 +186,31 @@ export async function ensurePresets(db: Db, actor = 'system'): Promise<void> {
   });
 }
 
+/**
+ * The five presets of §21 in the library, made once at its first use (a
+ * preset is known by its version's origin, so a renamed or archived one is
+ * not made again); the first is the library default when there is none.
+ * Concurrent first uses wait for each other and make them once.
+ */
+export async function ensurePresets(db: Db, actor = 'system'): Promise<void> {
+  await makePresets(db, VISUAL_PROFILE_PRESETS, actor);
+}
+
+/**
+ * The family of a preset a channel's look asks for (CHANNEL_VISUAL_PRESETS,
+ * e.g. 'illustrated-documentary', never the library default; one of the five
+ * works too), made with its v1 when the library does not have it yet, exactly
+ * as the five are made. A renamed or archived one is still that preset: it
+ * is returned, not made again. A key that names no preset is an error.
+ */
+export async function ensureVisualPreset(db: Db, key: string, actor = 'system'): Promise<VisualProfileFamily> {
+  const preset = visualPreset(key);
+  if (!preset) throw new VisualProfileError(`No visual preset "${key}" (the presets: ${[...VISUAL_PROFILE_PRESETS, ...CHANNEL_VISUAL_PRESETS].map((p) => p.key).join(', ')})`);
+  await makePresets(db, [preset], actor);
+  const v = await db.visualProfile.findFirstOrThrow({ where: { origin: { path: ['preset'], equals: key } }, orderBy: { createdAt: 'asc' }, include: { family: true } });
+  return v.family;
+}
+
 // ── Resolution ───────────────────────────────────────────────────────────────
 
 /** A family's current version: its newest. */
@@ -192,6 +226,23 @@ async function libraryDefault(db: Db): Promise<VisualProfileRow | null> {
     if (current) return current;
   }
   return null;
+}
+
+/**
+ * The visual profile family a project's channel names for its storyboards:
+ * visual.visualProfileFamilyId of the guide version the project is pinned to
+ * (else its channel's newest); null for a project in no channel or a channel
+ * that names none. A family the library does not have is an error naming
+ * the channel, never the library default.
+ */
+export async function channelVisualFamily(db: Db, projectId: string): Promise<{ channel: string; family: VisualProfileFamily } | null> {
+  const config = await resolveChannelConfig(db, projectId);
+  const id = config.profile.visual.visualProfileFamilyId;
+  if (!id) return null;
+  const channel = config.channel?.name ?? 'The channel';
+  const family = await db.visualProfileFamily.findUnique({ where: { id } });
+  if (!family) throw new VisualProfileError(`${channel}'s profile names the visual profile ${id}, which is not in the library: set the channel's visual profile again`);
+  return { channel, family };
 }
 
 /** What a project's storyboards are planned with now. */
@@ -215,13 +266,30 @@ export interface VisualProduction {
 
 /**
  * A project's visual production profile: its choice (following a family's
- * current version, or pinned to one) or the library default, with its
- * overrides. `create` (plan time, the library's first use) makes the
- * presets when they do not exist yet; a read never writes.
+ * current version, or pinned to one), else the current version of the
+ * family its channel's profile names (the guide version the project is
+ * pinned to: visual.visualProfileFamilyId), else the library default; with
+ * the project's overrides. A family the channel names that the library does
+ * not have is never replaced by the library default: planning (`create`)
+ * refuses, naming it; a read shows it as a notice, with no profile, so the
+ * project's storyboards can still be read. `create` (plan time, the
+ * library's first use) makes the presets when they do not exist yet; a read
+ * never writes.
  */
 export async function resolveVisualProduction(db: Db, projectId: string, opts: { create?: boolean; actor?: string } = {}): Promise<VisualProduction> {
   const sel = await db.visualSelection.findUnique({ where: { projectId }, include: { family: true, pinnedVersion: { include: { family: true } } } });
   const notices: string[] = [];
+  // The channel step reads the project's channel only when the project made no choice of its own.
+  let channel: Awaited<ReturnType<typeof channelVisualFamily>> = null;
+  let missing: string | null = null;
+  if (!(sel?.familyId && sel.family)) {
+    try {
+      channel = await channelVisualFamily(db, projectId);
+    } catch (err) {
+      if (opts.create || !(err instanceof VisualProfileError)) throw err;
+      missing = err.message;
+    }
+  }
   let mode: VisualSelectionMode;
   let family: VisualProfileFamily | null;
   let version: VisualProfileRow | null;
@@ -241,6 +309,20 @@ export async function resolveVisualProduction(db: Db, projectId: string, opts: {
       version = await familyCurrent(db, family.id);
     }
     if (family.archivedAt) notices.push(`${family.name} is archived: this project keeps it, but it is offered for no new choice`);
+  } else if (missing) {
+    // The channel names a family the library does not have: nothing to plan with until it is set again (planning refuses above).
+    mode = 'CHANNEL';
+    family = null;
+    version = null;
+    notices.push(missing);
+  } else if (channel) {
+    mode = 'CHANNEL';
+    if (opts.create) await ensurePresets(db, opts.actor ?? 'system');
+    family = channel.family;
+    version = await familyCurrent(db, family.id);
+    notices.push(`No profile chosen for this project: ${channel.channel}'s visual profile (${family.name}) is used`);
+    if (!version) notices.push(`${family.name} has no version`);
+    if (family.archivedAt) notices.push(`${family.name} is archived: ${channel.channel}'s projects keep it, but it is offered for no new choice`);
   } else {
     mode = 'DEFAULT';
     if (opts.create) await ensurePresets(db, opts.actor ?? 'system');
@@ -419,13 +501,18 @@ export async function setVisualSelection(db: Database, project: Pick<Project, 'i
   if ((existing?.revision ?? 0) !== input.revision) throw changed(existing?.revision ?? 0);
   let family: VisualProfileFamily | null = null;
   let version: VisualProfileRow | null = null;
+  // No choice of the project's own: its channel's profile, else the library default.
+  const channel = input.familyId ? null : await channelVisualFamily(db, project.id);
   if (input.familyId) {
     family = await familyOrThrow(db, input.familyId);
     if (family.archivedAt && existing?.familyId !== family.id) throw new VisualProfileError(`Profile ${family.name} is archived: unarchive it to choose it`);
     version = input.versionId ? await db.visualProfile.findFirst({ where: { id: input.versionId, familyId: family.id }, include: { family: true } }) : await familyCurrent(db, family.id);
     if (!version) throw new VisualProfileError(input.versionId ? `Version ${input.versionId} is not a version of ${family.name}` : `Profile ${family.name} has no version`);
     applyOverrides(profileConfig(version), input.overrides);
-  } else applyOverrides(DEFAULT_VISUAL_PROFILE_CONFIG, input.overrides);
+  } else {
+    const current = channel ? await familyCurrent(db, channel.family.id) : null;
+    applyOverrides(current ? profileConfig(current) : DEFAULT_VISUAL_PROFILE_CONFIG, input.overrides);
+  }
   const data = { familyId: input.familyId, pinnedVersionId: input.versionId ?? null, overrides: input.overrides as Prisma.InputJsonValue, updatedBy: actor };
   return db.$transaction(async (tx) => {
     let revision: number;
@@ -441,7 +528,7 @@ export async function setVisualSelection(db: Database, project: Pick<Project, 'i
         throw err;
       }
     }
-    const which = !family ? 'the library default' : `${family.name}, ${input.versionId ? `pinned to v${version!.version}` : `following its current version (v${version!.version})`}`;
+    const which = family ? `${family.name}, ${input.versionId ? `pinned to v${version!.version}` : `following its current version (v${version!.version})`}` : channel ? `${channel.channel}'s visual profile (${channel.family.name})` : 'the library default';
     const set = Object.keys(input.overrides).length;
     await tx.projectEvent.create({
       data: {

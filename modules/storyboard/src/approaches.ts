@@ -11,11 +11,12 @@ import {
   type VisualApproach,
   type VisualBeatContent,
   type VisualCostEstimate,
+  type VisualStyleProfileConfig,
   type VisualTreatment,
 } from '@docengine/core';
 import type { DraftBeat, PlannedBeat, PlannedShot, StoryboardDraft, StoryboardFacts } from './draft.ts';
 import { isFictional, isReal } from './inherit.ts';
-import { rollupTotal, routeShot } from './route.ts';
+import { excludedTreatment, rollupTotal, routeShot } from './route.ts';
 
 /**
  * Alternative visual approaches (§23, U6): A cinematic reconstruction, B
@@ -33,14 +34,19 @@ export const optionAllowed = (treatment: VisualTreatment, cls: ScriptBlockClass)
 /** Every class allows it: the replacement when neither an option nor the seed is allowed. */
 const ALWAYS: VisualTreatment = 'ENVIRONMENT';
 
-/** The beat's options with any the class matrix refuses replaced by the seed treatment (each replacement noted). */
-export function checkOptions(ref: string, options: VisualBeatContent['options'], cls: ScriptBlockClass, seed: VisualTreatment | null, notes: string[]): VisualBeatContent['options'] {
+/**
+ * The beat's options with any the class matrix refuses, or the profile never
+ * plans (an archival-only treatment on a look that uses no archival
+ * material), replaced by the seed treatment (each replacement noted).
+ */
+export function checkOptions(ref: string, options: VisualBeatContent['options'], cls: ScriptBlockClass, seed: VisualTreatment | null, notes: string[], profile: Partial<Pick<VisualStyleProfileConfig, 'archival'>> = {}): VisualBeatContent['options'] {
   const out = { ...options };
+  const usable = (t: VisualTreatment) => optionAllowed(t, cls) && !excludedTreatment(t, profile);
   for (const a of VISUAL_APPROACHES) {
     const o = options[a];
-    if (optionAllowed(o.treatment, cls)) continue;
-    const replacement = seed && optionAllowed(seed, cls) ? seed : ALWAYS;
-    notes.push(`${ref}: option ${a} (${o.treatment}) is not allowed over ${cls} narration; replaced by ${replacement}`);
+    if (usable(o.treatment)) continue;
+    const replacement = seed && usable(seed) ? seed : ALWAYS;
+    notes.push(`${ref}: option ${a} (${o.treatment}) is ${optionAllowed(o.treatment, cls) ? 'archival material, which the visual profile never uses' : `not allowed over ${cls} narration`}; replaced by ${replacement}`);
     out[a] = { treatment: replacement, concept: o.concept };
   }
   return out;

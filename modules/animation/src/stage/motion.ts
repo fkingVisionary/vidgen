@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageCameraKey } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageCameraEase, type StageCameraKey, type StageMotion } from '@docengine/core';
 import { cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { halfWidth } from './rules.ts';
@@ -10,7 +10,9 @@ import { needOfPath } from './types.ts';
  * is left out), then R6 — something moves inside the frame at least every
  * maxStaticHoldMs. A scene whose longest still stretch is too long gets
  * camera punch-ins (a quick zoom in or out on a beat) spread through it,
- * or, when the camera has no room for more keys, idle hops of an actor.
+ * or, when the camera has no room for more keys, idle hops of an actor. A
+ * calm stage (an illustrated look) gets slow camera moves instead, and never
+ * hops: it does not draw them.
  */
 
 /** Every library sprite a stage scene shows. */
@@ -41,8 +43,8 @@ export function withoutMissing(p: RenderStageParams, has: (path: string) => bool
 
 const SNAP_GAP_MS = 450;
 
-/** Camera punch-ins every `step` ms where no camera key is near, toggling the zoom about the camera's pose there. */
-function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number): StageCameraKey[] {
+/** Camera punch-ins every `step` ms where no camera key is near, toggling the zoom about the camera's pose there (snapped on the beat, or eased slowly into it). */
+function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number, ease: StageCameraEase = 'snap'): StageCameraKey[] {
   const out = [...keys];
   let n = 0;
   for (let t = step; t < sceneMs - 100; t += step) {
@@ -50,7 +52,7 @@ function punchIns(keys: readonly StageCameraKey[], sceneMs: number, step: number
     const pose = cameraAt(out.slice().sort((a, b) => a.atMs - b.atMs), t);
     const zoom = Math.round((pose.zoom >= 1.5 ? pose.zoom - 0.07 : n % 2 === 0 ? pose.zoom + 0.07 : Math.max(1, pose.zoom - 0.07)) * 1000) / 1000;
     const room = Math.max(0, 0.5 - 0.5 / zoom - 0.001);
-    out.push({ atMs: Math.round(t), zoom, x: Math.max(-room, Math.min(room, pose.x)), y: Math.max(-room, Math.min(room, pose.y)), ease: 'snap' });
+    out.push({ atMs: Math.round(t), zoom, x: Math.max(-room, Math.min(room, pose.x)), y: Math.max(-room, Math.min(room, pose.y)), ease });
     n++;
   }
   return out.sort((a, b) => a.atMs - b.atMs);
@@ -63,16 +65,17 @@ export interface MotionFix {
   fixed: boolean;
 }
 
-/** R6: the scene with something moving at least every maxHoldMs (beats added only where needed). */
-export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldMs: number): MotionFix {
+/** R6: the scene with something moving at least every maxHoldMs (beats added only where needed), as the stage acts (the render style's motion). */
+export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldMs: number, motion: StageMotion = 'cartoon'): MotionFix {
+  const calm = motion === 'calm';
   let params = input;
-  let longest = longestStillMs(params, sceneMs);
+  let longest = longestStillMs(params, sceneMs, motion);
   if (longest <= maxHoldMs) return { params, longestStillMs: longest, fixed: false };
   for (const fraction of [0.75, 0.5, 0.35]) {
     const step = Math.max(500, Math.floor(maxHoldMs * fraction));
-    const keys = punchIns(params.camera.keys, sceneMs, step);
+    const keys = punchIns(params.camera.keys, sceneMs, step, calm ? 'smooth' : 'snap');
     let next: RenderStageParams = { ...params, camera: { keys } };
-    if (keys.length > RENDER_LIMITS.stage.maxKeys && params.actors.length) {
+    if (keys.length > RENDER_LIMITS.stage.maxKeys && params.actors.length && !calm) {
       // No room for more camera keys: idle hops of the first actor on stage instead.
       const a = params.actors[0]!;
       const hops = new Set(a.hops);
@@ -82,7 +85,7 @@ export function ensureMotion(input: RenderStageParams, sceneMs: number, maxHoldM
     const parsed = RenderStageParams.safeParse(next);
     if (!parsed.success || stageIssues(parsed.data, sceneMs).length) continue;
     params = parsed.data;
-    longest = longestStillMs(params, sceneMs);
+    longest = longestStillMs(params, sceneMs, motion);
     if (longest <= maxHoldMs) break;
   }
   return { params, longestStillMs: longest, fixed: params !== input };

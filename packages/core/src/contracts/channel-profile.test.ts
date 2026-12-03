@@ -7,6 +7,7 @@ import {
   ChannelProfile,
   CommissioningProfile,
   HISTORY_ECONOMICS_PROFILE,
+  LOOK_THRESHOLD_RANGE,
   NewChannelProfile,
   PROFILE_FIELDS_WITHOUT_DEFAULT,
   criterionLine,
@@ -162,7 +163,9 @@ describe('a new channel states its creative fields', () => {
     expect(p.editorial.commissioning.hardFailures).toHaveLength(6);
     expect(p.voice).toEqual({ requireExplicit: true, delivery: expect.stringMatching(/^Warm, curious/) });
     expect(p.visual).toMatchObject({ lighting: 'dramatic', shading: 'cel', presence: 'presenter-only', render: { fonts: { display: '"Bebas Neue", sans-serif' } } });
-    expect(p.identity.presenter).toEqual({ castKey: 'say-what-presenter', name: 'The Say What? presenter' });
+    expect(p.identity.presenter).toEqual({ castKey: 'say-what-presenter', name: 'The Say What? presenter', aliases: ['the Say What? mascot', 'retro television presenter'], look: expect.stringMatching(/^a retro television set for a head: yellow casing, white screen/) });
+    // A presenter stated with its key and name alone has no aliases and no look written yet.
+    expect(ChannelProfile.parse({ identity: { presenter: PRESENTER } }).identity.presenter).toEqual({ ...PRESENTER, aliases: [], look: null });
     expect(p.brand.colors.map((c) => c.hex)).toEqual(['#FFD700', '#FFFFFF', '#0B0B0E', '#E53935']);
     expect(p.brand.fonts.map((f) => [f.family, f.weights])).toEqual([
       ['Bebas Neue', [400]],
@@ -306,5 +309,34 @@ describe('script style keys', () => {
     expect(() => parseScriptStyle('')).toThrow(/Unknown script style/);
     expect(() => withScriptStyle('SYSTEM', 'NOT_A_STYLE' as 'DOCUMENTARY', 'script')).toThrow(/Unknown script style/);
     expect(ChannelStyleGuideContent.safeParse({ ...historyEconomicsGuide('2026-11-30T00:00:00.000Z'), scriptStyle: 'NOT_A_STYLE' }).success).toBe(false);
+  });
+});
+
+describe("the profile's burned-in captions", () => {
+  it('are on unless a profile says otherwise: absent from every version stored before, and from History & Economics', () => {
+    expect(ChannelProfile.parse({}).visual).not.toHaveProperty('burnInCaptions');
+    expect(HISTORY_ECONOMICS_PROFILE.visual).not.toHaveProperty('burnInCaptions');
+    expect(NewChannelProfile.parse(SAY_WHAT_PROFILE_V1).visual).not.toHaveProperty('burnInCaptions');
+    expect(ChannelProfile.parse({ visual: { burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
+    expect(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
+    expect(ChannelProfile.safeParse({ visual: { burnInCaptions: 'no' } }).success).toBe(false);
+  });
+});
+
+describe("a channel's look bar", () => {
+  const withBar = (lookThreshold: number | null) => ({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, lookThreshold } });
+
+  it('is between 4 and 9 in a new profile, or none (the studio setting)', () => {
+    expect(LOOK_THRESHOLD_RANGE).toEqual({ min: 4, max: 9 });
+    for (const ok of [null, 4, 6.5, 9]) expect(NewChannelProfile.safeParse(withBar(ok)).success, String(ok)).toBe(true);
+    for (const bad of [0, 3.9, 9.5, 10]) {
+      const r = NewChannelProfile.safeParse(withBar(bad));
+      expect(r.success, String(bad)).toBe(false);
+      expect(JSON.stringify(r.error?.issues)).toMatch(/a look bar is between 4 and 9/);
+    }
+  });
+
+  it('of a version stored before is read as it was', () => {
+    expect(ChannelProfile.parse({ production: { lookThreshold: 2 } }).production.lookThreshold).toBe(2);
   });
 });

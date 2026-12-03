@@ -144,8 +144,13 @@ export function planStoryboard(draft: StoryboardDraft, facts: StoryboardFacts, o
     const depiction = shotDepiction(kept.treatment, route.method, specs, spec, claims);
     const derived = deriveClass({ depiction, claims: ctx.claims, shown: shownFacts(facts.scope, spec), grounded: groundedSpec(spec), narrationClasses: ctx.narrationClasses, beatBases: ctx.beatBases, proposed: kept.proposedClass });
     if (derived.note) note(`${kept.key}: ${derived.note}`);
+    // A look that never uses archival material has no documented likeness to show: a real person's portrait there is
+    // drawn as a figure that does not identify them, so it is a (labelled) reconstruction at most, never documented.
+    const drawnPortrait = profile.archival === 'NEVER' && kept.treatment === 'PORTRAIT' && derived.infoClass === 'DOCUMENTED' && specs.some((s) => s.castKind === 'REAL_PERSON');
+    const infoClass = drawnPortrait ? 'RECONSTRUCTION' : derived.infoClass;
+    if (drawnPortrait) note(`${kept.key}: a drawn portrait shows a real person as a figure that does not identify them, never by a documented likeness (the visual profile never uses archival material): a reconstruction, not documented`);
     const overlays = [...spec.overlays];
-    if (derived.infoClass === 'RECONSTRUCTION' && depiction === 'RECONSTRUCTED') overlays.push(RECONSTRUCTION_LABEL);
+    if (infoClass === 'RECONSTRUCTION' && depiction === 'RECONSTRUCTED') overlays.push(RECONSTRUCTION_LABEL);
     const mustAvoid = [...spec.mustAvoid];
     for (const m of inheritedMustAvoid(ctx.blocks, ctx.sequences)) if (!mustAvoid.some((x) => x.text.toLowerCase() === m.text.toLowerCase())) mustAvoid.push(m);
     const direction: ShotSpec = {
@@ -155,7 +160,7 @@ export function planStoryboard(draft: StoryboardDraft, facts: StoryboardFacts, o
       continuity: { subjectKeys: shotSubjectKeys({ subjects, spec }).slice(0, 12), notes: spec.continuity.notes },
       depiction,
     };
-    return { ...base, method: route.method, infoClass: derived.infoClass, direction };
+    return { ...base, method: route.method, infoClass, direction };
   });
 
   // The fiction labels the script promised: on the first shot over the block (one showing the fictional character, if any).

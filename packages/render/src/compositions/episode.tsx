@@ -2,6 +2,7 @@ import type { RenderScene, RenderSpec } from '@docengine/core';
 import { type FC, type ReactNode, useMemo } from 'react';
 import { AbsoluteFill, Sequence, useCurrentFrame } from 'remotion';
 import { CaptionLayer } from './caption-layer.tsx';
+import { useStyleFonts } from './fonts.ts';
 import { ChartScene } from './chart.tsx';
 import { DocumentScene } from './document.tsx';
 import { MapScene } from './map.tsx';
@@ -41,9 +42,12 @@ const Transition: FC<{ timing: SceneTiming; children: ReactNode }> = ({ timing, 
 /**
  * Renders any RenderSpec (its input props): the scenes in order (a later
  * scene above an earlier one, so cross-fades lie on top), the grade, the
- * captions and the grain. Silent: audio is mixed and muxed afterwards.
+ * captions and the grain, in the style pack's fonts (loaded first; a family
+ * that cannot be had cancels the render). Silent: audio is mixed and muxed
+ * afterwards.
  */
 export const Episode: FC<RenderSpec> = (spec) => {
+  useStyleFonts(spec.style);
   const timings = useMemo(() => sceneTimings(spec), [spec]);
   const theme = useMemo(() => makeTheme(spec.style, spec.width, spec.height), [spec.style, spec.width, spec.height]);
   return (

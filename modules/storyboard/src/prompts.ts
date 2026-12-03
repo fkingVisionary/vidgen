@@ -69,6 +69,16 @@ const DEVICES = `UNCERTAINTY DEVICES
 ${UNCERTAINTY_DEVICES.map((d) => `- ${d}: ${UNCERTAINTY_DEVICE_HELP[d]}`).join('\n')}
 A device must show in what you return: SOURCE_SHOWN needs a SHOWS_SOURCE claim; COMPETING_VERSIONS two accounts or a caption naming both; LABELLED_LEGEND a reconstruction label or caption; STYLISED_UNREAL a painterly, illustrated or graphic look; ABSENCE no subject performing the act.`;
 
+/**
+ * What the storyboard is told the film is: the channel profile's
+ * visual.framing, "documentary" without one (History & Economics, and every
+ * project in no channel).
+ */
+export const DEFAULT_STORYBOARD_FRAMING = 'documentary';
+
+/** "a documentary's", "an illustrated true-story documentary's". */
+const filmOf = (framing: string) => `${/^[aeiou]/i.test(framing) ? 'an' : 'a'} ${framing}'s`;
+
 /** What the profile's look and density ask of the plan. */
 function look(p: VisualStyleProfileConfig): string {
   const d = DENSITY_TARGETS[p.density];
@@ -78,8 +88,8 @@ function look(p: VisualStyleProfileConfig): string {
 - Rhythm (${p.density.toLowerCase()}): an average shot of ${d.averageShotSec.min}–${d.averageShotSec.max} s, at most ${d.maxCutsPerMinute} cuts a minute.${p.notes ? `\n- Notes: ${p.notes}` : ''}`;
 }
 
-export function beatsSystemPrompt(profile: VisualStyleProfileConfig): string {
-  return `You plan the visual beats of a documentary's storyboard over narration that has already been recorded. A visual beat is one visual idea over a span of the narration: one block may need several beats, and one beat may span several blocks.
+export function beatsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+  return `You plan the visual beats of ${filmOf(framing)} storyboard over narration that has already been recorded. A visual beat is one visual idea over a span of the narration: one block may need several beats, and one beat may span several blocks.
 
 ${NEUTRAL}
 
@@ -105,8 +115,8 @@ ${STORY}
 ${look(profile)}`;
 }
 
-export function shotsSystemPrompt(profile: VisualStyleProfileConfig): string {
-  return `You plan the shots of some visual beats of a documentary's storyboard, over narration that has already been recorded. Each beat has one or more shots; together they tile the beat.
+export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+  return `You plan the shots of some visual beats of ${filmOf(framing)} storyboard, over narration that has already been recorded. Each beat has one or more shots; together they tile the beat.
 
 ${NEUTRAL}
 
@@ -125,8 +135,8 @@ ${STORY}
 ${look(profile)}`;
 }
 
-export function repairSystemPrompt(profile: VisualStyleProfileConfig): string {
-  return `You repair the shots of some visual beats of a documentary's storyboard. Each beat comes with its shots as they are and what the checks found. Return replacement shots for each beat: the whole beat, tiling it from its first cut point to its last, with the findings fixed and nothing else made worse. A replacement is kept only when it removes blocking findings and adds none.
+export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING): string {
+  return `You repair the shots of some visual beats of ${filmOf(framing)} storyboard. Each beat comes with its shots as they are and what the checks found. Return replacement shots for each beat: the whole beat, tiling it from its first cut point to its last, with the findings fixed and nothing else made worse. A replacement is kept only when it removes blocking findings and adds none.
 
 ${NEUTRAL}
 

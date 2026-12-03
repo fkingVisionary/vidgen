@@ -827,7 +827,8 @@ export type VisualResolution = (typeof VISUAL_RESOLUTIONS)[number];
 export const VISUAL_DENSITIES = ['SPARSE', 'BALANCED', 'DENSE'] as const;
 export type VisualDensity = (typeof VISUAL_DENSITIES)[number];
 
-export const ARCHIVAL_PREFERENCES = ['AVOID', 'WHEN_AVAILABLE', 'PREFER'] as const;
+/** How much archival material a look uses; NEVER: none at all (a fully drawn or generated look: archival sourcing is never routed, offered or suggested). */
+export const ARCHIVAL_PREFERENCES = ['NEVER', 'AVOID', 'WHEN_AVAILABLE', 'PREFER'] as const;
 export type ArchivalPreference = (typeof ARCHIVAL_PREFERENCES)[number];
 
 export const GRAPHICS_PREFERENCES = ['MINIMAL', 'BALANCED', 'RICH'] as const;

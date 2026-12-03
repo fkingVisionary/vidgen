@@ -39,10 +39,20 @@ const unique = (xs: readonly string[]) => new Set(xs).size === xs.length;
 
 // ── Identity ─────────────────────────────────────────────────────────────────
 
-/** A recurring presenter (a mascot or host): a character of the channel's cast library. */
+/**
+ * A recurring presenter (a mascot or host): a character of the channel's
+ * cast library, drawn only from its own master and never painted from a
+ * prompt. A character or storyboard subject with its key, its name or one of
+ * its aliases is the presenter; its look is what the story scenes' prompts
+ * and the asset QA are told never to draw.
+ */
 export const ChannelPresenter = z.strictObject({
   castKey: Key,
   name: Text(80),
+  /** Other names it goes by ("the channel's mascot"). */
+  aliases: z.array(Text(80)).max(12).default([]),
+  /** Its locked traits in words (null: none written yet). */
+  look: Text(400).nullable().default(null),
 });
 export type ChannelPresenter = z.infer<typeof ChannelPresenter>;
 
@@ -251,6 +261,13 @@ export type ChannelVoice = z.infer<typeof ChannelVoice>;
 export const ChannelVisual = z.strictObject({
   /** The picture medium the prompts name. */
   medium: Text(80).default('cut-out cartoon'),
+  /**
+   * The kind of film the storyboard is told it plans the pictures of ("an
+   * illustrated documentary's storyboard"); narrative.framing is the writing
+   * stages'. Absent: "documentary" (History & Economics, and every version
+   * stored before it).
+   */
+  framing: Text(80).optional(),
   /** Flat even light (time of day is a tint over the stage) or dramatic light drawn into the pictures. */
   lighting: z.enum(['flat-even', 'dramatic']).default('flat-even'),
   shading: z.enum(['none', 'cel']).default('none'),
@@ -262,6 +279,12 @@ export const ChannelVisual = z.strictObject({
   visualProfileFamilyId: z.uuid().nullable().default(null),
   /** The renderer's colours and fonts for the channel's videos (null: the cut-out cartoon render style). */
   render: RenderStylePack.nullable().default(null),
+  /**
+   * False: no captions are burned into the picture (the narration's words
+   * still time the render). Absent or true: they are, in the guide's caption
+   * style (History & Economics, and every version stored before it).
+   */
+  burnInCaptions: z.boolean().optional(),
 });
 export type ChannelVisual = z.infer<typeof ChannelVisual>;
 
@@ -340,6 +363,14 @@ export type ChannelThumbnail = z.infer<typeof ChannelThumbnail>;
 
 // ── Production, publishing ───────────────────────────────────────────────────
 
+/**
+ * The bar a channel may set for its rendered scenes' look (lowest score of
+ * 0–10): under 4 lets scenes that look wrong pass, over 9 re-stages nearly
+ * every scene. A new profile is refused outside it; a version stored before
+ * is read as it was and its bar held inside it where it is used.
+ */
+export const LOOK_THRESHOLD_RANGE = { min: 4, max: 9 } as const;
+
 /** Spend and model settings of the channel's productions; null everywhere: the studio's settings. */
 export const ChannelProduction = z.strictObject({
   /** The per-video budget across all stages (USD). */
@@ -348,7 +379,7 @@ export const ChannelProduction = z.strictObject({
   animationCapUsd: z.number().min(0.1).max(50).nullable().default(null),
   /** The image model cast pictures are drawn with. */
   imageModel: Text(100).nullable().default(null),
-  /** A rendered scene whose lowest look score (0–10) is under this is staged again once. */
+  /** A rendered scene whose lowest look score (0–10) is under this is staged again once (a new profile: LOOK_THRESHOLD_RANGE). */
   lookThreshold: z.number().min(0).max(10).nullable().default(null),
 });
 export type ChannelProduction = z.infer<typeof ChannelProduction>;
@@ -491,6 +522,11 @@ export const NewChannelProfile = z
   .superRefine((v, ctx) => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) return void ctx.addIssue({ code: 'custom', message: 'a profile is an object' });
     for (const path of PROFILE_FIELDS_WITHOUT_DEFAULT) if (!stated(v, path)) ctx.addIssue({ code: 'custom', message: 'a new profile states this (it has no default)', path: [...path] });
+    const bar = (v as { production?: { lookThreshold?: unknown } }).production?.lookThreshold;
+    const { min, max } = LOOK_THRESHOLD_RANGE;
+    if (typeof bar === 'number' && (bar < min || bar > max)) {
+      ctx.addIssue({ code: 'custom', message: `a look bar is between ${min} and ${max} (under ${min} lets scenes that look wrong pass; over ${max} re-stages nearly every scene)`, path: ['production', 'lookThreshold'] });
+    }
   })
   .pipe(ChannelProfile) as unknown as z.ZodType<ChannelProfile, ChannelProfileInput>;
 

@@ -1,12 +1,16 @@
-import { DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
-import { ANTHROPIC_RATES } from '@docengine/providers';
+import { ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
+import { ALL_MOCK, ANTHROPIC_RATES, createProviders } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
-import { aiCallUsd } from './estimate.ts';
-import { narrationArgs } from './job.ts';
+import { aiCallUsd, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
+import type { RenderInputs } from './inputs.ts';
+import { narrationArgs, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
-import { DOCUMENT_PROP, ILLUSTRATION_LABEL, checkNewCast, choreographed, figureValue, mappedScene, planScenes, routeOf, simpleStaging, stageFromChoreography } from './plan.ts';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
+import { visualPolicy } from '../visual-policy.ts';
+import { checkCastPlan, derivedCastPlan } from './direction.ts';
+import { DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
@@ -376,6 +380,23 @@ describe('R6: something moves at least every maxStaticHoldMs', () => {
     expect(fixed.params.camera.keys.length).toBeLessThanOrEqual(RENDER_LIMITS.stage.maxKeys);
   });
 
+  it('gives a calm stage (an illustrated look) slow camera moves, never idle hops, and counts no talking as motion', () => {
+    const talker: RenderStageParams = { ...still, actors: [{ id: 'a', poses: [{ atMs: 0, sprite: 'a.png' }], x: 0.5, y: 0.9, height: 0.5, enter: { atMs: 0, from: 'none' }, hops: [], talk: [[0, 11_000]], zIndex: 0 }] };
+    // Talking is motion on the cartoon stage (it bobs); a calm stage draws no bob, so it holds still.
+    expect(ensureMotion(talker, 12_000, 3000).fixed).toBe(false);
+    const calm = ensureMotion(talker, 12_000, 3000, 'calm');
+    expect(calm.fixed).toBe(true);
+    expect(calm.longestStillMs).toBeLessThanOrEqual(3000);
+    expect(calm.params.camera.keys.length).toBeGreaterThan(1);
+    expect(calm.params.camera.keys.slice(1).every((k) => k.ease === 'smooth')).toBe(true);
+    expect(calm.params.actors[0]!.hops).toEqual([]);
+    expect(stageIssues(calm.params, 12_000)).toEqual([]);
+    // A camera with no room for more keys: the cartoon's actor hops; a calm stage's never does.
+    const crowded: RenderStageParams = { ...talker, actors: [{ ...talker.actors[0]!, talk: [] }], camera: { keys: Array.from({ length: RENDER_LIMITS.stage.maxKeys }, (_, i) => ({ atMs: i * 10, zoom: 1, x: 0, y: 0, ease: 'snap' as const })) } };
+    expect(ensureMotion(crowded, 9000, 1500).params.actors[0]!.hops.length).toBeGreaterThan(0);
+    expect(ensureMotion(crowded, 9000, 1500, 'calm').params.actors[0]!.hops).toEqual([]);
+  });
+
   it('leaves a scene that already acts alone', () => {
     const r = staged(stageFromChoreography(scene(), shot(), ctx(), checkNewCast(empty, ctx(), [])));
     const m = ensureMotion(r.params, 4000, 3000);
@@ -459,5 +480,212 @@ describe('the choreography schema', () => {
     const out: ChoreographyOutput = { scenes: [scene()], newCast: empty };
     expect(ChoreographyOutput.parse(out)).toEqual(out);
     expect(ChoreographyOutput.safeParse({ ...out, extra: 1 }).success).toBe(false);
+  });
+});
+
+/**
+ * The channel's visual policy in the staging (the guide version's profile): a
+ * channel without a character in every scene gets no stand-in, dramatic light
+ * is drawn into the set instead of tinting the stage, and the presenter is
+ * never painted from a prompt nor cast in a story scene.
+ */
+describe('the staging under another visual policy', () => {
+  const sayWhat = { ...guide, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
+  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: sayWhat, ...o });
+
+  it('puts nobody on stage in place of the guide when presence is not every-scene', () => {
+    const r = staged(stageFromChoreography(scene({ actors: [] }), shot(), sw(), checkNewCast(empty, sw(), [])));
+    expect(r.params.actors).toEqual([]);
+    expect(r.notes.join('\n')).not.toMatch(/stands in/);
+    // The same scene on History & Economics gets its guide.
+    expect(staged(stageFromChoreography(scene({ actors: [] }), shot(), ctx(), checkNewCast(empty, ctx(), []))).params.actors.map((x) => x.id)).toEqual(['guide']);
+  });
+
+  it('empties an ABSENCE shot of every actor, the FICTION character too', () => {
+    const absent = shot({ spec: spec({ uncertaintyDevice: 'ABSENCE' }) });
+    const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.3 };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, real] }), absent, sw({ shots: [absent] }), checkNewCast(empty, sw(), [])));
+    expect(r.params.actors).toEqual([]);
+    expect(r.notes.join('\n')).toMatch(/ABSENCE shot: 2 actor\(s\) of the record removed \(nobody stands in it on this channel\)/);
+    expect(r.params.props).toHaveLength(1);
+  });
+
+  it('draws the light into the set: no tint over the stage, and the same place at night is another set', () => {
+    const night = shot({ spec: spec({ lighting: 'moonlit night over the canal' }) });
+    const p = simpleStaging(night, sw()).params;
+    expect(p.set.tint).toBeUndefined();
+    const chor = staged(stageFromChoreography(scene(), night, sw(), checkNewCast(empty, sw(), [])));
+    expect(chor.params.set.tint).toBeUndefined();
+    // History & Economics tints it.
+    expect(simpleStaging(night, ctx()).params.set.tint).toBeDefined();
+    const v = visualPolicy(sayWhat.profile);
+    const day = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal' }, lighting: 'flat daylight' }) }), null, v);
+    const atNight = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal at night' }, lighting: 'Moonlight on the water.' }) }), null, v);
+    expect(atNight.key).not.toBe(day.key);
+    expect(atNight.key).toBe('set-a-quiet-canal-night');
+    expect(atNight.spec.description).toBe('A quiet canal at night; light: Moonlight on the water');
+    expect(day.spec.description).toBe('A quiet canal; light: flat daylight');
+    // The same place in the same light is one set.
+    expect(setNeedOf(shot({ key: 'SH009', spec: spec({ environment: { subjectKey: null, description: 'A quiet canal, moonlit' }, lighting: 'night' }) }), null, v).key).toBe(atNight.key);
+  });
+
+  it('never paints the presenter from a prompt and never casts it in a story scene', () => {
+    const presenter = { key: 'say-what-presenter', name: 'The presenter', description: 'a retro television presenter', role: 'host', basis: 'FICTION' as const, genericFigure: null, subjectKey: null, costume: 'a yellow hoodie', features: 'a white screen face' };
+    const notes: string[] = [];
+    const req = checkNewCast({ ...empty, characters: [presenter] }, sw(), notes);
+    expect(req.characters.size).toBe(0);
+    expect(notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
+    // In the library (drawn from its master), it still never stands in a story scene.
+    const withPresenter = { ...cast, characters: [...cast.characters, { key: 'say-what-presenter', name: 'The presenter', description: 'the mascot', basis: 'FICTION' as const, nameLabel: false, poses: [] }] };
+    const actor = { ...scene().actors[0]!, id: 'host', character: 'say-what-presenter', subjectKey: null, x: 0.7 };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, actor] }), shot(), sw({ cast: withPresenter }), checkNewCast(empty, sw({ cast: withPresenter }), [])));
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
+    expect(r.notes.join('\n')).toMatch(/presenter removed/);
+    // The art director's plan never lists it either.
+    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(sayWhat.profile) });
+    expect(plan.characters).toEqual([]);
+    expect(plan.notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
+  });
+});
+
+/**
+ * The presenter is the presenter by any name: its cast key, its name and its
+ * aliases however written, and a storyboard subject that is it. It is never
+ * derived, planned, requested, posed, staged or priced in a story scene, on
+ * any channel (whatever its presence).
+ */
+describe("the channel's presenter in the story scenes, by any name", () => {
+  const sayWhat = { ...guide, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
+  const v = visualPolicy(sayWhat.profile);
+  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: sayWhat, ...o });
+  const none: CastIndex = { characters: [], props: [], sets: [] };
+  // A storyboard that made the presenter a subject: once by the key's words, once by its name.
+  const HOST = subject('CS09', { name: 'Say What presenter', kind: 'CHARACTER' });
+  const NAMED = subject('CS10', { name: 'The Say What? presenter', kind: 'CHARACTER' });
+  const hosted = shot({ subjects: [{ subjectKey: 'CS09', detail: detail() }, { subjectKey: 'CS10', detail: detail({ role: 'SECONDARY' }) }, { subjectKey: 'CS01', detail: detail({ role: 'SECONDARY' }) }] });
+  const plain = shot({ subjects: [{ subjectKey: 'CS01', detail: detail() }] });
+  const subjects = [PIETER, CATS, HOST, NAMED];
+  const PRESENTER_KEYS = /say-what|presenter|mascot/;
+  const inputs = (shots: ShotInput[], c: CastIndex = none): RenderInputs => ({ shots, subjects, words, cast: c, guide: { channelId: 'channel', channelSlug: 'say-what', guideId: 'guide', version: 1, content: sayWhat }, storyboard: null, sourced: new Map(), notes: [] }) as unknown as RenderInputs;
+  const libraryPresenter = { key: 'say-what-presenter', name: 'The Say What? presenter', description: 'the mascot, from its master', basis: 'FICTION' as const, nameLabel: false, poses: ['neutral'] };
+  const withPresenter: CastIndex = { ...cast, characters: [libraryPresenter, ...cast.characters] };
+
+  it('derives no character for a storyboard subject that is the presenter, and the estimate does not price one', () => {
+    const plan = checkCastPlan({ period: 'today', characters: [], props: [], sets: [], notes: [] }, { shots: [hosted], subjects, cast: none, visual: v });
+    expect(plan.characters.map((c) => c.key)).toEqual(['pieter-graanhout']);
+    expect(plan.notes).toEqual(expect.arrayContaining([expect.stringMatching(/^the channel's presenter \(subject CS09\) is never cast in a story scene/), expect.stringMatching(/^the channel's presenter \(subject CS10\) is never cast in a story scene/)]));
+    const derived = derivedCastPlan({ shots: [hosted], subjects, cast: none, period: 'today', visual: v });
+    expect(derived.characters.map((c) => c.key)).toEqual(['pieter-graanhout']);
+    expect(derived.notes.join('\n')).toContain("the channel's presenter (subject CS09) is never cast in a story scene");
+
+    // The simple staging (the choreography's fallback): no presenter need, no presenter actor.
+    const staging = simpleStaging(hosted, sw({ cast: none, subjects }));
+    expect(staging.needs.filter((n) => n.kind === 'character').map((n) => n.key)).toEqual(['pieter-graanhout']);
+    expect(staging.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
+    // With the plan too (an old plan that still lists it is not followed).
+    const stale = { ...plan, characters: [...plan.characters, { ...plan.characters[0]!, key: 'the-say-what-presenter', name: 'The Say What? presenter', subjectKey: 'CS10' }] };
+    expect(simpleStaging(hosted, sw({ cast: none, subjects, plan: stale })).needs.some((n) => PRESENTER_KEYS.test(n.key))).toBe(false);
+
+    // The estimate: neither the presenter nor a talk pose of it, the same images as the shot without it.
+    const needs = expectedNeeds(inputs([hosted]));
+    expect(needs.map((n) => `${n.kind}:${n.key}`).filter((k) => PRESENTER_KEYS.test(k))).toEqual([]);
+    expect(needs.filter((n) => n.kind !== 'set').map((n) => `${n.kind}:${n.key}`)).toEqual(['character:pieter-graanhout', 'pose:pieter-graanhout/talk']);
+    const mock = createProviders(ALL_MOCK);
+    expect(estimateRender(inputs([hosted]), mock, 'Test').newImages).toBe(estimateRender(inputs([plain]), mock, 'Test').newImages);
+  });
+
+  it('refuses the presenter under another key or name: requested, planned or posed', () => {
+    const character = { description: 'a host (test)', role: 'host', basis: 'FICTION' as const, genericFigure: null, subjectKey: null, costume: 'a hoodie', features: 'a screen face' };
+    const variants = [
+      { ...character, key: 'the-say-what-presenter', name: 'The Say What? presenter' },
+      { ...character, key: 'host', name: 'the Say What? mascot' },
+      { ...character, key: 'say-what-presenter-2', name: 'Host' },
+      { ...character, key: 'anchor', name: 'Anchor', subjectKey: 'CS09' },
+    ];
+    const notes: string[] = [];
+    const req = checkNewCast({ ...empty, characters: variants }, sw({ subjects }), notes);
+    expect(req.characters.size).toBe(0);
+    expect(notes).toEqual(variants.map((c) => `new character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`));
+
+    const plan = checkCastPlan({ period: 'today', characters: variants.map((c) => ({ ...c, reuse: false })), props: [], sets: [], notes: [] }, { shots: [plain], subjects, cast: none, visual: v });
+    expect(plan.characters.map((c) => c.key)).toEqual(['pieter-graanhout']);
+    expect(plan.notes.filter((n) => n.includes(PRESENTER_NEVER_PAINTED))).toHaveLength(variants.length);
+
+    // A pose of the presenter's library drawing is never painted either.
+    const posed: string[] = [];
+    const poses = checkNewCast({ ...empty, poses: [{ character: 'say-what-presenter', pose: 'shrug', description: 'shrugging' }, { character: 'pieter-graanhout', pose: 'shrug', description: 'shrugging' }] }, sw({ cast: withPresenter }), posed);
+    expect([...poses.poses.keys()]).toEqual(['pieter-graanhout/shrug']);
+    expect(posed).toEqual([`new pose "say-what-presenter/shrug" refused: ${PRESENTER_NEVER_PAINTED}`]);
+  });
+
+  it('never stages it, whatever the presence, and never makes it the guide; the render never shows the AI its library drawing', () => {
+    const everyScene = { ...guide, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, presence: 'every-scene' } }) };
+    const es = (o: Partial<PlanContext> = {}) => ctx({ guide: everyScene, ...o });
+    const renamed = { ...libraryPresenter, key: 'host-of-the-show' };
+    const lib: CastIndex = { ...cast, characters: [libraryPresenter, renamed, ...cast.characters] };
+    const actors = [scene().actors[0]!, { ...scene().actors[0]!, id: 'host', character: 'say-what-presenter', subjectKey: null, x: 0.7 }, { ...scene().actors[0]!, id: 'host2', character: 'host-of-the-show', subjectKey: null, x: 0.85 }];
+    const r = staged(stageFromChoreography(scene({ actors }), shot(), es({ cast: lib }), checkNewCast(empty, es({ cast: lib }), [])));
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
+    expect(r.notes.join('\n')).toMatch(/2 actor\(s\) of the channel's presenter removed/);
+    // A subject that is the presenter, played by any character, is removed too.
+    const bySubject = staged(stageFromChoreography(scene({ actors: [{ ...scene().actors[0]!, subjectKey: 'CS09' }] }), shot(), es({ cast: lib, subjects }), checkNewCast(empty, es({ cast: lib }), [])));
+    expect(bySubject.params.actors.map((a) => a.id)).not.toContain('a1');
+    // The guide (a FICTION character) is never the presenter, even when it comes first in the library.
+    expect(guideOf(es({ cast: lib }), { characters: new Map() })).toBe('pieter-graanhout');
+    // What the render's prompts and checks see of the library: everything but the presenter.
+    expect(storyCast(lib, v).characters.map((c) => c.key)).toEqual(cast.characters.map((c) => c.key));
+    expect(storyCast(cast, visualPolicy(guide.profile))).toBe(cast);
+  });
+});
+
+/**
+ * A picture without a price could pass any ceiling unseen: a render never
+ * counts an unpriced call as $0, and its estimate refuses a channel whose
+ * image model the (real) image provider cannot price, whatever the expected
+ * image count. MOCK pictures cost $0, as before.
+ */
+describe("the channel's image model and the render's ceiling", () => {
+  /** A real image provider with a price for its default model only. */
+  const pricedImage = {
+    info: { kind: 'IMAGE' as const, name: 'priced-image', mock: false, rates: [{ provider: 'priced-image', model: 'priced-model', unit: 'IMAGES' as const, usdPerUnit: 0.004 }] },
+    defaults: { model: 'priced-model' },
+    estimateCostUsd: (r: { width: number; height: number; model?: string }) => ((r.model ?? 'priced-model') === 'priced-model' ? { usd: 0.003, source: 'test price' } : { usd: null, source: 'no price (test)' }),
+  };
+  const withModel = (imageModel: string | null) => ({ ...guide, profile: ChannelProfile.parse({ ...guide.profile, production: { ...guide.profile.production, imageModel } }) });
+  const inputsFor = (content: typeof guide, c: CastIndex) => ({ shots: [shot({ subjects: [{ subjectKey: 'CS01', detail: detail() }] })], subjects: [PIETER, CATS], words, cast: c, guide: { channelId: 'channel', channelSlug: 'he', guideId: 'guide', version: 1, content }, storyboard: null, sourced: new Map(), notes: [] }) as unknown as RenderInputs;
+  const fakeAi = { ai: { info: { kind: 'AI' as const, name: 'fake-ai', mock: false, rates: [{ provider: 'fake-ai', unit: 'INPUT_TOKENS' as const, usdPerUnit: 1e-6 }, { provider: 'fake-ai', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: 5e-6 }] } } };
+  const providersWith = (image: typeof pricedImage) => ({ ...fakeAi, image }) as unknown as Parameters<typeof estimateRender>[1];
+  // Everything the shot needs is in the library: no new picture is expected.
+  const full: CastIndex = { ...cast, sets: [...cast.sets, { key: setNeedOf(shot(), null).key, name: 'Tavern', description: 'a tavern' }] };
+
+  it('never counts a call without a price as $0', () => {
+    expect(withinCeiling(1, null, 5)).toBe(false);
+    expect(withinCeiling(0, null, 5)).toBe(false);
+    expect(withinCeiling(1, 0, 5)).toBe(true);
+    expect(withinCeiling(4.5, 0.5, 5)).toBe(true);
+    expect(withinCeiling(4.5, 0.51, 5)).toBe(false);
+  });
+
+  it("refuses to estimate a render whose channel's image model has no price, even with every picture in the library", () => {
+    const priced = estimateRender(inputsFor(withModel(null), full), providersWith(pricedImage), 'Test');
+    expect(priced.newImages).toBe(0);
+    expect(priced.imagesUsd).toBe(0);
+    expect(priced.totalUsd).not.toBeNull();
+    const own = withModel('unpriced-model');
+    const unpriced = estimateRender(inputsFor(own, full), providersWith(pricedImage), 'Test');
+    expect(unpriced.newImages).toBe(0);
+    expect(unpriced.imagesUsd).toBeNull();
+    expect(unpriced.totalUsd).toBeNull();
+    // The reason names the model, the provider and what it can price.
+    expect(unpricedImageModel({ content: own }, pricedImage)).toBe(
+      "The render cannot be priced: the channel's image model \"unpriced-model\" (its profile's production.imageModel) has no price with the priced-image image provider (priced: priced-model), and a render whose picture spend cannot be bounded is not started",
+    );
+    expect(unpricedImageModel({ content: withModel(null) }, pricedImage)).toBeNull();
+    expect(unpricedImageModel({ content: withModel('priced-model') }, pricedImage)).toBeNull();
+    expect(unpricedImageModel({ content: withModel(null) }, { ...pricedImage, defaults: { model: 'other-default' } })).toMatch(/^The render cannot be priced: the image provider's default model "other-default" has no price/);
+    // MOCK pictures cost $0 whatever the model: nothing changes.
+    const mock = createProviders(ALL_MOCK);
+    expect(unpricedImageModel({ content: own }, mock.image)).toBeNull();
+    expect(estimateRender(inputsFor(own, full), mock, 'Test')).toMatchObject({ imagesUsd: 0, totalUsd: 0 });
   });
 });

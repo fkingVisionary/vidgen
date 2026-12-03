@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { HISTORY_ECONOMICS_CHANNEL, NewChannelProfile, historyEconomicsGuide, scriptStyleProfile, type IdeaBatchView, type IdeaView, type ProjectChannelGuideView, type ProjectDetailView } from '@docengine/core';
-import { createChannel, seedAnimationLibrary } from '@docengine/animation';
+import { createChannel, getEffectiveGuide, renderLookOf, seedAnimationLibrary } from '@docengine/animation';
 import { CHANNEL_GUIDE_EVENTS, resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import { BASE_RUBRICS, ideasPrompt, type GateArtifact } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
-import { ALL_MOCK, createProviders } from '@docengine/providers';
+import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -36,10 +36,10 @@ afterEach(async () => {
   open = [];
 });
 
-async function start() {
+async function start(over: Partial<ProviderSet> = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true' });
   const ai = new FakeStudioAI();
-  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai } });
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai, ...over } });
   const app = await buildApp(c);
   open.push({ app, c });
   const call = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as object }) });
@@ -246,6 +246,59 @@ describe('channel guide versions on a production', () => {
     const heRender = await s.c.judge.rubric(he.id, 'ANIMATION');
     expect(heRender.version).toMatch(/^animation\.1\+guide\.\d+$/);
     expect(heRender.criteria.slice(0, BASE_RUBRICS.ANIMATION.criteria.length)).toEqual(BASE_RUBRICS.ANIMATION.criteria);
+  });
+
+  it('refuses a new channel whose profile names a visual profile the library does not have, or an archived one', async () => {
+    const guide = (visualProfileFamilyId: string | null) => ({ ...historyEconomicsGuide(new Date().toISOString()), profile: { ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, visualProfileFamilyId } } });
+    const create = (visualProfileFamilyId: string | null) => createChannel(db, { slug: 'say-what', name: 'Say What?', niche: null, guide: guide(visualProfileFamilyId) }, 'test');
+    const gone = randomUUID();
+    await expect(create(gone)).rejects.toThrow(gone);
+    const archived = await db.visualProfileFamily.create({ data: { name: 'Retired look', archivedAt: new Date() } });
+    await expect(create(archived.id)).rejects.toThrow(/"Retired look" is archived/);
+    expect(await db.channel.findUnique({ where: { slug: 'say-what' } })).toBeNull();
+    const drawn = await db.visualProfileFamily.create({ data: { name: 'Drawn look' } });
+    expect((await create(drawn.id)).content.profile.visual.visualProfileFamilyId).toBe(drawn.id);
+  });
+
+  it('refuses a profile whose image model the (real) image provider has no price for; MOCK pictures take any', async () => {
+    const mock = createProviders(ALL_MOCK).image;
+    const priced = {
+      ...mock,
+      info: { kind: 'IMAGE' as const, name: 'priced-image', mock: false, rates: [{ provider: 'priced-image', model: 'priced-model', unit: 'IMAGES' as const, usdPerUnit: 0.004 }] },
+      defaults: { model: 'priced-model' },
+      estimateCostUsd: (r: { width: number; height: number; model?: string }) => ((r.model ?? 'priced-model') === 'priced-model' ? { usd: 0.003, source: 'test price' } : { usd: null, source: 'no price (test)' }),
+      check: async () => ({ ok: true, detail: 'test' }),
+    };
+    const s = await start({ image: priced });
+    await sayWhat();
+    const withModel = (imageModel: string | null) => ({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, imageModel } });
+    const refused = await s.call('PUT', '/api/channels/say-what/profile', { profile: withModel('unpriced-model') });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().message).toBe('The image model "unpriced-model" has no price with the priced-image image provider (priced: priced-model): the channel\'s renders could not keep their ceiling. Name a priced model, or none (the provider\'s default)');
+    expect((await s.call('PUT', '/api/channels/say-what/profile', { profile: withModel('priced-model') })).json()).toMatchObject({ changed: true });
+    expect((await s.call('PUT', '/api/channels/say-what/profile', { profile: withModel(null) })).json()).toMatchObject({ changed: true });
+    // MOCK pictures cost $0 whatever the model.
+    const m = await start();
+    expect((await m.call('PUT', '/api/channels/say-what/profile', { profile: withModel('unpriced-model') })).json()).toMatchObject({ changed: true });
+  });
+
+  it("switches the captions burned into the picture off through the channel's profile, for the renders of its new version", async () => {
+    const s = await start();
+    await sayWhat();
+    const before = await getEffectiveGuide(db, 'say-what');
+    expect(renderLookOf(before.content).captions).toBe('subtitle');
+    const off = { ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, burnInCaptions: false } };
+    const r = await s.call('PUT', '/api/channels/say-what/profile', { profile: off });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ changed: true });
+    const after = await getEffectiveGuide(db, 'say-what');
+    expect(after.version).toBe(before.version + 1);
+    expect(after.content.profile.visual.burnInCaptions).toBe(false);
+    // What the render of a project pinned to the new version draws: no captions, the same render style.
+    expect(renderLookOf(after.content)).toEqual({ style: renderLookOf(before.content).style, captions: null });
+    // Only a boolean.
+    const bad = await s.call('PUT', '/api/channels/say-what/profile', { profile: { ...off, visual: { ...off.visual, burnInCaptions: 'off' } } });
+    expect(bad.statusCode).toBe(400);
   });
 
   it("records a guide that cannot be read as an escalation, and never judges as if the channel had no guide", async () => {

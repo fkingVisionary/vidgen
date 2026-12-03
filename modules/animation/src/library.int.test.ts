@@ -1,16 +1,18 @@
 import { readFile } from 'node:fs/promises';
-import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, HISTORY_ECONOMICS_SEED_RULES, type CastQaVision } from '@docengine/core';
+import { ChannelProfile, HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, HISTORY_ECONOMICS_SEED_RULES, type CastQaVision } from '@docengine/core';
 import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, type AIProvider, type ImageRequest, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { CastLibrary } from './cast/service.ts';
+import { CastLibrary, CastPresenterError, CastUnpricedError } from './cast/service.ts';
 import { CastRejectedError } from './cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES, seedAnimationLibrary } from './channel/seed.ts';
-import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel } from './channel/service.ts';
+import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel, type EffectiveGuide } from './channel/service.ts';
 import { planMusicCues } from './music/cues.ts';
 import { eligibleTracks, importTrack, tagTrack } from './music/library.ts';
+import { PRESENTER_NEVER_PAINTED } from './visual-policy.ts';
 
 /**
  * The library layer against a real database with the MOCK image provider and
@@ -364,5 +366,85 @@ describe('Revision 2: style anchors, asset QA, approved-only reuse', () => {
     const cast = await CastLibrary.forChannel({ db, providers: set, budget: async () => false }, HISTORY_ECONOMICS_CHANNEL.slug);
     await expect(cast.ensureProp({ key: 'bulb', name: 'Bulb', description: 'a bulb' })).rejects.toThrow(/ceiling/);
     expect(requests).toHaveLength(0);
+  });
+});
+
+/**
+ * The last line of defence for the presenter (SW-006): whatever reaches the
+ * cast library, it never paints the channel's presenter (by its key, its
+ * name or an alias) nor a pose of it, and nothing is spent or stored.
+ */
+describe("the channel's presenter in the cast library", () => {
+  it('is never painted, by key or by name, nor posed; anyone else is painted as before', async () => {
+    const { channelId } = await seedAnimationLibrary(db);
+    const { set, requests } = providers();
+    const he = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    // A guide version of this channel whose profile has a presenter.
+    const withPresenter: EffectiveGuide = { ...he, content: { ...he.content, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) } };
+    const cast = await CastLibrary.forChannel({ db, providers: set, guide: withPresenter }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const host = { key: 'say-what-presenter', name: 'Host', description: 'a retro television presenter', role: 'host', basis: 'FICTION' as const, costume: 'a yellow hoodie', features: 'a white screen for a face' };
+
+    await expect(cast.ensureCharacter(host)).rejects.toBeInstanceOf(CastPresenterError);
+    await expect(cast.ensureCharacter({ ...host, key: 'host', name: 'The Say What? presenter' })).rejects.toThrow(PRESENTER_NEVER_PAINTED);
+    await expect(cast.ensureCharacter({ ...host, key: 'the-say-what-mascot' }, { force: true })).rejects.toBeInstanceOf(CastPresenterError);
+    expect(requests).toHaveLength(0);
+    expect(await db.castCharacter.count({ where: { channelId } })).toBe(0);
+
+    // A drawing already under its key (a look-alike painted before, or its master): no pose of it is painted.
+    const drawn = await (await CastLibrary.forChannel({ db, providers: set }, HISTORY_ECONOMICS_CHANNEL.slug)).ensureCharacter(host);
+    const painted = requests.length;
+    await expect(cast.ensurePose(drawn.item.id, 'shrug')).rejects.toBeInstanceOf(CastPresenterError);
+    expect(requests).toHaveLength(painted);
+    expect(await db.castPose.count({ where: { characterId: drawn.item.id } })).toBe(0);
+
+    expect((await cast.ensureCharacter(PIETER)).created).toBe(true);
+    expect(requests).toHaveLength(painted + 1);
+  });
+});
+
+/**
+ * The channel's image model (its profile's production.imageModel) is the
+ * model every picture is asked for. A real image provider that has no price
+ * for it paints nothing: a call without a price could pass any ceiling
+ * unseen (the ledger would book it at $0). MOCK pictures are unchanged.
+ */
+describe("the channel's image model in the cast library", () => {
+  it('asks every picture of the model; a real provider without a price for it is never called', async () => {
+    const { channelId } = await seedAnimationLibrary(db);
+    const he = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    const withModel = (imageModel: string | null): EffectiveGuide => ({ ...he, content: { ...he.content, profile: ChannelProfile.parse({ ...he.content.profile, production: { ...he.content.profile.production, imageModel } }) } });
+
+    // MOCK pictures: the request names the channel's model, priced at $0 as before.
+    const { set, requests } = providers();
+    const asked: (number | null)[] = [];
+    const lib = await CastLibrary.forChannel({ db, providers: set, guide: withModel('channel-image-model'), budget: async (_slot, usd) => (asked.push(usd), true) }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const made = await lib.ensureCharacter(PIETER);
+    expect(made.created).toBe(true);
+    expect(requests.map((r) => r.model)).toEqual(['channel-image-model']);
+    expect(asked).toEqual([0]);
+
+    // A real image provider with a price for its default model only.
+    let painted = 0;
+    const real = {
+      ...set.image,
+      info: { kind: 'IMAGE' as const, name: 'priced-image', mock: false, rates: [{ provider: 'priced-image', model: 'priced-model', unit: 'IMAGES' as const, usdPerUnit: 0.004 }] },
+      defaults: { model: 'priced-model' },
+      estimateCostUsd: (r: { width: number; height: number; model?: string }) => ((r.model ?? 'priced-model') === 'priced-model' ? { usd: 0.003, source: 'test price' } : { usd: null, source: 'no price (test)' }),
+      generate: async () => {
+        painted++;
+        throw new Error('never called in this test');
+      },
+    };
+    const calls = await db.providerCall.count({ where: { kind: 'IMAGE' } });
+    const unpriced = await CastLibrary.forChannel({ db, providers: { ...set, image: real }, guide: withModel('unpriced-model'), budget: async () => true }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const other = { ...PIETER, key: 'jan', name: 'Jan Steen' };
+    await expect(unpriced.ensureCharacter(other)).rejects.toBeInstanceOf(CastUnpricedError);
+    await expect(unpriced.ensureCharacter(other)).rejects.toThrow(/the image model "unpriced-model" has no price \(no price \(test\)\)/);
+    // Outside a job too (no budget hook): fail closed.
+    const bare = await CastLibrary.forChannel({ db, providers: { ...set, image: real }, guide: withModel('unpriced-model') }, HISTORY_ECONOMICS_CHANNEL.slug);
+    await expect(bare.ensureCharacter(other)).rejects.toBeInstanceOf(CastUnpricedError);
+    expect(painted).toBe(0);
+    expect(await db.providerCall.count({ where: { kind: 'IMAGE' } })).toBe(calls);
+    expect(await db.castCharacter.count({ where: { channelId, key: 'jan' } })).toBe(0);
   });
 });

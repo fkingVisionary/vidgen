@@ -3,15 +3,18 @@ import {
   shotKey as makeShotKey,
   type CostAlternative,
   type CutReason,
+  type ProductionMethod,
   type StoryboardDecisionKind,
   type StoryboardEditOp,
   type VersionChanges,
+  type VisualTreatment,
 } from '@docengine/core';
 import { nextKey, type DraftShot, type PlannedBeat, type PlannedShot, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { subjectBasis } from './continuity.ts';
 import { canonical } from './hash.ts';
 import { claimAllowed } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
+import { drawnInstead, excludedTreatment } from './route.ts';
 import { shotContext } from './rules.ts';
 import { rangeOf, timeStoryboard } from './timing.ts';
 
@@ -88,12 +91,18 @@ export function applyEdits(base: StoryboardDraft, ops: readonly StoryboardEditOp
   const knownClaims = (keys: readonly string[]) => {
     for (const k of keys) if (!scope.claimSet.has(k)) throw new EditError(`${k} is not a claim of the approved evidence`);
   };
+  // A look that never uses archival material (archival NEVER) is never given any: not a treatment only archival sourcing makes, nor archival sourcing.
+  const drawnOnly = (treatment: VisualTreatment | null | undefined, method: ProductionMethod | null | undefined) => {
+    if (treatment && excludedTreatment(treatment, facts.profile.effective)) throw new EditError(`${treatment} is archival material, which this storyboard's visual profile never uses: choose a drawn or generated treatment (${drawnInstead(treatment)})`);
+    if (method === 'ARCHIVAL_SOURCING' && facts.profile.effective.archival === 'NEVER') throw new EditError("Archival sourcing is never used by this storyboard's visual profile: leave the method to the router, or choose another");
+  };
 
   for (const op of ops) {
     switch (op.op) {
       case 'updateShot': {
         const s = shot(op.shotKey);
         const { treatment, method, infoClass, subjects, claims, ...spec } = op.patch;
+        drawnOnly(treatment, method);
         if (treatment && treatment !== s.treatment) {
           s.treatment = treatment;
           s.method = null;
@@ -129,6 +138,7 @@ export function applyEdits(base: StoryboardDraft, ops: readonly StoryboardEditOp
       }
       case 'setTreatment': {
         const s = shot(op.shotKey);
+        drawnOnly(op.treatment, op.method);
         if (op.method && !TREATMENT_METHODS[op.treatment].includes(op.method)) throw new EditError(`${op.method} cannot make ${op.treatment}`);
         s.treatment = op.treatment;
         s.method = op.method ?? null;
