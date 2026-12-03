@@ -185,9 +185,11 @@ export interface AutopilotStateView {
   reason: string | null;
   /**
    * The per-video budget: recorded spend and the cap that applies — the channel's (its profile's production
-   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD).
+   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD). When the channel's
+   * configuration cannot be read there is no cap to show (capUsd null) and capError says why: nothing paid
+   * starts until it is fixed.
    */
-  budget: { spentUsd: number; capUsd: number; capSource?: 'channel' | 'platform' };
+  budget: { spentUsd: number; capUsd: number | null; capSource?: 'channel' | 'platform'; capError?: string };
 }
 
 export interface JudgePanelView {

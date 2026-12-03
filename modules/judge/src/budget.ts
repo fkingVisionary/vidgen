@@ -104,6 +104,16 @@ export function budgetCheck(spentUsd: number, estimateUsd: number | null, capUsd
   return { ok: true, spentUsd, estimateUsd, remainingUsd };
 }
 
+/**
+ * The most a render is given (its maxCostUsd): what it may spend (the cap per render, the budget left) in whole
+ * cents rounded down, so a fractional cap is never passed, and never under its estimate (checked to fit already:
+ * an estimate between the rounded cents and the cap is given as it is).
+ */
+export function renderMaxCostUsd(allowedUsd: number, estimateUsd: number): number {
+  const cents = Math.floor(Math.max(0, usdToMicros(allowedUsd)) / 10_000) / 100;
+  return Math.max(cents, microsToUsd(usdToMicros(Math.max(0, estimateUsd))));
+}
+
 /** How many times the autopilot sends one gate's artifact back before it escalates (the narration: new takes once). */
 export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH: 2, STORY_SELECTION: 2, STORY: 2, SCRIPT: 2, VOICE: 1, STORYBOARD: 2, ANIMATION: 1 };
 

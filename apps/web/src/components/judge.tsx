@@ -50,8 +50,17 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
       </p>
       {a.state !== 'OFF' && (
         <p className="mt-1 text-xs text-stone-600" data-autopilot-state={a.state}>
-          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`} Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
-          {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
+          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`}{' '}
+          {a.budget.capUsd === null ? (
+            <span className="text-amber-800" data-budget-error>
+              Budget: {formatUsd(a.budget.spentUsd)} spent, no cap can be read. {a.budget.capError ?? "The channel's configuration cannot be read: nothing paid starts until it is fixed."}
+            </span>
+          ) : (
+            <>
+              Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
+              {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
+            </>
+          )}
         </p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">

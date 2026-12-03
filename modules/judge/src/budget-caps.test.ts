@@ -1,6 +1,6 @@
 import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, type AnimationEstimateView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ANIMATION_CAP_NAMES, VIDEO_CAP_NAMES, budgetCheck, capsFor, withRenderCap } from './budget.ts';
+import { ANIMATION_CAP_NAMES, VIDEO_CAP_NAMES, budgetCheck, capsFor, renderMaxCostUsd, withRenderCap } from './budget.ts';
 
 /**
  * Per-channel caps (Stage 2B): a channel's profile may set a lower cap per
@@ -56,5 +56,23 @@ describe('withRenderCap', () => {
     expect(withRenderCap(estimate, { animationUsd: 0.5, animation: 'channel' })).toMatchObject({ ceilingUsd: 0.5, blocked: "The estimate ($0.80) is above the channel's cap per render ($0.5, set by its profile)" });
     // A reason the stage already gave is kept, first.
     expect(withRenderCap({ ...estimate, blocked: 'Storyboard v1 is draft' }, { animationUsd: 0.5, animation: 'channel' }).blocked).toBe("Storyboard v1 is draft; The estimate ($0.80) is above the channel's cap per render ($0.5, set by its profile)");
+  });
+});
+
+describe('renderMaxCostUsd', () => {
+  it('gives a render what it may spend in whole cents, rounded down: a fractional cap is never passed', () => {
+    expect(renderMaxCostUsd(0.555, 0.4)).toBe(0.55);
+    expect(renderMaxCostUsd(0.559999, 0.4)).toBe(0.55);
+    expect(renderMaxCostUsd(3, 0.8)).toBe(3);
+    // Binary fractions: 0.29 × 100 is 28.999…, still 29 cents.
+    expect(renderMaxCostUsd(0.29, 0.1)).toBe(0.29);
+    expect(renderMaxCostUsd(1.15, 0.1)).toBe(1.15);
+  });
+
+  it('never gives less than the estimate (which fits: it was checked), nor rounds a little allowance up to a cent', () => {
+    expect(renderMaxCostUsd(0.555, 0.553)).toBe(0.553);
+    expect(renderMaxCostUsd(0.555, 0.555)).toBe(0.555);
+    expect(renderMaxCostUsd(0.004, 0)).toBe(0);
+    expect(renderMaxCostUsd(0.004, 0.003)).toBe(0.003);
   });
 });

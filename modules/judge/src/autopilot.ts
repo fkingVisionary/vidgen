@@ -19,7 +19,7 @@ import type { StoryboardService } from '@docengine/storyboard';
 import { familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError } from '@docengine/channel';
-import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, projectCaps, sendBackAllowed, spentUsd, stepEstimateUsd, type PaidStep, type ProjectCaps } from './budget.ts';
+import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type PaidStep, type ProjectCaps } from './budget.ts';
 import { JudgeUnavailableError, type Judge } from './judge.ts';
 
 /**
@@ -149,6 +149,10 @@ interface Ctx {
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** Why nothing paid starts on a project whose channel configuration cannot be read (a clause: "…, but <reason>"). */
+const unreadableConfig = (problem: string) => `the channel's configuration cannot be read (${problem}): nothing paid starts until the project's channel guide is fixed`;
+const sentence = (clause: string) => clause.charAt(0).toUpperCase() + clause.slice(1);
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export class Autopilot {
@@ -473,9 +477,9 @@ export class Autopilot {
     }
     const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the animated render');
     const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the animated render');
-    const maxCostUsd = Math.max(estimate.totalUsd ?? 0, Math.min(ceiling.usd, check.remainingUsd));
+    const maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     return this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
-      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR);
+      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
       return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
     });
   }
@@ -608,12 +612,12 @@ export class Autopilot {
     try {
       const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again');
       const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the render again');
-      maxCostUsd = Math.max(estimate.totalUsd ?? 0, Math.min(ceiling.usd, check.remainingUsd));
+      maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     } catch (err) {
       if (err instanceof BudgetRefused) return false;
       throw err;
     }
-    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR, { fixes: byShot });
+    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
     await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
     return false;
   }
@@ -650,15 +654,18 @@ export class Autopilot {
 
   // ── Budget, bounds and the activity log ───────────────────────────────────
 
-  /** The project's caps: its channel's within the platform's (one that cannot be read is an escalation and BudgetRefused: nothing paid starts on a budget nobody can read). */
+  /**
+   * The project's caps: its channel's within the platform's. A channel configuration that cannot be read is its own
+   * escalation (not a cost overrun) and BudgetRefused: nothing paid starts on a budget nobody can read.
+   */
   private async caps(ctx: Ctx): Promise<ProjectCaps> {
     const { db, config } = this.deps;
     try {
       return await projectCaps(db, ctx.project.id, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd });
     } catch (err) {
       if (!(err instanceof ChannelConfigError)) throw err;
-      const reason = `the channel's budget cannot be read (${err.message}): fix the project's channel guide`;
-      await this.escalate(ctx, null, `Cost overrun: ${reason}`, `caps:${ctx.project.status}:${ctx.project.phaseSeq}`);
+      const reason = unreadableConfig(err.message);
+      await this.escalate(ctx, null, sentence(reason), `config:${ctx.project.status}:${ctx.project.phaseSeq}`);
       throw new BudgetRefused(reason);
     }
   }
@@ -728,12 +735,13 @@ export class Autopilot {
   async state(projectId: string): Promise<AutopilotStateView> {
     const { db, config } = this.deps;
     const ctx = await this.context(projectId);
-    // The cap shown is the one that applies (the channel's when lower); one that cannot be read shows the platform's.
+    // The cap shown is the one that applies (the channel's when lower); one that cannot be read shows why, and no cap.
     const caps = await projectCaps(db, projectId, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd }).catch((err: unknown) => {
-      if (err instanceof ChannelConfigError) return null;
+      if (err instanceof ChannelConfigError) return err;
       throw err;
     });
-    const budget = { spentUsd: await spentUsd(db, projectId), capUsd: caps?.videoUsd ?? config.capUsd, capSource: caps?.video ?? 'platform' } as const;
+    const spent = await spentUsd(db, projectId);
+    const budget: AutopilotStateView['budget'] = caps instanceof ChannelConfigError ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) } : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
     const base = { level: ctx?.level ?? 'L0', enabled: this.enabled, budget } as const;
     if (!ctx || effectiveLevel(ctx.level) === 'L0') return { ...base, state: 'OFF', stage: null, reason: null };
     const { project } = ctx;
