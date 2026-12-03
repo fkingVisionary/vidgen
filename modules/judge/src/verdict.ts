@@ -13,11 +13,18 @@ export interface GateFacts {
   gate: JudgeGate;
   /** The stage's own quality gate (dossier, pack, architecture, script). */
   qualityPassed?: boolean | null;
-  failedChecks?: { label: string; detail: string }[];
+  /** The failing checks of that quality gate (`id`: the check's, when its report names one). */
+  failedChecks?: { id?: string; label: string; detail: string }[];
   /** STORY_SELECTION: selected units (not rejected), and the selection rule's problem with that count. */
   selectionProblem?: string | null;
   /** SCRIPT: sections a person rejected. */
   rejectedSections?: number[];
+  /**
+   * SCRIPT: the fact checker's open critical issues as the version stands now, one kind each:
+   * OPEN_CRITICAL_FACT_ISSUE (its words are still spoken, or it is on no block) or FACT_RECHECK_REQUIRED (the
+   * narration changed since and waits for a fact check). Absent when the version's record cannot be read.
+   */
+  factFindings?: string[];
   /** VOICE: the run's live QA. */
   voiceFindings?: VoiceQaFinding[];
   /** STORYBOARD: the version's live QA, how far its narration is approved, and each shot's beat. */

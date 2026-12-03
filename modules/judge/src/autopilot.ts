@@ -20,8 +20,9 @@ import type { StoryboardService } from '@docengine/storyboard';
 import { familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
-import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, packagingEstimateUsd, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
+import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { JudgeUnavailableError, type Judge } from './judge.ts';
+import type { GateFacts } from './verdict.ts';
 
 /**
  * The L1 autopilot (STUDIO_PLAN §3–§4). For a project whose channel is at
@@ -33,7 +34,9 @@ import { JudgeUnavailableError, type Judge } from './judge.ts';
  *   the artifact under review and acts on the verdict: PASS → the gate's
  *   approval, recorded as "judge" with the judgement's summary as notes;
  *   SEND_BACK → the stage's own revision path with the fixes as the brief
- *   (at most SEND_BACK_LIMITS per gate per cycle, then it escalates);
+ *   (a script that lacks only the fact checker's verdict: a fact check of
+ *   it as it stands), at most SEND_BACK_LIMITS per gate per cycle, then it
+ *   escalates;
  *   ESCALATE → nothing, the Judge's reasons on the activity log for the
  *   person;
  * - after an approval, it starts the next stage: story mining, the script,
@@ -121,6 +124,29 @@ export function briefOf(fixes: readonly JudgeFix[], summary: string, max = 5000)
   const lines = fixes.map((f, i) => `${i + 1}. ${f.instruction}${f.target ? ` (${f.target})` : ''}`);
   const brief = lines.length ? `The Judge sent this back. Fix:\n${lines.join('\n')}` : `The Judge sent this back: ${summary}`;
   return brief.slice(0, max);
+}
+
+/** The checks a fact check of a script version as it stands can settle: the fact checker's answer, and its critical issues on narration changed since. */
+const FACT_CHECK_SETTLES: readonly string[] = ['fact_checked', 'fact_check'];
+
+/** How a script sent back is revised (the autopilot's activity records which). */
+export type ScriptRevisionPath = 'FACT_CHECK' | 'REVISION';
+
+/**
+ * How the autopilot sends a script back: a fact check of the version as it stands (the fact checker's call alone)
+ * when all it fails is the fact checker's — it did not answer (fact_checked), or the narration changed after its
+ * critical issues and waits to be checked again (fact_check, every open issue FACT_RECHECK_REQUIRED); a revision
+ * (reviseScript) for anything else: the Judge's own fixes on a version that passed its checks, a rejected section,
+ * any other failing check, a critical issue whose words are still spoken, or a record that cannot tell.
+ */
+export function scriptRevisionPath(facts: GateFacts): ScriptRevisionPath {
+  const failing = facts.failedChecks ?? [];
+  if (facts.qualityPassed !== false || !failing.length || (facts.rejectedSections ?? []).length) return 'REVISION';
+  if (failing.some((c) => c.id === undefined || !FACT_CHECK_SETTLES.includes(c.id))) return 'REVISION';
+  const findings = facts.factFindings;
+  if (findings === undefined || findings.some((kind) => kind !== 'FACT_RECHECK_REQUIRED')) return 'REVISION';
+  if (failing.some((c) => c.id === 'fact_check') && !findings.length) return 'REVISION';
+  return 'FACT_CHECK';
 }
 
 /** Section numbers a script fix names ("3", "section 3", "§3"). */
@@ -342,8 +368,8 @@ export class Autopilot {
       return false;
     }
     try {
-      await this.sendBack(ctx, gate, artifact, j, fixes);
-      await this.record(ctx, 'SENT_BACK', gate, j.id, `Judge sent ${artifact.label} back (${used + 1} of ${limit}): ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
+      const how = await this.sendBack(ctx, gate, artifact, j, fixes);
+      await this.record(ctx, 'SENT_BACK', gate, j.id, `Judge sent ${artifact.label} back (${used + 1} of ${limit})${how ? ` for ${how.what}` : ''}: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length, ...(how ? { revision: how.path } : {}) });
       return false;
     } catch (err) {
       const message = err instanceof BudgetRefused ? err.message : err instanceof DomainError || err instanceof TransitionError ? `it could not be sent back: ${err.message}` : null;
@@ -371,8 +397,8 @@ export class Autopilot {
     return true;
   }
 
-  /** The stage's own revision path, with the fixes as its brief. */
-  private async sendBack(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, fixes: readonly JudgeFix[]): Promise<void> {
+  /** The stage's own revision path, with the fixes as its brief (a script's: which path it took, and what was asked for). */
+  private async sendBack(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, fixes: readonly JudgeFix[]): Promise<{ path: ScriptRevisionPath; what: string } | null> {
     const { projects, db, voice, storyboards } = this.deps;
     const { project } = ctx;
     const step = REVISION_STEP[gate];
@@ -383,17 +409,23 @@ export class Autopilot {
       case 'STORY_SELECTION':
         await this.budget(ctx, step, await stepEstimateUsd(db, project.id, step), 'another story-mining pass');
         await projects.restartPhase(project.id, 'STORY_MINING', { notes: brief }, AUTOPILOT_ACTOR, `The Judge sent the story selection back: ${short(brief, 200)}`);
-        return;
+        return null;
       case 'STORY':
         await this.budget(ctx, step, await stepEstimateUsd(db, project.id, step), 'the architecture revision');
         await projects.reviseArchitecture(project.id, { baseVersion: version, brief, aspects: [] }, AUTOPILOT_ACTOR);
-        return;
+        return null;
       case 'SCRIPT': {
+        // All it lacks is the fact checker's verdict on it as it stands: that check alone, priced as one.
+        if (scriptRevisionPath(artifact.facts) === 'FACT_CHECK') {
+          await this.budget(ctx, 'FACT_CHECK', await factCheckEstimateUsd(db, project.id), 'a fact check of the script');
+          await projects.factCheckScript(project.id, { baseVersion: version }, AUTOPILOT_ACTOR);
+          return { path: 'FACT_CHECK', what: `a fact check of v${version} as it stands` };
+        }
         const known = (await db.scene.findMany({ where: { scriptId: artifact.id, sequenceNumber: { not: null } }, select: { sequenceNumber: true } })).map((s) => s.sequenceNumber!);
         const sections = sectionsOf(fixes).filter((n) => known.includes(n));
         await this.budget(ctx, step, await stepEstimateUsd(db, project.id, step), 'the script revision');
         await projects.reviseScript(project.id, { baseVersion: version, sections, brief }, AUTOPILOT_ACTOR);
-        return;
+        return { path: 'REVISION', what: sections.length ? `a rewrite of section${sections.length > 1 ? 's' : ''} ${sections.join(', ')}` : 'a revision of the whole script' };
       }
       case 'VOICE': {
         const numbers = chunksOf(fixes);
@@ -402,7 +434,7 @@ export class Autopilot {
         await this.budget(ctx, step, await this.takesEstimateUsd(artifact.runId!, chunks.length), `new takes of ${chunks.length} chunk(s)`);
         await voice.regenerate(artifact.runId!, { chunkIds: chunks.map((c) => c.id), confirm: true, note: brief.slice(0, 1000) }, AUTOPILOT_ACTOR);
         await this.record(ctx, 'REGENERATED', gate, j.id, `Autopilot asked for new takes of chunk(s) ${numbers.join(', ')} of ${artifact.label}`);
-        return;
+        return null;
       }
       case 'STORYBOARD': {
         const named = beatsOf(fixes, artifact.facts.beatOfShot ?? {}, artifact.beatKeys ?? []);
@@ -410,7 +442,7 @@ export class Autopilot {
         if (!beatKeys.length) throw new DomainError('the storyboard has no beat to re-plan', 409, 'CONFLICT');
         await this.budget(ctx, step, await stepEstimateUsd(db, project.id, step), 'the storyboard re-plan');
         await storyboards.regenerateBeats(artifact.id, { beatKeys, instructions: brief.slice(0, 2000), expectedVersion: version, confirm: true }, AUTOPILOT_ACTOR);
-        return;
+        return null;
       }
       default:
         throw new DomainError(`${JUDGE_GATE_LABELS[gate]} is a person's gate`, 409, 'CONFLICT');

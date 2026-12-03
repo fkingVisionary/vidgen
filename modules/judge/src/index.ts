@@ -16,6 +16,8 @@ export {
   VIDEO_CAP_NAMES,
   budgetCheck,
   capsFor,
+  factCheckEstimateUsd,
+  lastFactCheckSpendUsd,
   lastJobSpendUsd,
   packagingBudget,
   packagingEstimateUsd,
@@ -47,9 +49,11 @@ export {
   briefOf,
   chunksOf,
   effectiveLevel,
+  scriptRevisionPath,
   sectionsOf,
   type AutopilotConfig,
   type AutopilotDeps,
+  type ScriptRevisionPath,
 } from './autopilot.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';

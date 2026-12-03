@@ -434,23 +434,7 @@ function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions)
   }
 
   // Fact checker's critical issues on a block (this version's own, and those it carries from the version before it).
-  // Only a change to the block's narration can settle one (a delivery or a visual edit leaves the faulty words as they
-  // were), and the changed narration must be fact-checked again. An issue recorded before the checked text was kept
-  // cannot tell what changed: an edited block then needs the fact check again too. An issue on a ref that names no
-  // block of the version (a section, a key the checker got wrong) cannot be settled by an edit: it blocks until a new
-  // version's fact check (all fail closed).
-  for (const i of opts.factIssues ?? []) {
-    if (!openCritical(i)) continue;
-    const found = `the fact checker found "${i.note}"${i.carriedFrom ? ` in v${i.carriedFrom}` : ''}`;
-    const b = blocks.find((x) => x.key === i.ref);
-    if (!b) {
-      out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: i.ref, detail: `${i.ref}: ${found}, on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with` });
-      continue;
-    }
-    const rewritten = i.checkedText !== undefined ? spokenText(b.text) !== spokenText(i.checkedText) : b.editedAt !== null;
-    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: ${found} and it is not fixed; change the block's narration or rewrite its section` });
-    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after ${found}; run a fact check of this version before approval` });
-  }
+  out.push(...factIssueFindings(blocks, opts.factIssues ?? []));
 
   // The script quality rules, then (over the maximum) where to cut.
   const craft = craftFindings(draft, scope, timing, { previous: opts.previous });
@@ -463,6 +447,31 @@ function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions)
   editorialFindings(draft, scope, out);
   const plan = trimPlan(draft, timing, out, protectedBlocks(draft, scope, craft.refrains, opts.kept), scope);
   if (plan) out.push({ kind: 'RUNTIME_PLAN', ref: null, detail: `Over the ${clock(plan.maxSec)} maximum by ${clock(plan.overMaxSec)}: cut or compress first ${plan.candidates.slice(0, 8).map((c) => `${c.ref} (${c.reasons.join(', ')})`).join('; ') || '(no obvious candidate)'}` });
+  return out;
+}
+
+/**
+ * The fact checker's open critical issues on a version's blocks (its own and those it carries: `factIssuesOf`). Only a
+ * change to the block's narration can settle one (a delivery or a visual edit leaves the faulty words as they were),
+ * and the changed narration must be fact-checked again (FACT_RECHECK_REQUIRED). An issue recorded before the checked
+ * text was kept cannot tell what changed: an edited block then needs the fact check again too. An issue on a ref that
+ * names no block of the version (a section, a key the checker got wrong) cannot be settled by an edit: it blocks until
+ * a new version's fact check (all fail closed). OPEN_CRITICAL_FACT_ISSUE: the words are still spoken, or no block.
+ */
+export function factIssueFindings(blocks: readonly Pick<DraftBlock, 'key' | 'text' | 'editedAt'>[], issues: readonly ScriptIssue[]): ScriptFinding[] {
+  const out: ScriptFinding[] = [];
+  for (const i of issues) {
+    if (!openCritical(i)) continue;
+    const found = `the fact checker found "${i.note}"${i.carriedFrom ? ` in v${i.carriedFrom}` : ''}`;
+    const b = blocks.find((x) => x.key === i.ref);
+    if (!b) {
+      out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: i.ref, detail: `${i.ref}: ${found}, on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with` });
+      continue;
+    }
+    const rewritten = i.checkedText !== undefined ? spokenText(b.text) !== spokenText(i.checkedText) : b.editedAt !== null;
+    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: ${found} and it is not fixed; change the block's narration or rewrite its section` });
+    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after ${found}; run a fact check of this version before approval` });
+  }
   return out;
 }
 
