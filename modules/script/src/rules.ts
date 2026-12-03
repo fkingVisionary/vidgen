@@ -161,10 +161,61 @@ export const blockingCount = (fs: readonly ScriptFinding[]) => fs.filter(isBlock
 export { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN };
 /** Thoughts and feelings in either tense: where fiction devices are forbidden, none may be invented. */
 const INNER_VERBS = new Set([...MENTAL_VERBS, ...'thought believed wondered feared hoped felt realised realized regretted worried dreamed dreamt imagined panicked despaired suspected'.split(' ')]);
-/** Words that put a thought on the record: the person's own words, as the sources keep them. */
-const ON_RECORD = /\b(?:wrote|write|writes|said|says|told|recalled|admitted|testified|confessed|complained|in (?:his|her|their) (?:own )?(?:words|letters?|diary|diaries|memoirs?|journal))\b/i;
+/** Kinds of source a sentence can name as the one that keeps a thought on the record. */
+const SOURCES = 'records?|letters?|diary|diaries|journals?|memoirs?|accounts?|testimony|archives?|documents?|sources?|chronicles?|registers?|ledgers?|petitions?|minutes|evidence';
+/**
+ * Words that put a thought on the record, in the sentence that gives it: the person's own words as the sources keep
+ * them ("wrote", "told", "in a letter"), a source as the subject ("the records show", "a letter from that winter
+ * shows", "the records say"), or "according to".
+ */
+const ON_RECORD = new RegExp(
+  "\\b(?:wrote|write|writes|said|say|says|told|recalled|admitted|testified|confessed|complained|according to|in (?:a|an|one|his|her|their|that|this|the) (?:own )?(?:words|letters?|diary|diaries|memoirs?|journals?))\\b" +
+    `|\\b(?:${SOURCES})\\b(?:\\s+[\\p{L}\\p{N}'’-]+){0,4}?\\s+(?:show|shows|showed|shown|say|says|said|reveal|reveals|revealed|suggest|suggests|suggested|record|records|recorded|describe|describes|described|tell|tells|confirm|confirms|confirmed|mention|mentions|mentioned|state|states|stated|report|reports|reported)\\b`,
+  'iu',
+);
 /** Words a narrator uses to admit not knowing what someone thought. */
 const UNKNOWABLE = /\b(we (?:can't|cannot|don't|do not) know|no (?:record|source|letter|diary) (?:tells|says|records|shows)|perhaps|may have|might have|must have|probably|likely)\b/i;
+/**
+ * Where the channel invents nothing, more ways of saying the motive is not known: that nobody knows it, that
+ * historians disagree about it, that the sources do not say it.
+ */
+const NOT_KNOWN = new RegExp(
+  `${UNKNOWABLE.source}|\\bwe (?:can['’]t|don['’]t) know\\b|\\b(?:nobody|no one|no-one) (?:knows|knew|can know|can say)\\b` +
+    "|\\b(?:disagree|disagrees|disagreed|debate|debates|debated|argue|argues|argued|differ|differs|differed|dispute|disputes|disputed)(?: (?:about|over|on|as to))? (?:why|whether|what|how)\\b" +
+    "|\\b(?:don['’]t|do not|doesn['’]t|does not|didn['’]t|did not|never) (?:say|says|tell|record|explain|show|reveal) (?:why|what|whether|how)\\b" +
+    '|\\b(?:is|are|was|were|remains?|remained) (?:not known|unknown|unclear|a mystery)\\b',
+  'i',
+);
+/** A body's state, not a thought: "felt ill", "feels the cold". */
+const BODILY = new Set('ill sick unwell cold hot warm tired weak faint feverish dizzy hungry thirsty exhausted numb nauseous sore'.split(' '));
+const FEELING = new Set(['felt', 'feels', 'feel']);
+/** A pronoun that stands for a person the block has already named. */
+const PERSON_PRONOUNS = new Set(['he', 'she']);
+
+/**
+ * The first sentence that gives one of `subjects` (or "he"/"she", once one of them is named in the block) a thought,
+ * feeling or motive, and neither hedges it, admits not knowing it, nor puts it on the record. Each sentence answers
+ * for itself: a letter quoted in one sentence does not put on the record what the next one invents.
+ */
+function inventedInteriority(text: string, subjects: readonly string[]): string | null {
+  if (subjects.length === 0) return null;
+  let named = false;
+  for (const s of sentences(text)) {
+    const words = wordTokens(s);
+    let gives = false;
+    for (let i = 0; i < words.length - 1; i++) {
+      const w = words[i]!;
+      const subject = subjects.includes(w) || (named && PERSON_PRONOUNS.has(w));
+      if (subjects.includes(w)) named = true;
+      if (!subject || !INNER_VERBS.has(words[i + 1]!)) continue;
+      const next = words[i + 2] === 'the' ? words[i + 3] : words[i + 2];
+      if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
+      gives = true;
+    }
+    if (gives && !HEDGE_PATTERN.test(s) && !NOT_KNOWN.test(s) && !ON_RECORD.test(s)) return s;
+  }
+  return null;
+}
 
 const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
   PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
@@ -311,10 +362,8 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   // Thoughts and motives: a warning, or (fiction devices forbidden) blocking, for real people and devices alike.
   const realSubjects = realTokens.filter((t) => t !== 'you' && t !== 'your');
   if (forbidden) {
-    const subjects = [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')];
-    if (subjectVerbObject(text, subjects, INNER_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text) && !ON_RECORD.test(text)) {
-      f('INVENTED_INTERIORITY', 'gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows');
-    }
+    const invented = inventedInteriority(text, [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')]);
+    if (invented) f('INVENTED_INTERIORITY', `"${invented}" gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows`);
   } else if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
     out.push({ kind: 'REAL_INTERIORITY', ref: b.key, detail: `${at} may give a real person thoughts or feelings no source records; frame them ("we can't know what he thought")` });
   }

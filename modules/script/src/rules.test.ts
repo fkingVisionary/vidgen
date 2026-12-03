@@ -304,4 +304,33 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     // Speaking to the viewer is not inventing anyone's thoughts.
     expect(at('You might think the buyers were mad. They were not.')).not.toContain('INVENTED_INTERIORITY');
   });
+
+  it('forbidden: the channel’s own ways of putting a thought on the record, or saying nobody knows it, do not block; a body’s state is not a thought', () => {
+    const at = (text: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }), forbidden).map((f) => f.kind);
+    // A source as the subject of the sentence.
+    expect(at('The records show Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('A letter from that winter shows Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek feared the worst, the records say.')).not.toContain('INVENTED_INTERIORITY');
+    // Saying the motive is not known.
+    expect(at('Historians disagree about why Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('The court papers don’t say why Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    // A body's state.
+    expect(at('Testbroek felt ill and stayed home.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek felt the cold in the unheated hall.')).not.toContain('INVENTED_INTERIORITY');
+  });
+
+  it('forbidden: each sentence answers for itself, and "he" or "she" stands for the person the block named', () => {
+    const blocked = (text: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }), forbidden).filter((f) => f.kind === 'INVENTED_INTERIORITY');
+    // The letter of one sentence does not put on the record what the next one invents.
+    expect(blocked('Testbroek wrote to the council in May. That night Testbroek feared the worst.').map((f) => f.detail)).toEqual([
+      'Block 1.3: "That night Testbroek feared the worst." gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows',
+    ]);
+    expect(blocked('Testbroek sold his last bulbs in February. He feared the worst.')).toHaveLength(1);
+    expect(blocked('Testbroek sold his last bulbs in February, and she feared the worst.')).toHaveLength(1);
+    expect(blocked('Testbroek wrote to the council in May. In that letter he feared the worst.')).toHaveLength(0);
+    // Nobody named in the block: the pronoun is not read as anyone.
+    expect(blocked('He feared the worst.')).toHaveLength(0);
+    // A feeling, not a body's state.
+    expect(blocked('Testbroek felt the worst was coming.')).toHaveLength(1);
+  });
 });
