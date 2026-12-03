@@ -1,5 +1,5 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, spokenWordCount, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
-import { NonRetryableError } from '@docengine/pipeline';
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { EvidenceBase } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
@@ -22,6 +22,7 @@ import {
   lowEnd,
   payoffBlockKeys,
   refuseFrameInput,
+  runEpisodeScript,
   sectionWordCount,
   storyClaimSets,
   validateFrame,
@@ -389,5 +390,13 @@ describe('the rubric and the prompts', () => {
     expect(writer).toContain('cited in the block by its key ("S2:C014"');
     expect(episodeRepairSystemPrompt().startsWith(writer)).toBe(true);
     expect(episodeFactCheckSystemPrompt()).toContain('Propose no insertions');
+  });
+});
+
+describe("A1's contract (contracts/episode.ts)", () => {
+  it('names the writer and its rubric as this module exports them (the compiler checks the shapes)', () => {
+    const exported = { runEpisodeScript, EPISODE_SCRIPT_RUBRIC } satisfies Pick<EpisodeMediaContract<StageContext>, 'runEpisodeScript' | 'EPISODE_SCRIPT_RUBRIC'>;
+    expect(typeof exported.runEpisodeScript).toBe('function');
+    expect(exported.EPISODE_SCRIPT_RUBRIC.gate).toBe('SCRIPT');
   });
 });
