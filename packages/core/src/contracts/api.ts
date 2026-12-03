@@ -16,6 +16,7 @@ import {
   VISUAL_INTENTS,
   VISUAL_PRIORITIES,
 } from '../enums.ts';
+import { EpisodeFrameRef } from './episode.ts';
 import { ScriptDelivery, ScriptVisual } from './script.ts';
 import { BeatKey, StoryboardEditOp, STORYBOARD_LIMITS } from './storyboard.ts';
 import { VisualConfigOverrides } from './visual-profile.ts';
@@ -185,6 +186,13 @@ export type ContentPackageRequest = z.infer<typeof ContentPackageRequest>;
  */
 export const ScriptJobInput = z.object({
   notes: z.string().trim().max(5000).optional(),
+  /**
+   * A frame project's script (anthology episodes): the episode and the running
+   * order its connective parts are written for. Set by
+   * `ProjectService.generateFrameScript`; the script stage hands such a job to
+   * the episode writer. Absent for every film and story script.
+   */
+  episodeFrame: EpisodeFrameRef.optional(),
   /** The user lets the performance pass (pauses, slower delivery) take the script past the runtime maximum. Off by default. */
   allowPerformanceOverMax: z.boolean().default(false),
   revise: z

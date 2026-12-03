@@ -232,3 +232,14 @@ describe('the commissioning ledger', () => {
     expect(DECISION_KEYS.retire('d1')).toBe('retire:d1');
   });
 });
+
+describe('the frame script job (the A2 and B4 interface)', () => {
+  it('a SCRIPT job may carry the episode and order it is written for; films carry none', async () => {
+    const { ScriptJobInput } = await import('./api.ts');
+    expect(ScriptJobInput.parse({}).episodeFrame).toBeUndefined();
+    expect(ScriptJobInput.parse({ episodeFrame: { episodeId: EPISODE_ID, orderVersion: 2 } }).episodeFrame).toEqual({ episodeId: EPISODE_ID, orderVersion: 2 });
+    expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: EPISODE_ID, orderVersion: 0 } }).success).toBe(false);
+    expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: 'not-a-uuid', orderVersion: 1 } }).success).toBe(false);
+    expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: EPISODE_ID, orderVersion: 1, extra: true } }).success).toBe(false);
+  });
+});
