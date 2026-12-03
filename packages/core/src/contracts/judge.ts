@@ -183,8 +183,11 @@ export interface AutopilotStateView {
   stage: string | null;
   /** Why it waits, in a sentence (the Judge's reasons for an escalation). */
   reason: string | null;
-  /** The per-video budget: recorded spend and the cap (STUDIO_MAX_VIDEO_COST_USD). */
-  budget: { spentUsd: number; capUsd: number };
+  /**
+   * The per-video budget: recorded spend and the cap that applies — the channel's (its profile's production
+   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD).
+   */
+  budget: { spentUsd: number; capUsd: number; capSource?: 'channel' | 'platform' };
 }
 
 export interface JudgePanelView {

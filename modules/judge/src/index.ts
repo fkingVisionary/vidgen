@@ -7,7 +7,26 @@
  */
 export { BASE_RUBRICS, rubricFor } from './rubrics.ts';
 export { finalizeJudgement, precheck, weightedScore, type FinalVerdict, type GateFacts, type PrecheckResult } from './verdict.ts';
-export { DEFAULT_VIDEO_CAP_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, lastJobSpendUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type BudgetCheck, type PaidStep } from './budget.ts';
+export {
+  ANIMATION_CAP_NAMES,
+  DEFAULT_VIDEO_CAP_USD,
+  SEND_BACK_LIMITS,
+  STEP_ESTIMATES_USD,
+  VIDEO_CAP_NAMES,
+  budgetCheck,
+  capsFor,
+  lastJobSpendUsd,
+  projectCaps,
+  sendBackAllowed,
+  spentUsd,
+  stepEstimateUsd,
+  withRenderCap,
+  type BudgetCheck,
+  type CapSource,
+  type PaidStep,
+  type PlatformCaps,
+  type ProjectCaps,
+} from './budget.ts';
 export { DIGEST_MAX_CHARS, excerpt, loadGateArtifact, renderArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 export { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 export { Judge, JudgeUnavailableError, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';

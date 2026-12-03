@@ -50,7 +50,8 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
       </p>
       {a.state !== 'OFF' && (
         <p className="mt-1 text-xs text-stone-600" data-autopilot-state={a.state}>
-          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`} Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)} spent.
+          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`} Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
+          {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
         </p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">

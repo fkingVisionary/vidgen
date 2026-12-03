@@ -1,11 +1,11 @@
-import { JudgeOutput, type AutonomyLevel, type ChannelFormat, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
+import { JudgeOutput, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
-import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from './budget.ts';
+import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 import { baseRubricFor, rubricFor } from './rubrics.ts';
 import { finalizeJudgement, precheck } from './verdict.ts';
@@ -40,7 +40,7 @@ export interface JudgeOptions {
   level: AutonomyLevel;
   /** The judgement only advises: the kill switch is off, the channel is at L0, or a person asked. */
   advisory: boolean;
-  /** The per-video budget the Judge's own call is checked against (USD). */
+  /** The platform's per-video budget (STUDIO_MAX_VIDEO_COST_USD) the Judge's own call is checked against (USD): the channel's video cap applies when it is lower. */
   capUsd: number;
   /** The artifact under review, when the caller has just loaded it. */
   artifact?: GateArtifact;
@@ -79,11 +79,11 @@ export class Judge {
    * The project's channel guide (its pinned version; null: the project is in no channel) and format, or why they
    * cannot be read (unreadable, or the channel has no guide version).
    */
-  private async channelGuide(projectId: string): Promise<{ guide: ResolvedGuide | null; format: ChannelFormat } | { problem: string; format: ChannelFormat | null }> {
+  private async channelGuide(projectId: string): Promise<{ guide: ResolvedGuide | null; format: ChannelFormat; production: ChannelProfile['production'] | null } | { problem: string; format: ChannelFormat | null }> {
     try {
       const config = await resolveChannelConfig(this.deps.db, projectId);
       if (config.channel && !config.guide) return { problem: `Channel ${config.channel.slug} has no style guide`, format: config.format };
-      return { guide: config.guide, format: config.format };
+      return { guide: config.guide, format: config.format, production: config.channel ? config.profile.production : null };
     } catch (err) {
       if (err instanceof ChannelConfigError && err.httpStatus === 404) throw new NotFoundError('Project', projectId);
       if (err instanceof ChannelConfigError) return { problem: err.message, format: null };
@@ -112,7 +112,8 @@ export class Judge {
     if (pre) return { artifact, judgement: await this.record({ ...base, verdict: pre.verdict, summary: pre.summary, score: null, scores: [], fixes: pre.fixes, risks: pre.risks, precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
 
     const spent = await spentUsd(db, projectId);
-    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, o.capUsd, "The Judge's call");
+    const caps = capsFor(channel.production, { videoUsd: o.capUsd, animationUsd: Number.POSITIVE_INFINITY });
+    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, caps.videoUsd, "The Judge's call", VIDEO_CAP_NAMES[caps.video]);
     if (!budget.ok) {
       const risk: JudgeRisk = { flag: 'COST_OVERRUN', severity: 'HIGH', detail: budget.reason.slice(0, 800) };
       return { artifact, judgement: await this.record({ ...base, verdict: 'ESCALATE', summary: budget.reason, score: null, scores: [], fixes: [], risks: [risk], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
