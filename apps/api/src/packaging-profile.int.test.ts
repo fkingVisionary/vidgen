@@ -140,6 +140,27 @@ describe("packaging from the channel's profile", () => {
     expect(row.thumbnailAssetId).toBe(pkg.thumbnails[1]!.url.split('/').pop());
   });
 
+  it("draws the mascot only from a picture in the channel's own library; the check's own call is linked from the package", async () => {
+    const s = await start();
+    const channelId = await honestChannel(s);
+    const id = await finished(s, 'say-what', channelId);
+    // The asset the profile names is another channel's.
+    const { channelId: other } = await seedAnimationLibrary(db);
+    await storeMascot(s, other);
+    const elsewhere = await packaged(s, id);
+    expect(elsewhere.thumbnails.map((t) => t.layout)).toEqual(['subject-dominant', 'character-side']);
+    expect(elsewhere.skippedLayouts).toEqual([{ layout: 'mascot-reaction', reason: 'The mascot\'s brand asset "mascot-master" names an asset that is not in the channel\'s library' }]);
+    // The channel's own, but not a picture.
+    await db.mediaAsset.update({ where: { id: MASCOT_ASSET }, data: { channelId, mimeType: 'video/mp4' } });
+    const video = await packaged(s, id);
+    expect(video.skippedLayouts).toEqual([{ layout: 'mascot-reaction', reason: 'The mascot\'s brand asset "mascot-master" is not a picture the thumbnail can use (video/mp4)' }]);
+    // The pays-off check is its own ledger call, linked from the package's check (the package's providerCallId is the Packager's).
+    const checkCall = await db.providerCall.findUniqueOrThrow({ where: { id: video.payOffCheck!.providerCallId! } });
+    expect(checkCall.request).toMatchObject({ task: PACKAGE_CHECK_TASK });
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: video.id } });
+    expect(row.providerCallId).not.toBe(checkCall.id);
+  });
+
   it('when every title and the thumbnail are flagged, nothing is used by default and Gate 2 waits for the person to pick', async () => {
     const s = await start();
     const channelId = await honestChannel(s);

@@ -165,6 +165,8 @@ export interface PayOffCheckView {
   status: 'RAN' | 'FAILED';
   items: { kind: 'title' | 'thumbnail'; text: string; paysOff: boolean; reason: string }[];
   error: string | null;
+  /** The check's own call in the ledger (the package's providerCallId is the Packager's); absent on checks stored before it was kept. */
+  providerCallId?: string | null;
 }
 
 export const ChooseTitleInput = z.object({ title: z.string().trim().min(3).max(100) }).strict();

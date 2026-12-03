@@ -2,6 +2,7 @@ import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, type ChannelProfileInput } f
 import type { VideoPackage } from '@docengine/database';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { PACKAGE_SAMPLE } from './fixtures/default-profile-samples.ts';
 import {
@@ -62,6 +63,8 @@ describe("the Packager's instructions follow the channel's profile", () => {
     expect(system).toContain('- text: two to four huge words');
     const two = packageSystemPrompt(ChannelProfile.parse({ thumbnail: { maxWords: 2 } }));
     expect(two).toContain('- text: one or two huge words');
+    const words = (n: number) => /- text: ([a-z ]+) huge words/.exec(packageSystemPrompt(ChannelProfile.parse({ ...SAY_WHAT, thumbnail: { ...SAY_WHAT.thumbnail, maxWords: n } })))?.[1];
+    expect([1, 2, 3, 4, 5, 8].map(words)).toEqual(['one', 'one or two', 'two or three', 'two to four', 'two to five', 'two to eight']);
   });
 
   it("follows the Say What? bible's profile (the fixture): honest titles, checked, in its three layouts", () => {
@@ -113,6 +116,46 @@ describe('the pays-off check', () => {
     ]);
     // Never a flagged title by default: the first that pays off.
     expect(defaultTitleOf(titles, check)).toBe(titles[1]);
+  });
+
+  it('takes a long answer cut to its limits, never failing the paid check; a ref answered twice fails if any answer does', () => {
+    const long = 'The narration never says the crash ruined anyone, only that prices fell. '.repeat(10);
+    const out = PayOffOutput.parse({
+      items: [
+        { ref: '  T1  ', paysOff: true, reason: long },
+        { ref: 'T1', paysOff: false, reason: 'The video never pays off the canal house.' },
+        { ref: 'T1', paysOff: true, reason: 'Told in chapter one.' },
+        { ref: 'T2-the-second-title', paysOff: true, reason: 'Told.' },
+        ...Array.from({ length: 12 }, () => ({ ref: 'TH', paysOff: true, reason: 'Told.' })),
+      ],
+    });
+    expect(out.items).toHaveLength(12);
+    expect(out.items[0]).toEqual({ ref: 'T1', paysOff: true, reason: long.trim().slice(0, 400).trim() });
+    expect(out.items[3]!.ref).toBe('T2-the-s');
+    const check = payOffCheckOf(titles, 'IT WAS A SCAM', out, 'call-1');
+    expect(check.items.map((i) => [i.paysOff, i.reason])).toEqual([
+      [false, 'The video never pays off the canal house.'],
+      [false, 'The check gave no verdict on it, so it is not used by default'],
+      [false, 'The check gave no verdict on it, so it is not used by default'],
+      [true, 'Told.'],
+    ]);
+    expect(check.providerCallId).toBe('call-1');
+    // What the model is asked for is unchanged: the limits are still in the schema it is given.
+    const item = (z.toJSONSchema(PayOffOutput) as unknown as { properties: { items: { maxItems: number; items: { properties: Record<string, { maxLength?: number }> } } } }).properties.items;
+    expect([item.maxItems, item.items.properties.ref!.maxLength, item.items.properties.reason!.maxLength]).toEqual([12, 8, 400]);
+  });
+
+  it('reads a stored check that cannot be read as one that could not run: nothing is used by default', () => {
+    const row = (payOffCheck: unknown) => ({ id: 'p', projectId: 'pr', renderId: 'r', status: 'READY', titles, chosenTitle: null, description: '', chapters: [], tags: [], thumbnailText: 'IT WAS A SCAM', thumbnailAssetId: null, thumbnails: [], chosenThumbnail: null, skippedLayouts: [], payOffCheck, notes: [], providerCallId: null, createdAt: new Date(0), updatedAt: new Date(0) }) as unknown as VideoPackage;
+    for (const stored of ['RAN', 42, [], {}, { status: 'PASSED', items: [] }, { status: 'RAN', items: 'all good' }]) {
+      const view = toPackageView(row(stored));
+      expect(view.payOffCheck).toMatchObject({ status: 'FAILED', items: [] });
+      expect(view.payOffCheck!.error).toMatch(/^The pays-off check stored with this package cannot be read/);
+      expect(view.defaultTitle).toBeNull();
+    }
+    // None stored: no check (the default profile's packaging), the first title.
+    expect(toPackageView(row(null))).toMatchObject({ payOffCheck: null, defaultTitle: titles[0] });
+    expect(toPackageView(row({ status: 'RAN', items: [{ kind: 'title', text: titles[1], paysOff: true, reason: 'Told.' }], error: null, providerCallId: 'call-2' })).payOffCheck).toMatchObject({ status: 'RAN', providerCallId: 'call-2' });
   });
 
   it('chooses nothing by default when everything fails or the check could not run; the first without a check', () => {

@@ -99,7 +99,9 @@ export const LAYOUT_WORDS: Record<ThumbnailLayout, string> = {
   'mascot-reaction': "mascot-reaction: the channel's presenter on one side reacting, the words stacked one per line, the story's subject on the other side",
 };
 
-const wordsAllowed = (n: number) => (n === 4 ? 'two to four' : n === 1 ? 'one' : n === 2 ? 'one or two' : `two to ${n}`);
+const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+/** How many words the thumbnail may have, in words ("one or two", "two or three", "two to four"…). */
+const wordsAllowed = (n: number) => (n === 1 ? 'one' : n === 2 ? 'one or two' : n === 3 ? 'two or three' : `two to ${NUMBER_WORDS[n] ?? n}`);
 
 /** The thumbnail section: the default composition's words, or the channel's layouts and word count. */
 function thumbnailSection(t: Pick<ChannelThumbnail, 'layouts' | 'maxWords' | 'mascot'>, honest: boolean): string {
@@ -203,21 +205,33 @@ const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 // ── The pays-off check ───────────────────────────────────────────────────────
 
+/** A string cut to `max` UTF-16 units (never between the halves of a surrogate pair). */
+const cut = (s: string, max: number) => (s.length <= max ? s : s.slice(0, /[\uD800-\uDBFF]/.test(s[max - 1]!) ? max - 1 : max));
+/**
+ * Text trimmed and cut to its limit before it is validated: structured outputs do not hold the model to a length,
+ * and one long reason must not fail the whole paid check. The schema the model is given is unchanged.
+ */
+const clampedText = (max: number) => z.preprocess((v) => (typeof v === 'string' ? cut(v.trim(), max).trim() : v), z.string().min(1).max(max));
+const PAY_OFF_MAX_ITEMS = 12;
+
 /** Each item checked, by its ref: T1… for the titles in order, TH for the thumbnail's words. */
 export const PayOffOutput = z
   .object({
-    items: z
-      .array(
-        z
-          .object({
-            ref: z.string().trim().min(1).max(8),
-            paysOff: z.boolean(),
-            /** One sentence; for a failure, exactly what the video does not pay off. */
-            reason: z.string().trim().min(1).max(400),
-          })
-          .strict(),
-      )
-      .max(12),
+    items: z.preprocess(
+      (v) => (Array.isArray(v) ? v.slice(0, PAY_OFF_MAX_ITEMS) : v),
+      z
+        .array(
+          z
+            .object({
+              ref: clampedText(8),
+              paysOff: z.boolean(),
+              /** One sentence; for a failure, exactly what the video does not pay off. */
+              reason: clampedText(400),
+            })
+            .strict(),
+        )
+        .max(PAY_OFF_MAX_ITEMS),
+    ),
   })
   .strict();
 export type PayOffOutput = z.infer<typeof PayOffOutput>;
@@ -254,14 +268,22 @@ export function payOffPrompt(a: PayOffPromptInput): string {
 
 const NO_VERDICT = 'The check gave no verdict on it, so it is not used by default';
 
-/** The check's answer as stored: one verdict per title (in order) and one for the thumbnail's words; an item it skipped fails. */
-export function payOffCheckOf(titles: readonly string[], thumbnailText: string, out: PayOffOutput): PayOffCheckView {
-  const by = new Map(out.items.map((i) => [i.ref.trim().toUpperCase(), i]));
+/**
+ * The check's answer as stored: one verdict per title (in order) and one for the thumbnail's words; an item it skipped
+ * fails, and an item it answered more than once fails if any answer does (the cautious verdict stands).
+ */
+export function payOffCheckOf(titles: readonly string[], thumbnailText: string, out: PayOffOutput, providerCallId: string | null = null): PayOffCheckView {
+  const by = new Map<string, PayOffOutput['items'][number]>();
+  for (const i of out.items) {
+    const ref = i.ref.trim().toUpperCase();
+    const seen = by.get(ref);
+    if (!seen || (seen.paysOff && !i.paysOff)) by.set(ref, i);
+  }
   const item = (kind: 'title' | 'thumbnail', text: string, ref: string) => {
     const v = by.get(ref);
     return v ? { kind, text, paysOff: v.paysOff, reason: v.reason } : { kind, text, paysOff: false, reason: NO_VERDICT };
   };
-  return { status: 'RAN', items: [...titles.map((t, i) => item('title', t, titleRef(i))), item('thumbnail', thumbnailText, THUMBNAIL_REF)], error: null };
+  return { status: 'RAN', items: [...titles.map((t, i) => item('title', t, titleRef(i))), item('thumbnail', thumbnailText, THUMBNAIL_REF)], error: null, providerCallId };
 }
 
 /** The title used when the person chooses none: the first; with a check, the first that pays off (none when it could not run). */
@@ -315,6 +337,8 @@ export function thumbnailLayoutsFor(t: Pick<ChannelThumbnail, 'layouts' | 'masco
 
 /** The brand roles a mascot image is found under, in order of preference. */
 export const MASCOT_ROLES = ['mascot-reaction', 'mascot', 'mascot-master', 'presenter'] as const;
+/** The pictures a thumbnail can draw a mascot from. */
+const MASCOT_MIME = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
 
 /** The channel's mascot image among its brand assets (a stored one), or why there is none. */
 export function mascotAsset(brand: Pick<ChannelBrand, 'assets'>): { assetId: string; key: string } | { reason: string } {
@@ -502,16 +526,23 @@ function variantsOf(v: unknown): StoredVariant[] {
   });
 }
 
-function checkOf(v: unknown): PayOffCheckView | null {
-  if (!v || typeof v !== 'object') return null;
-  const o = v as Record<string, unknown>;
-  if (o.status !== 'RAN' && o.status !== 'FAILED') return null;
+const UNREADABLE_CHECK = "The pays-off check stored with this package cannot be read, so nothing is used by default: choose a title and a thumbnail, or package again";
+
+/**
+ * The package's stored pays-off check: none (null) only when none was stored; one stored that cannot be read counts as
+ * a check that could not run (FAILED), never as no check, so an unchecked title is never used by default.
+ */
+export function checkOf(v: unknown): PayOffCheckView | null {
+  if (v === null || v === undefined) return null;
+  const o = (typeof v === 'object' && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+  const providerCallId = typeof o.providerCallId === 'string' ? o.providerCallId : null;
+  if ((o.status !== 'RAN' && o.status !== 'FAILED') || (o.status === 'RAN' && !Array.isArray(o.items))) return { status: 'FAILED', items: [], error: UNREADABLE_CHECK, providerCallId };
   const items = (Array.isArray(o.items) ? o.items : []).flatMap((x: unknown): PayOffCheckView['items'] => {
     const i = (x ?? {}) as Record<string, unknown>;
     const kind = i.kind === 'title' || i.kind === 'thumbnail' ? i.kind : null;
     return kind && typeof i.text === 'string' && typeof i.paysOff === 'boolean' ? [{ kind, text: i.text, paysOff: i.paysOff, reason: typeof i.reason === 'string' ? i.reason : '' }] : [];
   });
-  return { status: o.status, items, error: typeof o.error === 'string' ? o.error : null };
+  return { status: o.status, items, error: typeof o.error === 'string' ? o.error : null, providerCallId };
 }
 
 export function toPackageView(row: VideoPackage, thumbnailUrl: string | null = row.thumbnailAssetId ? mediaUrl(row.thumbnailAssetId) : null): VideoPackageView {
@@ -594,12 +625,14 @@ export class Packager {
     return [...unique.values()].sort((a, b) => a.sortOrder - b.sortOrder).map((c) => ({ statement: c.statement, verdict: c.verdict }));
   }
 
-  /** The mascot's image from the channel's brand assets, or why there is none. */
-  private async mascotImage(profile: Pick<ChannelProfile, 'brand'>): Promise<{ bytes: Uint8Array } | { reason: string }> {
+  /** The mascot's image from the channel's brand assets (a picture in the channel's own library), or why there is none. */
+  private async mascotImage(profile: Pick<ChannelProfile, 'brand'>, channelId: string | null): Promise<{ bytes: Uint8Array } | { reason: string }> {
     const found = mascotAsset(profile.brand);
     if ('reason' in found) return found;
-    const asset = await this.deps.db.mediaAsset.findUnique({ where: { id: found.assetId }, select: { storageKey: true } });
+    const asset = await this.deps.db.mediaAsset.findUnique({ where: { id: found.assetId }, select: { storageKey: true, channelId: true, mimeType: true } });
     if (!asset) return { reason: `The mascot's brand asset "${found.key}" names an image that is not stored` };
+    if (!channelId || asset.channelId !== channelId) return { reason: `The mascot's brand asset "${found.key}" names an asset that is not in the channel's library` };
+    if (!MASCOT_MIME.includes(asset.mimeType)) return { reason: `The mascot's brand asset "${found.key}" is not a picture the thumbnail can use (${asset.mimeType})` };
     try {
       return { bytes: await this.deps.providers.storage.get(asset.storageKey) };
     } catch (err) {
@@ -610,6 +643,7 @@ export class Packager {
   /** The independent pays-off check (its own call and instructions): every title and the thumbnail's words against the script. */
   private async payOff(call: CallProvider, renderId: string, input: PayOffPromptInput): Promise<PayOffCheckView> {
     const { providers } = this.deps;
+    let callId: string | null = null;
     try {
       const r = await call(
         'ai',
@@ -625,12 +659,12 @@ export class Packager {
             maxTokens: PACKAGE_CHECK_MAX_TOKENS,
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
-        { request: { task: PACKAGE_CHECK_TASK, renderId, promptVersion: PACKAGE_CHECK_PROMPT_VERSION }, summarize: (x) => ({ items: x.object.items.length, failing: x.object.items.filter((i) => !i.paysOff).length }) },
+        { request: { task: PACKAGE_CHECK_TASK, renderId, promptVersion: PACKAGE_CHECK_PROMPT_VERSION }, summarize: (x) => ({ items: x.object.items.length, failing: x.object.items.filter((i) => !i.paysOff).length }), onRecorded: (id) => (callId = id) },
       );
-      return payOffCheckOf(input.titles, input.thumbnailText, r.object);
+      return payOffCheckOf(input.titles, input.thumbnailText, r.object, callId);
     } catch (err) {
       this.logger.warn({ renderId, err: errText(err) }, 'the pays-off check could not run');
-      return { status: 'FAILED', items: [], error: `The pays-off check could not run (${errText(err)}): nothing is used by default` };
+      return { status: 'FAILED', items: [], error: `The pays-off check could not run (${errText(err)}): nothing is used by default`, providerCallId: callId };
     }
   }
 
@@ -715,7 +749,7 @@ export class Packager {
     const spriteAssetId = pose?.spriteAssetId ?? character?.baseAssetId ?? null;
     const spriteKey = spriteAssetId ? (await db.mediaAsset.findUnique({ where: { id: spriteAssetId }, select: { storageKey: true } }))?.storageKey : null;
     const layouts = thumbnailLayoutsFor(profile.thumbnail);
-    const mascot = layouts.includes('mascot-reaction') ? await this.mascotImage(profile) : null;
+    const mascot = layouts.includes('mascot-reaction') ? await this.mascotImage(profile, project.channelId) : null;
     const variants: StoredVariant[] = [];
     const skipped: { layout: string; reason: string }[] = [];
     let pictures: { set: Uint8Array | null; sprite: Uint8Array | null } | null = null;
