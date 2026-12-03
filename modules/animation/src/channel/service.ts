@@ -75,13 +75,22 @@ const guideData = (channelId: string, version: number, content: ChannelStyleGuid
 /** A new channel with its first guide version. */
 export async function createChannel(db: Db, input: CreateChannelInput, actor: string): Promise<EffectiveGuide> {
   const v = CreateChannelInput.parse(input);
-  return inTx(db, async (tx) => {
-    if (await tx.channel.findUnique({ where: { slug: v.slug }, select: { id: true } })) throw new ConflictError(`A channel "${v.slug}" already exists`);
-    const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche } });
-    const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, 1, v.guide, { note: 'first version', basedOnId: null, createdBy: actor }) });
-    return effective(channel, row);
-  });
+  const taken = () => new ConflictError(`A channel "${v.slug}" already exists`);
+  try {
+    return await inTx(db, async (tx) => {
+      if (await tx.channel.findUnique({ where: { slug: v.slug }, select: { id: true } })) throw taken();
+      const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche } });
+      const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, 1, v.guide, { note: 'first version', basedOnId: null, createdBy: actor }) });
+      return effective(channel, row);
+    });
+  } catch (err) {
+    // The same slug created at once: the check above saw neither, the unique index refuses the second.
+    if (isUniqueViolation(err)) throw taken();
+    throw err;
+  }
 }
+
+const isUniqueViolation = (err: unknown): boolean => !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
 
 /** The channel's effective guide (its newest version). */
 export async function getEffectiveGuide(db: Db, channelRef: string): Promise<EffectiveGuide> {

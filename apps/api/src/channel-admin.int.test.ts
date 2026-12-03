@@ -72,6 +72,15 @@ describe('POST /api/channels', () => {
     expect(again.statusCode).toBe(409);
     expect(await db.channel.count({ where: { slug: 'say-what' } })).toBe(1);
   });
+
+  it('the same slug asked for at once: one channel, the others a conflict (never a server error)', async () => {
+    const s = await start();
+    const guide = sayWhatGuide();
+    const all = await Promise.all([1, 2, 3, 4].map((n) => s.call('POST', '/api/channels', { slug: 'say-what', name: `Say What? ${n}`, guide })));
+    expect(all.map((r) => r.statusCode).sort()).toEqual([201, 409, 409, 409]);
+    for (const r of all.filter((x) => x.statusCode === 409)) expect(r.json<{ message: string }>().message).toBe('A channel "say-what" already exists');
+    expect(await db.channel.count({ where: { slug: 'say-what' } })).toBe(1);
+  });
 });
 
 describe('a project created for a channel', () => {
