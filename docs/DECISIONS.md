@@ -1,0 +1,287 @@
+# Decisions
+
+This is the log of significant decisions for the Say What? build mandate (mandate
+§2, §17). New entries go at the end and are never edited. A changed decision
+gets a new entry that names the one it replaces.
+
+Earlier decisions stay where they are:
+- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §19](ARCHITECTURE.md#19-decisions).
+- **A1–A14 and Revisions 1–4** (animation): [ANIMATION_ENGINE.md](ANIMATION_ENGINE.md).
+- **The studio** (agent teams, gates, autonomy levels): [STUDIO_PLAN.md](STUDIO_PLAN.md).
+
+Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATUS.md).
+
+---
+
+## SW-001: Extend, don't rewrite
+
+- **Date:** 2026-12-03
+- **Decision:** We keep and extend these parts for channels and anthology
+  episodes:
+  - the Postgres job queue and runner;
+  - the project status machine;
+  - the research engine;
+  - the story, script, voice and storyboard engines;
+  - the Remotion + FFmpeg render path (ANIMATION_RENDER, `packages/render`).
+- **Why:**
+  - Mandate §3 forbids a rewrite without a specific reason.
+  - The Stage 1 audit found these parts working, with file evidence. Typecheck
+    passes, and unit (1786) and integration (276) tests pass.
+  - The gaps are missing layers (channel profile, episode, independent QA)
+    and creative policy hard-coded for the first channel. The foundations
+    are not broken.
+- **Alternatives considered:**
+  - A separate pipeline built only for Say What?.
+  - Swapping the queue for BullMQ (designed, never built).
+  - A new render manifest instead of extending RenderSpec v2.
+- **Consequences:**
+  - Say What? inherits the evidence rules, versioning and cost ledger as
+    they are.
+  - The main work is turning hard-coded policy into parameters. Snapshot
+    tests keep History & Economics output unchanged.
+  - The legacy dead paths must be reconnected or removed (Stage 5): the mock
+    EDIT/RENDER/QA/PUBLISH stages and the Render, Timeline and QaReport
+    tables.
+
+## SW-002: Channel configuration is the versioned style guide, extended
+
+- **Date:** 2026-12-03
+- **Decision:** A channel's configuration is the existing immutable,
+  versioned channel style guide, extended with profile sections in one JSON
+  column:
+  - identity;
+  - editorial, with formats and commissioning;
+  - narrative, voice and visual;
+  - brand and thumbnail;
+  - production, quality and publishing.
+
+  Each project pins its guide version. Every reader resolves it through one
+  resolver, `@docengine/channel`. The defaults reproduce History & Economics
+  exactly.
+- **Why:**
+  - The guide already has immutable versions and strict parsing
+    (`schema.prisma:2417-2450`; `modules/animation/src/channel/service.ts:100-108`).
+  - Five places each read the newest guide on their own, so a guide edit
+    changes work in progress. One resolver ends that.
+  - The resolver needs its own package. Story, research, script, voice and
+    storyboard are dependencies of `@docengine/animation`
+    (`modules/animation/package.json:17-29`), so they cannot import from it.
+  - One JSON column keeps the migration additive.
+- **Alternatives considered:**
+  - A table per profile section (more joins, more versions to pin).
+  - A column per section, as the audit suggested.
+  - Config files generated from `docs/channels/SAY_WHAT.md` (no
+    per-production versions, no admin API).
+- **Consequences:**
+  - Sections are validated by zod.
+  - Editing a section writes a new guide version.
+  - Productions in flight keep their pinned version until a person adopts
+    the new one.
+  - History & Economics becomes a regression target.
+  - **Status: IN PROGRESS** on branch `saywhat/stage2`, not merged.
+
+## SW-003: The story is a project, and an episode composes stories
+
+- **Date:** 2026-12-03
+- **Decision:** Each story is one Project. It runs the existing chain
+  (research → story → script → voice → storyboard → render) at 4–7 minutes.
+  A new Episode, with EpisodeSegment rows, composes approved story projects
+  and the connective segments: cold open, introduction, transitions and
+  conclusion. The approved story is the reusable catalogue unit.
+  Compilations come later.
+- **Why:**
+  - Every stage already works per project, so reuse keeps the evidence
+    boundaries and versions.
+  - Mandate §12 makes the approved story the reusable unit.
+  - The 8-minute floor applies only to targets of 8 minutes or more
+    (`packages/core/src/story.ts:150-156`).
+  - A 4–7 minute script stays inside the measured writer envelope. A single
+    25–36 minute script would near the 128k-token output cap
+    (`modules/script/src/config.ts:38-47`).
+- **Alternatives considered:**
+  - One project per episode with five dossiers: every stage would need many
+    dossiers, one very large script call and one multi-hour render.
+  - Stories as sub-objects of a project: every stage would need a rewrite.
+- **Consequences:**
+  - Story projects need their own end state, so they are not rendered,
+    packaged and sent to Gate 2 one by one.
+  - The episode budget sums the member projects' ledger rows.
+  - The connective script cites claim keys namespaced per story.
+  - At L1, each story is a Gate 1 decision until ideas are grouped by
+    episode.
+
+## SW-004: Themed anthologies
+
+- **Date:** 2026-12-03
+- **Decision:** Each episode is five stories (six allowed) under one theme.
+  Commissioning picks the theme first, then the stories. The generic
+  "15 CRAZY STORIES" packaging stays banned.
+- **Why:**
+  - The production thumbnail examples in the brand pack are themed ("5
+    Experiments That Went Horribly Wrong").
+  - Cohesion is one of the mandate's episode criteria (§7).
+  - A theme gives the cold open, transitions and conclusion something to tie
+    together.
+- **Alternatives considered:**
+  - An unthemed mix of stories: weaker cohesion and generic packaging.
+  - Single-story long films: against the §5 flagship format.
+- **Consequences:**
+  - The variety rule still applies inside a theme (era, geography, tone).
+  - A theme narrows the idea pool, so the rejection ledger and the guard
+    against resurfacing rejected ideas matter more.
+  - `docs/channels/SAY_WHAT.md` §2 does not say "themed" yet and needs
+    updating to match.
+
+## SW-005: Honest-curiosity packaging ("clickbait the video pays off")
+
+- **Date:** 2026-12-03
+- **Decision:** Titles and thumbnails aim for a high click-through rate.
+  They stay within the mandate's hard failure on exaggeration. The Judge
+  checks every title word and every thumbnail element against the approved
+  claims.
+- **Why:**
+  - High CTR is a priority of the owner.
+  - Mandate §7 makes "the title would need exaggeration" a hard failure.
+  - Mandate §6 rules out generic packaging.
+- **Alternatives considered:**
+  - Plain descriptive titles (lower CTR).
+  - Unconstrained CTR optimisation (breaks §7).
+- **Consequences:**
+  - This needs a PACKAGING gate and a title-exaggeration check (gaps
+    `packaging-brand-variants-and-qa` and `title-exaggeration-check`).
+    Neither exists today.
+  - `SAY_WHAT.md` §8 already describes the check as if it existed (KI-96).
+
+## SW-006: The mascot comes only from the canonical vector master
+
+- **Date:** 2026-12-03
+- **Decision:** The mascot is drawn only from the canonical SVG master. It is
+  never generated by an image model. Stills come from rasterising the SVG.
+  Motion comes from a React SVG rig in Remotion (expressions, and lip-flap
+  from the narration's word timings).
+- **Why:**
+  - Mandate §6 forbids recreating the mascot from prompts.
+  - Negative prompts are dropped at CFG 1
+    (`packages/providers/src/runware/runware.ts:14-16`), so prompting cannot
+    prevent drift.
+  - The edge flood-fill key-out would eat the white screen
+    (`packages/providers/src/vision/keyout.ts`).
+  - Word timings and talk spans are already in the render spec.
+- **Alternatives considered:**
+  - Image-model generation with reference images (drift).
+  - Raster sprite sheets per pose (no lip-flap).
+  - A 3D rig (cost; ruled out by §18).
+- **Consequences:**
+  - The cast library must be able to import characters, not only generate
+    them (gap `canonical-mascot-import`).
+  - A regression test compares each rendered expression with the approved
+    references.
+  - Asset QA should reject generated look-alikes.
+  - The master is IN PROGRESS and needs the owner's visual approval.
+
+## SW-007: Brand fonts vendored under the OFL
+
+- **Date:** 2026-12-03
+- **Decision:** Bebas Neue and Montserrat (SIL OFL 1.1) are vendored in the
+  repository with their licence files. They are installed in the Docker
+  image and loaded in Remotion.
+- **Why:**
+  - They are the brand typefaces (`SAY_WHAT.md` §7).
+  - The image has only DejaVu fonts (`Dockerfile:48`).
+  - librsvg and Chromium substitute missing fonts without an error.
+- **Alternatives considered:**
+  - Fetching web fonts at render time (a network dependency inside the
+    render).
+  - Distribution font packages (versions vary).
+- **Consequences:**
+  - The OFL text ships with the fonts.
+  - A startup check confirms that each registered family is installed.
+  - Thumbnail text uses the same files.
+
+## SW-008: Nothing is narrated for Say What? until the approved voice is set
+
+- **Date:** 2026-12-03
+- **Decision:** Say What?'s voice profile sets `requireExplicit`. Until the
+  owner's approved ElevenLabs voice is bound to the channel, every narration
+  for the channel is refused. It never falls back to the library default or
+  to `ELEVENLABS_VOICE_ID`.
+- **Why:**
+  - `SAY_WHAT.md` §6 requires it.
+  - Today voice resolution falls back to the global default
+    (`modules/voice/src/profiles.ts:188-214, 292-297`), and only the
+    autopilot reads the channel's voice
+    (`modules/judge/src/autopilot.ts:400-405`).
+  - Narrating in the wrong voice wastes credits and contaminates the
+    channel's identity (§4).
+- **Alternatives considered:**
+  - Narrating with a placeholder voice and narrating again later: the
+    spend is doubled, and the wrong voice could ship.
+  - Auditioning voices: mandate §9 rules out repeated auditions.
+- **Consequences:**
+  - Real Say What? production stops at SCRIPT_APPROVED until the owner
+    supplies the voice.
+  - Until then, the storyboard and render can be exercised only on mock
+    narration.
+
+## SW-009: Render each story as a segment, then assemble with FFmpeg
+
+- **Date:** 2026-12-03
+- **Decision:** Each story and each connective segment is its own render.
+  The renders are joined with FFmpeg (concat, stream copy), followed by one
+  final mix and loudness pass. The episode is not rendered as one 25–36
+  minute Remotion pass.
+- **Why:**
+  - The only measured rate is about 7 fps (4 vCPU, depth shaders;
+    `docs/ANIMATION_ENGINE.md:80`). At that rate one pass takes about
+    1.8–2.6 h, and about 5 h when the look judge forces a re-stage. These
+    are estimates.
+  - The checkpoint is the whole pass (`modules/animation/src/stage/job.ts:581-615`),
+    so a deploy restarts the render at frame 0.
+  - Per-story renders give natural chunks, resume, and re-rendering of one
+    story on its own.
+- **Alternatives considered:**
+  - Frame-range chunks of one spec inside one job (the audit's
+    `chunked-resumable-render`).
+  - A dedicated render worker running a single pass (still no resume).
+- **Consequences:**
+  - Every segment must use identical encoder settings.
+  - A transition across a segment boundary is rendered inside a segment.
+  - Chapters come from segment offsets.
+  - Throughput on the production instance must be measured first (gap
+    `measure-render-throughput`).
+
+## SW-010: Delivery through parallel agent workflows with independent review
+
+- **Date:** 2026-12-03
+- **Decision:** Work is delivered through parallel agent workflows, and each
+  change is reviewed independently. When the account's usage limit is the
+  binding constraint, heavy judge panels are trimmed to fewer reviewers;
+  review is never skipped.
+- **Why:**
+  - Speed under the mandate's autonomy (§2), with checking kept separate
+    from making (the spirit of §11).
+  - Usage limits are real.
+- **Alternatives considered:**
+  - One sequential agent (slow).
+  - Full judge panels every time (stalls at the usage limit).
+- **Consequences:**
+  - Parallel branches touch shared files, so each branch states its scope.
+    For example, ARCHITECTURE.md is being changed on another branch.
+  - A review that was lighter than usual is noted in its commit or in
+    STATUS.
+
+---
+
+## Found in code, not yet written up
+
+Earlier sessions made these decisions, but no log records them. They are
+listed so they are not lost. Each needs an entry once someone confirms it or
+changes it.
+
+| What | Where |
+|---|---|
+| Autonomy levels L2 and L3 are declared but run as L1 | `modules/judge/src/autopilot.ts:89` |
+| The YouTube Publisher uses raw REST outside the provider registry, and writes `publications` outside the status machine | `modules/judge/src/youtube.ts`; `modules/judge/src/publisher.ts:235` |
+| Refresh tokens are sealed with `TOKEN_ENCRYPTION_KEY`, else with a key derived from `DASHBOARD_PASSWORD`, else from a constant | `modules/judge/src/youtube.ts:133-140` |
+| The ANIMATED_EXPLAINER script style relaxes four findings | `packages/core/src/contracts/script-style.ts:94` |
+| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261208100000_publisher`) | `packages/database/prisma/migrations/` |

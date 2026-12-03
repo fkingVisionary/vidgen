@@ -47,22 +47,36 @@ sees — visual beats and shots timed to the narration's real audio, each with
 a provider-neutral treatment, the words, claims and sources it rests on, its
 information class, continuity requirements and a cost forecast with its
 sources — as immutable versions a person edits shot by shot and approves; it
-generates no picture, video or audio. Visual generation, edit and publish
-are still clearly labelled **MOCK**, and visual generation is held until a
-storyboard has been reviewed and accepted. First test episode: *Tulip Mania —
+generates no picture, video or audio. On the project's status machine,
+visual generation is **held** and edit, render, QA and publish are **MOCK**
+placeholders, so a real project stops at *Storyboard approved*. The only
+real video comes from the animated render, a side job that turns an approved
+storyboard into a cut-out cartoon MP4 (Remotion and FFmpeg) without moving the
+project's status. After it, a Judge gate, a packager (titles, description,
+thumbnail) and a person's approval at Gate 2 lead to a YouTube publisher; none
+of these has a live run recorded. See [docs/STATUS.md](docs/STATUS.md) for
+what is real, mocked, held or missing. First test episode: *Tulip Mania —
 The Bubble That Became a Legend*.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — design, data model, providers, jobs, decisions
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Railway, environment variables, operations
 - [docs/STATUS.md](docs/STATUS.md) — implemented vs mocked vs planned vs not built
+- [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) — the staged plan for the Say What? channel, with owner inputs
+- [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) — readiness stage by stage, environment variables, ceilings, go-live checklist
+- [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — bugs and risks with evidence and severity
+- [docs/DECISIONS.md](docs/DECISIONS.md) — decisions since the Stage 1 audit (earlier ones in ARCHITECTURE.md §19)
+- [docs/STUDIO_PLAN.md](docs/STUDIO_PLAN.md) — the Judge, autopilot levels, ideas, packaging and publishing
+- [docs/ANIMATION_ENGINE.md](docs/ANIMATION_ENGINE.md) — the animated render, cast and music libraries, quality system
+- [docs/channels/SAY_WHAT.md](docs/channels/SAY_WHAT.md) — the Say What? channel bible (target, not yet built)
 
 ## Stack
 
 TypeScript (Node 22) · Fastify 5 · PostgreSQL 16 + Prisma 7 · React 19 + Vite 8
 + Tailwind 4 · zod · pino · Vitest · Docker · Railway · Anthropic (Claude) ·
-Tavily (search + extraction) · ElevenLabs (voice, Eleven v4) · S3-compatible
-storage (a Railway bucket). Planned: Higgsfield (video), FFmpeg + Remotion
-(rendering), YouTube Data API.
+Tavily (search + extraction) · ElevenLabs (voice) · Runware (images) ·
+Remotion + FFmpeg (animated render) · YouTube Data API (publishing, not yet
+run live) · S3-compatible storage (a Railway bucket). Planned: Higgsfield
+(video).
 
 ## Repository
 
@@ -145,8 +159,9 @@ With mock providers, **Run Research** on a project page starts the research
 phase; the MOCK job finishes in milliseconds and the project waits at *Research review*. Approve,
 reject or flag with notes, then continue stage by stage. Every job, provider
 call and decision is recorded (Jobs, Cost, Approvals, Activity panels). A mock
-publish deliberately leaves the project at *Approved*: only a real publishing
-provider can mark it *Published*. Use a throwaway project for this — the
+publish deliberately leaves the project at *Approved*. There is no real
+publishing provider, so no project reaches *Published*; the YouTube publisher
+records uploads in `publications` without changing the project's status. Use a throwaway project for this — the
 seeded Tulip Mania project is meant for the real episode.
 
 ## Running real research
