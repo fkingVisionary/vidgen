@@ -290,7 +290,7 @@ The faces are centred on the screen glass at x = 530. The eyes, brows and mouth 
 
 ---
 
-## 11. Approximate versus the raster reference: needs the owner's visual approval
+## 11. Approximate versus the raster reference: approved by the owner (2026-12-03)
 
 1. **Slight-turn compromise (main deliberate departure).** The master is a front view, but it shows the left side panel with its four vents, as the hero, the full-body art and the expression library do. The turnaround front, a pure front view, shows no vents.
    - As a result the screen sits 31 u right of the casing centre.

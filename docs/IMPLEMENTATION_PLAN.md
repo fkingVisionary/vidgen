@@ -93,14 +93,14 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (PLANNED; the mascot master is built and awaits the owner's approval)
+## Stage 3: Say What? configuration and brand (PLANNED; the vector brand set is built and approved)
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
 | 1 | Say What? seed: `say-what`, identity, the anthology format, commissioning weights 20/20/20/15/15/10 with bands at 8.5/7.5, the illustrated look, dramatic lighting, presenter-only presence, the palette and fonts, voice `requireExplicit`, 25–36 min. A unit test keeps the seed in line with the channel bible. | `say-what-channel-seed`, `say-what-bible-unbacked` | `modules/animation/src/channel/seed.ts:26-66` (or `modules/channel`); `apps/api/src/seed.ts:30-34`; `docs/channels/SAY_WHAT.md` |
 | 2 | Brand asset registry: MediaAsset accepts svg and ttf (new asset kinds VECTOR and FONT); each asset has a role, version, licence and source | `brand-asset-registry`, `asset-rights-provenance` (brand assets) | `schema.prisma:341-353,880-925`; `modules/animation/src/assets.ts:14`, `cast/anchors.ts` |
 | 3 | Brand fonts (Bebas Neue, Montserrat, with OFL.txt) in the Docker image and in Remotion, plus a startup check that they are installed | `brand-fonts-and-motion-graphics` (fonts) | `Dockerfile:48`; `packages/core/src/contracts/render-spec.ts:149,167`; `packages/render/src/compositions/`; `modules/judge/src/packaging.ts:187` |
-| 4 | Import the mascot master. The vector master (SVG, six expressions, views, poses, logo set) is in `brand/say-what/` and awaits the owner's visual approval. Still needed: a cast import path, a presenter role and new pose keys. | `canonical-mascot-import` | `modules/animation/src/cast/service.ts:156-330`; `schema.prisma:2501,2503`; `packages/core/src/contracts/cast.ts:28`; `apps/api/src/routes/animation.ts:232` |
+| 4 | Import the mascot master. The vector master (SVG, six expressions, views, poses, logo set) is in `brand/say-what/`, approved by the owner on 2026-12-03 (SW-013). Still needed: a cast import path, a presenter role and new pose keys. | `canonical-mascot-import` | `modules/animation/src/cast/service.ts:156-330`; `schema.prisma:2501,2503`; `packages/core/src/contracts/cast.ts:28`; `apps/api/src/routes/animation.ts:232` |
 | 5 | A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
@@ -175,7 +175,7 @@ channel or in pinned productions.
 | The episode budget | Any live episode; the per-video cap ($15) is below one story's estimate | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
 | The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback`; the YouTube channel must be verified to upload videos longer than 15 minutes |
-| Visual approval of the mascot master | Stage 3 items 4–6 | The master is IN PROGRESS |
+| ~~Visual approval of the mascot master~~ | — | **Approved 2026-12-03** with every listed approximation (SW-013) |
 
 ## Audit gaps not yet placed (outside M1's critical path)
 

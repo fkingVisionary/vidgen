@@ -66,8 +66,8 @@ and no lint.
 description of the code. Two pieces of work are in progress elsewhere, not merged:
 - Stage 2A, on branch `saywhat/stage2`: versioned channel profile sections,
   the `@docengine/channel` resolver, and pinning a guide version per project.
-- The vector mascot master (SVG, six expressions, views, poses, logo set),
-  waiting for the owner's visual approval.
+- The vector mascot master (SVG, six expressions, views, poses, logo set) is
+  in `brand/say-what/`, approved by the owner on 2026-12-03 (SW-013).
 
 **Not verified live:** nothing built after the storyboard preview of
 2026-10-08 has a live run recorded here. That includes a full-length animated

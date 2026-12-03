@@ -173,7 +173,7 @@ Rendering uses `tools/svgtool.mjs` (sharp / librsvg).
 
 ---
 
-## 9. Approximate: needs the owner's visual approval
+## 9. Approximate: approved by the owner (2026-12-03)
 
 1. **Typeface.** The boards' lettering is a heavier, more condensed italic than any installed font. We approximate it with Montserrat Black Italic, condensed to 75 %, leaned to about 16°, and given a 10 u embolden.
    - Letter shapes differ in detail. For example, Montserrat's geometric S and W, and the more regular "?".

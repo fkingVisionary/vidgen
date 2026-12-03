@@ -15,12 +15,13 @@ image model (decision SW-006).
 
 - **Built and internally validated** (consistent head geometry across every
   file, palette tokens only, required layer ids, legible at 64 px).
-- **Pending the owner's visual approval.** The approximations that need a
-  decision are listed at the end of `mascot/SPEC.md` and `logo/SPEC_BRAND.md`
-  (among them: two added cel-shade tokens `#F2AE00` and `#D4DEE8`, the front
-  master's slight turn showing the left side panel and vents, flat near-black
-  trousers that need a light halo on near-black backgrounds, and the brand
-  face used in logos and icons).
+- **Approved by the owner on 2026-12-03**, with every approximation listed
+  at the end of `mascot/SPEC.md` and `logo/SPEC_BRAND.md`. Among them: the
+  two added cel-shade tokens `#F2AE00` and `#D4DEE8`; the front master's slight
+  turn showing the left side panel and vents; the white sticker halo on
+  near-black backgrounds; the cheeky brand face in logos and icons; and the
+  Montserrat-based logo lettering. These files are now the canonical
+  Say What? identity (SW-013).
 - Locked traits (never change without the owner): yellow casing, **white
   screen**, black features, red mouth and accents, two round-tipped antennae,
   side speaker vents, bold black outlines, yellow hoodie with a red question
@@ -29,4 +30,4 @@ image model (decision SW-006).
 ## Palette tokens
 
 `#FFD700` yellow · `#FFFFFF` white · `#0B0B0E` near-black · `#E53935` red ·
-shades (pending approval) `#F2AE00` yellow shade, `#D4DEE8` white shade.
+shades (approved 2026-12-03) `#F2AE00` yellow shade, `#D4DEE8` white shade.

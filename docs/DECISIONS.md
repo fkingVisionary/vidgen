@@ -177,7 +177,8 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
   - A regression test compares each rendered expression with the approved
     references.
   - Asset QA should reject generated look-alikes.
-  - The master is IN PROGRESS and needs the owner's visual approval.
+  - The owner approved the master and its derived set on 2026-12-03
+    (SW-013).
 
 ## SW-007: Brand fonts vendored under the OFL
 
@@ -327,6 +328,33 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
     equivalent (about A$65 expected, cap about A$95) on 2026-12-03.
   - The scheduler never pitches a pilot by itself. A pilot is always
     requested.
+
+## SW-013: The vector brand set is the approved Say What? identity
+
+- **Date:** 2026-12-03
+- **Decision:** The owner approved `brand/say-what/` as the canonical
+  Say What? identity, with every approximation listed in `mascot/SPEC.md`
+  §11 and `logo/SPEC_BRAND.md` §9. The set is the master, six expressions,
+  three further views, five poses, the logos and the icons. In particular:
+  - the front master's slight turn, which shows the side panel and vents;
+  - the two cel-shade tokens `#F2AE00` and `#D4DEE8`;
+  - the cheeky brand face (tilted brows) in the logos and icons;
+  - the Montserrat Black Italic lettering, condensed and leaned;
+  - the white sticker halo whenever the mascot sits on a near-black
+    background.
+- **Why:** The owner reviewed the full set against their brand board on a
+  gallery page and said "Approved".
+- **Consequences:**
+  - Stage 3 can import the set: brand assets, the presenter rig and the
+    thumbnail layouts.
+  - Four small fixes found in validation still go ahead, because the
+    approval did not depend on them:
+    - the side view's vents sit on the wrong panel;
+    - the backpack details lose their edge on near-black;
+    - the shocked face sits a few units off centre;
+    - the reading pose's book covers the question mark.
+  - Changing a locked trait, the palette or the logo identity still needs
+    the owner.
 
 ---
 

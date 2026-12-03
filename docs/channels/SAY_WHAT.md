@@ -142,6 +142,8 @@ investigating.
 | White | `#FFFFFF` |
 | Near-black | `#0B0B0E` |
 | Accent red | `#E53935` |
+| Yellow shade (cel shading only) | `#F2AE00` |
+| White shade (cel shading only) | `#D4DEE8` |
 | Titles, thumbnails | Bebas Neue (SIL OFL 1.1) |
 | Headlines | Montserrat ExtraBold (SIL OFL 1.1) |
 | Support text | Montserrat Regular / Medium (SIL OFL 1.1) |
@@ -177,11 +179,15 @@ rejected, with the reason recorded.
 Pending:
 
 1. The separate branding / visual identity document (not in the uploads).
-2. The budget for a 25–36 minute episode (above the platform's current
-   $15-per-video cap).
-3. The YouTube OAuth client, for publishing.
-4. Visual approval of the vector mascot master and its derived set.
+2. The YouTube OAuth client, for publishing; the channel must also be
+   verified for uploads longer than 15 minutes.
 
 Resolved:
 
 - The ElevenLabs voice: Jarnathan (§6), 2026-12-03.
+- The episode budget: a three-story pilot first, about A$65 expected with a
+  cap of about A$95 (US$45 / US$66), then five-story episodes (SW-012),
+  2026-12-03.
+- The vector mascot master, its derived set and the logo system
+  (`brand/say-what/`), approved with all their listed approximations
+  (SW-013), 2026-12-03.
