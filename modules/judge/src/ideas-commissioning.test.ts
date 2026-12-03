@@ -2,6 +2,7 @@ import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, IDEA_SCORE_WEIGHTS, ideaScor
 import type { ChannelIdea } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { IDEAS_SAMPLE } from './fixtures/default-profile-samples.ts';
 import { commissionBand, commissionScore, ideasOutputFor, ideasPrompt, ideasSystemPrompt, rejectionReason, toIdeaView } from './ideas.ts';
 import { criterionKeysIn } from './testing.ts';
@@ -71,6 +72,20 @@ describe('the commissioning band', () => {
     expect(commissionBand(9.8, ['The story is a known hoax or urban legend'], c)).toBe('REJECT');
     expect(commissionBand(9.8, ['x'], { strongAt: null, reviewAt: null })).toBe('REJECT');
     expect(rejectionReason(9.8, ['The story is a known hoax or urban legend'], c)).toBe("Rejected by the channel's commissioning: a hard failure applies — The story is a known hoax or urban legend");
+  });
+});
+
+describe("the Say What? bible's commissioning (the fixture)", () => {
+  const bible = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+  const cc = bible.editorial.commissioning;
+  const all = (n: number) => Object.fromEntries(cc.criteria.map((x) => [x.key, n]));
+
+  it('asks its six criteria, bands at 8.5 and 7.5, and rejects any of its hard failures whatever the score', () => {
+    expect(criterionKeysIn(ideasSystemPrompt(bible))).toEqual(['curiosity', 'narrative-depth', 'evidence', 'visual-potential', 'originality', 'runtime']);
+    expect(commissionBand(commissionScore(all(9), cc.criteria), [], cc)).toBe('STRONG');
+    expect(commissionBand(commissionScore(all(8), cc.criteria), [], cc)).toBe('REVIEW');
+    expect(commissionBand(commissionScore(all(7), cc.criteria), [], cc)).toBe('REJECT');
+    expect(commissionBand(9.5, [cc.hardFailures[0]!], cc)).toBe('REJECT');
   });
 });
 

@@ -110,5 +110,5 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
     mascot: 'optional',
   },
   production: { videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null },
-  publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.' },
+  publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.', honestTitles: true },
 };

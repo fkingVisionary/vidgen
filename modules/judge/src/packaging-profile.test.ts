@@ -2,6 +2,7 @@ import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, type ChannelProfileInput } f
 import type { VideoPackage } from '@docengine/database';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { PACKAGE_SAMPLE } from './fixtures/default-profile-samples.ts';
 import {
   PayOffOutput,
@@ -61,6 +62,13 @@ describe("the Packager's instructions follow the channel's profile", () => {
     expect(system).toContain('- text: two to four huge words');
     const two = packageSystemPrompt(ChannelProfile.parse({ thumbnail: { maxWords: 2 } }));
     expect(two).toContain('- text: one or two huge words');
+  });
+
+  it("follows the Say What? bible's profile (the fixture): honest titles, checked, in its three layouts", () => {
+    const bible = packageSystemPrompt(ChannelProfile.parse(SAY_WHAT_PROFILE_V1));
+    expect(bible).toContain('- What it is: illustrated documentary entertainment channel of extraordinary true stories');
+    expect(bible).toContain('TITLES (3–5, best first; honest curiosity: an independent check reads every title against the script');
+    expect(thumbnailLayoutsFor(ChannelProfile.parse(SAY_WHAT_PROFILE_V1).thumbnail)).toEqual(['subject-dominant', 'mascot-reaction', 'character-side']);
   });
 
   it('keeps the default titles when the channel does not ask for honest titles', () => {
