@@ -5,6 +5,7 @@ import {
   GenerateScriptInput,
   ReorderSelectionInput,
   ReviseArchitectureInput,
+  FactCheckScriptInput,
   NarrateScriptInput,
   RefineScriptInput,
   ReviseScriptInput,
@@ -485,6 +486,25 @@ export class ProjectService {
         { actor, baseVersion: base.version, kind: 'NARRATION', instructions },
       );
       return { ...(instructions ? { notes: instructions } : {}), revise: { baseVersion: base.version, sections: [], refine: false, narration: true }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
+    });
+  }
+
+  /**
+   * Fact-check a whole script version again as it stands: a new version with
+   * the same text, the fact checker's issues recorded against it and its own
+   * fixes judged like any reviewer's (no writer, no narration pass, the
+   * delivery kept). How a critical fact issue is settled once the editor has
+   * changed the block's narration. The base is kept; every version is kept.
+   */
+  async factCheckScript(projectId: string, raw: FactCheckScriptInput, actor: Actor): Promise<Job> {
+    const input = FactCheckScriptInput.parse(raw);
+    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, async (tx) => {
+      const approved = await this.requireApprovedArchitecture(tx, projectId);
+      const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
+      if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
+      if (base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      await this.event(tx, projectId, EVENT.SCRIPT_REVISION_REQUESTED, `v${base.version} to be fact-checked again as it stands`, { actor, baseVersion: base.version, kind: 'FACT_CHECK' });
+      return { revise: { baseVersion: base.version, sections: [], factCheck: true } };
     });
   }
 

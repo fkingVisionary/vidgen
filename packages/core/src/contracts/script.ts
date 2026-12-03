@@ -143,6 +143,12 @@ export const ScriptIssue = z.object({
   note: z.string(),
   /** Fixed by the reviewer's own edit (kept), or left for the editor. */
   resolution: z.string(),
+  /**
+   * The block's narration as the fact checker judged it (absent on issues recorded before it was kept, and on issues
+   * without a block). An open critical issue is settled by changing this text, never by a delivery or visual edit,
+   * and the changed block must then be fact-checked again.
+   */
+  checkedText: z.string().optional(),
 });
 export type ScriptIssue = z.infer<typeof ScriptIssue>;
 

@@ -73,6 +73,7 @@ export const SCRIPT_FINDING_KINDS = [
   'CENTRAL_QUESTION_ABANDONED', // the central question is not answered at the end
   'RUNTIME_OFF', // far from the target runtime
   'OPEN_CRITICAL_FACT_ISSUE', // a critical fact issue on a block nobody has fixed
+  'FACT_RECHECK_REQUIRED', // a block whose narration changed after a critical fact issue: it must be fact-checked again
   // Semantic layers (Writing Engine 2)
   'DIRECTION_IN_NARRATION', // a production direction, label, tag or claim key inside the narration text
   // Warnings: the editor decides
@@ -180,6 +181,9 @@ const SYMBOLS = /[&%#@*_~\\/[\]{}<>|^=+]|\b(?:c|ca|fl|approx|etc|vs)\.(?=\s|$)|\
 const STOPWORDS = new Set('the a an of to in and or but that this it is was were be been for on at by with as from into than then they he she his her its their our we you i not no so'.split(' '));
 
 const PAUSE_RANK = { NONE: 0, MICRO: 1, SHORT: 2, MEDIUM: 3, LONG: 4 } as const;
+
+/** Narration as it is spoken: whitespace does not change what a block says. */
+const spokenText = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 // ── Block rules ──────────────────────────────────────────────────────────────
 
@@ -362,11 +366,17 @@ function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions)
     }
   }
 
-  // Fact checker's critical issues on a block, until the block is fixed (edited by the editor, or gone).
+  // Fact checker's critical issues on a block. Only a change to the block's narration can settle one (a delivery or a
+  // visual edit leaves the faulty words as they were), and the changed narration must be fact-checked again; a block
+  // that is gone is settled. An issue recorded before the checked text was kept cannot tell what changed: an edited
+  // block then needs the fact check again too (fail closed).
   for (const i of opts.factIssues ?? []) {
     if (i.severity !== 'CRITICAL' || !i.resolution.startsWith('open') || !i.ref) continue;
     const b = blocks.find((x) => x.key === i.ref);
-    if (b && !b.editedAt) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: the fact checker found "${i.note}" and it is not fixed; edit the block or rewrite its section` });
+    if (!b) continue;
+    const rewritten = i.checkedText !== undefined ? spokenText(b.text) !== spokenText(i.checkedText) : b.editedAt !== null;
+    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: the fact checker found "${i.note}" and it is not fixed; change the block's narration or rewrite its section` });
+    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after the fact checker found "${i.note}"; run a fact check of this version before approval` });
   }
 
   // The script quality rules, then (over the maximum) where to cut.

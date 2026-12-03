@@ -24,7 +24,7 @@ const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'fiction_boundary', label: 'Fiction stays fiction', kinds: ['FICTION_IN_DOCUMENTED', 'FICTION_REAL_INTERACTION', 'FICTION_DOCUMENTED_ACT', 'FICTION_WITH_FACTS'] },
   { id: 'speech', label: 'Real people speak only in recorded quotations', kinds: ['UNDECLARED_SPEAKER', 'REAL_PERSON_INVENTED_SPEECH', 'FICTIONAL_RECORDED_QUOTE', 'UNVERIFIED_RECORDED_QUOTE', 'FABRICATED_QUOTE'] },
   { id: 'structure', label: 'The architecture is told in full and its question answered', kinds: ['SEQUENCE_MISSING', 'CENTRAL_QUESTION_NOT_POSED', 'CENTRAL_QUESTION_ABANDONED'] },
-  { id: 'fact_check', label: "The fact checker's critical issues are fixed", kinds: ['OPEN_CRITICAL_FACT_ISSUE'] },
+  { id: 'fact_check', label: "The fact checker's critical issues are fixed", kinds: ['OPEN_CRITICAL_FACT_ISSUE', 'FACT_RECHECK_REQUIRED'] },
   { id: 'story_shape', label: 'A story, not a lecture', kinds: ['CONSECUTIVE_FACTS', 'EXPOSITION_HEAVY', 'LOW_HUMAN_PRESENCE', 'QUESTION_POSED_LATE', 'BEAT_FROM_OTHER_SEQUENCE'] },
   { id: 'redundancy', label: 'Said once (deliberate echoes aside)', kinds: ['RETOLD_CONTENT', 'RECAP_SECTION', 'CLAIM_RETOLD', 'REFRAIN_LOST'] },
   { id: 'exposition', label: 'Every fact earns its place', kinds: ['PASSENGER_FACT', 'SOURCE_CHATTER', 'NAME_LOAD'] },

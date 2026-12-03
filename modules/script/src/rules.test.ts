@@ -191,6 +191,39 @@ describe('the script rules', () => {
     expect(checkScript(d, scope, { target, factIssues: [issue] }).map((f) => f.kind)).not.toContain('OPEN_CRITICAL_FACT_ISSUE');
   });
 
+  it('a delivery-only or visual-only edit never settles a critical fact issue; a changed narration must be fact-checked again', () => {
+    const d = fixtureDraft();
+    const block = d.sections[1]!.blocks[1]!;
+    const issue = { ref: block.key, severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor', checkedText: block.text };
+    const found = () => checkScript(d, scope, { target, factIssues: [issue] }).filter((f) => f.ref === block.key && (f.kind === 'OPEN_CRITICAL_FACT_ISSUE' || f.kind === 'FACT_RECHECK_REQUIRED')).map((f) => f.kind);
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // The editor changes the delivery and the visual note: the words the checker flagged are still spoken.
+    block.editedAt = new Date().toISOString();
+    block.delivery = { ...block.delivery, pace: 'SLOW' };
+    block.visual = { ...block.visual, note: 'A closer picture (test).' };
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // Whitespace is not a change of narration.
+    block.text = `  ${issue.checkedText.replace(/ /g, '  ')} `;
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // A new narration settles the issue, and is itself unchecked: still blocking, until a fact check of the version.
+    block.text = 'In April 1637 the courts sent the unsettled contracts back to the towns (edited, test).';
+    expect(found()).toEqual(['FACT_RECHECK_REQUIRED']);
+    expect(SCRIPT_BLOCKING).toContain('FACT_RECHECK_REQUIRED');
+    // A removed block is settled; an issue that is not critical, or already fixed, never blocks.
+    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, ref: '9.9' }] }).some((f) => f.kind === 'FACT_RECHECK_REQUIRED' || f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, severity: 'MAJOR' }, { ...issue, resolution: 'fixed by its own change (F1)' }] }).some((f) => f.kind === 'FACT_RECHECK_REQUIRED' || f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+  });
+
+  it('an issue recorded before the checked text was kept fails closed: an edited block needs a fact check again', () => {
+    const d = fixtureDraft();
+    const legacy = { ref: '2.2', severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor' };
+    expect(checkScript(d, scope, { target, factIssues: [legacy] }).map((f) => f.kind)).toContain('OPEN_CRITICAL_FACT_ISSUE');
+    d.sections[1]!.blocks[1]!.editedAt = new Date().toISOString();
+    const kinds = checkScript(d, scope, { target, factIssues: [legacy] }).map((f) => f.kind);
+    expect(kinds).toContain('FACT_RECHECK_REQUIRED');
+    expect(kinds).not.toContain('OPEN_CRITICAL_FACT_ISSUE');
+  });
+
   it('blocks a direction or a claim key in the narration, and not an aside or a code that only looks like one', () => {
     const at = (text: string) => kinds(withBlock(2, 1, { text, infoClass: 'DOCUMENTED', beatIds: ['2.2'], claimKeys: ['C007'] }));
     expect(at('In April 1637 the courts sent the unsettled contracts back to the towns. (pause)')).toContain('DIRECTION_IN_NARRATION');

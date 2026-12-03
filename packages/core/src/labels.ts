@@ -458,6 +458,7 @@ export const SCRIPT_ORIGIN_LABELS: Record<ScriptOrigin, string> = {
   RESTORE: 'Restored',
   REFINEMENT: 'Narrative refinement',
   NARRATION: 'Narration pass (Writing Engine 2)',
+  FACT_CHECK: 'Fact-checked again',
 };
 
 export const SCRIPT_SCORE_LABELS: Record<ScriptScore, string> = {

@@ -56,6 +56,7 @@ export const INVARIANT: Partial<Record<ScriptFindingKind, string>> = {
   CENTRAL_QUESTION_ABANDONED: 'the central narrative question',
   RUNTIME_OFF: 'the runtime range',
   OPEN_CRITICAL_FACT_ISSUE: 'factual defensibility',
+  FACT_RECHECK_REQUIRED: 'factual defensibility',
   DIRECTION_IN_NARRATION: 'the semantic layers (only narration is spoken)',
   NARRATION_FIGURE_CHANGED: 'factual meaning (every figure kept)',
   NARRATION_NAME_CHANGED: 'historical identities',
