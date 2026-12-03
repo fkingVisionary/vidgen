@@ -114,7 +114,7 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (BUILT on `saywhat/3-s3-seed`, in review: #1, #2, #4 and #6; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths are drawn and await the owner's OK)
+## Stage 3: Say What? configuration and brand (BUILT on `saywhat/3-s3-seed`, review fixes applied: #1, #2, #4 and #6; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths approved by the owner, SW-014)
 
 Built as planned, with these notes:
 - **#1:** the canonical configuration is `modules/channel/src/channels/say-what.ts`
@@ -126,14 +126,21 @@ Built as planned, with these notes:
   transaction, after uploading the brand files under content-addressed keys.
   On a channel that exists it only fills in what is missing (brand files,
   the voice family, the presenter) and never writes a guide version, changes
-  the profile or the autonomy level. With MOCK storage it is skipped, said
-  so; with storage configured but unusable, the deploy's seed fails.
+  the profile or the autonomy level. A deploy fails only on a defect of the
+  code: storage that fails is noted on a channel that exists (a file is
+  registered only once stored, the rest left for the next deploy), and skips
+  Say What? for the deploy when it is made (a WARNING line; nothing written),
+  as MOCK storage does; a person's later edit (another slug, a painted row
+  under the presenter's key, a reference that no longer holds) is noted and
+  left as it is.
 - **#2:** no schema change. Brand files are the channel's library media
   assets (VECTOR and FONT) with their provenance in `metadata` (role,
   version, licence, source, approval) and the digest in `checksumSha256`;
   `channelBrandAssets` and `presenterMascotAssets` (`modules/channel/src/brand.ts`)
-  read them by role, under `PresenterMascotFiles`' keys. The talking mouths
-  are registered as awaiting the owner's approval, and say so.
+  read them by role, under `PresenterMascotFiles`' keys. Every file is
+  registered approved, with its decision: the set with SW-013, the talking
+  mouths with SW-014 (`awaitingApproval` stays for a file registered ahead of
+  its approval).
 - **#4:** the presenter's cast item is imported from the vector master
   (`modules/animation/src/cast/import.ts`), never painted; only that item
   counts as the presenter (KI-57).

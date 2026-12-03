@@ -71,19 +71,23 @@ within the approved budget (PRODUCTION_READINESS).
   - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
     regression tests that fail on any accidental change;
   - the anthology episode design;
-  - on `saywhat/3-s3-seed` (Stage 3, in review): the channel's configuration
-    in code (`modules/channel/src/channels/say-what.ts`, held to the bible
-    by a unit test; the test fixture derives from it) and the seed that puts
-    the channel in the database on every deploy, with its brand files
-    registered, its own voice bound and its presenter imported from the
-    vector master. Run twice against a local database with local object
-    storage; not yet run on Railway.
+  - on `saywhat/3-s3-seed` (Stage 3, review fixes applied): the channel's
+    configuration in code (`modules/channel/src/channels/say-what.ts`, held
+    to the bible by a unit test; the test fixture derives from it) and the
+    seed that puts the channel in the database on every deploy, with its
+    brand files registered (all approved: the talking mouths with SW-014),
+    its own voice bound and its presenter imported from the vector master.
+    A deploy fails on it only for a defect of the code: storage that fails,
+    a slug a person changed and a person's later edits are noted, and the
+    channel is skipped for a deploy whose storage cannot take its files.
+    Run twice against a local database with local object storage, and once
+    with that storage failing; not yet run on Railway.
 - Stage 4 is being built in parallel worktrees:
   - B1 and B2 (FFmpeg primitives and streamed storage) have been built and
     reviewed, and their fixes are under way;
   - A1 (the episode schema and contracts) has started;
-  - the presenter's talking mouth shapes are being drawn as new files next
-    to the approved set.
+  - the presenter's talking mouths, drawn as new files next to the approved
+    set, approved by the owner on 2026-12-03 (SW-014).
 
 **Not verified live:** nothing built after the storyboard preview of
 2026-10-08 has a live run recorded here (see *NOT YET VERIFIED LIVE* below).

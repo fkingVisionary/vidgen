@@ -2854,25 +2854,40 @@ first, then in one transaction ensures the illustrated-documentary visual
 profile, creates the channel at guide v1 and L0 (its profile names the brand
 files and that family), registers the files, makes and binds the channel's
 own voice profile family, and imports the presenter from the vector master.
-On a channel that exists it only fills in what is missing (a brand file not
-registered yet, a registered file's stored copy that storage lost, the voice
-family, the presenter), under the channel's lock, so two deploys at once
-fill it in once. It never writes a guide version, changes the profile or the
-autonomy level, or rebinds a voice a person unbound, and it says what it
-left. With MOCK storage the deploy seed skips it, said so.
+When storage cannot take the files, nothing is written and the channel is
+skipped for that deploy (`{skipped, reason}`; the deploy seed prints a
+WARNING line, as it does for MOCK storage), and the next deploy makes it. A
+brand file missing from the image refuses it: a defect of the build, which
+a unit test of the Dockerfile's runtime stage guards against. On a channel
+that exists (by its slug; or, when a person changed the slug, the one
+channel holding the brand set's registered files: a second Say What? is
+never made) it only fills in what is missing (a brand file not registered
+yet, a registered file's stored copy that storage lost, the voice family,
+the presenter), under the channel's lock, so two deploys at once fill it in
+once. It reads only the files it needs then, and treats storage as
+best-effort: a file missing from the image, or storage that cannot be
+checked or written, is noted and left for the next deploy, and a file is
+registered only once it is stored. It never writes a guide version,
+changes the profile or the autonomy level, rebinds a voice a person
+unbound, or takes the presenter's key from a painted row, and it notes what
+it left, every reference of the profile that does not hold included
+(`profileReferenceProblems`). A deploy fails on it only for a defect of the
+code, never for an outside service or a person's later edit.
 
 **The brand asset registry.** A brand file is a library media asset of its
 channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
 `registry: 'brand'`, its role, the brand set and version, the licence (with
-a font's licence file), the source path, and whether it is approved or
-awaits the owner; `checksumSha256` holds its digest. A role names what the
+a font's licence file), the source path, and its approval (`approved` with
+the decision that approved it, `approvedBy`: SW-013 for the set, SW-014 for
+the talking mouths; or `awaiting-owner` for a file registered ahead of its
+approval, which none is today); `checksumSha256` holds its digest. A role names what the
 file is (`mascot.master`, `mascot.head.<expression>`, `mascot.pose.<pose>`,
 `mascot.mouth.<expression>_<state>`, `mascot.view.<view>`, `logo.<name>`,
 `logo.outlined.<name>`, `font.<family>-<weight>`), so
 `presenterMascotAssets(await channelBrandAssets(db, channelId))`
 (`modules/channel/src/brand.ts`) gives the presenter rig's files under
 `PresenterMascotFiles`' keys with no lookup table, each saying whether it
-still awaits the owner's approval. The profile's `brand.assets` names the
+awaits the owner's approval. The profile's `brand.assets` names the
 same files (its key is the role with hyphens).
 
 **The imported presenter.** The presenter's cast item is imported from the
@@ -2880,7 +2895,10 @@ registered vector master (`importPresenterMaster`,
 `modules/animation/src/cast/import.ts`): the master is its base and original
 asset, with no provider call and no cost, APPROVED, and the master's
 metadata carries the import marker (`castImport: 'vector-master'`). Only
-such an item counts as the presenter (`isImportedVectorMaster`, KI-57). The
+such an item counts as the presenter (`isImportedVectorMaster`, KI-57), and
+only while a person has not rejected or retired it. A painted row under the
+key keeps it until a person deletes the row (retiring or rejecting it does
+not free the key); the importer never takes it. The
 animation stage drops the presenter from the cast it stages (`storyCast`),
 so the SVG master is never staged, or offered to the Packager, as a sprite.
 
