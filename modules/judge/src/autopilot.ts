@@ -105,6 +105,16 @@ const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED']
 /** The trigger a finished render's job settles with. */
 const RENDER_FINISHED = 'ANIMATION_RENDER succeeded';
 
+/**
+ * The activity line written each time the autopilot asks the Judge for its advice on a finished render (written
+ * before the call: the claim that keeps two processes from asking at once), and again when the Judge could not answer.
+ */
+export const RENDER_ADVICE_EVENT = 'JUDGE_RENDER_ADVICE';
+/** At most this many tries for the Judge's advice on one render… */
+export const RENDER_ADVICE_TRIES = 2;
+/** …and never two within this long (a Judge that cannot answer is not paid for again on every nudge). */
+export const RENDER_ADVICE_RETRY_MS = 3_600_000;
+
 /** The fixes as a revision brief ("1. … (section 3)"), at least a sentence and at most `max` characters. */
 export function briefOf(fixes: readonly JudgeFix[], summary: string, max = 5000): string {
   const lines = fixes.map((f, i) => `${i + 1}. ${f.instruction}${f.target ? ` (${f.target})` : ''}`);
@@ -475,19 +485,60 @@ export class Autopilot {
     return !!(await this.deps.db.channelIdea.findFirst({ where: { projectId, status: 'STARTED' }, select: { id: true } }));
   }
 
-  /** L0, or the kill switch off: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */
+  /**
+   * L0, or the kill switch off: the Judge's advice on the newest finished render, once. Never on a render Gate 2 has
+   * decided (approved for publishing, or the project past it); at most RENDER_ADVICE_TRIES tries per render, an hour
+   * apart, each claimed in the database before the call (claimAdvice), so a Judge that cannot answer is recorded and
+   * not asked again on every nudge, and two processes never ask at once.
+   */
   private async adviseOnRender(ctx: Ctx): Promise<void> {
     const { db, judge, config } = this.deps;
-    const artifact = await loadGateArtifact(this.deps, ctx.project.id, 'ANIMATION');
+    const { project } = ctx;
+    const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return;
-    if (await db.judgement.findFirst({ where: { projectId: ctx.project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    if (await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    if (await this.gate2Decided(project, artifact.id)) return;
+    const attempt = await this.claimAdvice(project.id, artifact);
+    if (attempt === null) return;
     try {
-      const r = await judge.judge(ctx.project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
+      const r = await judge.judge(project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
       if (r) await this.record(ctx, 'ADVISED', 'ANIMATION', r.judgement.id, `Judge on ${artifact.label}: ${r.judgement.verdict} — ${short(r.judgement.summary, 600)}`);
     } catch (err) {
       if (!(err instanceof JudgeUnavailableError)) throw err;
-      this.logger.warn({ projectId: ctx.project.id, err: err.message }, 'the Judge could not advise on the render');
+      const next = attempt < RENDER_ADVICE_TRIES ? 'it is asked again in an hour at the earliest' : 'it is not asked again on its own: ask it about the render from the Animation page';
+      await db.projectEvent.create({ data: { projectId: project.id, type: RENDER_ADVICE_EVENT, message: `The Judge could not advise on ${artifact.label} (try ${attempt} of ${RENDER_ADVICE_TRIES}): ${short(err.message)}; ${next}`.slice(0, 2000), data: { renderId: artifact.id, attempt, outcome: 'FAILED' } } });
+      this.logger.warn({ projectId: project.id, renderId: artifact.id, attempt, err: err.message }, 'the Judge could not advise on the render');
     }
+  }
+
+  /** Whether Gate 2 has decided the render: approved for publishing (a publication that has not failed), or the project is past it. */
+  private async gate2Decided(project: Project, renderId: string): Promise<boolean> {
+    if (project.status === 'APPROVED' || project.status === 'PUBLISHED') return true;
+    return !!(await this.deps.db.publication.findFirst({ where: { renderId, status: { not: 'FAILED' } }, select: { id: true } }));
+  }
+
+  /**
+   * Claims the next try for the Judge's advice on a render: its number, or null when it is judged already, was tried
+   * RENDER_ADVICE_TRIES times, was tried within RENDER_ADVICE_RETRY_MS, or another process is claiming it right now.
+   * The claim is an activity line written under a transaction-scoped advisory lock on the render, so it holds across
+   * processes without keeping a connection open during the Judge's call.
+   */
+  private async claimAdvice(projectId: string, artifact: GateArtifact): Promise<number | null> {
+    return this.deps.db.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`judge-render-advice:${artifact.id}`}, 0)) AS locked`;
+      if (!lock?.locked) return null;
+      if (await tx.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return null;
+      const tries = await tx.projectEvent.findMany({
+        where: { projectId, type: RENDER_ADVICE_EVENT, AND: [{ data: { path: ['renderId'], equals: artifact.id } }, { data: { path: ['outcome'], equals: 'ASKED' } }] },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      });
+      if (tries.length >= RENDER_ADVICE_TRIES) return null;
+      if (tries[0] && Date.now() - tries[0].createdAt.getTime() < RENDER_ADVICE_RETRY_MS) return null;
+      const attempt = tries.length + 1;
+      await tx.projectEvent.create({ data: { projectId, type: RENDER_ADVICE_EVENT, message: `The autopilot asked the Judge for its advice on ${artifact.label} (try ${attempt} of ${RENDER_ADVICE_TRIES})`, data: { renderId: artifact.id, attempt, outcome: 'ASKED' } } });
+      return attempt;
+    });
   }
 
   /**

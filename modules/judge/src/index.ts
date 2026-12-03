@@ -30,7 +30,23 @@ export {
 export { DIGEST_MAX_CHARS, excerpt, loadGateArtifact, renderArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 export { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 export { Judge, JudgeUnavailableError, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
-export { AUTOPILOT_ACTOR, Autopilot, GATE_OF_STATUS, HUMAN_GATES, JUDGE_ACTOR, beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf, type AutopilotConfig, type AutopilotDeps } from './autopilot.ts';
+export {
+  AUTOPILOT_ACTOR,
+  Autopilot,
+  GATE_OF_STATUS,
+  HUMAN_GATES,
+  JUDGE_ACTOR,
+  RENDER_ADVICE_EVENT,
+  RENDER_ADVICE_RETRY_MS,
+  RENDER_ADVICE_TRIES,
+  beatsOf,
+  briefOf,
+  chunksOf,
+  effectiveLevel,
+  sectionsOf,
+  type AutopilotConfig,
+  type AutopilotDeps,
+} from './autopilot.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';

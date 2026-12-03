@@ -1,5 +1,6 @@
 import { HISTORY_ECONOMICS_CHANNEL, type JudgePanelView, type JudgementView } from '@docengine/core';
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { RENDER_ADVICE_EVENT } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
@@ -105,6 +106,80 @@ describe('every finished render is judged (KI-03)', () => {
     const judged = await animationJudgements(p.id);
     expect(judged).toEqual([expect.objectContaining({ artifactId: p.renders[0], advisory: false, verdict: 'PASS' })]);
     expect((await actions(p.id)).map((a) => a.action)).toContain('APPROVED');
+  });
+});
+
+describe("the Judge's advice on a render is asked for with care", () => {
+  const tries = async (projectId: string) => (await db.projectEvent.findMany({ where: { projectId, type: RENDER_ADVICE_EVENT }, orderBy: { createdAt: 'asc' } })).map((e) => ({ ...(e.data as { attempt: number; outcome: string }), message: e.message }));
+  /** The newest try made `minutes` earlier (as if that long had passed). */
+  const age = async (projectId: string, minutes: number) => {
+    for (const e of await db.projectEvent.findMany({ where: { projectId, type: RENDER_ADVICE_EVENT } })) await db.projectEvent.update({ where: { id: e.id }, data: { createdAt: new Date(e.createdAt.getTime() - minutes * 60_000) } });
+  };
+
+  it('after a Judge failure: the try is recorded, not repeated on every nudge, tried once more after an hour, then never on its own', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'false' });
+    const p = await rendered(s, 'L1');
+    s.ai.judgeDown = true;
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    expect(await animationJudgements(p.id)).toEqual([]);
+    expect((await tries(p.id)).map((t) => [t.attempt, t.outcome])).toEqual([[1, 'ASKED'], [1, 'FAILED']]);
+    expect((await tries(p.id))[1]!.message).toMatch(/^The Judge could not advise on the animated render of storyboard v1 \(render 1\) \(try 1 of 2\): .*overloaded \(test\).*; it is asked again in an hour at the earliest$/);
+    // Nudged again at once: no second paid call.
+    await s.c.autopilot.advance(p.id, 'nudge');
+    await s.c.autopilot.advance(p.id, 'autonomy level');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    // An hour later it is tried once more; it fails again, and then it is left to the person.
+    await age(p.id, 61);
+    s.ai.judgeDown = true;
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
+    expect((await tries(p.id)).at(-1)!.message).toMatch(/\(try 2 of 2\): .*; it is not asked again on its own: ask it about the render from the Animation page$/);
+    await age(p.id, 120);
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
+    expect(await animationJudgements(p.id)).toEqual([]);
+    // A person can still ask.
+    expect((await s.call('POST', `/api/animation/renders/${p.renders[0]}/judge`)).statusCode).toBe(201);
+  });
+
+  it('a second try that works records the advice once', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'false' });
+    const p = await rendered(s, 'L0');
+    s.ai.judgeDown = true;
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    await age(p.id, 61);
+    // At L0 only a finished render's own settling asks.
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    expect(await animationJudgements(p.id)).toEqual([expect.objectContaining({ artifactId: p.renders[0], advisory: true })]);
+    expect((await tries(p.id)).map((t) => [t.attempt, t.outcome])).toEqual([[1, 'ASKED'], [1, 'FAILED'], [2, 'ASKED']]);
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
+  });
+
+  it('never advises on a render Gate 2 has decided', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'false' });
+    const p = await rendered(s, 'L1');
+    const channel = await db.channel.findUniqueOrThrow({ where: { slug: HISTORY_ECONOMICS_CHANNEL.slug } });
+    await db.publication.create({ data: { projectId: p.id, channelId: channel.id, renderId: p.renders[0]!, title: 'The Tulip Crash', privacy: 'private', approvedBy: 'editor', status: 'SCHEDULED' } });
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
+    expect(await tries(p.id)).toEqual([]);
+    // A publication that failed is not a decision: the render is advised on.
+    await db.publication.updateMany({ where: { renderId: p.renders[0]! }, data: { status: 'FAILED' } });
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(await animationJudgements(p.id)).toHaveLength(1);
+  });
+
+  it('two processes nudged at once ask the Judge once', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'false' });
+    const t = await start({ AUTOPILOT_ENABLED: 'false' });
+    const p = await rendered(s, 'L1');
+    await Promise.all([s.c.autopilot.advance(p.id, 'nudge'), t.c.autopilot.advance(p.id, 'nudge'), s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded'), t.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded')]);
+    await Promise.all([s.c.autopilot.settled(), t.c.autopilot.settled()]);
+    expect((s.ai.judgePrompts.ANIMATION?.length ?? 0) + (t.ai.judgePrompts.ANIMATION?.length ?? 0)).toBe(1);
+    expect(await animationJudgements(p.id)).toHaveLength(1);
+    expect((await tries(p.id)).map((x) => x.outcome)).toEqual(['ASKED']);
   });
 });
 
