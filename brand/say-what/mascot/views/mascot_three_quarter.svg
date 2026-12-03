@@ -20,9 +20,8 @@
   
   <!-- draw order, back to front: backpack, far arm, legs, shoes, body (torso, hood), straps, question mark, near arm, head -->
   <g id="backpack">
+    <!-- flat ink, no light details: the bag sticks out past the figure and merges with near-black backgrounds, where a seam or pull would float -->
     <path id="backpack-bag" fill="#0B0B0E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 452 806 C 372 802, 300 814, 272 852 C 248 886, 244 958, 250 1008 C 254 1040, 274 1056, 306 1058 L 452 1058 Z"/>
-    <path id="backpack-seam" fill="none" stroke="#D4DEE8" stroke-width="10" stroke-linecap="round" d="M 290 872 C 276 912, 272 966, 280 1012"/>
-    <path id="backpack-pull" fill="#F2AE00" stroke="#0B0B0E" stroke-width="8" stroke-linejoin="round" d="M 272 896 C 280 892, 290 894, 292 902 L 296 930 C 297 938, 290 942, 282 940 C 276 938, 273 934, 272 928 Z"/>
   </g>
   <g id="arm-left">
     <!-- rig pivots: shoulder 578 812, wrist 661 962 (far arm, mostly behind the chest) -->

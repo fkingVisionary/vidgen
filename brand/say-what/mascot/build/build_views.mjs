@@ -228,9 +228,8 @@ function threeQuarter() {
   const body = `
   <!-- draw order, back to front: backpack, far arm, legs, shoes, body (torso, hood), straps, question mark, near arm, head -->
   <g id="backpack">
+    <!-- flat ink, no light details: the bag sticks out past the figure and merges with near-black backgrounds, where a seam or pull would float -->
     <path id="backpack-bag" fill="${ink}" stroke="${ink}" stroke-width="20" stroke-linejoin="round" d="M 452 806 C 372 802, 300 814, 272 852 C 248 886, 244 958, 250 1008 C 254 1040, 274 1056, 306 1058 L 452 1058 Z"/>
-    <path id="backpack-seam" fill="none" stroke="${C.whiteShade}" stroke-width="10" stroke-linecap="round" d="M 290 872 C 276 912, 272 966, 280 1012"/>
-    <path id="backpack-pull" fill="${C.yellowShade}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" d="M 272 896 C 280 892, 290 894, 292 902 L 296 930 C 297 938, 290 942, 282 940 C 276 938, 273 934, 272 928 Z"/>
   </g>
   ${armL}
   <g id="legs">
@@ -332,9 +331,8 @@ function side() {
   const body = `
   <!-- draw order, back to front: backpack, far arm (hidden), legs, shoes, body (torso, hood), straps, question mark, near arm, head -->
   <g id="backpack">
+    <!-- flat ink, no light details: the bag sticks out past the figure and merges with near-black backgrounds, where a seam or pull would float -->
     <path id="backpack-bag" fill="${ink}" stroke="${ink}" stroke-width="20" stroke-linejoin="round" d="M 590 812 C 652 806, 716 814, 744 842 C 768 868, 772 934, 768 990 C 764 1032, 744 1054, 704 1056 L 590 1056 Z"/>
-    <path id="backpack-seam" fill="none" stroke="${C.whiteShade}" stroke-width="10" stroke-linecap="round" d="M 676 902 C 712 898, 744 910, 756 934"/>
-    <path id="backpack-pull" fill="${C.yellowShade}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" d="M 716 910 C 722 904, 732 904, 736 912 L 744 940 C 746 948, 740 952, 732 951 C 726 950, 722 946, 721 940 Z"/>
   </g>
   <g id="arm-right">
     <!-- the far (right) arm hangs behind the chest: hidden in profile. rig pivots: shoulder 500 812 -->

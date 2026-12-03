@@ -41,6 +41,11 @@ for (const [k, s] of Object.entries(src)) {
   const vents = [...groupOf(s, 'vents').matchAll(/id="(vent-\d)"/g)].map((m) => m[1]).join(',');
   if (k === 'three_quarter') check(vents === 'vent-1,vent-2,vent-3,vent-4', `${k}: four vents on the receding right side panel (${vents})`);
   else check(vents === '', `${k}: no vents (the right side panel is out of sight)${vents ? ' (' + vents + ')' : ''}`);
+  // backpack: where the flat ink bag sticks out past the figure, a light detail would float on near-black
+  if (k !== 'back') {
+    const light = [...groupOf(s, 'backpack').matchAll(/#[0-9A-Fa-f]{6}\b/g)].map((m) => m[0].toUpperCase()).filter((c) => c !== '#0B0B0E');
+    check(light.length === 0, `${k}: backpack paints ink only${light.length ? ' (' + [...new Set(light)].join(',') + ')' : ''}`);
+  }
 }
 // pixel measurements at 1 u = 1 px
 const measure = async (p) => {
