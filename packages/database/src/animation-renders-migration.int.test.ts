@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ANIMATION_RENDER_STATUSES, JOB_TYPES } from '@docengine/core';
+import { ANIMATION_RENDER_STATUSES, EPISODE_JOB_TYPES, JOB_TYPES } from '@docengine/core';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertTestDatabaseUrl } from './testing.ts';
@@ -92,7 +92,8 @@ describe(`migration ${MIGRATION} on existing rows`, () => {
   });
 
   it('adds ANIMATION_RENDER where core declares it, and the render statuses', async () => {
-    expect(await enumValues('JobType')).toEqual([...JOB_TYPES]);
+    // The anthology episode's jobs came later (20261212090000_anthology_enum_values).
+    expect(await enumValues('JobType')).toEqual(JOB_TYPES.filter((t) => !(EPISODE_JOB_TYPES as readonly string[]).includes(t)));
     expect(await enumValues('AnimationRenderStatus')).toEqual([...ANIMATION_RENDER_STATUSES]);
   });
 

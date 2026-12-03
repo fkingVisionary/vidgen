@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import type { Database } from './client.ts';
 
 /**
@@ -13,6 +15,39 @@ export function assertTestDatabaseUrl(url: string | undefined): string {
     throw new Error(`Refusing to run integration tests against database "${dbName}": its name must contain "test".`);
   }
   return url;
+}
+
+/**
+ * Indexes a migration creates in raw SQL because the schema cannot express them (a partial index): `prisma migrate
+ * diff` may report one as drift, so every drift check excludes them by name.
+ */
+export const RAW_SQL_INDEXES: readonly string[] = ['episodes_one_open_pitch'];
+
+/** A migration script's statements, less its comments and any statement on an index of RAW_SQL_INDEXES. */
+export function withoutRawSqlIndexes(script: string): string[] {
+  return script
+    .split('\n')
+    .filter((line) => !line.trimStart().startsWith('--'))
+    .join('\n')
+    .split(/;\s*$/m)
+    .map((statement) => statement.trim())
+    .filter((statement) => statement !== '' && !RAW_SQL_INDEXES.some((name) => statement.includes(`"${name}"`)));
+}
+
+/**
+ * The drift between the database at `databaseUrl` and schema.prisma: what `prisma migrate diff` would run to make the
+ * database match the schema, one statement each, less RAW_SQL_INDEXES. Empty: no drift.
+ */
+export function schemaDrift(databaseUrl: string): string[] {
+  const r = spawnSync('pnpm', ['exec', 'prisma', 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--script', '--exit-code'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, DATABASE_URL: databaseUrl },
+    encoding: 'utf8',
+  });
+  if (r.error) throw new Error(`prisma migrate diff could not be run: ${r.error.message}`);
+  // --exit-code: 0 for no difference, 2 for a difference; anything else is an error.
+  if (r.status !== 0 && r.status !== 2) throw new Error(`prisma migrate diff failed (${r.status}): ${r.stdout}\n${r.stderr}`);
+  return withoutRawSqlIndexes(r.stdout);
 }
 
 /** Empties every application table (keeps the migrations table). */
