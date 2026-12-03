@@ -31,7 +31,8 @@ const DEFAULT_VISUAL: ScriptVisual = { intent: 'NONE', mustShow: [], mustAvoid: 
 export interface SaveVersionArgs {
   projectId: string;
   languageVersionId: string;
-  architectureId: string;
+  /** The architecture the version tells (scripts.story_id); null for an episode's frame script, which tells none. */
+  architectureId: string | null;
   dossierClaimIds: ReadonlyMap<string, string>;
   jobId: string | null;
   revisionOfId: string | null;

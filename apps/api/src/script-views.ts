@@ -146,7 +146,7 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
           : approved.engineVersion !== 2
             ? `Architecture v${approved.version} was built by story engine 1; the script engine needs a Story Engine 2.0 architecture`
             : null;
-  const current = shown && approved ? shown.content?.architecture.id === approved.id : false;
+  const current = shown && approved ? shown.content?.architecture?.id === approved.id : false;
   const reviseReason = base ?? (!shown ? 'No script yet' : !current ? `Script v${shown.version} tells an earlier architecture: write a new draft` : null);
   const editReason =
     !shown ? 'No script yet' : project.status !== 'SCRIPT_REVIEW' ? `The script is edited while it is under review (the project is ${project.status})` : shown.status !== 'IN_REVIEW' ? `Script v${shown.version} is ${shown.status.toLowerCase()}: only the version under review can be changed` : null;

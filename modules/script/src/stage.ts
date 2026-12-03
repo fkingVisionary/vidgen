@@ -457,7 +457,7 @@ class ScriptRun {
     if (base && baseDigest) digests[`v${base.row.version}`] = baseDigest;
     for (const v of saved.superseded.filter((x) => x !== base?.row.version)) {
       const old = await loadVersion(ctx.db, ctx.project.id, v);
-      if (old?.content?.architecture.id === arch.id) digests[`v${v}`] = ruleDigest(old.draft, scope, { target });
+      if (old?.content?.architecture?.id === arch.id) digests[`v${v}`] = ruleDigest(old.draft, scope, { target });
     }
     const made = ruleDigest(draft, scope, { target, previous: base?.draft ?? null, kept: keptLines });
     digests[`v${saved.version}`] = made;

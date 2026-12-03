@@ -20,6 +20,7 @@ import {
   VISUAL_PRIORITIES,
 } from '../enums.ts';
 import { ChannelGuideRef } from './channel-profile.ts';
+import { SegmentKey } from './episode.ts';
 import { NarrationRecord } from './writing.ts';
 
 /**
@@ -223,11 +224,49 @@ export const ScriptReviewChange = z.object({
 });
 export type ScriptReviewChange = z.infer<typeof ScriptReviewChange>;
 
+/**
+ * Script.content.episode: what an anthology episode's frame script (the cold open, the introduction, the transitions and
+ * the conclusion the presenter speaks) was written for. Each part is one section, numbered in playback order (COLD_OPEN
+ * 1, INTRO 2, T1 3, …, CONCLUSION last), so revision, the Judge's send-back and the digest address parts by number. It
+ * also records what the version was checked against (each part's word budget; each story's cited and payoff claims), so
+ * the frame's code checks can be run again from the version alone.
+ */
+export const EpisodeScriptMeta = z.object({
+  episodeId: z.string(),
+  orderVersion: z.number().int().min(1),
+  /** The parts in playback order: section number, segment key, and the word budget the part was written to. */
+  parts: z.array(
+    z.object({
+      seq: z.number().int().min(1),
+      key: SegmentKey,
+      words: z.object({ min: z.number().int().min(0), max: z.number().int().min(0), target: z.number().int().min(0) }),
+    }),
+  ),
+  /**
+   * The stories the frame bridges, in playback order (key S1…): the approved script version and the narration it was
+   * written against, the claims that script cites, and its payoff claims (cited in the last 20% of the measured
+   * narration: never in the cold open). Claim keys are the story's own ("C014"); the frame's blocks cite them
+   * prefixed with the story key ("S2:C014").
+   */
+  stories: z.array(
+    z.object({
+      key: SegmentKey,
+      projectId: z.string(),
+      scriptId: z.string(),
+      scriptVersion: z.number().int().min(1),
+      voiceAssemblyId: z.string().nullable(),
+      cited: z.array(z.string()),
+      payoff: z.array(z.string()),
+    }),
+  ),
+});
+export type EpisodeScriptMeta = z.infer<typeof EpisodeScriptMeta>;
+
 /** Script.content: everything about a version that is not a section or a block. */
 export const ScriptContent = z.object({
   engineVersion: z.literal(1),
-  /** The approved architecture the script tells. */
-  architecture: z.object({ id: z.string(), version: z.number().int() }),
+  /** The approved architecture the script tells; null for an episode's frame script, which tells none (see `episode`). */
+  architecture: z.object({ id: z.string(), version: z.number().int() }).nullable(),
   narrator: z.object({ persona: z.string(), tone: z.string(), approach: z.string() }),
   /** The architecture's central question, and the blocks that pose and answer it. */
   centralQuestion: z.object({ text: z.string(), posedIn: z.string().nullable(), answeredIn: z.string().nullable() }),
@@ -257,6 +296,8 @@ export const ScriptContent = z.object({
   reviewChanges: z.array(ScriptReviewChange).optional(),
   /** Writing Engine 2: the Human Narration Pass of the run that made this version — corpus examples used, diagnostics before and after, money context, names, lineage (versions before it have none). */
   narration: NarrationRecord.optional(),
+  /** An anthology episode's frame script: the episode and running order it was written for. Absent on every other script. */
+  episode: EpisodeScriptMeta.optional(),
 });
 export type ScriptContent = z.infer<typeof ScriptContent>;
 
