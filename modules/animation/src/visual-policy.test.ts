@@ -1,16 +1,16 @@
-import { CARTOON_STYLE_PACK, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
+import { CARTOON_STYLE_PACK, CastQaVision, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
 import { keyoutWhite } from '@docengine/providers/keyout';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { characterPrompt, posePrompt, propPrompt, setPrompt } from './cast/prompts.ts';
-import { keyoutChecks, qaSystemPrompt } from './cast/qa.ts';
+import { CastQaVisionWithPresenter, keyoutChecks, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './cast/qa.ts';
 import { imageModelOf, promptStyleOf } from './cast/service.ts';
 import { artDirectionSystemPrompt, castReviewSystemPrompt } from './stage/direction.ts';
 import { lookSystemPrompt, lookThresholdOf } from './stage/look.ts';
 import { choreographySystemPrompt } from './stage/prompts.ts';
 import { surfacesSystemPrompt } from './stage/surfaces.ts';
-import { DEFAULT_VISUAL_POLICY, lookWords, visualPolicy } from './visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, isPresenter, lookWords, nameWords, visualPolicy } from './visual-policy.ts';
 
 /**
  * The animation engine's visual policy comes from the guide version's
@@ -77,7 +77,12 @@ describe('the visual policy of a guide version', () => {
       shading: 'cel',
       presence: 'presenter-only',
       periodCostume: true,
-      presenter: 'say-what-presenter',
+      presenter: {
+        castKey: 'say-what-presenter',
+        name: 'The Say What? presenter',
+        aliases: ['the Say What? mascot', 'retro television presenter'],
+        look: expect.stringMatching(/^a retro television set for a head: yellow casing, white screen/),
+      },
     });
     expect(lookWords(visualPolicy(sayWhat.profile))).toBe('cel shading, dramatic key and rim light');
   });
@@ -154,13 +159,17 @@ describe('dramatic light and cel shading', () => {
     expect(direction).toContain('You are the art director of an illustrated documentary entertainment channel of extraordinary true stories.');
     expect(direction).toContain('sprites are drawn cel-shaded with a dramatic key light and a rim light, isolated on white');
     expect(direction).toContain('the same place by day and by night is two sets');
-    expect(direction).toContain("NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion. The channel's presenter is never cast here");
+    expect(direction).toContain(
+      'NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion. The channel\'s presenter, "The Say What? presenter" (a retro television set for a head: yellow casing, white screen',
+    );
+    expect(direction).toContain('light chunky shoes), is never cast here, nor any character that looks like it or is named after it: it is drawn from its own master in its own segments.');
     expect(direction).toContain('PERIOD COSTUME');
     const choreography = choreographySystemPrompt(sayWhat);
     expect(choreography).toContain('you stage storyboard shots as illustrated scenes');
     expect(choreography).toContain('THIS IS AN ILLUSTRATED STAGE, NOT A FILM');
     expect(choreography).toContain('never add a stand-in character, and an ABSENCE shot has no actors at all');
-    expect(choreography).toContain("The channel's presenter never appears in these scenes");
+    expect(choreography).toContain('The channel\'s presenter, "The Say What? presenter" (a retro television set for a head');
+    expect(choreography).toContain('light chunky shoes), never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.');
     expect(choreography).not.toContain('the GUIDE (the FICTION character of the cast) stands in');
     expect(surfacesSystemPrompt(visualPolicy(sayWhat.profile))).toContain('in an illustrated background picture');
   });
@@ -181,7 +190,9 @@ describe('channel isolation', () => {
     const modern: ChannelStyleGuideContent = { ...sayWhat, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, presence: 'none', periodCostume: false, lighting: 'flat-even', shading: 'cel' } }) };
     const direction = artDirectionSystemPrompt(modern, { character: false, set: false });
     expect(direction).toContain('Every character gets a COSTUME head to toe');
-    expect(direction).not.toMatch(/PERIOD COSTUME|presenter is never cast/);
+    expect(direction).not.toMatch(/PERIOD COSTUME/);
+    // Its presenter is never cast in a story scene, whoever else is on stage.
+    expect(direction).toContain('The channel\'s presenter, "The Say What? presenter"');
     expect(direction).toContain('one set can serve day and night shots (light is a tint)');
     const qa = qaSystemPrompt(modern);
     expect(qa).toContain('clothes, objects and setting fit the time and place given');
@@ -199,5 +210,57 @@ describe('per-channel generation settings', () => {
     expect(lookThresholdOf(own, 5)).toBe(7.5);
     expect(lookThresholdOf(sayWhat, 5)).toBe(5);
     expect(lookThresholdOf(sayWhat, undefined)).toBe(6);
+  });
+});
+
+/**
+ * The presenter (SW-006): drawn only from its own master, never painted from
+ * a prompt and never cast in a story scene. One matcher decides what is the
+ * presenter: its cast key, its name and its aliases, however written.
+ */
+describe("the channel's presenter", () => {
+  const v = visualPolicy(sayWhat.profile);
+
+  it('is matched by its key, its name and its aliases, however written, and nothing else', () => {
+    for (const text of [
+      'say-what-presenter',
+      'The Say What? presenter',
+      'the-say-what-presenter',
+      'Say What presenter',
+      'say-what-presenter-2',
+      'SAY WHAT? PRESENTER',
+      "Say What?'s presenter",
+      'the Say What? mascot',
+      'say-what-mascot',
+      'A retro television presenter',
+      'The Say What? presenter (host)',
+      'say-what-presenter-mascot',
+    ]) {
+      expect(isPresenter(v, text), text).toBe(true);
+    }
+    for (const text of ['pieter-graanhout', 'The presenter', 'presenter', 'What', 'Say', 'a television', 'retro-presenter', 'say-what', 'television presenter', '', null, undefined]) {
+      expect(isPresenter(v, text), String(text)).toBe(false);
+    }
+    // Any one of several keys and names.
+    expect(isPresenter(v, 'host', 'The Say What? presenter')).toBe(true);
+    // History & Economics has no presenter: nothing is it.
+    expect(isPresenter(DEFAULT_VISUAL_POLICY, 'say-what-presenter', 'The Say What? presenter')).toBe(false);
+    expect(nameWords('Zoë Café-Owner')).toBe('zoe cafe owner');
+  });
+
+  it("is never painted: the asset QA fails a generated look-alike (History & Economics' QA is asked as before)", () => {
+    const qa = qaSystemPrompt(sayWhat);
+    expect(qa).toContain('- resemblesPresenter: true when the picture shows the channel\'s presenter, "The Say What? presenter" (a retro television set for a head');
+    expect(qa).toContain('the presenter is never generated, so true fails the picture.');
+    expect(qaSystemPrompt(he)).not.toContain('resemblesPresenter');
+    expect(qaVisionSchema(sayWhat)).toBe(CastQaVisionWithPresenter);
+    expect(qaVisionSchema(he)).toBe(CastQaVision);
+    const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: null, issues: [] };
+    for (const kind of ['character', 'pose', 'prop', 'set'] as const) {
+      expect(visionPassed({ ...fine, resemblesPresenter: false }, kind)).toBe(true);
+      expect(visionPassed({ ...fine, resemblesPresenter: true }, kind)).toBe(false);
+      expect(visionReasons({ ...fine, resemblesPresenter: true }, kind)).toEqual(["looks like the channel's presenter (drawn only from its own master, never generated)"]);
+    }
+    expect(visionPassed(fine, 'character')).toBe(true);
   });
 });

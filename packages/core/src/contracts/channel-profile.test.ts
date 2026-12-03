@@ -148,7 +148,9 @@ describe('a new channel states its creative fields', () => {
     expect(p.editorial.commissioning.hardFailures).toHaveLength(6);
     expect(p.voice).toEqual({ requireExplicit: true, delivery: expect.stringMatching(/^Warm, curious/) });
     expect(p.visual).toMatchObject({ lighting: 'dramatic', shading: 'cel', presence: 'presenter-only', render: { fonts: { display: '"Bebas Neue", sans-serif' } } });
-    expect(p.identity.presenter).toEqual({ castKey: 'say-what-presenter', name: 'The Say What? presenter' });
+    expect(p.identity.presenter).toEqual({ castKey: 'say-what-presenter', name: 'The Say What? presenter', aliases: ['the Say What? mascot', 'retro television presenter'], look: expect.stringMatching(/^a retro television set for a head: yellow casing, white screen/) });
+    // A presenter stated with its key and name alone has no aliases and no look written yet.
+    expect(ChannelProfile.parse({ identity: { presenter: PRESENTER } }).identity.presenter).toEqual({ ...PRESENTER, aliases: [], look: null });
     expect(p.brand.colors.map((c) => c.hex)).toEqual(['#FFD700', '#FFFFFF', '#0B0B0E', '#E53935']);
     expect(p.brand.fonts.map((f) => [f.family, f.weights])).toEqual([
       ['Bebas Neue', [400]],

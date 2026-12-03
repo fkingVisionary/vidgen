@@ -2,7 +2,7 @@ import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelStyleGuideContent } from '@doc
 import { routeOf, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cutOutExamples, flatLook, guideInEveryScene, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 
 /**
  * The choreographer's prompts (one call per storyboard section). The model
@@ -28,9 +28,12 @@ function translation(v: VisualPolicy): string {
 
 /** Who stands on the stage: a character in every scene (the guide stands in), or only the people the shot shows. */
 function onStage(v: VisualPolicy): string {
-  if (guideInEveryScene(v)) return '- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot\'s record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.';
-  return `- WHO IS ON STAGE: the people the shot shows, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, stage the place and its objects (a prop, a camera move across the set): never add a stand-in character, and an ABSENCE shot has no actors at all.${v.presence === 'presenter-only' ? " The channel's presenter never appears in these scenes: it has its own segments." : ''}`;
+  if (guideInEveryScene(v)) return `- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.${presenterLine(v)}`;
+  return `- WHO IS ON STAGE: the people the shot shows, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, stage the place and its objects (a prop, a camera move across the set): never add a stand-in character, and an ABSENCE shot has no actors at all.${presenterLine(v)}`;
 }
+
+/** The channel's presenter, named and described: never in these scenes, nor anything that looks like it (History & Economics has none). */
+const presenterLine = (v: VisualPolicy): string => (v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.` : '');
 
 /** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own. */
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {

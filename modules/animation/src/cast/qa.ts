@@ -1,7 +1,8 @@
 import { CastQaVision, type CastQaKeyout, type ChannelStyleGuideContent } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import sharp from 'sharp';
-import { flatLook, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
+import { z } from 'zod';
+import { flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } from '../visual-policy.ts';
 
 /**
  * Asset QA (Revision 2, Q3): every newly generated cast picture is checked
@@ -19,6 +20,12 @@ import { flatLook, lookWords, visualPolicy, withArticle } from '../visual-policy
  *
  * A failure is regenerated with a new seed (at most twice), then the item is
  * REJECTED and staging avoids it.
+ *
+ * On a channel with a presenter the vision call also says whether the
+ * picture could pass for the presenter (CastQaVisionWithPresenter): a
+ * generated look-alike fails, since the presenter is drawn only from its own
+ * master. A channel without one (History & Economics) is asked exactly what
+ * it always was.
  */
 
 export const QA_TASK = 'animation.cast-qa';
@@ -82,6 +89,15 @@ export async function keyoutChecks(sprite: Uint8Array, bbox: { x: number; y: num
 
 export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 
+/** The vision verdict on a channel with a presenter: also whether the picture could pass for it. */
+export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
+
+/** A verdict as judged: resemblesPresenter only on a channel with a presenter. */
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean };
+
+/** The schema the vision call answers in: with the look-alike check on a channel with a presenter. */
+export const qaVisionSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<QaVerdict> => (visualPolicy(guide.profile).presenter ? CastQaVisionWithPresenter : CastQaVision);
+
 /** The QA's system prompt: the channel's look and visual policy (the guide version's profile) are what each check judges against. */
 export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const v = visualPolicy(guide.profile);
@@ -93,6 +109,10 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const period = v.periodCostume
     ? 'clothes, objects and setting fit the period given; a figure must wear a recognisable period costume (a bare, unclothed blob is false).'
     : 'clothes, objects and setting fit the time and place given; a figure must be clothed for them (a bare, unclothed blob is false).';
+  // The presenter is drawn only from its own master: a generated picture that could pass for it is never stored.
+  const presenterCheck = v.presenter
+    ? `\n- resemblesPresenter: true when the picture shows the channel's presenter, ${presenterDescribed(v.presenter)}, or any figure or object that could pass for it (its defining traits together, a copy or a variation of it); the presenter is never generated, so true fails the picture.`
+    : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -106,7 +126,7 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - periodAppropriate: ${period}
 - sameCharacter (POSES ONLY, else null): the CANDIDATE is the same person as the BASE DRAWING: same face shape, same facial hair (a beard stays a beard), same hair, same hat and costume colours. A new pose, expression or gesture is expected; a different face or a lost beard is false.
 - noText: no letters, words, numbers or signatures anywhere in the picture.
-- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.
+- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.${presenterCheck}
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
@@ -140,7 +160,9 @@ export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImag
  * which left scenes empty. The key-out itself is checked by code, the style by
  * the contact-sheet review and the look judge.
  */
-export function visionPassed(v: CastQaVision, kind: QaKind = 'character'): boolean {
+export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean {
+  // A generated look-alike of the channel's presenter (drawn only from its own master) fails whatever its kind.
+  if (v.resemblesPresenter === true) return false;
   if (kind === 'set') return v.singleFigure && v.noText;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
@@ -148,7 +170,7 @@ export function visionPassed(v: CastQaVision, kind: QaKind = 'character'): boole
 }
 
 /** The failed checks of a verdict, in words. */
-export function visionReasons(v: CastQaVision, kind: QaKind = 'character'): string[] {
+export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[] {
   const out: string[] = [];
   const named: [keyof CastQaVision, string][] = [
     ['singleFigure', 'not a single figure'],
@@ -162,6 +184,7 @@ export function visionReasons(v: CastQaVision, kind: QaKind = 'character'): stri
   const hard: (keyof CastQaVision)[] = kind === 'set' ? ['singleFigure', 'noText'] : ['singleFigure', 'noText', 'fullBody'];
   for (const [k, words] of named) if (v[k] === false && hard.includes(k)) out.push(kind === 'set' && k === 'singleFigure' ? 'has people in it' : words);
   if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
+  if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];
 }
 

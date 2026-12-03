@@ -39,10 +39,20 @@ const unique = (xs: readonly string[]) => new Set(xs).size === xs.length;
 
 // ── Identity ─────────────────────────────────────────────────────────────────
 
-/** A recurring presenter (a mascot or host): a character of the channel's cast library. */
+/**
+ * A recurring presenter (a mascot or host): a character of the channel's
+ * cast library, drawn only from its own master and never painted from a
+ * prompt. A character or storyboard subject with its key, its name or one of
+ * its aliases is the presenter; its look is what the story scenes' prompts
+ * and the asset QA are told never to draw.
+ */
 export const ChannelPresenter = z.strictObject({
   castKey: Key,
   name: Text(80),
+  /** Other names it goes by ("the channel's mascot"). */
+  aliases: z.array(Text(80)).max(12).default([]),
+  /** Its locked traits in words (null: none written yet). */
+  look: Text(400).nullable().default(null),
 });
 export type ChannelPresenter = z.infer<typeof ChannelPresenter>;
 

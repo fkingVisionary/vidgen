@@ -17,7 +17,12 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
     audience: 'English-speaking general audience, roughly 18–44, who watch long-form documentary entertainment; curious non-specialists who want to come away having learned something genuinely surprising.',
     language: 'en',
     personality: ['conversational', 'intelligent', 'curious', 'entertaining', 'clear', 'dramatically structured', 'occasionally cheeky', 'evidence-led'],
-    presenter: { castKey: 'say-what-presenter', name: 'The Say What? presenter' },
+    presenter: {
+      castKey: 'say-what-presenter',
+      name: 'The Say What? presenter',
+      aliases: ['the Say What? mascot', 'retro television presenter'],
+      look: 'a retro television set for a head: yellow casing, white screen with black facial features, red mouth and accents, two short antennae with round tips, side speaker vents, strong black outlines; a yellow hoodie with a red question mark, a dark backpack, white gloves, light chunky shoes',
+    },
   },
   editorial: {
     subjects: ['history', 'science', 'business and economics', 'mysteries', 'strange human stories', 'geography', 'discoveries', 'disasters', 'extraordinary true events'],

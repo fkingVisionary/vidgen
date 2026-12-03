@@ -1,8 +1,8 @@
 import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { DEFAULT_VISUAL_POLICY, cutOutExamples, dramaticLight, flatLook, lookWords, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { PRESENTER_NEVER_PAINTED, castKeyOf, characterProblem, choreographed, planCharactersOf, setNeedOf, wordsOver } from './plan.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { castKeyOf, characterProblem, choreographed, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 
@@ -100,10 +100,12 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
   const sets = dramaticLight(v)
     ? 'Sets: empty places (no people, no text), each listing the shot keys staged in it; a set is drawn in its own light (time of day, weather, atmosphere), so the same place by day and by night is two sets. Few sets, reused: a video\'s scenes mostly happen in two or three places.'
     : 'Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video\'s scenes mostly happen in two or three places.';
+  // The presenter is named and described so it is never cast, nor anything that looks like it (History & Economics has none).
+  const presenter = v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, is never cast here, nor any character that looks like it or is named after it: it is drawn from its own master in its own segments.` : '';
   const presence =
     v.presence === 'every-scene'
-      ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.`
-      : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${v.presence === 'presenter-only' ? " The channel's presenter is never cast here: it is drawn from its own master in its own segments." : ''}`;
+      ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.${presenter}`
+      : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${presenter}`;
   return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -207,7 +209,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     return key;
   };
   for (const c of out.characters) {
-    if (v.presenter && c.key === v.presenter) {
+    if (isPresenter(v, c.key, c.name) || presenterSubject(v, c.subjectKey ? subjects.get(c.subjectKey) : undefined)) {
       notes.push(`character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
       continue;
     }
@@ -239,7 +241,12 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     for (const x of shot.subjects) {
       const subject = subjects.get(x.subjectKey);
       if (!subject || subject.spec.kind !== 'CHARACTER' || x.detail.role === 'BACKGROUND' || characters.some((c) => c.subjectKey === subject.key)) continue;
-      const derived = planCharactersOf(subject).filter((d) => !taken.has(d.key));
+      if (presenterSubject(v, subject)) {
+        const note = `the channel's presenter (subject ${subject.key}) is never cast in a story scene: ${PRESENTER_NEVER_PAINTED}`;
+        if (!notes.includes(note)) notes.push(note);
+        continue;
+      }
+      const derived = planCharactersOf(subject, v).filter((d) => !taken.has(d.key));
       derived.forEach((d) => taken.add(d.key));
       characters.push(...derived);
       notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec`);

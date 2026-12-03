@@ -5,7 +5,6 @@ import {
   CAST_SPRITE_SIZE,
   CastCharacterSpec,
   CastPropSpec,
-  CastQaVision,
   CastSetSpec,
   PoseKey,
   type CastQaAttempt,
@@ -24,8 +23,8 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, visionPassed, visionReasons, type QaKind } from './qa.ts';
-import { visualPolicy } from '../visual-policy.ts';
+import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { PRESENTER_NEVER_PAINTED, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
 export const promptStyleOf = (guide: Pick<EffectiveGuide, 'content'>, anchored: boolean): PromptStyle => ({ pack: guide.content.visualStyle, anchored, visual: visualPolicy(guide.content.profile) });
@@ -58,6 +57,10 @@ export const imageModelOf = (guide: Pick<EffectiveGuide, 'content'>): string | n
  *
  * Every paid call goes through the provider_calls ledger and, inside a job,
  * the budget hook first (the render's ceiling).
+ *
+ * The channel's presenter (by its key, its name or an alias) is never
+ * painted here, nor any pose of it: it is drawn only from its own master
+ * (CastPresenterError, before anything is read, spent or stored).
  */
 
 export interface CastLibraryDeps {
@@ -98,6 +101,14 @@ export class CastRejectedError extends Error {
   constructor(what: string, reasons: string[]) {
     super(`${what} failed its asset QA${reasons.length ? `: ${reasons.slice(0, 3).join('; ')}` : ''}`);
     this.name = 'CastRejectedError';
+  }
+}
+
+/** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
+export class CastPresenterError extends Error {
+  constructor(what: string) {
+    super(`${what} refused: ${PRESENTER_NEVER_PAINTED}`);
+    this.name = 'CastPresenterError';
   }
 }
 
@@ -169,9 +180,10 @@ export class CastLibrary {
   async ensureCharacter(input: CastCharacterSpec, opts: EnsureOptions = {}): Promise<Ensured<CastCharacter>> {
     const spec = CastCharacterSpec.parse(input);
     const { db } = this.deps;
+    const guide = await this.guide();
+    if (isPresenter(visualPolicy(guide.content.profile), spec.key, spec.name)) throw new CastPresenterError(`character ${spec.key}`);
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
-    const guide = await this.guide();
     if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
@@ -221,9 +233,10 @@ export class CastLibrary {
     const { db, providers } = this.deps;
     const character = await db.castCharacter.findUnique({ where: { id: characterId }, include: { baseOriginalAsset: true } });
     if (!character || character.channelId !== this.channelId) throw new NotFoundError('Cast character', characterId);
+    const guide = await this.guide();
+    if (isPresenter(visualPolicy(guide.content.profile), character.key, character.name)) throw new CastPresenterError(`pose ${character.key}/${key}`);
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
-    const guide = await this.guide();
     if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId))) return { item: existing, created: false };
     if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
     if (character.status === 'REJECTED') throw new CastRejectedError(`character ${character.key}`, ['its base drawing failed the QA: no poses']);
@@ -416,7 +429,7 @@ export class CastLibrary {
       }
       last = { painted, key, seed };
       const reasons = keyout && !keyout.ok ? [...keyout.problems] : [];
-      let vision: CastQaVision | null = null;
+      let vision: QaVerdict | null = null;
       if (!reasons.length) {
         const v = await this.vision(a, painted.result.bytes, key?.png ?? null);
         if (v === 'unchecked') unchecked = true;
@@ -442,7 +455,7 @@ export class CastLibrary {
   }
 
   /** The vision check of one attempt, or 'unchecked' when none can be made (a MOCK AI, over the ceiling, a refused or failed call). */
-  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null; identity?: Uint8Array }, original: Uint8Array, sprite: Uint8Array | null): Promise<CastQaVision | 'unchecked'> {
+  private async vision(a: { kind: QaKind; description: string; anchor: LoadedAnchor | null; identity?: Uint8Array }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked'> {
     const { providers } = this.deps;
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
@@ -463,7 +476,7 @@ export class CastLibrary {
         () =>
           providers.ai.generateObject({
             task: QA_TASK,
-            schema: CastQaVision,
+            schema: qaVisionSchema(guide.content),
             schemaName: 'CastQaVision',
             system,
             cacheSystemPrompt: true,

@@ -106,7 +106,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   const cartoon = flat ? 'CARTOON' : 'ILLUSTRATED SCENE';
   const translates = guideInEveryScene(v)
     ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
-    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presence === 'presenter-only' ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
+    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
   const sets = flat
     ? 'The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.'
     : dramaticLight(v)

@@ -28,7 +28,7 @@ import {
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
-import { DEFAULT_VISUAL_POLICY, dramaticLight, guideInEveryScene, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, dramaticLight, guideInEveryScene, isPresenter, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y, applyStagingRules, deviceOf, devicePops, droppingProp, isGroup, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
@@ -51,7 +51,8 @@ import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlan
  * - an ABSENCE shot has no actors (but the guide, on a channel with a
  *   character in every scene);
  * - the channel's presenter is never painted from a prompt nor cast in a
- *   story scene (it is drawn from its own master);
+ *   story scene (it is drawn from its own master): not by its key, its name
+ *   or an alias, not as a storyboard subject, not as a pose;
  * - every time is a word id, resolved here to ms from the scene's start.
  *
  * What the channel's visual policy decides (the guide version's profile;
@@ -260,8 +261,15 @@ export function featuresOf(spec: ContinuitySpec, key: string): string {
   return marks[createHash('sha256').update(key).digest()[0]! % marks.length]!;
 }
 
-/** A plan character from a storyboard subject (code's derivation: the art director's fallback); a group is split. */
-export function planCharactersOf(subject: SubjectInput): CastPlanCharacter[] {
+/** Whether a storyboard subject is the channel's presenter (by its name): it is never cast in a story scene. */
+export const presenterSubject = (v: Pick<VisualPolicy, 'presenter'>, subject: SubjectInput | undefined): boolean => !!subject && isPresenter(v, subject.spec.name);
+
+/**
+ * The plan characters of a storyboard subject (code's derivation: the art
+ * director's fallback); a group is split. None for the channel's presenter.
+ */
+export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolicy, 'presenter'> = DEFAULT_VISUAL_POLICY): CastPlanCharacter[] {
+  if (presenterSubject(visual, subject)) return [];
   const basis = basisOfSubject(subject.spec);
   const key = castKeyOf(subject.spec.name);
   const look = stripText([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || 'a figure of the period';
@@ -345,14 +353,16 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     ? []
     : shot.subjects
         .map((x) => ({ detail: x.detail, subject: subjects.get(x.subjectKey) }))
-        .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND')
+        // The channel's presenter is never cast in a story scene.
+        .filter((x): x is { detail: typeof x.detail; subject: SubjectInput } => x.subject?.spec.kind === 'CHARACTER' && x.detail.role !== 'BACKGROUND' && !presenterSubject(v, x.subject))
         .sort((a, b) => (a.detail.role === 'PRIMARY' ? 0 : 1) - (b.detail.role === 'PRIMARY' ? 0 : 1));
   // Each subject's characters: the plan's (a split group: several), else derived.
   const cast = people
     .flatMap((p) => {
       const planned = ctx.plan?.characters.filter((c) => c.subjectKey === p.subject.key) ?? [];
-      return (planned.length ? planned : planCharactersOf(p.subject)).map((c) => ({ c, subject: p.subject }));
+      return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c) => ({ c, subject: p.subject }));
     })
+    .filter(({ c }) => !isPresenter(v, c.key, c.name))
     .slice(0, 3);
   const words = wordsOver(ctx.words, shot);
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
@@ -446,7 +456,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
   const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map() };
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
-  const { presenter } = planPolicy(ctx);
+  const v = planPolicy(ctx);
   const addGroupMember = (c: CastPlanCharacter) => {
     if (!c.group) return;
     req.groups.set(c.group, [...(req.groups.get(c.group) ?? []), c.key]);
@@ -454,7 +464,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
   if (ctx.plan) {
     for (const c of ctx.plan.characters) {
       addGroupMember(c);
-      if (!c.reuse && c.key !== presenter) req.characters.set(c.key, needOfPlanCharacter(c));
+      if (!c.reuse && !isPresenter(v, c.key, c.name)) req.characters.set(c.key, needOfPlanCharacter(c));
     }
     for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
     for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
@@ -471,7 +481,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
         : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
       if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
       for (const m of members) {
-        const problem = m.key === presenter ? PRESENTER_NEVER_PAINTED : characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+        const problem = isPresenter(v, m.key, m.name) || presenterSubject(v, subject) ? PRESENTER_NEVER_PAINTED : characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
         if (problem) {
           refuse(`character "${m.key}"`, problem);
           continue;
@@ -489,6 +499,11 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
     }
     if (!characterKnown(p.character)) {
       refuse(`pose "${p.character}/${p.pose}"`, `no character "${p.character}"`);
+      continue;
+    }
+    // Not even a pose of the presenter's library drawing: its poses come from its own master.
+    if (isPresenter(v, p.character, ctx.cast.characters.find((x) => x.key === p.character)?.name, ctx.plan?.characters.find((x) => x.key === p.character)?.name)) {
+      refuse(`pose "${p.character}/${p.pose}"`, PRESENTER_NEVER_PAINTED);
       continue;
     }
     if (ctx.cast.characters.find((x) => x.key === p.character)?.poses.includes(p.pose)) continue;
@@ -520,8 +535,12 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
   return req;
 }
 
-/** Why the channel's presenter is never a requested character. */
-export const PRESENTER_NEVER_PAINTED = "it is the channel's presenter, drawn from its own master (never painted from a prompt)";
+export { PRESENTER_NEVER_PAINTED };
+
+/** The library index a story scene's prompts and checks see: never the channel's presenter (it has its own segments). */
+export function storyCast(cast: CastIndex, v: Pick<VisualPolicy, 'presenter'>): CastIndex {
+  return v.presenter ? { ...cast, characters: cast.characters.filter((c) => !isPresenter(v, c.key, c.name)) } : cast;
+}
 
 /** Why a requested character may not be made (null: it may). */
 export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undefined): string | null {
@@ -579,8 +598,9 @@ export function stageFromChoreography(
   // A channel without a character in every scene stages no stand-in: its ABSENCE shot shows the place alone.
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
   const isGuide = (key: string) => (indexChar(key)?.basis ?? requested.characters.get(key)?.spec.basis) === 'FICTION';
-  // The presenter (drawn from its own master, in its own segments) is never cast in a story scene.
-  const onStage = !everyScene && v.presenter ? scene.actors.filter((a) => a.character !== v.presenter) : scene.actors;
+  // The presenter (drawn from its own master, in its own segments) is never cast in a story scene, whatever the presence.
+  const presenterActor = (a: SceneOutput['actors'][number]) => isPresenter(v, a.character, indexChar(a.character)?.name, requested.characters.get(a.character)?.spec.name) || presenterSubject(v, a.subjectKey ? subjects.get(a.subjectKey) : undefined);
+  const onStage = v.presenter ? scene.actors.filter((a) => !presenterActor(a)) : scene.actors;
   if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments`);
   const cast = absence ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
   if (absence && cast.length < onStage.length) notes.push(`${shot.key} is an ABSENCE shot: ${onStage.length - cast.length} actor(s) of the record removed (${everyScene ? 'only the guide may stand in it' : 'nobody stands in it on this channel'})`);
@@ -880,10 +900,11 @@ export const GUIDE_MIN_SCENE_MS = 2_000;
 export const MAX_CARD_AREA = 0.012;
 export const MAX_BUBBLE_AREA = 0.09;
 
-/** The viewer's guide: the video's FICTION character (the plan's first, else the library's). */
-export function guideOf(ctx: Pick<PlanContext, 'cast'>, requested: Pick<RequestedCast, 'characters'>): string | null {
-  for (const [key, r] of requested.characters) if (r.spec.basis === 'FICTION') return key;
-  return ctx.cast.characters.find((c) => c.basis === 'FICTION')?.key ?? null;
+/** The viewer's guide: the video's FICTION character (the plan's first, else the library's), never the channel's presenter. */
+export function guideOf(ctx: Pick<PlanContext, 'cast'> & { guide?: PlanGuide | null }, requested: Pick<RequestedCast, 'characters'>): string | null {
+  const v = planPolicy(ctx);
+  for (const [key, r] of requested.characters) if (r.spec.basis === 'FICTION' && !isPresenter(v, key, r.spec.name)) return key;
+  return ctx.cast.characters.find((c) => c.basis === 'FICTION' && !isPresenter(v, c.key, c.name))?.key ?? null;
 }
 
 // ── Mapped templates ─────────────────────────────────────────────────────────

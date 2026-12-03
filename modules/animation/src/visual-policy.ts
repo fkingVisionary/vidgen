@@ -16,17 +16,72 @@ import { HISTORY_ECONOMICS_PROFILE, type ChannelProfile, type ChannelVisual } fr
  * the scene's light, atmosphere and depth, and only under dramatic lighting.
  */
 
+/** The channel's presenter (identity.presenter): drawn from its own master, never painted from a prompt or cast in a story scene. */
+export interface PresenterPolicy {
+  castKey: string;
+  name: string;
+  aliases: readonly string[];
+  /** Its locked traits in words (null: none written). */
+  look: string | null;
+}
+
 export type VisualPolicy = Pick<ChannelVisual, 'medium' | 'lighting' | 'shading' | 'presence' | 'periodCostume'> & {
   /** What the prompts call the channel ("cut-out cartoon history channel"). */
   descriptor: string;
-  /** The presenter's cast key (identity.presenter): drawn from its own master, never painted from a prompt or cast in a story scene. */
-  presenter: string | null;
+  presenter: PresenterPolicy | null;
 };
 
 export function visualPolicy(profile: Pick<ChannelProfile, 'identity' | 'visual'>): VisualPolicy {
   const v = profile.visual;
-  return { descriptor: profile.identity.descriptor, medium: v.medium, lighting: v.lighting, shading: v.shading, presence: v.presence, periodCostume: v.periodCostume, presenter: profile.identity.presenter?.castKey ?? null };
+  const p = profile.identity.presenter;
+  const presenter = p ? { castKey: p.castKey, name: p.name, aliases: [...(p.aliases ?? [])], look: p.look ?? null } : null;
+  return { descriptor: profile.identity.descriptor, medium: v.medium, lighting: v.lighting, shading: v.shading, presence: v.presence, periodCostume: v.periodCostume, presenter };
 }
+
+/** Why the channel's presenter is never a requested, planned or painted character. */
+export const PRESENTER_NEVER_PAINTED = "it is the channel's presenter, drawn from its own master (never painted from a prompt)";
+
+const ARTICLES = new Set(['the', 'a', 'an']);
+
+/**
+ * A name or key in the words the presenter is matched on: lower case,
+ * accents, possessives and punctuation gone, a leading article and a copy's
+ * number dropped ("The Say What? presenter", "the-say-what-presenter-2" and
+ * "say-what-presenter" are all "say what presenter").
+ */
+export function nameWords(text: string): string {
+  const words = text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['\u2019]s\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  if (words.length > 1 && ARTICLES.has(words[0]!)) words.shift();
+  if (words.length > 1 && /^\d+$/.test(words.at(-1)!)) words.pop();
+  return words.join(' ');
+}
+
+/**
+ * Whether any of these keys or names is the channel's presenter: its cast
+ * key, its name or one of its aliases, however written (see nameWords); a
+ * name of several words also inside a longer one ("Say What presenter
+ * mascot"). Never true on a channel without a presenter.
+ */
+export function isPresenter(v: Pick<VisualPolicy, 'presenter'>, ...texts: (string | null | undefined)[]): boolean {
+  const p = v.presenter;
+  if (!p) return false;
+  const forms = [p.castKey, p.name, ...p.aliases].map(nameWords).filter(Boolean);
+  return texts.some((t) => {
+    const w = t ? nameWords(t) : '';
+    return !!w && forms.some((f) => w === f || (f.includes(' ') && ` ${w} `.includes(` ${f} `)));
+  });
+}
+
+/** The presenter in the words the story scenes' prompts use for it: its name and, when written, its look. */
+export const presenterDescribed = (p: PresenterPolicy): string => `"${p.name}"${p.look ? ` (${p.look})` : ''}`;
 
 /** The History & Economics policy: what a project in no channel, and a guide version stored before profiles, read. */
 export const DEFAULT_VISUAL_POLICY: VisualPolicy = Object.freeze(visualPolicy(HISTORY_ECONOMICS_PROFILE));

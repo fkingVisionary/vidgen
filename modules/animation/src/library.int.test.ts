@@ -1,16 +1,18 @@
 import { readFile } from 'node:fs/promises';
-import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, HISTORY_ECONOMICS_SEED_RULES, type CastQaVision } from '@docengine/core';
+import { ChannelProfile, HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, HISTORY_ECONOMICS_SEED_RULES, type CastQaVision } from '@docengine/core';
 import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, type AIProvider, type ImageRequest, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { CastLibrary } from './cast/service.ts';
+import { CastLibrary, CastPresenterError } from './cast/service.ts';
 import { CastRejectedError } from './cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES, seedAnimationLibrary } from './channel/seed.ts';
-import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel } from './channel/service.ts';
+import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel, type EffectiveGuide } from './channel/service.ts';
 import { planMusicCues } from './music/cues.ts';
 import { eligibleTracks, importTrack, tagTrack } from './music/library.ts';
+import { PRESENTER_NEVER_PAINTED } from './visual-policy.ts';
 
 /**
  * The library layer against a real database with the MOCK image provider and
@@ -364,5 +366,38 @@ describe('Revision 2: style anchors, asset QA, approved-only reuse', () => {
     const cast = await CastLibrary.forChannel({ db, providers: set, budget: async () => false }, HISTORY_ECONOMICS_CHANNEL.slug);
     await expect(cast.ensureProp({ key: 'bulb', name: 'Bulb', description: 'a bulb' })).rejects.toThrow(/ceiling/);
     expect(requests).toHaveLength(0);
+  });
+});
+
+/**
+ * The last line of defence for the presenter (SW-006): whatever reaches the
+ * cast library, it never paints the channel's presenter (by its key, its
+ * name or an alias) nor a pose of it, and nothing is spent or stored.
+ */
+describe("the channel's presenter in the cast library", () => {
+  it('is never painted, by key or by name, nor posed; anyone else is painted as before', async () => {
+    const { channelId } = await seedAnimationLibrary(db);
+    const { set, requests } = providers();
+    const he = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    // A guide version of this channel whose profile has a presenter.
+    const withPresenter: EffectiveGuide = { ...he, content: { ...he.content, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) } };
+    const cast = await CastLibrary.forChannel({ db, providers: set, guide: withPresenter }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const host = { key: 'say-what-presenter', name: 'Host', description: 'a retro television presenter', role: 'host', basis: 'FICTION' as const, costume: 'a yellow hoodie', features: 'a white screen for a face' };
+
+    await expect(cast.ensureCharacter(host)).rejects.toBeInstanceOf(CastPresenterError);
+    await expect(cast.ensureCharacter({ ...host, key: 'host', name: 'The Say What? presenter' })).rejects.toThrow(PRESENTER_NEVER_PAINTED);
+    await expect(cast.ensureCharacter({ ...host, key: 'the-say-what-mascot' }, { force: true })).rejects.toBeInstanceOf(CastPresenterError);
+    expect(requests).toHaveLength(0);
+    expect(await db.castCharacter.count({ where: { channelId } })).toBe(0);
+
+    // A drawing already under its key (a look-alike painted before, or its master): no pose of it is painted.
+    const drawn = await (await CastLibrary.forChannel({ db, providers: set }, HISTORY_ECONOMICS_CHANNEL.slug)).ensureCharacter(host);
+    const painted = requests.length;
+    await expect(cast.ensurePose(drawn.item.id, 'shrug')).rejects.toBeInstanceOf(CastPresenterError);
+    expect(requests).toHaveLength(painted);
+    expect(await db.castPose.count({ where: { characterId: drawn.item.id } })).toBe(0);
+
+    expect((await cast.ensureCharacter(PIETER)).created).toBe(true);
+    expect(requests).toHaveLength(painted + 1);
   });
 });

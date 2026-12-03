@@ -25,7 +25,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -797,7 +797,7 @@ class RenderRun {
           }
           return r.item;
         } catch (err) {
-          if (err instanceof CastRejectedError || err instanceof CastBudgetError) {
+          if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError) {
             miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
             return null;
           }
@@ -970,7 +970,7 @@ class RenderRun {
       }
       return false;
     } catch (err) {
-      if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof ProviderError) return null;
+      if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof ProviderError) return null;
       throw err;
     }
   }
