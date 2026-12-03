@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - excited, open</title>
+  <desc>Talking mouth, the excited face, state open: the approved mouth of heads/head_excited.svg, copied byte for byte (ids included). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-excited-clip"><path d="M 419 512 C 490 539, 575 539, 647 512 C 674 553, 649 664, 533 664 C 417 664, 392 553, 419 512 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-excited-cavity" fill="#0B0B0E" d="M 419 512 C 490 539, 575 539, 647 512 C 674 553, 649 664, 533 664 C 417 664, 392 553, 419 512 Z"/>
+        <g clip-path="url(#mouth-excited-clip)"><path id="tongue" fill="#E53935" d="M 452 686 C 461 613, 500 580, 535 580 C 570 580, 606 613, 616 686 Z"/></g>
+        <path id="mouth-excited-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 419 512 C 490 539, 575 539, 647 512 C 674 553, 649 664, 533 664 C 417 664, 392 553, 419 512 Z"/>
+      </g>
+</svg>

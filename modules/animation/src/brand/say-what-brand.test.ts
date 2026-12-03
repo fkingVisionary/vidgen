@@ -161,6 +161,7 @@ function requiredLayers(rel: string): string[] | undefined {
   if (rel.startsWith('mascot/heads/')) return HEAD_LAYERS;
   if (rel.startsWith('mascot/views/')) return VIEW_LAYERS;
   if (rel.startsWith('mascot/poses/')) return POSE_LAYERS;
+  if (rel.startsWith('mascot/mouths/')) return ['mouth']; // talking mouths: one #mouth group each (mouths/README.md)
   if (rel.startsWith('logo/')) return LOGO_LAYERS[rel.split('/').pop() ?? ''];
   return undefined;
 }
@@ -179,7 +180,8 @@ const POSE_FACES: Record<string, string> = {
 
 describe('Say What? brand SVGs: structure and palette', () => {
   it('finds the whole set', () => {
-    expect(FILES.filter((f) => f.startsWith('mascot/'))).toHaveLength(15); // master, 6 heads, 3 views, 5 poses
+    expect(FILES.filter((f) => f.startsWith('mascot/') && !f.startsWith('mascot/mouths/'))).toHaveLength(15); // master, 6 heads, 3 views, 5 poses
+    expect(FILES.filter((f) => f.startsWith('mascot/mouths/'))).toHaveLength(18); // 6 speaking expressions x 3 mouth states
     expect(FILES.filter((f) => f.startsWith('logo/'))).toHaveLength(9); // 6 logos and icons, 3 outlined twins
     expect(FILES.filter((f) => f.startsWith('mascot/poses/'))).toEqual(Object.keys(POSE_FACES).sort());
   });

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - skeptical, open</title>
+  <desc>Talking mouth, the skeptical face, state open: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-skeptical-open-clip"><path d="M 490 604 L 570 604 C 581 620, 577 648, 558 648 L 502 648 C 483 648, 479 620, 490 604 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-skeptical-open-cavity" fill="#0B0B0E" d="M 490 604 L 570 604 C 581 620, 577 648, 558 648 L 502 648 C 483 648, 479 620, 490 604 Z"/>
+        <g clip-path="url(#mouth-skeptical-open-clip)"><path id="tongue" fill="#E53935" d="M 498 660 C 503 636, 515 624, 530 624 C 545 624, 557 636, 562 660 Z"/></g>
+        <path id="mouth-skeptical-open-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 490 604 L 570 604 C 581 620, 577 648, 558 648 L 502 648 C 483 648, 479 620, 490 604 Z"/>
+      </g>
+</svg>

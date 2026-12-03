@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
+  <title>Say What? TV mascot talking mouth - shocked, half</title>
+  <desc>Talking mouth, the shocked face, state half: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <defs>
+    <clipPath id="mouth-shocked-half-clip"><path d="M 531 553 C 554 553, 569 571, 569 593 C 569 615, 554 633, 531 633 C 508 633, 494 615, 494 593 C 494 571, 508 553, 531 553 Z"/></clipPath>
+  </defs>
+      <g id="mouth">
+        <path id="mouth-shocked-half-cavity" fill="#0B0B0E" d="M 531 553 C 554 553, 569 571, 569 593 C 569 615, 554 633, 531 633 C 508 633, 494 615, 494 593 C 494 571, 508 553, 531 553 Z"/>
+        <g clip-path="url(#mouth-shocked-half-clip)"><path id="tongue" fill="#E53935" d="M 497 648 C 501 622, 515 611, 532 611 C 549 611, 563 622, 567 648 Z"/></g>
+        <path id="mouth-shocked-half-rim" fill="none" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 531 553 C 554 553, 569 571, 569 593 C 569 615, 554 633, 531 633 C 508 633, 494 615, 494 593 C 494 571, 508 553, 531 553 Z"/>
+      </g>
+</svg>
