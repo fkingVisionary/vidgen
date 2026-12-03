@@ -1,22 +1,25 @@
-// Review sheet of the talking mouths (../mouths/) for the owner: one block per speaking expression with
+// Review sheet of the talking mouths (../mouths/), approved by the owner (SW-014): one block per speaking
+// expression with
 //   - the full head wearing each state (closed | half | open) on near-black with the boards' white
-//     sticker halo (presentation only), the approved state framed in yellow;
+//     sticker halo (presentation only), the rest state framed in yellow: the approved state, or for the
+//     mouthless skeptical face an extra tile of the approved head as drawn;
 //   - a 64 px row: each state rendered 64 px wide, shown x3 nearest-neighbour and at 1:1 on near-black
 //     and on white;
-//   - a 12-frame talking strip driven by a made-up loudness sequence (bars under the frames).
+//   - a talking strip: rest (no narration), 12 frames driven by a made-up loudness sequence (bars under
+//     the frames), rest again.
 // The sheet is composed at 1800 px wide, so the 1:1 tiles really are 64 px. Writes SHEETS/mouths.png
 // (lib.mjs) and ../../review/mouths.jpg (quality 82, as review.mjs).
 // node sheet_mouths.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sharp, SHEETS, REVIEW } from './lib.mjs';
-import { SPEAKING, EXPRESSIONS, STATES, headWith } from './mouthlib.mjs';
+import { SPEAKING, EXPRESSIONS, STATES, approvedHead, headWith } from './mouthlib.mjs';
 
 mkdirSync(SHEETS, { recursive: true });
 const BG = '#1a1a1a', DARK = '#0B0B0E', WHITE = '#FFFFFF', YELLOW = '#FFD700', TEXT = '#F2F2F2', DIM = '#A8A8A8';
 const WIDTH = 1800, M = 24; // sheet width, outer margin
-const BIG = 300; //             full head tiles: height in px (cropped to the expression's art)
-const SMALL = 124; //           talking-strip frames: height in px
+const BIG = 300; //             full head tiles: at most this height in px (cropped to the expression's art)
+const SMALL = 124; //           talking-strip frames: at most this height in px
 const PAD = 14; //              margin round the art, in head-canvas px (room for the halo)
 // A made-up loudness sequence (0..1, one value per frame) and the state thresholds the strip uses.
 export const LOUDNESS = [0.04, 0.32, 0.78, 0.62, 0.26, 0.06, 0.44, 0.92, 0.7, 0.36, 0.12, 0.5];
@@ -63,31 +66,38 @@ const comps = [];
 const rects = [];
 
 text(M, 46, 30, 700, TEXT, 'Say What? talking mouths: closed | half | open for each speaking expression');
-text(M, 78, 18, 400, DIM, 'For the owner\'s approval. Yellow frame = the approved mouth, unchanged: the rest state. The other two states are new drawings.');
+text(M, 78, 18, 400, DIM, 'Approved by the owner on 2026-12-03 (SW-014). Yellow frame = the rest state, the approved face exactly as drawn. The other states show only while it talks.');
 text(M, 102, 18, 400, DIM, 'Neutral is mouthless and never speaks: a neutral beat with speech is spoken with the default face. Heads are cropped to their art; halo = presentation only.');
-text(M, 126, 18, 400, DIM, 'Talking strips: one made-up loudness sequence for all expressions (bars); closed below 0.20, half below 0.55, open from 0.55. 64 px: x3 nearest, then 1:1 on near-black and on white.');
+text(M, 126, 18, 400, DIM, 'Talking strips: rest, one made-up loudness sequence (bars; closed below 0.20, half below 0.55, open from 0.55), rest. 64 px: x3 nearest, then 1:1 on near-black and on white.');
 let y = 140;
 
 const NAMES = {
   default: 'DEFAULT - the presenter face of the master (shown on the shared head)',
   excited: 'EXCITED', shocked: 'SHOCKED', thinking: 'THINKING (with its chin-rest hand)',
-  investigating: 'INVESTIGATING (with its magnifier)', skeptical: 'SKEPTICAL - the approved face has no mouth, so closed is the approved empty mouth',
+  investigating: 'INVESTIGATING (with its magnifier)',
+  skeptical: 'SKEPTICAL - the approved face has no mouth and keeps none at rest; closed is a short flat line, between words only',
 };
 for (const expr of EXPRESSIONS) {
   const approved = SPEAKING[expr].approved;
   text(M, y + 26, 22, 700, YELLOW, NAMES[expr]);
-  text(WIDTH - M, y + 26, 18, 400, DIM, `approved mouth = ${approved}`, 'end');
+  text(WIDTH - M, y + 26, 18, 400, DIM, approved ? `approved mouth = ${approved}` : 'approved face: no mouth (rest)', 'end');
   const top = y + 40;
   const heads = Object.fromEntries(STATES.map((s) => [s, headWith(expr, s)]));
-  const box = await artBox(Object.values(heads));
+  // The face at rest: the approved state, or (no approved state: a mouthless face) the approved head itself.
+  const rest = approved ? heads[approved] : approvedHead(expr);
+  const box = await artBox([...Object.values(heads), rest]);
 
-  // Full heads.
+  // Full heads: the rest tile first when it is none of the states, all of them left of the 64 px row.
+  const tiles = [...(approved ? [] : [['rest', rest, 'rest - approved, no mouth']]), ...STATES.map((s) => [s, heads[s], `${s} - ${s === approved ? 'approved' : 'new'}`])];
+  const room = WIDTH - M - (3 * 192 + 2 * 24) - 24 - M - (tiles.length - 1) * 16;
+  const big = Math.min(BIG, Math.floor(((room / tiles.length - 8) * box[3]) / box[2]));
   let x = M;
-  for (const s of STATES) {
-    const tile = await frame(await halo(heads[s], box, BIG), s === approved ? YELLOW : BG);
+  for (const [s, svg, label] of tiles) {
+    const atRest = s === approved || s === 'rest';
+    const tile = await frame(await halo(svg, box, big), atRest ? YELLOW : BG);
     const tw = (await sharp(tile).metadata()).width;
     comps.push({ input: tile, left: x, top });
-    text(x + tw / 2, top + BIG + 34, 18, 600, s === approved ? YELLOW : TEXT, `${s} - ${s === approved ? 'approved' : 'new'}`, 'middle');
+    text(x + tw / 2, top + BIG + 34, 18, 600, atRest ? YELLOW : TEXT, label, 'middle');
     x += tw + 16;
   }
 
@@ -102,17 +112,20 @@ for (const expr of EXPRESSIONS) {
     x += 192 + 24;
   }
 
-  // Talking strip.
+  // Talking strip: no narration (rest), the loudness sequence, no narration again.
+  const strip = [null, ...LOUDNESS, null];
   const stripTop = top + BIG + 52;
-  const fw = Math.round((SMALL * box[2]) / box[3]);
-  const step = (WIDTH - 2 * M - fw) / (LOUDNESS.length - 1);
-  for (const [i, v] of LOUDNESS.entries()) {
-    const s = stateFor(v);
+  const small = Math.min(SMALL, Math.floor((((WIDTH - 2 * M) / strip.length - 6) * box[3]) / box[2]));
+  const fw = Math.round((small * box[2]) / box[3]);
+  const step = (WIDTH - 2 * M - fw) / (strip.length - 1);
+  for (const [i, v] of strip.entries()) {
+    const s = v === null ? 'rest' : stateFor(v);
+    const atRest = v === null || s === approved;
     const fx = Math.round(M + i * step);
-    comps.push({ input: await halo(heads[s], box, SMALL), left: fx, top: stripTop });
-    const barH = Math.round(v * 36);
-    rects.push(`<rect x="${fx + 10}" y="${stripTop + SMALL + 4 + 36 - barH}" width="${fw - 20}" height="${barH}" fill="${s === approved ? YELLOW : '#6B6F78'}"/>`);
-    text(fx + fw / 2, stripTop + SMALL + 60, 15, 600, s === approved ? YELLOW : TEXT, `${i + 1} ${s} ${v.toFixed(2)}`, 'middle');
+    comps.push({ input: await halo(v === null ? rest : heads[s], box, small), left: fx, top: stripTop });
+    const barH = Math.round((v ?? 0) * 36);
+    if (barH) rects.push(`<rect x="${fx + 10}" y="${stripTop + SMALL + 4 + 36 - barH}" width="${fw - 20}" height="${barH}" fill="${atRest ? YELLOW : '#6B6F78'}"/>`);
+    text(fx + fw / 2, stripTop + SMALL + 60, 15, 600, atRest ? YELLOW : TEXT, v === null ? 'rest' : `${i} ${s} ${v.toFixed(2)}`, 'middle');
   }
   y = stripTop + SMALL + 74;
 }

@@ -180,14 +180,14 @@ describe('faces and mouths', () => {
     expect(PRESENTER_SPEAKING_EXPRESSIONS).not.toContain('neutral' as never);
   });
 
-  it("keeps each face's approved mouth as one of its states (rest = closed for thinking, investigating and skeptical)", () => {
+  it("keeps each face's approved mouth as one of its states; the mouthless skeptical face has none (SW-014)", () => {
     expect(Object.fromEntries(PRESENTER_SPEAKING_EXPRESSIONS.map((e) => [e, approvedMouthState(rig, e)]))).toEqual({
       default: 'open',
       excited: 'open',
       shocked: 'open',
       thinking: 'closed',
       investigating: 'closed',
-      skeptical: 'closed',
+      skeptical: null,
     });
   });
 

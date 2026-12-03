@@ -3,10 +3,11 @@
 Mouth states for the lip-synced presenter. The animated rig picks one state per frame, **closed**,
 **half** or **open**, from the narration's loudness, and swaps it into the mascot's `#face`.
 
-**Status: an addition awaiting the owner's approval (2026-12-03).** Nothing in the approved set
-(SW-013) changed. In each expression, one state is that expression's approved mouth, copied byte for
-byte, so a frame at rest shows the approved art. The other two states are new drawings in the same
-style. They are hand-written vector paths, like every mascot picture (SW-006). Review sheet:
+**Status: approved by the owner on 2026-12-03 (SW-014).** Nothing in the approved set (SW-013)
+changed. In each expression but skeptical, one state is that expression's approved mouth, copied byte
+for byte, so a frame at rest shows the approved art. The skeptical face is mouthless: it keeps its
+empty mouth at rest, and all three of its states are drawn. Every other state is a new drawing in the
+same style. They are hand-written vector paths, like every mascot picture (SW-006). Review sheet:
 `../../review/mouths.jpg`.
 
 ## Who speaks
@@ -18,15 +19,16 @@ style. They are hand-written vector paths, like every mascot picture (SW-006). R
 | shocked | tall O with tongue (`../heads/head_shocked.svg`) | `shocked_open` | `shocked_closed`, `shocked_half` |
 | thinking | flat line set off to the right (`../heads/head_thinking.svg`) | `thinking_closed` | `thinking_half`, `thinking_open` |
 | investigating | smirk rising to the right (`../heads/head_investigating.svg`) | `investigating_closed` | `investigating_half`, `investigating_open` |
-| skeptical | **none**: the approved face is mouthless, as in the library (`../heads/head_skeptical.svg`) | `skeptical_closed` (the empty mouth) | `skeptical_half`, `skeptical_open` |
+| skeptical | **none**: the approved face is mouthless, as in the library (`../heads/head_skeptical.svg`) | none: at rest the face keeps its own empty mouth | `skeptical_closed` (a short flat line), `skeptical_half`, `skeptical_open` |
 
 - **Neutral never speaks.** It is mouthless by design (SPEC §8) and has no mouth files. When a neutral
   beat has speech, the rig speaks it with the default face.
-- **Skeptical** has no approved mouth. Its closed state is therefore the approved empty `<g id="mouth"/>`,
-  so the face at rest is the approved art. A mouth shows only on half and open frames, and it vanishes
-  on closed frames within speech; the talking strip on the review sheet shows this. If the owner prefers
-  a mouth that stays visible while the skeptical face talks, add a drawn closed line; that would change
-  the face at rest.
+- **Skeptical** has no approved mouth. The owner chose option (b) (SW-014): between words the mouth is
+  a short, flat ink line, rather than vanishing. That line is `skeptical_closed`, drawn along the
+  mouth's flat top edge from corner to corner. It is a talking state only: a frame with no narration
+  shows the approved face, with its empty `<g id="mouth"/>`, so the face at rest is still the approved
+  art. No mouth file is the rest state, and the rig never shows `skeptical_closed` at rest. The talking
+  strip on the review sheet shows rest, the line between words, and rest again.
 
 ## Format
 
@@ -51,8 +53,9 @@ There are 18 files, `<expression>_<state>.svg`. Each is a small standalone SVG 1
   state's clip is already in its approved file.
   - Extract the group with `src.slice(src.indexOf('<g id="mouth"'), src.lastIndexOf('</svg>')).trim()`.
   - Extract the clips with `src.match(/<clipPath\b[\s\S]*?<\/clipPath>/g) ?? []`.
-- In the master and the head files, the rest state's group is byte-identical to the mouth already in the
-  file, so a plain text replace works: `svg.replace(restGroup, stateGroup)`. The poses and views carry
+- In the master and the head files, the mouth already in the file (the rest state's group, or the
+  skeptical head's empty `<g id="mouth"/>`) is the one to replace, so a plain text replace works:
+  `svg.replace(restGroup, stateGroup)`. The poses and views carry
   re-indented copies of `#face`. There, find `#mouth` as a balanced `<g>` element
   (`../build/mouthlib.mjs`, `grab()`).
   - The default face lives in `../mascot_front.svg`, `../poses/pose_presenting.svg` and the 3/4 and side
@@ -84,7 +87,7 @@ centre is x = 530 (SPEC §8).
 | shocked | no corners: widest at y ≈ 593–596, x 487–576 | 531.5 | short, nearly flat line, y 593–595 | "o" 75 × 80, y 553–633 | **approved** O 77 × 127, y 528–655 |
 | thinking | (528, 588), (598, 585) | 563 | **approved** line | lozenge hanging from the line, bottom 611 | lozenge, top lifted to 580, bottom 626 |
 | investigating | (470, 596), (580, 581) | 525 | **approved** smirk | smirk opening, bottom 620 | smirk opening, bottom 637 |
-| skeptical | (490, 604), (570, 604) | 530 | **approved** (no mouth) | flat-topped deadpan mouth, bottom 628 | the same, bottom 648 |
+| skeptical | (490, 604), (570, 604) | 530 | flat line from corner to corner, y 604 (the approved face: no mouth) | flat-topped deadpan mouth, bottom 628 | the same, bottom 648 |
 
 **Style (SPEC §5, §6).**
 - **Closed** mouths are one ink line, 16 u, with round caps, like the approved thinking and

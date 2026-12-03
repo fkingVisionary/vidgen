@@ -9,8 +9,9 @@ import { describe, expect, it } from 'vitest';
  * brand/say-what/logo. It checks that each file is well-formed SVG 1.1, paints with the palette tokens
  * only, carries its required layer ids, and keeps the shared head geometry the specs require
  * (brand/say-what/mascot/SPEC.md §7, §9, §12, §13; brand/say-what/logo/SPEC_BRAND.md §2, §6). The talking
- * mouths in mascot/mouths keep each expression's approved mouth as one of their states
- * (mascot/mouths/README.md). A small render of each file is compared with its stored fingerprint in
+ * mouths in mascot/mouths keep each expression's approved mouth as one of their states, except the
+ * mouthless skeptical face, which keeps its empty mouth at rest and draws all three (SW-014;
+ * mascot/mouths/README.md). A small render of each file is compared with its stored fingerprint in
  * brand/say-what/fingerprints/.
  *
  * After an intended change to the art, regenerate the fingerprints and commit them with the change:
@@ -321,15 +322,17 @@ describe('Say What? brand SVGs: shared head geometry', () => {
 
 /**
  * The speaking expressions (brand/say-what/mascot/mouths/README.md): the approved file each mouth comes
- * from and the state that is that approved mouth. Neutral is mouthless and never speaks.
+ * from and the state that is that approved mouth. The skeptical face has none: it is mouthless, keeps
+ * its empty mouth at rest and shows a short flat line between words (SW-014). Neutral is mouthless and
+ * never speaks.
  */
-const SPEAKING: Record<string, { source: string; approved: string }> = {
+const SPEAKING: Record<string, { source: string; approved: string | null }> = {
   default: { source: MASTER, approved: 'open' },
   excited: { source: 'mascot/heads/head_excited.svg', approved: 'open' },
   shocked: { source: 'mascot/heads/head_shocked.svg', approved: 'open' },
   thinking: { source: 'mascot/heads/head_thinking.svg', approved: 'closed' },
   investigating: { source: 'mascot/heads/head_investigating.svg', approved: 'closed' },
-  skeptical: { source: 'mascot/heads/head_skeptical.svg', approved: 'closed' },
+  skeptical: { source: 'mascot/heads/head_skeptical.svg', approved: null },
 };
 const MOUTH_STATES = ['closed', 'half', 'open'];
 const MOUTHS = FILES.filter((f) => f.startsWith('mascot/mouths/'));
@@ -342,13 +345,23 @@ describe('Say What? talking mouths (mascot/mouths)', () => {
     expect(MOUTHS).toEqual(Object.keys(SPEAKING).flatMap((e) => MOUTH_STATES.map((s) => `mascot/mouths/${e}_${s}.svg`)).sort());
   });
 
-  it.each(Object.entries(SPEAKING))('%s: the approved state is the approved mouth, byte for byte', (expr, { source, approved }) => {
+  it.each(Object.entries(SPEAKING).filter(([, s]) => s.approved !== null))('%s: the approved state is the approved mouth, byte for byte', (expr, { source, approved }) => {
     const src = read(source);
     const mouth = group(group(src, 'face'), 'mouth');
     const file = read(`mascot/mouths/${expr}_${approved}.svg`);
     expect(mouth).not.toBe('');
     expect(group(file, 'mouth')).toBe(mouth);
     expect(clipsUsed(file, mouth)).toEqual(clipsUsed(src, mouth));
+  });
+
+  it('skeptical: the approved face stays mouthless, and closed is a short flat line across the mouth corners (SW-014)', () => {
+    // The approved face keeps its empty mouth at rest, so no state may be that empty group.
+    expect(group(group(read(SPEAKING.skeptical!.source), 'face'), 'mouth')).toBe('<g id="mouth"/>');
+    for (const state of MOUTH_STATES) expect(ids(group(read(`mascot/mouths/skeptical_${state}.svg`), 'mouth')).length, state).toBeGreaterThan(1);
+    // One horizontal line from corner to corner of the half and open mouths, which share their flat top edge.
+    const line = /<path id="mouth-line" d="M (\d+) (\d+) L (\d+) (\d+)"\/>/.exec(read('mascot/mouths/skeptical_closed.svg'));
+    expect(line?.slice(1).map(Number)).toEqual([490, 604, 570, 604]);
+    for (const state of ['half', 'open']) expect(read(`mascot/mouths/skeptical_${state}.svg`)).toContain('-cavity" fill="#0B0B0E" d="M 490 604 L 570 604 ');
   });
 
   it.each(MOUTHS)('%s is one mouth group in master units, ready for #face', (rel) => {
@@ -359,7 +372,10 @@ describe('Say What? talking mouths (mascot/mouths)', () => {
     const mouth = group(src, 'mouth');
     expect(src.trimEnd().endsWith(`${mouth}\n</svg>`)).toBe(true);
     expect(mouth).not.toMatch(/\stransform=/);
+    expect(src).not.toMatch(/awaiting/i);
     if (SPEAKING[expr]?.approved === state) return; // the approved ids, checked above
+    // A new state says it was approved (SW-014).
+    expect(/<desc>([^<]*)<\/desc>/.exec(src)?.[1]).toContain('approved by the owner on 2026-12-03 (SW-014)');
     const clips = ids(src).filter((id) => id.endsWith('-clip'));
     if (mouth.includes('clip-path=')) {
       // A new open mouth: an ink cavity, a red tongue clipped to it, a 12 u rim (SPEC §5).
