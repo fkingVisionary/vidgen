@@ -44,9 +44,10 @@ RUN pnpm build
 FROM base AS runtime
 ENV NODE_ENV=production
 # The animated render (ANIMATION_RENDER): ffmpeg/ffprobe for the mix, mux and probe check; the shared libraries
-# Remotion's Chrome Headless Shell needs (software WebGL, no GPU); DejaVu, the fonts the render styles name.
+# Remotion's Chrome Headless Shell needs (software WebGL, no GPU); DejaVu, the fonts the render styles name, and
+# fontconfig (fc-cache) for the fonts bundled with the renderer.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+ && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig \
       libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libgbm1 libasound2 libxrandr2 libxkbcommon0 \
       libxfixes3 libxcomposite1 libxdamage1 libpango-1.0-0 libcairo2 \
  && rm -rf /var/lib/apt/lists/*
@@ -82,6 +83,15 @@ COPY --from=build /app/packages/core/src packages/core/src
 COPY --from=build /app/packages/core/tsconfig.json packages/core/
 COPY --from=build /app/packages/render/src packages/render/src
 COPY --from=build /app/packages/render/tsconfig.json packages/render/
+# The fonts bundled with the renderer (SIL OFL 1.1, with their licences): the compositions load them from the
+# bundle; they are installed system-wide too, so sharp/librsvg text can name them. The build fails if fontconfig
+# does not list them.
+COPY --from=build /app/packages/render/fonts packages/render/fonts
+RUN mkdir -p /usr/local/share/fonts/docengine \
+ && cp packages/render/fonts/*.ttf packages/render/fonts/OFL-*.txt packages/render/fonts/README.md /usr/local/share/fonts/docengine/ \
+ && fc-cache -f \
+ && fc-list : family | grep -q "Bebas Neue" \
+ && fc-list : family | grep -q "Montserrat"
 # Chrome Headless Shell, downloaded at build time (never at runtime) into /app/node_modules/.remotion, where
 # Remotion looks from the app's working directory (/app); a failed download fails the build. The bundler's webpack
 # cache (/app/node_modules/.cache) must be writable by the runtime user.

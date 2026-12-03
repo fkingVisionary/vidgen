@@ -54,7 +54,7 @@ import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutp
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { NARRATION_FILE, assembleSpec, type SpecScene } from './spec.ts';
+import { NARRATION_FILE, assembleSpec, renderLookOf, type SpecScene } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 
 /**
@@ -97,6 +97,8 @@ export interface AnimationRenderConfig {
   qaModel?: string;
   /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
+  /** False: no captions burned into the picture (default true: the channel's caption style). */
+  burnInCaptions?: boolean;
 }
 
 export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
@@ -569,7 +571,17 @@ class RenderRun {
       reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
     });
-    const assembled = assembleSpec({ scenes: final, shots: inputs.shots, words: inputs.words, title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic }, width: cfg.width, height: cfg.height, titleMs: cfg.titleMs });
+    const assembled = assembleSpec({
+      scenes: final,
+      shots: inputs.shots,
+      words: inputs.words,
+      title: { text: ctx.project.title, subtitle: ctx.project.workingTitle ?? ctx.project.topic },
+      width: cfg.width,
+      height: cfg.height,
+      titleMs: cfg.titleMs,
+      // The channel's render style and caption preset (the guide version the project is pinned to).
+      ...renderLookOf(inputs.guide.content, { burnInCaptions: cfg.burnInCaptions }),
+    });
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;

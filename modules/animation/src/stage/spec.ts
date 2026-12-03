@@ -1,12 +1,25 @@
-import { CARTOON_RENDER_STYLE, RENDER_LIMITS, RENDER_SPEC_VERSION, RenderSpec, type RenderCaptionWord, type RenderScene, type RenderTemplate, type ScenePurpose } from '@docengine/core';
+import {
+  CARTOON_RENDER_STYLE,
+  RENDER_LIMITS,
+  RENDER_SPEC_VERSION,
+  RenderSpec,
+  type ChannelStyleGuideContent,
+  type RenderCaptionWord,
+  type RenderCaptions,
+  type RenderScene,
+  type RenderStylePack,
+  type RenderTemplate,
+  type ScenePurpose,
+} from '@docengine/core';
 import { purposeFromBeat, type CueScene, type CueWord } from '../music/cues.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
  * The render spec (pure): a title card, then one scene per shot on the
- * narration clock (shifted by the title card's length), bold captions from
- * the pinned assembly's words, the narration as the audio the timeline is
- * cut to, in the cut-out cartoon style. The spec is the edit manifest.
+ * narration clock (shifted by the title card's length), captions burned in
+ * from the pinned assembly's words (bold by default; none when switched off),
+ * the narration as the audio the timeline is cut to, in the channel's render
+ * style (the cut-out cartoon style by default). The spec is the edit manifest.
  */
 
 export const TITLE_CARD_MS = 3000;
@@ -65,6 +78,20 @@ export interface AssembledSpec {
 
 const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
 
+/** How the captions are burned into the picture; null: they are not (the words are still the spec's clock). */
+export type SpecCaptions = RenderCaptions['style'] | null;
+
+/**
+ * A guide version's render look: its profile's render style pack
+ * (visual.render) with the guide's caption preset; without one, the cut-out
+ * cartoon style with its bold captions (History & Economics, unchanged).
+ * `burnInCaptions: false` leaves the captions out of the picture.
+ */
+export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>, opts: { burnInCaptions?: boolean } = {}): { style: RenderStylePack; captions: SpecCaptions } {
+  const own = guide.profile.visual.render;
+  return { style: own ?? CARTOON_RENDER_STYLE, captions: opts.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
+}
+
 export function assembleSpec(a: {
   scenes: readonly SpecScene[];
   shots: readonly Pick<ShotInput, 'key' | 'sectionKey' | 'beatFunctions' | 'spec'>[];
@@ -73,6 +100,10 @@ export function assembleSpec(a: {
   width: number;
   height: number;
   titleMs?: number;
+  /** The channel's render style (default: the cut-out cartoon style). */
+  style?: RenderStylePack;
+  /** The burned-in captions' style (default: bold); null: no burned-in captions. */
+  captions?: SpecCaptions;
 }): AssembledSpec {
   if (!a.scenes.length) throw new Error('A render needs at least one scene');
   const titleMs = a.titleMs ?? TITLE_CARD_MS;
@@ -108,9 +139,9 @@ export function assembleSpec(a: {
     height: a.height,
     durationMs,
     transitionMs: TRANSITION_MS,
-    style: CARTOON_RENDER_STYLE,
+    style: a.style ?? CARTOON_RENDER_STYLE,
     scenes,
-    captions: { words, style: 'bold' },
+    ...(a.captions === null ? {} : { captions: { words, style: a.captions ?? 'bold' } }),
     audio: { narration: NARRATION_FILE },
   });
   const shotOf = new Map(a.shots.map((s) => [s.key, s]));
