@@ -1,4 +1,4 @@
-import { parseSilences, type Span } from '../loudness.ts';
+import { FFMPEG_NUMBER as NUM, parseSilences, type Span } from '../loudness.ts';
 import { ffmpegBin, run } from '../mix.ts';
 import type { SegmentTiming } from './normalise.ts';
 
@@ -34,8 +34,6 @@ export const detectArgs = (input: string) => [
 ];
 
 const ms = (sec: string) => Math.max(0, Math.round(Number(sec) * 1000));
-/** A number as ffmpeg prints it (no capture group). */
-const NUM = String.raw`-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?`;
 
 /** blackdetect's runs (`black_start:4 black_end:6 black_duration:2`). At the end of the input it reports the last frame's time as the end. */
 export const parseBlackdetect = (stderr: string): Span[] =>

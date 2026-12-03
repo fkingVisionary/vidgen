@@ -91,6 +91,32 @@ describe('speech and gaps', () => {
       { startMs: 9100, endMs: 12_000 },
     ]);
   });
+
+  it('reads the times silencedetect prints in exponent form (%.6g), so a silence from the first samples is found', () => {
+    // Recorded from ffmpeg 6.1.1: two loud samples, silence to 3 s, a tone, silence again from 6 s to the end (8 s).
+    const log = [
+      '[silencedetect @ 0x5582845b2cc0] silence_start: 4.16667e-05',
+      '[silencedetect @ 0x5582845b2cc0] silence_end: 3.00002 | silence_duration: 2.99998',
+      '[silencedetect @ 0x5582845b2cc0] silence_start: 6',
+      '[silencedetect @ 0x5582845b2cc0] silence_end: 8 | silence_duration: 2',
+      '',
+    ].join('\n');
+    expect(parseSilences(log, 8000)).toEqual([
+      { startMs: 0, endMs: 3000 },
+      { startMs: 6000, endMs: 8000 },
+    ]);
+    // Exponents either way and in either case, and a negative start (clamped to 0).
+    expect(parseSilences('silence_start: -2.1e-02\nsilence_end: 1.5E+00 | silence_duration: 1.521\nsilence_start: 1e1\n', 12_000)).toEqual([
+      { startMs: 0, endMs: 1500 },
+      { startMs: 10_000, endMs: 12_000 },
+    ]);
+  });
+
+  it('drops a span that does not end after it starts', () => {
+    expect(parseSilences('silence_start: 5\nsilence_end: 4.9 | silence_duration: -0.1\nsilence_start: 7\nsilence_end: 7 | silence_duration: 0\n', 10_000)).toEqual([]);
+    // An open silence starting at or after the end of the timeline is nothing.
+    expect(parseSilences('silence_start: 10\n', 10_000)).toEqual([]);
+  });
 });
 
 describe('windows and ratios', () => {
