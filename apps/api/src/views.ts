@@ -168,7 +168,8 @@ export async function loadProjectDetail(
     autopilot.state(project.id),
   ]);
 
-  const actions = getAvailableActions(project.status, { failedFrom: project.failedFromStatus });
+  // An episode's frame project is offered only its own jobs and rewinds (a film's kind changes nothing).
+  const actions = getAvailableActions(project.status, { failedFrom: project.failedFromStatus, projectKind: project.kind });
   return {
     ...toSummary(project, rt.get(project.id) ?? null, phaseJobsComplete),
     description: project.description,
