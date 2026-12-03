@@ -1,0 +1,393 @@
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, spokenWordCount, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { NonRetryableError } from '@docengine/pipeline';
+import { EvidenceBase } from '@docengine/story/shared';
+import { fakeEvidenceInput } from '@docengine/story/testing';
+import { describe, expect, it } from 'vitest';
+import type { DraftBlock, DraftSection, ScriptDraft } from './draft.ts';
+import { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
+import { episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
+import {
+  applyFramePatch,
+  checkCitations,
+  checkClaimKeys,
+  checkFramingFigures,
+  checkParts,
+  checkSourcing,
+  checkSpoilers,
+  checkWordBudget,
+  episodeJobInput,
+  estimatedPayoffBlockKeys,
+  framePrechecks,
+  frameReport,
+  lowEnd,
+  payoffBlockKeys,
+  refuseFrameInput,
+  sectionWordCount,
+  storyClaimSets,
+  validateFrame,
+  wordBudget,
+  type FrameCheckBlock,
+  type FrameCheckSection,
+  type FrameRules,
+} from './episode.ts';
+import type { FactCheckOutput } from './schemas.ts';
+
+const framing = (text: string): FrameCheckBlock => ({ text, infoClass: 'FRAMING', claimKeys: [] });
+const doc = (text: string, claimKeys: string[]): FrameCheckBlock => ({ text, infoClass: 'DOCUMENTED', claimKeys });
+const unc = (text: string, claimKeys: string[]): FrameCheckBlock => ({ text, infoClass: 'UNCERTAIN', claimKeys });
+const section = (key: string, seq: number, blocks: FrameCheckBlock[]): FrameCheckSection => ({ seq, key, blocks });
+const words = (n: number) => `${Array.from({ length: n }, () => 'word').join(' ')}.`;
+
+/** The synthetic tulip dossier as story S1 of an episode. */
+const union = EvidenceBase.union([{ prefix: 'S1', base: new EvidenceBase(fakeEvidenceInput()) }]);
+
+describe('word budgets', () => {
+  it("turn a part's planned seconds into spoken words at 2.5 a second (the Say What? format's parts)", () => {
+    expect(wordBudget({ min: 30, max: 60 })).toEqual({ min: 75, max: 150, target: 113 });
+    expect(wordBudget({ min: 20, max: 40 })).toEqual({ min: 50, max: 100, target: 75 });
+    expect(wordBudget({ min: 5, max: 15 })).toEqual({ min: 12, max: 37, target: 25 });
+    expect(wordBudget({ min: 45, max: 90 })).toEqual({ min: 112, max: 225, target: 169 });
+    // When the stories ran long, the writer aims a quarter of the way up.
+    expect(lowEnd(wordBudget({ min: 30, max: 60 }))).toBe(94);
+  });
+
+  it('a miss of up to 15% of the bound is a warning; more is a problem', () => {
+    const budget = { min: 100, max: 200, target: 150 };
+    const intro = (n: number) => section('INTRO', 2, [framing(words(n))]);
+    expect(checkWordBudget(intro(100), budget)).toBeNull();
+    expect(checkWordBudget(intro(200), budget)).toBeNull();
+    expect(checkWordBudget(intro(230), budget)).toMatchObject({ kind: 'WORDS', severity: 'WARNING', section: 2, part: 'INTRO', ref: null });
+    expect(checkWordBudget(intro(231), budget)).toMatchObject({ kind: 'WORDS', severity: 'PROBLEM', detail: 'Section 2 (INTRO): 231 words for a budget of 100–200 (16% over the maximum): cut it to about 150 words' });
+    expect(checkWordBudget(intro(85), budget)).toMatchObject({ severity: 'WARNING' });
+    expect(checkWordBudget(intro(84), budget)).toMatchObject({ severity: 'PROBLEM', detail: expect.stringContaining('16% under the minimum): bring it to about 150 words') });
+  });
+
+  it('counts the words as they are spoken: a figure as it is read aloud', () => {
+    expect(sectionWordCount(section('T1', 3, [framing('A bulb.'), doc('In 1637 it fetched 90,000 guilders.', ['S1:C003'])]))).toBe(2 + spokenWordCount('In 1637 it fetched 90,000 guilders.'));
+    expect(spokenWordCount('In 1637 it fetched 90,000 guilders.')).toBe(9);
+  });
+});
+
+describe('the frame checks', () => {
+  it("the spoiler rule: a cold open block never cites a story's payoff claim; the other parts may", () => {
+    const payoff = new Set(['S2:C005']);
+    const cold = section('COLD_OPEN', 1, [doc('A tease (test).', ['S2:C001']), doc('The answer (test).', ['S2:C001', 'S2:C005'])]);
+    expect(checkSpoilers(cold, payoff)).toEqual([
+      { kind: 'SPOILER', severity: 'PROBLEM', section: 1, part: 'COLD_OPEN', ref: '1.2', detail: "Section 1 (COLD_OPEN), block 1.2: cites S2:C005, a story's payoff (told in the last 20% of its narration): tease without giving it away" },
+    ]);
+    expect(checkSpoilers(section('T1', 3, [doc('The answer (test).', ['S2:C005'])]), payoff)).toEqual([]);
+    expect(checkSpoilers(section('CONCLUSION', 5, [doc('The answer (test).', ['S2:C005'])]), payoff)).toEqual([]);
+  });
+
+  it("an unresolved claim key: every key names a claim its story's approved script cites", () => {
+    const resolvable = new Set(['S1:C001', 'S2:C001']);
+    const found = checkClaimKeys(section('T1', 3, [doc('A fact (test).', ['S1:C001', 'S2:C009', 'C001'])]), resolvable);
+    expect(found.map((f) => [f.kind, f.severity, f.section, f.ref])).toEqual([
+      ['CLAIM_KEY', 'PROBLEM', 3, '3.1'],
+      ['CLAIM_KEY', 'PROBLEM', 3, '3.1'],
+    ]);
+    expect(found[0]!.detail).toBe('Section 3 (T1), block 3.1: "S2:C009" is not a claim story S2\'s approved script cites');
+    expect(found[1]!.detail).toBe('Section 3 (T1), block 3.1: "C001" is not a story claim key ("S2:C014": the story key, a colon, the claim key)');
+  });
+
+  it("a figure without a claim: a figure, a date or a name is in the evidence of a claim its block cites", () => {
+    expect(checkSourcing(section('CONCLUSION', 5, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), union)).toEqual([]);
+    const loose = checkSourcing(section('CONCLUSION', 5, [doc('In Alkmaar, in 1637, the bulbs sold for 95,000 guilders.', ['S1:C003'])]), union);
+    expect(loose).toEqual([{ kind: 'UNSOURCED', severity: 'PROBLEM', section: 5, part: 'CONCLUSION', ref: '5.1', detail: 'Section 5 (CONCLUSION), block 5.1: "95000" is in no claim the block cites ("In Alkmaar, in 1637, the bulbs sold for 95,000 guilders.")' }]);
+    // The right figure from another claim is still unsourced: it must be a claim the block cites.
+    expect(checkSourcing(section('T1', 3, [doc('The bulbs sold for 90,000 guilders.', ['S1:C001'])]), union).map((f) => f.kind)).toEqual(['UNSOURCED']);
+    // A name no cited claim gives; the presenter's own words (the channel's name, its tagline) need none.
+    const names = checkSourcing(section('T1', 3, [doc('Then Jan Testbroek met Pieter Graanhout in Alkmaar.', ['S1:C004'])]), union);
+    expect(names.map((f) => f.detail)).toEqual(['Section 3 (T1), block 3.1: the names "Pieter", "Graanhout" are in no claim the block cites ("Then Jan Testbroek met Pieter Graanhout in Alkmaar.")']);
+    expect(checkSourcing(section('INTRO', 2, [framing('Hello, and welcome to Say What?')]), union).map((f) => f.kind)).toEqual(['UNSOURCED']);
+    expect(checkSourcing(section('INTRO', 2, [framing('Hello, and welcome to Say What?')]), union, ['Say What?'])).toEqual([]);
+  });
+
+  it('FRAMING with a figure: the presenter\'s own lines carry no figures', () => {
+    const intro = section('INTRO', 2, [framing('Welcome back (test).'), framing('Tonight: 90,000 guilders for a flower, in 1637.')]);
+    expect(checkFramingFigures(intro)).toEqual([
+      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90000", "1637": framing carries no figures (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)' },
+    ]);
+    // Small numbers are words, not figures; a cited block's figures are the sourcing check's.
+    expect(checkFramingFigures(section('INTRO', 2, [framing('Three stories and 5 surprises.'), doc('It sold for 90,000 guilders.', ['S1:C003'])]))).toEqual([]);
+    // Sourcing does not report a FRAMING block's figures again.
+    expect(checkSourcing(intro, union)).toEqual([]);
+  });
+
+  it('a fact cites its claims, and DOCUMENTED rests on ESTABLISHED claims only (else a warning)', () => {
+    const t1 = section('T1', 3, [doc('Prices collapsed (test).', []), doc('A bulb was offered for 5,500 guilders.', ['S1:C009']), unc('Reportedly, a bulb was offered for 5,500 guilders.', ['S1:C009']), framing('What a story (test).')]);
+    expect(checkCitations(t1, union).map((f) => [f.kind, f.severity, f.ref])).toEqual([
+      ['UNCITED', 'PROBLEM', '3.1'],
+      ['CLASS', 'WARNING', '3.2'],
+    ]);
+    expect(checkCitations(t1, union)[1]!.detail).toContain('cites S1:C009 (DISPUTED): say it as its verdict allows, as UNCERTAIN');
+  });
+
+  it('every part asked for, once; nothing outside the running order', () => {
+    const parts = [
+      { seq: 1, key: 'COLD_OPEN' },
+      { seq: 2, key: 'INTRO' },
+      { seq: 3, key: 'T1' },
+      { seq: 4, key: 'CONCLUSION' },
+    ];
+    expect(checkParts(['COLD_OPEN', 'INTRO', 'T1', 'CONCLUSION'], parts)).toEqual([]);
+    expect(checkParts(['COLD_OPEN', 'T1', 'T1', 'CONCLUSION', 'T7'], parts).map((f) => f.detail)).toEqual(['Section 2 (INTRO) is missing: write it', 'Section 3 (T1) is written 2 times: write it once', '"T7" is not a part of the running order (COLD_OPEN, INTRO, T1, CONCLUSION)']);
+    // A revision of T1 alone: a part of the order it was not asked for is ignored, not reported.
+    expect(checkParts(['T1', 'INTRO'], [{ seq: 3, key: 'T1' }], ['COLD_OPEN', 'INTRO', 'T1', 'CONCLUSION'])).toEqual([]);
+  });
+
+  it('validateFrame runs every check on the parts of the order it is given', () => {
+    const rules: FrameRules = {
+      parts: [
+        { seq: 1, key: 'COLD_OPEN', words: { min: 3, max: 40, target: 20 } },
+        { seq: 2, key: 'INTRO', words: { min: 3, max: 40, target: 20 } },
+      ],
+      resolvable: new Set(['S1:C003', 'S1:C005']),
+      payoff: new Set(['S1:C005']),
+      evidence: union,
+      ownWords: ['Say What?'],
+    };
+    const ok = [section('COLD_OPEN', 1, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What?')])];
+    expect(validateFrame(ok, rules)).toEqual([]);
+    const bad = [section('COLD_OPEN', 1, [doc('In the first week of February 1637 nobody came.', ['S1:C005'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What? Tonight: 1637.')])];
+    expect(validateFrame(bad, rules).map((f) => [f.kind, f.ref])).toEqual([
+      ['SPOILER', '1.1'],
+      ['FRAMING_FIGURE', '2.1'],
+    ]);
+  });
+});
+
+describe('payoff and tease-able claims', () => {
+  it('the payoff blocks are those spoken in the last 20% of the measured narration', () => {
+    const timeline = [
+      { scriptBlock: { key: '1.1' }, endMs: 40_000, words: [{ startMs: 0 }, { startMs: 30_000 }] },
+      // It ends after the cutoff (80 s), but no word of it starts there.
+      { scriptBlock: { key: '1.2' }, endMs: 81_000, words: [{ startMs: 40_000 }, { startMs: 79_999 }] },
+      { scriptBlock: { key: '2.1' }, endMs: 90_000, words: [{ startMs: 79_000 }, { startMs: 80_000 }] },
+      // No word timings: an entry ending after the cutoff.
+      { scriptBlock: { key: '2.2' }, endMs: 100_000, words: [] },
+    ];
+    expect([...payoffBlockKeys(timeline, 100_000)]).toEqual(['2.1', '2.2']);
+  });
+
+  it("without a narration, the blocks ending after 80% of the script's estimated duration", () => {
+    const blocks = ['1.1', '1.2', '2.1', '2.2', '3.1', '3.2'].map((key) => ({ key, estimatedDurationSec: 50 }));
+    expect([...estimatedPayoffBlockKeys(blocks)]).toEqual(['3.1', '3.2']);
+    expect([...estimatedPayoffBlockKeys([{ key: '1.1', estimatedDurationSec: 10 }, { key: '1.2', estimatedDurationSec: 90 }])]).toEqual(['1.2']);
+  });
+
+  it("splits a story's cited claims: a claim a payoff block cites is a payoff claim, wherever else it is cited", () => {
+    const blocks = [
+      { key: '1.1', claimKeys: ['C001'] },
+      { key: '1.2', claimKeys: ['C002', 'C004'] },
+      { key: '2.1', claimKeys: ['C003', 'C005'] },
+      { key: '2.2', claimKeys: ['C005', 'C006'] },
+    ];
+    const verdicts: Record<string, 'ESTABLISHED' | 'PROBABLE' | 'MYTH' | 'DISPUTED'> = { C001: 'ESTABLISHED', C002: 'PROBABLE', C003: 'ESTABLISHED', C004: 'MYTH', C005: 'ESTABLISHED', C006: 'DISPUTED' };
+    expect(storyClaimSets(blocks, new Set(['2.2']), (k) => verdicts[k])).toEqual({
+      cited: ['C001', 'C002', 'C004', 'C003', 'C005', 'C006'],
+      payoff: ['C005', 'C006'],
+      teaseable: ['C001', 'C002', 'C003'],
+      other: ['C004'],
+    });
+  });
+});
+
+describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
+  const meta: EpisodeScriptMeta = {
+    episodeId: 'episode-test',
+    orderVersion: 1,
+    parts: [
+      { seq: 1, key: 'COLD_OPEN', words: { min: 5, max: 30, target: 15 } },
+      { seq: 2, key: 'INTRO', words: { min: 5, max: 30, target: 15 } },
+      { seq: 3, key: 'T1', words: { min: 5, max: 10, target: 8 } },
+      { seq: 4, key: 'CONCLUSION', words: { min: 5, max: 30, target: 15 } },
+    ],
+    stories: [
+      { key: 'S1', projectId: 'p1', scriptId: 's1', scriptVersion: 2, voiceAssemblyId: 'a1', cited: ['C001', 'C005'], payoff: ['C005'] },
+      { key: 'S2', projectId: 'p2', scriptId: 's2', scriptVersion: 1, voiceAssemblyId: null, cited: ['C001'], payoff: [] },
+    ],
+  };
+  const sections = [
+    section('COLD_OPEN', 1, [doc('A tease that gives the whole ending away.', ['S1:C005'])]),
+    section('INTRO', 2, [framing('Hello and welcome, there are 41 surprises waiting tonight.')]),
+    // Eleven words for a maximum of ten: a 10% miss, a warning, which is no pre-check.
+    section('T1', 3, [doc(words(11), ['S2:C001'])]),
+    section('CONCLUSION', 4, [doc('And that is how the story really ended.', ['S2:C404'])]),
+  ];
+
+  it("reports the problems only, each with the section to send back: a spoiler, a figure in a framing line, an unresolved key", () => {
+    expect(framePrechecks(meta, sections).map((f) => [f.kind, f.section, f.ref])).toEqual([
+      ['SPOILER', 1, '1.1'],
+      ['FRAMING_FIGURE', 2, '2.1'],
+      ['CLAIM_KEY', 4, '4.1'],
+    ]);
+  });
+
+  it('a budget missed by more than 15%, a missing part included', () => {
+    const long = [...sections.slice(0, 2), section('T1', 3, [doc(words(12), ['S2:C001'])])];
+    expect(framePrechecks(meta, long).filter((f) => f.kind === 'WORDS').map((f) => [f.section, f.detail])).toEqual([
+      [3, 'Section 3 (T1): 12 words for a budget of 5–10 (20% over the maximum): cut it to about 8 words'],
+      [4, 'Section 4 (CONCLUSION): 0 words for a budget of 5–30 (100% under the minimum): bring it to about 15 words'],
+    ]);
+  });
+});
+
+describe("the fact checker's patch on a frame", () => {
+  const block = (key: string, infoClass: ScriptBlockClass, claimKeys: string[], text: string): DraftBlock => ({
+    key,
+    text,
+    generatedText: text,
+    infoClass,
+    beatIds: [],
+    claimKeys,
+    speakerId: null,
+    speechKind: null,
+    fictionalDevice: false,
+    delivery: DEFAULT_DELIVERY,
+    visual: { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: '' },
+    presentation: [],
+    wordCount: spokenWordCount(text),
+    estimatedDurationSec: 1,
+    editedBy: null,
+    editedAt: null,
+    centralQuestion: null,
+  });
+  const part = (sequence: number, key: string, blocks: DraftBlock[]): DraftSection => ({ sequence, key, title: key, plan: null, reviewStatus: 'PENDING', editorNotes: null, reviewedBy: null, reviewedAt: null, targetDurationSec: 10, blocks, written: true });
+  const draft: ScriptDraft = {
+    sections: [
+      part(1, 'COLD_OPEN', [block('1.1', 'FRAMING', [], 'Some stories sound made up (test).'), block('1.2', 'DOCUMENTED', ['S1:C003'], 'In Alkmaar, the bulbs sold for 95,000 guilders.')]),
+      part(2, 'INTRO', [block('2.1', 'FRAMING', [], 'Hello, and welcome (test).')]),
+    ],
+    pronunciations: [],
+  };
+  const rules: FrameRules = {
+    parts: [
+      { seq: 1, key: 'COLD_OPEN', words: { min: 1, max: 60, target: 20 } },
+      { seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 } },
+    ],
+    resolvable: new Set(['S1:C003', 'S1:C005']),
+    payoff: new Set(['S1:C005']),
+    evidence: union,
+  };
+  const problems = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), rules);
+  const edit = (ref: string, text: string, claimKeys: string[] | null = null) => ({ ref, reason: 'test', text, infoClass: null, claimKeys, beatIds: null });
+
+  it('keeps a change that adds no problem, rejects one that adds one, and makes no insertion or empty part', () => {
+    expect(problems(draft).map((f) => [f.kind, f.ref])).toEqual([['UNSOURCED', '1.2']]);
+    const patch: FactCheckOutput = {
+      verdict: 'One wrong figure (test).',
+      issues: [{ ref: '1.2', severity: 'CRITICAL', kind: 'WRONG_NUMBER', note: 'The total was 90,000 guilders (test).' }],
+      edits: [edit('1.2', 'In Alkmaar, the bulbs sold for 90,000 guilders.'), edit('2.1', 'Hello, and welcome to 1637 (test).'), edit('1.1', 'Some stories give the ending away (test).', ['S1:C005'])],
+      removals: [{ ref: '2.1', reason: 'test' }],
+      insertions: [{ after: '1.2', reason: 'test', block: { text: 'A new line (test).', infoClass: 'FRAMING', beatIds: [], claimKeys: [], speakerId: null, speechKind: null, visual: { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', note: '' } } }],
+    };
+    const out = applyFramePatch(draft, patch, new Set([1, 2]), problems);
+    expect(out.changes.map((c) => [c.type, c.ref, c.status])).toEqual([
+      ['EDIT', '1.2', 'ACCEPTED'],
+      ['EDIT', '2.1', 'REJECTED'],
+      ['EDIT', '1.1', 'REJECTED'],
+      ['REMOVE', '2.1', 'SKIPPED'],
+      ['INSERT', '1.2', 'SKIPPED'],
+    ]);
+    expect(out.changes[0]).toMatchObject({ reviewer: 'FACT_CHECKER', section: 1, savedRef: '1.2', rulesImpacted: ['resolves UNSOURCED'], originalText: 'In Alkmaar, the bulbs sold for 95,000 guilders.', proposedText: 'In Alkmaar, the bulbs sold for 90,000 guilders.' });
+    expect(out.changes[1]!.rejectionReason).toContain('[FRAMING_FIGURE]');
+    expect(out.changes[2]!.rejectionReason).toContain('[SPOILER]');
+    expect(out.changes[3]!.rejectionReason).toBe("Block 2.1 is its part's only block: edit it instead");
+    expect(out.changes[4]!.rejectionReason).toBe('A frame block is fixed where it stands: the fact check adds no block');
+    expect(out.draft.sections.map((s) => s.blocks.map((b) => b.text))).toEqual([['Some stories sound made up (test).', 'In Alkmaar, the bulbs sold for 90,000 guilders.'], ['Hello, and welcome (test).']]);
+    expect(problems(out.draft)).toEqual([]);
+    // The draft it was given is unchanged.
+    expect(draft.sections[0]!.blocks[1]!.text).toBe('In Alkmaar, the bulbs sold for 95,000 guilders.');
+  });
+
+  it('changes only the sections the run may change, and removes a block from a part that keeps others', () => {
+    const patch: FactCheckOutput = { verdict: 'test', issues: [], edits: [edit('2.1', 'Hello there (test).')], removals: [{ ref: '1.1', reason: 'test' }], insertions: [] };
+    const out = applyFramePatch(draft, patch, new Set([1]), problems);
+    expect(out.changes.map((c) => [c.ref, c.status, c.rejectionReason])).toEqual([
+      ['2.1', 'SKIPPED', 'Section 2 is not one this run may change'],
+      ['1.1', 'ACCEPTED', null],
+    ]);
+    expect(out.draft.sections[0]!.blocks.map((b) => b.key)).toEqual(['1.1']);
+    expect(out.keyMap.get('1.2')).toBe('1.1');
+    expect(out.keyMap.get('1.1')).toBeNull();
+  });
+});
+
+describe('the quality report', () => {
+  it('one check per kind of finding (FAIL on a problem, WARN on a warning), the fact check, and the narration the payoffs come from', () => {
+    const findings = [
+      { kind: 'WORDS' as const, severity: 'WARNING' as const, section: 2, part: 'INTRO', ref: null, detail: 'long (test)' },
+      { kind: 'SPOILER' as const, severity: 'PROBLEM' as const, section: 1, part: 'COLD_OPEN', ref: '1.2', detail: 'spoiler (test)' },
+    ];
+    const report = frameReport(findings, { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [{ key: 'S1', measured: true }, { key: 'S2', measured: false }] });
+    expect(report.passed).toBe(false);
+    expect(Object.fromEntries(report.checks.map((c) => [c.id, c.status]))).toEqual({
+      'episode.parts': 'PASS',
+      'episode.words': 'WARN',
+      'episode.claim-keys': 'PASS',
+      'episode.spoilers': 'FAIL',
+      'episode.framing-figures': 'PASS',
+      'episode.sourcing': 'PASS',
+      'episode.citations': 'PASS',
+      'episode.fact-check': 'PASS',
+      'episode.narration': 'WARN',
+    });
+    expect(report.checks.find((c) => c.id === 'episode.narration')!.detail).toBe("No measured narration for S2: payoff claims taken from the script's estimated timing");
+
+    const open = { ref: '1.2', severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER', note: 'wrong (test)', resolution: 'open: for the editor' };
+    expect(frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] }).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 1 });
+    expect(frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', stories: [] }).passed).toBe(false);
+    const unavailable = frameReport([], { factCheck: null, carried: [], unavailable: 'down (test)', stories: [] });
+    expect(unavailable.passed).toBe(true);
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'WARN', detail: 'Not run: down (test)' });
+  });
+});
+
+describe("a frame job's input", () => {
+  const episodeFrame = { episodeId: '0190a4e2-0000-7000-8000-000000000001', orderVersion: 2 };
+
+  it("takes the running order, and a revision's brief from the job's notes", () => {
+    expect(episodeJobInput({ episodeFrame })).toEqual({ episodeFrame });
+    expect(episodeJobInput({ episodeFrame, notes: 'Warmer (test).' })).toEqual({ episodeFrame, notes: 'Warmer (test).' });
+    expect(episodeJobInput({ notes: 'Warmer (test).', revise: { baseVersion: 3, sections: [4] }, episodeFrame })).toEqual({ episodeFrame, notes: 'Warmer (test).', revise: { baseVersion: 3, sections: [4], brief: 'Warmer (test).' } });
+    expect(episodeJobInput({ revise: { baseVersion: 3 }, episodeFrame })).toEqual({ episodeFrame, revise: { baseVersion: 3, sections: [], brief: '' } });
+  });
+
+  it('refuses a job without a running order, and a refinement, narration pass or fact check alone', () => {
+    expect(() => episodeJobInput({ notes: 'x' })).toThrow(NonRetryableError);
+    expect(() => episodeJobInput(undefined)).toThrow(/names none \(input\.episodeFrame\)/);
+    for (const flag of ['refine', 'narration', 'factCheck']) expect(() => episodeJobInput({ episodeFrame, revise: { baseVersion: 1, [flag]: true } })).toThrow(/fact check alone is not made for it/);
+  });
+
+  it("refuses a film's job that names a running order", () => {
+    expect(() => refuseFrameInput({ episodeFrame })).toThrow(NonRetryableError);
+    expect(() => refuseFrameInput({ notes: 'x' })).not.toThrow();
+    expect(() => refuseFrameInput({ episodeFrame: null })).not.toThrow();
+    expect(() => refuseFrameInput(undefined)).not.toThrow();
+  });
+});
+
+describe('the rubric and the prompts', () => {
+  it("episode-script.1 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
+    expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.1', passScore: 7.5 });
+    expect(EPISODE_SCRIPT_RUBRIC.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
+      ['cold-open-tease', 2, 7],
+      ['intro', 1, 6],
+      ['transitions', 2, 6],
+      ['conclusion', 1.5, 6],
+      ['accuracy', 3, 7],
+      ['presenter-voice', 1.5, 6],
+    ]);
+    expect(EPISODE_SCRIPT_RUBRIC.artifact).toContain('by its section number');
+  });
+
+  it("tell the writer every presenter expression and pose, the spoiler rule and the evidence boundary", () => {
+    const writer = episodeWriterSystemPrompt();
+    for (const x of [...PRESENTER_EXPRESSIONS, ...PRESENTER_POSES]) expect(writer).toContain(x);
+    expect(writer).toContain('A payoff claim never appears in the cold open');
+    expect(writer).toContain('cited in the block by its key ("S2:C014"');
+    expect(episodeRepairSystemPrompt().startsWith(writer)).toBe(true);
+    expect(episodeFactCheckSystemPrompt()).toContain('Propose no insertions');
+  });
+});
