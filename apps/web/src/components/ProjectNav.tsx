@@ -1,4 +1,4 @@
-import { PROJECT_STATUSES, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
+import { PROJECT_STATUSES, STORY_LIMITS, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { NavLink } from 'react-router';
 import { animationNote, hasAnimationPage } from '../animation-plan.ts';
 import { stepPage } from '../next-step.ts';
@@ -22,8 +22,11 @@ function storyNote(p: ProjectDetailView): string | null {
       return 'ready to mine';
     case 'STORY_MINING':
       return 'mining…';
-    case 'STORY_SELECTION':
-      return 'choose 5–10';
+    case 'STORY_SELECTION': {
+      // The pack's own limits: a short production's pack takes fewer units.
+      const { min, max } = p.story.pack?.selection ?? STORY_LIMITS.selection;
+      return `choose ${min}–${max}`;
+    }
     case 'STORY_ARCHITECTING':
       return 'building…';
     case 'STORY_REVIEW':

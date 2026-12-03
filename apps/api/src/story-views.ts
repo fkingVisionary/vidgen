@@ -69,6 +69,7 @@ function packSummary(p: StoryPack & { _count: { candidates: number } }, selected
     qualityPassed: p.qualityPassed,
     candidateCount: p._count.candidates,
     selectedCount,
+    selection: packSelectionLimits(p.stats),
     createdAt: p.createdAt.toISOString(),
   };
 }

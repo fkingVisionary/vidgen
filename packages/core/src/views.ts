@@ -257,6 +257,8 @@ export interface StoryPackSummaryView {
   qualityPassed: boolean | null;
   candidateCount: number;
   selectedCount: number;
+  /** How many units the selection takes: the limits the pack was mined with (scaled to the production's minutes). */
+  selection: { min: number; max: number };
   createdAt: string;
 }
 

@@ -208,7 +208,7 @@ describe('story API', () => {
     let view = await story(app, p.id);
     expect(view).toMatchObject({ editable: true, selection: { count: 7, min: 5, max: 10, problem: null } });
     const pack = view.pack!;
-    expect(pack).toMatchObject({ version: 1, status: 'IN_REVIEW', qualityPassed: true, candidateCount: 15, selectedCount: 7, dossierVersion: 1 });
+    expect(pack).toMatchObject({ version: 1, status: 'IN_REVIEW', qualityPassed: true, candidateCount: 15, selectedCount: 7, selection: { min: 5, max: 10 }, dossierVersion: 1 });
     expect(pack.cost).toMatchObject({ calls: 3, includesEstimates: true });
     expect(pack.qualityReport?.passed).toBe(true);
     for (const cand of pack.candidates) {
