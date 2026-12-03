@@ -4,13 +4,13 @@ import {
   IdeaRisk,
   IdeaScores,
   ideaScore,
-  scriptStyleProfile,
   type IdeaBatchView,
   type IdeaView,
   type InboxVideoView,
   type InboxView,
 } from '@docengine/core';
-import { libraryCaller } from '@docengine/animation';
+import { libraryCaller, setProjectChannel } from '@docengine/animation';
+import { channelConfigById, configScriptStyle } from '@docengine/channel';
 import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
@@ -24,8 +24,11 @@ import { toPackageView } from './packaging.ts';
  * reason, every video it made) — scored on interest, evidence, fit and
  * novelty. Repeats of the history are dropped by code. The person approves
  * or denies each one (a denial's reason is a lesson for the next batch); an
- * approved idea becomes a project of the channel and its research starts.
- * At L1 the Judge then decides every gate up to the finished video.
+ * approved idea becomes a project of the channel, pinned to the channel's
+ * newest guide version, and its research starts. The agent reads the channel
+ * as it is now (its newest guide version, read strictly: a guide that cannot
+ * be read fails the batch with the reason). At L1 the Judge then decides
+ * every gate up to the finished video.
  */
 
 export const IDEAS_TASK = 'studio.ideas';
@@ -232,15 +235,10 @@ export class IdeasService {
   private async run(batchId: string, channelId: string, count: number): Promise<void> {
     const { db, providers } = this.deps;
     try {
-      const channel = await db.channel.findUniqueOrThrow({ where: { id: channelId } });
-      const guide = await db.channelStyleGuide.findFirst({ where: { channelId }, orderBy: { version: 'desc' }, select: { scriptStyle: true, rules: true } });
-      const style = scriptStyleProfile(guide?.scriptStyle ?? null);
-      const rules = z
-        .array(z.object({ area: z.string(), text: z.string() }))
-        .catch([])
-        .parse(guide?.rules ?? [])
-        .filter((r) => r.area === 'writing' || r.area === 'other')
-        .map((r) => r.text);
+      const config = await channelConfigById(db, channelId);
+      const channel = config.channel!;
+      const style = configScriptStyle(config);
+      const rules = (config.guide?.content.rules ?? []).filter((r) => r.area === 'writing' || r.area === 'other').map((r) => r.text);
       const history = await db.channelIdea.findMany({ where: { channelId }, orderBy: { createdAt: 'desc' }, take: 200, select: { title: true, status: true, reason: true } });
       const made = (await db.project.findMany({ where: { channelId }, orderBy: { createdAt: 'desc' }, take: 200, select: { title: true } })).map((p) => p.title);
       const content = ideasPrompt({ channel: { name: channel.name, niche: channel.niche }, style: { label: style.label, summary: style.summary }, minutes: { min: channel.targetMinutesMin, max: channel.targetMinutesMax }, rules, count, history, made });
@@ -348,7 +346,8 @@ export class IdeasService {
       actor,
       { metadata: { ideaId: idea.id, channel: idea.channel.slug } },
     );
-    await db.project.update({ where: { id: project.id }, data: { channelId: idea.channelId } });
+    // Put in the channel and pinned to its newest guide version: the guide the video is made with from research to render.
+    await setProjectChannel(db, project.id, idea.channelId);
     await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'STARTED', projectId: project.id } });
     try {
       await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, actor);

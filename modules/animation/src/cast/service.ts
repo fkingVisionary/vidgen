@@ -20,7 +20,7 @@ import { ProviderError, type ImageReference, type ImageResult, type ProviderSet 
 import { KeyoutEmptyError, keyoutWhite, type KeyoutResult } from '@docengine/providers/keyout';
 import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
-import { getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
+import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
@@ -67,6 +67,8 @@ export interface CastLibraryDeps {
   /** The period the QA judges costumes and objects against (the video's setting). */
   period?: string | null;
   signal?: AbortSignal;
+  /** The guide version to draw with: a render's, the version its project is pinned to (unset: the channel's newest). */
+  guide?: EffectiveGuide;
 }
 
 export interface Ensured<T> {
@@ -133,14 +135,18 @@ export class CastLibrary {
     this.call = deps.callProvider ?? libraryCaller(deps.db, deps.providers, { projectId: deps.projectId ?? null });
   }
 
-  /** The library of a channel (by id or slug). */
+  /** The library of a channel (by id or slug); with a guide version given, that version must be the channel's (its newest is not read). */
   static async forChannel(deps: CastLibraryDeps, channelRef: string): Promise<CastLibrary> {
-    const guide = await getEffectiveGuide(deps.db, channelRef);
-    return new CastLibrary(deps, guide.channelId);
+    if (deps.guide) {
+      const channel = await findChannel(deps.db, channelRef);
+      if (deps.guide.channelId !== channel.id) throw new ConflictError(`Guide v${deps.guide.version} of ${deps.guide.channelSlug} is not a guide of the channel ${channel.slug}`);
+      return new CastLibrary(deps, channel.id);
+    }
+    return new CastLibrary(deps, (await getEffectiveGuide(deps.db, channelRef)).channelId);
   }
 
-  private guide(): Promise<EffectiveGuide> {
-    return getEffectiveGuide(this.deps.db, this.channelId);
+  private async guide(): Promise<EffectiveGuide> {
+    return this.deps.guide ?? getEffectiveGuide(this.deps.db, this.channelId);
   }
 
   /** The guide's anchors with their bytes (read once per guide version). */

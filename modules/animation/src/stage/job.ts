@@ -236,7 +236,7 @@ class RenderRun {
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
     const planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan };
     const plan = planScenes(planCtx, outputs);
-    const lib = await this.library(period);
+    const lib = await this.library(period, inputs.guide);
     const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes));
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
@@ -430,6 +430,7 @@ class RenderRun {
         castQa: cast.qa,
         castReview,
         look,
+        guide: { id: inputs.guide.guideId, version: inputs.guide.version },
       };
       await ctx.db.$transaction(async (tx) => {
         await tx.animationRender.update({
@@ -733,9 +734,9 @@ class RenderRun {
 
   // ── The cast ─────────────────────────────────────────────────────────────
 
-  private async library(period: string): Promise<CastLibrary> {
+  /** The channel's cast library, drawing with the guide version the render reads (the project's pinned version). */
+  private async library(period: string, guide: RenderInputs['guide']): Promise<CastLibrary> {
     const { ctx, cfg } = this;
-    const channelId = (await ctx.db.project.findUniqueOrThrow({ where: { id: ctx.project.id }, select: { channelId: true } })).channelId!;
     return CastLibrary.forChannel(
       {
         db: ctx.db,
@@ -745,9 +746,10 @@ class RenderRun {
         budget: (_slot, usd) => this.fits(usd),
         period,
         signal: ctx.signal,
+        guide,
         ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),
       },
-      channelId,
+      guide.channelId,
     );
   }
 

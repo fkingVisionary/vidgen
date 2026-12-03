@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
+import { ChannelConfigError } from '@docengine/channel';
 import { TransitionError } from '@docengine/core';
 import { DomainError } from '@docengine/pipeline';
 import { VersionConflictError } from '@docengine/storyboard';
@@ -67,6 +68,8 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
     // A storyboard saved since the editor opened it: the newest version number lets the page offer to save over it.
     if (err instanceof VersionConflictError) return reply.code(409).send({ error: err.code, message: err.message, latestVersion: err.latestVersion });
     if (err instanceof DomainError) return reply.code(err.httpStatus).send({ error: err.code, message: err.message });
+    // A channel configuration that cannot be resolved (a guide that cannot be read, a pin to another channel's guide).
+    if (err instanceof ChannelConfigError) return reply.code(err.httpStatus).send({ error: err.code, message: err.message });
     if (err instanceof TransitionError) return reply.code(409).send({ error: 'CONFLICT', message: err.message });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {

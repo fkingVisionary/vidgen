@@ -1,18 +1,12 @@
 import { ChannelStyleGuideContent, GuideRuleId, type GuideRule, type GuideRuleArea, type GuideRuleSource, type MusicTone, type MusicToneProfile } from '@docengine/core';
-import type { ChannelStyleGuide } from '@docengine/database';
 
 /**
- * The pure side of a channel's style guide: reading a stored version
- * strictly, adding a rule (the content of the next version), and the tone
- * test every music choice goes through.
+ * The pure side of a channel's style guide: adding a rule (the content of the
+ * next version), and the tone test every music choice goes through. Reading a
+ * stored version strictly lives with the channel resolver (@docengine/channel).
  */
 
-/** A guide version's content as stored, read strictly: a version that does not parse is an error naming it, never a default. */
-export function guideContent(row: Pick<ChannelStyleGuide, 'visualStyle' | 'captionStyle' | 'musicTone' | 'pacing' | 'rules' | 'version'> & { scriptStyle?: string | null }): ChannelStyleGuideContent {
-  const parsed = ChannelStyleGuideContent.safeParse({ visualStyle: row.visualStyle, captionStyle: row.captionStyle, musicTone: row.musicTone, pacing: row.pacing, rules: row.rules, ...(row.scriptStyle ? { scriptStyle: row.scriptStyle } : {}) });
-  if (!parsed.success) throw new Error(`Style guide v${row.version}: it cannot be read (${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'value'}: ${i.message}`).join('; ')})`);
-  return parsed.data;
-}
+export { guideContent } from '@docengine/channel';
 
 /** A rule id from its text, unique among the ids given ("music-never-playful", then "-2", "-3"…). */
 export function ruleIdFor(area: GuideRuleArea, text: string, taken: readonly string[]): string {

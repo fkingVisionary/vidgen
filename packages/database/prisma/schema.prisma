@@ -648,10 +648,16 @@ model Project {
   metadata         Json           @default("{}")
   /// The channel the episode is made for (its style guide, cast and music profile); null: none yet.
   channelId        String?        @map("channel_id") @db.Uuid
+  /// The channel guide version the episode is made with: set when the channel is bound, moved on only by adopting a
+  /// newer version. Null: not pinned (no channel, or bound before pinning existed: the channel's newest version).
+  channelGuideId   String?        @map("channel_guide_id") @db.Uuid
+  /// The episode's format: a key of its guide's profile formats (SINGLE_FILM, ANTHOLOGY). Null: the default format.
+  format           String?
   createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   channel              Channel?             @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  channelGuide         ChannelStyleGuide?   @relation(fields: [channelGuideId], references: [id], onDelete: SetNull)
   reviewNotes          ReviewNote[]
   languageVersions     LanguageVersion[]
   jobs                 Job[]
@@ -687,6 +693,7 @@ model Project {
 
   @@index([status])
   @@index([channelId])
+  @@index([channelGuideId])
   @@map("projects")
 }
 
@@ -2413,7 +2420,8 @@ model Channel {
 }
 
 /// One version of a channel's style guide. Never edited once created: a new rule (or any change) is a new version, so
-/// every video and library item keeps the exact guide it was made with. The effective guide is the newest version.
+/// every video and library item keeps the exact guide it was made with. A project reads the version it is pinned to
+/// (projects.channel_guide_id); the newest version is what a project bound to the channel now is pinned to.
 model ChannelStyleGuide {
   id           String   @id @default(uuid(7)) @db.Uuid
   channelId    String   @map("channel_id") @db.Uuid
@@ -2431,6 +2439,9 @@ model ChannelStyleGuide {
   rules        Json     @default("[]")
   /// How the channel's videos are written (ScriptStyleKey): every writing stage follows it.
   scriptStyle  String   @default("DOCUMENTARY") @map("script_style")
+  /// ChannelProfile: identity, formats and commissioning, narrative, voice, visual, brand, thumbnail, production,
+  /// quality, publishing. {} (versions made before profiles): the defaults, History & Economics as it was made.
+  profile      Json     @default("{}")
   /// Why this version was made ("seed", "rule music-… added from a review note").
   note         String?
   basedOnId    String?  @map("based_on_id") @db.Uuid
@@ -2444,6 +2455,7 @@ model ChannelStyleGuide {
   characters  CastCharacter[]
   props       CastProp[]
   sets        CastSet[]
+  projects    Project[]
 
   @@unique([channelId, version])
   @@map("channel_style_guides")

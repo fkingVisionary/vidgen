@@ -6,8 +6,8 @@ import { AREA_WORDS, RULE_AREAS, guessArea, plainReason } from '../animation-pla
 import { formatDate } from '../format.ts';
 import { danger, input, primary, secondary } from './ui.ts';
 
-/** The queries a note, a rule or a dismissal makes stale. */
-const KEYS = ['review-notes', 'channel-guide', 'channels'];
+/** The queries a note, a rule or a dismissal makes stale (a rule is a newer guide version a project may adopt). */
+const KEYS = ['review-notes', 'channel-guide', 'channels', 'project-guide'];
 
 export function useChannelChange<T, R>(fn: (arg: T) => Promise<R>, onDone?: (r: R) => void) {
   const queryClient = useQueryClient();
@@ -24,7 +24,7 @@ export function useChannelChange<T, R>(fn: (arg: T) => Promise<R>, onDone?: (r: 
  * One review note: open, it can become a rule of the channel's guide — the
  * area chosen and the note rewritten as a general rule — or be dismissed;
  * otherwise it says what became of it. Every rule makes a new guide
- * version, so each video keeps the guide it was made with.
+ * version; each video keeps the version it is pinned to until it adopts one.
  */
 export function ReviewNoteItem({ note, channelName, showTarget = false }: { note: ReviewNoteView; channelName: string; showTarget?: boolean }) {
   const [ruling, setRuling] = useState(false);

@@ -13,6 +13,7 @@ MOCK placeholder from
 | `writing` | `@docengine/writing` | A library for the script stage: the house-style corpus, diagnostics, the narration pass (§17) |
 | `storyboard` | `@docengine/storyboard` | VISUAL_PLAN and STORYBOARD_PREVIEW: the storyboard (beats and shots on the narration's clock, treatments, evidence, continuity, forecasts), its versions, decisions and STORYBOARD gate, and the visual profile library (§18). It generates no media |
 | `animation` | `@docengine/animation` | ANIMATION_RENDER and its library: channels with style guides, review notes, the cast and music libraries |
+| `channel` | `@docengine/channel` | A library: the channel configuration resolver (a project's channel, pinned guide version, profile and format), guide pinning and adoption (§19) |
 | `judge` | `@docengine/judge` | Studio core: the Judge (per-gate rubrics, pre-checks, one AI call per judgement, append-only judgements) and the L1 autopilot that acts on its verdicts within the per-video budget (STUDIO_PLAN §3–§4) |
 
 Planned: visual generation, `infographics`, `editor`, `qa` (plus

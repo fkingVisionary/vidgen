@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { scriptStyleProfile, type VideoPackageView } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, type VideoPackageView } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
+import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
@@ -126,7 +127,7 @@ export function composeDescription(a: { lead: string; summary: string; chapters:
     a.sources.length ? `Sources\n${a.sources.map((s) => `- ${s}`).join('\n')}` : null,
     a.music.length ? `Music\n${a.music.map((m) => `- ${m}`).join('\n')}` : null,
     a.fiction.length ? `${a.fiction.join(', ')} ${a.fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null,
-    'Illustrated and animated with AI-assisted tools; the history is researched from the sources above.',
+    HISTORY_ECONOMICS_PROFILE.publishing.disclosureLine,
   ]
     .filter((x): x is string => !!x)
     .join('\n\n')
@@ -153,11 +154,14 @@ export function thumbLines(text: string): string[] {
   return best;
 }
 
+/** The thumbnail's colours and font: the channel profile's defaults (a channel's own come with the profile's wiring). */
+const THUMB_STYLE = HISTORY_ECONOMICS_PROFILE.thumbnail;
+
 /** The thumbnail: the set (cover), the character big on one side, the words huge and outlined on the other. */
 export async function composeThumbnail(a: { set: Uint8Array | null; sprite: Uint8Array | null; text: string; side: 'left' | 'right' }): Promise<Uint8Array> {
   const { width: W, height: H } = THUMB;
   // The set a little dimmed and richer, so the character and the words pop off it.
-  const base = a.set ? sharp(await sharp(a.set).resize(W, H, { fit: 'cover' }).modulate({ brightness: 0.78, saturation: 1.15 }).png().toBuffer()) : sharp({ create: { width: W, height: H, channels: 3, background: '#d9b77a' } });
+  const base = a.set ? sharp(await sharp(a.set).resize(W, H, { fit: 'cover' }).modulate({ brightness: 0.78, saturation: 1.15 }).png().toBuffer()) : sharp({ create: { width: W, height: H, channels: 3, background: THUMB_STYLE.background } });
   const layers: OverlayOptions[] = [];
   let textX0 = 40;
   let textX1 = W - 40;
@@ -184,7 +188,7 @@ export async function composeThumbnail(a: { set: Uint8Array | null; sprite: Uint
   const cx = (textX0 + textX1) / 2;
   const top = H / 2 - (lines.length * size * 1.05) / 2 + size * 0.85;
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">${lines
-    .map((l, i) => `<text x="${cx}" y="${Math.round(top + i * size * 1.05)}" text-anchor="middle" font-family="DejaVu Sans, Inter, sans-serif" font-weight="900" font-size="${size}" fill="#FFD400" stroke="#111111" stroke-width="${Math.round(size / 9)}" paint-order="stroke" stroke-linejoin="round">${xml(l)}</text>`)
+    .map((l, i) => `<text x="${cx}" y="${Math.round(top + i * size * 1.05)}" text-anchor="middle" font-family="${THUMB_STYLE.fontFamily}" font-weight="900" font-size="${size}" fill="${THUMB_STYLE.textFill}" stroke="${THUMB_STYLE.textStroke}" stroke-width="${Math.round(size / 9)}" paint-order="stroke" stroke-linejoin="round">${xml(l)}</text>`)
     .join('')}</svg>`;
   layers.push({ input: Buffer.from(svg), left: 0, top: 0 });
   return new Uint8Array(await base.composite(layers).png().toBuffer());
@@ -257,7 +261,8 @@ export class Packager {
     const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
     if (!render) throw new ConflictError('The project has no finished render to package');
     const report = (render.report ?? {}) as ReportShape;
-    const guide = project.channelId ? await db.channelStyleGuide.findFirst({ where: { channelId: project.channelId }, orderBy: { version: 'desc' }, select: { scriptStyle: true } }) : null;
+    // The guide version the project is made with (its pinned version), as every stage reads it.
+    const channelConfig = await resolveChannelConfig(db, projectId);
 
     // The narration (the approved script's blocks, in order), the cast and the sets the video shows.
     const script = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } });
@@ -279,7 +284,7 @@ export class Packager {
     const content = packagePrompt({
       title: project.title,
       channel: project.channel?.name ?? 'the channel',
-      style: scriptStyleProfile(guide?.scriptStyle ?? null).label,
+      style: configScriptStyle(channelConfig).label,
       idea: project.idea ? { hook: project.idea.hook, thumbnail: project.idea.thumbnail } : null,
       narration,
       chapters,

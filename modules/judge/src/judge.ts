@@ -1,12 +1,12 @@
 import { JudgeOutput, type AutonomyLevel, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
-import { libraryCaller, projectGuide } from '@docengine/animation';
+import { libraryCaller, projectGuide, type EffectiveGuide } from '@docengine/animation';
 import type { Database, Judgement, Prisma } from '@docengine/database';
-import { EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from './budget.ts';
 import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
-import { rubricFor } from './rubrics.ts';
+import { BASE_RUBRICS, rubricFor } from './rubrics.ts';
 import { finalizeJudgement, precheck } from './verdict.ts';
 
 /**
@@ -16,7 +16,9 @@ import { finalizeJudgement, precheck } from './verdict.ts';
  * revision fixes) without a model call. Otherwise one structured call
  * (generateObject, validated by zod) through the provider_calls ledger,
  * whose answer code turns into the recorded verdict. Every judgement is a
- * new row (append-only) and a line on the project's activity log.
+ * new row (append-only) and a line on the project's activity log. A channel
+ * guide that cannot be read is a recorded ESCALATE naming why (the work is
+ * never judged as if the channel had no guide).
  */
 
 export interface JudgeDeps extends ArtifactDeps {
@@ -59,10 +61,19 @@ export class Judge {
     this.logger = deps.logger ?? silentLogger;
   }
 
-  /** The rubric a project's gate is judged with now (its channel's guide included). */
+  /** The rubric a project's gate is judged with now (its channel's guide included; one that cannot be read is an error). */
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
-    const guide = await projectGuide(this.deps.db, projectId).catch(() => null);
-    return rubricFor(gate, guide);
+    return rubricFor(gate, await projectGuide(this.deps.db, projectId));
+  }
+
+  /** The project's channel guide (pinned version), or why it cannot be read. */
+  private async channelGuide(projectId: string): Promise<{ guide: EffectiveGuide | null } | { problem: string }> {
+    try {
+      return { guide: await projectGuide(this.deps.db, projectId) };
+    } catch (err) {
+      if (err instanceof ConflictError) return { problem: err.message };
+      throw err;
+    }
   }
 
   /** Judge the artifact under review at `gate` (null: nothing is under review there). */
@@ -72,7 +83,14 @@ export class Judge {
     if (!project) throw new NotFoundError('Project', projectId);
     const artifact = o.artifact ?? (await loadGateArtifact(this.deps, projectId, gate));
     if (!artifact) return null;
-    const rubric = await this.rubric(projectId, gate);
+    const channel = await this.channelGuide(projectId);
+    if ('problem' in channel) {
+      // Judged without the channel's rules and style the verdict would mean nothing: a person fixes the guide.
+      const rubric = BASE_RUBRICS[gate];
+      const summary = `${artifact.label} cannot be judged: the channel's guide cannot be read (${channel.problem}). Fix the guide (or the project's channel), then judge it again.`;
+      return { artifact, judgement: await this.record({ projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory, verdict: 'ESCALATE', summary: summary.slice(0, 1800), score: null, scores: [], fixes: [], risks: [], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
+    }
+    const rubric = rubricFor(gate, channel.guide);
     const base = { projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory };
 
     const pre = precheck(artifact.facts);

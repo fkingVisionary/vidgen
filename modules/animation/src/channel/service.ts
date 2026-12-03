@@ -1,3 +1,4 @@
+import { ChannelConfigError, pinProjectGuide, resolveChannelConfig } from '@docengine/channel';
 import {
   AddGuideRuleInput,
   AddReviewNoteInput,
@@ -5,6 +6,8 @@ import {
   CreateChannelInput,
   ScriptStyleKeySchema,
   SetStyleAnchorsInput,
+  statusIndex,
+  type ChannelGuideRef,
   type ChannelStyleAnchors,
   type ScriptStyleKey,
   type GuideRule,
@@ -20,7 +23,10 @@ import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
  * a lock on the channel, so two rules added at once get versions n+1 and
  * n+2, never the same number). A review note is stored as written, then a
  * person turns it into a rule of the channel's guide (status RULED, linked
- * to the rule and the version it was added in) or dismisses it.
+ * to the rule and the version it was added in) or dismisses it. Every
+ * version carries the channel profile, copied forward by each new version.
+ * A project is pinned to the version that was newest when it was put in the
+ * channel (@docengine/channel resolves it for every stage).
  */
 
 type Db = Database | Tx;
@@ -29,7 +35,7 @@ const inTx = <T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> => (isClient(db
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The guide a channel's videos are made with now: its newest version. */
+/** A guide version as a production reads it: the channel's newest, or the version a project is pinned to. */
 export interface EffectiveGuide {
   channelId: string;
   channelSlug: string;
@@ -60,6 +66,7 @@ const guideData = (channelId: string, version: number, content: ChannelStyleGuid
   pacing: json(content.pacing),
   rules: json(content.rules),
   scriptStyle: content.scriptStyle,
+  profile: json(content.profile),
   ...extra,
 });
 
@@ -82,18 +89,58 @@ export async function getEffectiveGuide(db: Db, channelRef: string): Promise<Eff
   return effective(channel, row);
 }
 
-/** A project's channel guide, or null when the project belongs to no channel. */
+/**
+ * A project's channel guide: the version it is pinned to, else (a project put
+ * in its channel before pinning) the channel's newest; null when the project
+ * belongs to no channel. A guide that cannot be resolved is a ConflictError
+ * naming why, never "no guide".
+ */
 export async function projectGuide(db: Db, projectId: string): Promise<EffectiveGuide | null> {
-  const project = await db.project.findUnique({ where: { id: projectId }, select: { channelId: true } });
-  if (!project) throw new NotFoundError('Project', projectId);
-  return project.channelId ? getEffectiveGuide(db, project.channelId) : null;
+  let config;
+  try {
+    config = await resolveChannelConfig(db, projectId);
+  } catch (err) {
+    if (err instanceof ChannelConfigError) throw err.httpStatus === 404 ? new NotFoundError('Project', projectId) : new ConflictError(err.message);
+    throw err;
+  }
+  if (!config.channel) return null;
+  if (!config.guide) throw new ConflictError(`Channel ${config.channel.slug} has no style guide`);
+  return { channelId: config.channel.id, channelSlug: config.channel.slug, guideId: config.guide.id, version: config.guide.version, content: config.guide.content };
 }
 
-/** Puts a project in a channel (or takes it out, with null). */
-export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null): Promise<void> {
+/** Whether a project has a script: from SCRIPT_DRAFT on (a FAILED project counts where it failed). */
+const scripted = (p: { status: Parameters<typeof statusIndex>[0]; failedFromStatus: Parameters<typeof statusIndex>[0] | null }): boolean => {
+  const at = p.status === 'FAILED' ? p.failedFromStatus : p.status;
+  return at !== null && at !== 'FAILED' && statusIndex(at) >= statusIndex('SCRIPT_DRAFT');
+};
+
+/**
+ * Puts a project in a channel (or takes it out, with null) and pins it to the
+ * channel's newest guide version; returns the version pinned. The same channel
+ * again keeps the pin (moving to a newer version is adoptLatestGuide's job;
+ * a project put in the channel before pinning is pinned now). Once the project
+ * has a script, moving it to another channel or out of its channel is refused:
+ * the script, narration and pictures were made under that channel's guide.
+ */
+export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null): Promise<ChannelGuideRef | null> {
   const channelId = channelRef === null ? null : (await findChannel(db, channelRef)).id;
-  const r = await db.project.updateMany({ where: { id: projectId }, data: { channelId } });
-  if (r.count === 0) throw new NotFoundError('Project', projectId);
+  return inTx(db, async (tx) => {
+    // The project's row lock: its status cannot move past the check below until the channel is set.
+    const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
+    if (!locked.length) throw new NotFoundError('Project', projectId);
+    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, status: true, failedFromStatus: true, channelId: true, channelGuideId: true, channel: { select: { name: true } } } });
+    if (project.channelId === channelId) {
+      if (!channelId || project.channelGuideId) return project.channelGuideId ? await tx.channelStyleGuide.findUniqueOrThrow({ where: { id: project.channelGuideId }, select: { id: true, version: true } }) : null;
+      return pinProjectGuide(tx, projectId);
+    }
+    if (project.channel && scripted(project)) {
+      throw new ConflictError(
+        `Project ${project.slug} already has a script made under ${project.channel.name}'s guide, so it cannot ${channelId ? 'move to another channel' : 'leave its channel'}: rewind it to before the script first (or start a new project for the other channel)`,
+      );
+    }
+    await tx.project.update({ where: { id: projectId }, data: { channelId, channelGuideId: null } });
+    return pinProjectGuide(tx, projectId);
+  });
 }
 
 /** Makes the next guide version from the newest one, under the channel's lock. */

@@ -14,6 +14,7 @@
     "bench:look": "tsx src/bench/look-cli.ts"
   },
   "dependencies": {
+    "@docengine/channel": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
     "@docengine/pipeline": "workspace:*",

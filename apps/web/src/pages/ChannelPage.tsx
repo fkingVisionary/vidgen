@@ -53,7 +53,7 @@ export function ChannelPage() {
           <span className={`${pill} bg-stone-100 text-stone-700`}>style guide v{guide.data.version}</span>
         </div>
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
-        <p className="mt-2 text-xs text-stone-500">Every video of the channel is planned, rendered and checked with this guide. A guide version is never changed: a new rule makes the next version, so each video keeps the guide it was made with.</p>
+        <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video is made with the version that was newest when it joined the channel and keeps it until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version.</p>
       </div>
       {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
       <ConnectionSection channelRef={ref} />

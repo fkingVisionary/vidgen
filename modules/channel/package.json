@@ -1,0 +1,17 @@
+{
+  "name": "@docengine/channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Channel configuration: the one resolver every stage reads a production's channel, guide version, profile and format through; pinning a project to its channel's guide version when it is bound, and adopting a newer version only on request. A library used by the stages and the API, not a stage of its own.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docengine/core": "workspace:*",
+    "@docengine/database": "workspace:*"
+  }
+}

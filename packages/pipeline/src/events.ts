@@ -73,4 +73,8 @@ export const EVENT = {
   AUTOPILOT_ACTION: 'AUTOPILOT_ACTION',
   /** A mock job succeeded where the transition requires real providers (e.g. publishing). */
   PHASE_BLOCKED_MOCK: 'PHASE_BLOCKED_MOCK',
+  /** The project was put in a channel and pinned to the channel's newest guide version (written by @docengine/channel). */
+  CHANNEL_GUIDE_PINNED: 'CHANNEL_GUIDE_PINNED',
+  /** A person moved the project to its channel's newest guide version (written by @docengine/channel). */
+  CHANNEL_GUIDE_ADOPTED: 'CHANNEL_GUIDE_ADOPTED',
 } as const;

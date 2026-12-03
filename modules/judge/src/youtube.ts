@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 
 /**
  * The publishing account's REST client (no SDK, as the Clips system does it):
@@ -98,10 +99,12 @@ export class YouTubeClient {
 
   /** A resumable session, then the whole file in one PUT (a failure retries the whole upload later). */
   async upload(accessToken: string, v: UploadRequest): Promise<string> {
-    const status: Record<string, unknown> = { privacyStatus: v.publishAt ? 'private' : v.privacy, selfDeclaredMadeForKids: false, containsSyntheticMedia: true };
+    // The defaults are the channel profile's (category, language, not made for kids).
+    const defaults = HISTORY_ECONOMICS_PROFILE.publishing;
+    const status: Record<string, unknown> = { privacyStatus: v.publishAt ? 'private' : v.privacy, selfDeclaredMadeForKids: defaults.madeForKids, containsSyntheticMedia: true };
     if (v.publishAt) status.publishAt = v.publishAt.toISOString();
     const meta = {
-      snippet: { title: v.title.slice(0, 100), description: v.description.slice(0, 4900), tags: v.tags.slice(0, 15), categoryId: v.categoryId ?? '27', defaultLanguage: v.language ?? 'en', defaultAudioLanguage: v.language ?? 'en' },
+      snippet: { title: v.title.slice(0, 100), description: v.description.slice(0, 4900), tags: v.tags.slice(0, 15), categoryId: v.categoryId ?? defaults.categoryId, defaultLanguage: v.language ?? defaults.language, defaultAudioLanguage: v.language ?? defaults.language },
       status,
     };
     const init = await this.f(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {

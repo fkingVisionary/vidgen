@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChannelProfile } from './channel-profile.ts';
 import { ScriptStyleKeySchema } from './script-style.ts';
 import { MUSIC_TONES, type MusicTone } from './music.ts';
 
@@ -6,9 +7,11 @@ import { MUSIC_TONES, type MusicTone } from './music.ts';
  * Channels and their style guides (Animation Engine, Revision 1 R5). A
  * channel's style guide is data: the visual style pack, caption style, the
  * music tone profile and level rules, pacing rules and the rules a person's
- * review notes became. Every guide version is immutable: adding a rule makes
- * a new version, so every video keeps the exact guide it was made with.
- * Planners and automatic checks read the guide on every video.
+ * review notes became, and the channel profile (channel-profile.ts). Every
+ * guide version is immutable: adding a rule makes a new version. A project is
+ * pinned to the version it was bound with and keeps it until someone adopts a
+ * newer one, so a video keeps the exact guide it was made with. Planners and
+ * automatic checks read the project's guide version on every video.
  */
 
 export const CHANNEL_STATUSES = ['ACTIVE', 'PAUSED', 'ARCHIVED'] as const;
@@ -121,6 +124,8 @@ export const ChannelStyleGuideContent = z.object({
   /** How the channel's videos are written (script-style.ts): every writing stage follows it. Older versions: DOCUMENTARY. */
   scriptStyle: ScriptStyleKeySchema.default('DOCUMENTARY'),
   rules: z.array(GuideRule).max(200).refine((r) => new Set(r.map((x) => x.id)).size === r.length, 'rule ids repeat'),
+  /** Identity, formats, commissioning, voice, visual, brand, thumbnail, production, quality, publishing. Older versions: the defaults (History & Economics). */
+  profile: ChannelProfile.prefault({}),
 });
 export type ChannelStyleGuideContent = z.infer<typeof ChannelStyleGuideContent>;
 

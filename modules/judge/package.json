@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@docengine/animation": "workspace:*",
+    "@docengine/channel": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
     "@docengine/pipeline": "workspace:*",

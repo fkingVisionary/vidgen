@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { seedAnimationLibrary } from '@docengine/animation/seed';
+import { pinProjectGuide } from '@docengine/channel';
 import { createDatabase } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { createProviders, type StorageProvider } from '@docengine/providers';
@@ -30,9 +31,13 @@ async function main() {
     const library = await seedAnimationLibrary(db, durableStorage());
     console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
     if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
-    // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is).
+    // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is),
+    // pinned to the channel's newest guide version like every project put in a channel.
     const placed = await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } });
-    if (placed.count) console.log('Put "Tulip Mania" in the channel "History & Economics"');
+    if (placed.count) {
+      const pinned = await pinProjectGuide(db, result.projectId);
+      console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
+    }
   } finally {
     await db.$disconnect();
   }

@@ -105,7 +105,7 @@ Creating eight empty packages today would be ceremony without content.
 ## 4. Pipeline and state machine
 
 The project `status` is the master pipeline phase (linear, as in the brief,
-plus three added review statuses and one milestone — see §19, D5–D6, D77, D112). Dashboard stages are derived.
+plus three added review statuses and one milestone — see §20, D5–D6, D77, D112). Dashboard stages are derived.
 
 | Status | Dashboard stage | Jobs that run here | Leaves by |
 |---|---|---|---|
@@ -2700,7 +2700,67 @@ profile choice changed while it was planned.
   know is UNPRICED. A price override replaces the provider's whole price
   list.
 
-## 19. Decisions
+## 19. Channel profiles
+
+A channel's guide version (`channel_style_guides`) also carries the channel
+**profile** (`packages/core/src/contracts/channel-profile.ts`, column
+`profile`): identity, editorial (the formats with their parts and lengths,
+the default format, the commissioning criteria and thresholds, the research
+focus areas), narrative, voice, visual, brand, thumbnail, production caps,
+quality notes and publishing defaults. Every field defaults to History &
+Economics as it was made before profiles (`HISTORY_ECONOMICS_PROFILE`), so
+an empty profile (`{}`, every version stored before profiles), an older
+version and a project in no channel read exactly today's values. A profile
+is strict: an unknown key, a format whose stories cannot fit its length,
+commissioning weights that do not sum to 1 or an unknown script style are
+parse errors. Each new guide version copies the profile forward.
+
+**Pinning.** A project is pinned to the guide version that is its channel's
+newest when it is put in the channel (`projects.channel_guide_id`, set by
+`setProjectChannel` for the dashboard, the API and an approved idea, and
+recorded as a `CHANNEL_GUIDE_PINNED` event). It keeps that version through
+newer ones until a person adopts the newest (`POST
+/api/projects/:id/channel-guide/adopt`, a `CHANNEL_GUIDE_ADOPTED` event
+naming who); the project page shows the version and offers the adoption
+when a newer one exists. A project with a script (from SCRIPT_DRAFT on; a
+FAILED project counts where it failed) cannot move to another channel or
+leave its own: it is rewound first. A project put in its channel before
+pinning is not pinned and reads the newest version, as it always did.
+`projects.format` names a project's format (null: the profile's default).
+
+**Resolution.** `@docengine/channel` (`modules/channel`, a library that
+depends only on core and database) is the one place a production's channel
+configuration is resolved: `resolveChannelConfig(db, projectId)` returns the
+channel, the guide version read, its profile and the project's format;
+`channelConfigById` serves work outside a production (the Ideas agent
+pitches with the channel's newest version). The script stage, the story
+stages' script style, the Judge's rubric, the animation render (its report
+records the guide `{id, version}`, as the script's provenance does) and the
+packager read through it. Nothing falls back silently: a version that
+cannot be read, a pin to another channel's version or a format the profile
+does not have is an error naming the project, and the Judge records such a
+guide as an ESCALATE judgement with the reason instead of judging without
+it.
+
+For now the stages read only the profile defaults they already used
+(thumbnail colours and font, the disclosure line, the upload category,
+language and made-for-kids flag, the research focus areas) from
+`HISTORY_ECONOMICS_PROFILE`; reading each section from the project's
+resolved profile is the next step.
+
+**Adding a section (or a field).** Define it in `channel-profile.ts` as a
+strict zod object whose every field has a default equal to what the code does
+today, add it to `ChannelProfile` with `.prefault({})` (in zod 4, `.default`
+would return the raw `{}` without filling the inner defaults), and replace the
+literal the code used with a reference to the default. The unit test that
+`ChannelProfile.parse({})` equals `HISTORY_ECONOMICS_PROFILE` and the test of
+today's literals then cover it. No migration: the profile is one JSONB column,
+so every stored version reads the new section as its defaults, and the next
+guide version written through the channel service stores it. A stage reads
+the section only from `resolveChannelConfig(...).profile`, never from the
+guide row or the newest version.
+
+## 20. Decisions
 
 | # | Decision | Why | Alternative |
 |---|---|---|---|
@@ -2823,3 +2883,7 @@ profile choice changed while it was planned.
 | D117 | One job proposes approaches A/B/C per beat, plans one and costs all three; switching re-plans only the beats it changes | Choosing needs the comparison before paying for three plans; an unchanged beat must not be paid for twice | Plan all three in full; explore first, plan after |
 | D118 | Storyboard claim links are `NO ACTION DEFERRABLE INITIALLY DEFERRED`, not RESTRICT | A linked claim must never disappear, but deleting a whole project must still cascade (its dossier branch runs before its storyboards) | RESTRICT (breaks project deletion); CASCADE (evidence links could vanish) |
 | D119 | A price override replaces a provider's whole price list; overrides in units its models are never billed in are refused | An estimate line takes its date and confidence from the card; mixing list and plan prices on one card would misstate both. A price that could never apply must not pass silently | Rewrite one rate at a time |
+| D120 | A channel's profile lives in its guide version, every field defaulted to History & Economics as made before profiles | One immutable, versioned place for what a channel decides; older versions and projects in no channel read exactly today's behaviour | A separate, unversioned settings table (a change would reach work in progress) |
+| D121 | A project is pinned to its channel's newest guide version when it is put in the channel, and moves only when a person adopts a newer one | A guide edit must never change work in progress; a finished video names the version it was made with | Always read the newest version (kept only for projects put in a channel before pinning) |
+| D122 | A project with a script cannot change channel or leave its own; it is rewound first | Its script, narration and pictures were made under that channel's guide | Allow the move and keep the work (one video under two channels' guides) |
+| D123 | One strict resolver (`@docengine/channel`) for every reader; a guide that cannot be read is an error, and the Judge records it as an ESCALATE | A silent fallback to the defaults would make one channel's video look like another's without anyone noticing | A lenient reader per module |

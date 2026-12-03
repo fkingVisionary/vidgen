@@ -25,6 +25,7 @@ import {
   setProjectChannel,
   trackEligible,
 } from '@docengine/animation';
+import { adoptLatestGuide, projectGuideStatus } from '@docengine/channel';
 import type { MusicTrack, ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
@@ -179,15 +180,30 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
 
   // ── Channels ─────────────────────────────────────────────────────────────
 
-  /** Put the project in a channel (its guide, cast and music profile), or take it out (null). */
+  /**
+   * Put the project in a channel (its guide, cast and music profile), or take it out (null). The project is pinned to
+   * the channel's newest guide version; once it has a script it cannot move to another channel or leave its own (409).
+   */
   app.put('/api/projects/:id/channel', async (req) => {
     const project = await requireProject(req.params);
     const { channel } = ChannelBody.parse(req.body ?? {});
     const actor = actorOf(req);
-    await setProjectChannel(c.db, project.id, channel);
+    const guide = await setProjectChannel(c.db, project.id, channel);
     const now = await c.db.project.findUniqueOrThrow({ where: { id: project.id }, select: { channel: { select: { id: true, slug: true, name: true } } } });
-    req.log.info({ actor, projectId: project.id, channel: now.channel?.slug ?? null }, 'project channel set');
-    return { projectId: project.id, channel: now.channel };
+    req.log.info({ actor, projectId: project.id, channel: now.channel?.slug ?? null, guideVersion: guide?.version ?? null }, 'project channel set');
+    return { projectId: project.id, channel: now.channel, guide };
+  });
+
+  /** The project's channel guide versions: the one it is pinned to, the one its stages read, the channel's newest. */
+  app.get('/api/projects/:id/channel-guide', async (req) => projectGuideStatus(c.db, (await requireProject(req.params)).id));
+
+  /** Move the project to its channel's newest guide version (the only way a pinned project's guide changes). */
+  app.post('/api/projects/:id/channel-guide/adopt', async (req) => {
+    const project = await requireProject(req.params);
+    const actor = actorOf(req);
+    const adopted = await adoptLatestGuide(c.db, project.id, actor);
+    req.log.info({ actor, projectId: project.id, from: adopted.previous?.version ?? null, to: adopted.guide.version, changed: adopted.changed }, 'channel guide adopted');
+    return projectGuideStatus(c.db, project.id);
   });
 
   app.get('/api/channels', async () => {
