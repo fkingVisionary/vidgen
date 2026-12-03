@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="0 0 1000 1400">
   <title>Say What? TV mascot - side view</title>
-  <desc>Turnaround side view (near-profile, facing the viewer's left) of the canonical Say What? TV mascot, derived from mascot_front.svg (same canvas, scale and floor line). Shows the casing depth with the left side panel and its four vents, a sliver of screen with the leading eye, the backpack and the near (left) arm. Side names follow the CHARACTER. #face is the master face, projected and clipped to the screen sliver.</desc>
+  <desc>Turnaround side view (near-profile, facing the viewer's left) of the canonical Say What? TV mascot, derived from mascot_front.svg (same canvas, scale and floor line). Shows the casing depth with the plain left side panel (the vents are on the right side panel), a sliver of screen with the leading eye, the backpack and the near (left) arm. Side names follow the CHARACTER. #face is the master face, projected and clipped to the screen sliver.</desc>
   <defs>
     <path id="casing-shape" d="M 286 284 C 410.7 279, 535.3 279, 660 284 C 735.6 288, 768 318, 770 396 C 773 477.3, 773 558.7, 770 640 C 768 715.9, 735.6 746, 660 750 C 535.3 755, 410.7 755, 286 750 C 247.5 746, 232 715.9, 230 640 C 227 558.7, 227 477.3, 230 396 C 232 318, 247.5 288, 286 284 Z"/>
     <clipPath id="casing-clip"><use xlink:href="#casing-shape"/></clipPath>
@@ -121,13 +121,7 @@
       <path id="casing-gloss" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" d="M 426 320 C 442 308, 464 303, 490 302"/>
       <use id="casing-outline" xlink:href="#casing-shape" fill="none" stroke="#0B0B0E" stroke-width="24" stroke-linejoin="round"/>
     </g>
-    <g id="vents" fill="none" stroke="#0B0B0E" stroke-width="14" stroke-linecap="round">
-      <!-- the master's four slots at the master heights, seen square-on on the left side panel -->
-      <path id="vent-1" d="M 528 473 L 648 473"/>
-      <path id="vent-2" d="M 528 514 L 648 514"/>
-      <path id="vent-3" d="M 528 556 L 648 556"/>
-      <path id="vent-4" d="M 528 598 L 648 598"/>
-    </g>
+    <g id="vents"><!-- on the character's right side panel only (master, 3/4 view): the far side here --></g>
     <g id="screen">
       <!-- the master's screen-shape scaled x 0.27 about its centre (531 -> 316), baked -->
       <use id="screen-glass" xlink:href="#screen-shape" fill="#FFFFFF"/>

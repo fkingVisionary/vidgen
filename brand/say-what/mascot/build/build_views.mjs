@@ -287,8 +287,9 @@ function threeQuarter() {
 
 // =====================================================================================================
 // SIDE VIEW: near-profile facing the viewer's left (as the turnaround's third figure): the casing's
-// full depth and its LEFT side panel with four vents; a sliver of screen with the leading eye; the
-// backpack's full depth behind; the near (left) arm hanging at the side; shoes in profile.
+// full depth and its plain LEFT side panel (the vents are on the right panel only, as in the master and
+// the 3/4 view); a sliver of screen with the leading eye; the backpack's full depth behind; the near
+// (left) arm hanging at the side; shoes in profile.
 // =====================================================================================================
 function side() {
   const CAS = box({ x0: 230, x1: 770, y0: 284, y1: 750, rxL: 56, rxR: 110 });
@@ -312,13 +313,7 @@ function side() {
       <path id="casing-gloss" fill="none" stroke="${C.white}" stroke-width="10" stroke-linecap="round" d="M 426 320 C 442 308, 464 303, 490 302"/>
       <use id="casing-outline" xlink:href="#casing-shape" fill="none" stroke="${ink}" stroke-width="24" stroke-linejoin="round"/>
     </g>
-    <g id="vents" fill="none" stroke="${ink}" stroke-width="14" stroke-linecap="round">
-      <!-- the master's four slots at the master heights, seen square-on on the left side panel -->
-      <path id="vent-1" d="M 528 473 L 648 473"/>
-      <path id="vent-2" d="M 528 514 L 648 514"/>
-      <path id="vent-3" d="M 528 556 L 648 556"/>
-      <path id="vent-4" d="M 528 598 L 648 598"/>
-    </g>
+    <g id="vents"><!-- on the character's right side panel only (master, 3/4 view): the far side here --></g>
     <g id="screen">
       <!-- the master's screen-shape scaled x ${S_SCREEN} about its centre (531 -> ${SCREEN_CX}), baked -->
       <use id="screen-glass" xlink:href="#screen-shape" fill="${C.white}"/>
@@ -393,7 +388,7 @@ function side() {
     `<clipPath id="shoe-right-clip"><path d="${SHOE_FAR}"/></clipPath>`,
   ];
   return svgDoc('Say What? TV mascot - side view',
-    'Turnaround side view (near-profile, facing the viewer\'s left) of the canonical Say What? TV mascot, derived from mascot_front.svg (same canvas, scale and floor line). Shows the casing depth with the left side panel and its four vents, a sliver of screen with the leading eye, the backpack and the near (left) arm. Side names follow the CHARACTER. #face is the master face, projected and clipped to the screen sliver.',
+    'Turnaround side view (near-profile, facing the viewer\'s left) of the canonical Say What? TV mascot, derived from mascot_front.svg (same canvas, scale and floor line). Shows the casing depth with the plain left side panel (the vents are on the right side panel), a sliver of screen with the leading eye, the backpack and the near (left) arm. Side names follow the CHARACTER. #face is the master face, projected and clipped to the screen sliver.',
     defs, `  ${body}\n  ${head}`);
 }
 
@@ -431,7 +426,7 @@ function back() {
       <path id="casing-gloss" fill="none" stroke="${C.white}" stroke-width="10" stroke-linecap="round" d="M 222 336 C 232 316, 254 304, 284 301"/>
       <use id="casing-outline" xlink:href="#casing-shape" fill="none" stroke="${ink}" stroke-width="24" stroke-linejoin="round"/>
     </g>
-    <g id="vents"><!-- on the side panels: not visible from directly behind --></g>
+    <g id="vents"><!-- on the character's right side panel only: not visible from directly behind --></g>
     <g id="screen"><!-- on the front: not visible from behind --></g>
     <g id="face"><!-- on the screen: not visible from behind -->
       <g id="brows"/>

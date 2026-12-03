@@ -133,7 +133,7 @@
       <path id="casing-gloss" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" d="M 222 336 C 232 316, 254 304, 284 301"/>
       <use id="casing-outline" xlink:href="#casing-shape" fill="none" stroke="#0B0B0E" stroke-width="24" stroke-linejoin="round"/>
     </g>
-    <g id="vents"><!-- on the side panels: not visible from directly behind --></g>
+    <g id="vents"><!-- on the character's right side panel only: not visible from directly behind --></g>
     <g id="screen"><!-- on the front: not visible from behind --></g>
     <g id="face"><!-- on the screen: not visible from behind -->
       <g id="brows"/>

@@ -12,6 +12,7 @@ const TOKENS = new Set(['#FFD700', '#F2AE00', '#FFFFFF', '#D4DEE8', '#0B0B0E', '
 let fail = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${msg}`); if (!ok) fail++; };
 const src = Object.fromEntries(Object.entries(files).map(([k, p]) => [k, readFileSync(p, 'utf8')]));
+const groupOf = (s, id) => { const i = s.indexOf(`<g id="${id}"`); if (i < 0) return ''; let d = 0, j = i; const re = /<(\/?)g\b[^>]*?(\/?)>/g; re.lastIndex = i; let m; while ((m = re.exec(s))) { if (m[1]) d--; else if (!m[2]) d++; if (d === 0) { j = re.lastIndex; break; } } return s.slice(i, j); };
 const faceOf = (s) => { const i = s.indexOf('<g id="face">'); let d = 0, j = i; const re = /<(\/?)g\b[^>]*?(\/?)>/g; re.lastIndex = i; let m; while ((m = re.exec(s))) { if (m[1]) d--; else if (!m[2]) d++; if (d === 0) { j = re.lastIndex; break; } } return s.slice(i, j); };
 for (const [k, s] of Object.entries(src)) {
   if (k === 'front') continue;
@@ -36,6 +37,10 @@ for (const [k, s] of Object.entries(src)) {
   if (k === 'back') check(pos('backpack') > pos('body'), `${k}: backpack drawn in front of the body (seen from behind)`);
   else check(pos('backpack') < pos('body') && pos('backpack') < pos('legs'), `${k}: backpack drawn behind legs and body`);
   if (k !== 'back') check(faceOf(s) === faceOf(src.front), `${k}: #face is byte-identical to the master's #face (${faceOf(s).length} chars)`);
+  // vents: on the character's right side panel only (as in the master), so only the 3/4 view shows them
+  const vents = [...groupOf(s, 'vents').matchAll(/id="(vent-\d)"/g)].map((m) => m[1]).join(',');
+  if (k === 'three_quarter') check(vents === 'vent-1,vent-2,vent-3,vent-4', `${k}: four vents on the receding right side panel (${vents})`);
+  else check(vents === '', `${k}: no vents (the right side panel is out of sight)${vents ? ' (' + vents + ')' : ''}`);
 }
 // pixel measurements at 1 u = 1 px
 const measure = async (p) => {
