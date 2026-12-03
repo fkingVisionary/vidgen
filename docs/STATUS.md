@@ -1,6 +1,7 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-03, at HEAD `ad93ccd`, after Stages 2A and 2B were merged.
+Last updated: 2026-12-03, at HEAD `ad93ccd`, after Stages 2A and 2B were merged;
+the Say What? and seed rows since, for Stage 3 on `saywhat/3-s3-seed`.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -70,9 +71,13 @@ within the approved budget (PRODUCTION_READINESS).
   - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
     regression tests that fail on any accidental change;
   - the anthology episode design;
-  - the channel profile as a test fixture (`test/fixtures/say-what-profile.ts`).
-- Not committed yet: the channel itself in the database, which is the
-  Stage 3 seed.
+  - on `saywhat/3-s3-seed` (Stage 3, in review): the channel's configuration
+    in code (`modules/channel/src/channels/say-what.ts`, held to the bible
+    by a unit test; the test fixture derives from it) and the seed that puts
+    the channel in the database on every deploy, with its brand files
+    registered, its own voice bound and its presenter imported from the
+    vector master. Run twice against a local database with local object
+    storage; not yet run on Railway.
 - Stage 4 is being built in parallel worktrees:
   - B1 and B2 (FFmpeg primitives and streamed storage) have been built and
     reviewed, and their fixes are under way;
@@ -109,7 +114,7 @@ within the approved budget (PRODUCTION_READINESS).
 | Job system | Postgres queue (`SKIP LOCKED`), runner with concurrency, heartbeat, exponential backoff, non-retryable errors, abandoned-job recovery, shutdown release, provider-call ledger | `runner.int.test.ts` |
 | API | Fastify: health, projects (list/create/detail by id or slug), jobs (enqueue/get/retry), approvals, rewind; zod validation; error mapping; Basic auth; security headers; static dashboard + SPA fallback; graceful shutdown | `app.int.test.ts`, `env.test.ts`, manual SIGTERM test |
 | Dashboard shell | Project list (title, status, progress, runtime, created, updated), create form, project page (9 stages, next actions, approval gate with notes, rewind, jobs with retry and results, cost, approvals, activity), MOCK banner/badges (the banner is shown even when renders and uploads are real: KNOWN_ISSUES KI-09), live polling | Browser E2E (Playwright/Chromium): full pipeline click-through, no console errors |
-| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). No Say What? seed | `app.int.test.ts`, run twice in container |
+| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). On `saywhat/3-s3-seed`: the *Say What?* channel, with durable storage only (`modules/animation/src/channel/say-what-seed.ts`): created at guide v1 and L0, then only filled in | `app.int.test.ts`, run twice in container; `say-what-seed.int.test.ts` |
 | Deployment | Multi-stage Dockerfile, release script (migrate + seed) as Railway pre-deploy command, non-root runtime, build-time check that bundled imports resolve. Railway: one app service + PostgreSQL, settings in DEPLOYMENT.md (`railway.json` is kept but no longer read by Railway) | **Live on Railway**: migrations, seed, health check, Basic auth (401 without password), auto-deploy on push |
 | Local dev | `docker-compose.yml` (Postgres + test DB), `.env.example`, `pnpm dev` (API + Vite with proxy) | |
 | **Tavily ResearchProvider** (M2) | Search (advanced depth, preferred/excluded domains, published dates, scores) and full-text extraction in batches; credits → estimated cost; keyless mode; retryable vs permanent errors | `tavily.test.ts` (fake HTTP) + **live** contract and discovery/retrieval runs against Tavily (keyless, $0) |
