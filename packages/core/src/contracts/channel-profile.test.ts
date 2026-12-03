@@ -340,3 +340,33 @@ describe("a channel's look bar", () => {
     expect(ChannelProfile.parse({ production: { lookThreshold: 2 } }).production.lookThreshold).toBe(2);
   });
 });
+
+describe("a channel's episode budget", () => {
+  const withCap = (episodeCapUsd: unknown) => ({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, episodeCapUsd } });
+
+  it('is absent from every guide stored before it and from History & Economics, which read back unchanged', () => {
+    expect(ChannelProfile.parse({}).production).not.toHaveProperty('episodeCapUsd');
+    expect(HISTORY_ECONOMICS_PROFILE.production).not.toHaveProperty('episodeCapUsd');
+    const guide = historyEconomicsGuide('2026-11-30T00:00:00.000Z');
+    expect(ChannelStyleGuideContent.parse(JSON.parse(JSON.stringify(guide)))).toEqual(guide);
+    // The Say What? profile as stored before the field: no episode budget, so it is never pitched an episode.
+    const sayWhat = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    expect(sayWhat.production).toEqual({ videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null });
+    expect(ChannelProfile.parse(JSON.parse(JSON.stringify(sayWhat)))).toEqual(sayWhat);
+  });
+
+  it('the Say What? profile with its episode budget parses, and reads back the same (US$110 for five stories, SW-012)', () => {
+    const p = NewChannelProfile.parse(withCap(110));
+    expect(p.production).toEqual({ videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null, episodeCapUsd: 110 });
+    expect(ChannelProfile.parse(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    const { profile: _none, ...rest } = historyEconomicsGuide('2026-11-30T00:00:00.000Z');
+    expect(NewChannelGuideContent.parse({ ...rest, profile: withCap(110) }).profile.production.episodeCapUsd).toBe(110);
+  });
+
+  it('is between US$1 and US$1000, or none', () => {
+    for (const ok of [null, 1, 66, 110, 1000]) expect(NewChannelProfile.safeParse(withCap(ok)).success, String(ok)).toBe(true);
+    for (const bad of [0, 0.99, 1000.01, -110, '110']) expect(NewChannelProfile.safeParse(withCap(bad)).success, String(bad)).toBe(false);
+    expect(ChannelProfile.parse({ production: { episodeCapUsd: null } }).production.episodeCapUsd).toBeNull();
+    expect(ChannelProfile.safeParse({ production: { episodeCapUsd: 0 } }).success).toBe(false);
+  });
+});

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { VisualCatalogError, createVisualCatalog, parseArchivalUsdPerItem, parseVisualPriceOverrides, type ProviderSettings, type VisualPricingSettings } from '@docengine/providers';
+import { parseScriptModels } from '@docengine/script';
 import { parseStoryboardModels } from '@docengine/storyboard';
 import { z } from 'zod';
 
@@ -15,6 +16,31 @@ type PriceSetting = (typeof PRICE_SETTINGS)[number];
 
 /** A setting's error message without the setting's name in front (the issue's path already names it). */
 const unprefixed = (message: string, key: string) => (message.startsWith(`${key}: `) ? message.slice(key.length + 2) : message);
+
+/** A model as compared for independence: lowercased and trimmed, without a trailing -YYYYMMDD date (a dated snapshot is the same model). */
+export const modelKey = (model: string): string => model.trim().toLowerCase().replace(/-\d{8}$/, '');
+
+/** The settings that name a model that makes the work (a per-step list names one model per step). */
+const CREATOR_MODEL_SETTINGS = ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL', 'SCRIPT_MODELS', 'STORYBOARD_MODELS'] as const;
+
+/** Every model that makes the work, with the setting that names it ("SCRIPT_MODELS (perform)" for a step's). */
+function creatorModels(env: Partial<Record<(typeof CREATOR_MODEL_SETTINGS)[number], string>>): { setting: string; model: string }[] {
+  const out: { setting: string; model: string }[] = [];
+  for (const setting of ['AI_MODEL', 'ANIMATION_MODEL', 'ANIMATION_QA_MODEL'] as const) {
+    const model = env[setting];
+    if (model) out.push({ setting, model });
+  }
+  const steps = (setting: 'SCRIPT_MODELS' | 'STORYBOARD_MODELS', parse: (spec: string | undefined) => Partial<Record<string, string>>) => {
+    try {
+      for (const [step, model] of Object.entries(parse(env[setting]))) if (model) out.push({ setting: `${setting} (${step})`, model });
+    } catch {
+      // A malformed list is refused where it is read.
+    }
+  };
+  steps('SCRIPT_MODELS', parseScriptModels);
+  steps('STORYBOARD_MODELS', parseStoryboardModels);
+  return out;
+}
 
 export const EnvSchema = z
   .object({
@@ -159,6 +185,12 @@ export const EnvSchema = z
     /** A channel with fewer ideas waiting than this gets a new batch. */
     IDEAS_MIN_WAITING: opt(z.coerce.number().int().min(1).max(20).default(3)),
 
+    // Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §12.3)
+    /** The feature flag: false (default), no episode is pitched, the episode routes answer 404 and no project is an episode's. */
+    EPISODES_ENABLED: opt(z.stringbool().default(false)),
+    /** The model of an episode's independent final QA (its vision review): required with EPISODES_ENABLED, and never a model that makes the work. */
+    QA_MODEL: opt(z.string().trim().max(100).optional()),
+
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),
     /** Set by Railway on deploys; shown on /api/health. */
@@ -190,6 +222,23 @@ export const EnvSchema = z
       }
     };
     if (pricing.map((key) => priced([key])).every(Boolean) && pricing.length > 1) priced(pricing);
+    // An episode's final QA is independent of the work it checks: its review runs on a model of its own, never on a
+    // model that made any of the work.
+    if (env.EPISODES_ENABLED) {
+      if (!env.QA_MODEL) {
+        ctx.addIssue({ code: 'custom', path: ['QA_MODEL'], message: "QA_MODEL is required when EPISODES_ENABLED=true: an episode's final QA runs on a model of its own" });
+      } else {
+        const qa = modelKey(env.QA_MODEL);
+        const clashes = creatorModels(env).filter((c) => modelKey(c.model) === qa);
+        if (clashes.length > 0) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['QA_MODEL'],
+            message: `QA_MODEL is the same model as ${clashes.map((c) => c.setting).join(', ')}: an episode's final QA runs on a model that makes none of the work (${CREATOR_MODEL_SETTINGS.join(', ')})`,
+          });
+        }
+      }
+    }
   });
 
 export type Env = z.infer<typeof EnvSchema>;

@@ -10,8 +10,9 @@ const VERDICT_TONE: Record<JudgeVerdict, string> = {
   PASS: 'bg-emerald-100 text-emerald-800',
   SEND_BACK: 'bg-amber-100 text-amber-900',
   ESCALATE: 'bg-red-100 text-red-800',
+  REJECT: 'bg-slate-200 text-slate-800',
 };
-const VERDICT_WORDS: Record<JudgeVerdict, string> = { PASS: 'pass', SEND_BACK: 'send back', ESCALATE: 'escalate' };
+const VERDICT_WORDS: Record<JudgeVerdict, string> = { PASS: 'pass', SEND_BACK: 'send back', ESCALATE: 'escalate', REJECT: 'not commissioned' };
 const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SENT_BACK: 'sent back', ESCALATED: 'escalated', STARTED: 'started', REGENERATED: 'new takes', ADVISED: 'advised' };
 
 /**

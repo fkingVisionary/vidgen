@@ -31,6 +31,10 @@ const NOT_DONE: Record<JobType, string> = {
   RENDER: 'No video was rendered (mock output is a JSON manifest).',
   QA: 'No QA was performed. No scores were produced.',
   PUBLISH: 'Nothing was uploaded or published.',
+  EPISODE_PITCH: 'No episode was pitched. No theme or candidate stories were created.',
+  EPISODE_FRAME_RENDER: "No episode's connective segments were rendered.",
+  EPISODE_ASSEMBLE: 'No episode was assembled.',
+  EPISODE_QA: 'No episode QA was performed.',
 };
 
 const mockResult = (type: JobType, details: Record<string, unknown> = {}) => ({
@@ -178,6 +182,11 @@ const handlers: StageHandler[] = [
       return mockResult('PUBLISH', { published: r.published, state: r.state });
     },
   },
+  // The anthology episode's jobs: nothing is pitched, rendered, assembled or checked, and nothing is called.
+  { type: 'EPISODE_PITCH', mock: true, run: async () => mockResult('EPISODE_PITCH') },
+  { type: 'EPISODE_FRAME_RENDER', mock: true, run: async () => mockResult('EPISODE_FRAME_RENDER') },
+  { type: 'EPISODE_ASSEMBLE', mock: true, run: async () => mockResult('EPISODE_ASSEMBLE') },
+  { type: 'EPISODE_QA', mock: true, run: async () => mockResult('EPISODE_QA') },
 ];
 
 export function createMockStageHandlers(): StageHandlers {

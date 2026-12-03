@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ARTIFACT_STATUSES } from '@docengine/core';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assertTestDatabaseUrl } from './testing.ts';
+import { assertTestDatabaseUrl, schemaDrift } from './testing.ts';
 
 /**
  * The storyboard migration (20261007090000) against rows shaped like what an
@@ -18,7 +18,6 @@ import { assertTestDatabaseUrl } from './testing.ts';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
-const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
 const MIGRATIONS = fileURLToPath(new URL('../prisma/migrations/', import.meta.url));
 const MIGRATION = '20261007090000_storyboard_engine';
 /** The last migration production had before this one. */
@@ -328,11 +327,7 @@ describe('the new storyboard tables', () => {
       .map((d) => d.name)
       .sort();
     for (const dir of later) psql(['-f', migrationFile(dir)]);
-    const r = spawnSync('pnpm', ['exec', 'prisma', 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--script', '--exit-code'], {
-      cwd: PACKAGE,
-      env: { ...process.env, DATABASE_URL: url },
-      encoding: 'utf8',
-    });
-    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    // The partial indexes the schema cannot express are excluded by name (RAW_SQL_INDEXES).
+    expect(schemaDrift(url)).toEqual([]);
   }, 60_000);
 });

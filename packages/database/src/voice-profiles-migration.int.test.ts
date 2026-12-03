@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assertTestDatabaseUrl } from './testing.ts';
+import { assertTestDatabaseUrl, schemaDrift } from './testing.ts';
 
 /**
  * The saved-profiles migration (20261006120000) against production-shaped
@@ -15,7 +15,6 @@ import { assertTestDatabaseUrl } from './testing.ts';
 
 if (existsSync('.env')) process.loadEnvFile('.env');
 
-const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
 const MIGRATIONS = fileURLToPath(new URL('../prisma/migrations/', import.meta.url));
 const MIGRATION = '20261006120000_voice_saved_profiles';
 /** The last migration production had before this one. */
@@ -269,11 +268,7 @@ describe(`migration ${MIGRATION} on production-shaped rows`, () => {
       .map((d) => d.name)
       .sort();
     for (const dir of later) psql(['-f', migrationFile(dir)]);
-    const r = spawnSync('pnpm', ['exec', 'prisma', 'migrate', 'diff', '--from-config-datasource', '--to-schema', 'prisma/schema.prisma', '--script', '--exit-code'], {
-      cwd: PACKAGE,
-      env: { ...process.env, DATABASE_URL: url },
-      encoding: 'utf8',
-    });
-    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+    // The partial indexes the schema cannot express are excluded by name (RAW_SQL_INDEXES).
+    expect(schemaDrift(url)).toEqual([]);
   }, 60_000);
 });

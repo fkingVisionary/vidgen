@@ -35,6 +35,54 @@ describe('parseEnv', () => {
   });
 });
 
+describe('anthology episodes', () => {
+  it('are off by default, and need no QA model while off', () => {
+    const env = parseEnv(base);
+    expect(env.EPISODES_ENABLED).toBe(false);
+    expect(env.QA_MODEL).toBeUndefined();
+    expect(parseEnv({ ...base, EPISODES_ENABLED: 'false', QA_MODEL: env.AI_MODEL }).QA_MODEL).toBe(env.AI_MODEL);
+  });
+
+  it('refuse to start without a QA model when enabled', () => {
+    expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true' })).toThrow(/QA_MODEL: QA_MODEL is required when EPISODES_ENABLED=true/);
+    expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: '' })).toThrow(/QA_MODEL is required/);
+    expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: '   ' })).toThrow(/QA_MODEL is required/);
+  });
+
+  it('refuse to start when the QA model is the model that makes the work (AI_MODEL, its default included)', () => {
+    const makers = parseEnv(base).AI_MODEL;
+    expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: makers })).toThrow(/QA_MODEL: QA_MODEL is the same model as AI_MODEL: an episode's final QA runs on a model that makes none of the work/);
+    expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', QA_MODEL: ' Maker-Model ' })).toThrow(/QA_MODEL is the same model as AI_MODEL:/);
+  });
+
+  it('refuse to start when the QA model is any model that makes the work, naming each setting it clashes with', () => {
+    const on = { ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model' };
+    expect(() => parseEnv({ ...on, ANIMATION_MODEL: 'stager-model', QA_MODEL: 'stager-model' })).toThrow(/QA_MODEL is the same model as ANIMATION_MODEL:/);
+    expect(() => parseEnv({ ...on, ANIMATION_QA_MODEL: 'look-model', QA_MODEL: 'look-model' })).toThrow(/QA_MODEL is the same model as ANIMATION_QA_MODEL:/);
+    expect(() => parseEnv({ ...on, SCRIPT_MODELS: 'plan=planner-model, perform=voice-model', QA_MODEL: 'voice-model' })).toThrow(/QA_MODEL is the same model as SCRIPT_MODELS \(perform\):/);
+    expect(() => parseEnv({ ...on, STORYBOARD_MODELS: 'shots=shot-model', QA_MODEL: 'shot-model' })).toThrow(/QA_MODEL is the same model as STORYBOARD_MODELS \(shots\):/);
+    expect(() => parseEnv({ ...on, ANIMATION_MODEL: 'maker-model', SCRIPT_MODELS: 'write=maker-model', QA_MODEL: 'maker-model' })).toThrow(
+      /QA_MODEL is the same model as AI_MODEL, ANIMATION_MODEL, SCRIPT_MODELS \(write\):/,
+    );
+  });
+
+  it('compare models without case, surrounding spaces or a trailing -YYYYMMDD date', () => {
+    const on = { ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model' };
+    expect(() => parseEnv({ ...on, QA_MODEL: 'Maker-Model-20260101' })).toThrow(/QA_MODEL is the same model as AI_MODEL:/);
+    expect(() => parseEnv({ ...on, ANIMATION_QA_MODEL: ' Look-Model-20251130 ', QA_MODEL: 'look-model' })).toThrow(/QA_MODEL is the same model as ANIMATION_QA_MODEL:/);
+    expect(() => parseEnv({ ...on, STORYBOARD_MODELS: 'repair=Shot-Model-20250101', QA_MODEL: 'shot-model-20260601' })).toThrow(/QA_MODEL is the same model as STORYBOARD_MODELS \(repair\):/);
+    // Anything else is another model.
+    for (const qa of ['maker-model-2', 'maker-model-v2', 'maker-model-2026', 'maker-model-20260101-preview']) expect(parseEnv({ ...on, QA_MODEL: qa }).QA_MODEL).toBe(qa);
+  });
+
+  it('start with a QA model of their own', () => {
+    expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' })).toMatchObject({ EPISODES_ENABLED: true, AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' });
+    expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model' }).EPISODES_ENABLED).toBe(true);
+    const all = { ANIMATION_MODEL: 'stager-model', ANIMATION_QA_MODEL: 'look-model', SCRIPT_MODELS: 'perform=voice-model', STORYBOARD_MODELS: 'shots=shot-model' };
+    expect(parseEnv({ ...base, ...all, EPISODES_ENABLED: 'true', AI_MODEL: 'maker-model', QA_MODEL: 'checker-model' }).QA_MODEL).toBe('checker-model');
+  });
+});
+
 describe('image and music provider settings', () => {
   it('defaults to MOCK paintings, FLUX.2 [klein] 4B on Runware, and music generation off', () => {
     const env = parseEnv(base);

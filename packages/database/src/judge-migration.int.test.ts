@@ -100,9 +100,11 @@ describe(`migration ${MIGRATION} on existing rows`, () => {
 
   it('adds the enums as core declares them', async () => {
     expect(await enumValues('AutonomyLevel')).toEqual([...AUTONOMY_LEVELS]);
-    // ANIMATION came later (20261205120000_judge_animation_gate).
-    expect(await enumValues('JudgeGate')).toEqual(JUDGE_GATES.filter((g) => g !== 'ANIMATION'));
-    expect(await enumValues('JudgeVerdict')).toEqual([...JUDGE_VERDICTS]);
+    // ANIMATION came later (20261205120000_judge_animation_gate); the anthology episode's gates and REJECT later still
+    // (20261212090000_anthology_enum_values).
+    const later: readonly string[] = ['ANIMATION', 'COMMISSION', 'EPISODE', 'EPISODE_FINAL'];
+    expect(await enumValues('JudgeGate')).toEqual(JUDGE_GATES.filter((g) => !later.includes(g)));
+    expect(await enumValues('JudgeVerdict')).toEqual(JUDGE_VERDICTS.filter((v) => v !== 'REJECT'));
   });
 
   it('takes a judgement of the project, and enforces its keys', async () => {

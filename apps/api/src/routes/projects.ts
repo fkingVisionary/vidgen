@@ -1,4 +1,4 @@
-import { ApprovalInput, CreateProjectInput, EnqueueJobInput, RewindInput } from '@docengine/core';
+import { ApprovalInput, CreateProjectInput, EPISODE_JOB_TYPES, EnqueueJobInput, RewindInput } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -45,6 +45,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     // Revisions and angle explorations have their own routes: they check the base version, the angle and the pack, and record the brief.
     if (input.type === 'STORY_ANGLES') throw new ConflictError('Use POST /api/projects/:id/story/angles to explore alternative angles');
     if (input.type === 'ANIMATION_RENDER') throw new ConflictError('Use POST /api/projects/:id/animation/renders to render an approved storyboard version (it is confirmed with its estimate)');
+    if ((EPISODE_JOB_TYPES as readonly string[]).includes(input.type)) throw new ConflictError("An episode's jobs are started by its Director");
     if (input.type === 'STORY_ARCHITECTURE' && input.input?.revise !== undefined) throw new ConflictError('Use POST /api/projects/:id/story/architecture/revise to revise an architecture');
     if (input.type === 'SCRIPT' && input.input?.revise !== undefined) throw new ConflictError('Use POST /api/projects/:id/script/revise to rewrite a script');
     // Real narration starts through the voice routes: they plan the run from the approved script and confirm its cost (a bare VOICE job has no run).

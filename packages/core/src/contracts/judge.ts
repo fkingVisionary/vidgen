@@ -30,8 +30,26 @@ export const BUILT_AUTONOMY_LEVELS: readonly AutonomyLevel[] = ['L0', 'L1'];
  * finished render, judged before it reaches the person at Gate 2 (a failing
  * render is rendered again with the fixes, or escalated; it is never passed
  * on as ready).
+ *
+ * The anthology episode's gates (docs/design/ANTHOLOGY_EPISODES.md §3.2, §5.3,
+ * §9.4): COMMISSION, a story candidate after its research, scored on the
+ * channel's commissioning criteria (the model scores; code decides, so its
+ * output has no verdict: CommissionOutput); EPISODE, the running order before
+ * narration; EPISODE_FINAL, the assembled episode and its package before the
+ * person's Gate 2.
  */
-export const JUDGE_GATES = ['RESEARCH', 'STORY_SELECTION', 'STORY', 'SCRIPT', 'VOICE', 'STORYBOARD', 'ANIMATION'] as const;
+export const JUDGE_GATES = [
+  'RESEARCH',
+  'STORY_SELECTION',
+  'STORY',
+  'SCRIPT',
+  'VOICE',
+  'STORYBOARD',
+  'ANIMATION',
+  'COMMISSION',
+  'EPISODE',
+  'EPISODE_FINAL',
+] as const;
 export type JudgeGate = (typeof JUDGE_GATES)[number];
 
 export const JUDGE_GATE_LABELS: Readonly<Record<JudgeGate, string>> = {
@@ -42,10 +60,25 @@ export const JUDGE_GATE_LABELS: Readonly<Record<JudgeGate, string>> = {
   VOICE: 'the narration',
   STORYBOARD: 'the storyboard',
   ANIMATION: 'the finished render',
+  COMMISSION: 'the story commission',
+  EPISODE: 'the running order',
+  EPISODE_FINAL: 'the finished episode',
 };
 
-/** PASS: approve; SEND_BACK: revise with the fixes; ESCALATE: a person decides. */
-export const JUDGE_VERDICTS = ['PASS', 'SEND_BACK', 'ESCALATE'] as const;
+/**
+ * What a model may answer: PASS, approve; SEND_BACK, revise with the fixes;
+ * ESCALATE, a person decides. The Judge's structured output (JudgeOutput)
+ * accepts only these.
+ */
+export const MODEL_VERDICTS = ['PASS', 'SEND_BACK', 'ESCALATE'] as const;
+export type ModelVerdict = (typeof MODEL_VERDICTS)[number];
+
+/**
+ * Every recorded verdict: the model's, and REJECT, which is recorded only and
+ * never produced by a model: code decided a story candidate is not commissioned
+ * (its commissioning ledger row says whether it is in reserve or rejected).
+ */
+export const JUDGE_VERDICTS = [...MODEL_VERDICTS, 'REJECT'] as const;
 export type JudgeVerdict = (typeof JUDGE_VERDICTS)[number];
 
 /** What the Judge flags for a person, whatever its verdict. */
@@ -110,9 +143,9 @@ export const JudgeRisk = z.object({
 });
 export type JudgeRisk = z.infer<typeof JudgeRisk>;
 
-/** The model's output, validated (generateObject). */
+/** The model's output, validated (generateObject). A verdict of REJECT does not parse: no model produces it. */
 export const JudgeOutput = z.object({
-  verdict: z.enum(JUDGE_VERDICTS),
+  verdict: z.enum(MODEL_VERDICTS),
   summary: Text(800),
   scores: z.array(JudgeScore).max(60),
   fixes: z.array(JudgeFix).max(12),

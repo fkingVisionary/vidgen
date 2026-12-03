@@ -1,5 +1,5 @@
 import { pinProjectGuide } from '@docengine/channel';
-import { historyEconomicsGuide, type ProjectDetailView } from '@docengine/core';
+import { EPISODE_JOB_TYPES, historyEconomicsGuide, type ProjectDetailView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { FakeScriptAI } from '@docengine/script/testing';
@@ -31,6 +31,23 @@ describe('POST /api/projects/:id/jobs', () => {
       expect(res.statusCode).toBe(409);
       expect(res.json()).toMatchObject({ error: 'CONFLICT', message: 'Use POST /api/projects/:id/voice/runs to generate narration' });
       expect(await db.job.count({ where: { projectId: p.id } })).toBe(0);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it("refuses an episode's jobs on any project: its Director starts them", async () => {
+    const { c, app } = await start(false);
+    try {
+      const p = (await app.inject({ method: 'POST', url: '/api/projects', payload: tulipInput })).json<ProjectDetailView>();
+      for (const type of EPISODE_JOB_TYPES) {
+        const res = await app.inject({ method: 'POST', url: `/api/projects/${p.id}/jobs`, payload: { type } });
+        expect(res.statusCode, type).toBe(409);
+        expect(res.json()).toMatchObject({ error: 'CONFLICT', message: "An episode's jobs are started by its Director" });
+      }
+      expect(await db.job.count({ where: { projectId: p.id } })).toBe(0);
+      expect((await db.project.findUniqueOrThrow({ where: { id: p.id }, select: { status: true } })).status).toBe('IDEA');
     } finally {
       await app.close();
       await c.close();

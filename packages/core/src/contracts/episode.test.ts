@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
+import { JOB_TYPES } from '../enums.ts';
+import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, NewChannelProfile, formatOf } from './channel-profile.ts';
+import {
+  CommissionOutput,
+  DECISION_KEYS,
+  EPISODE_JOB_TYPES,
+  EPISODE_LOOPS,
+  EpisodeDecisionInput,
+  EpisodeFinalDecisionInput,
+  EpisodePitchInput,
+  EpisodeSettings,
+  PILOT_MIN_STORIES,
+  RunningOrder,
+  formatStoryCount,
+  pitchOutputFor,
+  scaledEpisodeCapUsd,
+  scaledRuntimeWindow,
+} from './episode.ts';
+
+const SAY_WHAT = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+const ANTHOLOGY = formatOf(SAY_WHAT, null);
+const SINGLE_FILM = formatOf(HISTORY_ECONOMICS_PROFILE, null);
+const EPISODE_ID = '7d4a8c4e-3f0b-4b8e-9a51-0d6f2f3b9c10';
+
+describe('loop bounds', () => {
+  it('are the constants of §3.7, never configuration', () => {
+    expect(EPISODE_LOOPS).toEqual({
+      replacements: 3,
+      repitches: 1,
+      moreResearch: 1,
+      pitchTopUps: 1,
+      runtimeAdjustments: 2,
+      episodeSendBacks: 2,
+      finalSendBacks: 1,
+      directorActions: 8,
+      leaseSec: 300,
+    });
+    // The profile has no field for any of them: a channel that names one is refused.
+    expect(ChannelProfile.safeParse({ production: { episodeSendBacks: 3 } }).success).toBe(false);
+  });
+
+  it("names the episode's own jobs, every one a job type", () => {
+    expect(EPISODE_JOB_TYPES).toEqual(['EPISODE_PITCH', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA']);
+    for (const type of EPISODE_JOB_TYPES) expect(JOB_TYPES).toContain(type);
+  });
+});
+
+describe('the pilot: fewer stories, a scaled window and cap (§5.7, SW-012)', () => {
+  it("tells the format's story count by default: Say What? five", () => {
+    expect(ANTHOLOGY).toMatchObject({ key: 'ANTHOLOGY', totalMinutes: { min: 25, max: 36 }, stories: { min: 5, max: 6 } });
+    expect(formatStoryCount(ANTHOLOGY)).toBe(5);
+    expect(() => formatStoryCount(SINGLE_FILM)).toThrow(/anthology/);
+  });
+
+  it('scales the runtime window by stories over five, to the nearest half minute: three stories 15–21.5 minutes', () => {
+    expect(scaledRuntimeWindow(ANTHOLOGY, 3)).toEqual({ min: 15, max: 21.5 });
+    expect(scaledRuntimeWindow(ANTHOLOGY, 4)).toEqual({ min: 20, max: 29 });
+    expect(scaledRuntimeWindow(ANTHOLOGY, 5)).toEqual({ min: 25, max: 36 });
+    expect(scaledRuntimeWindow(ANTHOLOGY, 6)).toEqual({ min: 30, max: 43 });
+  });
+
+  it('scales the episode cap the same way (US$110 for five: US$66 for three), unless a lower one is asked for', () => {
+    expect(scaledEpisodeCapUsd(110, ANTHOLOGY, 3)).toBe(66);
+    expect(scaledEpisodeCapUsd(110, ANTHOLOGY, 5)).toBe(110);
+    expect(scaledEpisodeCapUsd(110, ANTHOLOGY, 6)).toBe(132);
+    expect(scaledEpisodeCapUsd(100, ANTHOLOGY, 3)).toBe(60);
+    expect(scaledEpisodeCapUsd(99.99, ANTHOLOGY, 3)).toBe(59.99);
+    expect(scaledEpisodeCapUsd(110, ANTHOLOGY, 3, 50)).toBe(50);
+    expect(scaledEpisodeCapUsd(110, ANTHOLOGY, 3, 80)).toBe(66);
+    // No episode budget: the channel is never pitched an episode.
+    expect(scaledEpisodeCapUsd(null, ANTHOLOGY, 3)).toBeNull();
+    expect(scaledEpisodeCapUsd(undefined, ANTHOLOGY, 5)).toBeNull();
+  });
+
+  it('asks for three stories at least', () => {
+    expect(PILOT_MIN_STORIES).toBe(3);
+    expect(EpisodePitchInput.parse({})).toEqual({});
+    expect(EpisodePitchInput.parse({ stories: 3, capUsd: 66 })).toEqual({ stories: 3, capUsd: 66 });
+    for (const bad of [{ stories: 2 }, { stories: 3.5 }, { capUsd: 0 }, { capUsd: 1001 }, { count: 3 }]) expect(EpisodePitchInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+  });
+
+  it('snapshots the window and the pilot flag into the episode settings', () => {
+    const settings = EpisodeSettings.parse({ format: ANTHOLOGY, commissioning: SAY_WHAT.editorial.commissioning, pilot: true, runtimeMinutes: scaledRuntimeWindow(ANTHOLOGY, 3) });
+    expect(settings).toMatchObject({ pilot: true, runtimeMinutes: { min: 15, max: 21.5 }, research: null, estimates: null });
+    // A key added later (the frozen cost report) is kept.
+    expect(EpisodeSettings.parse({ ...settings, finalCost: { totals: {} } })).toHaveProperty('finalCost');
+  });
+});
+
+describe('Gate 1: the theme', () => {
+  it('approves, striking candidates (retired or not), or denies with a reason', () => {
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE' })).toEqual({ decision: 'APPROVE' });
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE', strike: ['K2', 'K7'], strikeRetire: true }).strike).toEqual(['K2', 'K7']);
+    expect(EpisodeDecisionInput.parse({ decision: 'DENY', reason: 'Two of these were on the channel last month.' }).decision).toBe('DENY');
+  });
+
+  it('denies only with a reason of at least 10 characters: the lesson the next pitch reads', () => {
+    for (const bad of [{ decision: 'DENY' }, { decision: 'DENY', reason: 'Too dark.' }, { decision: 'DENY', reason: '   Too dark.   ' }, { decision: 'DENY', reason: '' }]) {
+      const r = EpisodeDecisionInput.safeParse(bad);
+      expect(r.success, JSON.stringify(bad)).toBe(false);
+      expect(r.error?.issues.map((i) => i.path.join('.'))).toEqual(['reason']);
+    }
+    expect(EpisodeDecisionInput.parse({ decision: 'DENY', reason: '  Too gloomy.  ' })).toEqual({ decision: 'DENY', reason: 'Too gloomy.' });
+    // An approval needs none.
+    expect(EpisodeDecisionInput.safeParse({ decision: 'APPROVE', reason: 'Ok.' }).success).toBe(true);
+  });
+
+  it('refuses a strike with a denial, a retirement with nothing struck, a candidate struck twice and a key that is not one', () => {
+    for (const bad of [
+      { decision: 'DENY', reason: 'Two of these were on the channel last month.', strike: ['K1'] },
+      { decision: 'APPROVE', strikeRetire: true },
+      { decision: 'APPROVE', strike: ['K1', 'K1'] },
+      { decision: 'APPROVE', strike: ['K0'] },
+      { decision: 'APPROVE', strike: ['k1'] },
+      { decision: 'REJECT' },
+      { decision: 'APPROVE', theme: 'x' },
+    ]) {
+      expect(EpisodeDecisionInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe('Gate 2: the finished episode', () => {
+  it('approves with the package as proposed or edited', () => {
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'APPROVE' })).toEqual({ decision: 'APPROVE' });
+    const edited = { decision: 'APPROVE', title: 'Five Stories Nobody Believed', thumbnail: 'mascot-left', privacy: 'unlisted', publishAt: '2027-01-08T18:00:00+11:00' } as const;
+    expect(EpisodeFinalDecisionInput.parse(edited)).toEqual(edited);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', publishAt: 'next Friday' }).success).toBe(false);
+  });
+
+  it('rejects with a reason and a target: segments (by kind), the package only, or the whole episode', () => {
+    const reason = 'The second story drags in its middle.';
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['S2', 'T2'], kind: 'words' })).toMatchObject({ target: ['S2', 'T2'], kind: 'words' });
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['PACKAGE'] }).decision).toBe('REJECT');
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['EPISODE'] }).decision).toBe('REJECT');
+    for (const target of [['COLD_OPEN'], ['INTRO', 'CONCLUSION'], ['S12']]) expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', reason, target }).success, target.join()).toBe(true);
+  });
+
+  it('refuses a rejection without a reason or a target, a kind for the package or the episode, mixed or repeated targets', () => {
+    const reason = 'The second story drags in its middle.';
+    for (const bad of [
+      { decision: 'REJECT', reason: 'No.', target: ['S1'] },
+      { decision: 'REJECT', reason },
+      { decision: 'REJECT', reason, target: [] },
+      { decision: 'REJECT', reason, target: ['PACKAGE'], kind: 'visual' },
+      { decision: 'REJECT', reason, target: ['EPISODE'], kind: 'words' },
+      { decision: 'REJECT', reason, target: ['PACKAGE', 'S1'] },
+      { decision: 'REJECT', reason, target: ['S1', 'S1'] },
+      { decision: 'REJECT', reason, target: ['S0'] },
+      { decision: 'REJECT', reason, target: ['STORY_1'] },
+      { decision: 'DENY', reason, target: ['S1'] },
+    ]) {
+      expect(EpisodeFinalDecisionInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe("the model's answers", () => {
+  const candidate = (n: number, scores: Record<string, number>) => ({
+    title: `Story number ${n}`,
+    subjectKey: `Subject ${n}, 1959`,
+    hook: 'Nine hikers left their tent in the night.',
+    premise: 'What the investigators found, and what they never explained.',
+    angle: 'Told from the search party.',
+    evidenceNotes: 'The criminal case file and the diaries are published.',
+    subject: 'mysteries',
+    era: '1950s',
+    region: 'Russia',
+    tone: 'MYSTERY',
+    scores,
+    risks: [],
+    newEvidence: null,
+  });
+  const keys = SAY_WHAT.editorial.commissioning.criteria.map((c) => c.key);
+  const scores = Object.fromEntries(keys.map((k) => [k, 7]));
+
+  it("scores every pitched story on exactly the channel's commissioning criteria", () => {
+    const pitch = (n: number, s: Record<string, number> = scores) => ({ theme: 'Vanished', logline: 'Five people who were never found.', whyItWorks: 'Every story has a turn.', candidates: Array.from({ length: n }, (_, i) => candidate(i + 1, s)) });
+    expect(keys.length).toBeGreaterThan(0);
+    expect(pitchOutputFor(keys).parse(pitch(6)).candidates).toHaveLength(6);
+    expect(pitchOutputFor(keys).safeParse(pitch(5)).success).toBe(false);
+    expect(pitchOutputFor(keys).safeParse(pitch(9)).success).toBe(false);
+    const { [keys[0]!]: _missing, ...short } = scores;
+    expect(pitchOutputFor(keys).safeParse(pitch(6, short)).success).toBe(false);
+    expect(pitchOutputFor(keys).safeParse(pitch(6, { ...scores, extra: 5 })).success).toBe(false);
+    expect(pitchOutputFor(keys, 'TOP_UP').parse({ candidates: [candidate(9, scores)] }).candidates).toHaveLength(1);
+  });
+
+  it('gives a commission no verdict: the model scores and screens, code decides (REJECT is only code’s)', () => {
+    const out = {
+      scores: keys.map((k) => ({ criterion: k, score: 7, reason: 'Well documented.' })),
+      hardFailures: [],
+      rights: { livingPrivatePersons: [], minorsIdentified: false, activeLitigation: false, defamationRisk: 'LOW', recentTragedy: false, needsThirdPartyMedia: false, realPersonLikeness: true, policyFlags: [], needsCounsel: false },
+      resolvable: false,
+      moreResearch: '',
+      summary: 'A strong, sourced story.',
+    };
+    expect(CommissionOutput.parse(out)).toEqual(out);
+    for (const verdict of ['PASS', 'REJECT']) expect(CommissionOutput.safeParse({ ...out, verdict }).success, verdict).toBe(false);
+    expect(CommissionOutput.safeParse({ ...out, hardFailures: [{ index: 0, evidence: { claimKeys: [], sourceIds: [], text: 'x' } }] }).success).toBe(false);
+  });
+});
+
+describe('a running order', () => {
+  const seg = (position: number, role: string, segmentKey: string, candidateKey: string | null = null) => ({ position, role, segmentKey, candidateKey, plannedSec: { min: 20, max: 40 } });
+  const order = (segments: unknown[]) => ({ orderVersion: 1, segments, estimateSec: 1200, penalty: 0, orderProblems: [] });
+  const PILOT = [seg(0, 'COLD_OPEN', 'COLD_OPEN'), seg(1, 'INTRO', 'INTRO'), seg(2, 'STORY', 'S1', 'K1'), seg(3, 'TRANSITION', 'T1'), seg(4, 'STORY', 'S2', 'K3'), seg(5, 'TRANSITION', 'T2'), seg(6, 'STORY', 'S3', 'K2'), seg(7, 'CONCLUSION', 'CONCLUSION')];
+
+  it('runs COLD_OPEN, INTRO, S1, T1, … Sn, CONCLUSION in playback order, each story naming its candidate', () => {
+    expect(RunningOrder.parse(order(PILOT)).segments.map((s) => s.segmentKey)).toEqual(['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'CONCLUSION']);
+  });
+
+  it('refuses positions out of order, a repeated key, a story without its candidate and a candidate on another part', () => {
+    const swapped = PILOT.map((s, i) => (i === 3 ? { ...s, position: 4 } : i === 4 ? { ...s, position: 3 } : s));
+    for (const bad of [swapped, [...PILOT.slice(0, 7), seg(7, 'CONCLUSION', 'S1')], PILOT.map((s, i) => (i === 2 ? { ...s, candidateKey: null } : s)), PILOT.map((s, i) => (i === 3 ? { ...s, candidateKey: 'K4' } : s))]) {
+      expect(RunningOrder.safeParse(order(bad)).success).toBe(false);
+    }
+  });
+});
+
+describe('the commissioning ledger', () => {
+  it('keys each row by the durable fact it was derived from', () => {
+    expect(DECISION_KEYS.guard(EPISODE_ID, 'K4')).toBe(`guard:${EPISODE_ID}:K4`);
+    expect(DECISION_KEYS.strike(EPISODE_ID, 'K2')).toBe(`strike:${EPISODE_ID}:K2`);
+    expect(DECISION_KEYS.commission('j1')).toBe('commission:j1');
+    expect(DECISION_KEYS.researchFailed('job1')).toBe('research-failed:job1');
+    expect(DECISION_KEYS.runtime('p1', 'SCRIPT', 3)).toBe('runtime:p1:SCRIPT:3');
+    expect(DECISION_KEYS.order(EPISODE_ID, 2, 'K5')).toBe(`order:${EPISODE_ID}:2:K5`);
+    expect(DECISION_KEYS.final('c1', 'K1')).toBe('final:c1:K1');
+    expect(DECISION_KEYS.retire('d1')).toBe('retire:d1');
+  });
+});

@@ -1,4 +1,4 @@
-import { microsToUsd, usdToMicros, type AnimationEstimateView, type ChannelProfile, type JobType, type JudgeGate } from '@docengine/core';
+import { EPISODE_LOOPS, microsToUsd, usdToMicros, type AnimationEstimateView, type ChannelProfile, type JobType, type JudgeGate } from '@docengine/core';
 import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Tx } from '@docengine/database';
 
@@ -142,8 +142,23 @@ export async function packagingBudget(db: Db, projectId: string, platformVideoUs
   return budgetCheck(await spentUsd(db, projectId), packagingEstimateUsd(config.profile.publishing), caps.videoUsd, 'packaging', VIDEO_CAP_NAMES[caps.video]);
 }
 
-/** How many times the autopilot sends one gate's artifact back before it escalates (the narration: new takes once). */
-export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH: 2, STORY_SELECTION: 2, STORY: 2, SCRIPT: 2, VOICE: 1, STORYBOARD: 2, ANIMATION: 1 };
+/**
+ * How many times one gate's artifact is sent back before it escalates (the narration: new takes once). The anthology
+ * episode's gates take theirs from EPISODE_LOOPS: a story's one more research round at COMMISSION, the running order's
+ * send-backs at EPISODE and the cut's at EPISODE_FINAL.
+ */
+export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = {
+  RESEARCH: 2,
+  STORY_SELECTION: 2,
+  STORY: 2,
+  SCRIPT: 2,
+  VOICE: 1,
+  STORYBOARD: 2,
+  ANIMATION: 1,
+  COMMISSION: EPISODE_LOOPS.moreResearch,
+  EPISODE: EPISODE_LOOPS.episodeSendBacks,
+  EPISODE_FINAL: EPISODE_LOOPS.finalSendBacks,
+};
 
 /** Whether another send-back is allowed after `used` of them in this gate's cycle. */
 export function sendBackAllowed(gate: JudgeGate, used: number): boolean {

@@ -12,6 +12,7 @@ export * from './contracts/channel-profile.ts';
 export * from './contracts/script-style.ts';
 export * from './contracts/studio.ts';
 export * from './contracts/creative.ts';
+export * from './contracts/episode.ts';
 export * from './contracts/infographic.ts';
 export * from './contracts/judge.ts';
 export * from './contracts/music.ts';

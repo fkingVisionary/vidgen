@@ -381,6 +381,12 @@ export const ChannelProduction = z.strictObject({
   imageModel: Text(100).nullable().default(null),
   /** A rendered scene whose lowest look score (0–10) is under this is staged again once (a new profile: LOOK_THRESHOLD_RANGE). */
   lookThreshold: z.number().min(0).max(10).nullable().default(null),
+  /**
+   * The budget of one anthology episode across all its stories and its own work (USD), snapshotted into the episode
+   * when it is pitched (a pilot's is scaled by its story count: scaledEpisodeCapUsd). Absent or null: no episode
+   * budget, so the channel is never pitched an episode. Optional, so every guide stored before it reads as it was.
+   */
+  episodeCapUsd: z.number().min(1).max(1000).nullable().optional(),
 });
 export type ChannelProduction = z.infer<typeof ChannelProduction>;
 

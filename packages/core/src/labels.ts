@@ -162,6 +162,10 @@ export const JOB_TYPE_LABELS: Record<JobType, string> = {
   RENDER: 'Render',
   QA: 'Automated QA',
   PUBLISH: 'Publish',
+  EPISODE_PITCH: 'Episode pitch',
+  EPISODE_FRAME_RENDER: 'Episode connective segments',
+  EPISODE_ASSEMBLE: 'Episode assembly',
+  EPISODE_QA: 'Episode final QA',
 };
 
 export const GATE_LABELS: Record<ApprovalGate, string> = {
