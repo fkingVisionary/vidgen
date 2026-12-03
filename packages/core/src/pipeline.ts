@@ -4,6 +4,7 @@ import {
   type ApprovalDecision,
   type ApprovalGate,
   type JobType,
+  type ProjectKind,
   type ProjectStatus,
   type Stage,
   type StageState,
@@ -166,6 +167,20 @@ export const STATUS_DEFINITIONS: Record<ProjectStatus, StatusDefinition> = {
 };
 
 /**
+ * An anthology episode's frame project (kind EPISODE_FRAME) hosts the episode's own jobs and its connective script,
+ * which it narrates: IDEA → SCRIPT_DRAFT → SCRIPT_REVIEW → SCRIPT_APPROVED → VOICE_GENERATING → VOICE_REVIEW →
+ * VOICE_COMPLETE. Its IDEA starts the script (ProjectService.generateFrameScript), never research; in every other
+ * status it follows the table above. A film, and an episode's story (EPISODE_STORY), follow the table as it is.
+ */
+export const FRAME_NEXT: Readonly<Partial<Record<ProjectStatus, ProjectStatus>>> = { IDEA: 'SCRIPT_DRAFT' };
+
+/** The status a milestone STARTs into: the table's `next`, unless the project is a frame that starts elsewhere. */
+function nextOf(status: ProjectStatus, ctx: TransitionContext): ProjectStatus | undefined {
+  const frame = ctx.projectKind === 'EPISODE_FRAME' ? FRAME_NEXT[status] : undefined;
+  return frame ?? STATUS_DEFINITIONS[status].next;
+}
+
+/**
  * Side jobs: auxiliary work that may run while the project is in one of the
  * listed statuses without belonging to any phase. They never start, complete
  * or fail a phase — the project's status is the same whether they succeed or
@@ -245,6 +260,11 @@ export type TransitionKind = (typeof TRANSITION_KINDS)[number];
 export interface TransitionContext {
   /** For FAILED projects: the status the project was in when it failed. */
   failedFrom?: ProjectStatus | null;
+  /**
+   * What the project is. Only an episode's frame project (EPISODE_FRAME) moves differently (FRAME_NEXT); absent, a
+   * FILM and an EPISODE_STORY follow the film table.
+   */
+  projectKind?: ProjectKind;
 }
 
 /**
@@ -270,7 +290,7 @@ export function getTransitionKind(
   if (def.terminal) return null;
 
   if (to === 'FAILED') return def.jobs.length > 0 ? 'FAIL' : null;
-  if (def.next === to) return 'START';
+  if (nextOf(from, ctx) === to) return 'START';
   if (def.onJobsComplete === to) return 'COMPLETE';
   if (def.gate?.onApprove === to) return 'APPROVE';
   if (def.gate?.onReject === to) return 'REJECT';
@@ -321,9 +341,14 @@ export type EnqueueResolution =
   | { ok: true; /** Status to START into before enqueueing, if the job belongs to the next phase. */ enterStatus: ProjectStatus | null }
   | { ok: false; reason: string };
 
-/** Can a job of `type` be enqueued while the project is in `status`? */
-export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueResolution {
-  // TODO(A2): take the project kind, so an episode's jobs are allowed on its frame project only (the jobs route refuses them meanwhile).
+/**
+ * Can a job of `type` be enqueued while the project is in `status`? `ctx.projectKind`: a frame project's IDEA starts
+ * its script (FRAME_NEXT).
+ */
+export function resolveEnqueue(status: ProjectStatus, type: JobType, ctx: TransitionContext = {}): EnqueueResolution {
+  // An artifact side job is allowed by its artifact, whatever the status. An episode's jobs run on its frame project,
+  // where its Director starts them, and the generic jobs route refuses them on every project; no kind refuses them
+  // here, so the film table stays as it was.
   if (ARTIFACT_SIDE_JOBS.includes(type)) return { ok: true, enterStatus: null };
   if (status === 'FAILED') {
     return { ok: false, reason: 'Project has FAILED: retry the failed job or rewind the project first' };
@@ -334,12 +359,14 @@ export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueRes
   }
   const def = STATUS_DEFINITIONS[status];
   if (def.jobs.includes(type)) return { ok: true, enterStatus: null };
-  if (def.next && STATUS_DEFINITIONS[def.next].jobs.includes(type)) {
-    return { ok: true, enterStatus: def.next };
+  const next = nextOf(status, ctx);
+  if (next && STATUS_DEFINITIONS[next].jobs.includes(type)) {
+    return { ok: true, enterStatus: next };
   }
+  const frameStart = ctx.projectKind === 'EPISODE_FRAME' && FRAME_NEXT[status] ? `An episode's frame project starts with its script (${FRAME_NEXT[status]}): ` : '';
   return {
     ok: false,
-    reason: `${type} jobs run in ${jobPhase(type)}; the project is in ${status}`,
+    reason: `${frameStart}${type} jobs run in ${jobPhase(type)}; the project is in ${status}`,
   };
 }
 
@@ -378,14 +405,15 @@ export interface AvailableActions {
 
 export function getAvailableActions(status: ProjectStatus, ctx: TransitionContext = {}): AvailableActions {
   const def = STATUS_DEFINITIONS[status];
+  const next = nextOf(status, ctx);
   let runnableJobs: JobType[] = [];
   let startsPhase: ProjectStatus | null = null;
   if (status !== 'FAILED') {
     if (def.jobs.length > 0) {
       runnableJobs = [...def.jobs];
-    } else if (def.next) {
-      runnableJobs = [...STATUS_DEFINITIONS[def.next].jobs];
-      startsPhase = def.next;
+    } else if (next) {
+      runnableJobs = [...STATUS_DEFINITIONS[next].jobs];
+      startsPhase = next;
     }
   }
   const rewindTargets = PROJECT_STATUSES.filter(
