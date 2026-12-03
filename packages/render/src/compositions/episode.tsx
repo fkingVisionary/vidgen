@@ -4,14 +4,16 @@ import { AbsoluteFill, Sequence, useCurrentFrame } from 'remotion';
 import { CaptionLayer } from './caption-layer.tsx';
 import { useStyleFonts } from './fonts.ts';
 import { ChartScene } from './chart.tsx';
+import { ClipScene } from './clip.tsx';
 import { DocumentScene } from './document.tsx';
 import { MapScene } from './map.tsx';
 import { MotionScene } from './motion.tsx';
 import { PaintedScene } from './painted.tsx';
+import { PresenterScene } from './presenter.tsx';
 import { StageScene } from './stage.tsx';
 import { Grade, Grain } from './parts.tsx';
 import { makeTheme, SceneFramesProvider, ThemeProvider } from './theme.tsx';
-import { type SceneTiming, sceneOpacity, sceneTimings } from './timing.ts';
+import { boundaryShade, type SceneTiming, sceneOpacity, sceneTimings, specFrames } from './timing.ts';
 import { TimelineScene } from './timeline.tsx';
 
 const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
@@ -30,6 +32,10 @@ const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
       return <MotionScene params={scene.params} />;
     case 'stage':
       return <StageScene params={scene.params} seed={scene.id} />;
+    case 'presenter':
+      return <PresenterScene params={scene.params} />;
+    case 'clip':
+      return <ClipScene params={scene.params} />;
   }
 };
 
@@ -39,12 +45,20 @@ const Transition: FC<{ timing: SceneTiming; children: ReactNode }> = ({ timing, 
   return <AbsoluteFill style={{ opacity: sceneOpacity(timing, f) }}>{children}</AbsoluteFill>;
 };
 
+/** The spec's boundary (§7.7): black over everything, fading in from it and dipping to it. */
+const Boundary: FC<{ spec: RenderSpec }> = ({ spec }) => {
+  const f = useCurrentFrame();
+  if (!spec.boundary) return null;
+  const shade = boundaryShade(spec.boundary, specFrames(spec), spec.fps, f);
+  return shade > 0 ? <AbsoluteFill style={{ background: '#000', opacity: shade }} /> : null;
+};
+
 /**
  * Renders any RenderSpec (its input props): the scenes in order (a later
  * scene above an earlier one, so cross-fades lie on top), the grade, the
- * captions and the grain, in the style pack's fonts (loaded first; a family
- * that cannot be had cancels the render). Silent: audio is mixed and muxed
- * afterwards.
+ * captions, the grain and the spec's own boundary fades, in the style pack's
+ * fonts (loaded first; a family that cannot be had cancels the render).
+ * Silent: audio is mixed and muxed afterwards.
  */
 export const Episode: FC<RenderSpec> = (spec) => {
   useStyleFonts(spec.style);
@@ -68,6 +82,7 @@ export const Episode: FC<RenderSpec> = (spec) => {
         <Grade />
         {spec.captions && <CaptionLayer captions={spec.captions} />}
         <Grain />
+        <Boundary spec={spec} />
       </AbsoluteFill>
     </ThemeProvider>
   );

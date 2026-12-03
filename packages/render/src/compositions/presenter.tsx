@@ -1,0 +1,340 @@
+import {
+  decodeMouthLevels,
+  type PresenterMascotFiles,
+  type PresenterPlacement,
+  type PresenterPose,
+  type PresenterSting,
+  type RenderPresenterParams,
+} from '@docengine/core';
+import { createElement, type CSSProperties, type FC, Fragment, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { LowerThird } from './lower-third.tsx';
+import {
+  buildMascotRig,
+  type FaceLayer,
+  mascotBox,
+  type MascotRig,
+  presenterFrame,
+  presenterTimeline,
+  type PresenterTimeline,
+  rigTransforms,
+  type SvgElement,
+  type SvgNode,
+} from './mascot-rig.ts';
+import { assetSrc, clamp, useSceneFrames, useTheme } from './theme.tsx';
+import { msToFrame } from './timing.ts';
+
+/**
+ * The presenter (§7.6 of the anthology design): the channel's mascot in
+ * front of an illustrated backdrop, drawn only from its canonical vector set
+ * (SW-006) through the rig (mascot-rig.ts), with the brand lower third and
+ * the logo sting on the side the presenter leaves free.
+ *
+ * The SVG files are fetched as text and parsed once per tab; each frame draws
+ * the current pose (two during a 6-frame dissolve) as inline SVG with the
+ * rig's transforms on the moving groups, the current face (two during a
+ * 4-frame cross-fade) in place of the pose's own #face, and the talking mouth
+ * in place of the face's #mouth while the narration speaks. Two layers are
+ * dissolved exactly: the outgoing at 1 − w, the incoming at w added on top in
+ * an isolated group, so nothing behind them shows through mid-dissolve.
+ */
+
+const LOAD_TIMEOUT_MS = 120_000;
+
+// ── Loading the vector set ───────────────────────────────────────────────────
+
+const pathOf = (ref: string) => ref.replace(/[?#].*$/, '');
+
+/** One file of the set as text. Anything but an .svg is refused before it is fetched: the rig never touches a raster. */
+const fetchSvg = async (ref: string, what: string): Promise<string> => {
+  if (!/\.svg$/i.test(pathOf(ref))) throw new Error(`${what} ("${ref}") is not an SVG file: the presenter draws the mascot only from its vector set`);
+  const res = await fetch(assetSrc(ref));
+  if (!res.ok) throw new Error(`Could not load ${what} ("${ref}"): HTTP ${res.status}`);
+  return res.text();
+};
+
+const fetchEach = async <K extends string>(refs: Record<K, string>, what: (k: K) => string): Promise<Record<K, string>> => {
+  const entries = await Promise.all((Object.entries(refs) as [K, string][]).map(async ([k, ref]) => [k, await fetchSvg(ref, what(k))] as const));
+  return Object.fromEntries(entries) as Record<K, string>;
+};
+
+const rigs = new Map<string, Promise<MascotRig>>();
+
+/** The vector set fetched, parsed and checked once per tab (presenter scenes with the same files share it). */
+export const loadMascotRig = (files: PresenterMascotFiles): Promise<MascotRig> => {
+  const key = JSON.stringify(files);
+  let p = rigs.get(key);
+  if (!p) {
+    p = (async () => {
+      const [master, heads, poses, mouths] = await Promise.all([
+        fetchSvg(files.master, 'The mascot master'),
+        fetchEach(files.heads, (e) => `The head "${e}"`),
+        fetchEach(files.poses, (pose) => `The pose "${pose}"`),
+        fetchEach(files.mouths, (m) => `The mouth "${m}"`),
+      ]);
+      return buildMascotRig({ master, heads, poses, mouths });
+    })();
+    p.catch(() => rigs.delete(key));
+    rigs.set(key, p);
+  }
+  return p;
+};
+
+/** The rig, holding the frame (delayRender) until it is loaded and drawn; a bad file fails the render. */
+const useMascotRig = (files: PresenterMascotFiles): MascotRig | null => {
+  const key = JSON.stringify(files);
+  const [handle] = useState(() => delayRender('Loading the mascot vector set', { timeoutInMilliseconds: LOAD_TIMEOUT_MS }));
+  const [rig, setRig] = useState<MascotRig | null>(null);
+  const released = useRef(false);
+  const release = useCallback(() => {
+    if (released.current) return;
+    released.current = true;
+    continueRender(handle);
+  }, [handle]);
+  useEffect(() => {
+    let alive = true;
+    loadMascotRig(JSON.parse(key) as PresenterMascotFiles).then(
+      (r) => alive && setRig(r),
+      (err: unknown) => cancelRender(err instanceof Error ? err : new Error(String(err))),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  useLayoutEffect(() => {
+    if (rig) release();
+  }, [rig, release]);
+  useEffect(() => release, [release]);
+  return rig;
+};
+
+// ── Drawing a parsed SVG tree ────────────────────────────────────────────────
+
+const RENAMED: Record<string, string> = { 'xlink:href': 'href', 'xml:space': 'xmlSpace', class: 'className' };
+const DROPPED = new Set(['xmlns', 'xmlns:xlink', 'version']);
+const SKIPPED = new Set(['title', 'desc', 'metadata']);
+
+/** An SVG attribute's React prop name (stroke-width → strokeWidth). */
+const propName = (k: string) => RENAMED[k] ?? (/^(data|aria)-/.test(k) ? k : k.replace(/[-:]([a-z])/g, (_, c: string) => c.toUpperCase()));
+
+/** An element's attributes as React props, its id and its references moved into the drawing's namespace (inline SVGs share one id space). */
+const svgProps = (attrs: Record<string, string>, ns: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (DROPPED.has(k)) continue;
+    let value = v;
+    if (k === 'id') value = ns + v;
+    else if ((k === 'href' || k === 'xlink:href') && v.startsWith('#')) value = `#${ns}${v.slice(1)}`;
+    else if (v.includes('url(')) value = v.replace(/url\(\s*#([^)\s]+)\s*\)/g, (_, id: string) => `url(#${ns}${id})`);
+    out[propName(k)] = value;
+  }
+  return out;
+};
+
+interface DrawContext {
+  ns: string;
+  /** The rig's transform for a moving group, by its id in the file. */
+  transforms?: Partial<Record<string, string>>;
+  /** Drawn in place of the element with id "face". */
+  face?: ReactNode;
+  /** Drawn in place of the element with id "mouth". */
+  mouth?: SvgElement | null;
+}
+
+const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode => {
+  if ('comment' in node) return null;
+  if ('text' in node) return node.text;
+  if (SKIPPED.has(node.tag)) return null;
+  const id = node.attrs.id;
+  if (id === 'face' && c.face !== undefined) return <Fragment key={key}>{c.face}</Fragment>;
+  if (id === 'mouth' && c.mouth) return draw(c.mouth, { ...c, mouth: null }, key);
+  const props: Record<string, unknown> = svgProps(node.attrs, c.ns);
+  const transform = id ? c.transforms?.[id] : undefined;
+  // A moving group carries no transform of its own (buildMascotRig refuses one), so the rig's replaces nothing.
+  if (transform) props.transform = transform;
+  props.key = key;
+  return createElement(node.tag, props, ...node.children.map((child, i) => draw(child, c, i)));
+};
+
+/** Two layers dissolved exactly: the outgoing at its opacity, the incoming added on top (plus-lighter) inside an isolated group. */
+const ADDED: CSSProperties = { mixBlendMode: 'plus-lighter' };
+
+/** The face layers: the expression's #face with the talking mouth in place of its own while the narration speaks. */
+const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string): ReactNode => {
+  const one = (f: FaceLayer, key: string) => {
+    const mouth = f.mouth && f.expression !== 'neutral' ? rig.mouths[f.expression][f.mouth].group : null;
+    return draw(rig.faces[f.expression].group, { ns, mouth }, key);
+  };
+  if (faces.length === 1) return one(faces[0]!, 'face');
+  return (
+    <g style={{ isolation: 'isolate' }}>
+      <g opacity={faces[0]!.opacity}>{one(faces[0]!, 'face-out')}</g>
+      <g opacity={faces[1]!.opacity} style={ADDED}>
+        {one(faces[1]!, 'face-in')}
+      </g>
+    </g>
+  );
+};
+
+// ── The mascot ───────────────────────────────────────────────────────────────
+
+type Box = ReturnType<typeof mascotBox>;
+
+const PoseDrawing: FC<{ rig: MascotRig; pose: PresenterPose; transforms: Record<string, string>; faces: readonly FaceLayer[]; ns: string; box: Box; style: CSSProperties }> = ({
+  rig,
+  pose,
+  transforms,
+  faces,
+  ns,
+  box,
+  style,
+}) => {
+  const root = rig.poses[pose];
+  const faceNs = `${ns}f-`;
+  return (
+    <svg
+      viewBox={root.attrs.viewBox}
+      width={box.width}
+      height={box.height}
+      style={{ position: 'absolute', left: box.left, top: box.top, overflow: 'visible', ...style }}
+    >
+      <defs>{rig.faceDefs.map((def, i) => draw(def, { ns: faceNs }, i))}</defs>
+      {root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs) }, i))}
+    </svg>
+  );
+};
+
+const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string }> = ({ rig, tl, frame, box, ns }) => {
+  const shown = presenterFrame(tl, frame);
+  const t = frame / tl.fps;
+  return (
+    <AbsoluteFill style={{ isolation: 'isolate' }}>
+      {shown.poses.map((p, i) => (
+        <PoseDrawing
+          key={p.pose}
+          rig={rig}
+          pose={p.pose}
+          transforms={rigTransforms(rig.pivots, p.pose, shown.motion, t)}
+          faces={shown.faces}
+          ns={`${ns}${p.pose}-`}
+          box={box}
+          style={i === 0 ? { opacity: p.opacity } : { opacity: p.opacity, ...ADDED }}
+        />
+      ))}
+    </AbsoluteFill>
+  );
+};
+
+// ── Backdrop, sting, layout ──────────────────────────────────────────────────
+
+const Backdrop: FC<{ image: string; darken: number; blurPx: number }> = ({ image, darken, blurPx }) => {
+  const { width, height, u } = useTheme();
+  const blur = blurPx * u;
+  // Blur fades the picture's own edges: draw it larger than the frame so they fall outside.
+  const pad = Math.ceil(blur * 3);
+  return (
+    <AbsoluteFill style={{ overflow: 'hidden', background: '#000' }}>
+      <Img
+        src={assetSrc(image)}
+        style={{ position: 'absolute', left: -pad, top: -pad, width: width + 2 * pad, height: height + 2 * pad, objectFit: 'cover', filter: blur > 0 ? `blur(${blur.toFixed(2)}px)` : undefined }}
+      />
+      {darken > 0 && <AbsoluteFill style={{ background: `rgba(0,0,0,${darken})` }} />}
+    </AbsoluteFill>
+  );
+};
+
+/** The figure's horizontal extent on the master canvas (arms and props included), for the free side's width. */
+const FIGURE_X = [130, 870] as const;
+
+/** The side the lower third and the sting take: away from the presenter (a centred presenter leaves the lower third the left, the sting the right). */
+const freeSide = (placement: PresenterPlacement, what: 'lowerThird' | 'sting'): 'left' | 'right' =>
+  placement === 'left' ? 'right' : placement === 'right' ? 'left' : what === 'lowerThird' ? 'left' : 'right';
+
+/** The width (px) between the frame's edge on `side` and the figure, less a margin. */
+const freeWidth = (box: Box, frameWidth: number, side: 'left' | 'right', margin: number) =>
+  Math.max(0, side === 'right' ? frameWidth - (box.left + FIGURE_X[1] * box.unit) - margin : box.left + FIGURE_X[0] * box.unit - margin);
+
+/** The logo sting's timing (frames). */
+export const STING = {
+  /** logo-in: lands from this frame (after the boundary's fade in), springing to size. */
+  landFrom: 5,
+  /** logo-out: holds until this frame, then leaves over leaveFrames. */
+  holdUntil: 12,
+  leaveFrames: 10,
+} as const;
+
+const Sting: FC<{ kind: PresenterSting; logo: string; side: 'left' | 'right'; box: Box }> = ({ kind, logo, side, box }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const { width, height, u } = useTheme();
+  const margin = 56 * u;
+  const w = Math.min(width * 0.46, freeWidth(box, width, side, margin) - margin);
+  if (w <= 0) return null;
+  let scale = 1;
+  let opacity = 1;
+  let lift = 0;
+  let turn = 0;
+  if (kind === 'logo-in') {
+    const s = spring({ frame: frame - STING.landFrom, fps, config: { damping: 11, mass: 0.6, stiffness: 140 } });
+    scale = 0.55 + 0.45 * s;
+    turn = -7 * (1 - s);
+    lift = 36 * u * (1 - s);
+    opacity = interpolate(frame, [STING.landFrom, STING.landFrom + 5], [0, 1], clamp);
+  } else {
+    const k = interpolate(frame, [STING.holdUntil, STING.holdUntil + STING.leaveFrames], [0, 1], clamp);
+    scale = 1 - 0.18 * k * k;
+    opacity = 1 - k;
+    lift = -24 * u * k * k;
+  }
+  if (opacity <= 0) return null;
+  const left = side === 'right' ? width - margin - w : margin;
+  return (
+    <Img
+      src={assetSrc(logo)}
+      style={{
+        position: 'absolute',
+        left,
+        top: height * 0.1,
+        width: w,
+        height: height * 0.52,
+        objectFit: 'contain',
+        opacity,
+        transform: `translateY(${lift.toFixed(2)}px) rotate(${turn.toFixed(3)}deg) scale(${scale.toFixed(4)})`,
+      }}
+    />
+  );
+};
+
+/** A stable id prefix for this scene's inline SVG (React ids carry characters an SVG reference would have to escape). */
+const useNamespace = () => `m${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
+
+export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const frames = useSceneFrames();
+  const { width, height, u } = useTheme();
+  const rig = useMascotRig(params.mascot);
+  const ns = useNamespace();
+  const levels = useMemo(() => decodeMouthLevels(params.mouth.levels), [params.mouth.levels]);
+  const tl = useMemo(() => presenterTimeline(params.track, levels, frames, fps), [params.track, levels, frames, fps]);
+  const box = mascotBox(width, height, params.placement, params.scale);
+  const lt = params.lowerThird;
+  const ltSide = freeSide(params.placement, 'lowerThird');
+  return (
+    <AbsoluteFill>
+      <Backdrop image={params.backdrop.image} darken={params.backdrop.darken} blurPx={params.backdrop.blurPx} />
+      {rig && <Mascot rig={rig} tl={tl} frame={frame} box={box} ns={ns} />}
+      {params.sting && params.logo && <Sting kind={params.sting} logo={params.logo} side={freeSide(params.placement, 'sting')} box={box} />}
+      {lt && (
+        <LowerThird
+          kicker={lt.kicker}
+          title={lt.title}
+          inFrame={msToFrame(lt.fromMs, fps)}
+          outFrame={msToFrame(lt.toMs, fps)}
+          side={ltSide}
+          maxWidth={Math.max(width * 0.3, freeWidth(box, width, ltSide, 40 * u))}
+        />
+      )}
+    </AbsoluteFill>
+  );
+};
