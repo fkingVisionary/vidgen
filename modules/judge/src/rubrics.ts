@@ -1,4 +1,4 @@
-import { Rubric, parseScriptStyle, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type RubricCriterion } from '@docengine/core';
+import { Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -101,6 +101,66 @@ export const BASE_RUBRICS: Readonly<Record<JudgeGate, Rubric>> = {
   },
 };
 
+const minutes = (m: MinuteRange) => `${m.min}–${m.max} minutes`;
+
+/**
+ * The rubrics of one story of an anthology (a STORY project of an ANTHOLOGY
+ * format): the single film's criteria that assume one long film with one
+ * central question (one film, the central question, following the money,
+ * carrying a long documentary) give way to a story's — a hook; a beginning,
+ * a development, an escalation and a payoff; evidence-led; the story's own
+ * length without padding. The other criteria are the single film's. The gates
+ * after the script (narration, storyboard, render) judge a story as they
+ * judge a film. `length` is the story's (the format's minutes per story).
+ */
+export function anthologyStoryRubrics(length: MinuteRange): Readonly<Partial<Record<JudgeGate, Rubric>>> {
+  const base = BASE_RUBRICS;
+  const keep = (gate: JudgeGate, id: string) => base[gate].criteria.find((x) => x.id === id)!;
+  const hook = c('story-hook', 'Hook', 'Does the story open on something a viewer feels at once (the most surprising true thing, the stakes or the question), set up so the payoff answers it?', 2, 6);
+  const arc = c('story-arc', 'Beginning to payoff', 'Does the story have a beginning (the hook and the setup), a development, an escalation and a payoff that resolves it, rather than a list of facts?', 2, 6);
+  const led = c('evidence-led', 'Evidence-led', 'Does every factual beat rest on the evidence (interpretations attributed, fictional devices labelled and never touching real people), with nothing invented to make it more dramatic?', 3, 7);
+  const fits = c('story-length', 'Length without padding', `Can the story hold ${minutes(length)} on its own evidence and turns, without padding or repetition?`, 1, 5);
+  return {
+    RESEARCH: {
+      ...base.RESEARCH,
+      version: 'anthology-research.1',
+      criteria: [
+        c('evidence-depth', 'Evidence depth', `Is there enough verified, high-tier evidence (primary, academic, archival) to tell this story for ${minutes(length)} without guessing?`, 2, 6),
+        keep('RESEARCH', 'claims-separated'),
+        keep('RESEARCH', 'open-questions'),
+        c('coherence', 'Coherence', 'Do the timeline, the figures and the claims agree with each other (no unresolved coherence issue)?', 1, 6),
+      ],
+    },
+    STORY_SELECTION: {
+      ...base.STORY_SELECTION,
+      version: 'anthology-story-selection.1',
+      artifact: 'The story pack open for selection: the proposed selection of story units, its premise and the question the story raises, and the mining quality report.',
+      criteria: [
+        c('one-story', 'One story', 'Do the selected units make one story with a hook, a development, an escalation and a payoff, rather than a list of anecdotes?', 2, 6),
+        keep('STORY_SELECTION', 'human-stakes'),
+        keep('STORY_SELECTION', 'evidence-fit'),
+        keep('STORY_SELECTION', 'variety'),
+      ],
+    },
+    STORY: { ...base.STORY, version: 'anthology-story.1', artifact: 'The story architecture under review: the question the story raises, its sequences and beats with their evidence, and its quality report.', criteria: [hook, arc, led, fits] },
+    SCRIPT: {
+      ...base.SCRIPT,
+      version: 'anthology-script.1',
+      criteria: [
+        ...base.SCRIPT.criteria.filter((x) => !['clarity', 'ending'].includes(x.id)),
+        c('clarity', 'Clarity', 'Can a listener follow the people, the places, the dates and the figures without seeing the screen?', 1, 6),
+        c('payoff', 'Payoff', 'Does the story end on its payoff, the hook answered and the escalation resolved, without a summary or a tease?', 1, 5),
+      ],
+    },
+  };
+}
+
+/** The base rubric of a gate for a production's format: an anthology's story is judged as a story, everything else as a single film. */
+export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null): Rubric {
+  if (format?.key === 'ANTHOLOGY' && format.stories) return anthologyStoryRubrics(format.stories.minutesEach)[gate] ?? BASE_RUBRICS[gate];
+  return BASE_RUBRICS[gate];
+}
+
 /** The guide rule areas each gate is judged against (every gate: 'other'). */
 const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
   RESEARCH: ['other'],
@@ -113,12 +173,14 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
 };
 
 /**
- * The rubric a gate is judged with: its base rubric, plus one criterion per
- * rule of the channel's guide in an area the gate governs (weight 1, pass at
- * 6). The version names the guide version too ("script.1+guide.3").
+ * The rubric a gate is judged with: its base rubric for the production's
+ * format (baseRubricFor: a single film's, or a story's of an anthology), plus
+ * one criterion per rule of the channel's guide in an area the gate governs
+ * (weight 1, pass at 6). The version names the guide version too
+ * ("script.1+guide.3").
  */
-export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null): Rubric {
-  const base = BASE_RUBRICS[gate];
+export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null): Rubric {
+  const base = baseRubricFor(gate, format);
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));
