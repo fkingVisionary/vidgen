@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EPISODE_JOB_TYPES } from './contracts/episode.ts';
 import { JOB_TYPES, PROJECT_STATUSES, type ProjectStatus } from './enums.ts';
 import {
   ARTIFACT_SIDE_JOBS,
@@ -129,7 +130,7 @@ describe('pipeline definition', () => {
   });
 
   it('renders an animation as a side job its approved storyboard allows, whatever the status (even FAILED), never moving the project', () => {
-    expect(ARTIFACT_SIDE_JOBS).toEqual(['ANIMATION_RENDER']);
+    expect(ARTIFACT_SIDE_JOBS).toContain('ANIMATION_RENDER');
     expect(isSideJob('ANIMATION_RENDER')).toBe(true);
     expect(() => jobPhase('ANIMATION_RENDER')).toThrow(/side job/);
     for (const s of PROJECT_STATUSES) {
@@ -137,6 +138,19 @@ describe('pipeline definition', () => {
       // The status alone cannot say: the dashboard's side jobs never list it.
       expect(getAvailableActions(s).sideJobs).not.toContain('ANIMATION_RENDER');
       expect(getAvailableActions(s).runnableJobs).not.toContain('ANIMATION_RENDER');
+    }
+  });
+
+  it("runs an anthology episode's jobs as artifact side jobs: allowed in any status of its frame project, never moving it", () => {
+    expect(ARTIFACT_SIDE_JOBS).toEqual(['ANIMATION_RENDER', ...EPISODE_JOB_TYPES]);
+    for (const type of EPISODE_JOB_TYPES) {
+      expect(isSideJob(type), type).toBe(true);
+      expect(() => jobPhase(type)).toThrow(/side job/);
+      for (const s of PROJECT_STATUSES) {
+        expect(resolveEnqueue(s, type), `${s} ${type}`).toEqual({ ok: true, enterStatus: null });
+        expect(getAvailableActions(s).sideJobs).not.toContain(type);
+        expect(getAvailableActions(s).runnableJobs).not.toContain(type);
+      }
     }
   });
 });

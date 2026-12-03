@@ -19,7 +19,11 @@ const SINGLE_FILM_WORDING = /one documentary with a single central question|one 
 
 describe('a single film is judged exactly as before profiles', () => {
   it('keeps the base rubrics word for word', () => {
-    expect(JSON.parse(JSON.stringify(BASE_RUBRICS))).toEqual(snapshot.baseRubrics);
+    const before = snapshot.baseRubrics as Record<string, unknown>;
+    const now = JSON.parse(JSON.stringify(BASE_RUBRICS)) as Record<string, unknown>;
+    expect(Object.fromEntries(Object.keys(before).map((gate) => [gate, now[gate]]))).toEqual(before);
+    // The only gates added since are an anthology episode's, at which no film is ever judged.
+    expect(Object.keys(now).filter((gate) => !(gate in before))).toEqual(['COMMISSION', 'EPISODE', 'EPISODE_FINAL']);
   });
 
   it('gives the same rubric with no format or the single-film format', () => {
