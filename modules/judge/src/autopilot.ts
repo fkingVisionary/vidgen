@@ -3,6 +3,7 @@ import {
   STAGE_LABELS,
   STATUS_DEFINITIONS,
   TransitionError,
+  packSelectionLimits,
   selectionProblem,
   type ApprovalGate,
   type AutonomyLevel,
@@ -357,8 +358,10 @@ export class Autopilot {
     const { projects, db } = this.deps;
     const { project } = ctx;
     if (gate === 'STORY_SELECTION') {
+      // Counted again (a person may have changed the selection since it was judged), against the limits the pack was mined with.
+      const pack = await db.storyPack.findUnique({ where: { id: artifact.id }, select: { stats: true } });
       const count = await db.storyCandidate.count({ where: { packId: artifact.id, selected: true, status: { not: 'REJECTED' } } });
-      const problem = selectionProblem(count);
+      const problem = selectionProblem(count, packSelectionLimits(pack?.stats));
       if (problem) throw new DomainError(problem, 409, 'CONFLICT');
       await this.budget(ctx, 'STORY_ARCHITECTURE', await stepEstimateUsd(db, project.id, 'STORY_ARCHITECTURE'), 'the story architecture');
       await projects.enqueueJob(project.id, { type: 'STORY_ARCHITECTURE', input: {} }, AUTOPILOT_ACTOR);

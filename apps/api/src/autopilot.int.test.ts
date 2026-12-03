@@ -1,5 +1,5 @@
-import { HISTORY_ECONOMICS_CHANNEL, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
-import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { HISTORY_ECONOMICS_CHANNEL, historyEconomicsGuide, packSelectionLimits, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
+import { createChannel, seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, MockStorageProvider, MockVoiceProvider, ProviderError, createProviders, type NarrationRequest, type NarrationResult } from '@docengine/providers';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { truncateAll } from '@docengine/database/testing';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -272,5 +273,36 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect((await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().autopilot.state).toBe('OFF');
     const channels = (await s.call('GET', '/api/channels')).json<{ slug: string; autonomyLevel: string }[]>();
     expect(channels.find((ch) => ch.slug === HISTORY_ECONOMICS_CHANNEL.slug)!.autonomyLevel).toBe('L0');
+  });
+
+  it("approves a short story's selection by its pack's own limits: three units of a 4–7 minute Say What? story go on to the architecture", { timeout: 120_000 }, async () => {
+    const s = await start();
+    const channel = await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: { ...historyEconomicsGuide(new Date().toISOString()), profile: SAY_WHAT_PROFILE_V1 } }, 'test');
+    const p = await s.c.projects.createProject(tulipInput, 'test');
+    const id = p.id;
+    await db.project.update({ where: { id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
+    await seedFakeDossier(db, id);
+    await setProjectChannel(db, id, channel.channelId);
+
+    // At L0 the person mines; the pack is sized for one anthology story: 2–5 units are told.
+    await s.c.projects.enqueueJob(id, { type: 'STORY_MINING' }, 'editor');
+    await drive(s.c);
+    expect(await status(id)).toBe('STORY_SELECTION');
+    const pack = await db.storyPack.findFirstOrThrow({ where: { projectId: id }, orderBy: { version: 'desc' } });
+    expect(packSelectionLimits(pack.stats)).toEqual({ min: 2, max: 5 });
+    // They narrow the selection to three units: enough for the pack, under a full film's five.
+    const selected = await db.storyCandidate.findMany({ where: { packId: pack.id, selected: true }, orderBy: { candidateKey: 'asc' } });
+    expect(selected.length).toBeGreaterThan(3);
+    for (const c of selected.slice(3)) await s.c.projects.editStoryCandidate(c.id, { selected: false }, 'editor');
+
+    // At L1 the Judge passes the selection and the autopilot approves it: the architecture is asked for.
+    expect((await s.call('PUT', '/api/channels/say-what/autonomy', { level: 'L1' })).statusCode).toBe(200);
+    await s.c.autopilot.advance(id);
+    await s.c.autopilot.settled();
+    expect((await db.judgement.findFirstOrThrow({ where: { projectId: id, gate: 'STORY_SELECTION' } })).verdict).toBe('PASS');
+    const log = await actions(id);
+    expect(log.filter((a) => a.action === 'ESCALATED')).toEqual([]);
+    expect(log).toContainEqual(expect.objectContaining({ action: 'APPROVED', gate: 'STORY_SELECTION' }));
+    expect(await db.job.count({ where: { projectId: id, type: 'STORY_ARCHITECTURE', status: 'QUEUED' } })).toBe(1);
   });
 });
