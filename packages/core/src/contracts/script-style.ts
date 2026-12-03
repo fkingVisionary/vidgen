@@ -28,7 +28,10 @@ export interface ScriptStyleProfile {
   label: string;
   /** One line for the channel page. */
   summary: string;
-  /** What the pictures are: a filmed/painted documentary, or a cut-out cartoon stage. */
+  /**
+   * What this style writes for: a filmed/painted documentary, or a cut-out cartoon stage. Descriptive only (nothing
+   * branches on it): what a channel's pictures are is its profile's visual.medium, which the picture prompts name.
+   */
   medium: 'film' | 'cartoon';
   /** Script warnings this style does not raise (they would fight the format). Never a blocking kind. */
   relaxedFindings: readonly string[];

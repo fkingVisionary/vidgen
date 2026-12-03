@@ -1,21 +1,32 @@
 import { z } from 'zod';
 import { DEFAULT_MASTER_LANGUAGE, LANGUAGE_CODES } from '../languages.ts';
+import { RenderStylePack } from './render-spec.ts';
 import { IDEA_SCORE_WEIGHTS } from './studio.ts';
 
 /**
  * Channel profiles (Stage 2A of the multi-channel foundation): what makes one
  * channel's videos its own — identity and audience, formats and commissioning,
- * narrative, voice, visual style, brand assets, thumbnails, production limits,
- * quality notes and publishing — as one validated document stored with every
- * style guide version. It is versioned with the guide, so a production pinned
- * to a guide version keeps that version's profile until someone moves it on.
+ * narrative, voice, visual style, brand assets, thumbnails, production limits
+ * and publishing — as one validated document stored with every style guide
+ * version. It is versioned with the guide, so a production pinned to a guide
+ * version keeps that version's profile until someone moves it on.
  *
- * Every field has a default, and the defaults are the History & Economics
- * channel as the pipeline makes it today: ChannelProfile.parse({}) is that
- * channel, and a guide version stored before profiles existed reads as it.
+ * Reading and writing differ on purpose. Reading (ChannelProfile): every
+ * field has a default, and the defaults are the History & Economics channel
+ * as the pipeline made it before profiles, so a guide version stored before
+ * profiles ('{}') and a project in no channel read exactly as before.
+ * Writing a new channel or a new profile (NewChannelProfile): the creative
+ * fields have no default and must be stated, so a new channel never inherits
+ * History & Economics' identity, look or wording without anyone saying so.
  * Where a default restates a value the code already used (the idea score
- * weights, the research focus areas, the thumbnail colours, the publishing
- * settings), that code reads it from here, so the two cannot drift apart.
+ * weights and questions, the research focus areas, the thumbnail colours,
+ * the publishing settings), that code reads it from here, so the two cannot
+ * drift apart.
+ *
+ * Writing rules and quality standards are not here: they are the guide's
+ * rules (each with an area, a source and the review note it came from) and
+ * the Judge's rubrics. A section is added when something reads it; removing
+ * one later would make every stored version that has it fail to parse.
  *
  * Sections are strict: a misspelt field is an error, never a silent default.
  */
@@ -43,7 +54,7 @@ export const ChannelIdentity = z.strictObject({
   promise: Text(300).nullable().default(null),
   /** Who the videos are for (null: the niche says it). */
   audience: Text(600).nullable().default(null),
-  /** The language the channel's videos are written in. */
+  /** The language the channel's videos are written, narrated and published in. */
   language: z.enum(LANGUAGE_CODES).default(DEFAULT_MASTER_LANGUAGE),
   /** A few words each ("curious", "occasionally cheeky"); none: the script style's voice alone. */
   personality: z.array(Text(80)).max(12).default([]),
@@ -58,9 +69,25 @@ export type FormatKey = (typeof FORMAT_KEYS)[number];
 
 /** The parts a video is built from; a single film today is one STORY part (its sequences come from the architecture). */
 export const FORMAT_PARTS = ['COLD_OPEN', 'INTRO', 'STORY', 'TRANSITION', 'CONCLUSION'] as const;
-export type FormatPart = (typeof FORMAT_PARTS)[number];
+export type FormatPartKey = (typeof FORMAT_PARTS)[number];
 
 const MinuteRange = z.strictObject({ min: z.number().positive().max(240), max: z.number().positive().max(240) }).refine((r) => r.min <= r.max, { message: 'min is above max', path: ['max'] });
+export type MinuteRange = z.infer<typeof MinuteRange>;
+const SecondRange = z.strictObject({ min: z.number().int().positive().max(900), max: z.number().int().positive().max(900) }).refine((r) => r.min <= r.max, { message: 'min is above max', path: ['max'] });
+
+/**
+ * One part of a format and how long it runs (each time it occurs: a
+ * transition runs between every two stories). A STORY part's length is the
+ * format's (a single film's total, an anthology's minutes per story), so its
+ * seconds are null; every other part states its own.
+ */
+export const FormatPart = z
+  .strictObject({ part: z.enum(FORMAT_PARTS), seconds: SecondRange.nullable() })
+  .superRefine((p, ctx) => {
+    if (p.part === 'STORY' && p.seconds !== null) ctx.addIssue({ code: 'custom', message: "a STORY part's length is the format's: seconds must be null", path: ['seconds'] });
+    if (p.part !== 'STORY' && p.seconds === null) ctx.addIssue({ code: 'custom', message: `the ${p.part} part needs its length in seconds`, path: ['seconds'] });
+  });
+export type FormatPart = z.infer<typeof FormatPart>;
 
 /** How many stories an anthology tells and how long each runs. */
 const StoryCount = z
@@ -78,17 +105,20 @@ export const ChannelFormat = z
     label: Text(60),
     totalMinutes: MinuteRange,
     stories: StoryCount.nullable(),
-    parts: z.array(z.enum(FORMAT_PARTS)).min(1).refine(unique, 'parts repeat'),
+    parts: z.array(FormatPart).min(1),
   })
   .superRefine((f, ctx) => {
     if (f.key === 'SINGLE_FILM' && f.stories !== null) ctx.addIssue({ code: 'custom', message: 'a single film tells one story: stories must be null', path: ['stories'] });
     if (f.key === 'ANTHOLOGY' && f.stories === null) ctx.addIssue({ code: 'custom', message: 'an anthology needs its story count and length', path: ['stories'] });
-    if (!f.parts.includes('STORY')) ctx.addIssue({ code: 'custom', message: 'every format has a STORY part', path: ['parts'] });
+    if (!unique(f.parts.map((p) => p.part))) ctx.addIssue({ code: 'custom', message: 'parts repeat', path: ['parts'] });
+    if (!f.parts.some((p) => p.part === 'STORY')) ctx.addIssue({ code: 'custom', message: 'every format has a STORY part', path: ['parts'] });
     if (f.key !== 'ANTHOLOGY' || !f.stories) return;
+    // The parts around the stories: a transition between every two stories, every other part once.
+    const around = (stories: number, end: 'min' | 'max') => f.parts.reduce((s, p) => s + (p.seconds ? p.seconds[end] * (p.part === 'TRANSITION' ? stories - 1 : 1) : 0), 0) / 60;
     // The fewest, shortest stories must fit in the longest episode, or the format can never be made without cutting.
-    if (f.stories.min * f.stories.minutesEach.min > f.totalMinutes.max) ctx.addIssue({ code: 'custom', message: 'the fewest, shortest stories already run past the longest episode', path: ['stories'] });
+    if (f.stories.min * f.stories.minutesEach.min + around(f.stories.min, 'min') > f.totalMinutes.max) ctx.addIssue({ code: 'custom', message: 'the fewest, shortest stories already run past the longest episode', path: ['stories'] });
     // The most, longest stories must be able to fill the shortest episode, or it can only be reached by padding.
-    if (f.stories.max * f.stories.minutesEach.max < f.totalMinutes.min) ctx.addIssue({ code: 'custom', message: 'even the most, longest stories cannot fill the shortest episode', path: ['stories'] });
+    if (f.stories.max * f.stories.minutesEach.max + around(f.stories.max, 'max') < f.totalMinutes.min) ctx.addIssue({ code: 'custom', message: 'even the most, longest stories cannot fill the shortest episode', path: ['stories'] });
   });
 export type ChannelFormat = z.infer<typeof ChannelFormat>;
 
@@ -97,39 +127,47 @@ export const CommissioningCriterion = z.strictObject({
   key: Key,
   label: Text(60),
   weight: z.number().positive().max(1),
-  /** The question the score answers. */
+  /** The question the score answers, as the Ideas agent is asked it (criterionLine). */
   guidance: Text(400),
 });
 export type CommissioningCriterion = z.infer<typeof CommissioningCriterion>;
 
-const SINGLE_FILM: z.input<typeof ChannelFormat> = { key: 'SINGLE_FILM', label: 'Single film', totalMinutes: { min: 8, max: 15 }, stories: null, parts: ['STORY'] };
+/** A criterion as the Ideas agent's prompt lists it, under SCORE HONESTLY. */
+export const criterionLine = (c: Pick<CommissioningCriterion, 'key' | 'guidance'>): string => `- ${c.key}: ${c.guidance}`;
 
-/** Today's idea scoring (IDEA_SCORE_WEIGHTS and the IdeaScores questions), as criteria. */
+const SINGLE_FILM: z.input<typeof ChannelFormat> = { key: 'SINGLE_FILM', label: 'Single film', totalMinutes: { min: 8, max: 15 }, stories: null, parts: [{ part: 'STORY', seconds: null }] };
+
+/** Today's idea scoring: IDEA_SCORE_WEIGHTS, and the questions exactly as the Ideas agent's prompt asks them. */
 const IDEA_CRITERIA: z.input<typeof CommissioningCriterion>[] = [
-  { key: 'interest', label: 'Interest', weight: IDEA_SCORE_WEIGHTS.interest, guidance: "Would the channel's audience click and stay (hook, curiosity, stakes)?" },
-  { key: 'evidence', label: 'Evidence', weight: IDEA_SCORE_WEIGHTS.evidence, guidance: 'Is the history well enough documented to tell honestly at this length?' },
-  { key: 'fit', label: 'Fit', weight: IDEA_SCORE_WEIGHTS.fit, guidance: "Does it fit the channel's niche, style and format?" },
-  { key: 'novelty', label: 'Novelty', weight: IDEA_SCORE_WEIGHTS.novelty, guidance: "Is it fresh against the channel's own videos and the obvious takes on it?" },
+  { key: 'interest', label: 'Interest', weight: IDEA_SCORE_WEIGHTS.interest, guidance: "would this channel's audience click the title and thumbnail, and stay?" },
+  { key: 'evidence', label: 'Evidence', weight: IDEA_SCORE_WEIGHTS.evidence, guidance: 'is it documented well enough to tell at this length without guessing?' },
+  { key: 'fit', label: 'Fit', weight: IDEA_SCORE_WEIGHTS.fit, guidance: 'does it fit the niche, the script style and the rules?' },
+  { key: 'novelty', label: 'Novelty', weight: IDEA_SCORE_WEIGHTS.novelty, guidance: "is it fresh against the channel's history and the obvious takes?" },
 ];
 
+const Score = z.number().min(0).max(10);
+
 /**
- * How the channel commissions ideas: weighted criteria (weights sum to 1),
- * the score from which an idea is a strong candidate and the score from which
- * it is worth a further review (below it: rejected or archived), and the hard
- * failures that reject an idea whatever it scores.
+ * How the channel commissions ideas: weighted criteria (weights sum to 1);
+ * optionally the score from which an idea is a strong candidate and the
+ * score from which it is worth a further review (below it: rejected or
+ * archived), set together or not at all (none: a person decides every
+ * idea, as History & Economics does); and the hard failures that reject an
+ * idea whatever it scores.
  */
 export const CommissioningProfile = z
   .strictObject({
     criteria: z.array(CommissioningCriterion).min(1).max(12).prefault(IDEA_CRITERIA),
-    strongAt: z.number().min(0).max(10).default(8.5),
-    reviewAt: z.number().min(0).max(10).default(7.5),
+    strongAt: Score.nullable().default(null),
+    reviewAt: Score.nullable().default(null),
     hardFailures: z.array(Text(300)).max(20).default([]),
   })
   .superRefine((c, ctx) => {
     if (!unique(c.criteria.map((x) => x.key))) ctx.addIssue({ code: 'custom', message: 'criterion keys repeat', path: ['criteria'] });
     const sum = c.criteria.reduce((s, x) => s + x.weight, 0);
     if (Math.abs(sum - 1) > 0.001) ctx.addIssue({ code: 'custom', message: `criterion weights sum to ${Math.round(sum * 1000) / 1000}, not 1`, path: ['criteria'] });
-    if (c.reviewAt >= c.strongAt) ctx.addIssue({ code: 'custom', message: 'reviewAt must be below strongAt', path: ['reviewAt'] });
+    if ((c.strongAt === null) !== (c.reviewAt === null)) ctx.addIssue({ code: 'custom', message: 'strongAt and reviewAt are set together (or both null: a person decides every idea)', path: [c.strongAt === null ? 'strongAt' : 'reviewAt'] });
+    else if (c.strongAt !== null && c.reviewAt !== null && c.reviewAt >= c.strongAt) ctx.addIssue({ code: 'custom', message: 'reviewAt must be below strongAt', path: ['reviewAt'] });
   });
 export type CommissioningProfile = z.infer<typeof CommissioningProfile>;
 
@@ -154,7 +192,7 @@ export const ChannelEditorial = z
     /** The subjects the channel covers (none: its niche says it). */
     subjects: z.array(Text(80)).max(30).default([]),
     formats: z.array(ChannelFormat).min(1).max(FORMAT_KEYS.length).prefault([SINGLE_FILM]),
-    /** The format of a production that names none. */
+    /** The format a production is given when it is pinned to this version. */
     defaultFormat: z.enum(FORMAT_KEYS).default('SINGLE_FILM'),
     commissioning: CommissioningProfile.prefault({}),
     researchFocusAreas: z.array(Text(300)).min(1).max(30).default(RESEARCH_FOCUS_AREAS),
@@ -170,15 +208,16 @@ export type ChannelEditorial = z.infer<typeof ChannelEditorial>;
 export const ChannelNarrative = z.strictObject({
   /** The kind of film the writing stages are told they make. */
   framing: Text(80).default('historical documentary'),
-  /** Writing rules of the channel beyond its script style. */
-  rules: z.array(Text(400)).max(30).default([]),
 });
 export type ChannelNarrative = z.infer<typeof ChannelNarrative>;
 
+/**
+ * How the channel is narrated. Which voice narrates is not here: it is the
+ * channel's voice setting (channels.voice_profile_family_id, set with its
+ * autonomy level), a live studio setting the narration records per run.
+ */
 export const ChannelVoice = z.strictObject({
-  /** The narrator's saved voice profile family (null: the channel's voice setting, else each project's choice). */
-  familyId: z.uuid().nullable().default(null),
-  /** True: a production never narrates with a voice nobody chose for it. */
+  /** True: nothing is narrated for the channel until its voice setting names a voice (never a library default). */
   requireExplicit: z.boolean().default(false),
   /** How the narrator delivers (null: the script style's delivery). */
   delivery: Text(600).nullable().default(null),
@@ -197,8 +236,10 @@ export const ChannelVisual = z.strictObject({
   presence: z.enum(['every-scene', 'presenter-only', 'none']).default('every-scene'),
   /** Characters always wear the costume of their period. */
   periodCostume: z.boolean().default(true),
-  /** A visual profile preset for the channel's storyboards (null: each project's own choice). */
-  visualProfileKey: Key.nullable().default(null),
+  /** The visual style profile family (the storyboard library's) the channel's storyboards use (null: each project's own choice). */
+  visualProfileFamilyId: z.uuid().nullable().default(null),
+  /** The renderer's colours and fonts for the channel's videos (null: the cut-out cartoon render style). */
+  render: RenderStylePack.nullable().default(null),
 });
 export type ChannelVisual = z.infer<typeof ChannelVisual>;
 
@@ -207,10 +248,18 @@ export type ChannelVisual = z.infer<typeof ChannelVisual>;
 export const BrandColor = z.strictObject({ token: Key, hex: HexColor });
 export type BrandColor = z.infer<typeof BrandColor>;
 
-export const BrandFont = z.strictObject({ role: Key, family: Text(120), licence: Text(300) });
+/** A registered font: the family as CSS names it, the weights used, and the font file among the brand assets once it is stored. */
+export const BrandFont = z.strictObject({
+  role: Key,
+  family: Text(120),
+  weights: z.array(z.number().int().min(100).max(900).multipleOf(100)).min(1).max(9),
+  licence: Text(300),
+  /** The brand asset (by key) that is the font file (null: not stored yet). */
+  assetKey: Key.nullable().default(null),
+});
 export type BrandFont = z.infer<typeof BrandFont>;
 
-/** A brand asset (a logo, the mascot's master drawing, a template): a stored media asset once it has been made. */
+/** A brand asset (a logo, the mascot's master drawing, a font file: role "font", a template): a stored media asset of the channel once it has been made. */
 export const BrandAsset = z.strictObject({
   role: Key,
   key: Key,
@@ -230,27 +279,44 @@ export const ChannelBrand = z
   })
   .superRefine((b, ctx) => {
     if (!unique(b.colors.map((c) => c.token))) ctx.addIssue({ code: 'custom', message: 'colour tokens repeat', path: ['colors'] });
+    if (!unique(b.fonts.map((f) => f.role))) ctx.addIssue({ code: 'custom', message: 'font roles repeat', path: ['fonts'] });
     if (!unique(b.assets.map((a) => a.key))) ctx.addIssue({ code: 'custom', message: 'asset keys repeat', path: ['assets'] });
+    b.fonts.forEach((f, i) => {
+      if (f.assetKey !== null && !b.assets.some((a) => a.key === f.assetKey && a.role === 'font')) ctx.addIssue({ code: 'custom', message: `the font file "${f.assetKey}" is not a brand asset of role "font"`, path: ['fonts', i, 'assetKey'] });
+    });
   });
 export type ChannelBrand = z.infer<typeof ChannelBrand>;
 
 // ── Thumbnail ────────────────────────────────────────────────────────────────
 
+export const THUMBNAIL_LAYOUTS = ['character-side', 'mascot-reaction', 'subject-dominant'] as const;
+export type ThumbnailLayout = (typeof THUMBNAIL_LAYOUTS)[number];
+
 /** How the code composes the thumbnail; the defaults are the composition the packager draws today. */
 export const ChannelThumbnail = z.strictObject({
-  /** character-side: the set, one character big on one side, the words on the other. */
-  layout: z.enum(['character-side', 'mascot-reaction', 'subject-dominant']).default('character-side'),
+  /**
+   * The compositions the packager may choose from for a video (the story decides); the first is the default.
+   * character-side: the set, one character big on one side, the words on the other.
+   */
+  layouts: z
+    .array(z.enum(THUMBNAIL_LAYOUTS))
+    .min(1)
+    .refine(unique, 'layouts repeat')
+    .default(['character-side']),
   /** The background when the video has no set picture. */
   background: HexColor.default('#d9b77a'),
   textFill: HexColor.default('#FFD400'),
   textStroke: HexColor.default('#111111'),
+  /** A highlight colour (a word, a mark); null: none. */
+  accent: HexColor.nullable().default(null),
+  /** The words' font as CSS names it; with brand fonts registered, its first family must be one of them. */
   fontFamily: Text(200).default('DejaVu Sans, Inter, sans-serif'),
   maxWords: z.number().int().min(1).max(8).default(4),
   mascot: z.enum(['none', 'optional', 'preferred']).default('none'),
 });
 export type ChannelThumbnail = z.infer<typeof ChannelThumbnail>;
 
-// ── Production, quality, publishing ──────────────────────────────────────────
+// ── Production, publishing ───────────────────────────────────────────────────
 
 /** Spend and model settings of the channel's productions; null everywhere: the studio's settings. */
 export const ChannelProduction = z.strictObject({
@@ -265,17 +331,12 @@ export const ChannelProduction = z.strictObject({
 });
 export type ChannelProduction = z.infer<typeof ChannelProduction>;
 
-export const ChannelQuality = z.strictObject({
-  /** The channel's own quality standards, for its reviewers. */
-  notes: z.array(Text(600)).max(30).default([]),
-});
-export type ChannelQuality = z.infer<typeof ChannelQuality>;
-
+/** How the channel's videos are uploaded (the language is identity.language). */
 export const ChannelPublishing = z.strictObject({
   /** The video platform's category id ("27": Education). */
   categoryId: z.string().regex(/^\d{1,3}$/).default('27'),
-  language: z.enum(LANGUAGE_CODES).default(DEFAULT_MASTER_LANGUAGE),
-  defaultPrivacy: z.enum(['private', 'unlisted', 'public']).default('private'),
+  /** What Gate 2 offers first (a person still chooses). */
+  defaultPrivacy: z.enum(['private', 'unlisted', 'public']).default('public'),
   madeForKids: z.boolean().default(false),
   /** The line every description ends with: how the video was made. */
   disclosureLine: Text(500).default('Illustrated and animated with AI-assisted tools; the history is researched from the sources above.'),
@@ -284,7 +345,12 @@ export type ChannelPublishing = z.infer<typeof ChannelPublishing>;
 
 // ── The profile ──────────────────────────────────────────────────────────────
 
-export const ChannelProfile = z.strictObject({
+/** The first family of a CSS font list ('"Bebas Neue", sans-serif' → 'Bebas Neue'). */
+export const firstFontFamily = (css: string): string => (css.split(',')[0] ?? '').trim().replace(/^(["'])(.*)\1$/, '$2');
+
+const sameHex = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+const PROFILE_SHAPE = {
   identity: ChannelIdentity.prefault({}),
   editorial: ChannelEditorial.prefault({}),
   narrative: ChannelNarrative.prefault({}),
@@ -293,18 +359,98 @@ export const ChannelProfile = z.strictObject({
   brand: ChannelBrand.prefault({}),
   thumbnail: ChannelThumbnail.prefault({}),
   production: ChannelProduction.prefault({}),
-  quality: ChannelQuality.prefault({}),
   publishing: ChannelPublishing.prefault({}),
+};
+
+/**
+ * A channel's profile as stored with a guide version (read: every field
+ * defaulted). Its sections must agree with each other: a presenter on stage
+ * or in thumbnails needs a presenter, a mascot layout needs a mascot, and
+ * once the brand registers colours and fonts the thumbnail and render style
+ * use only those.
+ */
+export const ChannelProfile = z.strictObject(PROFILE_SHAPE).superRefine((p, ctx) => {
+  const t = p.thumbnail;
+  const needsPresenter: [boolean, (string | number)[], string][] = [
+    [p.visual.presence === 'presenter-only', ['visual', 'presence'], 'a presenter-only stage'],
+    [t.mascot !== 'none', ['thumbnail', 'mascot'], `a thumbnail mascot ("${t.mascot}")`],
+    [t.layouts.includes('mascot-reaction'), ['thumbnail', 'layouts'], 'the mascot-reaction layout'],
+  ];
+  for (const [needed, path, what] of needsPresenter) if (needed && !p.identity.presenter) ctx.addIssue({ code: 'custom', message: `${what} needs identity.presenter`, path });
+  if (t.layouts.includes('mascot-reaction') && t.mascot === 'none') ctx.addIssue({ code: 'custom', message: 'the mascot-reaction layout needs thumbnail.mascot other than "none"', path: ['thumbnail', 'mascot'] });
+
+  const colors = p.brand.colors;
+  if (colors.length) {
+    for (const field of ['background', 'textFill', 'textStroke', 'accent'] as const) {
+      const hex = t[field];
+      if (hex !== null && !colors.some((c) => sameHex(c.hex, hex))) ctx.addIssue({ code: 'custom', message: `thumbnail.${field} ${hex} is not one of the brand colours`, path: ['thumbnail', field] });
+    }
+  }
+  const families = [...new Set(p.brand.fonts.map((f) => f.family))];
+  if (families.length) {
+    const check = (css: string, path: (string | number)[]) => {
+      if (!families.includes(firstFontFamily(css))) ctx.addIssue({ code: 'custom', message: `the font "${firstFontFamily(css)}" is not one of the brand fonts (${families.join(', ')})`, path });
+    };
+    check(t.fontFamily, ['thumbnail', 'fontFamily']);
+    const render = p.visual.render;
+    if (render) for (const role of ['display', 'body', 'caption'] as const) check(render.fonts[role], ['visual', 'render', 'fonts', role]);
+  }
 });
 export type ChannelProfile = z.infer<typeof ChannelProfile>;
 export type ChannelProfileInput = z.input<typeof ChannelProfile>;
+
+/**
+ * The fields a new channel (or a new profile for a channel) must state: its
+ * creative identity has no default, so nothing of History & Economics reaches
+ * another channel unless someone writes it there. A field may be stated as
+ * null where null is allowed (no audience beyond the niche, for example).
+ */
+export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
+  ['identity', 'descriptor'],
+  ['identity', 'audience'],
+  ['editorial', 'formats'],
+  ['editorial', 'defaultFormat'],
+  ['editorial', 'commissioning'],
+  ['editorial', 'researchFocusAreas'],
+  ['narrative', 'framing'],
+  ['visual', 'medium'],
+  ['visual', 'lighting'],
+  ['visual', 'shading'],
+  ['visual', 'presence'],
+  ['visual', 'periodCostume'],
+  ['thumbnail', 'layouts'],
+  ['thumbnail', 'background'],
+  ['thumbnail', 'textFill'],
+  ['thumbnail', 'textStroke'],
+  ['thumbnail', 'fontFamily'],
+  ['publishing', 'categoryId'],
+  ['publishing', 'disclosureLine'],
+] as const satisfies readonly (readonly [keyof typeof PROFILE_SHAPE, string])[];
+
+const stated = (v: unknown, section: string, field: string): boolean => {
+  const s = typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[section] : undefined;
+  return typeof s === 'object' && s !== null && field in s && (s as Record<string, unknown>)[field] !== undefined;
+};
+
+/**
+ * A profile as a new channel or a new profile version is written: the
+ * fields in PROFILE_FIELDS_WITHOUT_DEFAULT must be present, then it is read
+ * as ChannelProfile (the remaining defaults are neutral: none, empty, off).
+ */
+export const NewChannelProfile = z
+  .unknown()
+  .superRefine((v, ctx) => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) return void ctx.addIssue({ code: 'custom', message: 'a profile is an object' });
+    for (const [section, field] of PROFILE_FIELDS_WITHOUT_DEFAULT) if (!stated(v, section, field)) ctx.addIssue({ code: 'custom', message: 'a new profile states this (it has no default)', path: [section, field] });
+  })
+  .pipe(ChannelProfile) as unknown as z.ZodType<ChannelProfile, ChannelProfileInput>;
 
 function deepFreeze<T extends object>(o: T): T {
   for (const v of Object.values(o)) if (v && typeof v === 'object') deepFreeze(v);
   return Object.freeze(o);
 }
 
-/** The defaults: the History & Economics channel as the pipeline makes it today (a channel with no profile reads as it). */
+/** The read defaults: the History & Economics channel as the pipeline made it before profiles (a version stored before profiles reads as it). */
 export const HISTORY_ECONOMICS_PROFILE: ChannelProfile = deepFreeze(ChannelProfile.parse({}));
 
 /** A production's format: the one its key names, or the channel's default format for none. An unknown key is an error, never the default. */
@@ -315,9 +461,26 @@ export function formatOf(profile: Pick<ChannelProfile, 'editorial'>, key: string
   return format;
 }
 
+/**
+ * How long one production runs. A project is one film: a single film's
+ * total, or one story of an anthology (the episode that assembles the
+ * stories owns the anthology's total).
+ */
+export function productionMinutes(format: ChannelFormat): MinuteRange {
+  return format.stories ? format.stories.minutesEach : format.totalMinutes;
+}
+
 /** The guide version a production was made with, recorded on its scripts and renders. */
 export const ChannelGuideRef = z.object({ id: z.uuid(), version: z.number().int().min(1) });
 export type ChannelGuideRef = z.infer<typeof ChannelGuideRef>;
+
+/** ProjectEvent types of channel guide pinning (written by @docengine/channel, listed in the pipeline's EVENT). */
+export const CHANNEL_GUIDE_EVENTS = {
+  /** A project bound to a channel was pinned to the channel's newest guide version. */
+  PINNED: 'CHANNEL_GUIDE_PINNED',
+  /** A person moved a project to its channel's newest guide version. */
+  ADOPTED: 'CHANNEL_GUIDE_ADOPTED',
+} as const;
 
 /** Where a project stands with its channel's guide versions (the project page's guide line). */
 export interface ProjectChannelGuideView {

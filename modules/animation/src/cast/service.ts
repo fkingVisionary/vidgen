@@ -165,7 +165,7 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !this.shouldPaint(existing, guide, opts, `character ${spec.key}`)) return { item: existing, created: false };
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const style: PromptStyle = { pack: guide.content.visualStyle, anchored: !!anchor };
@@ -218,7 +218,7 @@ export class CastLibrary {
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId)) return { item: existing, created: false };
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId))) return { item: existing, created: false };
     if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
     if (character.status === 'REJECTED') throw new CastRejectedError(`character ${character.key}`, ['its base drawing failed the QA: no poses']);
     const anchors = await this.anchors(guide);
@@ -274,7 +274,7 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castProp.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !this.shouldPaint(existing, guide, opts, `prop ${spec.key}`)) return { item: existing, created: false };
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
@@ -301,7 +301,7 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where });
     const guide = await this.guide();
-    if (existing && !this.shouldPaint(existing, guide, opts, `set ${spec.key}`)) return { item: existing, created: false };
+    if (existing && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const p = withNotes(setPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
@@ -343,15 +343,20 @@ export class CastLibrary {
 
   /**
    * Whether an existing row is painted (again): never an APPROVED one unless
-   * forced; a REJECTED one only under a newer guide (else CastRejectedError);
-   * anything else (a draft, a retired one) always.
+   * forced; a REJECTED one only by a guide version newer than the one it was
+   * made with (else CastRejectedError: a project pinned to an older version
+   * never repaints, and so never overwrites, what a newer version rejected);
+   * anything else (a draft, a retired one) always. The library is one row per
+   * channel and key, shared by every version: an APPROVED item drawn under a
+   * newer version is reused by a project pinned to an older one.
    */
-  private shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string): boolean {
+  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string): Promise<boolean> {
     if (opts.force) return true;
     if (row.status === 'APPROVED') return false;
     if (row.status === 'REJECTED') {
       const madeWith = row.styleGuideId ?? guideOf;
-      if (madeWith === guide.guideId) {
+      const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
+      if (made && made.version >= guide.version) {
         const reasons = ((row.qa as CastQaRecord | null)?.attempts ?? []).flatMap((a) => a.reasons);
         throw new CastRejectedError(what, [...new Set(reasons)]);
       }

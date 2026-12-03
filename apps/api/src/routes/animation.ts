@@ -5,6 +5,7 @@ import {
   GUIDE_RULE_AREAS,
   GuideRuleId,
   ImportTrackInput,
+  SetChannelProfileInput,
   type AnimationEstimateView,
   type AnimationRenderView,
 } from '@docengine/core';
@@ -13,6 +14,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  setChannelProfile,
   setScriptStyle,
   addReviewNote,
   convertNoteToRule,
@@ -235,6 +237,19 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const guide = await setScriptStyle(c.db, ref, style, actor);
     req.log.info({ actor, channelId: guide.channelId, style, guideVersion: guide.version }, 'channel script style set');
     return guide;
+  });
+
+  /**
+   * The channel's profile (a new guide version with the whole profile; its creative fields are stated, never inherited).
+   * Videos keep the version they are pinned to. `pending` lists what the profile names that the channel does not have yet.
+   */
+  app.put('/api/channels/:ref/profile', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = SetChannelProfileInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await setChannelProfile(c.db, ref, input, actor);
+    req.log.info({ actor, channelId: r.guide.channelId, guideVersion: r.guide.version, changed: r.changed, pending: r.pending.length }, 'channel profile set');
+    return r;
   });
 
   app.get('/api/channels/:ref/review-notes', async (req) => {

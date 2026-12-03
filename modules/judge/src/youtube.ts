@@ -49,8 +49,10 @@ export interface UploadRequest {
   privacy: 'public' | 'unlisted' | 'private';
   /** Goes public at this time (the video is private until then). */
   publishAt: Date | null;
+  /** The channel's (its profile's publishing and language); unset: History & Economics' defaults. */
   categoryId?: string;
   language?: string;
+  madeForKids?: boolean;
 }
 
 export class YouTubeClient {
@@ -99,9 +101,9 @@ export class YouTubeClient {
 
   /** A resumable session, then the whole file in one PUT (a failure retries the whole upload later). */
   async upload(accessToken: string, v: UploadRequest): Promise<string> {
-    // The defaults are the channel profile's (category, language, not made for kids).
-    const defaults = HISTORY_ECONOMICS_PROFILE.publishing;
-    const status: Record<string, unknown> = { privacyStatus: v.publishAt ? 'private' : v.privacy, selfDeclaredMadeForKids: defaults.madeForKids, containsSyntheticMedia: true };
+    // Unset: the default profile's category, language and made-for-kids flag.
+    const defaults = { ...HISTORY_ECONOMICS_PROFILE.publishing, language: HISTORY_ECONOMICS_PROFILE.identity.language };
+    const status: Record<string, unknown> = { privacyStatus: v.publishAt ? 'private' : v.privacy, selfDeclaredMadeForKids: v.madeForKids ?? defaults.madeForKids, containsSyntheticMedia: true };
     if (v.publishAt) status.publishAt = v.publishAt.toISOString();
     const meta = {
       snippet: { title: v.title.slice(0, 100), description: v.description.slice(0, 4900), tags: v.tags.slice(0, 15), categoryId: v.categoryId ?? defaults.categoryId, defaultLanguage: v.language ?? defaults.language, defaultAudioLanguage: v.language ?? defaults.language },

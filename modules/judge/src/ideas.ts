@@ -333,6 +333,8 @@ export class IdeasService {
       const row = await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'DENIED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() }, include: { channel: channelSelect } });
       return toIdeaView(row);
     }
+    // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
+    await channelConfigById(db, idea.channelId);
     const claimed = await db.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
     if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
     const project = await projects.createProject(

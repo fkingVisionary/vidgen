@@ -5,6 +5,7 @@ import {
   ChannelStyleGuideContent,
   CreateChannelInput,
   ScriptStyleKeySchema,
+  SetChannelProfileInput,
   SetStyleAnchorsInput,
   statusIndex,
   type ChannelGuideRef,
@@ -24,9 +25,10 @@ import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
  * n+2, never the same number). A review note is stored as written, then a
  * person turns it into a rule of the channel's guide (status RULED, linked
  * to the rule and the version it was added in) or dismisses it. Every
- * version carries the channel profile, copied forward by each new version.
- * A project is pinned to the version that was newest when it was put in the
- * channel (@docengine/channel resolves it for every stage).
+ * version carries the channel profile, copied forward by each new version
+ * (setChannelProfile makes a version with a new one). A project is pinned to
+ * the version that was newest when it was put in the channel
+ * (@docengine/channel resolves it for every stage).
  */
 
 type Db = Database | Tx;
@@ -108,19 +110,25 @@ export async function projectGuide(db: Db, projectId: string): Promise<Effective
   return { channelId: config.channel.id, channelSlug: config.channel.slug, guideId: config.guide.id, version: config.guide.version, content: config.guide.content };
 }
 
-/** Whether a project has a script: from SCRIPT_DRAFT on (a FAILED project counts where it failed). */
-const scripted = (p: { status: Parameters<typeof statusIndex>[0]; failedFromStatus: Parameters<typeof statusIndex>[0] | null }): boolean => {
+/**
+ * Whether a project's work has started under its channel: from RESEARCHING on
+ * (a FAILED project counts where it failed). Research, the story stages and
+ * everything after read the channel's pinned guide version.
+ */
+const started = (p: { status: Parameters<typeof statusIndex>[0]; failedFromStatus: Parameters<typeof statusIndex>[0] | null }): boolean => {
   const at = p.status === 'FAILED' ? p.failedFromStatus : p.status;
-  return at !== null && at !== 'FAILED' && statusIndex(at) >= statusIndex('SCRIPT_DRAFT');
+  return at !== null && at !== 'FAILED' && statusIndex(at) > statusIndex('IDEA');
 };
 
 /**
  * Puts a project in a channel (or takes it out, with null) and pins it to the
- * channel's newest guide version; returns the version pinned. The same channel
- * again keeps the pin (moving to a newer version is adoptLatestGuide's job;
- * a project put in the channel before pinning is pinned now). Once the project
- * has a script, moving it to another channel or out of its channel is refused:
- * the script, narration and pictures were made under that channel's guide.
+ * channel's newest guide version with that version's default format; returns
+ * the version pinned. The same channel again keeps the pin (moving to a newer
+ * version is adoptLatestGuide's job; a project put in the channel before
+ * pinning is pinned now). Once the project's work has started (it left IDEA),
+ * moving it to another channel or out of its channel is refused: its research,
+ * story, script and pictures are made under that channel's guide. A project in
+ * no channel may be put in one at any stage.
  */
 export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null): Promise<ChannelGuideRef | null> {
   const channelId = channelRef === null ? null : (await findChannel(db, channelRef)).id;
@@ -128,18 +136,22 @@ export async function setProjectChannel(db: Db, projectId: string, channelRef: s
     // The project's row lock: its status cannot move past the check below until the channel is set.
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
     if (!locked.length) throw new NotFoundError('Project', projectId);
-    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, status: true, failedFromStatus: true, channelId: true, channelGuideId: true, channel: { select: { name: true } } } });
-    if (project.channelId === channelId) {
-      if (!channelId || project.channelGuideId) return project.channelGuideId ? await tx.channelStyleGuide.findUniqueOrThrow({ where: { id: project.channelGuideId }, select: { id: true, version: true } }) : null;
-      return pinProjectGuide(tx, projectId);
+    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, status: true, failedFromStatus: true, channelId: true, channel: { select: { name: true } } } });
+    try {
+      if (project.channelId === channelId) return await pinProjectGuide(tx, projectId);
+      if (project.channel && started(project)) {
+        const at = project.status === 'FAILED' ? `failed at ${project.failedFromStatus}` : `at ${project.status}`;
+        throw new ConflictError(
+          `Project ${project.slug} is ${at}, made under ${project.channel.name}'s guide, so it cannot ${channelId ? 'move to another channel' : 'leave its channel'}: rewind it to IDEA first (or start a new project for the other channel)`,
+        );
+      }
+      // The pin and the format belonged to the channel it leaves.
+      await tx.project.update({ where: { id: projectId }, data: { channelId, channelGuideId: null, ...(project.channelId ? { format: null } : {}) } });
+      return await pinProjectGuide(tx, projectId);
+    } catch (err) {
+      if (err instanceof ChannelConfigError) throw err.httpStatus === 404 ? new NotFoundError('Project', projectId) : new ConflictError(err.message);
+      throw err;
     }
-    if (project.channel && scripted(project)) {
-      throw new ConflictError(
-        `Project ${project.slug} already has a script made under ${project.channel.name}'s guide, so it cannot ${channelId ? 'move to another channel' : 'leave its channel'}: rewind it to before the script first (or start a new project for the other channel)`,
-      );
-    }
-    await tx.project.update({ where: { id: projectId }, data: { channelId, channelGuideId: null } });
-    return pinProjectGuide(tx, projectId);
   });
 }
 
@@ -214,6 +226,58 @@ export async function setScriptStyle(db: Db, channelRef: string, style: ScriptSt
   const current = await getEffectiveGuide(db, channel.id);
   if (current.content.scriptStyle === key) return current;
   return inTx(db, (tx) => nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, scriptStyle: key }), note: `script style set to ${key}` }), actor));
+}
+
+/** The media types a brand asset of a role may be: a font file for "font", else a picture or a video. */
+const FONT_MIME = ['font/ttf', 'font/otf', 'font/woff', 'font/woff2', 'font/sfnt', 'application/font-sfnt', 'application/x-font-ttf', 'application/x-font-otf', 'application/vnd.ms-opentype'];
+const PICTURE_MIME = ['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp', 'video/mp4', 'video/webm'];
+
+export interface ProfileSet {
+  guide: EffectiveGuide;
+  /** False: the profile was already the channel's (no new version). */
+  changed: boolean;
+  /** References the channel does not have yet (a presenter not yet in the cast library): allowed, to be made. */
+  pending: string[];
+}
+
+/**
+ * Sets the channel's profile: a new guide version with the whole profile
+ * (its creative fields stated: NewChannelProfile), made under the channel's
+ * lock; nothing when it is already the profile. What it names must be the
+ * channel's own: each brand asset a stored media asset of this channel's
+ * library, of a type its role allows; the visual profile family one the
+ * storyboard library has and has not archived; the presenter a character of
+ * the channel's cast library (one not drawn yet is reported as pending, a
+ * rejected one is refused). Projects keep the version they are pinned to.
+ */
+export async function setChannelProfile(db: Db, channelRef: string, input: SetChannelProfileInput, actor: string): Promise<ProfileSet> {
+  const { profile } = SetChannelProfileInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  const pending: string[] = [];
+  for (const a of profile.brand.assets) {
+    if (!a.assetId) continue;
+    const asset = await db.mediaAsset.findUnique({ where: { id: a.assetId }, select: { channelId: true, mimeType: true } });
+    if (!asset) throw new NotFoundError('Media asset', a.assetId);
+    if (asset.channelId !== channel.id) throw new ConflictError(`Brand asset ${a.key}: asset ${a.assetId} is not in the ${channel.slug} library`);
+    const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
+    if (!allowed.includes(asset.mimeType)) throw new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`);
+  }
+  const family = profile.visual.visualProfileFamilyId;
+  if (family) {
+    const found = await db.visualProfileFamily.findUnique({ where: { id: family }, select: { name: true, archivedAt: true } });
+    if (!found) throw new NotFoundError('Visual profile', family);
+    if (found.archivedAt) throw new ConflictError(`The visual profile "${found.name}" is archived`);
+  }
+  const presenter = profile.identity.presenter;
+  if (presenter) {
+    const cast = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: channel.id, key: presenter.castKey } }, select: { status: true } });
+    if (!cast) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet`);
+    else if (cast.status === 'REJECTED') throw new ConflictError(`The presenter ${presenter.castKey} was rejected in the ${channel.slug} cast library`);
+  }
+  const current = await getEffectiveGuide(db, channel.id);
+  if (JSON.stringify(current.content.profile) === JSON.stringify(profile)) return { guide: current, changed: false, pending };
+  const guide = await inTx(db, (tx) => nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, profile }), note: 'profile set' }), actor));
+  return { guide, changed: true, pending };
 }
 
 /** Adds rules the guide lacks (by id) in one new version; nothing when it has them all. */

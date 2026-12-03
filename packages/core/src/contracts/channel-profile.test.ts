@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { ChannelStyleGuideContent, historyEconomicsGuide } from './channel.ts';
-import { ChannelEditorial, ChannelFormat, ChannelProfile, CommissioningProfile, HISTORY_ECONOMICS_PROFILE, formatOf } from './channel-profile.ts';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
+import { ChannelStyleGuideContent, CreateChannelInput, NewChannelGuideContent, historyEconomicsGuide } from './channel.ts';
+import {
+  ChannelEditorial,
+  ChannelFormat,
+  ChannelProfile,
+  CommissioningProfile,
+  HISTORY_ECONOMICS_PROFILE,
+  NewChannelProfile,
+  PROFILE_FIELDS_WITHOUT_DEFAULT,
+  criterionLine,
+  firstFontFamily,
+  formatOf,
+  productionMinutes,
+} from './channel-profile.ts';
 import { parseScriptStyle, withScriptStyle } from './script-style.ts';
 import { IDEA_SCORE_WEIGHTS, ideaScore } from './studio.ts';
 
@@ -32,8 +45,16 @@ const ANTHOLOGY = {
   label: 'Five-story anthology',
   totalMinutes: { min: 25, max: 36 },
   stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } },
-  parts: ['COLD_OPEN', 'INTRO', 'STORY', 'TRANSITION', 'CONCLUSION'],
+  parts: [
+    { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } },
+    { part: 'INTRO', seconds: { min: 20, max: 40 } },
+    { part: 'STORY', seconds: null },
+    { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
+    { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
+  ],
 } as const;
+
+const PRESENTER = { castKey: 'say-what-presenter', name: 'The presenter' };
 
 const issues = (r: { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } }) => (r.error?.issues ?? []).map((i) => `${i.path.join('.')}: ${i.message}`);
 
@@ -44,7 +65,7 @@ describe('channel profile defaults', () => {
     // Each parse is a fresh object: changing one never changes the defaults.
     const a = ChannelProfile.parse({});
     a.editorial.researchFocusAreas.push('changed');
-    a.editorial.formats[0]!.parts.push('INTRO');
+    a.editorial.formats[0]!.parts.push({ part: 'INTRO', seconds: { min: 20, max: 40 } });
     expect(ChannelProfile.parse({})).toEqual(HISTORY_ECONOMICS_PROFILE);
     expect(Object.isFrozen(HISTORY_ECONOMICS_PROFILE.editorial.formats[0])).toBe(true);
   });
@@ -52,26 +73,34 @@ describe('channel profile defaults', () => {
   it("reproduces today's literals", () => {
     const p = HISTORY_ECONOMICS_PROFILE;
     expect(p.identity).toEqual({ descriptor: 'cut-out cartoon history channel', tagline: null, promise: null, audience: null, language: 'en', personality: [], presenter: null });
-    expect(p.narrative).toEqual({ framing: 'historical documentary', rules: [] });
-    expect(p.visual).toEqual({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'every-scene', periodCostume: true, visualProfileKey: null });
-    expect(p.voice).toEqual({ familyId: null, requireExplicit: false, delivery: null });
+    expect(p.narrative).toEqual({ framing: 'historical documentary' });
+    expect(p.visual).toEqual({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'every-scene', periodCostume: true, visualProfileFamilyId: null, render: null });
+    expect(p.voice).toEqual({ requireExplicit: false, delivery: null });
     expect(p.editorial.researchFocusAreas).toEqual(TODAY_FOCUS_AREAS);
-    expect(p.editorial.formats).toEqual([{ key: 'SINGLE_FILM', label: 'Single film', totalMinutes: { min: 8, max: 15 }, stories: null, parts: ['STORY'] }]);
+    expect(p.editorial.formats).toEqual([{ key: 'SINGLE_FILM', label: 'Single film', totalMinutes: { min: 8, max: 15 }, stories: null, parts: [{ part: 'STORY', seconds: null }] }]);
     expect(p.editorial.defaultFormat).toBe('SINGLE_FILM');
-    expect(p.thumbnail).toEqual({ layout: 'character-side', background: '#d9b77a', textFill: '#FFD400', textStroke: '#111111', fontFamily: 'DejaVu Sans, Inter, sans-serif', maxWords: 4, mascot: 'none' });
-    expect(p.publishing).toEqual({ categoryId: '27', language: 'en', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; the history is researched from the sources above.' });
+    expect(p.thumbnail).toEqual({ layouts: ['character-side'], background: '#d9b77a', textFill: '#FFD400', textStroke: '#111111', accent: null, fontFamily: 'DejaVu Sans, Inter, sans-serif', maxWords: 4, mascot: 'none' });
+    // Gate 2 offers "public" first today (ApprovePublishInput, the publish form): the default privacy is that.
+    expect(p.publishing).toEqual({ categoryId: '27', defaultPrivacy: 'public', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; the history is researched from the sources above.' });
     expect(p.production).toEqual({ videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null });
     expect(p.brand).toEqual({ colors: [], fonts: [], assets: [] });
-    expect(p.quality).toEqual({ notes: [] });
+    expect(Object.keys(p)).toEqual(['identity', 'editorial', 'narrative', 'voice', 'visual', 'brand', 'thumbnail', 'production', 'publishing']);
   });
 
-  it("commissions with today's idea weights, so a weighted score equals ideaScore", () => {
+  it("commissions with today's idea weights and questions, and no automatic threshold (a person decides every idea)", () => {
     const c = HISTORY_ECONOMICS_PROFILE.editorial.commissioning;
     expect(Object.fromEntries(c.criteria.map((x) => [x.key, x.weight]))).toEqual(IDEA_SCORE_WEIGHTS);
-    expect({ strongAt: c.strongAt, reviewAt: c.reviewAt, hardFailures: c.hardFailures }).toEqual({ strongAt: 8.5, reviewAt: 7.5, hardFailures: [] });
+    expect({ strongAt: c.strongAt, reviewAt: c.reviewAt, hardFailures: c.hardFailures }).toEqual({ strongAt: null, reviewAt: null, hardFailures: [] });
     const scores = { interest: 8, evidence: 6.5, fit: 9, novelty: 4 };
     const weighted = Math.round(c.criteria.reduce((s, x) => s + scores[x.key as keyof typeof scores] * x.weight, 0) * 100) / 100;
     expect(weighted).toBe(ideaScore(scores));
+    // The lines the Ideas agent's prompt asks under SCORE HONESTLY (its own test compares them with the prompt).
+    expect(c.criteria.map(criterionLine)).toEqual([
+      "- interest: would this channel's audience click the title and thumbnail, and stay?",
+      '- evidence: is it documented well enough to tell at this length without guessing?',
+      '- fit: does it fit the niche, the script style and the rules?',
+      "- novelty: is it fresh against the channel's history and the obvious takes?",
+    ]);
   });
 
   it('a guide version stored before profiles reads as the defaults', () => {
@@ -87,6 +116,92 @@ describe('channel profile defaults', () => {
     expect(ChannelProfile.safeParse({ thumbnails: {} }).success).toBe(false);
     expect(ChannelProfile.safeParse({ thumbnail: { textFill: 'yellow' } }).success).toBe(false);
     expect(ChannelProfile.safeParse({ identity: { language: 'xx' } }).success).toBe(false);
+    expect(ChannelProfile.safeParse({ narrative: { rules: [] } }).success).toBe(false);
+  });
+});
+
+describe('a new channel states its creative fields', () => {
+  it('the full Say What? profile from its bible parses: anthology parts, commissioning, voice, look, presenter, brand, thumbnail', () => {
+    const p = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    expect(ChannelProfile.parse(SAY_WHAT_PROFILE_V1)).toEqual(p);
+    const anthology = formatOf(p, null);
+    expect(anthology).toMatchObject({ key: 'ANTHOLOGY', totalMinutes: { min: 25, max: 36 }, stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } } });
+    expect(anthology.parts.map((x) => [x.part, x.seconds])).toEqual([
+      ['COLD_OPEN', { min: 30, max: 60 }],
+      ['INTRO', { min: 20, max: 40 }],
+      ['STORY', null],
+      ['TRANSITION', { min: 5, max: 15 }],
+      ['CONCLUSION', { min: 45, max: 90 }],
+    ]);
+    // One production is one story of the episode.
+    expect(productionMinutes(anthology)).toEqual({ min: 4, max: 7 });
+    expect(productionMinutes(formatOf(HISTORY_ECONOMICS_PROFILE, null))).toEqual({ min: 8, max: 15 });
+    expect(p.editorial.commissioning).toMatchObject({ strongAt: 8.5, reviewAt: 7.5 });
+    expect(p.editorial.commissioning.criteria.map((c) => [c.key, c.weight])).toEqual([
+      ['curiosity', 0.2],
+      ['narrative-depth', 0.2],
+      ['evidence', 0.2],
+      ['visual-potential', 0.15],
+      ['originality', 0.15],
+      ['runtime', 0.1],
+    ]);
+    expect(p.editorial.commissioning.hardFailures).toHaveLength(6);
+    expect(p.voice).toEqual({ requireExplicit: true, delivery: expect.stringMatching(/^Warm, curious/) });
+    expect(p.visual).toMatchObject({ lighting: 'dramatic', shading: 'cel', presence: 'presenter-only', render: { fonts: { display: '"Bebas Neue", sans-serif' } } });
+    expect(p.identity.presenter).toEqual({ castKey: 'say-what-presenter', name: 'The Say What? presenter' });
+    expect(p.brand.colors.map((c) => c.hex)).toEqual(['#FFD700', '#FFFFFF', '#0B0B0E', '#E53935']);
+    expect(p.brand.fonts.map((f) => [f.family, f.weights])).toEqual([
+      ['Bebas Neue', [400]],
+      ['Montserrat', [800]],
+      ['Montserrat', [400, 500]],
+    ]);
+    expect(p.thumbnail).toMatchObject({ layouts: ['subject-dominant', 'mascot-reaction', 'character-side'], accent: '#E53935', mascot: 'optional' });
+    // A guide version of the new channel with it is a valid creation.
+    const guide = { ...historyEconomicsGuide('2026-12-01T00:00:00.000Z'), profile: SAY_WHAT_PROFILE_V1 };
+    expect(CreateChannelInput.safeParse({ slug: 'say-what', name: 'Say What?', guide }).success).toBe(true);
+  });
+
+  it('a new profile that leaves a creative field out is refused, naming each one, never filled with History & Economics', () => {
+    const r = NewChannelProfile.safeParse({ identity: { tagline: 'That Actually Happened.' } });
+    expect(r.success).toBe(false);
+    expect(issues(r)).toEqual(PROFILE_FIELDS_WITHOUT_DEFAULT.map(([section, field]) => `${section}.${field}: a new profile states this (it has no default)`));
+    const { narrative: _n, ...noNarrative } = SAY_WHAT_PROFILE_V1;
+    expect(issues(NewChannelProfile.safeParse(noNarrative))).toEqual(['narrative.framing: a new profile states this (it has no default)']);
+    // Stated as null where null is allowed is stated.
+    expect(NewChannelProfile.safeParse({ ...SAY_WHAT_PROFILE_V1, identity: { ...SAY_WHAT_PROFILE_V1.identity, audience: null } }).success).toBe(true);
+    expect(NewChannelProfile.safeParse(null).success).toBe(false);
+    // Creating a channel goes through it; reading a stored version does not (the defaults are for versions stored before profiles).
+    const { profile: _p, ...stored } = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+    expect(NewChannelGuideContent.safeParse(stored).success).toBe(false);
+    expect(NewChannelGuideContent.safeParse({ ...stored, profile: {} }).success).toBe(false);
+    expect(NewChannelGuideContent.safeParse({ ...stored, profile: HISTORY_ECONOMICS_PROFILE }).success).toBe(true);
+    expect(ChannelStyleGuideContent.parse({ ...stored, profile: {} }).profile).toEqual(HISTORY_ECONOMICS_PROFILE);
+  });
+
+  it('its sections agree: a presenter for a presenter-only stage or a mascot thumbnail, a mascot for the mascot layout, brand colours and fonts once registered', () => {
+    const base = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    const noPresenter = { ...base, identity: { ...base.identity, presenter: null } };
+    expect(issues(ChannelProfile.safeParse(noPresenter))).toEqual([
+      'visual.presence: a presenter-only stage needs identity.presenter',
+      'thumbnail.mascot: a thumbnail mascot ("optional") needs identity.presenter',
+      'thumbnail.layouts: the mascot-reaction layout needs identity.presenter',
+    ]);
+    expect(issues(ChannelProfile.safeParse({ identity: { presenter: PRESENTER }, thumbnail: { layouts: ['mascot-reaction'] } }))).toEqual(['thumbnail.mascot: the mascot-reaction layout needs thumbnail.mascot other than "none"']);
+    expect(ChannelProfile.safeParse({ identity: { presenter: PRESENTER }, visual: { presence: 'presenter-only' }, thumbnail: { layouts: ['mascot-reaction'], mascot: 'preferred' } }).success).toBe(true);
+    expect(issues(ChannelProfile.safeParse({ ...base, thumbnail: { ...base.thumbnail, background: '#d9b77a', fontFamily: 'DejaVu Sans, sans-serif' } }))).toEqual([
+      'thumbnail.background: thumbnail.background #d9b77a is not one of the brand colours',
+      'thumbnail.fontFamily: the font "DejaVu Sans" is not one of the brand fonts (Bebas Neue, Montserrat)',
+    ]);
+    expect(issues(ChannelProfile.safeParse({ ...base, visual: { ...base.visual, render: { ...base.visual.render!, fonts: { ...base.visual.render!.fonts, caption: 'Arial' } } } }))).toEqual(['visual.render.fonts.caption: the font "Arial" is not one of the brand fonts (Bebas Neue, Montserrat)']);
+    expect(ChannelProfile.safeParse({ ...base, thumbnail: { ...base.thumbnail, textFill: '#ffd700' } }).success).toBe(true);
+    // Without registered brand colours and fonts, the thumbnail's own are free (History & Economics).
+    expect(ChannelProfile.safeParse({ thumbnail: { background: '#123456' } }).success).toBe(true);
+    // A font file must be a brand asset of role "font"; font roles are unique.
+    expect(issues(ChannelProfile.safeParse({ ...base, brand: { ...base.brand, fonts: [{ ...base.brand.fonts[0]!, assetKey: 'mascot-master' }, ...base.brand.fonts.slice(1)] } }))).toEqual(['brand.fonts.0.assetKey: the font file "mascot-master" is not a brand asset of role "font"']);
+    expect(issues(ChannelProfile.safeParse({ ...base, brand: { ...base.brand, fonts: [base.brand.fonts[0]!, base.brand.fonts[1]!, { ...base.brand.fonts[2]!, role: 'headlines' }] } }))).toEqual(['brand.fonts: font roles repeat']);
+    expect(firstFontFamily('"Bebas Neue", sans-serif')).toBe('Bebas Neue');
+    expect(firstFontFamily("'Montserrat' , Arial")).toBe('Montserrat');
+    expect(firstFontFamily('DejaVu Sans, Inter, sans-serif')).toBe('DejaVu Sans');
   });
 });
 
@@ -106,13 +221,22 @@ describe('formats', () => {
     expect(ChannelFormat.safeParse(ANTHOLOGY).success).toBe(true);
     expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, stories: null }))).toEqual(['stories: an anthology needs its story count and length']);
     expect(issues(ChannelFormat.safeParse({ ...HISTORY_ECONOMICS_PROFILE.editorial.formats[0], stories: ANTHOLOGY.stories }))).toEqual(['stories: a single film tells one story: stories must be null']);
-    expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: ['COLD_OPEN', 'CONCLUSION'] }))).toEqual(['parts: every format has a STORY part']);
-    expect(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: ['STORY', 'STORY'] }).success).toBe(false);
-    expect(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: ['STORY', 'EPILOGUE'] }).success).toBe(false);
+    const story = { part: 'STORY', seconds: null } as const;
+    expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [ANTHOLOGY.parts[0], ANTHOLOGY.parts[4]] }))).toEqual(['parts: every format has a STORY part']);
+    expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [story, story] }))).toEqual(['parts: parts repeat']);
+    expect(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [story, { part: 'EPILOGUE', seconds: { min: 5, max: 10 } }] }).success).toBe(false);
+    // A STORY part's length is the format's; every other part states its own.
+    expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [{ part: 'STORY', seconds: { min: 60, max: 90 } }] }))).toEqual(["parts.0.seconds: a STORY part's length is the format's: seconds must be null"]);
+    expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [story, { part: 'COLD_OPEN', seconds: null }] }))).toEqual(['parts.1.seconds: the COLD_OPEN part needs its length in seconds']);
+    expect(ChannelFormat.safeParse({ ...ANTHOLOGY, parts: [story, { part: 'INTRO', seconds: { min: 40, max: 20 } }] }).success).toBe(false);
     expect(ChannelFormat.safeParse({ ...ANTHOLOGY, totalMinutes: { min: 36, max: 25 } }).success).toBe(false);
-    // Five stories of at least 8 minutes never fit in 36 minutes; six of at most 3 never fill 25.
+    // Five stories of at least 8 minutes never fit in 36 minutes; six of at most 3 never fill 25 (with the parts around them).
     expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, stories: { min: 5, max: 6, minutesEach: { min: 8, max: 9 } } }))).toEqual(['stories: the fewest, shortest stories already run past the longest episode']);
     expect(issues(ChannelFormat.safeParse({ ...ANTHOLOGY, stories: { min: 5, max: 6, minutesEach: { min: 2, max: 3 } } }))).toEqual(['stories: even the most, longest stories cannot fill the shortest episode']);
+    // The parts count: five 6-minute stories (30) fit 31 minutes alone, not with a 2-minute cold open and the rest.
+    const tight = { ...ANTHOLOGY, totalMinutes: { min: 25, max: 31 }, stories: { min: 5, max: 5, minutesEach: { min: 6, max: 7 } }, parts: [{ part: 'COLD_OPEN', seconds: { min: 120, max: 120 } }, story, { part: 'TRANSITION', seconds: { min: 10, max: 15 } }] };
+    expect(issues(ChannelFormat.safeParse(tight))).toEqual(['stories: the fewest, shortest stories already run past the longest episode']);
+    expect(ChannelFormat.safeParse({ ...tight, parts: [story] }).success).toBe(true);
   });
 
   it('the default format is one of the formats, and no format is listed twice', () => {
@@ -136,11 +260,14 @@ describe('commissioning', () => {
     expect(CommissioningProfile.safeParse({ criteria: [criterion('Not A Key', 1)] }).success).toBe(false);
   });
 
-  it('reviews below the strong score, both on the 0–10 scale', () => {
+  it('thresholds come together or not at all, review below strong, both on the 0–10 scale', () => {
     expect(CommissioningProfile.safeParse({ strongAt: 9, reviewAt: 7 }).success).toBe(true);
+    expect(CommissioningProfile.parse({})).toMatchObject({ strongAt: null, reviewAt: null });
     expect(issues(CommissioningProfile.safeParse({ strongAt: 7.5, reviewAt: 7.5 }))).toEqual(['reviewAt: reviewAt must be below strongAt']);
-    expect(CommissioningProfile.safeParse({ strongAt: 11 }).success).toBe(false);
-    expect(CommissioningProfile.safeParse({ reviewAt: -1 }).success).toBe(false);
+    expect(issues(CommissioningProfile.safeParse({ strongAt: 8.5 }))).toEqual(['reviewAt: strongAt and reviewAt are set together (or both null: a person decides every idea)']);
+    expect(issues(CommissioningProfile.safeParse({ reviewAt: 7.5 }))).toEqual(['strongAt: strongAt and reviewAt are set together (or both null: a person decides every idea)']);
+    expect(CommissioningProfile.safeParse({ strongAt: 11, reviewAt: 7 }).success).toBe(false);
+    expect(CommissioningProfile.safeParse({ strongAt: 9, reviewAt: -1 }).success).toBe(false);
   });
 });
 

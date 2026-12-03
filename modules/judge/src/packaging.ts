@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HISTORY_ECONOMICS_PROFILE, type VideoPackageView } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, type ChannelPublishing, type ChannelThumbnail, type VideoPackageView } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
 import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
@@ -118,8 +118,11 @@ export function youtubeChapters(chapters: readonly { startMs: number; title: str
   return out.length >= 3 ? out : [];
 }
 
-/** The description as posted: lead, summary, chapters, sources, music credits, the fiction note and the AI disclosure. */
-export function composeDescription(a: { lead: string; summary: string; chapters: { startMs: number; title: string }[]; sources: string[]; music: string[]; fiction: string[] }): string {
+/** The description as posted: lead, summary, chapters, sources, music credits, the fiction note and the channel's disclosure line (its profile's). */
+export function composeDescription(
+  a: { lead: string; summary: string; chapters: { startMs: number; title: string }[]; sources: string[]; music: string[]; fiction: string[] },
+  publishing: Pick<ChannelPublishing, 'disclosureLine'> = HISTORY_ECONOMICS_PROFILE.publishing,
+): string {
   return [
     a.lead,
     a.summary,
@@ -127,7 +130,7 @@ export function composeDescription(a: { lead: string; summary: string; chapters:
     a.sources.length ? `Sources\n${a.sources.map((s) => `- ${s}`).join('\n')}` : null,
     a.music.length ? `Music\n${a.music.map((m) => `- ${m}`).join('\n')}` : null,
     a.fiction.length ? `${a.fiction.join(', ')} ${a.fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null,
-    HISTORY_ECONOMICS_PROFILE.publishing.disclosureLine,
+    publishing.disclosureLine,
   ]
     .filter((x): x is string => !!x)
     .join('\n\n')
@@ -154,14 +157,17 @@ export function thumbLines(text: string): string[] {
   return best;
 }
 
-/** The thumbnail's colours and font: the channel profile's defaults (a channel's own come with the profile's wiring). */
-const THUMB_STYLE = HISTORY_ECONOMICS_PROFILE.thumbnail;
-
-/** The thumbnail: the set (cover), the character big on one side, the words huge and outlined on the other. */
-export async function composeThumbnail(a: { set: Uint8Array | null; sprite: Uint8Array | null; text: string; side: 'left' | 'right' }): Promise<Uint8Array> {
+/**
+ * The thumbnail: the set (cover), the character big on one side, the words huge and outlined on the other, in the
+ * channel's thumbnail colours and font (its profile's).
+ */
+export async function composeThumbnail(
+  a: { set: Uint8Array | null; sprite: Uint8Array | null; text: string; side: 'left' | 'right' },
+  style: Pick<ChannelThumbnail, 'background' | 'textFill' | 'textStroke' | 'fontFamily'> = HISTORY_ECONOMICS_PROFILE.thumbnail,
+): Promise<Uint8Array> {
   const { width: W, height: H } = THUMB;
   // The set a little dimmed and richer, so the character and the words pop off it.
-  const base = a.set ? sharp(await sharp(a.set).resize(W, H, { fit: 'cover' }).modulate({ brightness: 0.78, saturation: 1.15 }).png().toBuffer()) : sharp({ create: { width: W, height: H, channels: 3, background: THUMB_STYLE.background } });
+  const base = a.set ? sharp(await sharp(a.set).resize(W, H, { fit: 'cover' }).modulate({ brightness: 0.78, saturation: 1.15 }).png().toBuffer()) : sharp({ create: { width: W, height: H, channels: 3, background: style.background } });
   const layers: OverlayOptions[] = [];
   let textX0 = 40;
   let textX1 = W - 40;
@@ -188,7 +194,7 @@ export async function composeThumbnail(a: { set: Uint8Array | null; sprite: Uint
   const cx = (textX0 + textX1) / 2;
   const top = H / 2 - (lines.length * size * 1.05) / 2 + size * 0.85;
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">${lines
-    .map((l, i) => `<text x="${cx}" y="${Math.round(top + i * size * 1.05)}" text-anchor="middle" font-family="${THUMB_STYLE.fontFamily}" font-weight="900" font-size="${size}" fill="${THUMB_STYLE.textFill}" stroke="${THUMB_STYLE.textStroke}" stroke-width="${Math.round(size / 9)}" paint-order="stroke" stroke-linejoin="round">${xml(l)}</text>`)
+    .map((l, i) => `<text x="${cx}" y="${Math.round(top + i * size * 1.05)}" text-anchor="middle" font-family="${xml(style.fontFamily)}" font-weight="900" font-size="${size}" fill="${style.textFill}" stroke="${style.textStroke}" stroke-width="${Math.round(size / 9)}" paint-order="stroke" stroke-linejoin="round">${xml(l)}</text>`)
     .join('')}</svg>`;
   layers.push({ input: Buffer.from(svg), left: 0, top: 0 });
   return new Uint8Array(await base.composite(layers).png().toBuffer());
@@ -316,7 +322,7 @@ export class Packager {
     const yt = youtubeChapters(named, report.durationMs ?? 0);
     const sources = (await db.source.findMany({ where: { projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 8, select: { title: true, url: true } })).map((s) => (s.url ? `${s.title}: ${s.url}` : s.title));
     const fiction = planned.filter((c) => c.basis === 'FICTION').map((c) => c.name);
-    const description = composeDescription({ lead: out.lead, summary: out.summary, chapters: yt, sources, music: report.music?.attributions ?? [], fiction });
+    const description = composeDescription({ lead: out.lead, summary: out.summary, chapters: yt, sources, music: report.music?.attributions ?? [], fiction }, channelConfig.profile.publishing);
 
     // The thumbnail: the chosen set and character pose (else the first of each), composed by code.
     const set = sets.find((s) => s.key === out.thumbnail.setKey) ?? sets[0] ?? null;
@@ -326,12 +332,15 @@ export class Packager {
     const spriteKey = spriteAssetId ? (await db.mediaAsset.findUnique({ where: { id: spriteAssetId }, select: { storageKey: true } }))?.storageKey : null;
     let thumbnailAssetId: string | null = null;
     try {
-      const png = await composeThumbnail({
-        set: set ? await providers.storage.get(set.imageAsset.storageKey) : null,
-        sprite: spriteKey ? await providers.storage.get(spriteKey) : null,
-        text: out.thumbnail.text,
-        side: out.thumbnail.side,
-      });
+      const png = await composeThumbnail(
+        {
+          set: set ? await providers.storage.get(set.imageAsset.storageKey) : null,
+          sprite: spriteKey ? await providers.storage.get(spriteKey) : null,
+          text: out.thumbnail.text,
+          side: out.thumbnail.side,
+        },
+        channelConfig.profile.thumbnail,
+      );
       const assetId = randomUUID();
       const storageKey = buildAssetKey({ projectId, kind: 'IMAGE', assetId, ext: 'png' });
       await providers.storage.put(storageKey, png, { contentType: 'image/png', metadata: { role: 'thumbnail', render: render.id } });

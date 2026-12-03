@@ -651,7 +651,9 @@ model Project {
   /// The channel guide version the episode is made with: set when the channel is bound, moved on only by adopting a
   /// newer version. Null: not pinned (no channel, or bound before pinning existed: the channel's newest version).
   channelGuideId   String?        @map("channel_guide_id") @db.Uuid
-  /// The episode's format: a key of its guide's profile formats (SINGLE_FILM, ANTHOLOGY). Null: the default format.
+  /// The project's format: a key of its guide's profile formats (SINGLE_FILM, ANTHOLOGY), fixed when it is pinned
+  /// (the pinned version's default format) and kept through adoptions. A project is one film: under ANTHOLOGY, one
+  /// story of an episode. Null: not pinned yet (the default format of the version it reads).
   format           String?
   createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -2440,7 +2442,8 @@ model ChannelStyleGuide {
   /// How the channel's videos are written (ScriptStyleKey): every writing stage follows it.
   scriptStyle  String   @default("DOCUMENTARY") @map("script_style")
   /// ChannelProfile: identity, formats and commissioning, narrative, voice, visual, brand, thumbnail, production,
-  /// quality, publishing. {} (versions made before profiles): the defaults, History & Economics as it was made.
+  /// publishing, stored expanded (every field). {} (versions made before profiles): the read defaults, History &
+  /// Economics as it was made. Removing or renaming a field needs a data migration of this column.
   profile      Json     @default("{}")
   /// Why this version was made ("seed", "rule music-… added from a review note").
   note         String?

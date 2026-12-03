@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HISTORY_ECONOMICS_CHANNEL, historyEconomicsGuide, scriptStyleProfile, type ChannelFormat, type IdeaBatchView, type IdeaView, type ProjectChannelGuideView, type ProjectDetailView } from '@docengine/core';
+import { HISTORY_ECONOMICS_CHANNEL, NewChannelProfile, historyEconomicsGuide, scriptStyleProfile, type IdeaBatchView, type IdeaView, type ProjectChannelGuideView, type ProjectDetailView } from '@docengine/core';
 import { createChannel, seedAnimationLibrary } from '@docengine/animation';
 import { CHANNEL_GUIDE_EVENTS, resolveChannelConfig } from '@docengine/channel';
 import { BASE_RUBRICS, ideasPrompt, type GateArtifact } from '@docengine/judge';
@@ -9,6 +9,7 @@ import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -17,9 +18,11 @@ import { parseEnv } from './env.ts';
 /**
  * Channel configuration on the production wiring: an approved idea's project
  * is pinned to its channel's newest guide version and keeps it through newer
- * versions until a person adopts the newest; a project with a script cannot
- * change channel; the Ideas agent's prompt for History & Economics is the one
- * it always was; and the Judge never judges with a guide it cannot read.
+ * versions until a person adopts the newest; a project whose work has started
+ * cannot change channel; a channel's profile is set as a whole, its
+ * references checked; the Ideas agent's prompt for History & Economics is the
+ * one it always was; and the Judge never judges with a guide it cannot read,
+ * or for a channel that has none.
  */
 
 const db = useTestDatabase();
@@ -59,7 +62,8 @@ async function ideasPromptBeforeProfiles(channelSlug: string, count: number): Pr
   return ideasPrompt({ channel: { name: channel.name, niche: channel.niche }, style: { label: style.label, summary: style.summary }, minutes: { min: channel.targetMinutesMin, max: channel.targetMinutesMax }, rules, count, history, made });
 }
 
-const ANTHOLOGY: ChannelFormat = { key: 'ANTHOLOGY', label: 'Five-story anthology', totalMinutes: { min: 25, max: 36 }, stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } }, parts: ['COLD_OPEN', 'INTRO', 'STORY', 'TRANSITION', 'CONCLUSION'] };
+/** Say What? as a channel: its own profile, the History & Economics guide's other parts (style pack, music) as a stand-in. */
+const sayWhat = () => createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: { ...historyEconomicsGuide(new Date().toISOString()), profile: SAY_WHAT_PROFILE_V1 } }, 'test');
 
 describe('channel guide versions on a production', () => {
   it("pins an approved idea's project to the channel's newest guide version, which it keeps until a person adopts a newer one", async () => {
@@ -83,7 +87,7 @@ describe('channel guide versions on a production', () => {
     const projectId = approved.projectId!;
     const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, include: { channelGuide: true } });
     expect(project.channelGuide).toMatchObject({ version: 2 });
-    expect(await db.projectEvent.findMany({ where: { projectId, type: CHANNEL_GUIDE_EVENTS.PINNED }, select: { message: true } })).toEqual([{ message: "Made with History & Economics's guide v2 (pinned when the channel was set)" }]);
+    expect(await db.projectEvent.findMany({ where: { projectId, type: CHANNEL_GUIDE_EVENTS.PINNED }, select: { message: true } })).toEqual([{ message: "Made with History & Economics's guide v2 as a single film (pinned when the channel was set)" }]);
     expect((await s.call('GET', `/api/projects/${projectId}/channel-guide`)).json()).toMatchObject({ channel: { slug: ref }, pinned: { version: 2 }, effective: { version: 2 }, latest: { version: 2 }, adoptable: false });
 
     // A newer version does not reach the project…
@@ -106,11 +110,11 @@ describe('channel guide versions on a production', () => {
     expect((await s.call('POST', `/api/projects/${randomUUID()}/channel-guide/adopt`)).statusCode).toBe(404);
   });
 
-  it('moves a project between channels until it has a script, and refuses a move after that with the way back', async () => {
+  it('moves a project between channels until its work starts, and refuses a move after that with the way back', async () => {
     const s = await start();
     await seedAnimationLibrary(db);
     const he = HISTORY_ECONOMICS_CHANNEL.slug;
-    await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: { ...historyEconomicsGuide(new Date().toISOString()), profile: { identity: { tagline: 'That Actually Happened.' }, editorial: { formats: [ANTHOLOGY], defaultFormat: 'ANTHOLOGY' } } } }, 'test');
+    await sayWhat();
     // A new guide version carries the profile forward.
     expect((await s.call('POST', '/api/channels/say-what/guide/rules', { area: 'other', text: 'Every story is true and sourced.' })).statusCode).toBe(201);
     const v2 = await db.channelStyleGuide.findFirstOrThrow({ where: { channel: { slug: 'say-what' }, version: 2 } });
@@ -121,18 +125,18 @@ describe('channel guide versions on a production', () => {
     const inHe = await put(he);
     expect(inHe.statusCode).toBe(200);
     expect(inHe.json()).toMatchObject({ projectId: p.id, channel: { slug: he }, guide: { version: 1 } });
-    // Before the script: free to move, pinned to the new channel's newest version.
+    // At IDEA: free to move, pinned to the new channel's newest version with its format.
     expect((await put('say-what')).json()).toMatchObject({ channel: { slug: 'say-what' }, guide: { version: 2 } });
     expect(await resolveChannelConfig(db, p.id)).toMatchObject({ pinned: true, guide: { version: 2 }, profile: { identity: { tagline: 'That Actually Happened.' } }, format: { key: 'ANTHOLOGY' } });
 
-    // With a script: moving to another channel or out of it is refused, and says how to go back.
-    await db.project.update({ where: { id: p.id }, data: { status: 'SCRIPT_DRAFT' } });
+    // Once its work has started (research on): moving to another channel or out of it is refused, and says how to go back.
+    await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCHING' } });
     const moved = await put(he);
     expect(moved.statusCode).toBe(409);
-    expect(moved.json().message).toMatch(/already has a script made under Say What\?'s guide, so it cannot move to another channel: rewind it to before the script first/);
+    expect(moved.json().message).toMatch(/is at RESEARCHING, made under Say What\?'s guide, so it cannot move to another channel: rewind it to IDEA first/);
     const left = await put(null);
     expect(left.statusCode).toBe(409);
-    expect(left.json().message).toMatch(/cannot leave its channel: rewind it/);
+    expect(left.json().message).toMatch(/cannot leave its channel: rewind it to IDEA first/);
     // The same channel again is fine and keeps the pin, even with a newer version out.
     expect((await s.call('POST', '/api/channels/say-what/guide/rules', { area: 'other', text: 'Name the source on screen.' })).statusCode).toBe(201);
     const same = await put('say-what');
@@ -140,11 +144,15 @@ describe('channel guide versions on a production', () => {
     expect(same.json()).toMatchObject({ guide: { version: 2 } });
     expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).channelId).not.toBeNull();
 
-    // A project that failed in script review counts as scripted; one that failed in research does not.
+    // A project that failed in script review or in research counts where it failed.
     await db.project.update({ where: { id: p.id }, data: { status: 'FAILED', failedFromStatus: 'SCRIPT_REVIEW' } });
     expect((await put(he)).statusCode).toBe(409);
     await db.project.update({ where: { id: p.id }, data: { status: 'FAILED', failedFromStatus: 'RESEARCHING' } });
+    expect((await put(he)).json().message).toMatch(/is failed at RESEARCHING, made under Say What\?'s guide/);
+    // Rewound to IDEA it moves, and takes the new channel's format (the anthology belonged to Say What?).
+    await db.project.update({ where: { id: p.id }, data: { status: 'IDEA', failedFromStatus: null } });
     expect((await put(he)).json()).toMatchObject({ channel: { slug: he }, guide: { version: 1 } });
+    expect(await resolveChannelConfig(db, p.id)).toMatchObject({ format: { key: 'SINGLE_FILM' }, minutes: { min: 8, max: 15 } });
 
     // A project in no channel may be put in one at any stage (it has no other channel's guide to keep).
     const loose = (await s.call('POST', '/api/projects', { ...tulipInput, title: 'Loose', workingTitle: 'Loose' })).json() as ProjectDetailView;
@@ -152,6 +160,47 @@ describe('channel guide versions on a production', () => {
     const bound = await s.call('PUT', `/api/projects/${loose.id}/channel`, { channel: 'say-what' });
     expect(bound.statusCode).toBe(200);
     expect(bound.json()).toMatchObject({ channel: { slug: 'say-what' }, guide: { version: 3 } });
+  });
+
+  it("sets a channel's profile as a whole new version, its creative fields stated and its references the channel's own", async () => {
+    const s = await start();
+    const { channelId: heId } = await seedAnimationLibrary(db);
+    await sayWhat();
+    const sw = await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } });
+    const p = (await s.call('POST', '/api/projects', tulipInput)).json() as ProjectDetailView;
+    expect((await s.call('PUT', `/api/projects/${p.id}/channel`, { channel: 'say-what' })).json()).toMatchObject({ guide: { version: 1 } });
+    const setProfile = (profile: unknown) => s.call('PUT', '/api/channels/say-what/profile', { profile });
+
+    // A profile that leaves its creative fields to the defaults is refused (it would be History & Economics').
+    const partial = await setProfile({ identity: { tagline: 'That Actually Happened.' } });
+    expect(partial.statusCode).toBe(400);
+    expect(JSON.stringify(partial.json())).toMatch(/a new profile states this \(it has no default\)/);
+
+    // A new version with the profile; the presenter not drawn yet is pending; the pinned project keeps v1.
+    const tighter = { ...SAY_WHAT_PROFILE_V1, thumbnail: { ...SAY_WHAT_PROFILE_V1.thumbnail, maxWords: 3 } };
+    const set = await setProfile(tighter);
+    expect(set.statusCode).toBe(200);
+    expect(set.json()).toMatchObject({ guide: { version: 2 }, changed: true, pending: [expect.stringMatching(/presenter .* is not in the say-what cast library yet/)] });
+    expect((await db.channelStyleGuide.findFirstOrThrow({ where: { channelId: sw.id, version: 2 } })).profile).toMatchObject({ thumbnail: { maxWords: 3 } });
+    expect((await resolveChannelConfig(db, p.id)).profile.thumbnail.maxWords).toBe(4);
+    expect((await setProfile(tighter)).json()).toMatchObject({ guide: { version: 2 }, changed: false });
+
+    // References must be the channel's own: an asset of another channel's library, an unknown or archived visual profile.
+    const theirs = await db.mediaAsset.create({ data: { channelId: heId, kind: 'IMAGE', storageKey: `test/${randomUUID()}.png`, mimeType: 'image/png' } });
+    const brand = NewChannelProfile.parse(tighter).brand;
+    const withAsset = (assetId: string) => ({ ...tighter, brand: { ...brand, assets: brand.assets.map((a) => (a.key === 'mascot-master' ? { ...a, assetId } : a)) } });
+    const foreign = await setProfile(withAsset(theirs.id));
+    expect(foreign.statusCode).toBe(409);
+    expect(foreign.json().message).toMatch(/asset .* is not in the say-what library/);
+    const ours = await db.mediaAsset.create({ data: { channelId: sw.id, kind: 'MUSIC', storageKey: `test/${randomUUID()}.wav`, mimeType: 'audio/wav' } });
+    const wrongType = await setProfile(withAsset(ours.id));
+    expect(wrongType.statusCode).toBe(409);
+    expect(wrongType.json().message).toMatch(/a mascot-master cannot be audio\/wav/);
+    const master = await db.mediaAsset.create({ data: { channelId: sw.id, kind: 'IMAGE', storageKey: `test/${randomUUID()}.svg`, mimeType: 'image/svg+xml' } });
+    expect((await setProfile(withAsset(master.id))).json()).toMatchObject({ guide: { version: 3 }, changed: true });
+    expect((await setProfile({ ...tighter, visual: { ...tighter.visual, visualProfileFamilyId: randomUUID() } })).statusCode).toBe(404);
+    const archived = await db.visualProfileFamily.create({ data: { name: 'Retired look', archivedAt: new Date() } });
+    expect((await setProfile({ ...tighter, visual: { ...tighter.visual, visualProfileFamilyId: archived.id } })).json().message).toMatch(/"Retired look" is archived/);
   });
 
   it("records a guide that cannot be read as an escalation, and never judges as if the channel had no guide", async () => {
@@ -172,5 +221,14 @@ describe('channel guide versions on a production', () => {
     // Where the project stands still reads (it names versions, not their content); the stages that read the content refuse it.
     expect((await s.call('GET', `/api/projects/${p.id}/channel-guide`)).json()).toMatchObject({ pinned: { version: 1 }, adoptable: false });
     await expect(resolveChannelConfig(db, p.id)).rejects.toThrow(/^Style guide v1: it cannot be read/);
+
+    // A channel with no guide version at all is a broken channel, not a choice: escalated too, never judged with the base rubric.
+    await db.channel.create({ data: { slug: 'no-guide', name: 'No guide' } });
+    const q = (await s.call('POST', '/api/projects', { ...tulipInput, title: 'Unguided', workingTitle: 'Unguided' })).json() as ProjectDetailView;
+    expect((await s.call('PUT', `/api/projects/${q.id}/channel`, { channel: 'no-guide' })).json()).toMatchObject({ channel: { slug: 'no-guide' }, guide: null });
+    const none = await s.c.judge.judge(q.id, 'SCRIPT', { level: 'L1', advisory: false, capUsd: 5, artifact: { ...artifact, id: randomUUID() } });
+    expect(none!.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, model: null });
+    expect(none!.judgement.summary).toMatch(/cannot be judged: the channel's guide cannot be read \(Channel no-guide has no style guide\)/);
+    expect(await db.providerCall.count()).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { HISTORY_ECONOMICS_PROFILE, SCRIPT_STYLE_PROFILES, formatOf, type AutonomyLevel, type ChannelFormat, type ChannelGuideRef, type ChannelProfile, type ChannelStyleGuideContent, type ProjectChannelGuideView, type ScriptStyleProfile } from '@docengine/core';
+import { CHANNEL_GUIDE_EVENTS, HISTORY_ECONOMICS_PROFILE, SCRIPT_STYLE_PROFILES, formatOf, productionMinutes, type AutonomyLevel, type ChannelFormat, type ChannelGuideRef, type ChannelProfile, type ChannelStyleGuideContent, type MinuteRange, type ProjectChannelGuideView, type ScriptStyleProfile } from '@docengine/core';
 import type { ChannelStyleGuide, Database, Prisma, Tx } from '@docengine/database';
 import { ChannelConfigError, notFound } from './errors.ts';
 import { guideContent } from './guide.ts';
@@ -6,15 +6,15 @@ import { guideContent } from './guide.ts';
 /**
  * The one place a production's channel configuration is resolved. A project
  * bound to a channel is pinned to the guide version that was the channel's
- * newest when it was bound, and every stage reads that version (its script
- * style, rules, visual style and profile) until someone adopts a newer one:
- * a guide edit never changes work in progress, and a finished video names
- * the version it was made with. A project bound before pinning existed is
- * not pinned and reads the channel's newest version, as it always did; a
- * project in no channel reads the defaults (History & Economics as made
- * before profiles). Nothing here falls back silently: a version that cannot
- * be read, a pin to another channel's guide or an unknown format is an error
- * naming the project.
+ * newest when it was bound, with that version's default format, and every
+ * stage reads that version (its script style, rules, visual style and
+ * profile) until someone adopts a newer one: a guide edit never changes work
+ * in progress, and a finished video names the version it was made with. A
+ * project bound before pinning existed is not pinned and reads the channel's
+ * newest version, as it always did; a project in no channel reads the
+ * defaults (History & Economics as made before profiles). Nothing here falls
+ * back silently: a version that cannot be read, a pin to another channel's
+ * guide or an unknown format is an error naming the project.
  */
 
 type Db = Database | Tx;
@@ -22,22 +22,24 @@ const isClient = (db: Db): db is Database => '$transaction' in db;
 const inTx = <T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> => (isClient(db) ? db.$transaction(fn) : fn(db));
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 
-/** ProjectEvent types of this package (listed with the others in the pipeline's EVENT). */
-export const CHANNEL_GUIDE_EVENTS = {
-  /** A project bound to a channel was pinned to the channel's newest guide version. */
-  PINNED: 'CHANNEL_GUIDE_PINNED',
-  /** A person moved a project to its channel's newest guide version. */
-  ADOPTED: 'CHANNEL_GUIDE_ADOPTED',
-} as const;
+export { CHANNEL_GUIDE_EVENTS };
 
-/** The channel's operational settings, as a production reads them. */
+/**
+ * The channel's row: LIVE studio settings, not versioned and not pinned. A
+ * person changes them at any time and the change acts on what happens next
+ * (the autonomy level on the next gate, the voice on the next narration, the
+ * target minutes on the next pitch and the next project's own target). The
+ * pinned guide version (`guide`, `profile`, `format`) is everything else.
+ */
 export interface ResolvedChannel {
   id: string;
   slug: string;
   name: string;
   niche: string | null;
   autonomyLevel: AutonomyLevel;
+  /** The voice the channel narrates with (live; the narration records the voice version it used). */
   voiceProfileFamilyId: string | null;
+  /** The length the Ideas agent pitches and a new project starts with (live; a project keeps its own target). */
   targetMinutesMin: number;
   targetMinutesMax: number;
 }
@@ -50,14 +52,16 @@ export interface ResolvedGuide {
 
 /** Everything a stage needs to know about the channel a production is made for. */
 export interface ChannelConfig {
-  /** Null: the project belongs to no channel. */
+  /** Null: the project belongs to no channel. Its fields are live settings (ResolvedChannel). */
   channel: ResolvedChannel | null;
-  /** The guide version read (null: no channel, or a channel without a guide). */
+  /** The guide version read (pinned, else the channel's newest; null: no channel, or a channel without a guide). */
   guide: ResolvedGuide | null;
   /** The guide's profile; the defaults without a guide. */
   profile: ChannelProfile;
-  /** The production's format: the project's, else the profile's default. */
+  /** The production's format: the project's (fixed when it was pinned), else the profile's default. */
   format: ChannelFormat;
+  /** How long this production runs: a single film's total, or one story of an anthology (productionMinutes). */
+  minutes: MinuteRange;
   /** True: `guide` is the version the project is pinned to; false: the channel's newest (not pinned), or none. */
   pinned: boolean;
 }
@@ -76,10 +80,11 @@ function formatFor(profile: ChannelProfile, key: string | null, who: string): Ch
   return formatOf(profile, key);
 }
 
-function configOf(channel: ResolvedChannel, row: ChannelStyleGuide | null, formatKey: string | null, pinned: boolean, who: string): ChannelConfig {
+function configOf(channel: ResolvedChannel | null, row: ChannelStyleGuide | null, formatKey: string | null, pinned: boolean, who: string): ChannelConfig {
   const guide = row ? { id: row.id, version: row.version, content: guideContent(row) } : null;
   const profile = guide?.content.profile ?? HISTORY_ECONOMICS_PROFILE;
-  return { channel, guide, profile, format: formatFor(profile, formatKey, who), pinned };
+  const format = formatFor(profile, formatKey, who);
+  return { channel, guide, profile, format, minutes: productionMinutes(format), pinned };
 }
 
 /**
@@ -94,7 +99,7 @@ export async function resolveChannelConfig(db: Db, projectId: string): Promise<C
   const who = `Project ${project.slug}`;
   if (!project.channel) {
     if (project.channelGuideId) throw new ChannelConfigError(`${who} is pinned to a channel guide version but belongs to no channel`);
-    return { channel: null, guide: null, profile: HISTORY_ECONOMICS_PROFILE, format: formatFor(HISTORY_ECONOMICS_PROFILE, project.format, who), pinned: false };
+    return configOf(null, null, project.format, false, who);
   }
   if (project.channelGuideId) {
     const row = await db.channelStyleGuide.findUnique({ where: { id: project.channelGuideId } });
@@ -105,39 +110,46 @@ export async function resolveChannelConfig(db: Db, projectId: string): Promise<C
 }
 
 /**
- * A channel's configuration outside any production: its newest guide version,
- * or the version named (which must be the channel's). The Ideas agent pitches
- * for the channel as it is now; an idea's project is pinned when it starts.
+ * A channel's configuration outside any production: its newest guide version.
+ * The Ideas agent pitches for the channel as it is now; an idea's project is
+ * pinned when it starts.
  */
-export async function channelConfigById(db: Db, channelId: string, guideId?: string): Promise<ChannelConfig> {
+export async function channelConfigById(db: Db, channelId: string): Promise<ChannelConfig> {
   const channel = await db.channel.findUnique({ where: { id: channelId }, select: channelSelect });
   if (!channel) throw notFound('Channel', channelId);
-  const row = guideId === undefined ? await newestGuide(db, channelId) : await db.channelStyleGuide.findUnique({ where: { id: guideId } });
-  if (guideId !== undefined && (!row || row.channelId !== channelId)) throw new ChannelConfigError(`Guide version ${guideId} is not one of ${channel.name}'s`);
-  return configOf(channel, row, null, guideId !== undefined, `Channel ${channel.slug}`);
+  return configOf(channel, await newestGuide(db, channelId), null, false, `Channel ${channel.slug}`);
 }
 
 /**
- * Pins a project to its channel's newest guide version; a project in no
- * channel is unpinned. Called when a project is bound to a channel (moving
- * an already bound project on is adoptLatestGuide's job). Runs in `tx` when
- * given (the binding's own transaction), else on `db`. Returns the version
- * pinned (null: no channel, or a channel without a guide).
+ * Pins a project that is in a channel but not pinned to the channel's newest
+ * guide version, and fixes its format (the project's own, else that version's
+ * default format); a project in no channel is unpinned. Called when a project
+ * is bound to a channel: a project already pinned to one of its channel's
+ * versions keeps it (moving it on is adoptLatestGuide's job). The version must
+ * be readable and have the format, so a bind that could only fail later fails
+ * here. Run it in the binding's transaction (pass the transaction as `db`).
+ * Returns the version pinned (null: no channel, or a channel without a guide).
  */
-export async function pinProjectGuide(db: Db, projectId: string, tx?: Tx): Promise<ChannelGuideRef | null> {
-  const run = tx ?? db;
-  const project = await run.project.findUnique({ where: { id: projectId }, select: { channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
+export async function pinProjectGuide(db: Db, projectId: string): Promise<ChannelGuideRef | null> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { slug: true, format: true, channelGuide: { select: { id: true, version: true, channelId: true } }, channel: { select: { id: true, slug: true, name: true } } } });
   if (!project) throw notFound('Project', projectId);
-  const newest = project.channel ? await run.channelStyleGuide.findFirst({ where: { channelId: project.channel.id }, orderBy: { version: 'desc' }, select: { id: true, version: true } }) : null;
-  if (project.channelGuideId !== (newest?.id ?? null)) {
-    await run.project.update({ where: { id: projectId }, data: { channelGuideId: newest?.id ?? null } });
-    if (newest && project.channel) {
-      await run.projectEvent.create({
-        data: { projectId, type: CHANNEL_GUIDE_EVENTS.PINNED, message: `Made with ${project.channel.name}'s guide v${newest.version} (pinned when the channel was set)`, data: json({ channel: project.channel.slug, guideId: newest.id, version: newest.version }) },
-      });
-    }
+  if (project.channel && project.channelGuide?.channelId === project.channel.id) return { id: project.channelGuide.id, version: project.channelGuide.version };
+  const newest = project.channel ? await newestGuide(db, project.channel.id) : null;
+  if (!project.channel || !newest) {
+    if (project.channelGuide) await db.project.update({ where: { id: projectId }, data: { channelGuideId: null } });
+    return null;
   }
-  return newest ? { id: newest.id, version: newest.version } : null;
+  const format = formatFor(guideContent(newest).profile, project.format, `Project ${project.slug} cannot be pinned to ${project.channel.name}'s guide v${newest.version}`);
+  await db.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format: format.key } });
+  await db.projectEvent.create({
+    data: {
+      projectId,
+      type: CHANNEL_GUIDE_EVENTS.PINNED,
+      message: `Made with ${project.channel.name}'s guide v${newest.version} as a ${format.label.toLowerCase()} (pinned when the channel was set)`,
+      data: json({ channel: project.channel.slug, guideId: newest.id, version: newest.version, format: format.key }),
+    },
+  });
+  return { id: newest.id, version: newest.version };
 }
 
 export interface AdoptedGuide {
@@ -150,25 +162,31 @@ export interface AdoptedGuide {
 
 /**
  * Moves a project to its channel's newest guide version: the only way a
- * pinned project's guide changes. The newest version must be readable and
- * have the project's format; the move is a project event naming who made it.
- * The work already made keeps the version it records; what is made from now
- * on reads the new one.
+ * pinned project's guide changes. The project keeps its format (an unpinned
+ * project's is fixed now, from the version it reads): the newest version
+ * must be readable and have it, so a newer version with another default
+ * format never changes what the project is. The move is a project event
+ * naming who made it. The work already made keeps the version it records;
+ * what is made from now on reads the new one.
  */
 export async function adoptLatestGuide(db: Db, projectId: string, actor: string): Promise<AdoptedGuide> {
   return inTx(db, async (tx) => {
     // The project's row lock: a binding or another adoption of the same project waits for this one.
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
     if (!locked.length) throw notFound('Project', projectId);
-    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, format: true, channelGuide: { select: { id: true, version: true } }, channel: { select: { id: true, slug: true, name: true } } } });
+    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, format: true, channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
     if (!project.channel) throw new ChannelConfigError(`Project ${project.slug} is in no channel: it has no guide to adopt`);
     const newest = await newestGuide(tx, project.channel.id);
     if (!newest) throw new ChannelConfigError(`Channel ${project.channel.slug} has no style guide`);
-    const previous = project.channelGuide;
+    const current = project.channelGuideId ? await tx.channelStyleGuide.findUnique({ where: { id: project.channelGuideId } }) : newest;
+    if (!current || current.channelId !== project.channel.id) throw new ChannelConfigError(`Project ${project.slug} is pinned to a guide version that is not one of ${project.channel.name}'s`);
+    const previous = project.channelGuideId ? { id: current.id, version: current.version } : null;
     const guide = { id: newest.id, version: newest.version };
     if (previous?.id === newest.id) return { previous, guide, changed: false };
-    formatFor(guideContent(newest).profile, project.format, `Project ${project.slug} cannot adopt ${project.channel.name}'s guide v${newest.version}`);
-    await tx.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id } });
+    // The format the project is made in now: its own, else the default of the version it reads.
+    const format = project.format ?? formatOf(guideContent(current).profile, null).key;
+    formatFor(guideContent(newest).profile, format, `Project ${project.slug} cannot adopt ${project.channel.name}'s guide v${newest.version}`);
+    await tx.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format } });
     await tx.projectEvent.create({
       data: {
         projectId,

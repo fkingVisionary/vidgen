@@ -18,7 +18,10 @@ import { finalizeJudgement, precheck } from './verdict.ts';
  * whose answer code turns into the recorded verdict. Every judgement is a
  * new row (append-only) and a line on the project's activity log. A channel
  * guide that cannot be read is a recorded ESCALATE naming why (the work is
- * never judged as if the channel had no guide).
+ * never judged as if the channel had no guide); so is a channel that has no
+ * guide version at all (createChannel always makes v1, so it is a broken
+ * channel, not a choice). A project in no channel is judged with the base
+ * rubric.
  */
 
 export interface JudgeDeps extends ArtifactDeps {
@@ -66,7 +69,7 @@ export class Judge {
     return rubricFor(gate, await projectGuide(this.deps.db, projectId));
   }
 
-  /** The project's channel guide (pinned version), or why it cannot be read. */
+  /** The project's channel guide (pinned version; null: the project is in no channel), or why it cannot be read (unreadable, or the channel has none). */
   private async channelGuide(projectId: string): Promise<{ guide: EffectiveGuide | null } | { problem: string }> {
     try {
       return { guide: await projectGuide(this.deps.db, projectId) };

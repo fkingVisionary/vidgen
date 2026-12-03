@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ChannelProfile } from './channel-profile.ts';
+import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, NewChannelProfile } from './channel-profile.ts';
 import { ScriptStyleKeySchema } from './script-style.ts';
 import { MUSIC_TONES, type MusicTone } from './music.ts';
 
@@ -124,10 +124,13 @@ export const ChannelStyleGuideContent = z.object({
   /** How the channel's videos are written (script-style.ts): every writing stage follows it. Older versions: DOCUMENTARY. */
   scriptStyle: ScriptStyleKeySchema.default('DOCUMENTARY'),
   rules: z.array(GuideRule).max(200).refine((r) => new Set(r.map((x) => x.id)).size === r.length, 'rule ids repeat'),
-  /** Identity, formats, commissioning, voice, visual, brand, thumbnail, production, quality, publishing. Older versions: the defaults (History & Economics). */
+  /** Identity, formats, commissioning, narrative, voice, visual, brand, thumbnail, production, publishing. Versions stored before profiles: the read defaults (History & Economics). */
   profile: ChannelProfile.prefault({}),
 });
 export type ChannelStyleGuideContent = z.infer<typeof ChannelStyleGuideContent>;
+
+/** A guide version as a new channel is created with: its profile states the creative fields (NewChannelProfile), never inheriting them. */
+export const NewChannelGuideContent = ChannelStyleGuideContent.extend({ profile: NewChannelProfile });
 
 export const DEFAULT_CAPTION_STYLE: ChannelCaptionStyle = { preset: 'subtitle', maxLines: 2, maxCharsPerLine: 40, highlightCurrentWord: true };
 export const DEFAULT_PACING_RULES: PacingRules = { maxStaticHoldMs: 3000, maxShotMs: 8000, cutsPerSentence: 1, jokesPerMinute: null, onScreenText: 'none' };
@@ -169,6 +172,7 @@ export function historyEconomicsGuide(createdAt: string): ChannelStyleGuideConte
     musicTone: { allowedTones: HISTORY_TONES, bannedTones: ['playful', 'novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false },
     pacing: DEFAULT_PACING_RULES,
     rules: HISTORY_ECONOMICS_SEED_RULES.map((r) => ({ ...r, createdAt })),
+    profile: HISTORY_ECONOMICS_PROFILE,
   });
 }
 
@@ -178,9 +182,13 @@ export const CreateChannelInput = z.object({
   slug: ChannelSlug,
   name: Text(120),
   niche: Text(300).nullable().default(null),
-  guide: ChannelStyleGuideContent,
+  guide: NewChannelGuideContent,
 });
 export type CreateChannelInput = z.input<typeof CreateChannelInput>;
+
+/** A channel's new profile: the whole profile (a new guide version), its creative fields stated. */
+export const SetChannelProfileInput = z.object({ profile: NewChannelProfile }).strict();
+export type SetChannelProfileInput = z.input<typeof SetChannelProfileInput>;
 
 /** What the anchors service is asked: the asset ids to make the channel's anchors (omitted: kept; null: cleared). */
 export const SetStyleAnchorsInput = z

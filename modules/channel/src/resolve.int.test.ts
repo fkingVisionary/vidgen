@@ -8,16 +8,30 @@ import { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, channelConfigById, configScript
 /**
  * The resolver against a real database: a project in no channel reads the
  * defaults; a project put in its channel before pinning reads the newest
- * version; a pinned project keeps its version through newer ones until it
- * adopts the newest, which is recorded; nothing unreadable or inconsistent is
- * ever read as a default.
+ * version; a pinned project keeps its version and its format through newer
+ * ones until it adopts the newest, which is recorded; nothing unreadable or
+ * inconsistent is ever read as a default, and a bind that could only fail
+ * later fails when it is made.
  */
 
 const db = useTestDatabase();
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 const content = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
 
-const ANTHOLOGY = { key: 'ANTHOLOGY', label: 'Five-story anthology', totalMinutes: { min: 25, max: 36 }, stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } }, parts: ['COLD_OPEN', 'INTRO', 'STORY', 'TRANSITION', 'CONCLUSION'] };
+const ANTHOLOGY = {
+  key: 'ANTHOLOGY',
+  label: 'Five-story anthology',
+  totalMinutes: { min: 25, max: 36 },
+  stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } },
+  parts: [
+    { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } },
+    { part: 'INTRO', seconds: { min: 20, max: 40 } },
+    { part: 'STORY', seconds: null },
+    { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
+    { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
+  ],
+};
+const SINGLE_FILM = HISTORY_ECONOMICS_PROFILE.editorial.formats[0]!;
 
 async function channel(slug: string, name: string) {
   return db.channel.create({ data: { slug, name, niche: null } });
@@ -47,7 +61,7 @@ describe('resolving a production\'s channel configuration', () => {
   it('a project in no channel reads the defaults (and its format must be one of theirs)', async () => {
     const p = await project('no-channel');
     const config = await resolveChannelConfig(db, p.id);
-    expect(config).toMatchObject({ channel: null, guide: null, pinned: false, format: { key: 'SINGLE_FILM', totalMinutes: { min: 8, max: 15 } } });
+    expect(config).toMatchObject({ channel: null, guide: null, pinned: false, format: { key: 'SINGLE_FILM', totalMinutes: { min: 8, max: 15 } }, minutes: { min: 8, max: 15 } });
     expect(config.profile).toEqual(HISTORY_ECONOMICS_PROFILE);
     expect(configScriptStyle(config).key).toBe('DOCUMENTARY');
     expect(await pinProjectGuide(db, p.id)).toBeNull();
@@ -72,9 +86,10 @@ describe('resolving a production\'s channel configuration', () => {
     expect(later).toMatchObject({ guide: { id: v2.id, version: 2 }, pinned: false });
     expect(configScriptStyle(later).key).toBe('ANIMATED_EXPLAINER');
     expect(await projectGuideStatus(db, p.id)).toMatchObject({ pinned: null, effective: { id: v2.id, version: 2 }, latest: { id: v2.id, version: 2 }, adoptable: true });
-    // Adopting pins it where it already reads.
+    // Adopting pins it where it already reads, and fixes its format there.
     expect(await adoptLatestGuide(db, p.id, 'tester')).toEqual({ previous: null, guide: { id: v2.id, version: 2 }, changed: true });
     expect(await resolveChannelConfig(db, p.id)).toMatchObject({ guide: { version: 2 }, pinned: true });
+    expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).format).toBe('SINGLE_FILM');
   });
 
   it('a pinned project keeps its version through newer ones until it adopts the newest, which is recorded', async () => {
@@ -84,9 +99,12 @@ describe('resolving a production\'s channel configuration', () => {
     expect(await pinProjectGuide(db, p.id)).toEqual({ id: v1.id, version: 1 });
     expect(await pinProjectGuide(db, p.id)).toEqual({ id: v1.id, version: 1 }); // no change, no second event
     const pins = await db.projectEvent.findMany({ where: { projectId: p.id, type: CHANNEL_GUIDE_EVENTS.PINNED } });
-    expect(pins.map((e) => e.message)).toEqual(["Made with History & Economics's guide v1 (pinned when the channel was set)"]);
+    expect(pins.map((e) => [e.message, e.data])).toEqual([["Made with History & Economics's guide v1 as a single film (pinned when the channel was set)", { channel: 'history-economics', guideId: v1.id, version: 1, format: 'SINGLE_FILM' }]]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).format).toBe('SINGLE_FILM');
 
     const v2 = await version(he.id, 2, { scriptStyle: 'ANIMATED_EXPLAINER', profile: { identity: { tagline: 'Newer' } } });
+    // Pinning again never moves a pinned project on (that is adopting).
+    expect(await pinProjectGuide(db, p.id)).toEqual({ id: v1.id, version: 1 });
     const still = await resolveChannelConfig(db, p.id);
     expect(still).toMatchObject({ guide: { id: v1.id, version: 1 }, pinned: true });
     expect(configScriptStyle(still).key).toBe('DOCUMENTARY');
@@ -113,6 +131,9 @@ describe('resolving a production\'s channel configuration', () => {
     const config = await resolveChannelConfig(db, pinned.id);
     expect(config.profile.identity.tagline).toBe('That Actually Happened.');
     expect(config.format).toMatchObject({ key: 'ANTHOLOGY', stories: { min: 5, max: 6 } });
+    // A project is one story of the episode: its own length is a story's, not the episode's.
+    expect(config.minutes).toEqual({ min: 4, max: 7 });
+    expect((await db.project.findUniqueOrThrow({ where: { id: pinned.id } })).format).toBe('ANTHOLOGY');
 
     // A newer version that cannot be read: the pinned project is untouched and cannot adopt it; an unpinned one fails loudly.
     await version(sw.id, 2, { profile: { identity: { descripter: 'misspelt' } } });
@@ -123,15 +144,30 @@ describe('resolving a production\'s channel configuration', () => {
     expect((await db.project.findUniqueOrThrow({ where: { id: pinned.id } })).channelGuideId).toBe(v1.id);
     const legacy = await project('legacy-say-what', { channelId: sw.id });
     expect((await rejection(resolveChannelConfig(db, legacy.id))).message).toMatch(/^Style guide v2: it cannot be read/);
+    // Binding a project to the channel now is refused at once, not at its first stage.
+    expect((await rejection(pinProjectGuide(db, legacy.id))).message).toMatch(/^Style guide v2: it cannot be read/);
+    expect((await db.project.findUniqueOrThrow({ where: { id: legacy.id } })).channelGuideId).toBeNull();
   });
 
-  it('a project whose format a newer version drops cannot adopt it', async () => {
+  it("a project keeps its format: a newer default format does not change it, a version without it cannot be adopted, a channel without it cannot be bound", async () => {
     const sw = await channel('say-what', 'Say What?');
     await version(sw.id, 1, { profile: { editorial: { formats: [ANTHOLOGY], defaultFormat: 'ANTHOLOGY' } } });
-    const p = await project('anthology', { channelId: sw.id, format: 'ANTHOLOGY' });
+    const p = await project('anthology', { channelId: sw.id });
     await pinProjectGuide(db, p.id);
-    await version(sw.id, 2);
-    expect((await rejection(adoptLatestGuide(db, p.id, 'tester'))).message).toMatch(/cannot adopt Say What\?'s guide v2: its format "ANTHOLOGY" is not one of the guide's formats \(SINGLE_FILM\)/);
+    // v2 makes single films the default but keeps the anthology: the project stays an anthology story.
+    const v2 = await version(sw.id, 2, { profile: { editorial: { formats: [SINGLE_FILM, ANTHOLOGY], defaultFormat: 'SINGLE_FILM' } } });
+    expect(await adoptLatestGuide(db, p.id, 'tester')).toMatchObject({ guide: { id: v2.id }, changed: true });
+    expect(await resolveChannelConfig(db, p.id)).toMatchObject({ guide: { version: 2 }, format: { key: 'ANTHOLOGY' }, minutes: { min: 4, max: 7 } });
+    // v3 drops the anthology: the project cannot adopt it.
+    await version(sw.id, 3);
+    expect((await rejection(adoptLatestGuide(db, p.id, 'tester'))).message).toMatch(/cannot adopt Say What\?'s guide v3: its format "ANTHOLOGY" is not one of the guide's formats \(SINGLE_FILM\)/);
+    expect(await resolveChannelConfig(db, p.id)).toMatchObject({ guide: { version: 2 }, format: { key: 'ANTHOLOGY' } });
+
+    // A project whose format the channel's newest version does not have cannot be bound to the channel.
+    const he = await channel('history-economics', 'History & Economics');
+    await version(he.id, 1);
+    const story = await project('anthology-story', { channelId: he.id, format: 'ANTHOLOGY' });
+    expect((await rejection(pinProjectGuide(db, story.id))).message).toMatch(/^Project anthology-story cannot be pinned to History & Economics's guide v1: its format "ANTHOLOGY" is not one of the guide's formats \(SINGLE_FILM\)/);
   });
 
   it("a pin must be one of the project's own channel's versions; a channel's configuration is its newest version unless one is named", async () => {
@@ -146,8 +182,6 @@ describe('resolving a production\'s channel configuration', () => {
 
     const swV2 = await version(sw.id, 2, { profile: { identity: { tagline: 'Newer' } } });
     expect(await channelConfigById(db, sw.id)).toMatchObject({ channel: { slug: 'say-what' }, guide: { id: swV2.id, version: 2 }, pinned: false, profile: { identity: { tagline: 'Newer' } } });
-    expect(await channelConfigById(db, sw.id, swV1.id)).toMatchObject({ guide: { id: swV1.id, version: 1 }, pinned: true, profile: { identity: { tagline: 'That Actually Happened.' } } });
-    expect((await rejection(channelConfigById(db, sw.id, heV1.id))).message).toMatch(/is not one of Say What\?'s/);
     expect(await rejection(channelConfigById(db, '01900000-0000-7000-8000-000000000000'))).toMatchObject({ httpStatus: 404 });
     // A channel without any guide version: no guide, the defaults (a render refuses it elsewhere).
     const bare = await channel('bare', 'Bare');

@@ -2704,61 +2704,117 @@ profile choice changed while it was planned.
 
 A channel's guide version (`channel_style_guides`) also carries the channel
 **profile** (`packages/core/src/contracts/channel-profile.ts`, column
-`profile`): identity, editorial (the formats with their parts and lengths,
-the default format, the commissioning criteria and thresholds, the research
-focus areas), narrative, voice, visual, brand, thumbnail, production caps,
-quality notes and publishing defaults. Every field defaults to History &
-Economics as it was made before profiles (`HISTORY_ECONOMICS_PROFILE`), so
-an empty profile (`{}`, every version stored before profiles), an older
-version and a project in no channel read exactly today's values. A profile
-is strict: an unknown key, a format whose stories cannot fit its length,
-commissioning weights that do not sum to 1 or an unknown script style are
-parse errors. Each new guide version copies the profile forward.
+`profile`): identity (descriptor, tagline, promise, audience, language,
+personality, presenter), editorial (the formats with their parts and the
+length of each, the default format, the commissioning criteria, optional
+thresholds and hard failures, the research focus areas), narrative framing,
+voice (whether a voice must be chosen, delivery), visual (medium, lighting,
+shading, presence, period costume, the visual profile family, the render
+style), brand (colours, fonts with weights and files, assets), thumbnail
+(the layouts the packager may choose from, colours, font, words, mascot),
+production caps and publishing (category, Gate 2's default privacy,
+made-for-kids, the disclosure line). Writing rules and quality standards
+are not profile fields: they are the guide's rules (by area, with the
+review note each came from) and the Judge's rubrics.
+
+**Reading and writing.** `ChannelProfile` (read) defaults every field to
+History & Economics as it was made before profiles (`HISTORY_ECONOMICS_PROFILE`).
+The defaults exist for versions stored before profiles (`{}`) and projects in
+no channel, which therefore read exactly today's values. Creating a channel
+or setting a profile goes through `NewChannelProfile` (write): the creative
+fields listed in `PROFILE_FIELDS_WITHOUT_DEFAULT` (descriptor, audience,
+formats, commissioning, focus areas, framing, medium, lighting, shading,
+presence, period costume, thumbnail layouts, colours and font, category,
+disclosure line) must be stated, so a new channel never inherits History &
+Economics' identity unnoticed; the remaining defaults are neutral (none,
+empty, off). A profile is strict: an unknown key, a format whose stories
+and parts cannot fit its length, commissioning weights that do not sum to 1,
+a threshold without its pair, a presenter-only stage or mascot thumbnail
+without a presenter, or (once the brand registers them) a thumbnail or
+render colour or font outside the brand, is a parse error.
+
+**Versions.** Each new guide version copies the profile forward;
+`setChannelProfile` (`PUT /api/channels/:ref/profile`) makes a version with
+a new whole profile under the channel's lock, after checking what it names:
+each brand asset a media asset of this channel's library of a type its role
+allows (a font file for `font`), the visual profile family present and not
+archived, the presenter a character of the channel's cast library (one not
+drawn yet is returned as `pending`; a rejected one is refused). Versions are
+stored expanded (every field written), so a changed default reaches only
+`{}` rows, never a version written since, and removing or renaming a field
+needs a data migration of `channel_style_guides.profile`.
+
+**Live and pinned.** The channel row's autonomy level, voice
+(`voice_profile_family_id`) and target minutes are live studio settings: a
+change acts on what happens next and a pinned project does not keep them
+(the narration records the voice version it used; a project keeps its own
+target minutes). Everything in the guide version is pinned. The cast
+library is one set of items per channel, shared by every version: a
+project pinned to an older version reuses an item approved under a newer
+one, and only a newer version than the one that rejected an item repaints
+it (an older one never overwrites it).
 
 **Pinning.** A project is pinned to the guide version that is its channel's
 newest when it is put in the channel (`projects.channel_guide_id`, set by
-`setProjectChannel` for the dashboard, the API and an approved idea, and
-recorded as a `CHANNEL_GUIDE_PINNED` event). It keeps that version through
-newer ones until a person adopts the newest (`POST
-/api/projects/:id/channel-guide/adopt`, a `CHANNEL_GUIDE_ADOPTED` event
-naming who); the project page shows the version and offers the adoption
-when a newer one exists. A project with a script (from SCRIPT_DRAFT on; a
-FAILED project counts where it failed) cannot move to another channel or
-leave its own: it is rewound first. A project put in its channel before
-pinning is not pinned and reads the newest version, as it always did.
-`projects.format` names a project's format (null: the profile's default).
+`setProjectChannel` for the dashboard, the API, an approved idea and the
+seed, recorded as a `CHANNEL_GUIDE_PINNED` event), and its format is fixed
+then (`projects.format`: the version's default format; null only before it
+is pinned). The pin is checked when it is made: a newest version that cannot
+be read, or that lacks the project's format, refuses the bind. The project
+keeps its version through newer ones until a person adopts the newest
+(`POST /api/projects/:id/channel-guide/adopt`, a `CHANNEL_GUIDE_ADOPTED`
+event naming who), which keeps its format and is refused when the newest
+version lacks it; the project page shows the version and offers the
+adoption. Once a project's work has started (from RESEARCHING on; a FAILED
+project counts where it failed) it cannot move to another channel or leave
+its own: it is rewound to IDEA first, and a move resets its format to the
+new channel's. A project put in its channel before pinning is not pinned
+and reads the newest version, as it always did.
+
+**One project, one film.** A project is one film: a single film, or one
+story of an anthology. `ChannelConfig.minutes` (`productionMinutes`) is its
+own length: a single film's total, an anthology's minutes per story. The
+anthology's episode (its parts, ordering and total length) belongs to the
+episode that assembles approved stories (Stage 4), never to a story's
+project.
 
 **Resolution.** `@docengine/channel` (`modules/channel`, a library that
 depends only on core and database) is the one place a production's channel
 configuration is resolved: `resolveChannelConfig(db, projectId)` returns the
-channel, the guide version read, its profile and the project's format;
-`channelConfigById` serves work outside a production (the Ideas agent
-pitches with the channel's newest version). The script stage, the story
-stages' script style, the Judge's rubric, the animation render (its report
-records the guide `{id, version}`, as the script's provenance does) and the
-packager read through it. Nothing falls back silently: a version that
-cannot be read, a pin to another channel's version or a format the profile
-does not have is an error naming the project, and the Judge records such a
-guide as an ESCALATE judgement with the reason instead of judging without
-it.
+channel (live settings), the guide version read, its profile, the project's
+format and its minutes; `channelConfigById` serves work outside a production
+(the Ideas agent pitches with the channel's newest version). The script
+stage (its provenance records the guide `{id, version}`, kept by a restored
+copy), the story stages' script style, the Judge's rubric, the animation
+render (its report records the guide `{id, version}`), the cast library the
+render draws with, the packager (description disclosure line, thumbnail
+colours and font) and the uploader (category, language, made-for-kids) read
+through it. Nothing falls back silently: a version that cannot be read, a
+pin to another channel's version or a format the profile does not have is
+an error naming the project, and the Judge records such a guide (or a
+channel with no guide version at all) as an ESCALATE judgement with the
+reason instead of judging without it.
 
-For now the stages read only the profile defaults they already used
-(thumbnail colours and font, the disclosure line, the upload category,
-language and made-for-kids flag, the research focus areas) from
-`HISTORY_ECONOMICS_PROFILE`; reading each section from the project's
-resolved profile is the next step.
+The other sections (identity, commissioning, narrative, voice, visual,
+brand, production, the remaining thumbnail fields) are read by no stage
+yet; wiring each into its stage from the resolved profile is Stage 2B.
 
 **Adding a section (or a field).** Define it in `channel-profile.ts` as a
 strict zod object whose every field has a default equal to what the code does
-today, add it to `ChannelProfile` with `.prefault({})` (in zod 4, `.default`
+today, add it to the profile shape with `.prefault({})` (in zod 4, `.default`
 would return the raw `{}` without filling the inner defaults), and replace the
-literal the code used with a reference to the default. The unit test that
-`ChannelProfile.parse({})` equals `HISTORY_ECONOMICS_PROFILE` and the test of
-today's literals then cover it. No migration: the profile is one JSONB column,
-so every stored version reads the new section as its defaults, and the next
-guide version written through the channel service stores it. A stage reads
-the section only from `resolveChannelConfig(...).profile`, never from the
-guide row or the newest version.
+literal the code used with a reference to the default. If it is creative
+(another channel would not share it), add it to
+`PROFILE_FIELDS_WITHOUT_DEFAULT`. The unit test that `ChannelProfile.parse({})`
+equals `HISTORY_ECONOMICS_PROFILE` and the test of today's literals then cover
+it. No migration: the profile is one JSONB column, so every stored version
+reads the new section as its defaults, and the next guide version written
+through the channel service stores it. Add a section only when a stage reads
+it: removing or renaming one later needs a data migration of every stored
+version (strict parsing refuses an unknown key), and changing a default
+later does not change versions already written. A stage reads the section
+only from `resolveChannelConfig(...).profile`, never from the guide row or
+the newest version.
 
 ## 20. Decisions
 
@@ -2883,7 +2939,9 @@ guide row or the newest version.
 | D117 | One job proposes approaches A/B/C per beat, plans one and costs all three; switching re-plans only the beats it changes | Choosing needs the comparison before paying for three plans; an unchanged beat must not be paid for twice | Plan all three in full; explore first, plan after |
 | D118 | Storyboard claim links are `NO ACTION DEFERRABLE INITIALLY DEFERRED`, not RESTRICT | A linked claim must never disappear, but deleting a whole project must still cascade (its dossier branch runs before its storyboards) | RESTRICT (breaks project deletion); CASCADE (evidence links could vanish) |
 | D119 | A price override replaces a provider's whole price list; overrides in units its models are never billed in are refused | An estimate line takes its date and confidence from the card; mixing list and plan prices on one card would misstate both. A price that could never apply must not pass silently | Rewrite one rate at a time |
-| D120 | A channel's profile lives in its guide version, every field defaulted to History & Economics as made before profiles | One immutable, versioned place for what a channel decides; older versions and projects in no channel read exactly today's behaviour | A separate, unversioned settings table (a change would reach work in progress) |
-| D121 | A project is pinned to its channel's newest guide version when it is put in the channel, and moves only when a person adopts a newer one | A guide edit must never change work in progress; a finished video names the version it was made with | Always read the newest version (kept only for projects put in a channel before pinning) |
-| D122 | A project with a script cannot change channel or leave its own; it is rewound first | Its script, narration and pictures were made under that channel's guide | Allow the move and keep the work (one video under two channels' guides) |
-| D123 | One strict resolver (`@docengine/channel`) for every reader; a guide that cannot be read is an error, and the Judge records it as an ESCALATE | A silent fallback to the defaults would make one channel's video look like another's without anyone noticing | A lenient reader per module |
+| D120 | A channel's profile lives in its guide version; reading defaults every field to History & Economics as made before profiles, but those defaults apply only to versions stored before profiles and projects in no channel: a new channel or profile states its creative fields (`NewChannelProfile`) | One immutable, versioned place for what a channel decides; older versions read exactly today's behaviour, and no new channel silently inherits another's identity | A separate, unversioned settings table (a change would reach work in progress); one defaulting schema for reads and writes (a new channel would be stored with History & Economics' look and wording) |
+| D121 | A project is pinned to its channel's newest guide version, with that version's default format, when it is put in the channel; it moves only when a person adopts a newer one, keeping its format | A guide edit must never change work in progress; a finished video names the version it was made with; a newer default format must not turn a single film into an anthology | Always read the newest version (kept only for projects put in a channel before pinning); format null meaning "whatever the version says" |
+| D122 | A project whose work has started (from RESEARCHING) cannot change channel or leave its own; it is rewound to IDEA first | Its research, story, script, narration and pictures are made under that channel's guide (the story stages already read its script style; research will read its focus areas) | Allow the move until SCRIPT_DRAFT (a story written in one channel's style could be scripted in another's) |
+| D123 | One strict resolver (`@docengine/channel`) for every reader; a guide that cannot be read is an error, and the Judge records it (or a channel with no guide version) as an ESCALATE | A silent fallback to the defaults would make one channel's video look like another's without anyone noticing; createChannel always makes v1, so a channel without one is broken | A lenient reader per module; judging a guideless channel with the base rubric |
+| D124 | A project is one film: a single film, or one story of an anthology; the anthology's episode belongs to the episode that assembles stories (Stage 4). `ChannelConfig.minutes` is the project's own length | Each story is researched, approved and reusable on its own (compilations); handing a story the episode's 25–36 minutes would aim it at the wrong length | A project per episode with its stories inside it |
+| D125 | The channel's autonomy level, voice and target minutes stay live columns, not profile fields | They are studio controls that act on what happens next; one source for each (the profile has no voice family); the narration records the voice version used | Copy them into the profile (two sources of truth, one live and one pinned) |
