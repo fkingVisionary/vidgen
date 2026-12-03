@@ -319,13 +319,14 @@ describe('episode assembly on ffmpeg', () => {
   });
 
   it('a frame past the end fails the extraction instead of resolving without a file; no ffmpeg starts after a failure', async () => {
-    // A wrapper that logs every start, so the test can count them.
+    // A wrapper that logs every start, so the test can count them, and holds every extraction but the failing one
+    // for 0.3 s, so the failure comes while the other worker's first extraction is still running.
     const log = join(dir, 'ffmpeg-starts.log');
     const wrapper = join(dir, 'ffmpeg-wrapper.sh');
-    await writeFile(wrapper, `#!/bin/sh\necho start >> '${log}'\nexec '${ffmpeg}' "$@"\n`);
+    await writeFile(wrapper, `#!/bin/sh\necho start >> '${log}'\ncase "$*" in *' 9999.000 '*) ;; *) sleep 0.3 ;; esac\nexec '${ffmpeg}' "$@"\n`);
     await chmod(wrapper, 0o755);
     const at = (frame: number, seekSec: number) => ({ segmentKey: 'X', kind: 'interval' as const, frame, atMs: Math.round(seekSec * 1000), seekSec });
-    const samples = [at(1, 0.5), at(99_999, 9999), ...Array.from({ length: 30 }, (_, i) => at(2 + i, 1 + i * 0.25))];
+    const samples = [at(99_999, 9999), ...Array.from({ length: 31 }, (_, i) => at(1 + i, 0.5 + i * 0.25))];
     const saved = process.env.FFMPEG_PATH;
     process.env.FFMPEG_PATH = wrapper;
     try {
@@ -337,9 +338,9 @@ describe('episode assembly on ffmpeg', () => {
       if (saved === undefined) delete process.env.FFMPEG_PATH;
       else process.env.FFMPEG_PATH = saved;
     }
-    // Two workers: the failing frame and at most one other in flight, then nothing more.
+    // Two workers: the failing frame and the one other in flight, then nothing more.
     const starts = (await readFile(log, 'utf8')).trim().split('\n').length;
-    expect(starts).toBeLessThanOrEqual(3);
+    expect(starts).toBe(2);
   });
 
   it('a clip off the target stream is re-encoded to it', async () => {
