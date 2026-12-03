@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RenderAsset, RenderScene, RenderSpec, RenderStageParams, RenderStylePack, stageIssues } from './render-spec.ts';
+import {
+  CARTOON_RENDER_STYLE,
+  CONNECTIVE_BOUNDARY,
+  decodeMouthLevels,
+  DEFAULT_RENDER_STYLE,
+  encodeMouthLevels,
+  MOUTH_LEVEL,
+  presenterMascotFilesIn,
+  RENDER_SPEC_VERSION,
+  RenderAsset,
+  RenderScene,
+  RenderSpec,
+  RenderStageParams,
+  RenderStylePack,
+  stageIssues,
+} from './render-spec.ts';
 
 type SceneInput = Record<string, unknown>;
 
@@ -219,11 +234,97 @@ describe('stage template', () => {
 });
 
 describe('spec version', () => {
-  it('reads version 1 specs and upgrades them; refuses unknown versions', () => {
-    const v1 = RenderSpec.parse(spec([motion('a', 0, 6000)], { version: 1 }));
-    expect(v1.version).toBe(RENDER_SPEC_VERSION);
-    expect(RENDER_SPEC_VERSION).toBe(2);
-    expect(RenderSpec.safeParse(spec([motion('a', 0, 6000)], { version: 3 })).success).toBe(false);
+  it('reads version 1 and 2 specs and upgrades them; refuses unknown versions', () => {
+    expect(RENDER_SPEC_VERSION).toBe(3);
+    for (const version of [1, 2, 3]) expect(RenderSpec.parse(spec([motion('a', 0, 6000)], { version })).version).toBe(RENDER_SPEC_VERSION);
+    expect(RenderSpec.safeParse(spec([motion('a', 0, 6000)], { version: 4 })).success).toBe(false);
+  });
+});
+
+describe('presenter and clip scenes', () => {
+  const levels = encodeMouthLevels([3, 3, 0, 1, 2, 2, 1, 0, 3]);
+  const presenter = (params: Record<string, unknown> = {}, startMs = 0, endMs = 6000): SceneInput => ({
+    ...motion('presenter', startMs, endMs),
+    template: 'presenter',
+    params: {
+      backdrop: { image: 'sets/studio.png', darken: 0.2, blurPx: 0 },
+      placement: 'left',
+      scale: 0.9,
+      mascot: presenterMascotFilesIn('mascot'),
+      track: [
+        { fromMs: 0, expression: 'default', pose: 'presenting' },
+        { fromMs: 2500, expression: 'thinking', pose: 'reading_question' },
+      ],
+      mouth: { fps: 30, levels },
+      lowerThird: { kicker: 'SAY WHAT?', title: 'That Actually Happened.', fromMs: 500, toMs: 4500 },
+      ...params,
+    },
+  });
+  const clip = (params: Record<string, unknown> = {}, startMs = 0, endMs = 6000): SceneInput => ({
+    ...motion('clip', startMs, endMs),
+    template: 'clip',
+    params: { video: 'clips/s1.mp4', inMs: 12_000, outMs: 18_000, lowerThird: { kicker: 'COMING UP', title: 'The lost train' }, vignette: 0.4, ...params },
+  });
+
+  it('accepts a presenter with every option and a clip, with the connective boundary', () => {
+    expect(issues(spec([presenter({ sting: 'logo-in', logo: 'logo/outlined/logo_horizontal.svg' })], { boundary: CONNECTIVE_BOUNDARY }))).toEqual([]);
+    expect(issues(spec([clip()]))).toEqual([]);
+    const parsed = RenderSpec.parse(spec([clip({}, 0, 3000), { ...presenter({ track: [{ fromMs: 0, expression: 'neutral', pose: 'front' }], lowerThird: undefined }, 3000, 6000) }]));
+    expect(parsed.scenes.map((s) => s.template)).toEqual(['clip', 'presenter']);
+  });
+
+  it('lays the mascot files out as the brand folder does', () => {
+    const files = presenterMascotFilesIn('brand/say-what/mascot/');
+    expect(files.master).toBe('brand/say-what/mascot/mascot_front.svg');
+    expect(files.heads.investigating).toBe('brand/say-what/mascot/heads/head_investigating.svg');
+    expect(files.poses.reading_question).toBe('brand/say-what/mascot/poses/pose_reading_question.svg');
+    expect(files.mouths.skeptical_half).toBe('brand/say-what/mascot/mouths/skeptical_half.svg');
+    expect(Object.keys(files.mouths)).toHaveLength(18);
+    // A set with a file missing is refused.
+    const { thinking: _, ...heads } = files.heads;
+    expect(issues(spec([presenter({ mascot: { ...files, heads } })])).length).toBeGreaterThan(0);
+  });
+
+  it('checks the track, the lower third, the sting and the mouth levels', () => {
+    expect(issues(spec([presenter({ track: [{ fromMs: 2000, expression: 'default', pose: 'presenting' }, { fromMs: 1000, expression: 'excited', pose: 'shrug_laugh' }] })]))).toEqual(['Beats are out of time order']);
+    expect(issues(spec([presenter({ track: [{ fromMs: 0, expression: 'grumpy', pose: 'presenting' }] })])).length).toBe(1);
+    expect(issues(spec([presenter({ lowerThird: { kicker: 'A', title: 'B', fromMs: 1000, toMs: 1500 } })]))).toEqual(['A lower third is on screen at least 1000 ms']);
+    expect(issues(spec([presenter({ lowerThird: { kicker: 'A', title: 'B', fromMs: 1000, toMs: 7000 } })]))).toEqual(["7000 ms is after the scene's end (6000 ms)"]);
+    expect(issues(spec([presenter({ track: [{ fromMs: 0, expression: 'default', pose: 'presenting' }, { fromMs: 6500, expression: 'excited', pose: 'presenting' }] })]))).toEqual([
+      "6500 ms is after the scene's end (6000 ms)",
+    ]);
+    expect(issues(spec([presenter({ sting: 'logo-out' })]))).toEqual(['A sting needs the logo']);
+    expect(issues(spec([presenter({ mouth: { fps: 30, levels: 'not base64!' } })]))).toEqual(['mouth levels are not standard padded base64']);
+    expect(issues(spec([presenter({ mouth: { fps: 30, levels: encodeMouthLevels([0, 1, 4]) } })]))).toEqual(['Frame 2 has mouth level 4 (0 closed, 1 half, 2 open, 3 rest)']);
+    expect(issues(spec([presenter({ mouth: { fps: 25, levels } })])).length).toBe(1);
+    expect(issues(spec([presenter({ backdrop: { image: 'a.png', darken: 0.7, blurPx: 0 } })])).length).toBe(1);
+    expect(issues(spec([presenter({ scale: 0.4 })])).length).toBe(1);
+  });
+
+  it('refuses a clip shorter than its scene and a boundary longer than the video', () => {
+    expect(issues(spec([clip({ inMs: 1000, outMs: 6980 })]))).toEqual([]);
+    expect(issues(spec([clip({ inMs: 1000, outMs: 6500 })]))).toEqual(['The clip is 500 ms shorter than its scene (it would freeze)']);
+    expect(issues(spec([clip({ inMs: 5000, outMs: 5000 })]))).toContain('The clip ends before it starts');
+    expect(issues(spec([clip()], { boundary: { fadeInMs: 4000, dipOutMs: 2000 } })).length).toBeGreaterThan(0);
+    expect(issues(spec([motion('a', 0, 6000)], { boundary: { fadeInMs: 1000, dipOutMs: 1000 } }))).toEqual([]);
+    expect(issues(spec([motion('a', 0, 400)], { durationMs: 400, boundary: { fadeInMs: 200, dipOutMs: 267 } }))).toEqual(['The boundary fades are longer than the video']);
+  });
+});
+
+describe('mouth levels', () => {
+  it('round-trip through base64, one byte per frame', () => {
+    for (const n of [0, 1, 2, 3, 4, 5, 300]) {
+      const levels = Array.from({ length: n }, (_, i) => (i * 7) % 4);
+      const encoded = encodeMouthLevels(levels);
+      expect(encoded).toMatch(/^[A-Za-z0-9+/]*={0,2}$/);
+      expect(encoded.length % 4).toBe(0);
+      expect([...decodeMouthLevels(encoded)]).toEqual(levels);
+    }
+    // Standard base64 of the bytes (what any base64 encoder gives).
+    expect(encodeMouthLevels([0, 1, 2, 3])).toBe('AAECAw==');
+    expect([...decodeMouthLevels('AAECAw==')]).toEqual([0, 1, 2, 3]);
+    expect(MOUTH_LEVEL).toEqual({ closed: 0, half: 1, open: 2, rest: 3 });
+    expect(() => decodeMouthLevels('AAE')).toThrow(/base64/);
   });
 });
 
