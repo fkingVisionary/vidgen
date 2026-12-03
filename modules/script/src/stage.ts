@@ -36,7 +36,7 @@ import { CRAFT_KINDS, blockingCount, checkScript, cutPlan, isBlocking, ruleDiges
 import { FactCheckOutput, NarrationOutput, PerformanceOutput, PlannerOutput, RefineOutput, ScriptEditorOutput, WriterOutput } from './schemas.ts';
 import { approvedHouseExamples, asRecord, changeReport, diagnose, loadCorpus, withHouseExamples } from '@docengine/writing';
 import { moneyUses, narrationBlocks, scriptNames } from './editorial.ts';
-import { composeLineage, countKinds, moneyUsed, moveToVisual, narrationBase, narrationGuard, narrationRecord, planNarration, renderNarrationContext, toNarrationPatch, uncertaintyOf, type NarrationPlan } from './narration.ts';
+import { composeLineage, countKinds, keepReview, moneyUsed, moveToVisual, narrationBase, narrationGuard, narrationRecord, planNarration, renderNarrationContext, toNarrationPatch, uncertaintyOf, type NarrationPlan } from './narration.ts';
 import { buildScope, type ScriptScope } from './scope.ts';
 import { loadVersion, saveVersion, type LoadedScript } from './store.ts';
 
@@ -430,6 +430,8 @@ class ScriptRun {
       resumedSteps: [...this.steps.reused],
       durationMs: Date.now() - started,
     };
+    // A fact check rewrites nothing: the editor's notes and rejections on the base stand in the new version.
+    if (mode === 'FACT_CHECK') draft = keepReview(draft, base!.draft);
     const claimIds = new Map([...scope.claims].map((k) => [k, evidence.claim(k)!.id]));
     const saved = await ctx.db.$transaction((tx) =>
       saveVersion(tx, {

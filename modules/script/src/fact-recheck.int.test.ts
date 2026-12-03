@@ -105,6 +105,29 @@ describe('a critical fact issue is settled by the narration, then a new fact che
   });
 });
 
+describe('a fact check of a version as it stands keeps the editor’s review of it', () => {
+  it('a rejected section stays rejected (and blocks approval), notes stay; an approval is not carried', async () => {
+    const s = setup();
+    const projectId = await scripted(s);
+    const scenes = await db.scene.findMany({ where: { script: { projectId, version: 1 } }, orderBy: { sequenceNumber: 'asc' } });
+    const [first, second, third] = scenes;
+    await s.editing.reviewSection(first!.id, { reviewStatus: 'APPROVED' }, 'editor');
+    await s.editing.reviewSection(second!.id, { reviewStatus: 'REJECTED', editorNotes: 'Too slow; open on the auction (test).' }, 'editor');
+    await s.editing.reviewSection(third!.id, { editorNotes: 'Name the court (test).' }, 'editor');
+    await s.projects.factCheckScript(projectId, { baseVersion: 1 }, 'editor');
+    await s.runner.drain();
+    const v2 = await version(projectId, 2);
+    const review = v2.draft.sections.slice(0, 3).map((x) => [x.sequence, x.reviewStatus, x.editorNotes, x.reviewedBy]);
+    expect(review).toEqual([
+      [first!.sequenceNumber, 'PENDING', null, null],
+      [second!.sequenceNumber, 'REJECTED', 'Too slow; open on the auction (test).', 'editor'],
+      [third!.sequenceNumber, 'PENDING', 'Name the court (test).', null],
+    ]);
+    expect(v2.row.qualityPassed).toBe(true);
+    await expect(s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor')).rejects.toThrow(new RegExp(`v2 has rejected section\\(s\\) ${second!.sequenceNumber}`));
+  });
+});
+
 describe('a critical fact issue across versions: a new version carries it while its words stand', () => {
   const flaggedNote = 'The block misstates the claim (test).';
   const flagging = () => ({ verdict: 'One date is wrong (test).', issues: [{ ref: '5.2', severity: 'CRITICAL' as const, kind: 'WRONG_DATE' as const, note: flaggedNote }], edits: [], removals: [], insertions: [] });
