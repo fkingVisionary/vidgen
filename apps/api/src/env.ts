@@ -159,6 +159,12 @@ export const EnvSchema = z
     /** A channel with fewer ideas waiting than this gets a new batch. */
     IDEAS_MIN_WAITING: opt(z.coerce.number().int().min(1).max(20).default(3)),
 
+    // Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §12.3)
+    /** The feature flag: false (default), no episode is pitched, the episode routes answer 404 and no project is an episode's. */
+    EPISODES_ENABLED: opt(z.stringbool().default(false)),
+    /** The model of an episode's independent final QA (its vision review): required with EPISODES_ENABLED, and never AI_MODEL. */
+    QA_MODEL: opt(z.string().trim().max(100).optional()),
+
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),
     /** Set by Railway on deploys; shown on /api/health. */
@@ -190,6 +196,15 @@ export const EnvSchema = z
       }
     };
     if (pricing.map((key) => priced([key])).every(Boolean) && pricing.length > 1) priced(pricing);
+    // An episode's final QA is independent of the work it checks: its review runs on a model of its own, never on the
+    // model that made the work (AI_MODEL).
+    if (env.EPISODES_ENABLED) {
+      if (!env.QA_MODEL) {
+        ctx.addIssue({ code: 'custom', path: ['QA_MODEL'], message: "QA_MODEL is required when EPISODES_ENABLED=true: an episode's final QA runs on a model of its own" });
+      } else if (env.QA_MODEL.toLowerCase() === env.AI_MODEL.trim().toLowerCase()) {
+        ctx.addIssue({ code: 'custom', path: ['QA_MODEL'], message: "QA_MODEL must differ from AI_MODEL: an episode's final QA is never done by the model that made the work" });
+      }
+    }
   });
 
 export type Env = z.infer<typeof EnvSchema>;
