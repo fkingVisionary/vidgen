@@ -1,0 +1,1265 @@
+import {
+  EpisodeScriptMeta,
+  EpisodeSettings,
+  PRESENTER_EXPRESSIONS,
+  PRESENTER_POSES,
+  PlannedSec,
+  ScriptContent,
+  ScriptDelivery,
+  ScriptJobInput,
+  StoryDesign,
+  blockDurationSec,
+  fmtClock,
+  scaledRuntimeWindow,
+  spokenWordCount,
+  withScriptStyle,
+  type ChannelFormat,
+  type ClaimVerdict,
+  type EpisodeFrameRef,
+  type EpisodeScriptJobInput,
+  type FictionDevicePolicy,
+  type QualityCheck,
+  type QualityReport,
+  type ScriptIssue,
+  type ScriptReviewChange,
+  type ScriptStyleProfile,
+  type ScriptVisual,
+  type SectionReviewStatus,
+} from '@docengine/core';
+import { resolveChannelConfig } from '@docengine/channel';
+import type { Database, Prisma, Tx } from '@docengine/database';
+import { NonRetryableError, type StageContext } from '@docengine/pipeline';
+import { ProviderError, type ReasoningEffort } from '@docengine/providers';
+import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, extractFigures, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { z } from 'zod';
+import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
+import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
+import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
+import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
+import { withFictionPolicy } from './prompts.ts';
+import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
+import { FactCheckOutput } from './schemas.ts';
+import { loadById, saveVersion, toDraft } from './store.ts';
+
+/**
+ * The episode script writer (docs/design/ANTHOLOGY_EPISODES.md §7.1–§7.4): an anthology episode's connective script —
+ * the cold open, the introduction, the transitions and the conclusion the channel's presenter speaks around the
+ * approved stories — written on the episode's frame project (kind EPISODE_FRAME).
+ *
+ *   context (code) → writer → checks → at most one repair → fact checker (+ patch) → checks → script vN
+ *
+ * Every fact is a claim one of the stories' approved scripts cites, cited across projects with the story key as a
+ * prefix ("S2:C014"), so the frame's blocks link to the stories' research claims. Each part is one section, numbered
+ * in playback order (COLD_OPEN 1, INTRO 2, T1 3, …, CONCLUSION last), so a revision rewrites parts by number and
+ * copies the others unchanged. The checks never stop a version reaching review: what they find stops approval.
+ */
+
+// ── The writer's output ──────────────────────────────────────────────────────
+
+/** A frame block's classes: the presenter's own lines, documented facts, and uncertain ones. */
+export const FRAME_BLOCK_CLASSES = ['FRAMING', 'DOCUMENTED', 'UNCERTAIN'] as const;
+export type FrameBlockClass = (typeof FRAME_BLOCK_CLASSES)[number];
+
+/** How the presenter looks while a block is spoken (the presenter template's expressions and poses). */
+export const FramePresenter = z.object({ expression: z.enum(PRESENTER_EXPRESSIONS), pose: z.enum(PRESENTER_POSES) });
+export type FramePresenter = z.infer<typeof FramePresenter>;
+
+export const EpisodeScriptBlock = z.object({
+  text: z.string(),
+  infoClass: z.enum(FRAME_BLOCK_CLASSES),
+  /** Story claims, prefixed with the story key: "S2:C014". */
+  claimKeys: z.array(z.string()),
+  delivery: ScriptDelivery,
+  presenter: FramePresenter,
+  /** What the viewer sees besides the presenter ("" for the presenter alone). */
+  visualIntent: z.string(),
+});
+export type EpisodeScriptBlock = z.infer<typeof EpisodeScriptBlock>;
+
+/** The writer's (and the repair's) output: the parts it was asked to write, each once, keyed COLD_OPEN, INTRO, T1…, CONCLUSION. */
+export const EpisodeScriptOutput = z.object({ parts: z.array(z.object({ key: z.string(), blocks: z.array(EpisodeScriptBlock) })) });
+export type EpisodeScriptOutput = z.infer<typeof EpisodeScriptOutput>;
+
+/** A frame block's visual as saved: a valid ScriptVisual (intent NONE: no storyboard) with the presenter's direction; the writer's visual note in `note`. */
+export type FrameVisual = ScriptVisual & { presenter: FramePresenter };
+
+export const EPISODE_SCRIPT_STEPS = ['write', 'repair', 'factCheck'] as const;
+export type EpisodeScriptStep = (typeof EPISODE_SCRIPT_STEPS)[number];
+
+// ── Word budgets ─────────────────────────────────────────────────────────────
+
+/** Narration rate the budgets assume: 150 words a minute. */
+export const FRAME_WORDS_PER_SECOND = 2.5;
+/** A budget missed by at most this share of its bound is a warning; by more, a problem. */
+export const WORD_BUDGET_TOLERANCE = 0.15;
+/** The share of a story's measured narration at its end whose claims are its payoff. */
+export const PAYOFF_SHARE = 0.2;
+/** Seconds a story's segment adds to its narration: the member variant's fade in and out (2 × 400 ms). */
+export const MEMBER_FADES_SEC = 0.8;
+
+export interface WordBudget {
+  min: number;
+  max: number;
+  target: number;
+}
+
+/** A part's word budget from its length in seconds: min and max at 2.5 words a second, rounded down; the target at the midpoint. */
+export function wordBudget(seconds: { min: number; max: number }): WordBudget {
+  return { min: Math.floor(seconds.min * FRAME_WORDS_PER_SECOND), max: Math.floor(seconds.max * FRAME_WORDS_PER_SECOND), target: Math.round(((seconds.min + seconds.max) / 2) * FRAME_WORDS_PER_SECOND) };
+}
+
+/** Where to aim within a budget when the stories ran long: the low end (a quarter of the way up). */
+export const lowEnd = (w: WordBudget) => Math.round(w.min + (w.max - w.min) / 4);
+
+// ── Checks (pure) ────────────────────────────────────────────────────────────
+
+/** One frame block as the checks read it. */
+export interface FrameCheckBlock {
+  /** "3.2"; when absent, the checks number the blocks of the section from 1. */
+  key?: string;
+  text: string;
+  infoClass: string;
+  claimKeys: readonly string[];
+}
+
+/** One part as the checks read it: its section number, its segment key and its blocks. */
+export interface FrameCheckSection {
+  seq: number;
+  key: string;
+  blocks: readonly FrameCheckBlock[];
+}
+
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS'] as const;
+export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
+
+/** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
+export interface FrameFinding {
+  kind: FrameCheckKind;
+  severity: 'PROBLEM' | 'WARNING';
+  /** The section (part) it concerns; null for the script as a whole. */
+  section: number | null;
+  part: string | null;
+  /** The block it concerns ("3.2"), if one. */
+  ref: string | null;
+  detail: string;
+}
+
+/** The evidence the sourcing and class checks read (an EvidenceBase union satisfies it). */
+export interface FrameEvidence {
+  figuresFor(keys: readonly string[]): Set<string>;
+  textFor(keys: readonly string[]): string;
+  claim(key: string): { verdict: ClaimVerdict } | undefined;
+}
+
+/** What a frame script is checked against. */
+export interface FrameRules {
+  /** The running order's parts in playback order, with their budgets. */
+  parts: readonly { seq: number; key: string; words: WordBudget }[];
+  /** The claims the frame may cite (prefixed): those the stories' approved scripts cite. */
+  resolvable: ReadonlySet<string>;
+  /** The stories' payoff claims (prefixed): never in the cold open. */
+  payoff: ReadonlySet<string>;
+  /** For the sourcing and class checks; without it they are not run. */
+  evidence?: FrameEvidence;
+  /** Words the presenter may say without a claim: the channel's name, its tagline, the presenter's names. */
+  ownWords?: readonly string[];
+}
+
+const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
+const refOf = (s: FrameCheckSection, b: FrameCheckBlock, i: number) => b.key ?? `${s.seq}.${i + 1}`;
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string): FrameFinding => ({ kind, severity, section: s?.seq ?? null, part: s?.key ?? null, ref, detail });
+
+/** Spoken words of a part (a figure counts as it is read aloud). */
+export const sectionWordCount = (s: FrameCheckSection) => s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
+
+/** The part's words against its budget: inside, no finding; missed by up to 15% of the bound, a warning; by more, a problem. */
+export function checkWordBudget(s: FrameCheckSection, words: WordBudget): FrameFinding | null {
+  const n = sectionWordCount(s);
+  if (n >= words.min && n <= words.max) return null;
+  const over = n > words.max;
+  const miss = over ? (n - words.max) / Math.max(1, words.max) : (words.min - n) / Math.max(1, words.min);
+  const severity = miss > WORD_BUDGET_TOLERANCE ? 'PROBLEM' : 'WARNING';
+  return finding('WORDS', severity, s, null, `${where(s)}: ${n} words for a budget of ${words.min}–${words.max} (${pct(miss)} ${over ? 'over the maximum' : 'under the minimum'}): ${over ? 'cut' : 'bring'} it to about ${words.target} words`);
+}
+
+/** Every claim key a block cites resolves to a claim its story's approved script cites. */
+export function checkClaimKeys(s: FrameCheckSection, resolvable: ReadonlySet<string>): FrameFinding[] {
+  return s.blocks.flatMap((b, i) =>
+    b.claimKeys
+      .filter((k) => !resolvable.has(k))
+      .map((k) => {
+        const story = /^([A-Za-z0-9_-]+):/.exec(k)?.[1];
+        const why = story ? `not a claim story ${story}'s approved script cites` : 'not a story claim key ("S2:C014": the story key, a colon, the claim key)';
+        return finding('CLAIM_KEY', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: "${k}" is ${why}`);
+      }),
+  );
+}
+
+/** The spoiler rule: a cold open block never cites a story's payoff claim. */
+export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>): FrameFinding[] {
+  if (s.key !== 'COLD_OPEN') return [];
+  return s.blocks.flatMap((b, i) => {
+    const spoiled = b.claimKeys.filter((k) => payoff.has(k));
+    return spoiled.length ? [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, a story's payoff (told in the last 20% of its narration): tease without giving it away`)] : [];
+  });
+}
+
+/** A FRAMING block (the presenter's own line) carries no figure. */
+export function checkFramingFigures(s: FrameCheckSection): FrameFinding[] {
+  return s.blocks.flatMap((b, i) => {
+    if (b.infoClass !== 'FRAMING') return [];
+    const figures = extractFigures(b.text);
+    return figures.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${figures.map((f) => `"${f}"`).join(', ')}: framing carries no figures (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`)] : [];
+  });
+}
+
+/**
+ * Factual text is sourced: a figure, a date or a capitalised proper name in a sentence is in the evidence of a claim
+ * its block cites. A FRAMING block's figures are FRAMING_FIGURE findings, not repeated here.
+ */
+export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = []): FrameFinding[] {
+  const own = new Set(ownWords.flatMap((w) => wordTokens(w)));
+  return s.blocks.flatMap((b, i) => {
+    const ref = refOf(s, b, i);
+    const figures = evidence.figuresFor(b.claimKeys);
+    const known = new Set([...own, ...wordTokens(evidence.textFor(b.claimKeys))]);
+    const out: FrameFinding[] = [];
+    for (const sentence of sentences(b.text)) {
+      const loose = b.infoClass === 'FRAMING' ? [] : extractFigures(sentence).filter((f) => !figures.has(f));
+      const names = unknownProperNouns(sentence, known);
+      if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${loose.map((f) => `"${f}"`).join(', ')} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ("${clip(sentence, 90)}")`));
+      if (names.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${names.length > 1 ? 's' : ''} ${names.map((n) => `"${n}"`).join(', ')} ${names.length > 1 ? 'are' : 'is'} in no claim the block cites ("${clip(sentence, 90)}")`));
+    }
+    return out;
+  });
+}
+
+/** A DOCUMENTED or UNCERTAIN block cites the claims it states; DOCUMENTED rests on ESTABLISHED claims only (else a warning). */
+export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): FrameFinding[] {
+  return s.blocks.flatMap((b, i) => {
+    const ref = refOf(s, b, i);
+    if (b.infoClass === 'FRAMING') return [];
+    if (!b.claimKeys.length) return [finding('UNCITED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a ${b.infoClass} block cites no claim: cite the claims it states, or make it a FRAMING line without facts`)];
+    if (b.infoClass !== 'DOCUMENTED' || !evidence) return [];
+    const weaker = b.claimKeys.flatMap((k) => {
+      const verdict = evidence.claim(k)?.verdict;
+      return verdict && verdict !== 'ESTABLISHED' ? [`${k} (${verdict})`] : [];
+    });
+    return weaker.length ? [finding('CLASS', 'WARNING', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`)] : [];
+  });
+}
+
+/**
+ * Every part asked for is written exactly once, and nothing outside the running order is. `order` is every part key of
+ * the running order (default: the parts asked for); a part of the order that was not asked for is ignored.
+ */
+export function checkParts(written: readonly string[], expected: readonly { seq: number; key: string }[], order: readonly string[] = expected.map((p) => p.key)): FrameFinding[] {
+  const out: FrameFinding[] = [];
+  const keys = new Set(order);
+  for (const p of expected) {
+    const n = written.filter((k) => k === p.key).length;
+    const s = { seq: p.seq, key: p.key, blocks: [] };
+    if (n === 0) out.push(finding('PARTS', 'PROBLEM', s, null, `${where(s)} is missing: write it`));
+    if (n > 1) out.push(finding('PARTS', 'PROBLEM', s, null, `${where(s)} is written ${n} times: write it once`));
+  }
+  for (const k of new Set(written.filter((x) => !keys.has(x)))) out.push(finding('PARTS', 'PROBLEM', null, null, `"${k}" is not a part of the running order (${order.join(', ')})`));
+  return out;
+}
+
+/** Every check of a frame script: the parts written, their budgets, their claims, the spoiler rule, framing and sourcing. */
+export function validateFrame(sections: readonly FrameCheckSection[], rules: FrameRules): FrameFinding[] {
+  const out: FrameFinding[] = [];
+  for (const part of rules.parts) {
+    const s = sections.find((x) => x.seq === part.seq);
+    if (!s) continue;
+    const words = checkWordBudget(s, part.words);
+    if (words) out.push(words);
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff), ...checkFramingFigures(s), ...checkCitations(s, rules.evidence));
+    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords));
+  }
+  return out;
+}
+
+/** The claim sets a version's `content.episode` records, prefixed as the frame's blocks cite them. */
+export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
+  return {
+    parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+    resolvable: new Set(meta.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
+    payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
+  };
+}
+
+/**
+ * The SCRIPT gate's code pre-checks for a frame script (§7.4), run on a saved version: a word budget missed by more
+ * than 15%, an unresolved claim key, a payoff in the cold open, a FRAMING block with a figure. Each is a problem with
+ * the section it concerns, so a send-back names the section to rewrite; none needs a model call.
+ */
+export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly FrameCheckSection[]): FrameFinding[] {
+  const rules = rulesFromMeta(meta);
+  const out: FrameFinding[] = [];
+  for (const part of rules.parts) {
+    const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
+    const words = checkWordBudget(s, part.words);
+    if (words?.severity === 'PROBLEM') out.push(words);
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff), ...checkFramingFigures(s));
+  }
+  return out;
+}
+
+const PAYOFF_VERDICTS: ReadonlySet<ClaimVerdict> = new Set(['ESTABLISHED', 'PROBABLE']);
+
+/** The parts of a voice assembly's timeline entry (NarrationTimelineEntry) the payoff rule reads. */
+const TimelineTiming = z.looseObject({
+  scriptBlock: z.looseObject({ key: z.string() }),
+  endMs: z.number(),
+  words: z.array(z.looseObject({ startMs: z.number() })).default([]),
+});
+export type TimelineTiming = z.infer<typeof TimelineTiming>;
+
+/**
+ * A story's payoff blocks: those spoken in the last 20% of its measured narration (a word starting at or after the
+ * cutoff; an entry without word timings: one ending after it). Returns the block keys.
+ */
+export function payoffBlockKeys(timeline: readonly TimelineTiming[], totalMs: number): Set<string> {
+  const cutoff = totalMs * (1 - PAYOFF_SHARE);
+  return new Set(timeline.filter((e) => (e.words.length ? e.words.some((w) => w.startMs >= cutoff) : e.endMs > cutoff)).map((e) => e.scriptBlock.key));
+}
+
+/** Without a measured narration: the blocks ending after 80% of the script's estimated duration. */
+export function estimatedPayoffBlockKeys(blocks: readonly { key: string; estimatedDurationSec: number }[]): Set<string> {
+  const total = blocks.reduce((n, b) => n + b.estimatedDurationSec, 0);
+  const cutoff = total * (1 - PAYOFF_SHARE);
+  let at = 0;
+  const out = new Set<string>();
+  for (const b of blocks) {
+    at += b.estimatedDurationSec;
+    if (at > cutoff) out.add(b.key);
+  }
+  return out;
+}
+
+/**
+ * A story's claims as the frame may use them: its payoff claims (cited by a payoff block: never in the cold open), its
+ * tease-able claims (cited elsewhere only, ESTABLISHED or PROBABLE), and the rest it cites.
+ */
+export function storyClaimSets(blocks: readonly { key: string; claimKeys: readonly string[] }[], payoffBlocks: ReadonlySet<string>, verdictOf: (key: string) => ClaimVerdict | undefined): { cited: string[]; payoff: string[]; teaseable: string[]; other: string[] } {
+  const cited = [...new Set(blocks.flatMap((b) => b.claimKeys))];
+  const payoff = new Set(blocks.filter((b) => payoffBlocks.has(b.key)).flatMap((b) => b.claimKeys));
+  const teaseable = cited.filter((k) => !payoff.has(k) && PAYOFF_VERDICTS.has(verdictOf(k) ?? 'UNVERIFIED'));
+  const tease = new Set(teaseable);
+  return { cited, payoff: cited.filter((k) => payoff.has(k)), teaseable, other: cited.filter((k) => !payoff.has(k) && !tease.has(k)) };
+}
+
+// ── The frame's context (code) ───────────────────────────────────────────────
+
+const PART_ROLES = ['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION'] as const;
+type PartRole = (typeof PART_ROLES)[number];
+
+export interface FramePart {
+  seq: number;
+  key: string;
+  role: PartRole;
+  seconds: { min: number; max: number };
+  words: WordBudget;
+  /** Where to aim: the target, or the low end when the stories ran long. */
+  aim: number;
+  /** A transition: the story before it and the story after it. */
+  between: [string, string] | null;
+  title: string;
+}
+
+interface StoryBlockView {
+  key: string;
+  text: string;
+  infoClass: string;
+  claimKeys: string[];
+}
+
+export interface FrameStory {
+  key: string;
+  projectId: string;
+  title: string;
+  centralQuestion: string;
+  coldOpen: { text: string; basis: string } | null;
+  scriptId: string;
+  scriptVersion: number;
+  voiceAssemblyId: string | null;
+  /** True: the payoff comes from the narration's word timings; false: from the script's estimate. */
+  measured: boolean;
+  /** Narration plus the segment's fades (measured), else the script's estimate. */
+  seconds: number;
+  hook: StoryBlockView[];
+  ending: StoryBlockView[];
+  /** The story's own claim keys ("C014"), in dossier order. */
+  cited: string[];
+  payoff: string[];
+  teaseable: string[];
+  other: string[];
+  evidence: EvidenceBase;
+}
+
+export interface EpisodeFrameContext {
+  episode: { id: string; theme: string; logline: string; whyItWorks: string; orderVersion: number };
+  /** The running order's keys in playback order (COLD_OPEN, INTRO, S1, T1, …). */
+  order: string[];
+  parts: FramePart[];
+  stories: FrameStory[];
+  window: { minSec: number; maxSec: number };
+  storiesSec: number;
+  /** The parts' targets added up (seconds). */
+  frameTargetSec: number;
+  /** The stories ran long: the writer aims for the low end of every budget. */
+  tight: boolean;
+  channel: {
+    name: string | null;
+    tagline: string | null;
+    promise: string | null;
+    presenter: { castKey: string; name: string; aliases: string[] } | null;
+    personality: string[];
+    framing: string;
+    delivery: string | null;
+    guide: { id: string; version: number } | null;
+  };
+  style: ScriptStyleProfile;
+  fictionDevices: FictionDevicePolicy;
+  union: EvidenceBase;
+}
+
+/** The architecture fields the context reads (the rest of a Story Engine 2.0 architecture is not needed here). */
+const ArchitectureOpening = z.looseObject({ sequences: z.array(z.looseObject({ candidateIds: z.array(z.string()) })) });
+
+const PART_TITLES: Record<Exclude<PartRole, 'TRANSITION'>, string> = { COLD_OPEN: 'Cold open', INTRO: 'Introduction', CONCLUSION: 'Conclusion' };
+
+function roleOf(role: string): PartRole | 'STORY' {
+  if (role === 'STORY' || (PART_ROLES as readonly string[]).includes(role)) return role as PartRole | 'STORY';
+  throw new NonRetryableError(`A running order segment has an unknown role ${role}`);
+}
+
+/** Build the writer's context from the episode, its running order and the stories' approved scripts, dossiers and narration. */
+export async function buildFrameContext(db: Database, frameProjectId: string, ref: EpisodeFrameRef): Promise<EpisodeFrameContext> {
+  const episode = await db.episode.findUnique({ where: { id: ref.episodeId }, include: { channel: { select: { name: true } } } });
+  if (!episode) throw new NonRetryableError(`Episode ${ref.episodeId} does not exist`);
+  if (episode.frameProjectId !== frameProjectId) throw new NonRetryableError(`This project is not the frame of episode ${episode.id}`);
+  if (episode.orderVersion !== ref.orderVersion) throw new NonRetryableError(`Running order v${ref.orderVersion} is not the episode's current order (v${episode.orderVersion}): write the frame for the current order`);
+  const segments = await db.episodeSegment.findMany({ where: { episodeId: episode.id, orderVersion: ref.orderVersion }, orderBy: { position: 'asc' } });
+  if (!segments.length) throw new NonRetryableError(`Running order v${ref.orderVersion} of episode ${episode.id} has no segments`);
+
+  const config = await resolveChannelConfig(db, frameProjectId);
+  const settings = EpisodeSettings.safeParse(episode.settings);
+  const format: ChannelFormat = settings.success ? settings.data.format : config.format;
+  const storyCount = segments.filter((s) => s.role === 'STORY').length;
+  if (storyCount < 2) throw new NonRetryableError(`Running order v${ref.orderVersion} has ${storyCount} stor${storyCount === 1 ? 'y' : 'ies'}: an episode bridges at least two`);
+  const windowMinutes = settings.success ? settings.data.runtimeMinutes : format.stories ? scaledRuntimeWindow(format, episode.storiesTarget) : format.totalMinutes;
+
+  const stories: FrameStory[] = [];
+  for (const seg of segments.filter((s) => s.role === 'STORY')) {
+    if (!seg.storyProjectId) throw new NonRetryableError(`Story ${seg.segmentKey} of running order v${ref.orderVersion} has no story project`);
+    stories.push(await loadFrameStory(db, seg.segmentKey, seg.storyProjectId));
+  }
+
+  const connective = segments.filter((s) => roleOf(s.role) !== 'STORY');
+  const storiesSec = round1(stories.reduce((n, s) => n + s.seconds, 0));
+  const draftParts = connective.map((seg, i) => {
+    const role = roleOf(seg.role) as PartRole;
+    const planned = PlannedSec.safeParse(seg.plannedSec);
+    const formatPart = format.parts.find((p) => p.part === role)?.seconds ?? null;
+    const seconds = planned.success && planned.data.max > 0 ? planned.data : formatPart;
+    if (!seconds) throw new NonRetryableError(`Part ${seg.segmentKey} has no planned length (neither its segment nor the format gives one)`);
+    let between: [string, string] | null = null;
+    if (role === 'TRANSITION') {
+      const before = segments.filter((s) => s.role === 'STORY' && s.position < seg.position).at(-1);
+      const after = segments.find((s) => s.role === 'STORY' && s.position > seg.position);
+      if (!before || !after) throw new NonRetryableError(`Transition ${seg.segmentKey} is not between two stories in running order v${ref.orderVersion}`);
+      between = [before.segmentKey, after.segmentKey];
+    }
+    return { seq: i + 1, key: seg.segmentKey, role, seconds: { min: seconds.min, max: seconds.max }, words: wordBudget(seconds), between };
+  });
+  const frameTargetSec = round1(draftParts.reduce((n, p) => n + p.words.target / FRAME_WORDS_PER_SECOND, 0));
+  const window = { minSec: windowMinutes.min * 60, maxSec: windowMinutes.max * 60 };
+  const tight = storiesSec + frameTargetSec > window.maxSec;
+  const parts: FramePart[] = draftParts.map((p) => ({ ...p, aim: tight ? lowEnd(p.words) : p.words.target, title: p.between ? `${p.key} (${p.between[0]} → ${p.between[1]})` : PART_TITLES[p.role as Exclude<PartRole, 'TRANSITION'>] }));
+
+  const profile = config.profile;
+  return {
+    episode: { id: episode.id, theme: episode.theme, logline: episode.logline, whyItWorks: episode.whyItWorks, orderVersion: ref.orderVersion },
+    order: segments.map((s) => s.segmentKey),
+    parts,
+    stories,
+    window,
+    storiesSec,
+    frameTargetSec,
+    tight,
+    channel: {
+      name: config.channel?.name ?? episode.channel.name,
+      tagline: profile.identity.tagline,
+      promise: profile.identity.promise,
+      presenter: profile.identity.presenter ? { castKey: profile.identity.presenter.castKey, name: profile.identity.presenter.name, aliases: profile.identity.presenter.aliases } : null,
+      personality: profile.identity.personality,
+      framing: profile.narrative.framing,
+      delivery: profile.voice.delivery,
+      guide: config.guide ? { id: config.guide.id, version: config.guide.version } : null,
+    },
+    style: configScriptStyle(config),
+    fictionDevices: profile.narrative.fictionDevices,
+    union: EvidenceBase.union(stories.map((s) => ({ prefix: s.key, base: s.evidence }))),
+  };
+}
+
+/** One story of the order: its approved script, dossier, opening design and narration. */
+async function loadFrameStory(db: Database, key: string, projectId: string): Promise<FrameStory> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { title: true } });
+  if (!project) throw new NonRetryableError(`Story ${key}: project ${projectId} does not exist`);
+  const approved = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } });
+  if (!approved) throw new NonRetryableError(`Story ${key} (${project.title}) has no approved script`);
+  const script = (await loadById(db, approved.id))!;
+  const blocks = allBlocks(script.draft);
+  if (!blocks.length) throw new NonRetryableError(`Story ${key}: script v${script.row.version} has no blocks`);
+
+  const architecture = script.row.storyId ? await db.storyArchitecture.findUnique({ where: { id: script.row.storyId }, select: { dossierId: true, content: true } }) : null;
+  let dossierId = architecture?.dossierId ?? null;
+  if (!dossierId) {
+    const claim = await db.scriptBlockClaim.findFirst({ where: { block: { scriptId: script.row.id } }, select: { claim: { select: { dossierId: true } } } });
+    dossierId = claim?.claim.dossierId ?? null;
+  }
+  if (!dossierId) throw new NonRetryableError(`Story ${key}: script v${script.row.version} rests on no research dossier`);
+  const evidence = await EvidenceBase.load(db, dossierId);
+
+  // The story's own cold open line (its opening unit's story design), when it has one.
+  const opening = architecture ? ArchitectureOpening.safeParse(architecture.content) : null;
+  const firstUnits = opening?.success ? (opening.data.sequences[0]?.candidateIds ?? []) : [];
+  const units = firstUnits.length ? await db.storyCandidate.findMany({ where: { id: { in: firstUnits } }, select: { id: true, storyDesign: true } }) : [];
+  const design = firstUnits.map((id) => StoryDesign.safeParse(units.find((u) => u.id === id)?.storyDesign)).find((d) => d.success);
+
+  // The narration the VOICE gate approved (else the newest complete one) of this script version.
+  const assembly =
+    (await db.voiceAssembly.findFirst({ where: { projectId, scriptId: script.row.id, status: 'APPROVED' }, orderBy: { createdAt: 'desc' } })) ??
+    (await db.voiceAssembly.findFirst({ where: { projectId, scriptId: script.row.id, complete: true }, orderBy: { createdAt: 'desc' } }));
+  const parsed = assembly ? z.array(TimelineTiming).safeParse(assembly.timeline) : null;
+  const timeline = parsed?.success && parsed.data.length ? parsed.data : null;
+  const measured = !!(assembly && timeline);
+  const totalMs = assembly && timeline ? assembly.totalDurationMs || Math.max(...timeline.map((e) => e.endMs)) : 0;
+  const payoffBlocks = timeline ? payoffBlockKeys(timeline, totalMs) : estimatedPayoffBlockKeys(blocks);
+  const sets = storyClaimSets(blocks, payoffBlocks, (k) => evidence.claim(k)?.verdict);
+  const inDossierOrder = (keys: readonly string[]) => {
+    const set = new Set(keys);
+    return [...evidence.claims.keys()].filter((k) => set.has(k));
+  };
+  const content = ScriptContent.safeParse(script.row.content);
+  const view = (b: DraftBlock): StoryBlockView => ({ key: b.key, text: b.text, infoClass: b.infoClass, claimKeys: [...b.claimKeys] });
+  return {
+    key,
+    projectId,
+    title: project.title,
+    centralQuestion: content.success ? content.data.centralQuestion.text : '',
+    coldOpen: design?.success ? { text: design.data.coldOpen.text, basis: design.data.coldOpen.basis } : null,
+    scriptId: script.row.id,
+    scriptVersion: script.row.version,
+    voiceAssemblyId: assembly?.id ?? null,
+    measured,
+    seconds: assembly && measured ? round1(assembly.totalDurationMs / 1000 + MEMBER_FADES_SEC) : round1(script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0)),
+    hook: blocks.slice(0, 2).map(view),
+    ending: blocks.slice(-2).map(view),
+    cited: inDossierOrder(sets.cited),
+    payoff: inDossierOrder(sets.payoff),
+    teaseable: inDossierOrder(sets.teaseable),
+    other: inDossierOrder(sets.other),
+    evidence,
+  };
+}
+
+// ── Prompt rendering ─────────────────────────────────────────────────────────
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/** Claims with their verdicts and up to two verified quotations (no source labels: "S1" is a story here). */
+function renderClaims(union: EvidenceBase, keys: readonly string[]): string {
+  return keys
+    .flatMap((k) => {
+      const c = union.claim(k);
+      if (!c) return [];
+      const lines = [`${k} [${c.verdict} · ${c.confidence}] ${c.statement}`];
+      if (c.popularVersion) lines.push(`   popular version: ${c.popularVersion}`);
+      if (c.notes) lines.push(`   notes: ${c.notes}`);
+      const quotes = union.verifiedQuotes(k).slice(0, 2).map((q) => `"${clip(clean(q), 240)}"`);
+      if (quotes.length) lines.push(`   evidence: ${quotes.join(' | ')}`);
+      return [lines.join('\n')];
+    })
+    .join('\n');
+}
+
+function renderStoryBlock(story: string, b: StoryBlockView): string {
+  const keys = b.claimKeys.map((k) => `${story}:${k}`);
+  return `  [${b.key} ${b.infoClass}${keys.length ? ` · ${keys.join(', ')}` : ''}] ${b.text}`;
+}
+
+/** The writer's context: the episode, the channel and its presenter, the lengths, the parts, and each story in order. */
+export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<number> | null = null): string {
+  const ch = c.channel;
+  const out: string[] = [];
+  out.push(
+    '# The channel and its presenter',
+    `Channel: ${ch.name ?? '(unnamed)'}${ch.tagline ? ` — tagline: "${ch.tagline}"` : ''}`,
+    ...(ch.promise ? [`Its promise: ${ch.promise}`] : []),
+    `Its films: ${ch.framing}`,
+    ch.presenter ? `The presenter (you): ${ch.presenter.name} (cast ${ch.presenter.castKey}), on screen in every part you write.` : 'The presenter (you): the channel\'s narrator, speaking in the first person.',
+    ...(ch.personality.length ? [`Personality: ${ch.personality.join(', ')}`] : []),
+    ...(ch.delivery ? [`Delivery: ${ch.delivery}`] : []),
+    '',
+    '# The episode',
+    `Theme: ${c.episode.theme || '(none recorded)'}`,
+    `Logline: ${c.episode.logline || '(none recorded)'}`,
+    ...(c.episode.whyItWorks ? [`Why it works: ${c.episode.whyItWorks}`] : []),
+    `Running order v${c.episode.orderVersion}: ${c.order.join(' · ')}`,
+    '',
+    '# Length',
+    `The stories run ${fmtClock(c.storiesSec)} (${c.stories.map((s) => `${s.key} ${fmtClock(s.seconds)}${s.measured ? '' : ' estimated'}`).join(', ')}); the episode's window is ${fmtClock(c.window.minSec)}–${fmtClock(c.window.maxSec)}, so the frame has ${fmtClock(Math.max(0, c.window.minSec - c.storiesSec))}–${fmtClock(Math.max(0, c.window.maxSec - c.storiesSec))} (its parts at their targets: ${fmtClock(c.frameTargetSec)}).`,
+    ...(c.tight ? ['The stories ran long: aim for the low end of every budget.'] : []),
+    '',
+    `# The parts${only ? ' (you write the ones marked WRITE)' : ' to write, in this order'}`,
+  );
+  for (const p of c.parts) {
+    const mark = only ? (only.has(p.seq) ? 'WRITE ' : 'keep  ') : '';
+    out.push(`${mark}${p.seq}. ${p.key} — ${p.title}: ${p.words.min}–${p.words.max} words, aim for about ${p.aim} (${p.seconds.min}–${p.seconds.max} s)`);
+  }
+  out.push('', '# The stories, in playback order');
+  for (const s of c.stories) {
+    const prefixed = (keys: readonly string[]) => keys.map((k) => `${s.key}:${k}`);
+    out.push(
+      '',
+      `## ${s.key} — ${s.title}`,
+      `Central question: ${s.centralQuestion || '(none recorded)'}`,
+      ...(s.coldOpen ? [`Its own opening line (${s.coldOpen.basis}): "${s.coldOpen.text}"`] : []),
+      'How it begins (its hook):',
+      ...s.hook.map((b) => renderStoryBlock(s.key, b)),
+      'How it ends (its payoff):',
+      ...s.ending.map((b) => renderStoryBlock(s.key, b)),
+      `Tease-able claims (may be teased in the cold open; ${s.measured ? 'cited before the last 20% of its narration' : 'cited before the last 20% of its estimated narration'}):`,
+      renderClaims(c.union, prefixed(s.teaseable)) || '  (none)',
+      'Payoff claims (cited in the last 20% of its narration): NEVER in the cold open:',
+      renderClaims(c.union, prefixed(s.payoff)) || '  (none)',
+      ...(s.other.length ? ['Other claims its script cites (for transitions and the conclusion, worded as their verdicts allow; not for teasing):', c.union.renderClaimList(prefixed(s.other))] : []),
+    );
+  }
+  return out.join('\n');
+}
+
+/** A frame draft as the repair, the fact checker and a revision read it: numbered sections, blocks with class, claims and presenter. */
+export function renderFrameDraft(sections: readonly DraftSection[], only: ReadonlySet<number> | null = null): string {
+  return sections
+    .filter((s) => !only || only.has(s.sequence))
+    .map((s) => {
+      const words = s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
+      const lines = s.blocks.map((b) => {
+        const presenter = (b.visual as Partial<FrameVisual>).presenter;
+        return `[${b.key} ${b.infoClass}${b.claimKeys.length ? ` · ${b.claimKeys.join(', ')}` : ''}${presenter ? ` · ${presenter.expression}/${presenter.pose}` : ''}] ${b.text}`;
+      });
+      return `## ${s.sequence}. ${s.key} — ${s.title} (${words} words)\n${lines.join('\n') || '(empty)'}`;
+    })
+    .join('\n\n');
+}
+
+// ── Drafts ───────────────────────────────────────────────────────────────────
+
+/** A writer's block as a saved block: derived counts recomputed, the presenter's direction in the visual. */
+function frameBlock(seq: number, n: number, b: EpisodeScriptBlock): DraftBlock {
+  const text = clean(b.text);
+  const delivery: ScriptDelivery = { ...b.delivery, emphasis: b.delivery.emphasis.filter((e) => text.includes(e.text)) };
+  const visual: FrameVisual = { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: clip(clean(b.visualIntent), 300), presenter: b.presenter };
+  return {
+    key: `${seq}.${n}`,
+    text,
+    generatedText: text,
+    infoClass: b.infoClass,
+    beatIds: [],
+    claimKeys: [...new Set(b.claimKeys.map((k) => k.trim()).filter(Boolean))],
+    speakerId: null,
+    speechKind: null,
+    fictionalDevice: false,
+    delivery,
+    visual,
+    presentation: [],
+    wordCount: spokenWordCount(text),
+    estimatedDurationSec: blockDurationSec(text, delivery),
+    editedBy: null,
+    editedAt: null,
+    centralQuestion: null,
+  };
+}
+
+function frameSection(p: FramePart, blocks: readonly EpisodeScriptBlock[]): DraftSection {
+  return {
+    sequence: p.seq,
+    key: p.key,
+    title: p.title,
+    plan: null,
+    reviewStatus: 'PENDING' as SectionReviewStatus,
+    editorNotes: null,
+    reviewedBy: null,
+    reviewedAt: null,
+    targetDurationSec: Math.round(p.words.target / FRAME_WORDS_PER_SECOND),
+    blocks: blocks.filter((b) => clean(b.text)).map((b, i) => frameBlock(p.seq, i + 1, b)),
+    written: true,
+  };
+}
+
+/** The parts a writer's output gives for the sections it was asked to write (a part it skipped is an empty section). */
+function sectionsFromOutput(out: EpisodeScriptOutput, parts: readonly FramePart[], write: ReadonlySet<number>): DraftSection[] {
+  return parts.filter((p) => write.has(p.seq)).map((p) => frameSection(p, out.parts.find((x) => x.key.trim() === p.key)?.blocks ?? []));
+}
+
+const asCheck = (sections: readonly DraftSection[]): FrameCheckSection[] => sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks }));
+
+// ── Saved frame versions ─────────────────────────────────────────────────────
+
+const FRAME_INCLUDE = {
+  scenes: {
+    orderBy: { sortOrder: 'asc' },
+    include: {
+      narrations: {
+        include: { blocks: { orderBy: { sortOrder: 'asc' }, include: { claims: { include: { claim: { select: { id: true, claimKey: true, sortOrder: true, dossier: { select: { projectId: true } } } } } } } } },
+      },
+    },
+  },
+} as const satisfies Prisma.ScriptInclude;
+type FrameRow = Prisma.ScriptGetPayload<{ include: typeof FRAME_INCLUDE }>;
+
+export interface LoadedFrame {
+  row: FrameRow;
+  meta: EpisodeScriptMeta;
+  content: ScriptContent | null;
+  /** The saved sections and blocks as they are stored (raw delivery and visual), with claim keys prefixed by story. */
+  draft: ScriptDraft;
+}
+
+/** A saved frame version with its blocks' claims as the frame cites them ("S2:C014"); null when it is not a frame version. */
+export async function loadFrameVersion(db: Database | Tx, projectId: string, version: number): Promise<LoadedFrame | null> {
+  const row = await db.script.findUnique({ where: { projectId_version: { projectId, version } }, include: FRAME_INCLUDE });
+  return row ? frameOf(row) : null;
+}
+
+export async function loadFrameById(db: Database | Tx, scriptId: string): Promise<LoadedFrame | null> {
+  const row = await db.script.findUnique({ where: { id: scriptId }, include: FRAME_INCLUDE });
+  return row ? frameOf(row) : null;
+}
+
+function frameOf(row: FrameRow): LoadedFrame | null {
+  const meta = EpisodeScriptMeta.safeParse((row.content as { episode?: unknown } | null)?.episode);
+  if (!meta.success) return null;
+  const storyOf = new Map(meta.data.stories.map((s, i) => [s.projectId, { key: s.key, index: i }] as const));
+  // toDraft reads everything but the claims, which it keys by the story's own claim key: re-key them by story.
+  const base = toDraft(row as unknown as Parameters<typeof toDraft>[0]);
+  const sections = base.draft.sections.map((s, si) => {
+    const scene = row.scenes[si]!;
+    const narration = scene.narrations[0];
+    return {
+      ...s,
+      blocks: s.blocks.map((b, bi) => {
+        const stored = narration?.blocks[bi];
+        const claims = [...(stored?.claims ?? [])]
+          .map((c) => ({ story: storyOf.get(c.claim.dossier.projectId), c }))
+          .sort((x, y) => (x.story?.index ?? 99) - (y.story?.index ?? 99) || x.c.claim.sortOrder - y.c.claim.sortOrder)
+          .map(({ story, c }) => `${story?.key ?? '?'}:${c.claim.claimKey}`);
+        // The stored delivery and visual as they are (the visual carries the presenter's direction).
+        return { ...b, claimKeys: claims, delivery: (stored?.delivery ?? b.delivery) as ScriptDelivery, visual: (stored?.visual ?? b.visual) as ScriptVisual };
+      }),
+    };
+  });
+  return { row, meta: meta.data, content: base.content, draft: { sections, pronunciations: base.draft.pronunciations } };
+}
+
+// ── The fact checker's patch ─────────────────────────────────────────────────
+
+interface PatchOutcome {
+  draft: ScriptDraft;
+  changes: ScriptReviewChange[];
+  keyMap: Map<string, string | null>;
+}
+
+type Uid = string;
+
+/** Judge each change of the fact checker's patch on its own (kept when it adds no problem the checks find), then all kept changes together. */
+export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allowed: ReadonlySet<number>, problems: (d: ScriptDraft) => FrameFinding[]): PatchOutcome {
+  const uids = new WeakMap<DraftBlock, Uid>();
+  const shown = new Map<string, Uid>();
+  for (const s of draft.sections) {
+    for (const b of s.blocks) {
+      uids.set(b, b.key);
+      shown.set(b.key, b.key);
+    }
+  }
+  const keyOf = (f: FrameFinding, d: ScriptDraft) => {
+    const block = f.ref ? d.sections.flatMap((s) => s.blocks).find((b) => b.key === f.ref) : undefined;
+    return `${f.kind}|${block ? uids.get(block) : (f.section ?? 'script')}|${f.detail.replace(/\b\d+\.\d+\b/g, '#')}`;
+  };
+  const judge = (d: ScriptDraft) => new Map(problems(d).filter((f) => f.severity === 'PROBLEM').map((f) => [keyOf(f, d), f] as const));
+  const renumbered = (d: ScriptDraft): ScriptDraft => ({
+    ...d,
+    sections: d.sections.map((s) => ({
+      ...s,
+      blocks: s.blocks.map((b, i) => {
+        const next = { ...b, key: `${s.sequence}.${i + 1}` };
+        uids.set(next, uids.get(b)!);
+        return next;
+      }),
+    })),
+  });
+  const changes: ScriptReviewChange[] = [];
+  const kept = new Map<string, Uid | null>();
+  let work = draft;
+  let current = judge(work);
+  const start = current;
+
+  for (const c of proposals(patch, 'FACT_CHECKER')) {
+    const section = parseRef(c.ref)?.sequence ?? null;
+    const record = { id: c.id, reviewer: 'FACT_CHECKER' as const, type: c.type, section, ref: c.ref, savedRef: null, reason: c.reason };
+    const tried = tryChange(work, c, shown, allowed, uids);
+    if ('skip' in tried) {
+      changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'SKIPPED', rulesImpacted: [], rejectionReason: tried.skip });
+      continue;
+    }
+    const next = renumbered(tried.draft);
+    const after = judge(next);
+    const introduced = [...after].filter(([k]) => !current.has(k)).map(([, f]) => f);
+    if (introduced.length) {
+      changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'REJECTED', rulesImpacted: [...new Set(introduced.map((f) => f.kind))], rejectionReason: `Adds a problem the checks find — ${introduced[0]!.detail} [${introduced[0]!.kind}]${introduced.length > 1 ? ` (and ${introduced.length - 1} more)` : ''}` });
+      continue;
+    }
+    const resolved = [...current].filter(([k]) => !after.has(k)).map(([, f]) => `resolves ${f.kind}`);
+    changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'ACCEPTED', rulesImpacted: [...new Set(resolved)], rejectionReason: null });
+    kept.set(c.id, tried.uid);
+    work = next;
+    current = after;
+  }
+
+  // The kept changes together add no problem either.
+  const broken = [...current].filter(([k]) => !start.has(k)).map(([, f]) => f);
+  if (broken.length && changes.some((c) => c.status === 'ACCEPTED')) {
+    for (const c of changes) if (c.status === 'ACCEPTED') Object.assign(c, { status: 'REJECTED', rulesImpacted: [...new Set(broken.map((f) => f.kind))], rejectionReason: `Final validation: the kept changes together add a problem — ${broken[0]!.detail}` });
+    work = draft;
+    kept.clear();
+  }
+  const finalKey = new Map(work.sections.flatMap((s) => s.blocks.map((b) => [uids.get(b)!, b.key] as const)));
+  for (const c of changes) if (c.status === 'ACCEPTED') c.savedRef = kept.get(c.id) ? (finalKey.get(kept.get(c.id)!) ?? null) : null;
+  return { draft: work, changes, keyMap: new Map([...shown].map(([ref, uid]) => [ref, finalKey.get(uid) ?? null])) };
+}
+
+type Tried = { draft: ScriptDraft; original: string | null; proposed: string | null; uid: Uid | null } | { skip: string; original: string | null; proposed: string | null };
+
+function tryChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<string, Uid>, allowed: ReadonlySet<number>, uids: WeakMap<DraftBlock, Uid>): Tried {
+  if (c.type === 'INSERT') return { skip: 'A frame block is fixed where it stands: the fact check adds no block', original: null, proposed: clean(c.block?.text) || null };
+  const uid = shown.get(c.ref);
+  const proposed = c.type === 'EDIT' ? clean(c.edit?.text) || null : null;
+  if (!uid) return { skip: `There is no block ${c.ref} in the version it reviewed`, original: null, proposed };
+  const s = work.sections.findIndex((x) => x.blocks.some((b) => uids.get(b) === uid));
+  if (s < 0) return { skip: `Block ${c.ref} was removed by an earlier change`, original: null, proposed };
+  const section = work.sections[s]!;
+  const i = section.blocks.findIndex((b) => uids.get(b) === uid);
+  const b = section.blocks[i]!;
+  if (!allowed.has(section.sequence)) return { skip: `Section ${section.sequence} is not one this run may change`, original: b.text, proposed };
+  const withBlocks = (blocks: DraftBlock[]): ScriptDraft => ({ ...work, sections: work.sections.map((x, j) => (j === s ? { ...x, blocks } : x)) });
+  if (c.type === 'REMOVE') {
+    if (section.blocks.length === 1) return { skip: `Block ${c.ref} is its part's only block: edit it instead`, original: b.text, proposed: null };
+    return { draft: withBlocks(section.blocks.filter((_, j) => j !== i)), original: b.text, proposed: null, uid };
+  }
+  const e = c.edit!;
+  if (e.infoClass !== null && !(FRAME_BLOCK_CLASSES as readonly string[]).includes(e.infoClass)) return { skip: `${e.infoClass} is not a frame block's class (${FRAME_BLOCK_CLASSES.join(', ')})`, original: b.text, proposed };
+  const text = clean(e.text) || b.text;
+  const infoClass = (e.infoClass ?? b.infoClass) as FrameBlockClass;
+  const claimKeys = e.claimKeys ? [...new Set(e.claimKeys.map((k) => k.trim()).filter(Boolean))] : b.claimKeys;
+  if (text === b.text && infoClass === b.infoClass && claimKeys.length === b.claimKeys.length && claimKeys.every((k, j) => k === b.claimKeys[j])) return { skip: 'It changes nothing', original: b.text, proposed: text };
+  const delivery = { ...b.delivery, emphasis: b.delivery.emphasis.filter((x) => text.includes(x.text)) };
+  const next: DraftBlock = { ...b, text, generatedText: text, infoClass, claimKeys, delivery, wordCount: spokenWordCount(text), estimatedDurationSec: blockDurationSec(text, delivery) };
+  uids.set(next, uid);
+  const blocks = [...section.blocks];
+  blocks[i] = next;
+  return { draft: withBlocks(blocks), original: b.text, proposed: text, uid };
+}
+
+// ── The job ──────────────────────────────────────────────────────────────────
+
+export interface EpisodeScriptConfig {
+  maxCostUsd: number;
+  effort: Record<EpisodeScriptStep, ReasoningEffort>;
+  maxTokens: Record<EpisodeScriptStep, number>;
+  /** Model overrides (the writer's for write and repair, the fact checker's for factCheck); unset: the provider's default. */
+  models: Partial<Record<EpisodeScriptStep, string>>;
+}
+
+export const DEFAULT_EPISODE_SCRIPT_CONFIG: EpisodeScriptConfig = {
+  maxCostUsd: DEFAULT_SCRIPT_CONFIG.maxCostUsd,
+  effort: { write: 'high', repair: 'high', factCheck: 'high' },
+  maxTokens: { write: 16_000, repair: 16_000, factCheck: 16_000 },
+  models: {},
+};
+
+/** The script stage's settings as the episode writer reads them (its cost ceiling and per-step model overrides). */
+export function episodeConfigOf(cfg: ScriptConfig): EpisodeScriptConfig {
+  const models: Partial<Record<EpisodeScriptStep, string>> = {};
+  if (cfg.models.write) models.write = models.repair = cfg.models.write;
+  if (cfg.models.factCheck) models.factCheck = cfg.models.factCheck;
+  return { ...DEFAULT_EPISODE_SCRIPT_CONFIG, maxCostUsd: cfg.maxCostUsd, models };
+}
+
+/** A frame project's SCRIPT job input as the episode writer takes it: the frame, the notes, and a revision of numbered sections (the brief is the job's notes). */
+export function episodeJobInput(raw: unknown): EpisodeScriptJobInput {
+  const input = ScriptJobInput.parse(raw ?? {});
+  if (!input.episodeFrame) throw new NonRetryableError('A frame project\'s script is written for an episode\'s running order: the job names none (episodeFrame)');
+  if (input.revise?.refine || input.revise?.narration || input.revise?.factCheck) throw new NonRetryableError('A frame script is revised by section (or whole), with its fact check: a refinement, a narration pass or a fact check alone is not made for it');
+  return {
+    episodeFrame: input.episodeFrame,
+    ...(input.notes ? { notes: input.notes } : {}),
+    ...(input.revise ? { revise: { baseVersion: input.revise.baseVersion, sections: input.revise.sections, brief: input.notes ?? '' } } : {}),
+  };
+}
+
+const Unavailable = z.object({ unavailable: z.string() });
+const FactStep = z.union([FactCheckOutput, Unavailable]);
+const RepairStep = z.union([EpisodeScriptOutput, z.object({ skipped: z.literal(true) })]);
+
+/**
+ * Write (or revise) an episode's frame script on its frame project and save it for review (SCRIPT_DRAFT →
+ * SCRIPT_REVIEW is the runner's). The script stage hands a frame project's SCRIPT job here.
+ */
+export async function runEpisodeScript(ctx: StageContext, input: EpisodeScriptJobInput, overrides: Partial<EpisodeScriptConfig> = {}): Promise<Record<string, unknown>> {
+  return new FrameRun(ctx, { ...DEFAULT_EPISODE_SCRIPT_CONFIG, ...overrides }).run(input);
+}
+
+class FrameRun {
+  private readonly steps: StepCheckpoint<EpisodeScriptStep>;
+  private readonly ceiling: CostCeiling;
+  private readonly models: Partial<Record<EpisodeScriptStep, string>> = {};
+  private context!: EpisodeFrameContext;
+
+  constructor(
+    private readonly ctx: StageContext,
+    private readonly cfg: EpisodeScriptConfig,
+  ) {
+    this.steps = new StepCheckpoint(ctx, EPISODE_SCRIPT_STEPS, EPISODE_PROMPT_VERSION);
+    this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd, 'Episode script');
+  }
+
+  async run(input: EpisodeScriptJobInput): Promise<Record<string, unknown>> {
+    const { ctx } = this;
+    const started = Date.now();
+    if (ctx.project.kind !== 'EPISODE_FRAME') throw new NonRetryableError('The episode script is written on an episode\'s frame project');
+    if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the episode writer was ignored; starting again');
+    const ref = input.episodeFrame;
+    const c = (this.context = await buildFrameContext(ctx.db, ctx.project.id, ref));
+
+    const base = input.revise ? await loadFrameVersion(ctx.db, ctx.project.id, input.revise.baseVersion) : null;
+    if (input.revise && !base) throw new NonRetryableError(`Script v${input.revise.baseVersion} does not exist or is not a frame script`);
+    if (base) {
+      if (base.meta.episodeId !== ref.episodeId || base.meta.orderVersion !== ref.orderVersion) throw new NonRetryableError(`Script v${base.row.version} was written for running order v${base.meta.orderVersion}${base.meta.episodeId !== ref.episodeId ? ' of another episode' : ''}: write a new frame for v${ref.orderVersion}`);
+      const same = base.meta.parts.length === c.parts.length && base.meta.parts.every((p, i) => p.seq === c.parts[i]!.seq && p.key === c.parts[i]!.key);
+      if (!same) throw new NonRetryableError(`Script v${base.row.version}'s parts (${base.meta.parts.map((p) => p.key).join(', ')}) are not the running order's (${c.parts.map((p) => p.key).join(', ')})`);
+    }
+    const all = c.parts.map((p) => p.seq);
+    const named = input.revise?.sections ?? [];
+    const unknown = named.filter((n) => !all.includes(n));
+    if (unknown.length) throw new NonRetryableError(`Section${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not part of the frame (sections 1–${all.length})`);
+    const write = new Set(named.length ? named : all);
+    const mode = !base ? 'DRAFT' : named.length ? 'SECTIONS' : 'REVISION';
+    const brief = clean(input.revise?.brief ?? input.notes) || null;
+
+    await ctx.progress(
+      base
+        ? `Rewriting section${write.size > 1 ? 's' : ''} ${[...write].join(', ')} of frame script v${base.row.version} (the other parts copied unchanged)${brief ? `: "${clip(brief, 140)}"` : ''}`
+        : `Writing the episode's frame script for running order v${ref.orderVersion}: ${c.parts.length} parts around ${c.stories.length} stories (${fmtClock(c.storiesSec)}${c.tight ? '; the stories ran long: the low end of every budget' : ''})`,
+      { mode, sections: [...write], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
+    );
+
+    const rules: FrameRules = {
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+      resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
+      payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
+      evidence: c.union,
+      ownWords: [c.channel.name, c.channel.tagline, c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].filter((x): x is string => !!x),
+    };
+    const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);
+    const inWritten = (fs: readonly FrameFinding[]) => fs.filter((f) => f.severity === 'PROBLEM' && (f.section === null || write.has(f.section)));
+    const assemble = (written: readonly DraftSection[]): ScriptDraft => ({
+      sections: c.parts.map((p) => written.find((s) => s.sequence === p.seq) ?? { ...base!.draft.sections.find((s) => s.sequence === p.seq)!, written: false }),
+      pronunciations: [],
+    });
+
+    // 1. The writer.
+    await this.ceiling.check();
+    const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', 'script.episode', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
+    let draft = assemble(sectionsFromOutput(written, c.parts, write));
+    const order = c.parts.map((p) => p.key);
+    const asked = c.parts.filter((p) => write.has(p.seq));
+    let problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
+    let repaired = false;
+
+    // 2. At most one repair, listing the problems.
+    if (problems.length) {
+      await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
+      await this.ceiling.check();
+      const listed = problems;
+      const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', 'script.episode.repair', episodeRepairSystemPrompt(), this.repairPrompt(write, draft, listed, brief)));
+      if ('parts' in repair) {
+        const next = assemble(sectionsFromOutput(repair, c.parts, write));
+        const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
+        if (nextProblems.length <= problems.length) {
+          draft = next;
+          problems = nextProblems;
+          repaired = true;
+        } else await ctx.progress(`The repair left more problems (${nextProblems.length}) than the draft (${problems.length}): the draft is kept`);
+      }
+    } else await this.steps.skip('repair');
+
+    // 3. The fact checker, on the parts written in this run, against the union of the stories' evidence.
+    await this.ceiling.check();
+    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', 'script.episode.factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(draft, write))));
+    let factCheck: ScriptContent['factCheck'] = null;
+    let reviewChanges: ScriptReviewChange[] = [];
+    let keyMap = new Map<string, string | null>();
+    const notes: string[] = [];
+    if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}`);
+    else {
+      const outcome = applyFramePatch(draft, fact, write, findings);
+      draft = outcome.draft;
+      reviewChanges = outcome.changes;
+      keyMap = outcome.keyMap;
+      const resolutionOf = { draft, changes: outcome.changes, keyMap: outcome.keyMap, notes: [] } satisfies ReviewOutcome;
+      const checkedText = new Map(allBlocks(draft).map((b) => [b.key, b.text]));
+      factCheck = {
+        verdict: fact.verdict,
+        issues: fact.issues.map((i) => {
+          const r = issueResolution(i.ref, resolutionOf);
+          const text = r.ref ? checkedText.get(r.ref) : undefined;
+          return { ref: r.ref, severity: i.severity, kind: i.kind, note: i.note, resolution: r.resolution, ...(text !== undefined && r.resolution.startsWith('open') ? { checkedText: text } : {}) } satisfies ScriptIssue;
+        }),
+      };
+      const summary = reviewSummary('Fact checker', outcome.changes);
+      if (summary) notes.push(summary);
+    }
+    const carried = base
+      ? carryFactIssues({
+          base: { version: base.row.version, draft: base.draft, issues: factIssuesOf(base.content) },
+          draft,
+          keyMaps: [keyMap],
+          reviewed: 'unavailable' in fact ? new Set<number>() : write,
+          rewritten: write,
+          found: factCheck?.issues ?? [],
+        })
+      : [];
+
+    // 4. The quality report and the version.
+    const final = findings(draft);
+    const missing = checkParts(draft.sections.filter((s) => s.blocks.length).map((s) => s.key), c.parts);
+    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, stories: c.stories });
+    const blocks = allBlocks(draft);
+    const words = blocks.reduce((n, b) => n + b.wordCount, 0);
+    const durationSec = round1(blocks.reduce((n, b) => n + b.estimatedDurationSec, 0));
+    const meta: EpisodeScriptMeta = {
+      episodeId: c.episode.id,
+      orderVersion: c.episode.orderVersion,
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+      stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff })),
+    };
+    const content: ScriptContent = {
+      engineVersion: 1,
+      architecture: null,
+      narrator: {
+        persona: c.channel.presenter?.name ?? 'The channel\'s presenter',
+        tone: c.channel.personality.join(', ') || c.style.label,
+        approach: 'First person, on screen, to one viewer: the cold open, the introduction, the transitions and the conclusion around the approved stories.',
+      },
+      centralQuestion: { text: c.episode.logline || c.episode.theme, posedIn: null, answeredIn: null },
+      pronunciations: [],
+      performanceNotes: c.channel.delivery ? [c.channel.delivery] : [],
+      editor: null,
+      factCheck,
+      ...(base ? { carriedFactIssues: carried } : {}),
+      provenance: {
+        origin: mode,
+        baseVersion: base?.row.version ?? null,
+        baseId: base?.row.id ?? null,
+        sections: [...write].sort((x, y) => x - y),
+        brief,
+        requestedBy: (await this.requester()) ?? null,
+        changeLog: null,
+        guide: c.channel.guide,
+      },
+      reviewChanges,
+      episode: meta,
+    };
+    const claimIds = new Map([...c.union.claims.values()].map((x) => [x.key, x.id] as const));
+    const targetDurationSec = Math.round(c.parts.reduce((n, p) => n + p.words.target / FRAME_WORDS_PER_SECOND, 0));
+    const spend = await this.spent();
+    const saved = await ctx.db.$transaction((tx) =>
+      saveVersion(tx, {
+        projectId: ctx.project.id,
+        languageVersionId: ctx.languageVersion.id,
+        architectureId: null,
+        dossierClaimIds: claimIds,
+        jobId: ctx.job.id,
+        revisionOfId: base?.row.id ?? null,
+        notes: brief,
+        draft,
+        content,
+        report,
+        stats: {
+          mode,
+          problemsLeft: problems.length,
+          frame: { episodeId: c.episode.id, orderVersion: c.episode.orderVersion, storiesSec: c.storiesSec, window: c.window, tight: c.tight },
+          parts: draft.sections.map((s) => ({ seq: s.sequence, key: s.key, words: s.blocks.reduce((n, b) => n + b.wordCount, 0), budget: c.parts.find((p) => p.seq === s.sequence)!.words, written: s.written })),
+          words,
+          durationSec,
+          repaired,
+          models: this.models,
+          notes,
+          estimatedCostUsd: spend,
+          elapsedMs: Date.now() - started,
+        },
+        targetDurationSec,
+        status: 'IN_REVIEW',
+      }),
+    );
+    await this.steps.clear();
+    await ctx.progress(
+      `Frame script v${saved.version} saved for review: ${draft.sections.length} parts, ${words} words, ${fmtClock(durationSec)} — quality gate ${report.passed ? 'PASSED' : `NOT PASSED (${report.checks.filter((x) => x.status === 'FAIL').map((x) => x.label).join('; ')})`}`,
+      { scriptId: saved.id, version: saved.version, superseded: saved.superseded },
+    );
+    return { scriptId: saved.id, version: saved.version, qualityPassed: report.passed, words, durationSec, sections: draft.sections.length, mode, frame: true, ...(base ? { revisionOf: base.row.version } : {}), estimatedCostUsd: spend };
+  }
+
+  private writerPrompt(write: ReadonlySet<number>, base: LoadedFrame | null, brief: string | null): string {
+    const c = this.context;
+    const parts = [renderFrameContext(c, base ? write : null)];
+    if (base) {
+      parts.push('', `# The frame as it stands (v${base.row.version}): the parts you do not rewrite stay word for word as they are`, renderFrameDraft(base.draft.sections));
+      parts.push('', `# Rewrite section${write.size > 1 ? 's' : ''} ${[...write].join(', ')} (${c.parts.filter((p) => write.has(p.seq)).map((p) => p.key).join(', ')}) and return only ${write.size > 1 ? 'those parts' : 'that part'}`);
+    }
+    parts.push('', "# The director's brief (answer it; it never overrides the evidence)", brief ?? 'None.');
+    return parts.join('\n');
+  }
+
+  private repairPrompt(write: ReadonlySet<number>, draft: ScriptDraft, problems: readonly FrameFinding[], brief: string | null): string {
+    return [
+      renderFrameContext(this.context, write.size === this.context.parts.length ? null : write),
+      '',
+      '# Your draft',
+      renderFrameDraft(draft.sections, write),
+      '',
+      '# The problems the checks found (fix every one)',
+      ...problems.map((p) => `- ${p.detail} [${p.kind}]`),
+      '',
+      "# The director's brief",
+      brief ?? 'None.',
+    ].join('\n');
+  }
+
+  private factCheckPrompt(draft: ScriptDraft, write: ReadonlySet<number>): string {
+    const c = this.context;
+    const keys = [...new Set(allBlocks(draft).flatMap((b) => b.claimKeys))].filter((k) => c.union.has(k));
+    const only = write.size === c.parts.length ? null : write;
+    return [
+      `Episode: ${c.episode.theme || c.episode.logline} — running order v${c.episode.orderVersion} (${c.order.join(' · ')})`,
+      `Stories: ${c.stories.map((s) => `${s.key} ${s.title}`).join('; ')}`,
+      '',
+      `# The frame script${only ? ` — check only section${only.size > 1 ? 's' : ''} ${[...only].join(', ')}; the others are shown for context` : ''}`,
+      renderFrameDraft(draft.sections),
+      '',
+      `# Evidence: the ${keys.length} claims the frame cites, with their verdicts`,
+      renderClaims(c.union, keys) || '(none)',
+    ].join('\n');
+  }
+
+  private async call<T>(step: EpisodeScriptStep, task: string, system: string, content: string): Promise<T> {
+    const { ctx, cfg } = this;
+    const schema = (step === 'factCheck' ? FactCheckOutput : EpisodeScriptOutput) as unknown as z.ZodType<T>;
+    const r = await ctx.callProvider(
+      'ai',
+      'generateObject',
+      () =>
+        ctx.providers.ai.generateObject({
+          task,
+          schema,
+          schemaName: step === 'factCheck' ? 'EpisodeScriptFactCheck' : 'EpisodeScript',
+          system: withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices),
+          messages: [{ role: 'user', content }],
+          effort: cfg.effort[step],
+          maxTokens: cfg.maxTokens[step],
+          ...(cfg.models[step] ? { model: cfg.models[step] } : {}),
+          signal: ctx.signal,
+        }),
+      { request: { task, step }, summarize: (x) => summarize(x.object) },
+    );
+    this.models[step] = r.meta.model;
+    return r.object;
+  }
+
+  /** The fact checker that cannot run (a permanent provider error) is reported, not fatal. */
+  private async unavailableOnError<T>(fn: () => Promise<T>): Promise<T | { unavailable: string }> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err instanceof ProviderError && !err.retryable) return { unavailable: err.message };
+      throw err;
+    }
+  }
+
+  private async requester(): Promise<string | null> {
+    const ev = await this.ctx.db.projectEvent.findFirst({ where: { jobId: this.ctx.job.id, type: 'JOB_QUEUED' }, orderBy: { createdAt: 'asc' }, select: { data: true } });
+    const actor = (ev?.data as { actor?: unknown } | null)?.actor;
+    return typeof actor === 'string' ? actor : null;
+  }
+
+  private async spent(): Promise<number> {
+    const [row] = await this.ctx.db.$queryRaw<{ spent: string | null }[]>`
+      SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls WHERE job_id = ${this.ctx.job.id}::uuid`;
+    return Math.round(Number(row?.spent ?? 0) * 10_000) / 10_000;
+  }
+}
+
+function summarize(x: unknown): Record<string, unknown> {
+  const o = x as Partial<EpisodeScriptOutput & FactCheckOutput>;
+  if (Array.isArray(o.parts)) return { parts: o.parts.length, blocks: o.parts.reduce((n, p) => n + p.blocks.length, 0) };
+  return { issues: o.issues?.length ?? 0, edits: o.edits?.length ?? 0, removals: o.removals?.length ?? 0 };
+}
+
+// ── The quality report ───────────────────────────────────────────────────────
+
+const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKind[] }[] = [
+  { id: 'episode.parts', label: 'Every part of the running order, once', kinds: ['PARTS'] },
+  { id: 'episode.words', label: 'Word budgets', kinds: ['WORDS'] },
+  { id: 'episode.claim-keys', label: 'Claim keys resolve to the stories\' approved claims', kinds: ['CLAIM_KEY'] },
+  { id: 'episode.spoilers', label: 'No payoff in the cold open', kinds: ['SPOILER'] },
+  { id: 'episode.framing-figures', label: 'Framing lines carry no figures', kinds: ['FRAMING_FIGURE'] },
+  { id: 'episode.sourcing', label: 'Figures, dates and names are in a cited claim', kinds: ['UNSOURCED'] },
+  { id: 'episode.citations', label: 'Facts cite their claims, worded as their verdicts allow', kinds: ['UNCITED', 'CLASS'] },
+];
+
+/** The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured inputs. */
+export function frameReport(findings: readonly FrameFinding[], extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; stories: readonly Pick<FrameStory, 'key' | 'measured'>[] }): QualityReport {
+  const checks: QualityCheck[] = CHECKS.map((c) => {
+    const fs = findings.filter((f) => c.kinds.includes(f.kind));
+    const problems = fs.filter((f) => f.severity === 'PROBLEM');
+    const status = problems.length ? 'FAIL' : fs.length ? 'WARN' : 'PASS';
+    return { id: c.id, label: c.label, status, detail: fs.length ? fs.map((f) => f.detail).join('; ') : 'None found', metric: fs.length, threshold: 0 };
+  });
+  const open = [...(extra.factCheck?.issues ?? []), ...extra.carried].filter(openCritical);
+  checks.push({
+    id: 'episode.fact-check',
+    label: 'Fact check',
+    status: open.length ? 'FAIL' : extra.unavailable ? 'WARN' : 'PASS',
+    detail: open.length ? open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`).join('; ') : extra.unavailable ? `Not run: ${extra.unavailable}` : (extra.factCheck?.verdict ?? 'No issues'),
+    metric: open.length,
+    threshold: 0,
+  });
+  const estimated = extra.stories.filter((s) => !s.measured).map((s) => s.key);
+  checks.push({ id: 'episode.narration', label: "The stories' payoffs from their measured narration", status: estimated.length ? 'WARN' : 'PASS', detail: estimated.length ? `No measured narration for ${estimated.join(', ')}: payoff claims taken from the script's estimated timing` : 'Every story measured', metric: estimated.length, threshold: 0 });
+  return {
+    passed: checks.every((c) => c.status !== 'FAIL'),
+    generatedAt: new Date().toISOString(),
+    checks,
+    normalizations: [],
+    coherenceIssues: [],
+    measurements: [],
+  };
+}

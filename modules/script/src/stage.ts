@@ -23,6 +23,7 @@ import { ProviderError } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
+import { episodeConfigOf, episodeJobInput, runEpisodeScript } from './episode.ts';
 import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText } from './carry.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
@@ -65,7 +66,12 @@ import { loadVersion, saveVersion, type LoadedScript } from './store.ts';
  */
 export function createScriptStage(overrides: Partial<ScriptConfig> = {}): StageHandler {
   const cfg: ScriptConfig = { ...DEFAULT_SCRIPT_CONFIG, ...overrides };
-  return { type: 'SCRIPT', mock: false, run: (ctx) => new ScriptRun(ctx, cfg).run() };
+  return {
+    type: 'SCRIPT',
+    mock: false,
+    // An anthology episode's frame project gets the episode writer (episode.ts); every film and story, this engine.
+    run: (ctx) => (ctx.project.kind === 'EPISODE_FRAME' ? runEpisodeScript(ctx, episodeJobInput(ctx.job.input), episodeConfigOf(cfg)) : new ScriptRun(ctx, cfg).run()),
+  };
 }
 
 const Unavailable = z.object({ unavailable: z.string() });
