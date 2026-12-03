@@ -114,12 +114,17 @@ export function runStorageContract(name: string, factory: Factory<StorageProvide
         const bytes = randomBytes(150_000);
         await writeFile(join(dir, 'in.bin'), bytes);
         const key = `${prefix}/streamed/in.bin`;
-        expect(await s.putFile(key, join(dir, 'in.bin'), { contentType: 'video/mp4', metadata: { cut: 'c1' } })).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
+        // A signal that never fires changes nothing.
+        const live = new AbortController();
+        expect(await s.putFile(key, join(dir, 'in.bin'), { contentType: 'video/mp4', metadata: { cut: 'c1' }, signal: live.signal })).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
         expect(Buffer.from(await s.get(key)).equals(bytes)).toBe(true);
         expect(await s.head(key)).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
         const out = join(dir, 'a', 'b', 'out.bin');
-        expect(await s.getToFile(key, out)).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
+        expect(await s.getToFile(key, out, { signal: live.signal })).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
         expect((await readFile(out)).equals(bytes)).toBe(true);
+        const plain = join(dir, 'plain.bin');
+        expect(await s.getToFile(key, plain)).toMatchObject({ size: bytes.length });
+        expect((await readFile(plain)).equals(bytes)).toBe(true);
 
         // An object written whole downloads the same way; an empty file round-trips.
         await s.put(`${prefix}/streamed/small.txt`, 'tulpen € ✓', { contentType: 'text/plain' });
