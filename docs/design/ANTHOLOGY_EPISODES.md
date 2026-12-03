@@ -2034,7 +2034,7 @@ The Director integration tests (A5) cover the paths this scenario keeps out so i
 
 ### 13.1 For the owner (only what the owner must decide)
 
-1. **The episode budget.** DECIDED 2026-12-03: **Option B, a three-story pilot first** (§5.7), with five-story episodes to follow. All figures here are US dollars; the owner read them as Australian dollars, so the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) is awaiting their confirmation. The deployment still raises `STUDIO_MAX_VIDEO_COST_USD` to at least $16.
+1. **The episode budget.** DECIDED 2026-12-03: **Option B, a three-story pilot first** (§5.7), with five-story episodes to follow. All figures here are US dollars; the owner read them as Australian dollars and then confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD). The deployment still raises `STUDIO_MAX_VIDEO_COST_USD` to at least $16.
 2. **The approved ElevenLabs voice ID.** Nothing is narrated for Say What? until it is set (SW-008), including the presenter's segments.
 3. **YouTube.** The OAuth client, plus an account verified for uploads over 15 minutes and for custom thumbnails. Every episode is over 15 minutes (`LONG_UPLOAD_MS`).
 4. **The mascot master.** Visual approval of `mascot_front.svg`, the six expressions and the five poses. The presenter segments and thumbnails render them as they are.

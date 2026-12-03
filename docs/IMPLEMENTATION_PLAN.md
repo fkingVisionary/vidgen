@@ -172,7 +172,7 @@ channel or in pinned productions.
 | Input | Blocks | Notes |
 |---|---|---|
 | ~~The approved ElevenLabs voice~~ | — | **Supplied 2026-12-03:** Jarnathan (`c6SfcYrb2t09NHXiT80T`). The Stage 3 seed binds it through Say What?'s own voice profile family (SW-011) |
-| The episode budget | Any live episode; the per-video cap ($15) is below one story's estimate | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner read the figures as Australian dollars; the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) awaits their confirmation |
+| The episode budget | Any live episode; the per-video cap ($15) is below one story's estimate | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
 | The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback`; the YouTube channel must be verified to upload videos longer than 15 minutes |
 | Visual approval of the mascot master | Stage 3 items 4–6 | The master is IN PROGRESS |

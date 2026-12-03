@@ -323,8 +323,8 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
     configuration.
 - **Consequences:**
   - The owner read the estimates as Australian dollars, but every
-    provider bills in US dollars. The AUD equivalent (about A$65 expected,
-    cap about A$95) needs the owner's confirmation before the pilot runs.
+    provider bills in US dollars. The owner then confirmed the AUD
+    equivalent (about A$65 expected, cap about A$95) on 2026-12-03.
   - The scheduler never pitches a pilot by itself. A pilot is always
     requested.
 
