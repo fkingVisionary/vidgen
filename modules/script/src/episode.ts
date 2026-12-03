@@ -86,6 +86,9 @@ export type FrameVisual = ScriptVisual & { presenter: FramePresenter };
 export const EPISODE_SCRIPT_STEPS = ['write', 'repair', 'factCheck'] as const;
 export type EpisodeScriptStep = (typeof EPISODE_SCRIPT_STEPS)[number];
 
+/** The AI provider task of each step (a mock provider's fixtures are keyed by these). */
+export const EPISODE_SCRIPT_TASKS = { write: 'script.episode', repair: 'script.episode.repair', factCheck: 'script.episode.factCheck' } as const satisfies Record<EpisodeScriptStep, string>;
+
 // ── Word budgets ─────────────────────────────────────────────────────────────
 
 /** Narration rate the budgets assume: 150 words a minute. */
@@ -903,16 +906,25 @@ export function episodeConfigOf(cfg: ScriptConfig): EpisodeScriptConfig {
   return { ...DEFAULT_EPISODE_SCRIPT_CONFIG, maxCostUsd: cfg.maxCostUsd, models };
 }
 
-/** A frame project's SCRIPT job input as the episode writer takes it: the frame, the notes, and a revision of numbered sections (the brief is the job's notes). */
+/**
+ * A frame project's SCRIPT job input as the episode writer takes it: the frame, the notes, and a revision of numbered
+ * sections. The brief of a revision travels in the job's `notes` (as a film's does) and becomes `revise.brief`.
+ */
 export function episodeJobInput(raw: unknown): EpisodeScriptJobInput {
   const input = ScriptJobInput.parse(raw ?? {});
-  if (!input.episodeFrame) throw new NonRetryableError('A frame project\'s script is written for an episode\'s running order: the job names none (episodeFrame)');
+  if (!input.episodeFrame) throw new NonRetryableError('A frame project\'s script is written for one of its episode\'s running orders, and this SCRIPT job names none (input.episodeFrame): write it with generateFrameScript, or revise a frame script version');
   if (input.revise?.refine || input.revise?.narration || input.revise?.factCheck) throw new NonRetryableError('A frame script is revised by section (or whole), with its fact check: a refinement, a narration pass or a fact check alone is not made for it');
   return {
     episodeFrame: input.episodeFrame,
     ...(input.notes ? { notes: input.notes } : {}),
     ...(input.revise ? { revise: { baseVersion: input.revise.baseVersion, sections: input.revise.sections, brief: input.notes ?? '' } } : {}),
   };
+}
+
+/** A film's or a story's SCRIPT job never names an episode's frame: such a job is refused rather than written as a film. */
+export function refuseFrameInput(raw: unknown): void {
+  const frame = raw !== null && typeof raw === 'object' ? (raw as { episodeFrame?: unknown }).episodeFrame : undefined;
+  if (frame !== undefined && frame !== null) throw new NonRetryableError('This SCRIPT job names an episode\'s running order (input.episodeFrame), but the project is not an episode\'s frame project: only a frame project\'s script is written for a running order');
 }
 
 const Unavailable = z.object({ unavailable: z.string() });
@@ -987,7 +999,7 @@ class FrameRun {
 
     // 1. The writer.
     await this.ceiling.check();
-    const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', 'script.episode', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
+    const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
     let draft = assemble(sectionsFromOutput(written, c.parts, write));
     const order = c.parts.map((p) => p.key);
     const asked = c.parts.filter((p) => write.has(p.seq));
@@ -999,7 +1011,7 @@ class FrameRun {
       await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
       await this.ceiling.check();
       const listed = problems;
-      const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', 'script.episode.repair', episodeRepairSystemPrompt(), this.repairPrompt(write, draft, listed, brief)));
+      const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, draft, listed, brief)));
       if ('parts' in repair) {
         const next = assemble(sectionsFromOutput(repair, c.parts, write));
         const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
@@ -1013,7 +1025,7 @@ class FrameRun {
 
     // 3. The fact checker, on the parts written in this run, against the union of the stories' evidence.
     await this.ceiling.check();
-    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', 'script.episode.factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(draft, write))));
+    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(draft, write))));
     let factCheck: ScriptContent['factCheck'] = null;
     let reviewChanges: ScriptReviewChange[] = [];
     let keyMap = new Map<string, string | null>();
@@ -1170,8 +1182,9 @@ class FrameRun {
     ].join('\n');
   }
 
-  private async call<T>(step: EpisodeScriptStep, task: string, system: string, content: string): Promise<T> {
+  private async call<T>(step: EpisodeScriptStep, system: string, content: string): Promise<T> {
     const { ctx, cfg } = this;
+    const task = EPISODE_SCRIPT_TASKS[step];
     const schema = (step === 'factCheck' ? FactCheckOutput : EpisodeScriptOutput) as unknown as z.ZodType<T>;
     const r = await ctx.callProvider(
       'ai',

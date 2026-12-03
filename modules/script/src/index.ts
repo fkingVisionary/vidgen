@@ -2,6 +2,7 @@ export { createScriptStage } from './stage.ts';
 export {
   DEFAULT_EPISODE_SCRIPT_CONFIG,
   EPISODE_SCRIPT_STEPS,
+  EPISODE_SCRIPT_TASKS,
   EpisodeScriptBlock,
   EpisodeScriptOutput,
   FRAME_BLOCK_CLASSES,
@@ -26,6 +27,7 @@ export {
   loadFrameById,
   loadFrameVersion,
   payoffBlockKeys,
+  refuseFrameInput,
   renderFrameContext,
   renderFrameDraft,
   rulesFromMeta,

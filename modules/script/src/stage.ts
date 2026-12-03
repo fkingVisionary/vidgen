@@ -23,7 +23,7 @@ import { ProviderError } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
-import { episodeConfigOf, episodeJobInput, runEpisodeScript } from './episode.ts';
+import { episodeConfigOf, episodeJobInput, refuseFrameInput, runEpisodeScript } from './episode.ts';
 import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText } from './carry.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
@@ -69,8 +69,13 @@ export function createScriptStage(overrides: Partial<ScriptConfig> = {}): StageH
   return {
     type: 'SCRIPT',
     mock: false,
-    // An anthology episode's frame project gets the episode writer (episode.ts); every film and story, this engine.
-    run: (ctx) => (ctx.project.kind === 'EPISODE_FRAME' ? runEpisodeScript(ctx, episodeJobInput(ctx.job.input), episodeConfigOf(cfg)) : new ScriptRun(ctx, cfg).run()),
+    // An anthology episode's frame project gets the episode writer (episode.ts), and a frame job without its running
+    // order fails there; every film and story gets this engine, and never a job that names a running order.
+    run: async (ctx) => {
+      if (ctx.project.kind === 'EPISODE_FRAME') return runEpisodeScript(ctx, episodeJobInput(ctx.job.input), episodeConfigOf(cfg));
+      refuseFrameInput(ctx.job.input);
+      return new ScriptRun(ctx, cfg).run();
+    },
   };
 }
 
