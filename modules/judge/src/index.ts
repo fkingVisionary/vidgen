@@ -5,7 +5,7 @@
  * append-only judgements — and the autopilot that acts on its verdicts for
  * a channel at L1, within the per-video budget, behind a kill switch.
  */
-export { BASE_RUBRICS, rubricFor } from './rubrics.ts';
+export { BASE_RUBRICS, rubricFor, stagePresenceRubrics, type StagePresence } from './rubrics.ts';
 export { finalizeJudgement, precheck, weightedScore, type FinalVerdict, type GateFacts, type PrecheckResult } from './verdict.ts';
 export {
   ANIMATION_CAP_NAMES,

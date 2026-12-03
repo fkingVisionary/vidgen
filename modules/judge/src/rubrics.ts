@@ -1,4 +1,4 @@
-import { Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
+import { Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -155,10 +155,53 @@ export function anthologyStoryRubrics(length: MinuteRange): Readonly<Partial<Rec
   };
 }
 
-/** The base rubric of a gate for a production's format: an anthology's story is judged as a story, everything else as a single film. */
-export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null): Rubric {
-  if (format?.key === 'ANTHOLOGY' && format.stories) return anthologyStoryRubrics(format.stories.minutesEach)[gate] ?? BASE_RUBRICS[gate];
-  return BASE_RUBRICS[gate];
+/** Who is on the channel's stage (its profile's visual.presence): characters in every scene (the default), only the presenter, or no recurring figure. */
+export type StagePresence = ChannelVisual['presence'];
+
+const FRAMING = 'the framing segments (the opening, the introduction, the transitions, the close)';
+
+/**
+ * The picture gates' rubrics (STORYBOARD, ANIMATION) for a channel whose stage is not filled with characters in
+ * every scene. Presenter-only (Say What?): the presenter appears only in the framing segments and the story's scenes
+ * show the story's own people and places; no recurring figure: the scenes show the story's people and places, with
+ * no presenter or guide. The render's "characters on stage in every scene" gives way to who is on screen, and the
+ * storyboard is judged on it too. Every scene filled with characters (the default) keeps the base rubrics.
+ */
+export function stagePresenceRubrics(presence: Exclude<StagePresence, 'every-scene'>): Readonly<Partial<Record<JudgeGate, Rubric>>> {
+  const base = BASE_RUBRICS;
+  const presenter = presence === 'presenter-only';
+  const tag = presenter ? 'presenter' : 'no-figure';
+  const onScreen = presenter
+    ? c('on-screen', 'Who is on screen', `Does the presenter appear only in ${FRAMING}, always looking the same, while every other scene shows the story's own people and places acting on the narration, each person always looking the same (no presenter in a story scene, no missing cast, no blank scenes)?`, 3, 7)
+    : c('on-screen', 'Who is on screen', 'Does every scene show the people and places the narration is about, each person always looking the same, with no recurring presenter or guide figure and no missing cast or blank scenes?', 3, 7);
+  const planned = presenter
+    ? c('presenter-framing', 'The presenter in the framing only', `Does the storyboard put the presenter only in ${FRAMING}, and show the story's own people and places in every other shot?`, 2, 6)
+    : c('no-recurring-figure', 'No recurring figure', 'Does every shot show the people, places and things the narration is about, with no recurring presenter or guide figure?', 2, 6);
+  return {
+    STORYBOARD: { ...base.STORYBOARD, version: `storyboard-${tag}.1`, criteria: [...base.STORYBOARD.criteria, planned] },
+    ANIMATION: { ...base.ANIMATION, version: `animation-${tag}.1`, criteria: base.ANIMATION.criteria.map((x) => (x.id === 'characters' ? onScreen : x)) },
+  };
+}
+
+/** A script style's criterion that assumes characters in every shot, as a stage with only the presenter (or no recurring figure) asks it. */
+const STAGED_STYLE_QUESTIONS: Readonly<Record<Exclude<StagePresence, 'every-scene'>, Readonly<Record<string, string>>>> = {
+  'presenter-only': {
+    stageable: `Is every shot a scene the stage can draw, the story's own people and places in a set and the presenter only in ${FRAMING}, with no shot the stage cannot draw (macro of a page, hands, textures, a full-frame painting)?`,
+  },
+  none: {
+    stageable: 'Is every shot a scene the stage can draw, the people and places of the story in a set with no recurring figure, with no shot the stage cannot draw (macro of a page, hands, textures, a full-frame painting)?',
+  },
+};
+
+/**
+ * The base rubric of a gate for a production's format and its channel's stage: an anthology's story is judged as a
+ * story, everything else as a single film; a stage with only the presenter, or no recurring figure, is judged on who
+ * is on screen (stagePresenceRubrics) rather than on characters in every scene.
+ */
+export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene'): Rubric {
+  const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
+  const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence)[gate] : undefined;
+  return story ?? staged ?? BASE_RUBRICS[gate];
 }
 
 /** The guide rule areas each gate is judged against (every gate: 'other'). */
@@ -174,20 +217,26 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
 
 /**
  * The rubric a gate is judged with: its base rubric for the production's
- * format (baseRubricFor: a single film's, or a story's of an anthology), plus
- * one criterion per rule of the channel's guide in an area the gate governs
- * (weight 1, pass at 6). The version names the guide version too
- * ("script.1+guide.3").
+ * format and the channel's stage (baseRubricFor: a single film's, or a story's
+ * of an anthology; who is on screen), plus one criterion per rule of the
+ * channel's guide in an area the gate governs (weight 1, pass at 6). The
+ * version names the guide version too ("script.1+guide.3").
  */
-export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null): Rubric {
-  const base = baseRubricFor(gate, format);
+export function rubricFor(
+  gate: JudgeGate,
+  guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null,
+  format: Pick<ChannelFormat, 'key' | 'stories'> | null = null,
+  presence: StagePresence = 'every-scene',
+): Rubric {
+  const base = baseRubricFor(gate, format, presence);
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));
   const taken = new Set(base.criteria.map((x) => x.id));
   // The channel's script style adds its own criteria (an animated explainer: comic beats, actable on a cartoon stage). An unknown style is an error.
   const style = parseScriptStyle(guide.content.scriptStyle);
-  const styled = (style.judgeCriteria[gate as 'SCRIPT' | 'STORY' | 'STORYBOARD'] ?? []).map(([id, label, question]) => c(`style-${id}`, label, question, 2, 6));
+  const staged = presence === 'every-scene' ? {} : STAGED_STYLE_QUESTIONS[presence];
+  const styled = (style.judgeCriteria[gate as 'SCRIPT' | 'STORY' | 'STORYBOARD'] ?? []).map(([id, label, question]) => c(`style-${id}`, label, staged[id] ?? question, 2, 6));
   const extra = [
     ...styled,
     ...rules.map((r) => c(`rule-${r.id}`.slice(0, 80), `Channel rule: ${r.id}`.slice(0, 120), `Does the work keep this rule of the channel's guide: "${r.text}"?`.slice(0, 1200), 1, 6)),

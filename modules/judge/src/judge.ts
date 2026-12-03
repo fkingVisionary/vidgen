@@ -7,7 +7,7 @@ import type { ProviderSet } from '@docengine/providers';
 import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
-import { baseRubricFor, rubricFor } from './rubrics.ts';
+import { baseRubricFor, rubricFor, type StagePresence } from './rubrics.ts';
 import { finalizeJudgement, precheck } from './verdict.ts';
 
 /**
@@ -72,18 +72,18 @@ export class Judge {
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
     const channel = await this.channelGuide(projectId);
     if ('problem' in channel) throw new ConflictError(channel.problem);
-    return rubricFor(gate, channel.guide, channel.format);
+    return rubricFor(gate, channel.guide, channel.format, channel.presence);
   }
 
   /**
-   * The project's channel guide (its pinned version; null: the project is in no channel) and format, or why they
-   * cannot be read (unreadable, or the channel has no guide version).
+   * The project's channel guide (its pinned version; null: the project is in no channel), format and stage presence,
+   * or why they cannot be read (unreadable, or the channel has no guide version).
    */
-  private async channelGuide(projectId: string): Promise<{ guide: ResolvedGuide | null; format: ChannelFormat; production: ChannelProfile['production'] | null } | { problem: string; format: ChannelFormat | null }> {
+  private async channelGuide(projectId: string): Promise<{ guide: ResolvedGuide | null; format: ChannelFormat; production: ChannelProfile['production'] | null; presence: StagePresence } | { problem: string; format: ChannelFormat | null }> {
     try {
       const config = await resolveChannelConfig(this.deps.db, projectId);
       if (config.channel && !config.guide) return { problem: `Channel ${config.channel.slug} has no style guide`, format: config.format };
-      return { guide: config.guide, format: config.format, production: config.channel ? config.profile.production : null };
+      return { guide: config.guide, format: config.format, production: config.channel ? config.profile.production : null, presence: config.channel ? config.profile.visual.presence : 'every-scene' };
     } catch (err) {
       if (err instanceof ChannelConfigError && err.httpStatus === 404) throw new NotFoundError('Project', projectId);
       if (err instanceof ChannelConfigError) return { problem: err.message, format: null };
@@ -105,7 +105,7 @@ export class Judge {
       const summary = `${artifact.label} cannot be judged: the channel's guide cannot be read (${channel.problem}). Fix the guide (or the project's channel), then judge it again.`;
       return { artifact, judgement: await this.record({ projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory, verdict: 'ESCALATE', summary: summary.slice(0, 1800), score: null, scores: [], fixes: [], risks: [], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
     }
-    const rubric = rubricFor(gate, channel.guide, channel.format);
+    const rubric = rubricFor(gate, channel.guide, channel.format, channel.presence);
     const base = { projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory };
 
     const pre = precheck(artifact.facts);

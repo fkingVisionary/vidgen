@@ -203,6 +203,25 @@ describe('channel guide versions on a production', () => {
     expect((await setProfile({ ...tighter, visual: { ...tighter.visual, visualProfileFamilyId: archived.id } })).json().message).toMatch(/"Retired look" is archived/);
   });
 
+  it("judges the pictures of a production by its channel's stage: Say What?'s presenter in the framing only, History & Economics' characters in every scene", async () => {
+    const s = await start();
+    await seedAnimationLibrary(db);
+    await sayWhat();
+    const say = (await s.call('POST', '/api/projects', tulipInput)).json() as ProjectDetailView;
+    expect((await s.call('PUT', `/api/projects/${say.id}/channel`, { channel: 'say-what' })).statusCode).toBe(200);
+    const he = (await s.call('POST', '/api/projects', { ...tulipInput, title: 'Tulips again', workingTitle: 'Tulips again' })).json() as ProjectDetailView;
+    expect((await s.call('PUT', `/api/projects/${he.id}/channel`, { channel: HISTORY_ECONOMICS_CHANNEL.slug })).statusCode).toBe(200);
+
+    const render = await s.c.judge.rubric(say.id, 'ANIMATION');
+    expect(render.version).toBe('animation-presenter.1+guide.1');
+    expect(render.criteria[0]).toMatchObject({ id: 'on-screen', label: 'Who is on screen' });
+    expect((await s.c.judge.rubric(say.id, 'STORYBOARD')).criteria.map((c) => c.id)).toContain('presenter-framing');
+    // History & Economics keeps its base rubrics: characters on stage in every scene.
+    const heRender = await s.c.judge.rubric(he.id, 'ANIMATION');
+    expect(heRender.version).toMatch(/^animation\.1\+guide\.\d+$/);
+    expect(heRender.criteria.slice(0, BASE_RUBRICS.ANIMATION.criteria.length)).toEqual(BASE_RUBRICS.ANIMATION.criteria);
+  });
+
   it("records a guide that cannot be read as an escalation, and never judges as if the channel had no guide", async () => {
     const s = await start();
     await seedAnimationLibrary(db);

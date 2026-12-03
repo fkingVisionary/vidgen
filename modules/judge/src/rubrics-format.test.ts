@@ -1,7 +1,8 @@
-import { JUDGE_GATES, Rubric, historyEconomicsGuide, type ChannelFormat } from '@docengine/core';
+import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, Rubric, historyEconomicsGuide, type ChannelFormat } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { judgePrompt } from './prompts.ts';
-import { BASE_RUBRICS, anthologyStoryRubrics, baseRubricFor, rubricFor } from './rubrics.ts';
+import { BASE_RUBRICS, anthologyStoryRubrics, baseRubricFor, rubricFor, stagePresenceRubrics } from './rubrics.ts';
 import { DEFAULT_PROFILE_SNAPSHOT as snapshot } from './fixtures/snapshot.ts';
 
 /**
@@ -63,6 +64,66 @@ describe('a story of an anthology is judged as a story', () => {
       const parsed = Rubric.parse(r);
       expect(new Set(parsed.criteria.map((c) => c.id)).size).toBe(parsed.criteria.length);
       expect(parsed.passScore).toBe(BASE_RUBRICS[parsed.gate].passScore);
+    }
+  });
+});
+
+describe("the picture gates follow the channel's stage (profile.visual.presence)", () => {
+  const explainer = { version: 3, content: { ...guide.content, scriptStyle: 'ANIMATED_EXPLAINER' as const } };
+  /** The base wording that puts characters on stage in every scene. */
+  const EVERY_SCENE = /every scene have characters on stage|a cartoon scene with characters acting in a set/;
+  const sayWhat = ChannelProfile.parse(SAY_WHAT_PROFILE_V1).visual.presence;
+
+  it('a stage with characters in every scene (History & Economics, the default) is judged exactly as before', () => {
+    expect(HISTORY_ECONOMICS_PROFILE.visual.presence).toBe('every-scene');
+    for (const gate of JUDGE_GATES) {
+      expect(baseRubricFor(gate, null, 'every-scene')).toBe(BASE_RUBRICS[gate]);
+      expect(baseRubricFor(gate, SINGLE_FILM, HISTORY_ECONOMICS_PROFILE.visual.presence)).toBe(BASE_RUBRICS[gate]);
+      expect(rubricFor(gate, guide, null, 'every-scene')).toEqual(rubricFor(gate, guide));
+      expect(rubricFor(gate, explainer, SINGLE_FILM, 'every-scene')).toEqual(rubricFor(gate, explainer));
+    }
+    expect(rubricFor('ANIMATION', guide).criteria.find((c) => c.id === 'characters')!.question).toMatch(EVERY_SCENE);
+    expect(rubricFor('STORYBOARD', explainer).criteria.find((c) => c.id === 'style-stageable')!.question).toMatch(EVERY_SCENE);
+  });
+
+  it("a presenter-only stage (Say What?): the presenter in the framing segments only, the story's own people and places in its scenes", () => {
+    expect(sayWhat).toBe('presenter-only');
+    const render = rubricFor('ANIMATION', guide, ANTHOLOGY, sayWhat);
+    expect(render.version).toBe('animation-presenter.1+guide.3');
+    expect(render.criteria.map((c) => c.id).slice(0, 5)).toEqual(['on-screen', 'every-scene', 'no-placeholders', 'sound', 'honest']);
+    expect(render.criteria[0]).toMatchObject({ weight: 3, passAt: 7 });
+    expect(render.criteria[0]!.question).toMatch(/presenter appear only in the framing segments .* the story's own people and places .*no presenter in a story scene/);
+    const board = rubricFor('STORYBOARD', explainer, ANTHOLOGY, sayWhat);
+    expect(board.version).toBe('storyboard-presenter.1+guide.3+animated_explainer');
+    expect(board.criteria.map((c) => c.id)).toEqual(expect.arrayContaining(['honest-pictures', 'rhythm', 'carries-story', 'producible', 'presenter-framing', 'style-stageable']));
+    expect(board.criteria.find((c) => c.id === 'style-stageable')!.question).toMatch(/the presenter only in the framing segments/);
+    for (const r of [render, board]) {
+      for (const c of r.criteria) expect(c.question).not.toMatch(EVERY_SCENE);
+      // The prompt the Judge reads asks who is on screen, never for characters in every scene.
+      const prompt = judgePrompt({ gate: r.gate, label: 'x', project: { title: 'T', topic: 't', targetMinutesMin: 25, targetMinutesMax: 36 }, channel: 'Say What?', rubric: r, digest: '' });
+      expect(prompt).not.toMatch(EVERY_SCENE);
+      expect(prompt).toMatch(/presenter/);
+    }
+    // The gates before the pictures are the format's, whatever the stage.
+    for (const gate of ['RESEARCH', 'STORY_SELECTION', 'STORY', 'SCRIPT', 'VOICE'] as const) expect(rubricFor(gate, guide, ANTHOLOGY, sayWhat)).toEqual(rubricFor(gate, guide, ANTHOLOGY));
+  });
+
+  it('a stage with no recurring figure: the story’s people and places, no presenter or guide', () => {
+    const render = rubricFor('ANIMATION', null, null, 'none');
+    expect(render.version).toBe('animation-no-figure.1');
+    expect(render.criteria[0]!.question).toMatch(/no recurring presenter or guide figure/);
+    expect(rubricFor('STORYBOARD', explainer, null, 'none').criteria.find((c) => c.id === 'style-stageable')!.question).toMatch(/no recurring figure/);
+    for (const r of [render, rubricFor('STORYBOARD', explainer, null, 'none')]) for (const c of r.criteria) expect(c.question).not.toMatch(EVERY_SCENE);
+  });
+
+  it('every stage rubric is a valid rubric with unique criteria and the base pass score', () => {
+    for (const presence of ['presenter-only', 'none'] as const) {
+      for (const r of Object.values(stagePresenceRubrics(presence))) {
+        const parsed = Rubric.parse(r);
+        expect(new Set(parsed.criteria.map((c) => c.id)).size).toBe(parsed.criteria.length);
+        expect(parsed.passScore).toBe(BASE_RUBRICS[parsed.gate].passScore);
+        expect(parsed.version).not.toBe(BASE_RUBRICS[parsed.gate].version);
+      }
     }
   });
 });
