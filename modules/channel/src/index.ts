@@ -3,8 +3,31 @@
  * production's channel, guide version, profile and format through; pinning a
  * project to its channel's guide version when it is bound; adopting a newer
  * version only when a person asks. Depends on core and the database only, so
- * every stage module can use it.
+ * every stage module can use it. Also (Stage 3): the brand asset registry's
+ * reader (a channel's registered brand files by role) and the canonical
+ * Say What? configuration its seed writes.
  */
 export { ChannelConfigError } from './errors.ts';
 export { guideContent, type GuideRow } from './guide.ts';
 export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
+export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBrandAssets, presenterMascotAssets, type BrandAssetMetadata, type BrandFileRef, type PresenterMascotAssets, type RegisteredBrandAsset } from './brand.ts';
+export {
+  SAY_WHAT_BRAND_FILES,
+  SAY_WHAT_BRAND_SET,
+  SAY_WHAT_CHANNEL,
+  SAY_WHAT_DELIVERY,
+  SAY_WHAT_EPISODE_CAP_USD,
+  SAY_WHAT_MASCOT_VIEWS,
+  SAY_WHAT_PRESENTER,
+  SAY_WHAT_PRESENTER_LOOK,
+  SAY_WHAT_PROFILE,
+  SAY_WHAT_REACTION_POSE,
+  SAY_WHAT_STYLE_PACK,
+  SAY_WHAT_VIDEO_CAP_USD,
+  SAY_WHAT_VOICE,
+  sayWhatBrandFile,
+  sayWhatGuide,
+  sayWhatProfile,
+  type BrandFile,
+  type SayWhatIds,
+} from './channels/say-what.ts';
