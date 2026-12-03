@@ -5,14 +5,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RenderSpec } from '@docengine/core';
 import { bundle } from '@remotion/bundler';
-import { ensureBrowser, makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
+import { ensureBrowser, type HeadlessBrowser, makeCancelSignal, openBrowser, renderMedia, renderStill, selectComposition } from '@remotion/renderer';
 import { EPISODE_COMPOSITION_ID } from './compositions/timing.ts';
 
 /**
- * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p).
- * Chrome Headless Shell with software WebGL (swangle; no GPU on the server).
- * The Remotion bundle is built once per process; each render serves it with
- * its own public directory linked in, so assets are never copied.
+ * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p), or
+ * chosen frames as PNG stills (renderStills). Chrome Headless Shell with
+ * software WebGL (swangle; no GPU on the server). The Remotion bundle is built
+ * once per process; each render serves it with its own public directory linked
+ * in, so assets are never copied.
  */
 
 export interface RenderVideoProgress {
@@ -62,6 +63,8 @@ export const renderEntryPoint = (): string => {
   return fileURLToPath(import.meta.resolve('@docengine/render/entry'));
 };
 const TIMEOUT_MS = 120_000;
+/** Software WebGL: the server has no GPU. */
+const CHROMIUM_OPTIONS = { gl: 'swangle' as const };
 
 let bundled: Promise<string> | null = null;
 
@@ -116,7 +119,7 @@ export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): 
   opts.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const browserExecutable = await resolveBrowser(opts.browserExecutable);
-    const chromiumOptions = { gl: 'swangle' as const };
+    const chromiumOptions = CHROMIUM_OPTIONS;
     const inputProps = spec as unknown as Record<string, unknown>;
     const composition = await selectComposition({ serveUrl, id: EPISODE_COMPOSITION_ID, inputProps, browserExecutable, chromiumOptions, timeoutInMilliseconds: TIMEOUT_MS, logLevel: 'error' });
     await mkdir(dirname(resolve(opts.outFile)), { recursive: true });
@@ -152,6 +155,83 @@ export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): 
     throw err;
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
+    if (serveUrl !== bundleDir) await rm(serveUrl, { recursive: true, force: true });
+  }
+};
+
+export interface RenderStillsOptions {
+  /** The frames to draw, 0-based on the spec's clock. */
+  frames: readonly number[];
+  /** Each still is written here as frame-<n>.png (n zero-padded to five digits). */
+  outDir: string;
+  /** As renderVideo. */
+  publicDir?: string;
+  browserExecutable?: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * Chosen frames of a RenderSpec as PNG stills: the same bundle, composition,
+ * browser and settings as renderVideo, captured losslessly (no JPEG frames and
+ * no H.264), so a still is exactly what the browser drew. For pixel checks and
+ * review stills. Returns the files in the order of `frames`.
+ */
+export const renderStills = async (input: RenderSpec, opts: RenderStillsOptions): Promise<string[]> => {
+  const spec = RenderSpec.parse(input);
+  opts.signal?.throwIfAborted();
+  const bundleDir = await getBundle();
+  opts.signal?.throwIfAborted();
+  const serveUrl = opts.publicDir ? await serveDir(bundleDir, opts.publicDir) : bundleDir;
+  const { cancelSignal, cancel } = makeCancelSignal();
+  const onAbort = () => cancel();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  let browser: HeadlessBrowser | null = null;
+  try {
+    const browserExecutable = await resolveBrowser(opts.browserExecutable);
+    const chromiumOptions = CHROMIUM_OPTIONS;
+    const inputProps = spec as unknown as Record<string, unknown>;
+    browser = await openBrowser('chrome', { browserExecutable, chromiumOptions, logLevel: 'error' });
+    const composition = await selectComposition({
+      serveUrl,
+      id: EPISODE_COMPOSITION_ID,
+      inputProps,
+      browserExecutable,
+      chromiumOptions,
+      puppeteerInstance: browser,
+      timeoutInMilliseconds: TIMEOUT_MS,
+      logLevel: 'error',
+    });
+    for (const frame of opts.frames) {
+      if (!Number.isInteger(frame) || frame < 0 || frame >= composition.durationInFrames) throw new Error(`Frame ${frame} is not one of the spec's ${composition.durationInFrames} frames`);
+    }
+    await mkdir(opts.outDir, { recursive: true });
+    const files: string[] = [];
+    for (const frame of opts.frames) {
+      const output = join(opts.outDir, `frame-${String(frame).padStart(5, '0')}.png`);
+      await renderStill({
+        composition,
+        serveUrl,
+        inputProps,
+        frame,
+        output,
+        imageFormat: 'png',
+        overwrite: true,
+        puppeteerInstance: browser,
+        browserExecutable,
+        chromiumOptions,
+        timeoutInMilliseconds: TIMEOUT_MS,
+        cancelSignal,
+        logLevel: 'error',
+      });
+      files.push(output);
+    }
+    return files;
+  } catch (err) {
+    if (opts.signal?.aborted) throw opts.signal.reason;
+    throw err;
+  } finally {
+    opts.signal?.removeEventListener('abort', onAbort);
+    await browser?.close({ silent: true }).catch(() => undefined);
     if (serveUrl !== bundleDir) await rm(serveUrl, { recursive: true, force: true });
   }
 };
