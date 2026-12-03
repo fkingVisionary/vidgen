@@ -144,7 +144,7 @@ export interface ChannelSummaryView {
   autonomyLevel: AutonomyLevel;
   /** The voice profile the autopilot narrates its films with (null: each project's own). */
   voiceProfileFamilyId: string | null;
-  /** The length of its long videos (an approved idea's project gets it). */
+  /** The length its ideas are pitched at (an approved idea's project follows its format's minutes; in a channel without a guide it gets this length). */
   targetMinutesMin: number;
   targetMinutesMax: number;
   guideVersion: number | null;

@@ -33,7 +33,8 @@ import { toPackageView } from './packaging.ts';
  * novelty. Repeats of the history are dropped by code. The person approves
  * or denies each one (a denial's reason is a lesson for the next batch); an
  * approved idea becomes a project of the channel, pinned to the channel's
- * newest guide version, and its research starts. The agent reads the channel
+ * newest guide version and following its format's length, and its research
+ * starts. The agent reads the channel
  * as it is now (its newest guide version, read strictly: a guide that cannot
  * be read fails the batch with the reason). At L1 the Judge then decides
  * every gate up to the finished video.
@@ -484,16 +485,19 @@ export class IdeasService {
       return toIdeaView(row);
     }
     // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
-    await channelConfigById(db, idea.channelId);
+    const config = await channelConfigById(db, idea.channelId);
     const claimed = await db.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
     if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
+    // Its length: a channel with a guide makes it in the guide's format, so the project names no target of its own and
+    // follows the format's minutes once pinned (one story of an anthology, a single film's total); a channel without a
+    // guide has no format, and the project keeps the length the idea was pitched at as its own target.
+    const length = config.guide ? {} : { targetMinutesMin: idea.targetMinutesMin, targetMinutesMax: idea.targetMinutesMax };
     const project = await projects.createProject(
       {
         title: idea.title,
         topic: idea.premise.slice(0, 500),
         description: [`Hook: ${idea.hook}`, `Angle: ${idea.angle}`, idea.whyNow ? `Why now: ${idea.whyNow}` : null, `Evidence: ${idea.evidenceNotes}`].filter(Boolean).join('\n\n').slice(0, 5000),
-        targetMinutesMin: idea.targetMinutesMin,
-        targetMinutesMax: idea.targetMinutesMax,
+        ...length,
       },
       actor,
       { metadata: { ideaId: idea.id, channel: idea.channel.slug } },

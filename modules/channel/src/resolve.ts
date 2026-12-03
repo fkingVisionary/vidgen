@@ -28,8 +28,9 @@ export { CHANNEL_GUIDE_EVENTS };
  * The channel's row: LIVE studio settings, not versioned and not pinned. A
  * person changes them at any time and the change acts on what happens next
  * (the autonomy level on the next gate, the voice on the next narration, the
- * target minutes on the next pitch and the next project's own target). The
- * pinned guide version (`guide`, `profile`, `format`) is everything else.
+ * target minutes on the next pitch, and the target of the next idea's project
+ * in a channel without a guide). The pinned guide version (`guide`,
+ * `profile`, `format`) is everything else.
  */
 export interface ResolvedChannel {
   id: string;
@@ -39,7 +40,7 @@ export interface ResolvedChannel {
   autonomyLevel: AutonomyLevel;
   /** The voice the channel narrates with (live; the narration records the voice version it used). */
   voiceProfileFamilyId: string | null;
-  /** The length the Ideas agent pitches and a new project starts with (live; a project keeps its own target). */
+  /** The length the Ideas agent pitches (live). An approved idea's project follows its format's minutes; in a channel without a guide it takes this length as its own target. */
   targetMinutesMin: number;
   targetMinutesMax: number;
 }
