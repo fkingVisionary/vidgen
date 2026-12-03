@@ -1,0 +1,203 @@
+import { CARTOON_STYLE_PACK, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
+import { keyoutWhite } from '@docengine/providers/keyout';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
+import { characterPrompt, posePrompt, propPrompt, setPrompt } from './cast/prompts.ts';
+import { keyoutChecks, qaSystemPrompt } from './cast/qa.ts';
+import { imageModelOf, promptStyleOf } from './cast/service.ts';
+import { artDirectionSystemPrompt, castReviewSystemPrompt } from './stage/direction.ts';
+import { lookSystemPrompt, lookThresholdOf } from './stage/look.ts';
+import { choreographySystemPrompt } from './stage/prompts.ts';
+import { surfacesSystemPrompt } from './stage/surfaces.ts';
+import { DEFAULT_VISUAL_POLICY, lookWords, visualPolicy } from './visual-policy.ts';
+
+/**
+ * The animation engine's visual policy comes from the guide version's
+ * profile. History & Economics (the default) keeps its cut-out cartoon
+ * prompts word for word (the golden tests); a channel drawn in dramatic light
+ * with cel shading and a presenter-only stage (Say What?, the fixture of its
+ * bible) gets prompts, checks and judges written for that look, and none of
+ * History & Economics' wording.
+ */
+
+const AT = '2026-12-01T00:00:00.000Z';
+const he = historyEconomicsGuide(AT);
+const sayWhat: ChannelStyleGuideContent = {
+  ...he,
+  visualStyle: { name: 'Say What? illustrated', promptFragment: 'premium illustrated documentary, graphic-novel style, bold controlled outlines, rich cel shading, cinematic colour', bannedLooks: ['photoreal', 'flat vector clipart', '3D render'], anchors: he.visualStyle.anchors },
+  rules: [],
+  profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1),
+};
+const thijs = { name: 'Thijs', description: 'a lanky young florist at night, dimly lit', basis: 'FICTION' as const, costume: 'a green doublet in candlelight', features: 'a red nose' };
+
+/** Every prompt the engine builds for a guide (system prompts and cast prompts). */
+function everyPrompt(g: ChannelStyleGuideContent): Record<string, string> {
+  const style = promptStyleOf({ content: g }, true);
+  const c = characterPrompt(style, thijs);
+  const p = posePrompt(style, { basis: 'FICTION', costume: 'a green doublet', features: 'a red nose' }, 'pointing');
+  const prop = propPrompt(style, 'a clay cup');
+  const set = setPrompt(style, 'a still canal at night between brick houses, moonlit');
+  return {
+    choreography: choreographySystemPrompt(g),
+    look: lookSystemPrompt(g, true),
+    qa: qaSystemPrompt(g),
+    review: castReviewSystemPrompt(g),
+    direction: artDirectionSystemPrompt(g, { character: true, set: true }),
+    surfaces: surfacesSystemPrompt(visualPolicy(g.profile)),
+    character: `${c.prompt}\n${c.negativePrompt}`,
+    pose: `${p.prompt}\n${p.negativePrompt}`,
+    prop: `${prop.prompt}\n${prop.negativePrompt}`,
+    set: `${set.prompt}\n${set.negativePrompt}`,
+  };
+}
+
+describe('the visual policy of a guide version', () => {
+  it('is History & Economics for its guide (and the defaults); the cast service draws its golden prompts', () => {
+    expect(visualPolicy(he.profile)).toEqual(DEFAULT_VISUAL_POLICY);
+    expect(DEFAULT_VISUAL_POLICY).toMatchObject({ descriptor: 'cut-out cartoon history channel', medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'every-scene', periodCostume: true, presenter: null });
+    // What the cast service sends for History & Economics is what the golden cases build from the bare pack.
+    const style = promptStyleOf({ content: he }, true);
+    const bare = { pack: CARTOON_STYLE_PACK, anchored: true };
+    expect(characterPrompt(style, thijs)).toEqual(characterPrompt(bare, thijs));
+    expect(posePrompt(style, { basis: 'FICTION' }, 'shocked')).toEqual(posePrompt(bare, { basis: 'FICTION' }, 'shocked'));
+    expect(propPrompt(style, 'a pipe')).toEqual(propPrompt(bare, 'a pipe'));
+    expect(setPrompt(style, 'a canal at night')).toEqual(setPrompt(bare, 'a canal at night'));
+    expect(surfacesSystemPrompt(visualPolicy(he.profile))).toBe(surfacesSystemPrompt());
+    expect(imageModelOf({ content: he })).toBeNull();
+    expect(lookThresholdOf(he, undefined)).toBe(6);
+    expect(lookThresholdOf(he, 7)).toBe(7);
+  });
+
+  it("is the channel's own for another profile", () => {
+    expect(visualPolicy(sayWhat.profile)).toEqual({
+      descriptor: 'illustrated documentary entertainment channel of extraordinary true stories',
+      medium: 'fully illustrated graphic-novel documentary',
+      lighting: 'dramatic',
+      shading: 'cel',
+      presence: 'presenter-only',
+      periodCostume: true,
+      presenter: 'say-what-presenter',
+    });
+    expect(lookWords(visualPolicy(sayWhat.profile))).toBe('cel shading, dramatic key and rim light');
+  });
+});
+
+describe('dramatic light and cel shading', () => {
+  const style = promptStyleOf({ content: sayWhat }, true);
+  const FRAMING = 'cel-shaded with a dramatic key light and a rim light, bold closed outline, isolated on a plain pure white background, no cast shadow, nothing else in the picture';
+
+  it('draws characters, poses and props cel-shaded in a key and rim light, still isolated on pure white with no cast shadow', () => {
+    const c = characterPrompt(style, thijs);
+    const p = posePrompt(style, { basis: 'FICTION', costume: 'a green doublet', features: 'a red nose' }, 'pointing at a moonlit canal');
+    const prop = propPrompt(style, 'a clay cup glowing at night');
+    for (const x of [c, p, prop]) {
+      expect(x.prompt.endsWith(FRAMING)).toBe(true);
+      expect(x.prompt).not.toMatch(/flat even lighting|cartoon/);
+      expect(x.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['cast shadow', 'dark background', 'black background', 'gradient background', 'ground shadow']));
+      expect(x.negativePrompt).not.toMatch(/dramatic lighting|\bshadows\b/);
+      // A sprite carries no time of day: the set does.
+      expect(x.prompt).not.toMatch(/\bat night\b|\bmoonlit\b|\bdimly lit\b|candlelight/);
+    }
+    expect(c.prompt.startsWith('in exactly the same drawing style as the reference image: premium illustrated documentary')).toBe(true);
+    expect(prop.prompt).toMatch(/^a single inanimate object drawn as an illustrated prop, matching the line and colours of the reference image/);
+  });
+
+  it('paints a set in its own light, with atmosphere, depth and perspective', () => {
+    const s = setPrompt(style, 'a still canal at night between brick houses, moonlit');
+    expect(s.prompt).toContain('background scene: a still canal at night between brick houses, moonlit, an illustrated environment with dramatic lighting, atmosphere, depth and perspective, cel-shaded, wide shot');
+    expect(s.negativePrompt).not.toContain('dark night scene');
+    expect(s.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['people', 'characters', 'text']));
+  });
+
+  it('keys a cel-shaded, rim-lit figure with a closed bold outline out of its white background', async () => {
+    // Two-tone cel shading, a near-white rim light just inside a closed dark outline, on pure white, no cast shadow.
+    const svg = `<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg">
+      <defs><clipPath id="b"><ellipse cx="128" cy="160" rx="50" ry="70"/></clipPath></defs>
+      <rect width="256" height="256" fill="#ffffff"/>
+      <ellipse cx="128" cy="160" rx="50" ry="70" fill="#c0392b"/>
+      <rect x="128" y="80" width="60" height="160" fill="#7b241c" clip-path="url(#b)"/>
+      <ellipse cx="128" cy="160" rx="43" ry="63" fill="none" stroke="#fafafa" stroke-width="5" stroke-dasharray="70 400" clip-path="url(#b)"/>
+      <ellipse cx="128" cy="160" rx="50" ry="70" fill="none" stroke="#111111" stroke-width="8"/>
+      <circle cx="128" cy="62" r="30" fill="#f2c9a0" stroke="#111111" stroke-width="8"/>
+    </svg>`;
+    const png = new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
+    const k = await keyoutWhite(png);
+    const r = await keyoutChecks(k.png, k.bbox, k.source);
+    expect(r.problems).toEqual([]);
+    expect(r.ok).toBe(true);
+    // The rim light inside the outline survives the key-out (only white reached from the edges is cut).
+    const { data } = await sharp(k.png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    let rim = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] === 255 && data[i]! > 240 && data[i + 1]! > 240 && data[i + 2]! > 240) rim++;
+    expect(rim).toBeGreaterThan(20);
+  });
+
+  it("has the asset QA and the look judge judge against the channel's look instead of failing it", () => {
+    const qa = qaSystemPrompt(sayWhat);
+    expect(qa).toContain('You are the art QA of an illustrated documentary entertainment channel of extraordinary true stories.');
+    expect(qa).toContain("the figure's own cel shading, dramatic key and rim light are this channel's look, never a fault; sets: true (a set carries dramatic light, atmosphere, depth and perspective).");
+    expect(qa).toContain('(line weight, bold closed outline, proportions, cel shading, dramatic key and rim light)');
+    expect(qa).not.toMatch(/evenly lit|wobbly outline|flat colours/);
+    const look = lookSystemPrompt(sayWhat, true);
+    expect(look).toContain("no photoreal look (cel shading, dramatic key and rim light and bold outlines are this channel's look, never a fault)");
+    expect(look).toContain('never mark a set down for its light, darkness, atmosphere or depth');
+    expect(look).toContain('Never ask to add a stand-in character or the presenter to a scene');
+    expect(look).not.toMatch(/CARTOON|guide character|painted look/);
+    const review = castReviewSystemPrompt(sayWhat);
+    expect(review).toContain('fully illustrated graphic-novel documentary');
+    expect(review).toContain('cel shading, dramatic key and rim light');
+  });
+
+  it('tells the art director and the choreographer that sets carry the light and nobody stands in', () => {
+    const direction = artDirectionSystemPrompt(sayWhat, { character: true, set: true });
+    expect(direction).toContain('You are the art director of an illustrated documentary entertainment channel of extraordinary true stories.');
+    expect(direction).toContain('sprites are drawn cel-shaded with a dramatic key light and a rim light, isolated on white');
+    expect(direction).toContain('the same place by day and by night is two sets');
+    expect(direction).toContain("NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion. The channel's presenter is never cast here");
+    expect(direction).toContain('PERIOD COSTUME');
+    const choreography = choreographySystemPrompt(sayWhat);
+    expect(choreography).toContain('you stage storyboard shots as illustrated scenes');
+    expect(choreography).toContain('THIS IS AN ILLUSTRATED STAGE, NOT A FILM');
+    expect(choreography).toContain('never add a stand-in character, and an ABSENCE shot has no actors at all');
+    expect(choreography).toContain("The channel's presenter never appears in these scenes");
+    expect(choreography).not.toContain('the GUIDE (the FICTION character of the cast) stands in');
+    expect(surfacesSystemPrompt(visualPolicy(sayWhat.profile))).toContain('in an illustrated background picture');
+  });
+});
+
+describe('channel isolation', () => {
+  it("never gives another channel History & Economics' wording or worked examples", () => {
+    const HE = /cut-out cartoon history channel|comedic history|1637|haarlem|tulip|florist|quay|merchants|clay pipe|coin purse|\bslate\b|\bjug\b|like the tavern/i;
+    for (const [name, text] of Object.entries(everyPrompt(sayWhat))) {
+      const hit = HE.exec(text.replace(/a lanky young florist/g, ''));
+      expect(hit?.[0] ?? null, name).toBeNull();
+    }
+    // History & Economics still has them.
+    expect(Object.values(everyPrompt(he)).some((t) => HE.test(t))).toBe(true);
+  });
+
+  it('a profile without a guide in every scene and without period costume is taught neutral examples', () => {
+    const modern: ChannelStyleGuideContent = { ...sayWhat, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, presence: 'none', periodCostume: false, lighting: 'flat-even', shading: 'cel' } }) };
+    const direction = artDirectionSystemPrompt(modern, { character: false, set: false });
+    expect(direction).toContain('Every character gets a COSTUME head to toe');
+    expect(direction).not.toMatch(/PERIOD COSTUME|presenter is never cast/);
+    expect(direction).toContain('one set can serve day and night shots (light is a tint)');
+    const qa = qaSystemPrompt(modern);
+    expect(qa).toContain('clothes, objects and setting fit the time and place given');
+    const sprite = characterPrompt(promptStyleOf({ content: modern }, false), thijs);
+    expect(sprite.prompt.endsWith('cel-shaded, flat even lighting, bold closed outline, isolated on a plain pure white background, no cast shadow, nothing else in the picture')).toBe(true);
+  });
+});
+
+describe('per-channel generation settings', () => {
+  it("reads the channel's image model and look bar from its profile", () => {
+    const own: ChannelStyleGuideContent = { ...sayWhat, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, imageModel: 'channel-image-model', lookThreshold: 7.5 } }) };
+    expect(imageModelOf({ content: own })).toBe('channel-image-model');
+    expect(imageModelOf({ content: sayWhat })).toBeNull();
+    // The channel's bar wins over the deployment's setting; without one the setting, else 6.
+    expect(lookThresholdOf(own, 5)).toBe(7.5);
+    expect(lookThresholdOf(sayWhat, 5)).toBe(5);
+    expect(lookThresholdOf(sayWhat, undefined)).toBe(6);
+  });
+});

@@ -1,6 +1,6 @@
 import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, roundUsd, type Rate } from '@docengine/core';
 import type { ProviderSet } from '@docengine/providers';
-import { qaCallTokens, qaUsd } from '../cast/service.ts';
+import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
 import { choreographed, simpleStaging } from './plan.ts';
@@ -53,11 +53,12 @@ export interface RenderEstimate {
   totalUsd: number | null;
 }
 
-/** The library images a render is expected to need (deduplicated, missing from the library). */
-export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 'words' | 'cast'>): CastNeed[] {
+/** The library images a render is expected to need (deduplicated, missing from the library), under the guide's visual policy when given. */
+export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 'words' | 'cast'> & { guide?: Pick<RenderInputs['guide'], 'content'> }): CastNeed[] {
   const needs = new Map<string, CastNeed>();
+  const ctx = { subjects: inputs.subjects, words: inputs.words, cast: inputs.cast, guide: inputs.guide?.content ?? null };
   for (const shot of inputs.shots.filter(choreographed)) {
-    for (const n of simpleStaging(shot, inputs).needs) needs.set(`${n.kind}:${n.key}`, n);
+    for (const n of simpleStaging(shot, ctx).needs) needs.set(`${n.kind}:${n.key}`, n);
   }
   for (const n of [...needs.values()]) if (n.kind === 'character') needs.set(`pose:${n.key}/talk`, { kind: 'pose', key: `${n.key}/talk`, character: n.key, pose: 'talk', description: null });
   return [...needs.values()];
@@ -96,8 +97,10 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   add(dearestChoreography);
   const sets = needs.filter((n) => n.kind === 'set').length;
   const sprites = needs.length - sets;
-  const sprite = providers.image.estimateCostUsd(CAST_SPRITE_SIZE).usd;
-  const set = providers.image.estimateCostUsd(CAST_SET_PAINT_SIZE).usd;
+  // Priced at the channel's image model when its profile names one (else the provider's default).
+  const model = imageModelOf(inputs.guide);
+  const sprite = providers.image.estimateCostUsd({ ...CAST_SPRITE_SIZE, ...(model ? { model } : {}) }).usd;
+  const set = providers.image.estimateCostUsd({ ...CAST_SET_PAINT_SIZE, ...(model ? { model } : {}) }).usd;
   const imagesUsd = sprite === null || set === null ? (needs.length ? null : 0) : roundUsd(sprite * sprites + set * sets);
   return {
     stageShots: staged.length,

@@ -27,6 +27,7 @@ import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
+import { visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
@@ -47,7 +48,7 @@ import {
   periodOf,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, keepActorsInFrame, spritesOf, withSets } from './motion.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, settleProps, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
@@ -94,7 +95,7 @@ export interface AnimationRenderConfig {
   titleMs?: number;
   /** ANIMATION_QA_MODEL: the cheap vision model of the asset QA, the contact-sheet review and the look judge (the provider's default when unset). */
   qaModel?: string;
-  /** A scene whose lowest look score is under this is re-staged once (default 6 of 10). */
+  /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
 }
 
@@ -275,7 +276,7 @@ class RenderRun {
       let render = await this.renderSilent('render', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
 
       // 9. The look judge on frames of the silent render; scenes under the bar re-staged once and rendered again.
-      const threshold = cfg.lookThreshold ?? DEFAULT_LOOK_THRESHOLD;
+      const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
       const look: LookReviewReport = { ran: false, threshold, rounds: 0, scenes: [], ok: true, notes: [] };
       const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir));
       if (judged) {
@@ -489,7 +490,7 @@ class RenderRun {
         this.surfaces.set(path, null);
         continue;
       }
-      const system = surfacesSystemPrompt();
+      const system = surfacesSystemPrompt(this.guideContent ? visualPolicy(this.guideContent.profile) : undefined);
       if (!(await this.fitsVision(1, system.length + 400))) {
         this.surfaces.set(path, null);
         continue;
@@ -670,7 +671,7 @@ class RenderRun {
       }
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
-    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast };
+    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast, visual: visualPolicy(inputs.guide.content.profile) };
     const plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     return plan;
@@ -1015,7 +1016,7 @@ class RenderRun {
   /** Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge could not run. */
   private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
     const { ctx, cfg } = this;
-    const threshold = cfg.lookThreshold ?? DEFAULT_LOOK_THRESHOLD;
+    const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
     const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), ran: z.boolean() });
     const saved = await this.steps.step(step, Saved, async () => {
       if (ctx.providers.ai.info.mock) return { scores: [], notes: [], ran: false };

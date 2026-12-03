@@ -2,6 +2,7 @@ import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelStyleGuideContent } from '@doc
 import { routeOf, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
+import { cutOutExamples, flatLook, guideInEveryScene, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 
 /**
  * The choreographer's prompts (one call per storyboard section). The model
@@ -13,9 +14,29 @@ import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './
  */
 export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.4-2026-12-06';
 
+/**
+ * How the stage translates film language, taught by examples: the cut-out
+ * period cartoon's own (the guide acts it out), else neutral ones for a guide
+ * in every scene, else neutral ones with no stand-in.
+ */
+function translation(v: VisualPolicy): string {
+  if (cutOutExamples(v)) return `TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.`;
+  const way = `TRANSLATE each shot into characters acting it out in a set, the way ${withArticle(v.medium)} would.`;
+  if (guideInEveryScene(v)) return `${way} A page of an old text → the guide holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the guide stands in it and looks around; a legend → the guide tells it with a doubtful shrug.`;
+  return `${way} A page of an old text → a character of the shot holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the street itself, the camera moving slowly across it; a legend → its figures act it out while the narration carries the doubt.`;
+}
+
+/** Who stands on the stage: a character in every scene (the guide stands in), or only the people the shot shows. */
+function onStage(v: VisualPolicy): string {
+  if (guideInEveryScene(v)) return '- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot\'s record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.';
+  return `- WHO IS ON STAGE: the people the shot shows, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, stage the place and its objects (a prop, a camera move across the set): never add a stand-in character, and an ABSENCE shot has no actors at all.${v.presence === 'presenter-only' ? " The channel's presenter never appears in these scenes: it has its own segments." : ''}`;
+}
+
+/** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own. */
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
-  return `You are the choreographer of a cut-out cartoon history channel: you stage storyboard shots as comic scenes in which the characters ACT ON THE NARRATION.
+  const v = visualPolicy(guide.profile);
+  return `You are the choreographer of ${withArticle(v.descriptor)}: you stage storyboard shots as ${flatLook(v) ? 'comic' : 'illustrated'} scenes in which the characters ACT ON THE NARRATION.
 
 THE LOOK
 ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -24,11 +45,11 @@ THE STAGE
 - A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
 - Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
 - STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
-- THIS IS A CARTOON, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.
-- A CHARACTER IN EVERY SCENE: at least one character on stage, acting on the words. When the shot's record shows nobody (ABSENCE) or only real people who cannot be shown, the GUIDE (the FICTION character of the cast) stands in and reacts; real people of the record are never added to an ABSENCE shot.
+- THIS IS ${flatLook(v) ? 'A CARTOON' : 'AN ILLUSTRATED STAGE'}, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: ${translation(v)}
+${onStage(v)}
 - NO WORDS ON THE PICTURE${guide.pacing.onScreenText === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : guide.pacing.onScreenText === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${guide.pacing.onScreenText === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}. Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
 - PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on a table, counter, shelf or the floor: code puts it on the surface under its x, so give only a sensible x) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on a surface; it may also fly out of the frame). Nothing hangs in the air.
-- A HELD OBJECT IS A POSE, NEVER A PROP: a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand"). Never put a prop next to a hand to fake holding it.
+- A HELD OBJECT IS A POSE, NEVER A PROP: ${cutOutExamples(v) ? 'a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand")' : 'a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand")'}. Never put a prop next to a hand to fake holding it.
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, a hop, a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
@@ -40,7 +61,7 @@ THE CAST
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. Words on screen are pops (or the captions), added in the edit.
 
 THE RULES OF EVIDENCE
-- A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic period figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
+- A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic ${v.periodCostume ? 'period ' : ''}figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
 - A FICTION subject (a composite, the viewer's stand-in) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
 - An ABSENCE shot shows no people at all: stage the place, objects and pops only.
 - A shot marked DOCUMENT is a character holding up or reading a paper: a POSE drawn holding it (e.g. pose "holding-paper": "holding a small sheet of paper up in both hands, reading it"), never a loose sheet in the air and never a real archival record; code labels it "Illustration".

@@ -1,6 +1,7 @@
 import type { RenderStageParams, StageProp } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
+import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_Y } from './rules.ts';
 
 /**
@@ -53,8 +54,9 @@ export interface SetSurfaces {
   surfaces: Surface[];
 }
 
-export const surfacesSystemPrompt = () =>
-  `You map where objects can REST in a cartoon background picture, so small props are placed on furniture instead of floating in the air.
+/** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
+export const surfacesSystemPrompt = (visual: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY) =>
+  `You map where objects can REST in ${flatLook(visual) ? 'a cartoon' : 'an illustrated'} background picture, so small props are placed on furniture instead of floating in the air.
 Give, as fractions of the picture (x 0 left … 1 right, y 0 top … 1 bottom):
 - floorY: where a standing person's feet would touch the ground at the front of the picture;
 - surfaces: the TOP EDGES of horizontal surfaces a small object could stand on and that are clearly visible: table tops, counters, bars, shelves, benches, barrel tops, window sills. For each: a short label, y of the top edge, and x0–x1 of its usable width. Leave out the floor itself, roofs, walls and anything too small or too far away. None is a valid answer for an outdoor street.`;

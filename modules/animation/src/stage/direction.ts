@@ -1,7 +1,8 @@
 import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { castKeyOf, characterProblem, choreographed, planCharactersOf, setNeedOf, wordsOver } from './plan.ts';
+import { DEFAULT_VISUAL_POLICY, cutOutExamples, dramaticLight, flatLook, lookWords, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { PRESENTER_NEVER_PAINTED, castKeyOf, characterProblem, choreographed, planCharactersOf, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
 
@@ -80,23 +81,44 @@ export function periodOf(subjects: readonly SubjectInput[], fallback: string): s
   return (best?.[0] ?? fallback).slice(0, 200);
 }
 
+/**
+ * The art director's system prompt: the channel (identity.descriptor), its
+ * look and its visual policy (light and shading, costume, who is on stage)
+ * from the guide version's profile.
+ */
 export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }): string {
   const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'other').map((r) => `- ${r.text}`).join('\n');
-  return `You are the art director of a cut-out cartoon history channel. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
+  const v = visualPolicy(guide.profile);
+  const examples = cutOutExamples(v);
+  const anchorLook = flatLook(v) ? 'same proportions, line, flat colours' : `same proportions, line, ${lookWords(v)}`;
+  const costume = v.periodCostume
+    ? 'Every character gets a PERIOD COSTUME head to toe with colours (hat, collar, coat, breeches or skirt, shoes; correct for the period and their station)'
+    : 'Every character gets a COSTUME head to toe with colours (what they wear for their time, place and station: headwear, top, trousers or skirt, shoes)';
+  const drawn = dramaticLight(v)
+    ? `Describe only what is drawn: a character or prop gets no time of day and no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}with a dramatic key light and a rim light, isolated on white), while a SET's description names its own light, time of day, weather and atmosphere; no text, letters, numbers or labels on anything.`
+    : `Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.`;
+  const sets = dramaticLight(v)
+    ? 'Sets: empty places (no people, no text), each listing the shot keys staged in it; a set is drawn in its own light (time of day, weather, atmosphere), so the same place by day and by night is two sets. Few sets, reused: a video\'s scenes mostly happen in two or three places.'
+    : 'Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video\'s scenes mostly happen in two or three places.';
+  const presence =
+    v.presence === 'every-scene'
+      ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.`
+      : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${v.presence === 'presenter-only' ? " The channel's presenter is never cast here: it is drawn from its own master in its own segments." : ''}`;
+  return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
-${anchored.character ? 'The first image is the channel\'s approved CHARACTER STYLE ANCHOR: every character must look like it belongs next to it (same proportions, line, flat colours) yet be clearly a different person.' : 'No character style anchor is set yet: describe the look in words.'}
+${anchored.character ? `The first image is the channel's approved CHARACTER STYLE ANCHOR: every character must look like it belongs next to it (${anchorLook}) yet be clearly a different person.` : 'No character style anchor is set yet: describe the look in words.'}
 ${anchored.set ? 'The SET STYLE ANCHOR image shows how a set is drawn.' : ''}
 
 RULES
-- ONE PERSON PER CHARACTER. Never a group, crowd, couple, "the florists", "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).
-- Every character gets a PERIOD COSTUME head to toe with colours (hat, collar, coat, breeches or skirt, shoes; correct for the period and their station) and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
-- Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.
-- A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic period figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
+- ONE PERSON PER CHARACTER. Never a group, crowd, couple, ${examples ? '"the florists"' : '"the workers"'}, "the buyers": cast each person you need as their own character (at most three of a group, each visibly different).
+- ${costume} and DISTINGUISHING FEATURES (build, age, beard or hair, one signature colour or object) so no two characters can be confused. Never a bare, unclothed figure.
+- ${drawn}
+- A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
-- Props: single PHYSICAL objects a character can hold, carry or put on a table (a jug, a pipe, a coin purse, a slate, a bulb), each with sizeVsPerson: its height as a share of a standing person's (a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
-- Sets: empty places (no people, no text), each listing the shot keys staged in it; one set can serve day and night shots (light is a tint). Few sets, reused: a video's scenes mostly happen in two or three places.
-- THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a period everyman) unless the storyboard already has one: the cartoon keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.
+- Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
+- ${sets}
+- ${presence}
 - Keep the cast small: only what the shots need.
 
 THE CHANNEL'S VISUAL RULES
@@ -165,7 +187,15 @@ export const DEFAULT_PROP_SIZE = 0.2;
 /** A prop's size against a person, within sensible bounds (a coin 0.04 … a chest 0.5). */
 export const propSize = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(0.6, Math.max(0.04, v)) : DEFAULT_PROP_SIZE);
 
-export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex }): CastPlan {
+/**
+ * The art director's plan, checked by code (one person per character, real
+ * people as generic figures, no text, no part of a place as a prop, a set for
+ * every staged shot). The channel's visual policy (History & Economics when
+ * none is given) decides whether a derived set is drawn in its shot's light
+ * and how a derived prop is described; its presenter is never planned.
+ */
+export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy }): CastPlan {
+  const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const characters: CastPlanCharacter[] = [];
@@ -177,6 +207,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     return key;
   };
   for (const c of out.characters) {
+    if (v.presenter && c.key === v.presenter) {
+      notes.push(`character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
+      continue;
+    }
     const approved = c.reuse ? ctx.cast.characters.find((x) => x.key === c.key) : undefined;
     if (c.reuse && !approved) notes.push(`character "${c.key}" was marked reuse but is not an APPROVED library item: drawn new`);
     const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
@@ -250,7 +284,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       previous = own;
       continue;
     }
-    const need = setNeedOf(shot);
+    const need = setNeedOf(shot, null, v);
     if (ABSTRACT_SET.test(`${need.key} ${need.spec.name}`) && previous) {
       previous.shots.push(shot.key);
       continue;
@@ -267,13 +301,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const key = castKeyOf(name);
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
     if (FIXTURE.test(name)) continue;
-    props.push({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, a period object`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE });
+    props.push({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE });
   }
   return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), props, sets, notes };
 }
 
 /** The plan code derives from the continuity specs when the art director cannot be asked. */
-export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string }): CastPlan {
+export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy }): CastPlan {
   const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], notes: [] }, ctx);
   for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
   return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };
@@ -337,10 +371,12 @@ export const CastReviewOutput = z
   .strict();
 export type CastReviewOutput = z.infer<typeof CastReviewOutput>;
 
+/** The contact-sheet review's system prompt: the cast judged against the channel's look and visual policy (the guide version's profile). */
 export function castReviewSystemPrompt(guide: ChannelStyleGuideContent): string {
-  return `You are the art director reviewing the whole cast of one cut-out cartoon video on a contact sheet before it is animated.
+  const v = visualPolicy(guide.profile);
+  return `You are the art director reviewing the whole cast of one ${v.medium} video on a contact sheet before it is animated.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
-Judge the cast AS A WHOLE: one consistent drawing style (and the STYLE ANCHOR's, if shown); every character clearly a different person (costume, build, colours); period-appropriate costumes and objects; one person per character sprite; sets empty of people and text; nothing off-brief. Flag only items that must be redrawn, by their number on the sheet, with a concrete fix ("give him a brown coat: he looks like item 2").`;
+Judge the cast AS A WHOLE: one consistent drawing style (and the STYLE ANCHOR's, if shown)${flatLook(v) ? '' : `, ${lookWords(v)} included, which are the channel's look, never a fault`}; every character clearly a different person (costume, build, colours); ${v.periodCostume ? 'period-appropriate costumes and objects' : 'costumes and objects right for the time and place'}; one person per character sprite; sets empty of people and text; nothing off-brief. Flag only items that must be redrawn, by their number on the sheet, with a concrete fix ("give him a brown coat: he looks like item 2").`;
 }
 
 export function castReviewPrompt(a: { period: string; items: readonly SheetItem[]; anchored: boolean }): string {

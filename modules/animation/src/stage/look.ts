@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { ChannelStyleGuideContent, LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
+import { cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
 
 /**
  * The look judge (Revision 2, Q5): after the silent render, two frames per
@@ -21,6 +22,9 @@ export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.3-2026-12-07';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
+
+/** A render's look bar: the channel's (its profile's production.lookThreshold) when set, else the deployment's setting, else 6. */
+export const lookThresholdOf = (guide: Pick<ChannelStyleGuideContent, 'profile'>, configured?: number | null): number => guide.profile.production.lookThreshold ?? configured ?? DEFAULT_LOOK_THRESHOLD;
 
 export const LookJudgeOutput = z
   .object({
@@ -87,22 +91,42 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
   return out;
 }
 
+/**
+ * The look judge's system prompt: the channel's look and visual policy (the
+ * guide version's profile) are what the frames are judged against, so a
+ * channel drawn in dramatic light and cel shading is never marked down for
+ * its own look, and a channel without a guide in every scene is never asked
+ * for one.
+ */
 export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: boolean): string {
   const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'pacing').map((r) => `- ${r.text}`).join('\n');
-  return `You are the picture editor of a cut-out cartoon history channel judging frames of a finished render before a person sees it.
+  const v = visualPolicy(guide.profile);
+  const flat = flatLook(v);
+  const style = `the anchor's drawing style; ${v.periodCostume ? 'costumes and period detail' : 'costumes and detail of the time and place'}; ${flat ? 'no photoreal or painted look' : `no photoreal look (${lookWords(v)} and bold outlines are this channel's look, never a fault)`}; no bare blobs.`;
+  const cartoon = flat ? 'CARTOON' : 'ILLUSTRATED SCENE';
+  const translates = guideInEveryScene(v)
+    ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
+    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presence === 'presenter-only' ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
+  const sets = flat
+    ? 'The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.'
+    : dramaticLight(v)
+      ? 'The SETS are the approved set style (illustrated environments with dramatic light, atmosphere, depth and perspective): never mark a set down for its light, darkness, atmosphere or depth; judge the CHARACTERS against the anchor.'
+      : 'The SETS are the approved set style (detailed, outlined backgrounds in flat even light): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.';
+  const examples = cutOutExamples(v) ? '("the two merchants overlap: spread them apart", "the florist is black on a black background")' : '("the two figures overlap: spread them apart", "the woman in black is lost against the dark set")';
+  return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 ${anchored ? 'The STYLE ANCHOR image is the approved look: characters and sets must match it.' : 'No style anchor is set: judge against the look in words.'}
 THE CHANNEL'S RULES
 ${rules || '- (none)'}
 
 Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be fixed), from its two frames:
-- styleMatch: the anchor's drawing style; costumes and period detail; no photoreal or painted look; no bare blobs.
+- styleMatch: ${style}
 - legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); text pops are readable.
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
-- onBrief: the scene tells the narration's moment as a CARTOON. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the cartoon TRANSLATES it, and that is correct, never a fault: the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.
-- physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (a pipe, paper, chalk or jug hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
-${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.
-issues: short concrete fixes a choreographer can act on in a cartoon (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ("the two merchants overlap: spread them apart", "the florist is black on a black background").`;
+- onBrief: the scene tells the narration's moment as ${flat ? 'a' : 'an'} ${cartoon}. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the ${flat ? 'cartoon' : 'stage'} TRANSLATES it, and that is correct, never a fault: ${translates}
+- physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (${cutOutExamples(v) ? 'a pipe, paper, chalk or jug' : 'a cup, paper, tool or lamp'} hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
+${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${guide.pacing.onScreenText === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
+issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' : 'staged scene'} (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ${examples}.`;
 }
 
 export function lookPrompt(scenes: readonly LookScene[]): string {

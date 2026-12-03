@@ -25,6 +25,13 @@ import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
 import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, visionPassed, visionReasons, type QaKind } from './qa.ts';
+import { visualPolicy } from '../visual-policy.ts';
+
+/** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
+export const promptStyleOf = (guide: Pick<EffectiveGuide, 'content'>, anchored: boolean): PromptStyle => ({ pack: guide.content.visualStyle, anchored, visual: visualPolicy(guide.content.profile) });
+
+/** The image model a guide version's cast is drawn with (its profile's production.imageModel; null: the provider's default). */
+export const imageModelOf = (guide: Pick<EffectiveGuide, 'content'>): string | null => guide.content.profile.production.imageModel ?? null;
 
 /**
  * The cast library of one channel (R2, Revision 2): characters with poses,
@@ -168,10 +175,9 @@ export class CastLibrary {
     if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
-    const style: PromptStyle = { pack: guide.content.visualStyle, anchored: !!anchor };
-    const p = withNotes(characterPrompt(style, spec), opts.notes);
+    const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), opts.notes);
     const description = `${spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description}; costume: ${spec.costume}; features: ${spec.features}`;
-    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes: opts.notes });
+    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `character:${spec.key}`);
@@ -224,7 +230,7 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const description = poseDescription(key, opts.description);
-    const p = withNotes(posePrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, character, description), opts.notes);
+    const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), opts.notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
     const done = await this.generate({
       kind: 'pose',
@@ -238,6 +244,7 @@ export class CastLibrary {
       identity: base,
       description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
       notes: opts.notes,
+      model: imageModelOf(guide),
     });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
@@ -278,8 +285,8 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
-    const p = withNotes(propPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
-    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes: opts.notes });
+    const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
+    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `prop:${spec.key}`);
@@ -304,8 +311,8 @@ export class CastLibrary {
     if (existing && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`))) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
-    const p = withNotes(setPrompt({ pack: guide.content.visualStyle, anchored: !!anchor }, spec.description), opts.notes);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes });
+    const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     const painted = done.painted;
@@ -378,6 +385,8 @@ export class CastLibrary {
     notes?: string[];
     /** A pose: the character's approved base drawing, which the QA compares it with. */
     identity?: Uint8Array;
+    /** The image model to draw with (the guide's profile; null: the provider's default). */
+    model?: string | null;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [];
     let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
@@ -385,7 +394,7 @@ export class CastLibrary {
     const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
     for (let n = 0; n <= CAST_QA_MAX_REGENERATIONS; n++) {
       const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
-      const usd = this.deps.providers.image.estimateCostUsd(a.size).usd;
+      const usd = this.deps.providers.image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) }).usd;
       if (this.deps.budget && !(await this.deps.budget('image', usd))) {
         if (last) break; // keep what was painted: judged below as it stands
         throw new CastBudgetError(a.item);
@@ -393,7 +402,7 @@ export class CastLibrary {
       // A retry is told what was wrong with the attempt before it (a new seed alone repeats the same mistake).
       const before = attempts.at(-1);
       const prompt = before && before.reasons.length ? retryPrompt(a.prompt, before.reasons) : a.prompt;
-      const painted = await this.paint(prompt, seed, a.size, a.references, { item: a.item, attempt: n });
+      const painted = await this.paint(prompt, seed, a.size, a.references, { item: a.item, attempt: n }, a.model ?? null);
       let key: KeyoutResult | null = null;
       let keyout: CastQaKeyout | null = null;
       if (a.kind !== 'set') {
@@ -473,16 +482,18 @@ export class CastLibrary {
     }
   }
 
-  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number }): Promise<Painted> {
+  /** One picture through the image provider, on the channel's image model when its profile names one (else the provider's default). */
+  private async paint(p: CastPrompt, seed: number, size: { width: number; height: number }, references: ImageReference[], summary: { item: string; attempt: number }, model: string | null = null): Promise<Painted> {
     const image = this.deps.providers.image;
     let callId: string | null = null;
     const refs = references.slice(0, 4);
-    const result = await this.call('image', 'image.generate', () => image.generate({ prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, ...(refs.length ? { referenceImages: refs } : {}), ...(this.deps.signal ? { signal: this.deps.signal } : {}) }), {
-      request: { ...summary, prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, model: image.defaults.model, referenceImages: refs.length },
+    const own = model ? { model } : {};
+    const result = await this.call('image', 'image.generate', () => image.generate({ prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, ...own, ...(refs.length ? { referenceImages: refs } : {}), ...(this.deps.signal ? { signal: this.deps.signal } : {}) }), {
+      request: { ...summary, prompt: p.prompt, negativePrompt: p.negativePrompt, width: size.width, height: size.height, seed, model: model ?? image.defaults.model, referenceImages: refs.length },
       summarize: (r) => ({ width: r.width, height: r.height, seed: r.seed, costUsd: r.costUsd, notes: r.notes }),
       onRecorded: (id) => (callId = id),
     });
-    const costUsd = result.costUsd ?? image.estimateCostUsd({ width: size.width, height: size.height }).usd;
+    const costUsd = result.costUsd ?? image.estimateCostUsd({ width: size.width, height: size.height, ...own }).usd;
     return { result, callId, costUsd };
   }
 

@@ -16,6 +16,7 @@ import {
   stageIssues,
   type AnimationSceneSource,
   type CastBasis,
+  type ChannelStyleGuideContent,
   type ContinuitySpec,
   type RenderTemplate,
   type StageActor,
@@ -27,7 +28,8 @@ import {
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
-import { FLOOR_Y, applyStagingRules, deviceOf, devicePops, droppingProp, isGroup, panAcross, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { DEFAULT_VISUAL_POLICY, dramaticLight, guideInEveryScene, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
+import { FLOOR_Y, applyStagingRules, deviceOf, devicePops, droppingProp, isGroup, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
 
@@ -46,8 +48,16 @@ import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlan
  * - a real person appears only as a generic figure labelled by name;
  * - fiction never interacts with real people (kept apart, never acting out
  *   words while a real person is on stage);
- * - an ABSENCE shot has no actors;
+ * - an ABSENCE shot has no actors (but the guide, on a channel with a
+ *   character in every scene);
+ * - the channel's presenter is never painted from a prompt nor cast in a
+ *   story scene (it is drawn from its own master);
  * - every time is a word id, resolved here to ms from the scene's start.
+ *
+ * What the channel's visual policy decides (the guide version's profile;
+ * History & Economics when none is given): whether the guide stands in
+ * where nobody is on stage, and whether time of day is a tint over the
+ * stage (flat even light) or drawn into the set (dramatic light).
  */
 
 /** How a treatment is rendered. */
@@ -105,6 +115,12 @@ export interface PlannedScene {
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
+
+/** The guide a plan reads its visual policy from (only its profile is read). */
+export type PlanGuide = Pick<ChannelStyleGuideContent, 'profile'>;
+
+/** The channel's visual policy for planning: the guide version's profile, else History & Economics'. */
+export const planPolicy = (ctx: { guide?: PlanGuide | null }): VisualPolicy => (ctx.guide?.profile ? visualPolicy(ctx.guide.profile) : DEFAULT_VISUAL_POLICY);
 
 const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -280,12 +296,26 @@ export function characterNeedOf(subject: SubjectInput): Extract<CastNeed, { kind
   return needOfPlanCharacter(planCharactersOf(subject)[0]!);
 }
 
-/** The set a shot's environment is staged in (the simple staging's set). */
-export function setNeedOf(shot: ShotInput, plan?: CastPlan | null): Extract<CastNeed, { kind: 'set' }> {
+/**
+ * The set a shot's environment is staged in (the simple staging's set).
+ * Under flat even light, light is the renderer's tint: the same place by day
+ * and by night is one set. Under dramatic light the set is drawn in the
+ * shot's light, so the same place at night is another set (its key names
+ * the light).
+ */
+export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'lighting'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'set' }> {
   const planned = plan?.sets.find((x) => x.shots.includes(shot.key));
   if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
-  // Light is the renderer's tint: the same place by day and by night is one set.
-  const description = withoutLighting(stripText(shot.spec.environment.description || shot.spec.description || 'a simple room')).slice(0, 600) || 'a simple room';
+  const place = stripText(shot.spec.environment.description || shot.spec.description || 'a simple room');
+  if (dramaticLight(visual)) {
+    const light = shotLight(shot);
+    const lighting = stripText(shot.spec.lighting ?? '').replace(/[.\s]+$/, '');
+    const description = (lighting && !place.toLowerCase().includes(lighting.toLowerCase()) ? `${place.replace(/[.\s]+$/, '')}; light: ${lighting}` : place).slice(0, 600) || 'a simple room';
+    const where = (withoutLighting(place) || place).split(/[.;,]/)[0]!.split(' ').slice(0, 6).join(' ');
+    const key = castKeyOf(light ? `${where} ${light}` : where, 'set');
+    return { kind: 'set', key, spec: { key, name: description.slice(0, 120), description } };
+  }
+  const description = withoutLighting(place).slice(0, 600) || 'a simple room';
   const key = castKeyOf(description.split(/[.;,]/)[0]!.split(' ').slice(0, 6).join(' '), 'set');
   return { kind: 'set', key, spec: { key, name: description.slice(0, 120), description } };
 }
@@ -301,11 +331,12 @@ export function setNeedOf(shot: ShotInput, plan?: CastPlan | null): Extract<Cast
  * and a prop (the document, or the shot's first object when the plan has it).
  * A document shot adds the blank document prop, labelled "Illustration".
  */
-export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast' | 'plan'>): { params: RenderStageParams; needs: CastNeed[] } {
+export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast' | 'plan'> & { guide?: PlanGuide | null }): { params: RenderStageParams; needs: CastNeed[] } {
   const sceneMs = shot.endMs - shot.startMs;
   const needs: CastNeed[] = [];
+  const v = planPolicy(ctx);
   const known = (kind: 'characters' | 'sets' | 'props', key: string) => ctx.cast[kind].some((c) => c.key === key);
-  const set = setNeedOf(shot, ctx.plan);
+  const set = setNeedOf(shot, ctx.plan, v);
   if (!known('sets', set.key)) needs.push(set);
   const document = routeOfShot(shot) === 'document';
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
@@ -358,7 +389,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     pops.push(...devicePops(device, sceneMs));
     camera = panAcross(sceneMs);
     if (!props.length) {
-      const object = objectPropOf(shot, ctx.plan);
+      const object = objectPropOf(shot, ctx.plan, v);
       if (object) {
         if (!known('props', object.key)) needs.push(object);
         props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
@@ -366,7 +397,8 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     }
   }
   const label = sceneLabel(shot, document && !shot.sourcedImage);
-  const tint = shotTint(shot);
+  // Dramatic light is drawn into the set: no tint over the stage.
+  const tint = dramaticLight(v) ? null : shotTint(shot);
   const params: RenderStageParams = {
     set: { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
     actors,
@@ -381,14 +413,14 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
 }
 
 /** A prop for a shot's first object: the plan's prop of that name, else a new one (no text in it). */
-export function objectPropOf(shot: ShotInput, plan?: CastPlan | null): Extract<CastNeed, { kind: 'prop' }> | null {
+export function objectPropOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'periodCostume'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'prop' }> | null {
   const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXT_WORDS.test(n));
   if (!name) return null;
   const key = castKeyOf(name);
   const planned = plan?.props.find((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase());
   if (planned) return { kind: 'prop', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
   if (plan) return null; // the plan names the props: nothing else is bought
-  return { kind: 'prop', key, spec: { key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}, period object` } };
+  return { kind: 'prop', key, spec: { key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${visual.periodCostume ? ', period object' : ''}` } };
 }
 
 // ── The choreography → stage params ─────────────────────────────────────────
@@ -410,10 +442,11 @@ export interface RequestedCast {
  * plan, the choreography's requests are checked as they come; a group is
  * split into single people either way.
  */
-export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'>, notes: string[]): RequestedCast {
+export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null }, notes: string[]): RequestedCast {
   const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map() };
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
+  const { presenter } = planPolicy(ctx);
   const addGroupMember = (c: CastPlanCharacter) => {
     if (!c.group) return;
     req.groups.set(c.group, [...(req.groups.get(c.group) ?? []), c.key]);
@@ -421,7 +454,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
   if (ctx.plan) {
     for (const c of ctx.plan.characters) {
       addGroupMember(c);
-      if (!c.reuse) req.characters.set(c.key, needOfPlanCharacter(c));
+      if (!c.reuse && c.key !== presenter) req.characters.set(c.key, needOfPlanCharacter(c));
     }
     for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
     for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description } });
@@ -438,7 +471,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
         : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
       if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
       for (const m of members) {
-        const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+        const problem = m.key === presenter ? PRESENTER_NEVER_PAINTED : characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
         if (problem) {
           refuse(`character "${m.key}"`, problem);
           continue;
@@ -487,6 +520,9 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
   return req;
 }
 
+/** Why the channel's presenter is never a requested character. */
+export const PRESENTER_NEVER_PAINTED = "it is the channel's presenter, drawn from its own master (never painted from a prompt)";
+
 /** Why a requested character may not be made (null: it may). */
 export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec | undefined): string | null {
   const parsed = CastCharacterSpec.safeParse({ ...c, genericFigure: c.genericFigure ?? undefined });
@@ -510,11 +546,13 @@ export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec 
 export function stageFromChoreography(
   scene: SceneOutput,
   shot: ShotInput,
-  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan'] },
+  ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null },
   requested: RequestedCast,
 ): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[] } | { ok: false; reasons: string[]; notes: string[] } {
   const notes: string[] = [];
   const needs = new Map<string, CastNeed>();
+  const v = planPolicy(ctx);
+  const everyScene = guideInEveryScene(v);
   const clock = new WordClock(ctx.words, shot);
   const sceneMs = clock.sceneMs;
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
@@ -538,10 +576,14 @@ export function stageFromChoreography(
   // Actors.
   // An ABSENCE shot ("the record shows no people here") never shows the people of the record, but the viewer's
   // guide (a FICTION character) may stand in it and react: an empty room for seconds is what made the cartoon dead.
+  // A channel without a character in every scene stages no stand-in: its ABSENCE shot shows the place alone.
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
   const isGuide = (key: string) => (indexChar(key)?.basis ?? requested.characters.get(key)?.spec.basis) === 'FICTION';
-  const cast = absence ? scene.actors.filter((a) => isGuide(a.character)) : scene.actors;
-  if (absence && cast.length < scene.actors.length) notes.push(`${shot.key} is an ABSENCE shot: ${scene.actors.length - cast.length} actor(s) of the record removed (only the guide may stand in it)`);
+  // The presenter (drawn from its own master, in its own segments) is never cast in a story scene.
+  const onStage = !everyScene && v.presenter ? scene.actors.filter((a) => a.character !== v.presenter) : scene.actors;
+  if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments`);
+  const cast = absence ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
+  if (absence && cast.length < onStage.length) notes.push(`${shot.key} is an ABSENCE shot: ${onStage.length - cast.length} actor(s) of the record removed (${everyScene ? 'only the guide may stand in it' : 'nobody stands in it on this channel'})`);
   const placed: { actor: RuledActor; standing: Standing }[] = [];
   // A group character is played by its single members, side by side (one person per sprite).
   const expanded = cast.flatMap((a) => {
@@ -609,9 +651,10 @@ export function stageFromChoreography(
       },
     });
   }
-  // A character on stage in every scene of any length: when the choreography put nobody there, the viewer's guide
-  // (the video's FICTION character) stands at the side and reacts. Real people are never added this way.
-  const guide = guideOf(ctx, requested);
+  // A character on stage in every scene of any length (a channel whose presence is every-scene): when the choreography
+  // put nobody there, the viewer's guide (the video's FICTION character) stands at the side and reacts. Real people
+  // are never added this way.
+  const guide = everyScene ? guideOf(ctx, requested) : null;
   if (!placed.length && guide && sceneMs >= GUIDE_MIN_SCENE_MS) {
     const req = requested.characters.get(guide);
     if (req) needs.set(`character:${guide}`, req);
@@ -755,7 +798,8 @@ export function stageFromChoreography(
   }
   if (!actors.length && cameraKeys.length < 2) cameraKeys = panAcross(sceneMs);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
-  const tint = shotTint(shot);
+  // Dramatic light is drawn into the set: no tint over the stage.
+  const tint = dramaticLight(v) ? null : shotTint(shot);
   const params = {
     set: { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
     actors,
@@ -830,7 +874,7 @@ export function popRange(text: string, size: number): [number, number] {
 /** Props are hand-sized: a prop taller than this read as a full-frame card (the giant blank parchment). */
 export const MAX_PROP_HEIGHT = 0.3;
 
-/** A scene at least this long always has a character on stage (the guide stands in when nobody else is). */
+/** On a channel with a character in every scene, a scene at least this long always has one (the guide stands in when nobody else is). */
 export const GUIDE_MIN_SCENE_MS = 2_000;
 /** Rectangles and ellipses larger than this share of the frame are blank cards (dropped). */
 export const MAX_CARD_AREA = 0.012;

@@ -1,4 +1,4 @@
-import { DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
+import { ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec } from '@docengine/core';
 import { ANTHROPIC_RATES } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
@@ -6,7 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { aiCallUsd } from './estimate.ts';
 import { narrationArgs } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
-import { DOCUMENT_PROP, ILLUSTRATION_LABEL, checkNewCast, choreographed, figureValue, mappedScene, planScenes, routeOf, simpleStaging, stageFromChoreography } from './plan.ts';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
+import { visualPolicy } from '../visual-policy.ts';
+import { checkCastPlan } from './direction.ts';
+import { DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, checkNewCast, choreographed, figureValue, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
@@ -459,5 +462,70 @@ describe('the choreography schema', () => {
     const out: ChoreographyOutput = { scenes: [scene()], newCast: empty };
     expect(ChoreographyOutput.parse(out)).toEqual(out);
     expect(ChoreographyOutput.safeParse({ ...out, extra: 1 }).success).toBe(false);
+  });
+});
+
+/**
+ * The channel's visual policy in the staging (the guide version's profile): a
+ * channel without a character in every scene gets no stand-in, dramatic light
+ * is drawn into the set instead of tinting the stage, and the presenter is
+ * never painted from a prompt nor cast in a story scene.
+ */
+describe('the staging under another visual policy', () => {
+  const sayWhat = { ...guide, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
+  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: sayWhat, ...o });
+
+  it('puts nobody on stage in place of the guide when presence is not every-scene', () => {
+    const r = staged(stageFromChoreography(scene({ actors: [] }), shot(), sw(), checkNewCast(empty, sw(), [])));
+    expect(r.params.actors).toEqual([]);
+    expect(r.notes.join('\n')).not.toMatch(/stands in/);
+    // The same scene on History & Economics gets its guide.
+    expect(staged(stageFromChoreography(scene({ actors: [] }), shot(), ctx(), checkNewCast(empty, ctx(), []))).params.actors.map((x) => x.id)).toEqual(['guide']);
+  });
+
+  it('empties an ABSENCE shot of every actor, the FICTION character too', () => {
+    const absent = shot({ spec: spec({ uncertaintyDevice: 'ABSENCE' }) });
+    const real = { ...scene().actors[0]!, id: 'cats', character: 'jacob-cats', subjectKey: 'CS02', x: 0.3 };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, real] }), absent, sw({ shots: [absent] }), checkNewCast(empty, sw(), [])));
+    expect(r.params.actors).toEqual([]);
+    expect(r.notes.join('\n')).toMatch(/ABSENCE shot: 2 actor\(s\) of the record removed \(nobody stands in it on this channel\)/);
+    expect(r.params.props).toHaveLength(1);
+  });
+
+  it('draws the light into the set: no tint over the stage, and the same place at night is another set', () => {
+    const night = shot({ spec: spec({ lighting: 'moonlit night over the canal' }) });
+    const p = simpleStaging(night, sw()).params;
+    expect(p.set.tint).toBeUndefined();
+    const chor = staged(stageFromChoreography(scene(), night, sw(), checkNewCast(empty, sw(), [])));
+    expect(chor.params.set.tint).toBeUndefined();
+    // History & Economics tints it.
+    expect(simpleStaging(night, ctx()).params.set.tint).toBeDefined();
+    const v = visualPolicy(sayWhat.profile);
+    const day = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal' }, lighting: 'flat daylight' }) }), null, v);
+    const atNight = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal at night' }, lighting: 'Moonlight on the water.' }) }), null, v);
+    expect(atNight.key).not.toBe(day.key);
+    expect(atNight.key).toBe('set-a-quiet-canal-night');
+    expect(atNight.spec.description).toBe('A quiet canal at night; light: Moonlight on the water');
+    expect(day.spec.description).toBe('A quiet canal; light: flat daylight');
+    // The same place in the same light is one set.
+    expect(setNeedOf(shot({ key: 'SH009', spec: spec({ environment: { subjectKey: null, description: 'A quiet canal, moonlit' }, lighting: 'night' }) }), null, v).key).toBe(atNight.key);
+  });
+
+  it('never paints the presenter from a prompt and never casts it in a story scene', () => {
+    const presenter = { key: 'say-what-presenter', name: 'The presenter', description: 'a retro television presenter', role: 'host', basis: 'FICTION' as const, genericFigure: null, subjectKey: null, costume: 'a yellow hoodie', features: 'a white screen face' };
+    const notes: string[] = [];
+    const req = checkNewCast({ ...empty, characters: [presenter] }, sw(), notes);
+    expect(req.characters.size).toBe(0);
+    expect(notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
+    // In the library (drawn from its master), it still never stands in a story scene.
+    const withPresenter = { ...cast, characters: [...cast.characters, { key: 'say-what-presenter', name: 'The presenter', description: 'the mascot', basis: 'FICTION' as const, nameLabel: false, poses: [] }] };
+    const actor = { ...scene().actors[0]!, id: 'host', character: 'say-what-presenter', subjectKey: null, x: 0.7 };
+    const r = staged(stageFromChoreography(scene({ actors: [scene().actors[0]!, actor] }), shot(), sw({ cast: withPresenter }), checkNewCast(empty, sw({ cast: withPresenter }), [])));
+    expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
+    expect(r.notes.join('\n')).toMatch(/presenter removed/);
+    // The art director's plan never lists it either.
+    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(sayWhat.profile) });
+    expect(plan.characters).toEqual([]);
+    expect(plan.notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
   });
 });

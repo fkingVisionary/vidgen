@@ -1,6 +1,7 @@
 import { CastQaVision, type CastQaKeyout, type ChannelStyleGuideContent } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import sharp from 'sharp';
+import { flatLook, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
 
 /**
  * Asset QA (Revision 2, Q3): every newly generated cast picture is checked
@@ -81,8 +82,18 @@ export async function keyoutChecks(sprite: Uint8Array, bbox: { x: number; y: num
 
 export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 
+/** The QA's system prompt: the channel's look and visual policy (the guide version's profile) are what each check judges against. */
 export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
-  return `You are the art QA of a cut-out cartoon history channel. You check ONE newly generated picture before it enters the cast library.
+  const v = visualPolicy(guide.profile);
+  const background =
+    v.lighting === 'dramatic'
+      ? `sprites stand on a plain, pure white background (no scenery, no dark or coloured background, no floor shadow); the figure's own ${lookWords(v)} are this channel's look, never a fault; sets: true (a set carries dramatic light, atmosphere, depth and perspective).`
+      : 'sprites stand on a plain, pure white, evenly lit background (no scenery, no dark or coloured background, no floor shadow); sets: true when the scene is flat and evenly lit.';
+  const style = flatLook(v) ? 'line weight, wobbly outline, head-to-body proportions, flat colours' : `line weight, bold closed outline, proportions, ${lookWords(v)}`;
+  const period = v.periodCostume
+    ? 'clothes, objects and setting fit the period given; a figure must wear a recognisable period costume (a bare, unclothed blob is false).'
+    : 'clothes, objects and setting fit the time and place given; a figure must be clothed for them (a bare, unclothed blob is false).';
+  return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 
@@ -90,9 +101,9 @@ Judge real defects strictly and small details loosely: a different moustache, ha
 Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery, sky, floor and walls are expected; only people make it fail); a sprite (character, pose, prop) is one figure or object on white.
 - singleFigure: exactly one person (characters and poses), or exactly one object (props); for a set: no people at all. Three heads on one body, two people, a crowd, or eyes scattered off the face are false. A PROP with a face, eyes, a mouth, arms or legs (an object drawn as a character) is false.
 - fullBody: the whole figure or object is in the picture, head to feet, nothing cropped (sets: true).
-- plainWhiteBackground: sprites stand on a plain, pure white, evenly lit background (no scenery, no dark or coloured background, no floor shadow); sets: true when the scene is flat and evenly lit.
-- matchesStyleAnchor: drawn in the same style as the STYLE ANCHOR image (line weight, wobbly outline, head-to-body proportions, flat colours). If no anchor is shown, judge against the channel's look.
-- periodAppropriate: clothes, objects and setting fit the period given; a figure must wear a recognisable period costume (a bare, unclothed blob is false).
+- plainWhiteBackground: ${background}
+- matchesStyleAnchor: drawn in the same style as the STYLE ANCHOR image (${style}). If no anchor is shown, judge against the channel's look.
+- periodAppropriate: ${period}
 - sameCharacter (POSES ONLY, else null): the CANDIDATE is the same person as the BASE DRAWING: same face shape, same facial hair (a beard stays a beard), same hair, same hat and costume colours. A new pose, expression or gesture is expected; a different face or a lost beard is false.
 - noText: no letters, words, numbers or signatures anywhere in the picture.
 - keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.
