@@ -1,4 +1,4 @@
-import { Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -97,6 +97,46 @@ export const BASE_RUBRICS: Readonly<Record<JudgeGate, Rubric>> = {
       c('no-placeholders', 'No placeholders', 'Is the render free of placeholders: blank cards, empty bubbles, bare backgrounds, giant props, text cut off at the frame edge?', 2, 7),
       c('sound', 'Sound', 'Do the narration and the music keep the loudness and level rules (music under the voice)?', 1, 7),
       c('honest', 'Honest pictures', 'Are real people shown only as labelled generic figures, fiction labelled, and no fact added by the pictures?', 2, 7),
+    ],
+  },
+  // The anthology episode's gates (docs/design/ANTHOLOGY_EPISODES.md §3.2, §5.3, §9.4). A story is commissioned on
+  // its channel's own criteria and bands (its profile's commissioning section, with floors, built by the commissioning
+  // core): this base is the default profile's criteria, used only where no channel profile applies.
+  COMMISSION: {
+    gate: 'COMMISSION',
+    version: 'commission.1',
+    artifact: 'The researched story candidate under review: its dossier summary, key claims and quality report, the pitch, the probe counts, the channel catalogue and the runtime model.',
+    passScore: 7,
+    criteria: HISTORY_ECONOMICS_PROFILE.editorial.commissioning.criteria.map((x) => c(x.key, x.label, x.guidance, x.weight, 6)),
+  },
+  EPISODE: {
+    gate: 'EPISODE',
+    version: 'episode.1',
+    artifact: 'The running order under review: the theme and logline, each story in order with its subject, era, region, tone, commission score, hook and payoff, the computed runtime and the order penalties.',
+    passScore: 7,
+    criteria: [
+      c('cohesion', 'Cohesion', 'Do the stories belong under the theme, so the theme promises something each one delivers?', 2, 6),
+      c('variety', 'Variety', 'Do subject, era, geography and tone vary from story to story, with no two similar stories adjacent?', 1.5, 6),
+      c('ordering', 'Ordering', 'Does it open with a strong, broadly appealing story and keep a top story for the end, with an escalating middle?', 1.5, 6),
+      c('cold-open', 'Cold open material', 'Are there at least three arresting, verified moments across the stories that can be teased without spoiling a payoff?', 1.5, 6),
+      c('transitions', 'Transitions', "Does each story's payoff offer a natural bridge to the next story's hook?", 1, 5),
+      c('ending', 'Ending', 'Does the last story land, and can the conclusion tie the episode together with a last surprise?', 1.5, 6),
+      c('runtime', 'Runtime', "Does the total fit the episode's runtime window without stretching any story (computed by code and shown as a fact)?", 1, 6),
+      c('appeal', 'Appeal', "Would the channel's audience click this episode and stay to the end?", 2, 6),
+    ],
+  },
+  EPISODE_FINAL: {
+    gate: 'EPISODE_FINAL',
+    version: 'episode-final.1',
+    artifact: 'The assembled episode and its package under review: the connective script, each story in summary with its scores, the running order and chapters, the QA and vision findings, the cold-open teases and the package.',
+    passScore: 7.5,
+    criteria: [
+      c('viewer-experience', 'Viewer experience', 'Is the pacing right across the whole episode, with no dead stretches and no abrupt joins (from the durations, the QA and the connective script)?', 2, 6),
+      c('pays-off', 'Pays off', 'Is every word of each title and every thumbnail element paid off by an approved claim spoken in the video?', 3, 7),
+      c('cold-open-payoff', 'Cold-open payoff', 'Does every teased moment appear later in the episode, unspoiled?', 2, 7),
+      c('joins', 'Joins', 'Do the transitions land, and do the presenter segments sit naturally between the stories?', 1.5, 6),
+      c('brand-and-presenter', 'Brand and presenter', 'Is the presenter on-model, the universe illustrated and every lower-third right (from the vision findings)?', 1.5, 6),
+      c('accuracy-at-the-joins', 'Accuracy at the joins', "Does the connective text add no fact the stories' approved claims do not support?", 2, 7),
     ],
   },
 };
@@ -213,6 +253,9 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
   VOICE: ['music', 'other'],
   STORYBOARD: ['visual', 'pacing', 'captions', 'other'],
   ANIMATION: ['visual', 'pacing', 'captions', 'music', 'other'],
+  COMMISSION: ['other'],
+  EPISODE: ['writing', 'pacing', 'other'],
+  EPISODE_FINAL: ['visual', 'pacing', 'captions', 'music', 'writing', 'other'],
 };
 
 /**

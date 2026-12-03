@@ -98,11 +98,15 @@ export const HUMAN_GATES: readonly JudgeGate[] = ['RESEARCH'];
 /** The behaviour a level gets: L2 and L3 are not built and run as L1. */
 export const effectiveLevel = (level: AutonomyLevel): 'L0' | 'L1' => (level === 'L0' ? 'L0' : 'L1');
 
-/** The approval whose time starts a gate's send-back cycle (the selection's: the story's). */
-const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD' };
+/**
+ * The approval whose time starts a gate's send-back cycle (the selection's: the story's; a commission's: the story's
+ * research). The autopilot never judges the episode's own gates (EPISODE, EPISODE_FINAL: the Director counts their
+ * send-backs): theirs are the frame project's script and final approvals, never read.
+ */
+const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD', COMMISSION: 'RESEARCH', EPISODE: 'SCRIPT', EPISODE_FINAL: 'FINAL_VIDEO' };
 
-/** The step a send-back pays for. */
-const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
+/** The step a send-back pays for (none yet for the episode's gates: the autopilot has no revision path for them). */
+const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER', COMMISSION: null, EPISODE: null, EPISODE_FINAL: null };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
 

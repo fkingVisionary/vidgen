@@ -1,0 +1,707 @@
+import { z } from 'zod';
+import {
+  EPISODE_SEGMENT_ROLES,
+  type CommissioningOutcome,
+  type CommissioningStage,
+  type EpisodeCandidateStatus,
+  type EpisodeCutStatus,
+  type EpisodeSegmentRole,
+  type EpisodeSegmentStatus,
+  type EpisodeStatus,
+  type JobType,
+} from '../enums.ts';
+import { ChannelFormat, CommissioningProfile, type FormatKey, type MinuteRange } from './channel-profile.ts';
+import { JudgeScore, type Rubric } from './judge.ts';
+import { IdeaRisk, type IdeaBand, type VideoPackageView } from './studio.ts';
+
+/**
+ * Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md): the contracts the
+ * episode's work packages share. An episode composes independently researched
+ * story projects (kind EPISODE_STORY) with the connective segments its frame
+ * project (kind EPISODE_FRAME) narrates; the EpisodeDirector drives it, the
+ * Judge scores its gates (COMMISSION, EPISODE, EPISODE_FINAL), and the owner
+ * decides Gate 1 (the theme) and Gate 2 (the finished episode).
+ */
+
+const Text = (max: number) => z.string().trim().min(1).max(max);
+
+// ── Loop bounds ──────────────────────────────────────────────────────────────
+
+/**
+ * The bounds of every loop an episode can go round (§3.7). They are code constants, never configuration: when one is
+ * exhausted the Director escalates to the owner (more research: the candidate goes to reserve; FINAL send-backs: Gate 2
+ * with the faults listed). The story gates' own send-backs stay SEND_BACK_LIMITS.
+ */
+export const EPISODE_LOOPS = {
+  /** Replacement stories per episode (a candidate rejected, failed or dropped, replaced from the pitch, a reserve or a repitch). */
+  replacements: 3,
+  /** Repitches per episode (a top-up pitch with the theme fixed). */
+  repitches: 1,
+  /** More-research rounds per candidate (a REVIEW-band candidate's one further round; after it, reserve). */
+  moreResearch: 1,
+  /** Extra calls inside one pitch job when the pitch lacks variety (after it, the weak pitch is flagged at Gate 1). */
+  pitchTopUps: 1,
+  /** Runtime adjustments per episode: a sixth story, a standby promoted, a story dropped or tightened. */
+  runtimeAdjustments: 2,
+  /** Send-backs of the running order at the EPISODE gate. */
+  episodeSendBacks: 2,
+  /** Send-backs of a cut at the EPISODE_FINAL gate. */
+  finalSendBacks: 1,
+  /** Actions per Director advance (the next sweep goes on from there). */
+  directorActions: 8,
+  /** The Director's lease on an episode row (seconds); renewed before each action. */
+  leaseSec: 300,
+} as const;
+export type EpisodeLoop = keyof typeof EPISODE_LOOPS;
+
+// ── Keys and small vocabularies ──────────────────────────────────────────────
+
+/** A candidate's key within its episode: K1, K2, … (a top-up or a repitch continues the numbering). */
+export const CandidateKey = z.string().regex(/^K[1-9]\d?$/, 'a candidate key: K1, K2, …');
+
+/** A segment's key within a running order: COLD_OPEN, INTRO, S1…, T1… (T1 bridges S1 → S2), CONCLUSION. */
+export const SegmentKey = z.string().regex(/^(?:COLD_OPEN|INTRO|CONCLUSION|[ST][1-9]\d?)$/, 'a segment key: COLD_OPEN, INTRO, S1…, T1… or CONCLUSION');
+export type SegmentKey = z.infer<typeof SegmentKey>;
+
+/** A story's identity across episodes (storyKeyOf(subjectKey)): lower-case words joined by hyphens, at most 80 characters. */
+const StoryKeyText = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'a story key: lower-case words joined by hyphens').max(80);
+
+/** A story's tone (one per candidate): the running order keeps similar tones, and two tragedies, apart. */
+export const STORY_TONES = ['MYSTERY', 'TRIUMPH', 'TRAGEDY', 'ABSURD', 'WONDER', 'SCANDAL'] as const;
+export type StoryTone = (typeof STORY_TONES)[number];
+
+/** A commissioning band (by code, from the profile's strongAt and reviewAt and the floors): the bands an idea has. */
+export type CommissionBand = IdeaBand;
+
+/** A pilot tells fewer stories than the format's count (§5.7), never fewer than this. */
+export const PILOT_MIN_STORIES = 3;
+
+/** A catalogue story's QA: its render passed the ANIMATION gate, then its episode passed final QA, or it was withdrawn. */
+export const CATALOGUE_QA_STATUSES = ['RENDER_PASSED', 'EPISODE_QA_PASSED', 'WITHDRAWN'] as const;
+export type CatalogueQaStatus = (typeof CATALOGUE_QA_STATUSES)[number];
+
+/** The episode's own jobs (artifact side jobs on its frame project). */
+export const EPISODE_JOB_TYPES = ['EPISODE_PITCH', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA'] as const satisfies readonly JobType[];
+export type EpisodeJobType = (typeof EPISODE_JOB_TYPES)[number];
+
+/**
+ * The commissioning ledger's idempotency keys (§2.7): each names the durable fact its row was derived from, so a
+ * replayed advance, a sweep racing a nudge or a crash between two writes never writes a second row.
+ */
+export const DECISION_KEYS = {
+  /** PITCH / REJECTED: the resurfacing guard dropped the candidate inside the pitch job. */
+  guard: (episodeId: string, candidateKey: string) => `guard:${episodeId}:${candidateKey}`,
+  /** PITCH / REJECTED: the owner struck the candidate at Gate 1. */
+  strike: (episodeId: string, candidateKey: string) => `strike:${episodeId}:${candidateKey}`,
+  /** RESEARCH / any outcome: the COMMISSION judgement. */
+  commission: (judgementId: string) => `commission:${judgementId}`,
+  /** RESEARCH / REJECTED: a failed RESEARCH job with a research quality failure. */
+  researchFailed: (jobId: string) => `research-failed:${jobId}`,
+  /** STORY or SCRIPT / REJECTED: an approved architecture or script below the format's runtime floor. */
+  runtime: (projectId: string, stage: Extract<CommissioningStage, 'STORY' | 'SCRIPT'>, version: number) => `runtime:${projectId}:${stage}:${version}`,
+  /** EPISODE / RESERVE: a story dropped from an order, or a standby released at the measured checkpoint. */
+  order: (episodeId: string, orderVersion: number, candidateKey: string) => `order:${episodeId}:${orderVersion}:${candidateKey}`,
+  /** FINAL / REJECTED: the owner rejected the whole episode at Gate 2. */
+  final: (cutId: string, candidateKey: string) => `final:${cutId}:${candidateKey}`,
+  /** The source row's stage / REJECTED, retired: the owner retired a story from the ledger. */
+  retire: (sourceDecisionId: string) => `retire:${sourceDecisionId}`,
+} as const;
+
+// ── The pilot: fewer stories (§5.7) ──────────────────────────────────────────
+
+/** The stories an episode of this format tells by default: its story count (Say What?: five, six allowed). */
+export function formatStoryCount(format: Pick<ChannelFormat, 'stories'>): number {
+  if (!format.stories) throw new Error('only an anthology format tells stories');
+  return format.stories.min;
+}
+
+/**
+ * The runtime window of an episode of `stories` stories (minutes): the format's totalMinutes, scaled by stories over
+ * the format's story count and rounded to the nearest half minute (Say What?: three stories 15–21.5, five 25–36). It
+ * is fixed when the episode is pitched: a story the Director adds for runtime later does not move it.
+ */
+export function scaledRuntimeWindow(format: Pick<ChannelFormat, 'totalMinutes' | 'stories'>, stories: number): MinuteRange {
+  const count = formatStoryCount(format);
+  if (stories === count) return { min: format.totalMinutes.min, max: format.totalMinutes.max };
+  const half = (m: number) => Math.round(m * 2) / 2;
+  return { min: half((format.totalMinutes.min * stories) / count), max: half((format.totalMinutes.max * stories) / count) };
+}
+
+/**
+ * The episode cap for `stories` stories (USD): the channel's production.episodeCapUsd scaled by stories over the
+ * format's story count, unless the request names a lower one. Null: the channel has no episode budget, so it is never
+ * pitched.
+ */
+export function scaledEpisodeCapUsd(episodeCapUsd: number | null | undefined, format: Pick<ChannelFormat, 'stories'>, stories: number, requestedUsd?: number): number | null {
+  if (episodeCapUsd === null || episodeCapUsd === undefined) return null;
+  const scaled = Math.round(((episodeCapUsd * stories) / formatStoryCount(format)) * 100) / 100;
+  return requestedUsd !== undefined && requestedUsd < scaled ? requestedUsd : scaled;
+}
+
+// ── Inputs ───────────────────────────────────────────────────────────────────
+
+/**
+ * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
+ * maximum; absent: the format's count) and may name a lower episode cap. The service checks the count against the
+ * format.
+ */
+export const EpisodePitchInput = z.strictObject({
+  stories: z.number().int().min(PILOT_MIN_STORIES).max(12).optional(),
+  capUsd: z.number().min(1).max(1000).optional(),
+});
+export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
+
+/** Gate 1: the owner approves the theme (optionally striking candidates, retired or not) or denies it with a reason. */
+export const EpisodeDecisionInput = z
+  .strictObject({
+    decision: z.enum(['APPROVE', 'DENY']),
+    /** A denial's reason is a lesson the next pitch reads. */
+    reason: z.string().trim().max(1000).optional(),
+    /** Candidates struck at approval: each becomes REJECTED with a ledger row. */
+    strike: z.array(CandidateKey).max(20).optional(),
+    /** The struck stories are retired: never pitched again for this channel. */
+    strikeRetire: z.boolean().optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.decision === 'DENY' && d.strike?.length) ctx.addIssue({ code: 'custom', message: 'candidates are struck when the theme is approved; a denial ends the pitch', path: ['strike'] });
+    if (d.strikeRetire && !d.strike?.length) ctx.addIssue({ code: 'custom', message: 'strikeRetire needs the candidates struck', path: ['strikeRetire'] });
+    if (d.strike && new Set(d.strike).size !== d.strike.length) ctx.addIssue({ code: 'custom', message: 'a candidate is struck twice', path: ['strike'] });
+  });
+export type EpisodeDecisionInput = z.infer<typeof EpisodeDecisionInput>;
+
+/** What a Gate 2 rejection targets: segments (re-rendered or re-written), the package only, or the whole episode. */
+export const EpisodeRejectionTarget = z.union([z.tuple([z.literal('PACKAGE')]), z.tuple([z.literal('EPISODE')]), z.array(SegmentKey).min(1).max(20)]);
+export type EpisodeRejectionTarget = z.infer<typeof EpisodeRejectionTarget>;
+
+/** Gate 2's approval: the chosen title and thumbnail variant, the privacy and the publish time (the proposal confirmed or edited). */
+export const EpisodeApproveInput = z.strictObject({
+  decision: z.literal('APPROVE'),
+  title: z.string().trim().min(3).max(100).optional(),
+  /** The thumbnail variant's layout (absent: the package's default variant). */
+  thumbnail: z.string().trim().min(1).max(60).optional(),
+  /** Absent: the channel's default privacy. */
+  privacy: z.enum(['public', 'unlisted', 'private']).optional(),
+  /** ISO time it goes public (absent: as soon as it is uploaded). */
+  publishAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type EpisodeApproveInput = z.infer<typeof EpisodeApproveInput>;
+
+/**
+ * Gate 2's rejection: a reason (always recorded, on the approval and the cut) and a target. A segment target is
+ * routed by `kind` (visual: re-rendered; words: re-written; a connective segment's default is words).
+ */
+export const EpisodeRejectInput = z
+  .strictObject({
+    decision: z.literal('REJECT'),
+    reason: z.string().trim().min(10).max(2000),
+    target: EpisodeRejectionTarget,
+    kind: z.enum(['visual', 'words']).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.kind && (d.target[0] === 'PACKAGE' || d.target[0] === 'EPISODE')) ctx.addIssue({ code: 'custom', message: 'kind applies to segment targets only', path: ['kind'] });
+    if (new Set(d.target).size !== d.target.length) ctx.addIssue({ code: 'custom', message: 'a segment is targeted twice', path: ['target'] });
+  });
+export type EpisodeRejectInput = z.infer<typeof EpisodeRejectInput>;
+
+/** Gate 2: the owner approves the finished episode for publishing, or rejects it with a reason and a target. */
+export const EpisodeFinalDecisionInput = z.discriminatedUnion('decision', [EpisodeApproveInput, EpisodeRejectInput]);
+export type EpisodeFinalDecisionInput = z.infer<typeof EpisodeFinalDecisionInput>;
+
+// ── Job inputs (the Director enqueues them on the frame project) ─────────────
+
+/** EPISODE_PITCH: the initial themed pitch (theme + 6–8 candidates), or a top-up of candidates with the theme fixed. */
+export const EpisodePitchJobInput = z.strictObject({
+  episodeId: z.uuid(),
+  mode: z.enum(['INITIAL', 'TOP_UP']),
+  want: z.number().int().min(1).max(8),
+});
+export type EpisodePitchJobInput = z.infer<typeof EpisodePitchJobInput>;
+
+/** EPISODE_FRAME_RENDER: the connective segments of one running order; fixes by segment key change only those segments. */
+export const EpisodeFrameRenderJobInput = z.strictObject({
+  episodeId: z.uuid(),
+  orderVersion: z.number().int().min(1),
+  fixes: z.record(SegmentKey, z.array(Text(1500)).max(12)).optional(),
+});
+export type EpisodeFrameRenderJobInput = z.infer<typeof EpisodeFrameRenderJobInput>;
+
+/** EPISODE_ASSEMBLE and EPISODE_QA: one cut. */
+export const EpisodeCutJobInput = z.strictObject({ episodeId: z.uuid(), cutId: z.uuid() });
+export type EpisodeCutJobInput = z.infer<typeof EpisodeCutJobInput>;
+
+/** The frame script's episode: which order its connective parts are written for (a SCRIPT job's input.episodeFrame). */
+export const EpisodeFrameRef = z.strictObject({ episodeId: z.uuid(), orderVersion: z.number().int().min(1) });
+export type EpisodeFrameRef = z.infer<typeof EpisodeFrameRef>;
+
+// ── Model outputs ────────────────────────────────────────────────────────────
+
+const PitchScore = z.number().min(0).max(10);
+
+/** One story as the pitch writer proposes it. Its scores are the writer's estimate: never used to accept a story. */
+export const PitchCandidate = z.strictObject({
+  title: z.string().trim().min(3).max(120),
+  /** The canonical name of the event, person or thing ("Dyatlov Pass incident, 1959"): the story key is made from it. */
+  subjectKey: Text(160),
+  hook: z.string().trim().min(10).max(600),
+  premise: z.string().trim().min(20).max(1200),
+  angle: z.string().trim().min(10).max(600),
+  evidenceNotes: z.string().trim().min(10).max(1200),
+  /** One of the profile's editorial subjects. */
+  subject: Text(60),
+  /** Decade or century bucket ("1950s", "17th century", "present"). */
+  era: Text(40),
+  /** Country or region. */
+  region: Text(120),
+  tone: z.enum(STORY_TONES),
+  /** One score per criterion of the channel's commissioning profile, 0–10 (pitchOutputFor holds the keys to it). */
+  scores: z.record(z.string().min(1).max(60), PitchScore),
+  risks: z.array(IdeaRisk).max(5),
+  /** For a story rejected before as resolvable: what is new since (the guard admits it only with this). */
+  newEvidence: z.string().trim().max(1200).nullable(),
+});
+export type PitchCandidate = z.infer<typeof PitchCandidate>;
+
+/** The themed pitch: a theme, why it works, and 6–8 candidate stories. */
+export const PitchOutput = z.strictObject({
+  theme: Text(120),
+  logline: Text(300),
+  whyItWorks: Text(800),
+  candidates: z.array(PitchCandidate).min(6).max(8),
+});
+export type PitchOutput = z.infer<typeof PitchOutput>;
+
+/** A top-up (inside the pitch job, or a repitch): more candidates for the theme as it stands. */
+export const PitchTopUpOutput = z.strictObject({ candidates: z.array(PitchCandidate).min(1).max(8) });
+export type PitchTopUpOutput = z.infer<typeof PitchTopUpOutput>;
+
+/** The pitch's output for a channel: every candidate's scores have exactly the commissioning profile's criterion keys. */
+export function pitchOutputFor(criterionKeys: readonly string[], mode: EpisodePitchJobInput['mode'] = 'INITIAL') {
+  const candidate = PitchCandidate.extend({ scores: z.strictObject(Object.fromEntries(criterionKeys.map((k) => [k, PitchScore]))) });
+  return mode === 'INITIAL' ? PitchOutput.extend({ candidates: z.array(candidate).min(6).max(8) }) : PitchTopUpOutput.extend({ candidates: z.array(candidate).min(1).max(8) });
+}
+
+export const DEFAMATION_RISKS = ['NONE', 'LOW', 'HIGH'] as const;
+export type DefamationRisk = (typeof DEFAMATION_RISKS)[number];
+
+/**
+ * The rights and legal screen the Judge fills at COMMISSION from the dossier (§3.5). Code decides what is a hard
+ * failure (rightsHardFailures): a named private living person central to the story, an identified minor, active
+ * litigation, a high defamation risk, media the channel cannot license, or a policy flag marked unresolvable. A recent
+ * tragedy and a real person's likeness are risks, never failures on their own. needsCounsel: the Judge cannot decide,
+ * and the owner is asked.
+ */
+export const RightsScreen = z.strictObject({
+  /** Named private (not public) living persons central to the story. */
+  livingPrivatePersons: z.array(Text(120)).max(20),
+  minorsIdentified: z.boolean(),
+  /** Active litigation with named living parties. */
+  activeLitigation: z.boolean(),
+  defamationRisk: z.enum(DEFAMATION_RISKS),
+  /** Deaths less than 10 years ago. */
+  recentTragedy: z.boolean(),
+  /** The story cannot be told without footage or photos the channel cannot license (the channel is fully illustrated). */
+  needsThirdPartyMedia: z.boolean(),
+  realPersonLikeness: z.boolean(),
+  /** Platform-policy concerns (graphic violence, self-harm, …), each marked whether it can be resolved in the telling. */
+  policyFlags: z.array(z.strictObject({ flag: Text(120), unresolvable: z.boolean() })).max(10),
+  needsCounsel: z.boolean(),
+});
+export type RightsScreen = z.infer<typeof RightsScreen>;
+
+/** Evidence for a hard failure: the claims and sources it rests on, and what they show. */
+export const FailureEvidence = z.strictObject({
+  claimKeys: z.array(Text(40)).max(20),
+  sourceIds: z.array(Text(80)).max(20),
+  text: Text(800),
+});
+export type FailureEvidence = z.infer<typeof FailureEvidence>;
+
+/**
+ * The Judge's answer at COMMISSION (§3.2): scores, flagged hard failures, the rights screen and whether more research
+ * could resolve it. It has no verdict: code computes the mean, the band, the floors and the verdict (REJECT is code's
+ * only), so no model ever decides a commission.
+ */
+export const CommissionOutput = z.strictObject({
+  /** One score per criterion of the channel's commissioning profile (the criterion is its key), 0–10 integers. */
+  scores: z.array(JudgeScore).min(1).max(12),
+  /** The profile's hard failures that apply, by number (1 = the first listed), each with its evidence. */
+  hardFailures: z.array(z.strictObject({ index: z.number().int().min(1).max(20), evidence: FailureEvidence })).max(20),
+  rights: RightsScreen,
+  /** Could more research resolve what holds the story back? */
+  resolvable: z.boolean(),
+  /** The brief for the further research round, when resolvable (else empty). */
+  moreResearch: z.string().trim().max(2000),
+  summary: Text(800),
+});
+export type CommissionOutput = z.infer<typeof CommissionOutput>;
+
+// ── Stored shapes (the JSON columns of §2) ───────────────────────────────────
+
+/** episode_candidates.probe: the discovery probe's two searches. */
+export const PitchProbe = z.strictObject({
+  searches: z.number().int().min(0),
+  results: z.number().int().min(0),
+  /** Results on the research stage's preferred domains. */
+  preferredHits: z.number().int().min(0),
+  /** Existing coverage of the story on the video platform (an originality input; it never rejects on its own). */
+  coverageHits: z.number().int().min(0),
+});
+export type PitchProbe = z.infer<typeof PitchProbe>;
+
+/** commissioning_decisions.hard_failures: a profile hard failure's text, or 'floor:<criterion>', with its evidence. Any one rejects. */
+export const CommissionHardFailure = z.strictObject({ failure: Text(300), evidence: z.string().max(2000) });
+export type CommissionHardFailure = z.infer<typeof CommissionHardFailure>;
+
+/** commissioning_decisions.evidence. */
+export const CommissioningEvidence = z.looseObject({
+  claimKeys: z.array(z.string()).default([]),
+  sourceIds: z.array(z.string()).default([]),
+  /** The dossier's automated quality report. */
+  qualityReport: z.unknown().optional(),
+  rights: RightsScreen.optional(),
+  /** A research run that failed its quality gate (the kind names the throw site). */
+  researchFailure: z.strictObject({ kind: Text(40), message: z.string().max(2000) }).optional(),
+  /** The runtime numbers behind a STORY, SCRIPT or EPISODE decision. */
+  runtime: z.unknown().optional(),
+  notes: z.string().max(2000).optional(),
+});
+export type CommissioningEvidence = z.infer<typeof CommissioningEvidence>;
+
+/** A part's planned length, seconds (episode_segments.planned_sec: the format's part range; a STORY: minutesEach × 60). */
+export const PlannedSec = z.strictObject({ min: z.number().nonnegative(), max: z.number().nonnegative() }).refine((r) => r.min <= r.max, { message: 'min is above max', path: ['max'] });
+export type PlannedSec = z.infer<typeof PlannedSec>;
+
+/** One assembled segment as the cut's manifest records it (the assembler fills the timing, the video path and the gain). */
+export const EpisodeManifestSegment = z.strictObject({
+  key: SegmentKey,
+  role: z.enum(EPISODE_SEGMENT_ROLES),
+  assetId: z.uuid(),
+  inputHash: Text(128),
+  offsetMs: z.number().int().min(0).optional(),
+  durationMs: z.number().int().min(0).optional(),
+  video: z.enum(['copy', 'reencode']).optional(),
+  audioGainDb: z.number().optional(),
+});
+export type EpisodeManifestSegment = z.infer<typeof EpisodeManifestSegment>;
+
+/**
+ * episode_cuts.manifest: everything the master is made from, so it can be reproduced. The Director writes the segments
+ * in playback order and the assembler version (manifest_hash is their hash); `reencode` names segments an ASSEMBLY fix
+ * re-encodes; the assembly job records the target stream and the ffmpeg version it used.
+ */
+export const EpisodeCutManifest = z.looseObject({
+  assemblerVersion: Text(40),
+  segments: z.array(EpisodeManifestSegment).min(1),
+  reencode: z.array(SegmentKey).optional(),
+  target: z.unknown().optional(),
+  ffmpegVersion: z.string().max(200).optional(),
+});
+export type EpisodeCutManifest = z.infer<typeof EpisodeCutManifest>;
+
+/** episode_cuts.chapters: one per story, plus the cold open, the intro and the conclusion (a transition folds into the next story). */
+export const EpisodeChapter = z.strictObject({ startMs: z.number().int().min(0), title: Text(100), segmentKey: SegmentKey });
+export type EpisodeChapter = z.infer<typeof EpisodeChapter>;
+
+/** episode_cuts.loudness: the master's measured loudness and the gain the passes applied. */
+export const EpisodeLoudness = z.strictObject({
+  integratedLufs: z.number(),
+  truePeakDb: z.number(),
+  lra: z.number(),
+  passes: z.number().int().min(0),
+  gainDb: z.number(),
+});
+export type EpisodeLoudness = z.infer<typeof EpisodeLoudness>;
+
+/**
+ * episodes.settings: the snapshot taken when the episode is pitched, from its pinned guide version. Later guide
+ * versions never change a running episode. Further keys (the final cost report, frozen when it is published) are kept.
+ */
+export const EpisodeSettings = z.looseObject({
+  format: ChannelFormat,
+  commissioning: CommissioningProfile,
+  /** Fewer stories than the format's count (§5.7). */
+  pilot: z.boolean(),
+  /** The runtime window (minutes): the format's, scaled for a pilot (scaledRuntimeWindow). */
+  runtimeMinutes: z.strictObject({ min: z.number().positive(), max: z.number().positive() }),
+  /** The research configuration the stories are researched with, as resolved for the format. */
+  research: z.record(z.string(), z.unknown()).nullable().default(null),
+  /** The expected costs the cost report compares against (USD by stage). */
+  estimates: z.strictObject({ perStory: z.record(z.string(), z.number().nonnegative()), perEpisode: z.record(z.string(), z.number().nonnegative()) }).nullable().default(null),
+});
+export type EpisodeSettings = z.infer<typeof EpisodeSettings>;
+
+// ── Running order and runtime ────────────────────────────────────────────────
+
+/** One part of a running order, in playback order (a STORY part names its candidate). */
+export const RunningOrderSegment = z.strictObject({
+  position: z.number().int().min(0),
+  role: z.enum(EPISODE_SEGMENT_ROLES),
+  segmentKey: SegmentKey,
+  candidateKey: CandidateKey.nullable(),
+  plannedSec: PlannedSec,
+});
+export type RunningOrderSegment = z.infer<typeof RunningOrderSegment>;
+
+/**
+ * A running order (§5.2): COLD_OPEN, INTRO, S1, T1, S2, …, Sn, CONCLUSION, with the estimated runtime and the
+ * adjacency problems code found (two similar stories side by side). Code proposes it; the Judge's EPISODE gate judges it.
+ */
+export const RunningOrder = z
+  .strictObject({
+    orderVersion: z.number().int().min(1),
+    segments: z.array(RunningOrderSegment).min(3).max(40),
+    /** Σ the stories' script estimates + the connective parts' midpoints (seconds). */
+    estimateSec: z.number().nonnegative(),
+    /** The order's adjacency penalty (lowest wins). */
+    penalty: z.number().int().min(0),
+    orderProblems: z.array(Text(300)).max(20),
+  })
+  .superRefine((o, ctx) => {
+    if (o.segments.some((s, i) => s.position !== i)) ctx.addIssue({ code: 'custom', message: 'positions run 0, 1, … in playback order', path: ['segments'] });
+    if (new Set(o.segments.map((s) => s.segmentKey)).size !== o.segments.length) ctx.addIssue({ code: 'custom', message: 'segment keys repeat', path: ['segments'] });
+    o.segments.forEach((s, i) => {
+      if ((s.role === 'STORY') !== (s.candidateKey !== null)) ctx.addIssue({ code: 'custom', message: 'a STORY part names its candidate; no other part does', path: ['segments', i, 'candidateKey'] });
+    });
+  });
+export type RunningOrder = z.infer<typeof RunningOrder>;
+
+export const RUNTIME_CHECK_STAGES = ['ESTIMATE', 'MEASURED', 'FRAME'] as const;
+export type RuntimeCheckStage = (typeof RUNTIME_CHECK_STAGES)[number];
+
+/**
+ * What a runtime check did: in the window; commission a standby (near the floor); add a story; promote the standby;
+ * tighten the longest story; drop the weakest; escalate with the numbers.
+ */
+export const RUNTIME_ACTIONS = ['IN_WINDOW', 'STANDBY', 'ADD_STORY', 'PROMOTE_STANDBY', 'TIGHTEN', 'DROP', 'ESCALATE'] as const;
+export type RuntimeAction = (typeof RUNTIME_ACTIONS)[number];
+
+/**
+ * One runtime check (the EPISODE_RUNTIME_CHECKED event, §5.2, §5.6): from the scripts' estimates at ORDERING, from the
+ * measured narration once every story is narrated, and again with the frame's own narration. Every action but
+ * IN_WINDOW counts against EPISODE_LOOPS.runtimeAdjustments.
+ */
+export const RuntimeCheck = z.strictObject({
+  stage: z.enum(RUNTIME_CHECK_STAGES),
+  orderVersion: z.number().int().min(1),
+  /** The episode's window (seconds), fixed at the pitch. */
+  window: z.strictObject({ minSec: z.number().nonnegative(), maxSec: z.number().nonnegative() }),
+  /** The estimated (ESTIMATE) or measured (MEASURED, FRAME) total (seconds). */
+  totalSec: z.number().nonnegative(),
+  /** Each story's share (seconds), by candidate key. */
+  stories: z.array(z.strictObject({ key: CandidateKey, sec: z.number().nonnegative() })),
+  /** The connective parts' share: the format's midpoints (ESTIMATE, MEASURED) or the frame's narration (FRAME). */
+  frameSec: z.number().nonnegative(),
+  action: z.enum(RUNTIME_ACTIONS),
+  /** The story the action concerns (added, promoted, tightened or dropped), if any. */
+  target: CandidateKey.nullable(),
+});
+export type RuntimeCheck = z.infer<typeof RuntimeCheck>;
+
+// ── Views ────────────────────────────────────────────────────────────────────
+
+/** One row of the commissioning ledger. */
+export interface CommissioningDecisionView {
+  id: string;
+  decisionKey: string;
+  storyKey: string;
+  candidateId: string | null;
+  projectId: string | null;
+  storyVersion: number | null;
+  stage: CommissioningStage;
+  outcome: CommissioningOutcome;
+  scores: Record<string, number>;
+  score: number | null;
+  band: CommissionBand | null;
+  hardFailures: CommissionHardFailure[];
+  reason: string;
+  resolvable: boolean;
+  retired: boolean;
+  guideVersion: number;
+  judgementId: string | null;
+  jobId: string | null;
+  decidedBy: string;
+  createdAt: string;
+}
+
+/** One story pitched for an episode, from the pitch to its selection. */
+export interface CandidateView {
+  id: string;
+  candidateKey: string;
+  storyKey: string;
+  status: EpisodeCandidateStatus;
+  title: string;
+  subjectKey: string;
+  hook: string;
+  premise: string;
+  angle: string;
+  evidenceNotes: string;
+  subject: string;
+  era: string;
+  region: string;
+  tone: string;
+  newEvidence: string | null;
+  risks: IdeaRisk[];
+  /** The pitch writer's estimate (never used to accept). */
+  pitchScores: Record<string, number>;
+  pitchScore: number;
+  probe: PitchProbe | null;
+  rank: number;
+  /** The story project, once commissioned for research. */
+  projectId: string | null;
+  /** From the newest ledger row. */
+  commissionScore: number | null;
+  band: CommissionBand | null;
+  /** The ledger's rows on this candidate, newest first. */
+  decisions: CommissioningDecisionView[];
+}
+
+/** One part of the current running order. */
+export interface EpisodeSegmentView {
+  id: string;
+  orderVersion: number;
+  position: number;
+  role: EpisodeSegmentRole;
+  segmentKey: string;
+  storyProjectId: string | null;
+  candidateId: string | null;
+  plannedSec: PlannedSec;
+  durationMs: number | null;
+  status: EpisodeSegmentStatus;
+  error: string | null;
+}
+
+/** One assembled master of an order. */
+export interface EpisodeCutView {
+  id: string;
+  version: number;
+  orderVersion: number;
+  status: EpisodeCutStatus;
+  durationMs: number | null;
+  videoUrl: string | null;
+  srtUrl: string | null;
+  vttUrl: string | null;
+  chapters: EpisodeChapter[];
+  loudness: EpisodeLoudness | null;
+  qaReportId: string | null;
+  finalJudgementId: string | null;
+  rejectedBy: string | null;
+  rejectionReason: string | null;
+  rejectionTarget: string[];
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** An anthology episode as the episode page shows it. */
+export interface EpisodeView {
+  id: string;
+  channel: { id: string; slug: string; name: string };
+  guide: { id: string; version: number };
+  format: FormatKey;
+  status: EpisodeStatus;
+  theme: string;
+  logline: string;
+  whyItWorks: string;
+  /** The stories it tells (the Director adds one when the runtime needs it). */
+  storiesTarget: number;
+  /** Fewer stories than the format's count (§5.7). */
+  pilot: boolean;
+  /** The runtime window (minutes), fixed at the pitch. */
+  runtimeMinutes: MinuteRange;
+  storyCapUsd: number;
+  episodeCapUsd: number;
+  orderVersion: number;
+  replacementsUsed: number;
+  repitchesUsed: number;
+  /** Why the Director holds it for the owner (an escalation), or null. */
+  hold: { reason: string; at: string | null } | null;
+  /** Gate 1. */
+  themeDecision: { decidedBy: string; decidedAt: string; reason: string | null } | null;
+  frameProjectId: string;
+  candidates: CandidateView[];
+  /** The current running order. */
+  segments: EpisodeSegmentView[];
+  cuts: EpisodeCutView[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** One group of the episode's spend: a story (by candidate) or the frame, and a stage (job type, Judge gate or task). */
+export interface EpisodeCostLine {
+  scope: 'story' | 'frame';
+  projectId: string;
+  candidateKey: string | null;
+  label: string;
+  stage: string;
+  calls: number;
+  /** Vendor-reported. */
+  actualUsd: number;
+  /** From the rate card. */
+  estimatedUsd: number;
+  unpricedCalls: number;
+  /** The snapshotted expectation for this stage (settings.estimates), if any. */
+  expectedUsd: number | null;
+  thinkingTokens: number | null;
+}
+
+/** The episode's cost report (§11.4): spend by story and stage, expected vs actual, the budget's headroom and the time taken. */
+export interface EpisodeCostReport {
+  episodeId: string;
+  pilot: boolean;
+  storiesTarget: number;
+  lines: EpisodeCostLine[];
+  totals: { calls: number; actualUsd: number; estimatedUsd: number; unpricedCalls: number; expectedUsd: number | null };
+  budget: { episodeCapUsd: number; storyCapUsd: number; grantsUsd: number; committedUsd: number; headroomUsd: number };
+  /** Thinking tokens per stage against the expectation. */
+  thinking: { stage: string; tokens: number; expectedTokens: number | null }[];
+  /** Production time per stage (job started to completed). */
+  productionTime: { stage: string; jobs: number; seconds: number }[];
+  generatedAt: string;
+  /** Set when the report was frozen into settings.finalCost (the episode was published). */
+  frozenAt: string | null;
+}
+
+// ── Interface contracts with the media plane (§12.2) ─────────────────────────
+
+/** The episode's media jobs, whose stage handlers the media plane provides. */
+export type EpisodeMediaJobType = Exclude<EpisodeJobType, 'EPISODE_PITCH'>;
+
+/**
+ * A pipeline stage as packages/pipeline defines it (StageHandler), restated structurally because core cannot import
+ * the pipeline: `Ctx` is the pipeline's StageContext.
+ */
+export interface EpisodeStage<Ctx, T extends EpisodeMediaJobType = EpisodeMediaJobType> {
+  type: T;
+  mock: boolean;
+  run(ctx: Ctx): Promise<Record<string, unknown>>;
+}
+
+/** createEpisodeFrameRenderStage(deps), createEpisodeAssembleStage(deps), createEpisodeQaStage(deps). */
+export type EpisodeStageFactory<Deps, Ctx, T extends EpisodeMediaJobType> = (deps: Deps) => EpisodeStage<Ctx, T>;
+
+/** The SCRIPT job's input on a frame project, as the script stage hands it to runEpisodeScript. */
+export interface EpisodeScriptJobInput {
+  episodeFrame: EpisodeFrameRef;
+  notes?: string;
+  /** A revision of the named sections (scene sequence numbers) of a base version. */
+  revise?: { baseVersion: number; sections: number[]; brief: string };
+}
+
+/**
+ * What the media plane exports and the control plane wires (container) and calls (the Director): the three episode
+ * stages, the episode packager and publisher, the connective script writer and its rubric. Types only; each work
+ * package states its own Deps.
+ */
+export interface EpisodeMediaContract<Ctx, FrameRenderDeps = unknown, AssembleDeps = unknown, QaDeps = unknown, Publication = unknown> {
+  createEpisodeFrameRenderStage: EpisodeStageFactory<FrameRenderDeps, Ctx, 'EPISODE_FRAME_RENDER'>;
+  createEpisodeAssembleStage: EpisodeStageFactory<AssembleDeps, Ctx, 'EPISODE_ASSEMBLE'>;
+  createEpisodeQaStage: EpisodeStageFactory<QaDeps, Ctx, 'EPISODE_QA'>;
+  /** Packager.packageEpisode: titles, summary, three thumbnail variants and the pays-off check for one cut. */
+  packageEpisode(episodeId: string, cutId: string): Promise<VideoPackageView>;
+  /** Publisher.approveEpisode: Gate 2's approval of a READY cut with a FINAL judgement → a publication. */
+  approveEpisode(episodeId: string, input: EpisodeApproveInput, actor: string): Promise<Publication>;
+  /** The connective script writer the script stage dispatches a frame project's SCRIPT job to. */
+  runEpisodeScript(ctx: Ctx, input: EpisodeScriptJobInput): Promise<Record<string, unknown>>;
+  /** The frame script's rubric (episode-script.1) at the SCRIPT gate. */
+  EPISODE_SCRIPT_RUBRIC: Rubric & { gate: 'SCRIPT' };
+}

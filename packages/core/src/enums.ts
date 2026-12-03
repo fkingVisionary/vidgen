@@ -66,6 +66,14 @@ export const JOB_TYPES = [
   'RENDER',
   'QA',
   'PUBLISH',
+  /** Artifact side job on an episode's frame project: the themed pitch (theme + 6–8 candidates). */
+  'EPISODE_PITCH',
+  /** Artifact side job: renders an episode's connective segments (cold open, intro, transitions, conclusion). */
+  'EPISODE_FRAME_RENDER',
+  /** Artifact side job: normalises and joins an episode's segments into the master, with captions and chapters. */
+  'EPISODE_ASSEMBLE',
+  /** Artifact side job: independent final QA of one episode cut (detectors, coverage, vision review). */
+  'EPISODE_QA',
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
@@ -561,6 +569,10 @@ export const ASSET_KINDS = [
   'SUBTITLE',
   'RENDER',
   'DOCUMENT',
+  /** A vector drawing (SVG): a channel's brand master, such as the mascot and its expressions and poses. */
+  'VECTOR',
+  /** A font file (a brand font the channel's thumbnails and renders set text in). */
+  'FONT',
   'OTHER',
 ] as const;
 export type AssetKind = (typeof ASSET_KINDS)[number];
@@ -973,3 +985,94 @@ export const LANGUAGE_VERSION_STATUSES = [
   'FAILED',
 ] as const;
 export type LanguageVersionStatus = (typeof LANGUAGE_VERSION_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §2.3)
+// ---------------------------------------------------------------------------
+
+/** What a project is: a standalone film, one story of an anthology episode, or the project an episode's own work runs on. */
+export const PROJECT_KINDS = [
+  /** A standalone film (every project made before episodes existed). */
+  'FILM',
+  /** One story of an anthology episode: the catalogue unit. */
+  'EPISODE_STORY',
+  /** The project that hosts an episode's own jobs, connective script, narration, packages and publications. */
+  'EPISODE_FRAME',
+] as const;
+export type ProjectKind = (typeof PROJECT_KINDS)[number];
+
+/** Where an anthology episode is (driven by the EpisodeDirector; an escalation holds it without changing it). */
+export const EPISODE_STATUSES = [
+  'PITCHING',
+  'PITCHED',
+  'DENIED',
+  'COMMISSIONING',
+  'SCRIPTING',
+  'ORDERING',
+  /** The running order passed; stories narrate and the measured runtime is checked. */
+  'NARRATING',
+  'PRODUCING',
+  'ASSEMBLING',
+  'QA',
+  'AWAITING_APPROVAL',
+  'APPROVED',
+  'PUBLISHED',
+  'REJECTED',
+  'CANCELLED',
+] as const;
+export type EpisodeStatus = (typeof EPISODE_STATUSES)[number];
+
+/** Where one story pitched for an episode is, from the pitch to its selection. */
+export const EPISODE_CANDIDATE_STATUSES = [
+  /** In the pitch; not researched. */
+  'PITCHED',
+  /** Its story project exists and is in research, or in more research. */
+  'RESEARCHING',
+  /** Passed commissioning and holds a slot. */
+  'ACCEPTED',
+  /** Passed commissioning as a further story held back for runtime: scripted, not narrated. */
+  'STANDBY',
+  /** Commissionable but not needed now (released standby, dropped from the order, or REVIEW band after more research). */
+  'RESERVE',
+  /** Not commissioned (see its ledger rows). */
+  'REJECTED',
+  /** Dropped at pitch time by the resurfacing guard or by the probe (the event could not be found). */
+  'DROPPED',
+  /** Never researched: the episode filled without it (it may be pitched again; it was not rejected). */
+  'UNUSED',
+] as const;
+export type EpisodeCandidateStatus = (typeof EPISODE_CANDIDATE_STATUSES)[number];
+
+/** The stage a commissioning decision (a ledger row) was made at. */
+export const COMMISSIONING_STAGES = ['PITCH', 'RESEARCH', 'STORY', 'SCRIPT', 'EPISODE', 'FINAL'] as const;
+export type CommissioningStage = (typeof COMMISSIONING_STAGES)[number];
+
+/** What a commissioning decision did with the story. */
+export const COMMISSIONING_OUTCOMES = ['ACCEPTED', 'MORE_RESEARCH', 'RESERVE', 'REJECTED'] as const;
+export type CommissioningOutcome = (typeof COMMISSIONING_OUTCOMES)[number];
+
+/** The part of an episode a segment plays. */
+export const EPISODE_SEGMENT_ROLES = ['COLD_OPEN', 'INTRO', 'STORY', 'TRANSITION', 'CONCLUSION'] as const;
+export type EpisodeSegmentRole = (typeof EPISODE_SEGMENT_ROLES)[number];
+
+/** A segment of one running order version: planned, rendered (its MP4 exists), failed, or replaced by a newer order. */
+export const EPISODE_SEGMENT_STATUSES = ['PLANNED', 'RENDERED', 'FAILED', 'SUPERSEDED'] as const;
+export type EpisodeSegmentStatus = (typeof EPISODE_SEGMENT_STATUSES)[number];
+
+/**
+ * A cut's lifecycle. QA, package and FINAL results are read from their own rows (QA reports, video packages,
+ * judgements), never mirrored into the status.
+ */
+export const EPISODE_CUT_STATUSES = [
+  /** The EPISODE_ASSEMBLE job is making it. */
+  'ASSEMBLING',
+  /** Master, captions and chapters exist; QA, packaging, FINAL and Gate 2 work on it. */
+  'READY',
+  /** Sent back by QA or FINAL, or rejected at Gate 2. */
+  'REJECTED',
+  /** Approved at Gate 2. */
+  'APPROVED',
+  /** Assembly failed after its retries. */
+  'FAILED',
+] as const;
+export type EpisodeCutStatus = (typeof EPISODE_CUT_STATUSES)[number];

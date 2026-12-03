@@ -335,5 +335,11 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
       return storyboard(d, projectId);
     case 'ANIMATION':
       return finishedRender(d.db, projectId);
+    // The anthology episode's gates: nothing of theirs is loaded per project yet (their loaders come with the
+    // commissioning core and the EpisodeDirector), so nothing is under review there.
+    case 'COMMISSION':
+    case 'EPISODE':
+    case 'EPISODE_FINAL':
+      return null;
   }
 }

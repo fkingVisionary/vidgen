@@ -183,9 +183,11 @@ export const SIDE_JOBS: Readonly<Partial<Record<JobType, readonly ProjectStatus[
  * ANIMATION_RENDER runs whenever the project has an APPROVED storyboard
  * version (checked by its service), whatever the status — even FAILED, since
  * it never moves the project. Not listed in `getAvailableActions().sideJobs`
- * (which needs only the status to answer).
+ * (which needs only the status to answer). An anthology episode's jobs run on
+ * its frame project beside its status, which they never move (its Director
+ * starts them).
  */
-export const ARTIFACT_SIDE_JOBS: readonly JobType[] = ['ANIMATION_RENDER'];
+export const ARTIFACT_SIDE_JOBS: readonly JobType[] = ['ANIMATION_RENDER', 'EPISODE_PITCH', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA'];
 
 export function isSideJob(type: JobType): boolean {
   return SIDE_JOBS[type] !== undefined || ARTIFACT_SIDE_JOBS.includes(type);
