@@ -14,6 +14,7 @@ import { storyboardGate } from './gate.ts';
 import { VisualProfileError, ensurePresets, ensureVisualPreset, resolveVisualProduction } from './profiles.ts';
 import { StoryboardService } from './service.ts';
 import { createStoryboardStage } from './stage.ts';
+import type { ShotsOutput } from './schemas.ts';
 import { FakeStoryboardAI, acmeCatalog, fakeBeats } from './testing.ts';
 
 /**
@@ -212,5 +213,71 @@ describe("a channel's look in the storyboard (real database)", () => {
     const shots = await db.shot.findMany({ where: { storyboardId: row.id } });
     expect(shots.length).toBeGreaterThan(0);
     expect(shots.filter((x) => x.productionMethod === 'ARCHIVAL_SOURCING' || x.treatment === 'ARCHIVAL_IMAGE' || x.treatment === 'NEWS_FOOTAGE')).toEqual([]);
+  });
+
+  it("keeps no archival material the model asks for shot by shot, and draws a real person's portrait as a period-generic figure", async () => {
+    const s = setup();
+    const { projectId, runId } = await narrated(s);
+    const drawn = await ensureVisualPreset(db, 'illustrated-documentary');
+    const channel = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?', niche: null } });
+    await guideVersion(channel.id, 1, drawn.id);
+    await bind(projectId, channel.id);
+    // A real person of the cast (from the brief) is a subject of the plan.
+    let person: { id: string; name: string } | null = null;
+    s.ai.beats = (prompt) => {
+      const m = /^- (R\d+) (.+?) \(REAL_PERSON, real\)/m.exec(prompt);
+      person = m ? { id: m[1]!, name: m[2]! } : null;
+      const out = fakeBeats(prompt);
+      if (!person) return out;
+      const subject = { key: 'CS01', kind: 'CHARACTER' as const, castId: person.id, anonymous: false, name: person.name, description: 'As the evidence records them (test).', era: null, location: null, approximateAge: null, clothing: null, physicalDescription: null, visualIdentity: { palette: [], silhouette: null, props: [] }, designDetails: [], rules: [], claimKeys: [] };
+      return { ...out, subjects: [subject] };
+    };
+    // Every shot the model returns asks for archival material: archival images, news footage, archival film, and the real person's sourced portrait by their documented likeness.
+    const defaults = s.ai.shots;
+    const asked = ['ARCHIVAL_IMAGE', 'NEWS_FOOTAGE', 'ARCHIVAL_VIDEO', 'PORTRAIT'] as const;
+    let n = 0;
+    s.ai.shots = (prompt): ShotsOutput => {
+      const out = defaults(prompt);
+      return {
+        ...out,
+        shots: out.shots.map((x) => {
+          const treatment = asked[n++ % asked.length]!;
+          const subjects = treatment === 'PORTRAIT' ? [{ subjectKey: 'CS01', role: 'PRIMARY' as const, action: '', interactions: [], likeness: 'DOCUMENTED_LIKENESS' as const, speaks: null }] : [];
+          return { ...x, treatment, method: 'ARCHIVAL_SOURCING' as const, subjects };
+        }),
+      };
+    };
+    const production = await s.storyboards.production(projectId);
+    await s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: production.revision, confirm: true }, 'editor');
+    await s.runner.drain();
+    expect(person).not.toBeNull();
+    expect(n).toBeGreaterThanOrEqual(asked.length);
+
+    const row = await db.storyboard.findFirstOrThrow({ where: { projectId } });
+    const content = StoryboardContent.parse(row.content);
+    expect(content.inputs.profile).toMatchObject({ mode: 'CHANNEL', effective: { archival: 'NEVER' } });
+    const shots = await db.shot.findMany({ where: { storyboardId: row.id }, include: { subjects: true } });
+    // No shot keeps archival material or archival sourcing: each is drawn instead.
+    expect(shots.filter((x) => x.productionMethod === 'ARCHIVAL_SOURCING' || x.treatment === 'ARCHIVAL_IMAGE' || x.treatment === 'ARCHIVAL_VIDEO' || x.treatment === 'NEWS_FOOTAGE')).toEqual([]);
+    expect(new Set(shots.map((x) => x.treatment))).toEqual(new Set(['GENERATED_STILL', 'CINEMATIC_RECONSTRUCTION', 'PORTRAIT']));
+    for (const x of shots) expect((x.assetRequirement as { sourcing?: string } | null)?.sourcing).not.toBe('SOURCE');
+    // The real person's portrait is drawn, as a figure that does not identify them, and never documented.
+    const portraits = shots.filter((x) => x.treatment === 'PORTRAIT');
+    expect(portraits.length).toBeGreaterThan(0);
+    for (const p of portraits) {
+      expect(p.productionMethod).toBe('GENERATIVE_IMAGE');
+      expect(p.infoClass).not.toBe('DOCUMENTED');
+      expect(p.subjects.map((x) => (x.detail as { likeness: string }).likeness)).toEqual(['PERIOD_GENERIC']);
+    }
+    const notes = content.normalization;
+    expect(notes.some((x) => /: ARCHIVAL_IMAGE is archival material, which the visual profile never uses; drawn instead as GENERATED_STILL$/.test(x))).toBe(true);
+    expect(notes.some((x) => /: NEWS_FOOTAGE is archival material, which the visual profile never uses; drawn instead as CINEMATIC_RECONSTRUCTION$/.test(x))).toBe(true);
+    expect(notes.some((x) => /: ARCHIVAL_VIDEO is archival material, which the visual profile never uses; drawn instead as CINEMATIC_RECONSTRUCTION$/.test(x))).toBe(true);
+    expect(notes.some((x) => /: archival sourcing is never used by the visual profile; the router chooses$/.test(x))).toBe(true);
+    expect(notes.some((x) => x.endsWith(`CS01 (${person!.name}) is drawn as a period-generic figure that does not identify them, never a documented likeness: the visual profile never uses archival material`))).toBe(true);
+    expect(notes.some((x) => /^SH\d+: a real person's portrait is drawn, never sourced: the visual profile never uses archival material$/.test(x))).toBe(true);
+    // No finding asks for a sourced likeness.
+    const qa = row.qa as { kind: string; detail: string }[];
+    expect(qa.filter((f) => f.kind === 'REAL_LIKENESS' || /sourced likeness/.test(f.detail))).toEqual([]);
   });
 });

@@ -377,7 +377,8 @@ function shotRules(shot: PlannedShot, p: PlannedStoryboard, facts: StoryboardFac
     else if (rule?.condition === 'DOCUMENTED_LIKENESS' && !(s.detail.likeness === 'DOCUMENTED_LIKENESS' && shot.method !== null && SOURCING_METHODS.includes(shot.method))) likeness.push(`a documented portrait of ${s.spec.name} is a sourced, documented likeness`);
     else if (rule?.condition === 'NON_IDENTIFYING' && s.detail.likeness === 'DOCUMENTED_LIKENESS') unidentified.push(s.spec.name);
   }
-  if (likeness.length) out.push(finding('REAL_LIKENESS', k, `${k}: ${likeness.join('; ')} — show a real person through a sourced likeness, a silhouette or a period-generic figure`));
+  const ways = facts.profile.effective.archival === 'NEVER' ? 'a silhouette or a period-generic figure (the visual profile never uses archival material, so never a sourced likeness)' : 'a sourced likeness, a silhouette or a period-generic figure';
+  if (likeness.length) out.push(finding('REAL_LIKENESS', k, `${k}: ${likeness.join('; ')} — show a real person through ${ways}`));
   // The matrix's non-identifying cells: there a real person appears unidentified, not even by a sourced likeness.
   if (unidentified.length) out.push(finding('REAL_LIKENESS', k, `${k}: a ${t.toLowerCase().replace(/_/g, ' ')} of ${cls!.toLowerCase()} material shows ${unidentified.join(', ')} only unidentified (a silhouette or a period-generic figure), not by a documented likeness`));
 

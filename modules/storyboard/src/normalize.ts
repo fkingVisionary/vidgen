@@ -15,7 +15,7 @@ import { isFictional, resolveDetail, resolveSubject } from './continuity.ts';
 import { droppedNote, emptyContent, nextKey, type DraftBeat, type DraftShot, type DraftSubject, type ShotContent, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { beatBases, blockFacts, claimAllowed, inheritedMustShow, narrativeClass } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
-import { excludedTreatment } from './route.ts';
+import { drawnInstead, excludedTreatment } from './route.ts';
 import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput } from './schemas.ts';
 import type { CutPoint, Spine } from './spine.ts';
 import { minDurationMs } from './timing.ts';
@@ -166,10 +166,20 @@ interface Built {
   silence: CutPoint | null;
 }
 
-/** One shot of the model resolved against the narration, the beat, the subjects and the evidence; null when it cannot be placed. */
+/**
+ * One shot of the model resolved against the narration, the beat, the
+ * subjects and the evidence; null when it cannot be placed. On a look that
+ * never uses archival material (archival NEVER) nothing archival is kept: an
+ * archival-only treatment is drawn instead (drawnInstead), archival sourcing
+ * asked for is left to the router, and a documented likeness (a sourced
+ * picture) becomes a period-generic figure that does not identify anyone.
+ */
 function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { from: CutPoint; to: CutPoint }, facts: StoryboardFacts, subjects: ReadonlyMap<string, DraftSubject>, notes: string[]): Built | null {
   const spine = facts.spine;
   const scope = facts.scope;
+  const never = facts.profile.effective.archival === 'NEVER';
+  const drawn = excludedTreatment(o.treatment, facts.profile.effective);
+  const treatment = drawn ? drawnInstead(o.treatment) : o.treatment;
   let from: CutPoint | undefined;
   let to: CutPoint | undefined;
   let silence: CutPoint | null = null;
@@ -196,8 +206,8 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
       return null;
     }
     const length = p.silence.endMs - p.silence.startMs;
-    if (length < minDurationMs(o.treatment)) {
-      notes.push(droppedNote(ref, 'the silence-only shot', `the silence at ${p.id} lasts ${length} ms, under the ${minDurationMs(o.treatment)} ms minimum`));
+    if (length < minDurationMs(treatment)) {
+      notes.push(droppedNote(ref, 'the silence-only shot', `the silence at ${p.id} lasts ${length} ms, under the ${minDurationMs(treatment)} ms minimum`));
       return null;
     }
     silence = p;
@@ -224,8 +234,15 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
   const visualTo = point(o.visualTo, 'tail-out to');
 
   let method = o.method;
-  if (method && !TREATMENT_METHODS[o.treatment].includes(method)) {
-    notes.push(`${ref}: ${method} cannot make ${o.treatment}; the router chooses`);
+  if (drawn) {
+    notes.push(`${ref}: ${o.treatment} is archival material, which the visual profile never uses; drawn instead as ${treatment}`);
+    if (method && !TREATMENT_METHODS[treatment].includes(method)) method = null;
+  }
+  if (method === 'ARCHIVAL_SOURCING' && never) {
+    notes.push(`${ref}: archival sourcing is never used by the visual profile; the router chooses`);
+    method = null;
+  } else if (method && !TREATMENT_METHODS[treatment].includes(method)) {
+    notes.push(`${ref}: ${method} cannot make ${treatment}; the router chooses`);
     method = null;
   }
   const knownClaim = (k: string, what: string) => {
@@ -281,7 +298,12 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
       notes.push(droppedNote(ref, `claim ${speaks.claimKey} of ${s.subjectKey}'s line`, 'it is not in the approved evidence'));
       speaks = { ...speaks, claimKey: null };
     }
-    const detail: ShotSubjectDetail = { role: s.role, action: s.action, interactions: s.interactions, likeness: s.likeness, speaks };
+    let likeness = s.likeness;
+    if (likeness === 'DOCUMENTED_LIKENESS' && never) {
+      notes.push(`${ref}: ${s.subjectKey} (${subjects.get(s.subjectKey)!.spec.name}) is drawn as a period-generic figure that does not identify them, never a documented likeness: the visual profile never uses archival material`);
+      likeness = 'PERIOD_GENERIC';
+    }
+    const detail: ShotSubjectDetail = { role: s.role, action: s.action, interactions: s.interactions, likeness, speaks };
     subjectList.push({ subjectKey: s.subjectKey, detail: resolveDetail(ref, detail, keys, notes) });
   }
   const inherited = blocks.flatMap((b) => inheritedMustShow(scope, b, sequenceOf(facts, b)));
@@ -330,7 +352,7 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
       cutIn: o.cutIn,
       cutOut: o.cutOut,
       cutOffsetMs: 0,
-      treatment: o.treatment,
+      treatment,
       method,
       proposedClass: o.infoClass,
       spec,
