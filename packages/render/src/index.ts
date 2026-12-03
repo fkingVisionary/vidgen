@@ -41,6 +41,7 @@ export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFram
 export {
   countFrames,
   frameCountArgs,
+  frameCountProblem,
   JOIN_FADE_SEC,
   needsReencode,
   normaliseSegment,
@@ -50,6 +51,7 @@ export {
   samplesForFrames,
   segmentClock,
   segmentTimeline,
+  soundAlignment,
   TARGET_STREAM,
   tsArgs,
   wavArgs,
@@ -57,9 +59,11 @@ export {
   type NormalisedSegment,
   type SegmentRole,
   type SegmentTiming,
+  type SoundAlignment,
   type VideoTarget,
   type WavOptions,
 } from './episode/normalise.ts';
+export { runEpisodeMediaSelfTest, SELF_TEST_CHECKS, type EpisodeMediaSelfTest, type SelfTestCheck } from './episode/selftest.ts';
 export {
   concatArgs,
   concatFiles,
