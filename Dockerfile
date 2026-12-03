@@ -83,7 +83,7 @@ COPY --from=build /app/brand/say-what/mascot/mascot_front.svg brand/say-what/mas
 COPY --from=build /app/brand/say-what/mascot/heads brand/say-what/mascot/heads
 COPY --from=build /app/brand/say-what/mascot/views brand/say-what/mascot/views
 COPY --from=build /app/brand/say-what/mascot/poses brand/say-what/mascot/poses
-COPY --from=build /app/brand/say-what/mascot/mouths brand/say-what/mascot/mouths
+COPY --from=build /app/brand/say-what/mascot/mouths/*.svg brand/say-what/mascot/mouths/
 COPY --from=build /app/brand/say-what/logo/*.svg brand/say-what/logo/
 COPY --from=build /app/brand/say-what/logo/outlined brand/say-what/logo/outlined
 # Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
