@@ -89,7 +89,9 @@ within the approved budget (PRODUCTION_READINESS).
 - Under way: A2 (the frame project path), B4 (the episode script writer)
   and the Stage 3 seed (the channel, its voice, brand assets and presenter
   in the database).
-- The presenter's talking mouths are drawn and await the owner's OK.
+- The presenter's talking mouths are approved (SW-014): skeptical closes to a
+  short flat line, and the mouth talks with restraint, following the
+  narration's timings when it has them.
 
 **Not verified live:** nothing built after the storyboard preview of
 2026-10-08 has a live provider run recorded here (see *NOT YET VERIFIED LIVE*

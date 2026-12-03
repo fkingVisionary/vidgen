@@ -70,10 +70,18 @@ There are 18 files, `<expression>_<state>.svg`. Each is a small standalone SVG 1
     new open shapes use `mouth-<expression>-<state>-clip`, `-cavity` and `-rim`. The new closed lines use
     `mouth-line`.
 
-**Choosing a state** is the rig's decision. The review sheet uses a made-up mapping of per-frame loudness
-(0 to 1): closed below 0.20, half below 0.55, open from 0.55. Two further suggestions: hold a state for
-at least two frames so the mouth does not flicker, and show the rest state while there is no narration.
-For default, excited and shocked, the rest state is the open mouth of the approved art.
+**Choosing a state** is the rig's decision (`packages/render/src/mouth.ts`, SW-014):
+
+- Rest wherever the narration is silent: the face exactly as approved. For default, excited and shocked
+  that is the open mouth of the approved art; neutral and skeptical have none.
+- While it speaks, half is the common state. Open comes only on clear peaks (a syllable as loud as the
+  loudest tenth of the speech; with character timings, a or o one step sooner), for at most 200 ms.
+- The mouth closes briefly between words, at pauses, and on m, b and p when the narration's character
+  timings show them. It also closes for 100 ms before the first word and after the last.
+- Every state holds at least three frames (100 ms). After 0.8 s of silence the face is at rest again.
+
+The review sheet's talking strip is only a montage of the states: it maps a made-up loudness sequence
+frame by frame (closed below 0.20, half below 0.55, open from 0.55), without the rig's holds.
 
 ## Geometry and style
 
