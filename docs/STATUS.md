@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-03, at HEAD `ad93ccd`, after Stages 2A and 2B were merged.
+Last updated: 2026-12-03, at HEAD `485509c`, after Stages 2A and 2B and Stage 4's A1, B1, B2 and B3 were merged.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -15,12 +15,14 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 ## Where things stand (2026-12-03, evening UTC)
 
-**Health at `ad93ccd`.** Run by hand; there is no CI and no lint.
+**Health at `485509c`.** Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
-- 2283 unit tests pass, in 140 files.
-- 376 integration tests pass, in 55 files (local Postgres 16, about 560 s).
+- 2537 unit tests pass, in 151 files.
+- 417 integration tests pass, in 60 files, with one skipped (the
+  large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
+  about 600 s.
 - The dashboard builds, with the usual chunk-size warning.
-- The schema has 65 tables, 61 enums and 32 migrations.
+- The schema has 71 tables, 69 enums and 34 migrations.
 
 **Stages 2A and 2B are done: every stage reads the channel's profile.**
 A channel's guide is versioned, and a project pins the version it was made
@@ -73,21 +75,32 @@ within the approved budget (PRODUCTION_READINESS).
   - the channel profile as a test fixture (`test/fixtures/say-what-profile.ts`).
 - Not committed yet: the channel itself in the database, which is the
   Stage 3 seed.
-- Stage 4 is being built in parallel worktrees:
-  - B1 and B2 (FFmpeg primitives and streamed storage) have been built and
-    reviewed, and their fixes are under way;
-  - A1 (the episode schema and contracts) has started;
-  - the presenter's talking mouth shapes are being drawn as new files next
-    to the approved set.
+- Stage 4 is being built in parallel worktrees. Merged:
+  - B1 and B2: the FFmpeg primitives that join story segments (sample-exact
+    sound, loudness mastering, black, freeze and silence detection, contact
+    sheets, SRT and VTT captions) and streamed storage. The episode media
+    self-test runs on every deploy and passed on production's FFmpeg 5.1.9;
+    the streamed storage probe passed on the production bucket.
+  - B3: the presenter, drawn only from the vector files and animated by a
+    rig (nods, antenna sway, breathing, face swaps, the talking mouth, pose
+    dissolves), with the clip template, the lower third and the logo sting.
+  - A1: the episode schema (two additive migrations), the contracts, and
+    `EPISODES_ENABLED`, off by default.
+- Under way: A2 (the frame project path), B4 (the episode script writer)
+  and the Stage 3 seed (the channel, its voice, brand assets and presenter
+  in the database).
+- The presenter's talking mouths are drawn and await the owner's OK.
 
 **Not verified live:** nothing built after the storyboard preview of
-2026-10-08 has a live run recorded here (see *NOT YET VERIFIED LIVE* below).
+2026-10-08 has a live provider run recorded here (see *NOT YET VERIFIED LIVE*
+below). The exceptions use no paid provider: the episode media self-test and
+the streamed storage probe, which run on production at every deploy.
 
 **Milestones, newest first** (details in the table below and in `git log`):
 
 | Date | Milestone |
 |---|---|
-| 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design |
+| 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
 | 2026-11-30 | The Animation Engine (cut-out cartoon render, cast and music libraries, quality system); the Judge and the L1 autopilot; channel script styles |
 | 2026-10-07 to 10-10 | Storyboard Engine V1, with a live preview of Tulip's opening |
