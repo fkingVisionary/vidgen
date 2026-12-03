@@ -35,9 +35,9 @@ export interface RunwareOptions {
   apiKey?: string;
   /** Default model (FLUX.2 [klein] 4B). */
   model?: string;
-  /** Inference steps (klein is distilled for 4). */
+  /** Inference steps for every model (unset: each priced model's own, else 4). */
   steps?: number;
-  /** Classifier-free guidance. Above 1 a negative prompt is sent; at 1 (klein's default) it would do nothing. */
+  /** Classifier-free guidance for every model (unset: each priced model's own, else 1). Above 1 a negative prompt is sent; at 1 it would do nothing. */
   cfgScale?: number;
   baseUrl?: string;
   timeoutMs?: number;
@@ -48,9 +48,15 @@ export interface RunwareOptions {
 export const RUNWARE_DEFAULT_MODEL = 'runware:400@4';
 const PRICING_SOURCE = 'runware.ai/docs/models/bfl-flux-2-klein-4b.md (checked 2026-11-29; LIST_PRICE)';
 
-/** List prices per image at 1024² and 2048² (interpolated by megapixels between them). */
-export const RUNWARE_PRICES: Record<string, { usdAt1024: number; usdAt2048: number; source: string; confidence: 'LIST_PRICE' }> = {
-  [RUNWARE_DEFAULT_MODEL]: { usdAt1024: 0.0011, usdAt2048: 0.0033, source: PRICING_SOURCE, confidence: 'LIST_PRICE' },
+/**
+ * The models with a list price: per image at 1024² and 2048² (interpolated by
+ * megapixels between them), and the inference steps and guidance each model
+ * is run at (a model is only usable once it has its row: an image without a
+ * price is never bought, and a model run at another model's steps paints
+ * badly).
+ */
+export const RUNWARE_PRICES: Record<string, { usdAt1024: number; usdAt2048: number; source: string; confidence: 'LIST_PRICE'; steps: number; cfgScale: number }> = {
+  [RUNWARE_DEFAULT_MODEL]: { usdAt1024: 0.0011, usdAt2048: 0.0033, source: PRICING_SOURCE, confidence: 'LIST_PRICE', steps: 4, cfgScale: 1 },
 };
 
 const MP_1024 = (1024 * 1024) / 1e6;
@@ -88,8 +94,6 @@ export class RunwareImageProvider implements ImageProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
-  private readonly steps: number;
-  private readonly cfgScale: number;
 
   constructor(private readonly opts: RunwareOptions) {
     if (!opts.apiKey) throw new ProviderError('runware', 'RUNWARE_API_KEY is not set', false);
@@ -100,8 +104,12 @@ export class RunwareImageProvider implements ImageProvider {
     this.fetchImpl = opts.fetch ?? globalThis.fetch;
     this.baseUrl = opts.baseUrl ?? 'https://api.runware.ai/v1';
     this.timeoutMs = opts.timeoutMs ?? 120_000;
-    this.steps = opts.steps ?? 4;
-    this.cfgScale = opts.cfgScale ?? 1;
+  }
+
+  /** The steps and guidance a model is run at: the configured ones, else the model's own (its price row), else 4 and 1. */
+  tuningOf(model: string): { steps: number; cfgScale: number } {
+    const row = RUNWARE_PRICES[model];
+    return { steps: this.opts.steps ?? row?.steps ?? 4, cfgScale: this.opts.cfgScale ?? row?.cfgScale ?? 1 };
   }
 
   estimateCostUsd(req: { width: number; height: number; model?: string }): ImageCostEstimate {
@@ -129,6 +137,7 @@ export class RunwareImageProvider implements ImageProvider {
     if (refs.length > MAX_REFERENCES) throw new ProviderError('runware', `${refs.length} reference images: at most ${MAX_REFERENCES}; not sent`, false);
 
     const notes: string[] = [];
+    const { steps, cfgScale } = this.tuningOf(model);
     const taskUUID = randomUUID();
     const task: Record<string, unknown> = {
       taskType: 'imageInference',
@@ -137,16 +146,16 @@ export class RunwareImageProvider implements ImageProvider {
       positivePrompt: req.prompt,
       width: req.width,
       height: req.height,
-      steps: this.steps,
+      steps,
       seed: req.seed,
       outputType: 'URL',
       outputFormat: 'PNG',
       includeCost: true,
       numberResults: 1,
     };
-    if (this.cfgScale > 1) task.CFGScale = this.cfgScale;
+    if (cfgScale > 1) task.CFGScale = cfgScale;
     if (req.negativePrompt?.trim()) {
-      if (this.cfgScale > 1) task.negativePrompt = req.negativePrompt;
+      if (cfgScale > 1) task.negativePrompt = req.negativePrompt;
       else notes.push(`negative prompt not sent: ${model} runs at CFG 1, where a negative prompt has no effect`);
     }
     if (refs.length) task.inputs = { referenceImages: refs.map(referenceInput) };

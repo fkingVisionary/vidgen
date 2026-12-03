@@ -3,7 +3,7 @@ import { runImageContract } from '../contract/index.ts';
 import { ImageRefusedError } from '../image.ts';
 import { mockPainting } from '../mock/image.ts';
 import { ProviderError } from '../types.ts';
-import { RUNWARE_DEFAULT_MODEL, RunwareImageProvider, runwarePriceUsd } from './runware.ts';
+import { RUNWARE_DEFAULT_MODEL, RUNWARE_PRICES, RunwareImageProvider, runwarePriceUsd } from './runware.ts';
 
 /**
  * The Runware adapter against a fake endpoint and a fake CDN: no key, no
@@ -88,6 +88,28 @@ describe('RunwareImageProvider request', () => {
     await f.provider({ cfgScale: 3.5, model: 'runware:101@1' }).generate({ ...req, negativePrompt: 'text', referenceImages: [png, 'https://example.org/ref.png'] });
     const task = (f.sent[0]!.body as Record<string, unknown>[])[0]!;
     expect(task).toMatchObject({ model: 'runware:101@1', CFGScale: 3.5, negativePrompt: 'text', inputs: { referenceImages: [expect.stringMatching(/^data:image\/png;base64,iVBOR/), 'https://example.org/ref.png'] } });
+  });
+
+  it("runs each priced model at its own steps and guidance (its price row), whichever model the request names", async () => {
+    const f = fake();
+    // A second priced model, for this test only.
+    RUNWARE_PRICES['test:2@1'] = { ...RUNWARE_PRICES[RUNWARE_DEFAULT_MODEL]!, steps: 28, cfgScale: 3.5 };
+    try {
+      await f.provider().generate({ ...req, model: 'test:2@1', negativePrompt: 'text' });
+      await f.provider().generate({ ...req, negativePrompt: 'text' });
+      expect(f.provider().tuningOf('test:2@1')).toEqual({ steps: 28, cfgScale: 3.5 });
+      // Configured steps and guidance still win for every model.
+      expect(f.provider({ steps: 8, cfgScale: 2 }).tuningOf('test:2@1')).toEqual({ steps: 8, cfgScale: 2 });
+    } finally {
+      delete RUNWARE_PRICES['test:2@1'];
+    }
+    const [own, byDefault] = f.sent.filter((s) => s.method === 'POST').map((s) => (s.body as Record<string, unknown>[])[0]!);
+    expect(own).toMatchObject({ model: 'test:2@1', steps: 28, CFGScale: 3.5, negativePrompt: 'text' });
+    expect(byDefault).toMatchObject({ model: RUNWARE_DEFAULT_MODEL, steps: 4 });
+    expect(byDefault).not.toHaveProperty('CFGScale');
+    expect(byDefault).not.toHaveProperty('negativePrompt');
+    // A model without a row: the configured steps and guidance, else 4 and 1.
+    expect(f.provider().tuningOf('other:1@1')).toEqual({ steps: 4, cfgScale: 1 });
   });
 
   it('refuses what Runware would reject before sending anything', async () => {

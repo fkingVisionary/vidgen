@@ -2,6 +2,8 @@ import { ChannelConfigError, pinProjectGuide, resolveChannelConfig } from '@doce
 import {
   AddGuideRuleInput,
   AddReviewNoteInput,
+  CAST_SET_PAINT_SIZE,
+  CAST_SPRITE_SIZE,
   ChannelStyleGuideContent,
   CreateChannelInput,
   ScriptStyleKeySchema,
@@ -16,6 +18,7 @@ import {
 } from '@docengine/core';
 import type { Channel, ChannelStyleGuide, Database, Prisma, ReviewNote, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import type { ImageProvider } from '@docengine/providers';
 import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
 
 /**
@@ -248,12 +251,22 @@ export interface ProfileSet {
  * library, of a type its role allows; the visual profile family one the
  * storyboard library has and has not archived; the presenter a character of
  * the channel's cast library (one not drawn yet is reported as pending, a
- * rejected one is refused). Projects keep the version they are pinned to.
+ * rejected one is refused); the image model one the image provider has a
+ * price for, when the provider is given and real (a picture without a price
+ * could not be kept under a render's ceiling; the render's estimate checks
+ * it again, against the provider of the day). Projects keep the version they
+ * are pinned to.
  */
-export async function setChannelProfile(db: Db, channelRef: string, input: SetChannelProfileInput, actor: string): Promise<ProfileSet> {
+export async function setChannelProfile(db: Db, channelRef: string, input: SetChannelProfileInput, actor: string, opts: { image?: Pick<ImageProvider, 'info' | 'estimateCostUsd'> } = {}): Promise<ProfileSet> {
   const { profile } = SetChannelProfileInput.parse(input);
   const channel = await findChannel(db, channelRef);
   const pending: string[] = [];
+  const model = profile.production.imageModel;
+  const image = opts.image;
+  if (model && image && !image.info.mock && [CAST_SPRITE_SIZE, CAST_SET_PAINT_SIZE].some((size) => image.estimateCostUsd({ ...size, model }).usd === null)) {
+    const priced = [...new Set(image.info.rates.filter((r) => r.unit === 'IMAGES' && r.model).map((r) => r.model!))];
+    throw new ConflictError(`The image model "${model}" has no price with the ${image.info.name} image provider${priced.length ? ` (priced: ${priced.join(', ')})` : ''}: the channel's renders could not keep their ceiling. Name a priced model, or none (the provider's default)`);
+  }
   for (const a of profile.brand.assets) {
     if (!a.assetId) continue;
     const asset = await db.mediaAsset.findUnique({ where: { id: a.assetId }, select: { channelId: true, mimeType: true } });

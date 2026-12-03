@@ -25,7 +25,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -143,6 +143,13 @@ export const narrationArgs = (src: string, out: string, offsetMs: number, durati
 
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
+/**
+ * Whether a paid call estimated at `usd` still fits under the render's
+ * ceiling, given what it has spent. A call without a price (null) never
+ * fits: its spend could not be bounded (a MOCK call is priced at $0).
+ */
+export const withinCeiling = (spentUsd: number, usd: number | null, maxUsd: number): boolean => usd !== null && spentUsd + usd <= maxUsd + 1e-9;
+
 class RenderRun {
   private steps!: StepCheckpoint<string>;
   private readonly stepsMs: Record<string, number> = {};
@@ -192,11 +199,11 @@ class RenderRun {
     return { total: roundUsd(total), ai: roundUsd(by('AI')), image: roundUsd(by('IMAGE')) };
   }
 
-  /** Whether a paid call estimated at `usd` still fits under the ceiling. */
+  /** Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). */
   private async fits(usd: number | null): Promise<boolean> {
     this.ctx.signal.throwIfAborted();
     const { total } = await this.spent();
-    return total + (usd ?? 0) <= this.input.maxCostUsd + 1e-9;
+    return withinCeiling(total, usd, this.input.maxCostUsd);
   }
 
   private async work(): Promise<Record<string, unknown>> {
@@ -652,7 +659,7 @@ class RenderRun {
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
       const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, ART_DIRECTION_MAX_TOKENS, cfg.model ?? cfg.priceModel);
-      if (!(await this.fits(estimate))) return { output: null, note: `the art director call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the ceiling: the cast plan is derived` };
+      if (!(await this.fits(estimate))) return { output: null, note: estimate === null ? 'the art director call has no price (the AI provider lists none for its model): the cast plan is derived' : `the art director call (≈ $${estimate.toFixed(3)}) would pass the ceiling: the cast plan is derived` };
       await ctx.progress('Art direction: designing the cast of this video (a model call)', { step: 'direct' });
       const images = [
         ...(this.anchors.character ? [{ mimeType: 'image/png' as const, data: await forVision(this.anchors.character.bytes), label: 'CHARACTER STYLE ANCHOR' }] : []),
@@ -700,7 +707,7 @@ class RenderRun {
       called = true;
       const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length), cfg.model ?? cfg.priceModel);
       if (!(await this.fits(estimate))) {
-        return { output: null, model: null, note: `section ${section}: the choreographer call (≈ $${(estimate ?? 0).toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
+        return { output: null, model: null, note: estimate === null ? `section ${section}: the choreographer call has no price (the AI provider lists none for its model): simply staged` : `section ${section}: the choreographer call (≈ $${estimate.toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
       await ctx.progress(`${step ? 'Re-staging' : 'Choreographing'} section ${section}: ${shots.length} shot(s) (a model call)`, { step: stepName });
       // An answer that does not match the schema is asked for again once with the validation errors; a second
@@ -797,7 +804,7 @@ class RenderRun {
           }
           return r.item;
         } catch (err) {
-          if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError) {
+          if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
             miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
             return null;
           }
@@ -970,7 +977,7 @@ class RenderRun {
       }
       return false;
     } catch (err) {
-      if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof ProviderError) return null;
+      if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;
       throw err;
     }
   }

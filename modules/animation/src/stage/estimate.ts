@@ -1,5 +1,5 @@
 import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, roundUsd, type Rate } from '@docengine/core';
-import type { ProviderSet } from '@docengine/providers';
+import type { ImageProvider, ProviderSet } from '@docengine/providers';
 import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
@@ -65,6 +65,23 @@ export function expectedNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects' | 
 }
 
 /**
+ * Why the image model a guide version's cast is drawn with cannot be priced
+ * by the image provider (null: it can; a MOCK provider prices everything at
+ * $0). The channel's model (its profile's production.imageModel), else the
+ * provider's default, is named.
+ */
+export function unpricedImageModel(guide: Pick<RenderInputs['guide'], 'content'>, image: Pick<ImageProvider, 'info' | 'defaults' | 'estimateCostUsd'>): string | null {
+  if (image.info.mock) return null;
+  const own = imageModelOf(guide);
+  const model = own ?? image.defaults.model;
+  const unpriced = [CAST_SPRITE_SIZE, CAST_SET_PAINT_SIZE].some((size) => image.estimateCostUsd({ ...size, model }).usd === null);
+  if (!unpriced) return null;
+  const priced = [...new Set(image.info.rates.filter((r) => r.unit === 'IMAGES' && r.model).map((r) => r.model!))];
+  const whose = own ? `the channel's image model "${model}" (its profile's production.imageModel)` : `the image provider's default model "${model}"`;
+  return `The render cannot be priced: ${whose} has no price with the ${image.info.name} image provider${priced.length ? ` (priced: ${priced.join(', ')})` : ''}, and a render whose picture spend cannot be bounded is not started`;
+}
+
+/**
  * Revision 2 adds, all priced the same way: the art director's call, one
  * vision QA call per expected new picture (regenerations are paid from the
  * ceiling's headroom), the contact-sheet review, the look judge's batches
@@ -97,11 +114,13 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   add(dearestChoreography);
   const sets = needs.filter((n) => n.kind === 'set').length;
   const sprites = needs.length - sets;
-  // Priced at the channel's image model when its profile names one (else the provider's default).
+  // Priced at the channel's image model when its profile names one (else the provider's default). A model without a
+  // price leaves the render unpriced whatever the expected image count: the choreographer may still ask for pictures,
+  // and a picture without a price could not be kept under the ceiling.
   const model = imageModelOf(inputs.guide);
   const sprite = providers.image.estimateCostUsd({ ...CAST_SPRITE_SIZE, ...(model ? { model } : {}) }).usd;
   const set = providers.image.estimateCostUsd({ ...CAST_SET_PAINT_SIZE, ...(model ? { model } : {}) }).usd;
-  const imagesUsd = sprite === null || set === null ? (needs.length ? null : 0) : roundUsd(sprite * sprites + set * sets);
+  const imagesUsd = sprite === null || set === null ? null : roundUsd(sprite * sprites + set * sets);
   return {
     stageShots: staged.length,
     mappedShots: inputs.shots.length - staged.length,

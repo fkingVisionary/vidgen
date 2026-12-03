@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { CastLibrary, CastPresenterError } from './cast/service.ts';
+import { CastLibrary, CastPresenterError, CastUnpricedError } from './cast/service.ts';
 import { CastRejectedError } from './cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES, seedAnimationLibrary } from './channel/seed.ts';
 import { addGuideRule, addReviewNote, convertNoteToRule, dismissReviewNote, getEffectiveGuide, listReviewNotes, projectGuide, setProjectChannel, type EffectiveGuide } from './channel/service.ts';
@@ -399,5 +399,52 @@ describe("the channel's presenter in the cast library", () => {
 
     expect((await cast.ensureCharacter(PIETER)).created).toBe(true);
     expect(requests).toHaveLength(painted + 1);
+  });
+});
+
+/**
+ * The channel's image model (its profile's production.imageModel) is the
+ * model every picture is asked for. A real image provider that has no price
+ * for it paints nothing: a call without a price could pass any ceiling
+ * unseen (the ledger would book it at $0). MOCK pictures are unchanged.
+ */
+describe("the channel's image model in the cast library", () => {
+  it('asks every picture of the model; a real provider without a price for it is never called', async () => {
+    const { channelId } = await seedAnimationLibrary(db);
+    const he = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    const withModel = (imageModel: string | null): EffectiveGuide => ({ ...he, content: { ...he.content, profile: ChannelProfile.parse({ ...he.content.profile, production: { ...he.content.profile.production, imageModel } }) } });
+
+    // MOCK pictures: the request names the channel's model, priced at $0 as before.
+    const { set, requests } = providers();
+    const asked: (number | null)[] = [];
+    const lib = await CastLibrary.forChannel({ db, providers: set, guide: withModel('channel-image-model'), budget: async (_slot, usd) => (asked.push(usd), true) }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const made = await lib.ensureCharacter(PIETER);
+    expect(made.created).toBe(true);
+    expect(requests.map((r) => r.model)).toEqual(['channel-image-model']);
+    expect(asked).toEqual([0]);
+
+    // A real image provider with a price for its default model only.
+    let painted = 0;
+    const real = {
+      ...set.image,
+      info: { kind: 'IMAGE' as const, name: 'priced-image', mock: false, rates: [{ provider: 'priced-image', model: 'priced-model', unit: 'IMAGES' as const, usdPerUnit: 0.004 }] },
+      defaults: { model: 'priced-model' },
+      estimateCostUsd: (r: { width: number; height: number; model?: string }) => ((r.model ?? 'priced-model') === 'priced-model' ? { usd: 0.003, source: 'test price' } : { usd: null, source: 'no price (test)' }),
+      generate: async () => {
+        painted++;
+        throw new Error('never called in this test');
+      },
+    };
+    const calls = await db.providerCall.count({ where: { kind: 'IMAGE' } });
+    const unpriced = await CastLibrary.forChannel({ db, providers: { ...set, image: real }, guide: withModel('unpriced-model'), budget: async () => true }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const other = { ...PIETER, key: 'jan', name: 'Jan Steen' };
+    await expect(unpriced.ensureCharacter(other)).rejects.toBeInstanceOf(CastUnpricedError);
+    await expect(unpriced.ensureCharacter(other)).rejects.toThrow(/the image model "unpriced-model" has no price \(no price \(test\)\)/);
+    // Outside a job too (no budget hook): fail closed.
+    const bare = await CastLibrary.forChannel({ db, providers: { ...set, image: real }, guide: withModel('unpriced-model') }, HISTORY_ECONOMICS_CHANNEL.slug);
+    await expect(bare.ensureCharacter(other)).rejects.toBeInstanceOf(CastUnpricedError);
+    expect(painted).toBe(0);
+    expect(await db.providerCall.count({ where: { kind: 'IMAGE' } })).toBe(calls);
+    expect(await db.castCharacter.count({ where: { channelId, key: 'jan' } })).toBe(0);
   });
 });

@@ -56,7 +56,9 @@ export const imageModelOf = (guide: Pick<EffectiveGuide, 'content'>): string | n
  * version (new anchors or rules), or when forced (the contact-sheet review).
  *
  * Every paid call goes through the provider_calls ledger and, inside a job,
- * the budget hook first (the render's ceiling).
+ * the budget hook first (the render's ceiling). A real image call whose
+ * model has no price is never made (CastUnpricedError): its spend could not
+ * be kept under any ceiling, and the ledger would book it at $0.
  *
  * The channel's presenter (by its key, its name or an alias) is never
  * painted here, nor any pose of it: it is drawn only from its own master
@@ -109,6 +111,14 @@ export class CastPresenterError extends Error {
   constructor(what: string) {
     super(`${what} refused: ${PRESENTER_NEVER_PAINTED}`);
     this.name = 'CastPresenterError';
+  }
+}
+
+/** The image model has no price with the (real) image provider: the call was not made. */
+export class CastUnpricedError extends Error {
+  constructor(what: string, model: string, source: string) {
+    super(`${what}: the image model "${model}" has no price (${source}), so nothing is painted with it: a spend that cannot be bounded is never made`);
+    this.name = 'CastUnpricedError';
   }
 }
 
@@ -407,7 +417,11 @@ export class CastLibrary {
     const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
     for (let n = 0; n <= CAST_QA_MAX_REGENERATIONS; n++) {
       const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
-      const usd = this.deps.providers.image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) }).usd;
+      const { image } = this.deps.providers;
+      const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) });
+      // Fail closed: a real call without a price would pass any ceiling unseen (MOCK pictures cost nothing).
+      if (price.usd === null && !image.info.mock) throw new CastUnpricedError(a.item, a.model ?? image.defaults.model, price.source);
+      const usd = price.usd;
       if (this.deps.budget && !(await this.deps.budget('image', usd))) {
         if (last) break; // keep what was painted: judged below as it stands
         throw new CastBudgetError(a.item);

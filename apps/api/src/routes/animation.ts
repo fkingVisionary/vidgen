@@ -247,7 +247,7 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const { ref } = ChannelParams.parse(req.params);
     const input = SetChannelProfileInput.parse(req.body ?? {});
     const actor = actorOf(req);
-    const r = await setChannelProfile(c.db, ref, input, actor);
+    const r = await setChannelProfile(c.db, ref, input, actor, { image: c.providers.image });
     req.log.info({ actor, channelId: r.guide.channelId, guideVersion: r.guide.version, changed: r.changed, pending: r.pending.length }, 'channel profile set');
     return r;
   });

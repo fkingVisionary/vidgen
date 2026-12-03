@@ -3,9 +3,9 @@ import { ALL_MOCK, ANTHROPIC_RATES, createProviders } from '@docengine/providers
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
-import { aiCallUsd, estimateRender, expectedNeeds } from './estimate.ts';
+import { aiCallUsd, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
 import type { RenderInputs } from './inputs.ts';
-import { narrationArgs } from './job.ts';
+import { narrationArgs, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
@@ -618,5 +618,57 @@ describe("the channel's presenter in the story scenes, by any name", () => {
     // What the render's prompts and checks see of the library: everything but the presenter.
     expect(storyCast(lib, v).characters.map((c) => c.key)).toEqual(cast.characters.map((c) => c.key));
     expect(storyCast(cast, visualPolicy(guide.profile))).toBe(cast);
+  });
+});
+
+/**
+ * A picture without a price could pass any ceiling unseen: a render never
+ * counts an unpriced call as $0, and its estimate refuses a channel whose
+ * image model the (real) image provider cannot price, whatever the expected
+ * image count. MOCK pictures cost $0, as before.
+ */
+describe("the channel's image model and the render's ceiling", () => {
+  /** A real image provider with a price for its default model only. */
+  const pricedImage = {
+    info: { kind: 'IMAGE' as const, name: 'priced-image', mock: false, rates: [{ provider: 'priced-image', model: 'priced-model', unit: 'IMAGES' as const, usdPerUnit: 0.004 }] },
+    defaults: { model: 'priced-model' },
+    estimateCostUsd: (r: { width: number; height: number; model?: string }) => ((r.model ?? 'priced-model') === 'priced-model' ? { usd: 0.003, source: 'test price' } : { usd: null, source: 'no price (test)' }),
+  };
+  const withModel = (imageModel: string | null) => ({ ...guide, profile: ChannelProfile.parse({ ...guide.profile, production: { ...guide.profile.production, imageModel } }) });
+  const inputsFor = (content: typeof guide, c: CastIndex) => ({ shots: [shot({ subjects: [{ subjectKey: 'CS01', detail: detail() }] })], subjects: [PIETER, CATS], words, cast: c, guide: { channelId: 'channel', channelSlug: 'he', guideId: 'guide', version: 1, content }, storyboard: null, sourced: new Map(), notes: [] }) as unknown as RenderInputs;
+  const fakeAi = { ai: { info: { kind: 'AI' as const, name: 'fake-ai', mock: false, rates: [{ provider: 'fake-ai', unit: 'INPUT_TOKENS' as const, usdPerUnit: 1e-6 }, { provider: 'fake-ai', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: 5e-6 }] } } };
+  const providersWith = (image: typeof pricedImage) => ({ ...fakeAi, image }) as unknown as Parameters<typeof estimateRender>[1];
+  // Everything the shot needs is in the library: no new picture is expected.
+  const full: CastIndex = { ...cast, sets: [...cast.sets, { key: setNeedOf(shot(), null).key, name: 'Tavern', description: 'a tavern' }] };
+
+  it('never counts a call without a price as $0', () => {
+    expect(withinCeiling(1, null, 5)).toBe(false);
+    expect(withinCeiling(0, null, 5)).toBe(false);
+    expect(withinCeiling(1, 0, 5)).toBe(true);
+    expect(withinCeiling(4.5, 0.5, 5)).toBe(true);
+    expect(withinCeiling(4.5, 0.51, 5)).toBe(false);
+  });
+
+  it("refuses to estimate a render whose channel's image model has no price, even with every picture in the library", () => {
+    const priced = estimateRender(inputsFor(withModel(null), full), providersWith(pricedImage), 'Test');
+    expect(priced.newImages).toBe(0);
+    expect(priced.imagesUsd).toBe(0);
+    expect(priced.totalUsd).not.toBeNull();
+    const own = withModel('unpriced-model');
+    const unpriced = estimateRender(inputsFor(own, full), providersWith(pricedImage), 'Test');
+    expect(unpriced.newImages).toBe(0);
+    expect(unpriced.imagesUsd).toBeNull();
+    expect(unpriced.totalUsd).toBeNull();
+    // The reason names the model, the provider and what it can price.
+    expect(unpricedImageModel({ content: own }, pricedImage)).toBe(
+      "The render cannot be priced: the channel's image model \"unpriced-model\" (its profile's production.imageModel) has no price with the priced-image image provider (priced: priced-model), and a render whose picture spend cannot be bounded is not started",
+    );
+    expect(unpricedImageModel({ content: withModel(null) }, pricedImage)).toBeNull();
+    expect(unpricedImageModel({ content: withModel('priced-model') }, pricedImage)).toBeNull();
+    expect(unpricedImageModel({ content: withModel(null) }, { ...pricedImage, defaults: { model: 'other-default' } })).toMatch(/^The render cannot be priced: the image provider's default model "other-default" has no price/);
+    // MOCK pictures cost $0 whatever the model: nothing changes.
+    const mock = createProviders(ALL_MOCK);
+    expect(unpricedImageModel({ content: own }, mock.image)).toBeNull();
+    expect(estimateRender(inputsFor(own, full), mock, 'Test')).toMatchObject({ imagesUsd: 0, totalUsd: 0 });
   });
 });
