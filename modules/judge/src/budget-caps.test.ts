@@ -1,6 +1,6 @@
 import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, type AnimationEstimateView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ANIMATION_CAP_NAMES, VIDEO_CAP_NAMES, budgetCheck, capsFor, renderMaxCostUsd, withRenderCap } from './budget.ts';
+import { ANIMATION_CAP_NAMES, PAY_OFF_CHECK_ESTIMATE_USD, STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, packagingEstimateUsd, renderMaxCostUsd, withRenderCap } from './budget.ts';
 
 /**
  * Per-channel caps (Stage 2B): a channel's profile may set a lower cap per
@@ -74,5 +74,15 @@ describe('renderMaxCostUsd', () => {
     expect(renderMaxCostUsd(0.555, 0.555)).toBe(0.555);
     expect(renderMaxCostUsd(0.004, 0)).toBe(0);
     expect(renderMaxCostUsd(0.004, 0.003)).toBe(0.003);
+  });
+});
+
+describe('packagingEstimateUsd', () => {
+  it('counts the packaging call, and the pays-off check as a second call for a channel with honest titles', () => {
+    expect(packagingEstimateUsd(HISTORY_ECONOMICS_PROFILE.publishing)).toBe(STEP_ESTIMATES_USD.PACKAGE);
+    expect(packagingEstimateUsd({ honestTitles: false })).toBe(STEP_ESTIMATES_USD.PACKAGE);
+    expect(packagingEstimateUsd({ honestTitles: true })).toBe(STEP_ESTIMATES_USD.PACKAGE + PAY_OFF_CHECK_ESTIMATE_USD);
+    expect(budgetCheck(0.6, packagingEstimateUsd({ honestTitles: false }), 1, 'packaging').ok).toBe(true);
+    expect(budgetCheck(0.6, packagingEstimateUsd({ honestTitles: true }), 1, 'packaging').ok).toBe(false);
   });
 });

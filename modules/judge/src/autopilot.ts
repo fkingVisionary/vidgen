@@ -18,8 +18,8 @@ import { DomainError, EVENT, silentLogger, type Logger, type ProjectService } fr
 import type { StoryboardService } from '@docengine/storyboard';
 import { familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
-import { ChannelConfigError } from '@docengine/channel';
-import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type PaidStep, type ProjectCaps } from './budget.ts';
+import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
+import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, packagingEstimateUsd, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { JudgeUnavailableError, type Judge } from './judge.ts';
 
 /**
@@ -98,7 +98,7 @@ export const effectiveLevel = (level: AutonomyLevel): 'L0' | 'L1' => (level === 
 const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD' };
 
 /** The step a send-back pays for. */
-const REVISION_STEP: Readonly<Record<JudgeGate, Exclude<PaidStep, 'JUDGE'> | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
+const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
 
@@ -416,7 +416,7 @@ export class Autopilot {
 
   // ── Starting the next stage ───────────────────────────────────────────────
 
-  private async start(ctx: Ctx, step: Exclude<PaidStep, 'JUDGE'>, estimateUsd: number | null, go: () => Promise<string>): Promise<false> {
+  private async start(ctx: Ctx, step: JobStep, estimateUsd: number | null, go: () => Promise<string>): Promise<false> {
     await this.budget(ctx, step, estimateUsd, STAGE_NAMES[step]);
     const message = await go();
     await this.record(ctx, 'STARTED', null, null, `${message} (about ${usd(estimateUsd ?? 0)})`, { step });
@@ -577,14 +577,16 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'PASS') {
-      // Packaged before it reaches the person: title options, description with chapters, thumbnail.
+      // Packaged before it reaches the person (title options, description with chapters, thumbnail), within the budget.
       let packaged = '';
       if (this.deps.packager) {
         try {
+          await this.budget(ctx, 'PACKAGE', packagingEstimateUsd((await resolveChannelConfig(db, project.id)).profile.publishing), 'packaging');
           await this.deps.packager.package(project.id);
           packaged = ', packaged (titles, description, thumbnail)';
         } catch (err) {
-          packaged = `; packaging failed (${short(err instanceof Error ? err.message : String(err), 200)}): package it from the Inbox`;
+          if (err instanceof BudgetRefused) packaged = `; not packaged: ${err.message}; package it from the Inbox if you choose to spend it`;
+          else packaged = `; packaging failed (${short(err instanceof Error ? err.message : String(err), 200)}): package it from the Inbox`;
         }
       }
       await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}${packaged}: it is ready for you to watch (Gate 2) — ${short(j.summary, 500)}`);
@@ -770,7 +772,7 @@ export class Autopilot {
   }
 }
 
-const STAGE_NAMES: Readonly<Record<Exclude<PaidStep, 'JUDGE'>, string>> = {
+const STAGE_NAMES: Readonly<Record<JobStep, string>> = {
   STORY_MINING: 'story mining',
   STORY_ARCHITECTURE: 'the story architecture',
   SCRIPT: 'the script',

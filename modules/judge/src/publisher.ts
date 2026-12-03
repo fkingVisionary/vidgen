@@ -1,8 +1,10 @@
 import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
+import type { VideoPackageView } from '@docengine/core';
 import type { Database, Publication } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
+import { packagingBudget } from './budget.ts';
 import type { Packager } from './packaging.ts';
 import { PublishError, YouTubeClient, readState, seal, signState, unseal } from './youtube.ts';
 
@@ -85,6 +87,8 @@ export interface PublisherDeps {
   db: Database;
   providers: Pick<ProviderSet, 'storage'>;
   packager: Pick<Packager, 'package' | 'forRender'>;
+  /** The platform's cap per video (STUDIO_MAX_VIDEO_COST_USD): packaging at Gate 2 stays within it (or the channel's lower one). */
+  videoCapUsd: number;
   key: Buffer;
   youtube: YouTubeClient | null;
   logger?: Logger;
@@ -175,7 +179,7 @@ export class Publisher {
     const conn = await db.channelConnection.findUnique({ where: { channelId: project.channelId } });
     if (!conn || conn.status !== 'CONNECTED') throw new ConflictError('The channel is not connected to its publishing account: connect it on the channel page first');
     if ((render.asset?.durationMs ?? 0) > LONG_UPLOAD_MS && conn.longUploads !== 'allowed') throw new ConflictError('The video is over 15 minutes and the account is not allowed long uploads (verify it by phone in YouTube Studio), or the platform removes it');
-    const pkg = (await this.deps.packager.forRender(render.id)) ?? (await this.deps.packager.package(projectId));
+    const pkg = (await this.deps.packager.forRender(render.id)) ?? (await this.packageWithinBudget(projectId));
     // The title: the person's, else the default (the first; with a pays-off check, the first that pays off, never a flagged one).
     const title = input.title ?? pkg.chosenTitle ?? pkg.defaultTitle ?? (pkg.payOffCheck ? null : project.title);
     if (!title) throw new ConflictError(pkg.payOffCheck?.status === 'FAILED' ? 'The pays-off check could not run, so no title is used by default: choose or write one' : 'Every title failed the pays-off check: choose or write one');
@@ -187,6 +191,16 @@ export class Publisher {
     this.logger.info({ projectId, publicationId: row.id, publishAt, privacy }, 'video approved for publishing');
     void this.tick();
     return toPublicationView(row);
+  }
+
+  /** Packages the render at Gate 2 (paid: one call, two with honest titles) when that fits the per-video budget; else the person packages it on purpose from the Inbox. */
+  private async packageWithinBudget(projectId: string): Promise<VideoPackageView> {
+    const check = await packagingBudget(this.deps.db, projectId, this.deps.videoCapUsd).catch((err: unknown) => {
+      if (err instanceof ChannelConfigError) throw new ConflictError(`The channel's configuration cannot be read: ${err.message}`);
+      throw err;
+    });
+    if (!check.ok) throw new ConflictError(`The video is not packaged yet, and ${check.reason}: package it from the Inbox if you choose to spend it, then approve it again`);
+    return this.deps.packager.package(projectId);
   }
 
   async list(filter: { projectId?: string } = {}): Promise<PublicationView[]> {

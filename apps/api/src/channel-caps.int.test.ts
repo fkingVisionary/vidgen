@@ -41,11 +41,11 @@ async function start(extra: Record<string, string> = {}) {
 }
 type Studio = Awaited<ReturnType<typeof start>>;
 
-/** The history channel at L1 with these production caps (a new guide version), and a project pinned to it with `spent` already spent. */
-async function capped(s: Studio, caps: { videoCapUsd?: number | null; animationCapUsd?: number | null }, spent = 0) {
+/** The history channel at L1 with these production caps (a new guide version; honest titles when asked), and a project pinned to it with `spent` already spent. */
+async function capped(s: Studio, caps: { videoCapUsd?: number | null; animationCapUsd?: number | null }, spent = 0, honestTitles = false) {
   const { channelId } = await seedAnimationLibrary(db);
   expect((await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
-  const profile = { ...HISTORY_ECONOMICS_PROFILE, production: { ...HISTORY_ECONOMICS_PROFILE.production, ...caps } };
+  const profile = { ...HISTORY_ECONOMICS_PROFILE, production: { ...HISTORY_ECONOMICS_PROFILE.production, ...caps }, ...(honestTitles ? { publishing: { ...HISTORY_ECONOMICS_PROFILE.publishing, honestTitles: true } } : {}) };
   const set = await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/profile`, { profile });
   expect(set.statusCode).toBe(200);
   const p = await s.c.projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
@@ -168,6 +168,69 @@ describe('per-channel budgets', () => {
     const board = await withRender(id);
     vi.spyOn(s.c.animation, 'estimate').mockResolvedValue({ ...ESTIMATE, storyboardId: board.id, totalUsd: 0.8 });
     expect((await s.call('GET', `/api/projects/${id}/animation/estimate`)).json<AnimationEstimateView>()).toMatchObject({ ceilingUsd: 3, blocked: null });
+  });
+});
+
+/** A finished video waiting at Gate 2, not packaged: its render's file stored, the channel connected to its publishing account. */
+async function atGate2(projectId: string) {
+  const { channelId } = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelId: true } });
+  await db.channelConnection.upsert({ where: { channelId: channelId! }, create: { channelId: channelId!, provider: 'youtube', externalChannelId: 'UC1', externalTitle: 'History', refreshTokenEnc: 'sealed', scopes: 'upload' }, update: {} });
+  await db.project.update({ where: { id: projectId }, data: { status: 'STORYBOARD_APPROVED', phaseSeq: 9 } });
+  const script = await db.script.create({ data: { projectId, version: 1, status: 'APPROVED' } });
+  const board = await db.storyboard.create({ data: { projectId, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+  const asset = await db.mediaAsset.create({ data: { projectId, kind: 'RENDER', storageKey: `test/${projectId}.mp4`, mimeType: 'video/mp4', durationMs: 240_000 } });
+  await db.animationRender.create({ data: { projectId, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', assetId: asset.id, report: { durationMs: 240_000, checks: [] }, maxCostUsd: 3, checksPassed: true } });
+}
+
+describe('packaging is paid: within the per-video budget', () => {
+  it('the autopilot packages a render the Judge passed only when packaging fits: with honest titles, its two calls are counted', async () => {
+    const s = await start();
+    // $0.60 spent of the channel's $1: packaging's call (about $0.30) would fit; with the pays-off check (about $0.45) it does not.
+    const id = await capped(s, { videoCapUsd: 1 }, 0.6, true);
+    await withRender(id);
+    await s.c.autopilot.advance(id, 'ANIMATION_RENDER succeeded');
+    expect(await db.videoPackage.count({ where: { projectId: id } })).toBe(0);
+    expect(s.ai.packagePrompts).toHaveLength(0);
+    const [escalation, passed, ...more] = await actions(id);
+    expect(more).toHaveLength(0);
+    expect(escalation).toMatchObject({ action: 'ESCALATED', message: "Cost overrun: packaging (about $0.45) would take this video to $1.05, over its budget of $1.00 (the channel's video cap; $0.60 spent so far)" });
+    expect(passed!.action).toBe('APPROVED');
+    expect(passed!.message).toMatch(/^Judge passed .+; not packaged: packaging \(about \$0\.45\) would take this video to \$1\.05, over its budget of \$1\.00 \(the channel's video cap; \$0\.60 spent so far\); package it from the Inbox if you choose to spend it: it is ready for you to watch \(Gate 2\)/);
+  });
+
+  it('the autopilot packages a render the Judge passed when packaging fits', async () => {
+    const s = await start();
+    const id = await capped(s, { videoCapUsd: 1 }, 0.6);
+    await withRender(id);
+    await s.c.autopilot.advance(id, 'ANIMATION_RENDER succeeded');
+    expect(await db.videoPackage.count({ where: { projectId: id } })).toBe(1);
+    expect((await actions(id)).map((a) => [a.action, a.message.includes(', packaged (titles, description, thumbnail)')])).toEqual([['APPROVED', true]]);
+  });
+
+  it('Gate 2 packages an unpackaged video only when packaging fits: else the person packages it on purpose, then approves', async () => {
+    const s = await start();
+    const id = await capped(s, { videoCapUsd: 1 }, 0.9);
+    await atGate2(id);
+    const refused = await s.call('POST', `/api/projects/${id}/publish`, {});
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json<{ message: string }>().message).toBe(
+      "The video is not packaged yet, and packaging (about $0.30) would take this video to $1.20, over its budget of $1.00 (the channel's video cap; $0.90 spent so far): package it from the Inbox if you choose to spend it, then approve it again",
+    );
+    expect(s.ai.packagePrompts).toHaveLength(0);
+    expect(await db.publication.count({ where: { projectId: id } })).toBe(0);
+    // The person packages it on purpose (their decision to spend), then approves it.
+    expect((await s.call('POST', `/api/projects/${id}/package`)).statusCode).toBe(201);
+    const approved = await s.call('POST', `/api/projects/${id}/publish`, {});
+    expect(approved.statusCode).toBe(201);
+    expect(s.ai.packagePrompts).toHaveLength(1);
+  });
+
+  it('Gate 2 packages an unpackaged video within the budget, as before', async () => {
+    const s = await start();
+    const id = await capped(s, {});
+    await atGate2(id);
+    expect((await s.call('POST', `/api/projects/${id}/publish`, {})).statusCode).toBe(201);
+    expect(await db.videoPackage.count({ where: { projectId: id } })).toBe(1);
   });
 });
 

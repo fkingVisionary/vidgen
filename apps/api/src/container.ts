@@ -205,7 +205,7 @@ export function createContainer(
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
   const packager = new Packager({ db, providers, logger, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
   const youtube = env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null;
-  const publisher = new Publisher({ db, providers, packager, key: tokenKey(env), youtube, logger });
+  const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
   const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => void autopilot.advance(projectId, 'idea approved') });
   const ideasScheduler = new IdeasScheduler({ db, ideas, logger }, { enabled: env.AUTOPILOT_ENABLED && env.IDEAS_AUTOGENERATE, intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000, minWaiting: env.IDEAS_MIN_WAITING, batchSize: 5 });

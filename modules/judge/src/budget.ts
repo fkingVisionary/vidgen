@@ -11,8 +11,14 @@ import type { Database, Tx } from '@docengine/database';
  * environment's values stay the platform's ceilings above them.
  */
 
-/** The paid steps the autopilot starts. JUDGE is the Judge's own call. */
-export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE';
+/**
+ * The paid steps the autopilot starts. JUDGE is the Judge's own call; PACKAGE is the Packager's (titles, description,
+ * thumbnails: one call, and a second, the pays-off check, for a channel with honest titles).
+ */
+export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE';
+
+/** The paid steps that run as a project's jobs. */
+export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE'>;
 
 /**
  * What a model-only step typically costs (USD), used when nothing better is
@@ -28,7 +34,16 @@ export const STEP_ESTIMATES_USD: Readonly<Record<PaidStep, number>> = {
   VISUAL_PLAN: 1,
   ANIMATION_RENDER: 1,
   JUDGE: 0.15,
+  PACKAGE: 0.3,
 };
+
+/** The pays-off check's call, the second call of packaging for a channel with honest titles. */
+export const PAY_OFF_CHECK_ESTIMATE_USD = 0.15;
+
+/** What packaging a render costs: its call, and the pays-off check's for a channel with honest titles. */
+export function packagingEstimateUsd(publishing: Pick<ChannelProfile['publishing'], 'honestTitles'>): number {
+  return STEP_ESTIMATES_USD.PACKAGE + (publishing.honestTitles === true ? PAY_OFF_CHECK_ESTIMATE_USD : 0);
+}
 
 /** Default cap per video (STUDIO_MAX_VIDEO_COST_USD). */
 export const DEFAULT_VIDEO_CAP_USD = 15;
@@ -114,6 +129,17 @@ export function renderMaxCostUsd(allowedUsd: number, estimateUsd: number): numbe
   return Math.max(cents, microsToUsd(usdToMicros(Math.max(0, estimateUsd))));
 }
 
+/**
+ * Packaging's budget check for a project (Gate 2 packages a render that has no package yet): its estimate (one call,
+ * two with honest titles) against the per-video cap that applies, the channel's when lower, named in a refusal. A
+ * ChannelConfigError when the channel's configuration cannot be read.
+ */
+export async function packagingBudget(db: Db, projectId: string, platformVideoUsd: number): Promise<BudgetCheck> {
+  const config = await resolveChannelConfig(db, projectId);
+  const caps = capsFor(config.channel ? config.profile.production : null, { videoUsd: platformVideoUsd, animationUsd: Number.POSITIVE_INFINITY });
+  return budgetCheck(await spentUsd(db, projectId), packagingEstimateUsd(config.profile.publishing), caps.videoUsd, 'packaging', VIDEO_CAP_NAMES[caps.video]);
+}
+
 /** How many times the autopilot sends one gate's artifact back before it escalates (the narration: new takes once). */
 export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH: 2, STORY_SELECTION: 2, STORY: 2, SCRIPT: 2, VOICE: 1, STORYBOARD: 2, ANIMATION: 1 };
 
@@ -139,7 +165,7 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
 }
 
 /** A model-only step's estimate: the default, or its last run on this project when that cost more. */
-export async function stepEstimateUsd(db: Db, projectId: string, step: Exclude<PaidStep, 'JUDGE'>): Promise<number> {
+export async function stepEstimateUsd(db: Db, projectId: string, step: JobStep): Promise<number> {
   const last = await lastJobSpendUsd(db, projectId, step);
   return Math.max(STEP_ESTIMATES_USD[step], last ?? 0);
 }
