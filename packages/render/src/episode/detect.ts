@@ -91,7 +91,8 @@ export interface Detections {
   black: Span[];
   freeze: Span[];
   silence: Span[];
-  loudness: Ebur128Summary;
+  /** Null when ebur128 printed no summary: the master has no sound (ffmpeg ignores the audio filters then). */
+  loudness: Ebur128Summary | null;
 }
 
 /** Everything one detector log says (durationMs: the master's, for runs still open when it ends). */
@@ -99,7 +100,8 @@ export const parseDetections = (stderr: string, durationMs: number): Detections 
   black: parseBlackdetect(stderr),
   freeze: parseFreezedetect(stderr, durationMs),
   silence: parseSilences(stderr, durationMs),
-  loudness: parseEbur128(stderr),
+  // A summary that is there but unreadable still throws: that is a log this parser does not know.
+  loudness: stderr.includes('Summary:') ? parseEbur128(stderr) : null,
 });
 
 /** Run the one-pass detector over a master. */
@@ -126,14 +128,52 @@ export const joinPoints = (segments: readonly Pick<SegmentTiming, 'startMs'>[]):
     .map((s) => s.startMs)
     .sort((a, b) => a - b);
 
-/** The join windows: ± joinWindowMs around each join. */
-export const joinWindows = (segments: readonly Pick<SegmentTiming, 'startMs'>[], windowMs: number = DETECT_THRESHOLDS.joinWindowMs): Span[] =>
-  joinPoints(segments).map((j) => ({ startMs: j - windowMs, endMs: j + windowMs }));
+/** A segment boundary: the start of the master, a join between two segments, or the end of the master. */
+export type BoundaryKind = 'start' | 'join' | 'end';
 
-/** A run is at a join when it overlaps a join window (a dip or pause across, or next to, the cut). */
-export const atJoin = (run: Span, windows: readonly Span[]) => windows.some((w) => run.startMs < w.endMs && run.endMs > w.startMs);
+/** ± joinWindowMs around a segment boundary (design §9.1's "join window"). */
+export interface JoinWindow extends Span {
+  atMs: number;
+  kind: BoundaryKind;
+}
 
-export type DetectCheck = 'black' | 'black-total' | 'freeze' | 'silence' | 'loudness' | 'true-peak';
+/**
+ * The join windows: ± joinWindowMs around every segment boundary, the
+ * master's start and end included (a fade in from black at the start, or a
+ * fade out or a quiet tail at the end, is the same kind of edge as a join).
+ */
+export const joinWindows = (segments: readonly Pick<SegmentTiming, 'startMs' | 'durationMs'>[], windowMs: number = DETECT_THRESHOLDS.joinWindowMs): JoinWindow[] => {
+  if (!segments.length) return [];
+  const sorted = [...segments].sort((a, b) => a.startMs - b.startMs);
+  const last = sorted.at(-1)!;
+  const points: { atMs: number; kind: BoundaryKind }[] = [
+    { atMs: sorted[0]!.startMs, kind: 'start' },
+    ...joinPoints(sorted).map((atMs) => ({ atMs, kind: 'join' as const })),
+    { atMs: last.startMs + last.durationMs, kind: 'end' },
+  ];
+  return points.map((p) => ({ startMs: p.atMs - windowMs, endMs: p.atMs + windowMs, ...p }));
+};
+
+/** The window a run lies inside, if any: a dip at a boundary. A run that only reaches into a window is not one. */
+export const windowAround = (run: Span, windows: readonly JoinWindow[]): JoinWindow | undefined => windows.find((w) => run.startMs >= w.startMs && run.endMs <= w.endMs);
+
+/** A run is at a join when it lies inside a join window (see windowAround). */
+export const atJoin = (run: Span, windows: readonly JoinWindow[]) => windowAround(run, windows) !== undefined;
+
+/** How close (ms) a silence must come to a boundary to run across it: a frame, for the detector's resolution and the 15 ms fades. */
+export const BOUNDARY_REACH_MS = 40;
+
+/**
+ * The boundary a silence runs across, if any: one it starts no later than
+ * and ends no earlier than (within BOUNDARY_REACH_MS). A pause at a join is
+ * the end of one part and the start of the next, so it can be longer than a
+ * window; a pause that starts after the boundary belongs to the next part.
+ */
+export const boundaryAcross = (run: Span, windows: readonly JoinWindow[]): JoinWindow | undefined =>
+  windows.find((w) => run.startMs <= w.atMs + BOUNDARY_REACH_MS && run.endMs >= w.atMs - BOUNDARY_REACH_MS);
+
+/** 'audio': the master has no sound at all (measured 0 audio streams, threshold 1). */
+export type DetectCheck = 'black' | 'black-total' | 'freeze' | 'silence' | 'loudness' | 'true-peak' | 'audio';
 
 export interface DetectFinding {
   check: DetectCheck;
@@ -142,7 +182,7 @@ export interface DetectFinding {
   segmentKey?: string;
   atMs?: number;
   endMs?: number;
-  /** Whether the run overlaps a join window. */
+  /** Whether the run is excused as part of a segment boundary: black inside a join window, silence across a boundary. */
   atJoin?: boolean;
   detail: string;
   /** What was measured: ms for runs, LU from the target for loudness, dBTP for the peak. */
@@ -167,32 +207,40 @@ const segmentAt = (segments: readonly SegmentTiming[], t: number) => {
   return found;
 };
 
+/** Where a boundary is, in a finding's words. */
+const AT_BOUNDARY: Record<BoundaryKind, string> = { start: 'at the start of the master', join: 'at a join', end: 'at the end of the master' };
+
 /**
  * Holds the detections against the §9.1 thresholds. `segments`: the master's
- * timeline in playback order (their starts give the joins; each run is
- * attributed to the segment its midpoint lies in).
- * - Black: a run ≥ 1.0 s anywhere, or ≥ 0.5 s not at a join, blocks; 0.5–1.0 s at a join warns; more than 3 s in all blocks.
+ * timeline in playback order (their starts give the joins, the first start
+ * and the last end the master's own edges; each run is attributed to the
+ * segment its midpoint lies in).
+ * - Black: a run ≥ 1.0 s anywhere, or ≥ 0.5 s not inside a join window, blocks; 0.5–1.0 s inside one warns; more than 3 s in all blocks.
  * - Frozen picture: ≥ 6 s blocks; 3–6 s warns (an illustrated still with a slow camera can be legitimately still).
- * - Silence: ≥ 2.0 s blocks; 1.2–2.0 s warns unless it is at a join.
+ * - Silence: ≥ 2.0 s blocks; 1.2–2.0 s warns unless it runs across a boundary (a pause at a join).
  * - Integrated loudness: outside −14 ± 1.0 LUFS blocks, outside ± 0.5 warns.
  * - True peak: above −0.5 dBTP blocks, above −1.0 dBTP warns.
+ * - No sound at all blocks.
+ * The master's start and end are boundaries like the joins.
  */
 export const assessDetections = (d: Detections, segments: readonly SegmentTiming[], t = DETECT_THRESHOLDS): DetectFinding[] => {
   const windows = joinWindows(segments, t.joinWindowMs);
   const findings: DetectFinding[] = [];
-  const span = (run: Span) => {
+  const span = (run: Span, boundary: JoinWindow | undefined) => {
     const seg = segmentAt(segments, (run.startMs + run.endMs) / 2);
-    return { ...(seg ? { segmentKey: seg.segmentKey } : {}), atMs: run.startMs, endMs: run.endMs, atJoin: atJoin(run, windows) };
+    return { ...(seg ? { segmentKey: seg.segmentKey } : {}), atMs: run.startMs, endMs: run.endMs, atJoin: boundary !== undefined };
   };
 
   for (const run of d.black) {
     const len = run.endMs - run.startMs;
-    const where = span(run);
+    const boundary = windowAround(run, windows);
+    const where = span(run, boundary);
     const at = `${secs(len)} of black at ${clock(run.startMs)}`;
     if (len >= t.black.blockingMs) findings.push({ check: 'black', severity: 'blocking', ...where, detail: `${at}: ${secs(t.black.blockingMs)} or more anywhere`, measured: len, threshold: t.black.blockingMs });
-    else if (len >= t.black.outsideJoinMs && !where.atJoin)
+    else if (len >= t.black.outsideJoinMs && !boundary)
       findings.push({ check: 'black', severity: 'blocking', ...where, detail: `${at}, away from any join`, measured: len, threshold: t.black.outsideJoinMs });
-    else if (len >= t.black.outsideJoinMs) findings.push({ check: 'black', severity: 'warning', ...where, detail: `${at}, at a join`, measured: len, threshold: t.black.outsideJoinMs });
+    else if (len >= t.black.outsideJoinMs && boundary)
+      findings.push({ check: 'black', severity: 'warning', ...where, detail: `${at}, ${AT_BOUNDARY[boundary.kind]}`, measured: len, threshold: t.black.outsideJoinMs });
   }
   const totalBlack = d.black.reduce((n, r) => n + (r.endMs - r.startMs), 0);
   if (totalBlack > t.black.totalMs)
@@ -200,17 +248,22 @@ export const assessDetections = (d: Detections, segments: readonly SegmentTiming
 
   for (const run of d.freeze) {
     const len = run.endMs - run.startMs;
-    const where = span(run);
+    const where = span(run, windowAround(run, windows));
     if (len >= t.freeze.blockingMs) findings.push({ check: 'freeze', severity: 'blocking', ...where, detail: `the picture is frozen for ${secs(len)} at ${clock(run.startMs)}`, measured: len, threshold: t.freeze.blockingMs });
     else if (len >= t.freeze.warningMs) findings.push({ check: 'freeze', severity: 'warning', ...where, detail: `the picture is still for ${secs(len)} at ${clock(run.startMs)}`, measured: len, threshold: t.freeze.warningMs });
   }
 
   for (const run of d.silence) {
     const len = run.endMs - run.startMs;
-    const where = span(run);
+    const where = span(run, boundaryAcross(run, windows));
     if (len >= t.silence.blockingMs) findings.push({ check: 'silence', severity: 'blocking', ...where, detail: `${secs(len)} of silence at ${clock(run.startMs)}`, measured: len, threshold: t.silence.blockingMs });
     else if (len >= t.silence.warningMs && !where.atJoin)
       findings.push({ check: 'silence', severity: 'warning', ...where, detail: `${secs(len)} of silence at ${clock(run.startMs)}, away from any join`, measured: len, threshold: t.silence.warningMs });
+  }
+
+  if (!d.loudness) {
+    findings.push({ check: 'audio', severity: 'blocking', detail: 'the master has no sound: ffmpeg measured no loudness (no ebur128 summary)', measured: 0, threshold: 1 });
+    return findings;
   }
 
   // Loudness: measured and threshold are the distance from the target in LU.

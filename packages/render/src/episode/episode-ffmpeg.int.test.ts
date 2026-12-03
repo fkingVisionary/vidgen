@@ -178,7 +178,7 @@ describe('episode assembly on ffmpeg', () => {
     expect(Math.abs(d.black[0]!.endMs - 6000)).toBeLessThanOrEqual(34);
     expect(d.freeze).toEqual([]);
     expect(d.silence).toEqual([]);
-    expect(Math.abs(d.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(d.loudness!.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
     const findings = assessDetections(d, timeline());
     expect(findings.map((f) => [f.check, f.severity, f.segmentKey])).toEqual([['black', 'blocking', 'S1']]);
   });

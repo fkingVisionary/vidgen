@@ -7,6 +7,7 @@ import {
   type DetectFinding,
   type Detections,
   detectArgs,
+  type Ebur128Summary,
   joinPoints,
   joinWindows,
   parseBlackdetect,
@@ -92,27 +93,34 @@ describe('parsing recorded detector logs', () => {
     expect(d.black).toHaveLength(3);
     expect(d.freeze).toEqual([{ startMs: 13_000, endMs: 17_000 }]);
     expect(d.silence).toHaveLength(3);
-    expect(d.loudness.integratedLufs).toBe(-14.9);
+    expect(d.loudness!.integratedLufs).toBe(-14.9);
   });
 });
 
 describe('join windows', () => {
-  it('are ±0.6 s around each join between two segments, not the start or end of the master', () => {
+  it('are ±0.6 s around each segment boundary: every join, and the start and end of the master', () => {
     expect(joinPoints(SEGMENTS)).toEqual([6000, 12_000, 20_000]);
     expect(joinWindows(SEGMENTS)).toEqual([
-      { startMs: 5400, endMs: 6600 },
-      { startMs: 11_400, endMs: 12_600 },
-      { startMs: 19_400, endMs: 20_600 },
+      { startMs: -600, endMs: 600, atMs: 0, kind: 'start' },
+      { startMs: 5400, endMs: 6600, atMs: 6000, kind: 'join' },
+      { startMs: 11_400, endMs: 12_600, atMs: 12_000, kind: 'join' },
+      { startMs: 19_400, endMs: 20_600, atMs: 20_000, kind: 'join' },
+      { startMs: 23_400, endMs: 24_600, atMs: 24_000, kind: 'end' },
     ]);
-    expect(joinWindows(SEGMENTS.slice(0, 1))).toEqual([]);
+    expect(joinWindows(SEGMENTS.slice(0, 1)).map((w) => w.kind)).toEqual(['start', 'end']);
+    expect(joinWindows([])).toEqual([]);
   });
 
-  it('a run is at a join when it overlaps a window', () => {
+  it('a run is at a join only when it lies inside a window, not when it merely touches one', () => {
     const w = joinWindows(SEGMENTS);
     expect(atJoin({ startMs: 11_700, endMs: 12_400 }, w)).toBe(true);
-    expect(atJoin({ startMs: 4000, endMs: 5401 }, w)).toBe(true);
-    expect(atJoin({ startMs: 4000, endMs: 5400 }, w)).toBe(false);
+    expect(atJoin({ startMs: 5400, endMs: 6600 }, w)).toBe(true);
+    expect(atJoin({ startMs: 4000, endMs: 5401 }, w)).toBe(false);
+    expect(atJoin({ startMs: 6590, endMs: 7490 }, w)).toBe(false);
     expect(atJoin({ startMs: 7000, endMs: 8500 }, w)).toBe(false);
+    // The master's start and end are boundaries too.
+    expect(atJoin({ startMs: 0, endMs: 550 }, w)).toBe(true);
+    expect(atJoin({ startMs: 23_450, endMs: 24_000 }, w)).toBe(true);
   });
 });
 
@@ -122,8 +130,8 @@ describe('the §9.1 thresholds', () => {
   it('on the recorded master: blocking and warnings where the table puts them', () => {
     const f = assessDetections(parseDetections(MASTER, 24_000), SEGMENTS);
     expect(only(f, 'black')).toEqual([
-      // 2.5 s: ≥ 1.0 s blocks anywhere (it also touches the join at 6 s).
-      { severity: 'blocking', segmentKey: 'COLD_OPEN', atMs: 3000, endMs: 5500, atJoin: true, measured: 2500, threshold: 1000 },
+      // 2.5 s: ≥ 1.0 s blocks anywhere (it touches the window of the join at 6 s, but is not inside it).
+      { severity: 'blocking', segmentKey: 'COLD_OPEN', atMs: 3000, endMs: 5500, atJoin: false, measured: 2500, threshold: 1000 },
       // 0.7 s across the join at 12 s: a warning.
       { severity: 'warning', segmentKey: 'S1', atMs: 11_700, endMs: 12_400, atJoin: true, measured: 700, threshold: 500 },
       // 0.97 s at the end, away from any join: blocks.
@@ -153,8 +161,9 @@ describe('the §9.1 thresholds', () => {
     ]);
   });
 
-  const quiet: Detections = { black: [], freeze: [], silence: [], loudness: { integratedLufs: -14, thresholdLufs: -24, lra: 4, lraLowLufs: -18, lraHighLufs: -13, truePeakDb: -1.2 } };
-  const assess = (d: Partial<Detections>, loud: Partial<Detections['loudness']> = {}) =>
+  const level: Ebur128Summary = { integratedLufs: -14, thresholdLufs: -24, lra: 4, lraLowLufs: -18, lraHighLufs: -13, truePeakDb: -1.2 };
+  const quiet: Detections & { loudness: Ebur128Summary } = { black: [], freeze: [], silence: [], loudness: level };
+  const assess = (d: Partial<Detections>, loud: Partial<Ebur128Summary> = {}) =>
     assessDetections({ ...quiet, ...d, loudness: { ...quiet.loudness, ...loud } }, SEGMENTS).map((x) => `${x.check}:${x.severity}`);
 
   it('a clean master has no findings', () => {
@@ -187,6 +196,42 @@ describe('the §9.1 thresholds', () => {
     expect(assess({ silence: [{ startMs: 8000, endMs: 9200 }] })).toEqual(['silence:warning']);
     expect(assess({ silence: [{ startMs: 11_000, endMs: 12_990 }] })).toEqual([]);
     expect(assess({ silence: [{ startMs: 11_000, endMs: 13_000 }] })).toEqual(['silence:blocking']);
+  });
+
+  it('black is excused only inside a join window: a run that starts just inside one and runs on blocks', () => {
+    // 0.9 s from 0.59 s after the join at 6 s: it touches the window, but it is the next part's own black.
+    const late = assessDetections({ ...quiet, black: [{ startMs: 6590, endMs: 7490 }] }, SEGMENTS);
+    expect(late.map((x) => [x.check, x.severity, x.atJoin, x.detail])).toEqual([['black', 'blocking', false, '0.9 s of black at 0:06.6, away from any join']]);
+    // The same 0.9 s across the join is the join's dip, long: a warning.
+    expect(assess({ black: [{ startMs: 5500, endMs: 6400 }] })).toEqual(['black:warning']);
+  });
+
+  it('silence is excused at a join only when it runs across the boundary, not when it starts just after it', () => {
+    expect(assess({ silence: [{ startMs: 5200, endMs: 6700 }] })).toEqual([]);
+    // The outgoing part's tail silence up to the join (its 15 ms fade-in aside) counts as the join's pause.
+    expect(assess({ silence: [{ startMs: 4500, endMs: 5980 }] })).toEqual([]);
+    expect(assess({ silence: [{ startMs: 6590, endMs: 8090 }] })).toEqual(['silence:warning']);
+    expect(assess({ silence: [{ startMs: 4000, endMs: 5500 }] })).toEqual(['silence:warning']);
+  });
+
+  it('the start and the end of the master are boundaries: a fade from or to black and a quiet tail are judged as at a join', () => {
+    const at = (d: Partial<Detections>) => assessDetections({ ...quiet, ...d }, SEGMENTS).map((x) => `${x.check}:${x.severity}:${x.detail}`);
+    expect(at({ black: [{ startMs: 0, endMs: 550 }] })).toEqual(['black:warning:0.6 s of black at 0:00.0, at the start of the master']);
+    expect(at({ black: [{ startMs: 23_400, endMs: 24_000 }] })).toEqual(['black:warning:0.6 s of black at 0:23.4, at the end of the master']);
+    expect(at({ silence: [{ startMs: 0, endMs: 1500 }] })).toEqual([]);
+    expect(at({ silence: [{ startMs: 22_500, endMs: 24_000 }] })).toEqual([]);
+    // Still blocking: 1 s of black, 2 s of silence.
+    expect(at({ black: [{ startMs: 0, endMs: 1000 }], silence: [{ startMs: 22_000, endMs: 24_000 }] }).map((x) => x.split(':').slice(0, 2).join(':'))).toEqual(['black:blocking', 'silence:blocking']);
+  });
+
+  it('a master without sound is a blocking finding, not an exception', () => {
+    // The detector's log for a picture-only master: ffmpeg ignores the audio filters, so ebur128 prints no summary.
+    const log = 'frame=   90 fps=0.0 q=-0.0 Lsize=N/A time=00:00:02.96 bitrate=N/A speed=68.4x\n';
+    const d = parseDetections(log, 3000);
+    expect(d.loudness).toBeNull();
+    expect(assessDetections(d, [{ segmentKey: 'S1', role: 'STORY', startMs: 0, durationMs: 3000 }]).map((x) => [x.check, x.severity, x.detail])).toEqual([
+      ['audio', 'blocking', 'the master has no sound: ffmpeg measured no loudness (no ebur128 summary)'],
+    ]);
   });
 
   it('loudness: outside −14 ± 0.5 warns, outside ± 1.0 blocks; silence (−70 LUFS) blocks', () => {

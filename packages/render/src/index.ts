@@ -76,6 +76,8 @@ export {
 export {
   assessDetections,
   atJoin,
+  BOUNDARY_REACH_MS,
+  boundaryAcross,
   DETECT_FILTERS,
   DETECT_THRESHOLDS,
   detectArgs,
@@ -86,10 +88,13 @@ export {
   parseDetections,
   parseEbur128,
   parseFreezedetect,
+  windowAround,
+  type BoundaryKind,
   type DetectCheck,
   type DetectFinding,
   type Detections,
   type Ebur128Summary,
+  type JoinWindow,
 } from './episode/detect.ts';
 export {
   CONTACT_SHEET,
