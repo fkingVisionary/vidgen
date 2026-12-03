@@ -182,6 +182,58 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(framePrechecks(v1.meta, sectionsOf(v1)).map((f) => [f.kind, f.section, f.ref])).toEqual([['SPOILER', 1, '1.3']]);
   });
 
+  it("fact-checks the frame against the union of the stories' evidence: a kept edit fixes its issue, an edit that would spoil a payoff is rejected", async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const fixtures = frameMockFixtures(frame.stories);
+    const s1Tease = 'In March 1892, the town hall clock of Veldmoor started running backwards, and for forty-one days the whole town set its watches by it.';
+    const s2Tease = 'In the winter of 1911, the Saltrock lighthouse kept shining for nineteen nights after its keeper had left the island.';
+    const hedged = 'In March 1892, after a repair, the town hall clock of Veldmoor started running backwards, and for forty-one days the whole town set its watches by it.';
+    fixtures[FRAME_TASKS.factCheck] = {
+      verdict: 'Two issues (test).',
+      issues: [
+        { ref: '1.2', severity: 'MAJOR', kind: 'UNSUPPORTED_STATEMENT', note: 'The record says it began after a repair (test).' },
+        { ref: '1.3', severity: 'CRITICAL', kind: 'UNSUPPORTED_STATEMENT', note: 'Who kept the lamp is the story (test).' },
+      ],
+      edits: [
+        { ref: '1.2', reason: 'test', text: hedged, infoClass: null, claimKeys: null, beatIds: null },
+        { ref: '1.3', reason: 'test', text: 'In the winter of 1911, the Saltrock lighthouse kept shining because Maren Holt had stayed behind.', infoClass: null, claimKeys: ['S2:C001', 'S2:C005'], beatIds: null },
+      ],
+      removals: [],
+      insertions: [],
+    };
+    const s = setup(fixtures);
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    // The checks never stop a version reaching review: what they find stops its approval.
+    expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_REVIEW');
+
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.draft.sections[0]!.blocks.map((b) => [b.key, b.text])).toEqual(expect.arrayContaining([['1.2', hedged], ['1.3', s2Tease]]));
+    const content = ScriptContent.parse(v1.row.content);
+    expect(content.reviewChanges?.map((c) => [c.id, c.ref, c.status])).toEqual([
+      ['F1', '1.2', 'ACCEPTED'],
+      ['F2', '1.3', 'REJECTED'],
+    ]);
+    expect(content.reviewChanges?.[1]?.rejectionReason).toContain('[SPOILER]');
+    expect(content.factCheck?.issues).toEqual([
+      { ref: '1.2', severity: 'MAJOR', kind: 'UNSUPPORTED_STATEMENT', note: 'The record says it began after a repair (test).', resolution: 'fixed by its own change (F1)' },
+      { ref: '1.3', severity: 'CRITICAL', kind: 'UNSUPPORTED_STATEMENT', note: 'Who kept the lamp is the story (test).', resolution: expect.stringMatching(/^open: its change F2 was rejected — Adds a problem the checks find/), checkedText: s2Tease },
+    ]);
+    const report = QualityReport.parse(v1.row.qualityReport);
+    expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => [c.id, c.status])).toEqual([['episode.fact-check', 'FAIL']]);
+    expect(v1.row.qualityPassed).toBe(false);
+    expect(v1.row.stats).toMatchObject({ notes: ['Fact checker: 1 of 2 change(s) kept, 1 rejected, 0 skipped'] });
+    // The edited block keeps its claim links to story S1's research claims.
+    const edited = await db.scriptBlock.findFirstOrThrow({ where: { scriptId: v1.row.id, blockKey: '1.2' }, include: { claims: true } });
+    expect(edited.claims.map((c) => c.claimId).sort()).toEqual([frame.stories[0]!.claimIds.C001, frame.stories[0]!.claimIds.C002].sort());
+    expect(edited.generatedText).toBe(hedged);
+    // The fact checker saw the claims the frame cites, with their verdicts and verified quotations.
+    const prompt = s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck)[0]!;
+    expect(prompt).toContain('# Evidence: the 7 claims the frame cites, with their verdicts');
+    expect(prompt).toContain('S1:C001 [ESTABLISHED · HIGH] In March 1892 the town hall clock of Veldmoor began to run backwards after a repair.\n   evidence: "the hands of the town hall clock were seen to turn backwards"');
+    expect(prompt).toContain(`[1.2 DOCUMENTED · S1:C001, S1:C002 · investigating/investigating] ${s1Tease}`);
+  });
+
   it('revising section 4 rewrites that transition alone: the other parts are copied byte-identical, claim links included', async () => {
     const frame = await seedEpisodeFrame(db);
     const fixtures = frameMockFixtures(frame.stories);
