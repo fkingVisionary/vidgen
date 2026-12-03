@@ -426,3 +426,22 @@ There are five poses on the master's canvas: `pose_presenting.svg`, `pose_shrug_
 **Required layer ids:** the master's (§7) plus `head-tilt`, `arm-left-sleeve` and `arm-right-sleeve`. `arm-left` and `arm-right` are top-level groups of `#character`.
 
 `verify_poses.mjs` checks these ids and the palette. It also checks that the locked groups and `#head` are the master's, that `#face` is the expression's, the tilt limit, that the soles rest at y 1360 and that the art stays inside the canvas.
+
+---
+
+## 14. Talking mouths (`mouths/`)
+
+This is an addition awaiting the owner's approval (2026-12-03). It changes nothing above.
+
+The lip-synced presenter picks one of three mouth states per frame: closed, half or open.
+- Each speaking expression has these three states: default, excited, shocked, thinking, investigating
+  and skeptical. Each state is one small SVG in `mouths/`, drawn in master units.
+- The rig puts a state into `#face` in place of `#mouth`.
+- Each expression's approved mouth is one of its states, byte for byte:
+  - open for the default, excited and shocked faces;
+  - closed for thinking and investigating;
+  - closed for skeptical too, where it is the approved empty mouth.
+- Neutral stays mouthless and never speaks.
+
+The format, the geometry and the rules are in `mouths/README.md`. `build/build_mouths.mjs` builds the
+files, `build/verify_mouths.mjs` checks them, and `../review/mouths.jpg` shows them for review.
