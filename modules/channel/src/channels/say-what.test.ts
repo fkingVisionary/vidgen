@@ -1,0 +1,191 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  NewChannelGuideContent,
+  NewChannelProfile,
+  PRESENTER_HEAD_EXPRESSIONS,
+  PRESENTER_MOUTH_KEYS,
+  PRESENTER_POSE_FILES,
+  formatOf,
+  presenterMascotFilesIn,
+} from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { BUNDLED_FONTS } from '../../../../packages/render/src/fonts.ts';
+import { brandAssetKey, brandRole } from '../brand-roles.ts';
+import { SAY_WHAT_BRAND_FILES, SAY_WHAT_EPISODE_CAP_USD, SAY_WHAT_PROFILE, SAY_WHAT_REACTION_POSE, SAY_WHAT_VIDEO_CAP_USD, SAY_WHAT_VOICE, sayWhatGuide, sayWhatProfile } from './say-what.ts';
+
+/**
+ * The canonical Say What? configuration held to its bible
+ * (docs/channels/SAY_WHAT.md) and decisions (docs/DECISIONS.md): the numbers
+ * are read from the documents, so a change to either side that the other
+ * does not follow fails here.
+ */
+
+const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+const doc = (path: string) => readFileSync(`${ROOT}${path}`, 'utf8');
+const BIBLE = doc('docs/channels/SAY_WHAT.md');
+const DECISIONS = doc('docs/DECISIONS.md');
+const profile = NewChannelProfile.parse(SAY_WHAT_PROFILE);
+
+/** A bible section's text, from its heading to the next one of the same level. */
+const section = (heading: string): string => {
+  const start = BIBLE.indexOf(heading);
+  expect(start, heading).toBeGreaterThanOrEqual(0);
+  const next = BIBLE.indexOf('\n## ', start + heading.length);
+  return BIBLE.slice(start, next < 0 ? undefined : next);
+};
+/** The rows of the first markdown table in `text` (cells trimmed, header and rule dropped). */
+const tableRows = (text: string): string[][] =>
+  text
+    .split('\n')
+    .filter((l) => l.startsWith('|'))
+    .map((l) => l.slice(1, -1).split('|').map((c) => c.trim()))
+    .filter((cells) => !cells.every((c) => /^-*$/.test(c)))
+    .slice(1);
+
+describe('the canonical Say What? profile against its bible', () => {
+  it('is a valid new profile and a valid first guide version', () => {
+    expect(NewChannelGuideContent.safeParse(sayWhatGuide()).success).toBe(true);
+    expect(sayWhatGuide().scriptStyle).toBe('CURIOSITY_DOCUMENTARY');
+    // The template names nothing stored yet; the seed fills in the ids.
+    expect(profile.brand.assets.every((a) => a.assetId === null)).toBe(true);
+    expect(profile.visual.visualProfileFamilyId).toBeNull();
+  });
+
+  it('commissions with the six weighted criteria, the bands at 8.5 and 7.5 and the hard failures (§3)', () => {
+    const weights = tableRows(section('## 3. Commissioning profile')).map(([label, weight]) => [label, Number(weight!.replace('%', '')) / 100]);
+    expect(weights).toEqual([
+      ['Curiosity and clickability', 0.2],
+      ['Narrative depth', 0.2],
+      ['Evidence quality', 0.2],
+      ['Visual potential', 0.15],
+      ['Originality', 0.15],
+      ['Runtime viability', 0.1],
+    ]);
+    const c = profile.editorial.commissioning;
+    expect(c.criteria.map((x) => [x.label, x.weight])).toEqual(weights);
+    expect(c.criteria.reduce((s, x) => s + x.weight, 0)).toBeCloseTo(1, 10);
+    const bands = /\*\*(\d+(?:\.\d+)?)–10\*\* strong candidate · \*\*(\d+(?:\.\d+)?)–/.exec(BIBLE);
+    expect([c.strongAt, c.reviewAt]).toEqual([Number(bands![1]), Number(bands![2])]);
+    // Each of the bible's hard failures, in its order.
+    const failures = /reject when (.+?)\.\n\n/s.exec(section('## 3. Commissioning profile'))![1]!.replace(/\s+/g, ' ');
+    expect(failures.split(/, (?:or )?/)).toHaveLength(c.hardFailures.length);
+    for (const [phrase, failure] of [
+      ['central claims cannot be supported', 0],
+      ['evidence is insufficient', 1],
+      ['runtime would need padding', 2],
+      ['title would need exaggeration', 3],
+      ['duplicates existing work without a meaningful new angle', 4],
+      ['rights/policy issues cannot be resolved', 5],
+    ] as const) {
+      expect(failures).toContain(phrase);
+      expect(c.hardFailures[failure]!.toLowerCase()).toContain(phrase.replace('rights/policy', 'rights or policy').split(' ').slice(-3).join(' '));
+    }
+  });
+
+  it('is the five-story anthology of 25–36 minutes with its parts (§2)', () => {
+    const parts = tableRows(section('### Flagship: the five-story anthology')).map(([part, length]) => [part, length]);
+    const anthology = formatOf(profile, null);
+    expect(anthology.key).toBe('ANTHOLOGY');
+    const stories = anthology.stories!;
+    expect(BIBLE).toContain(`Episode runtime **${anthology.totalMinutes.min}–${anthology.totalMinutes.max} minutes**`);
+    expect(parts).toEqual([
+      ['Cold open', `${anthology.parts[0]!.seconds!.min}–${anthology.parts[0]!.seconds!.max} s`],
+      ['Introduction', `${anthology.parts[1]!.seconds!.min}–${anthology.parts[1]!.seconds!.max} s`],
+      [`Stories ×${stories.min} (${stories.max} allowed)`, `${stories.minutesEach.min}–${stories.minutesEach.max} min each`],
+      ['Transitions', `${anthology.parts[3]!.seconds!.min}–${anthology.parts[3]!.seconds!.max} s each`],
+      ['Conclusion', `${anthology.parts[4]!.seconds!.min}–${anthology.parts[4]!.seconds!.max} s`],
+    ]);
+  });
+
+  it('caps a story at $16 and a five-story episode at $110 (SW-012), the pilot scaled from it', () => {
+    expect(profile.production).toMatchObject({ videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD });
+    expect([SAY_WHAT_VIDEO_CAP_USD, SAY_WHAT_EPISODE_CAP_USD]).toEqual([16, 110]);
+    expect(DECISIONS).toContain(`with a $${SAY_WHAT_EPISODE_CAP_USD} cap`);
+    expect(doc('docs/design/ANTHOLOGY_EPISODES.md')).toContain(`\`production.videoCapUsd = ${SAY_WHAT_VIDEO_CAP_USD}\``);
+    // About $66 for the three-story pilot: 110 × 3/5.
+    expect(Math.round((SAY_WHAT_EPISODE_CAP_USD * 3) / 5)).toBe(66);
+  });
+
+  it('narrates only with the owner\'s chosen voice, through its own family (§6, SW-008, SW-011)', () => {
+    const voiceId = /\(`([A-Za-z0-9]{20})`\)/.exec(section('## 6. Voice'))![1];
+    expect(SAY_WHAT_VOICE.voiceId).toBe(voiceId);
+    expect(SAY_WHAT_VOICE.voiceId).toBe('c6SfcYrb2t09NHXiT80T');
+    expect(profile.voice.requireExplicit).toBe(true);
+    const delivery = /Delivery: ([^\n]+(?:\n {2}[^\n]+)*)/.exec(section('## 6. Voice'))![1]!.replace(/\s+/g, ' ');
+    expect(profile.voice.delivery!.toLowerCase()).toBe(delivery.toLowerCase());
+    expect(SAY_WHAT_VOICE.description).toContain(profile.voice.delivery);
+  });
+
+  it('is the illustrated look with dramatic light, cel shading and the presenter only (§7)', () => {
+    expect(profile.visual).toMatchObject({ lighting: 'dramatic', shading: 'cel', presence: 'presenter-only', burnInCaptions: true });
+    expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
+    // The locked traits are in the presenter's look.
+    for (const trait of ['yellow casing', 'white screen', 'black facial features', 'red mouth', 'antennae with round tips', 'side speaker vents', 'yellow hoodie with a red question mark', 'dark backpack', 'white gloves', 'light chunky shoes']) {
+      expect(profile.identity.presenter!.look).toContain(trait);
+    }
+    const look = sayWhatGuide().visualStyle;
+    for (const words of ['bold controlled black outlines', 'rich cel shading', 'dramatic lighting and perspective', 'depth and atmosphere', 'cinematic colour']) expect(look.promptFragment).toContain(words);
+  });
+
+  it('has the brand tokens and the fonts of §7, each font a stored brand asset of role font', () => {
+    const tokens = tableRows(section('### Brand tokens'));
+    const hexes = tokens.flatMap(([, value]) => [...value!.matchAll(/`(#[0-9A-F]{6})`/g)].map((m) => m[1]));
+    expect(profile.brand.colors.map((c) => c.hex)).toEqual(hexes);
+    expect(hexes).toEqual(['#FFD700', '#FFFFFF', '#0B0B0E', '#E53935', '#F2AE00', '#D4DEE8']);
+    expect(tokens.filter(([, value]) => /SIL OFL 1\.1/.test(value!)).map(([use, value]) => [use, value!.replace(' (SIL OFL 1.1)', '')])).toEqual([
+      ['Titles, thumbnails', 'Bebas Neue'],
+      ['Headlines', 'Montserrat ExtraBold'],
+      ['Support text', 'Montserrat Regular / Medium'],
+    ]);
+    expect(profile.brand.fonts.map((f) => [f.role, f.family, f.weights])).toEqual([
+      ['titles', 'Bebas Neue', [400]],
+      ['headlines', 'Montserrat', [800]],
+      ['support', 'Montserrat', [400, 500]],
+    ]);
+    for (const f of profile.brand.fonts) expect(profile.brand.assets.find((a) => a.key === f.assetKey)).toMatchObject({ role: 'font', licence: expect.stringMatching(/^SIL Open Font License 1\.1 \(packages\/render\/fonts\/OFL-/) });
+    expect(profile.thumbnail).toMatchObject({ layouts: ['subject-dominant', 'mascot-reaction', 'character-side'], fontFamily: '"Bebas Neue", sans-serif', mascot: 'optional' });
+    expect(profile.publishing.honestTitles).toBe(true);
+  });
+});
+
+describe('the brand set the registry holds', () => {
+  it('is every approved file, each on disk, with a role the presenter rig can read without a table of its own', () => {
+    const roles = SAY_WHAT_BRAND_FILES.map((f) => f.role);
+    expect(new Set(roles).size).toBe(roles.length);
+    for (const f of SAY_WHAT_BRAND_FILES) {
+      expect(existsSync(`${ROOT}${f.path}`), f.path).toBe(true);
+      if (f.licenceFile) expect(existsSync(`${ROOT}${f.licenceFile}`), f.licenceFile).toBe(true);
+    }
+    // The presenter rig's files, laid out as the brand folder lays them out, are exactly the registry's mascot files of those roles.
+    const rig = presenterMascotFilesIn('brand/say-what/mascot');
+    const pathOf = (role: string) => SAY_WHAT_BRAND_FILES.find((f) => f.role === role)?.path;
+    expect(pathOf(brandRole.mascotMaster)).toBe(rig.master);
+    for (const e of PRESENTER_HEAD_EXPRESSIONS) expect(pathOf(brandRole.mascotHead(e))).toBe(rig.heads[e]);
+    for (const p of PRESENTER_POSE_FILES) expect(pathOf(brandRole.mascotPose(p))).toBe(rig.poses[p]);
+    for (const k of PRESENTER_MOUTH_KEYS) expect(pathOf(brandRole.mascotMouth(k))).toBe(rig.mouths[k]);
+    // Only the talking mouths await the owner (README "Awaiting approval").
+    expect(SAY_WHAT_BRAND_FILES.filter((f) => f.approval === 'awaiting-owner').map((f) => f.role)).toEqual(PRESENTER_MOUTH_KEYS.map((k) => brandRole.mascotMouth(k)));
+    expect(SAY_WHAT_BRAND_FILES.filter((f) => f.kind === 'FONT').map((f) => f.role)).toEqual(['font.bebas-neue-400', 'font.montserrat-100-900', 'font.montserrat-italic-100-900']);
+    expect(SAY_WHAT_BRAND_FILES).toHaveLength(1 + 6 + 3 + 5 + 18 + 6 + 3 + 3);
+  });
+
+  it('is named in the profile, one brand asset per file, the reaction pose as the thumbnail mascot', () => {
+    expect(profile.brand.assets.map((a) => a.key)).toEqual(SAY_WHAT_BRAND_FILES.map((f) => brandAssetKey(f.role)));
+    expect(profile.brand.assets.find((a) => a.key === 'mascot-master')).toMatchObject({ role: 'mascot-master', version: 1 });
+    expect(profile.brand.assets.filter((a) => a.role === 'mascot-reaction').map((a) => a.key)).toEqual([brandAssetKey(brandRole.mascotPose(SAY_WHAT_REACTION_POSE))]);
+    expect(profile.brand.assets.find((a) => a.key === 'mascot-mouth-default-closed')!.source).toMatch(/awaiting the owner's approval/);
+    // With the seed's ids, each entry names its file's asset.
+    const ids = new Map(SAY_WHAT_BRAND_FILES.map((f, i) => [f.role, `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`]));
+    const stored = NewChannelProfile.parse(sayWhatProfile({ assets: ids, visualProfileFamilyId: '00000000-0000-4000-8000-999999999999' }));
+    expect(stored.brand.assets.map((a) => a.assetId)).toEqual([...ids.values()]);
+    expect(stored.visual.visualProfileFamilyId).toBe('00000000-0000-4000-8000-999999999999');
+  });
+
+  it('registers exactly the fonts the renderer bundles, with their licences', () => {
+    const fonts = SAY_WHAT_BRAND_FILES.filter((x) => x.kind === 'FONT');
+    expect(fonts.map((f) => f.path)).toEqual(BUNDLED_FONTS.map((b) => `packages/render/fonts/${b.file}`));
+    expect(fonts.map((f) => f.licenceFile)).toEqual(['packages/render/fonts/OFL-BebasNeue.txt', 'packages/render/fonts/OFL-Montserrat.txt', 'packages/render/fonts/OFL-Montserrat.txt']);
+    for (const f of fonts) expect(readFileSync(`${ROOT}${f.licenceFile}`, 'utf8')).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/);
+  });
+});
