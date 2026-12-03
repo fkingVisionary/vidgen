@@ -301,6 +301,33 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
   - The two channels share a timbre. Their identity has to come from
     delivery, writing and visuals.
 
+## SW-012: The first live episode is a three-story pilot; an episode carries its own story count
+
+- **Date:** 2026-12-03
+- **Decision:**
+  - The owner chose Option B: the first live Say What? episode has three
+    stories. Five-story episodes, the flagship format, follow it.
+  - An episode stores its own story count (3 up to the format's maximum)
+    when it is pitched. Its runtime window and its cap scale from the
+    format's five-story figures by `n / 5` (design §5.7). For the pilot that
+    is 15–21.5 minutes and a cap of about $66 (US dollars).
+- **Why:**
+  - The first run of a new pipeline finds problems. A pilot finds them for
+    about $45 instead of about $76.
+  - Its measured costs and runtimes set the caps for full episodes.
+  - The pilot and full episodes share all code, so nothing is built twice.
+- **Alternatives considered:**
+  - A full five-story episode first (Option A): about $69–76 expected,
+    with a $110 cap.
+  - A separate "pilot format": it would duplicate the anthology's
+    configuration.
+- **Consequences:**
+  - The owner read the estimates as Australian dollars, but every
+    provider bills in US dollars. The AUD equivalent (about A$65 expected,
+    cap about A$95) needs the owner's confirmation before the pilot runs.
+  - The scheduler never pitches a pilot by itself. A pilot is always
+    requested.
+
 ---
 
 ## Found in code, not yet written up

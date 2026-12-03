@@ -447,7 +447,8 @@ model Episode {
   themeKey            String        @default("") @map("theme_key")
   logline             String        @default("")
   whyItWorks          String        @default("") @map("why_it_works")
-  /// The format's stories.min (5); 6 when the Director adds a sixth story for runtime (§5.2, §5.6).
+  /// Set at insert: the format's stories.count (5), or the pitch's own count (3–6) for a pilot (§5.7).
+  /// The Director adds one story when the runtime needs it (§5.2, §5.6).
   storiesTarget       Int           @default(5) @map("stories_target")
   /// Snapshot taken at insert from the pinned guide: the format, the commissioning profile, the research
   /// preset and the expected costs (§11.3). Later guide versions never change a running episode.
@@ -1191,6 +1192,29 @@ Each row except "in the window" counts against `EPISODE_LOOPS.runtimeAdjustments
 **The frame starts only after this checkpoint.** It is written for the final order and the measured story lengths. After the frame's VOICE gate, the Director checks again with the frame's own measured narration in place of the midpoints. A total outside the window at that point escalates. It cannot be fixed by adding or dropping a story without rewriting the frame, which is the owner's call.
 
 ---
+
+
+### 5.7 Pilot episodes: fewer stories (owner decision, 2026-12-03)
+
+The owner chose a **three-story pilot** for the first live episode, and five-story episodes after it.
+The machinery is the same; only the episode's numbers change. Nothing here is a second format.
+
+- **Story count.** The pitch request (Gate 1, `POST /api/episodes`, or the scheduler's pitch) may
+  carry `stories` (an integer from 3 to the format's `stories.max`). It is snapshotted into
+  `episodes.stories_target`. Absent, it is the format's `stories.count`. The scheduler never pitches
+  a pilot on its own: a pilot is always asked for.
+- **Runtime window.** With `n = stories_target` and `c` the format's `stories.count`, the window is
+  the format's `totalMinutes` scaled by `n / c` and rounded to the nearest half minute. For Say What?
+  a three-story pilot runs **15–21.5 minutes** (five stories: 25–36). Every rule in §5.2 and §5.6
+  applies with `n` in place of 5: below the window the Director adds one story, near the floor it
+  commissions a standby, above the window it tightens or drops. A pilot never pads.
+- **Caps.** The episode cap is `production.episodeCapUsd × n / c` unless the request names a lower
+  one, and it is snapshotted into `episodes.episode_cap_usd` like any other. The story cap is
+  unchanged. For Say What? (ESTIMATE, §11.3): expected ≈ $45, cap ≈ $66.
+- **The running order** (§5.2) works for any `n ≥ 3`: an opener, a closer and the permutations of
+  the `n − 2` stories between them (one for a pilot).
+- **Reporting.** The episode page and the cost report show "pilot" and the story count, so the
+  measured costs and runtimes of the pilot set the full episode's caps (§11.4).
 
 ## 6. Per-story production
 
@@ -2010,7 +2034,7 @@ The Director integration tests (A5) cover the paths this scenario keeps out so i
 
 ### 13.1 For the owner (only what the owner must decide)
 
-1. **The episode budget.** Approve **$16 per story and $110 per episode** (expected ≈ $69, typical ≈ $76), or ask for **Option B**, a 3-story pilot first (cap ≈ $62, expected ≈ $45). Either way, the deployment raises `STUDIO_MAX_VIDEO_COST_USD` to at least $16, because 2B #8 treats it as the platform ceiling. Without a decision nothing is pitched (§3.1).
+1. **The episode budget.** DECIDED 2026-12-03: **Option B, a three-story pilot first** (§5.7), with five-story episodes to follow. All figures here are US dollars; the owner read them as Australian dollars, so the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) is awaiting their confirmation. The deployment still raises `STUDIO_MAX_VIDEO_COST_USD` to at least $16.
 2. **The approved ElevenLabs voice ID.** Nothing is narrated for Say What? until it is set (SW-008), including the presenter's segments.
 3. **YouTube.** The OAuth client, plus an account verified for uploads over 15 minutes and for custom thumbnails. Every episode is over 15 minutes (`LONG_UPLOAD_MS`).
 4. **The mascot master.** Visual approval of `mascot_front.svg`, the six expressions and the five poses. The presenter segments and thumbnails render them as they are.
