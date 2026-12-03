@@ -98,7 +98,7 @@ export type VisualConfigOverrides = z.infer<typeof VisualConfigOverrides>;
 
 /** How a version was made. */
 export const VisualProfileOrigin = z.discriminatedUnion('kind', [
-  /** One of the seeded presets (VISUAL_PROFILE_PRESETS), made at the library's first use. */
+  /** One of the seeded presets (VISUAL_PROFILE_PRESETS, made at the library's first use; CHANNEL_VISUAL_PRESETS, made when first asked for). */
   z.object({ kind: z.literal('PRESET'), preset: z.string() }),
   /** From DEFAULT_VISUAL_PROFILE_CONFIG. */
   z.object({ kind: z.literal('DEFAULTS') }),
@@ -111,8 +111,12 @@ export const VisualProfileOrigin = z.discriminatedUnion('kind', [
 ]);
 export type VisualProfileOrigin = z.infer<typeof VisualProfileOrigin>;
 
-/** How a project's profile version is chosen: following a family's current version, pinned to one, or the library default. */
-export const VISUAL_SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT'] as const;
+/**
+ * How a project's profile version is chosen: following a family's current
+ * version, pinned to one, or the library default; CHANNEL: the current
+ * version of the family its channel's profile names (the project chose none).
+ */
+export const VISUAL_SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT', 'CHANNEL'] as const;
 export type VisualSelectionMode = (typeof VISUAL_SELECTION_MODES)[number];
 
 /** Where an effective setting came from: the profile version, or the project's overrides. */
@@ -284,6 +288,44 @@ export const VISUAL_PROFILE_PRESETS: readonly VisualProfilePreset[] = deepFreeze
     },
   },
 ]);
+
+/**
+ * Presets a channel's look asks for, beside the five: made in the library
+ * the same way (once, provider-neutral, known by their origin) but only when
+ * first asked for (ensureVisualPreset), never at the library's first use, so
+ * a library nobody asked for one in keeps the five. Never the library
+ * default.
+ */
+export const CHANNEL_VISUAL_PRESETS: readonly VisualProfilePreset[] = deepFreeze([
+  {
+    key: 'illustrated-documentary',
+    name: 'Illustrated Documentary',
+    description: 'A premium illustrated documentary in the graphic-novel manner: drawn places, people and objects with bold outlines, cel shading and dramatic light; never archival material.',
+    config: {
+      realism: 'ILLUSTRATED',
+      cameraLanguage: { style: 'STYLISED', note: 'Graphic-novel framing: dramatic perspective, low and high angles, deep layered staging; slow pushes and parallax through the depth.' },
+      lenses: ['wide-angle perspective', '35mm', '50mm', 'telephoto compression'],
+      colour: { treatment: 'Cinematic colour: rich, controlled palettes, warm light against cool shadow', palette: ['ink black', 'deep teal', 'amber', 'crimson'] },
+      lighting: 'Dramatic light drawn into every picture: a strong key with rim light, deep shadows and beams of light; depth and atmosphere (haze, dust, fog).',
+      filmGrain: 'NONE',
+      aspectRatio: '16:9',
+      resolution: '1080p',
+      motionIntensity: 'MEDIUM',
+      density: 'BALANCED',
+      archival: 'NEVER',
+      graphics: 'BALANCED',
+      generation: { maxGeneratedVideoShare: 0.2, preferStillMotion: true, rerolls: {} },
+      approach: 'A',
+      providerPreferences: {},
+      costCeilingUsd: NO_CEILING,
+      notes:
+        'Fully illustrated: places, people and objects drawn in one consistent graphic-novel language, with bold controlled outlines, rich cel shading, dramatic light and perspective, depth, atmosphere and cinematic colour. People are drawn too: anonymous and period figures in the same language, and a real person as a drawn figure that does not identify them or a silhouette, never a generated likeness. Never archival material, never flat vector clip art, never a photoreal picture, never a drawn figure pasted on a photograph.',
+    },
+  },
+]);
+
+/** A preset by its key: one of the five, or one a channel asks for (undefined: no such preset). */
+export const visualPreset = (key: string): VisualProfilePreset | undefined => [...VISUAL_PROFILE_PRESETS, ...CHANNEL_VISUAL_PRESETS].find((p) => p.key === key);
 
 /** The library default until the user chooses another. */
 export const DEFAULT_VISUAL_PRESET = 'cinematic-history';

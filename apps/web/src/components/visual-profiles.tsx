@@ -442,7 +442,9 @@ export function ProductionLine({ production: p }: { production: VisualProduction
 export function VisualSelectionForm({ projectId, production: p, onSaved }: { projectId: string; production: VisualProductionView; onSaved?: () => void }) {
   const library = useQuery({ queryKey: ['visual-profiles', false], queryFn: () => api.visualProfiles(false) });
   const catalog = useQuery({ queryKey: ['visual-catalog'], queryFn: api.visualCatalog, staleTime: 300_000 });
-  const [familyId, setFamilyId] = useState(p.mode === 'DEFAULT' ? '' : (p.family?.id ?? ''));
+  // DEFAULT and CHANNEL: the project chose no profile of its own (its channel's, else the library default, is used).
+  const noChoice = p.mode === 'DEFAULT' || p.mode === 'CHANNEL';
+  const [familyId, setFamilyId] = useState(noChoice ? '' : (p.family?.id ?? ''));
   const [pin, setPin] = useState(p.mode === 'PIN');
   const [versionId, setVersionId] = useState(p.mode === 'PIN' ? (p.profile?.id ?? '') : '');
   const [paths, setPaths] = useState<Record<string, unknown>>(() => overridePaths(p.overrides));
@@ -452,10 +454,10 @@ export function VisualSelectionForm({ projectId, production: p, onSaved }: { pro
   const families = library.data?.families ?? [];
   const family = families.find((f) => f.id === familyId) ?? (p.family && p.family.id === familyId ? { id: p.family.id, name: p.family.name, current: p.mode === 'FOLLOW' ? p.profile : null } : null);
   const libraryDefault = families.find((f) => f.isDefault) ?? null;
-  const version: VisualProfileView | null = familyId ? (pin ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null)) : (family?.current ?? null)) : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
+  const version: VisualProfileView | null = familyId ? (pin ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null)) : (family?.current ?? null)) : p.mode === 'CHANNEL' ? p.profile : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
   const overrides: VisualConfigOverrides = overridesFrom(paths);
   const next = { familyId: familyId || null, versionId: familyId && pin ? versionId || null : null };
-  const unchanged = next.familyId === (p.mode === 'DEFAULT' ? null : (p.family?.id ?? null)) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameSettings(overrides, p.overrides);
+  const unchanged = next.familyId === (noChoice ? null : (p.family?.id ?? null)) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameSettings(overrides, p.overrides);
   const problems = formProblems(bad, paths.providerPreferences as Preferences | undefined);
   const save = useStoryboardRequest(() => api.setVisualSelection(projectId, { ...next, overrides, revision: p.revision }), onSaved);
   return (
@@ -472,7 +474,11 @@ export function VisualSelectionForm({ projectId, production: p, onSaved }: { pro
             aria-label="Visual profile"
             className={input}
           >
-            <option value="">The library default{libraryDefault?.current ? ` (${libraryDefault.name} v${libraryDefault.current.version})` : ''}</option>
+            {p.mode === 'CHANNEL' && p.family ? (
+              <option value="">The channel's profile ({p.family.name}{p.profile ? ` v${p.profile.version}` : ''})</option>
+            ) : (
+              <option value="">The library default{libraryDefault?.current ? ` (${libraryDefault.name} v${libraryDefault.current.version})` : ''}</option>
+            )}
             {families.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}

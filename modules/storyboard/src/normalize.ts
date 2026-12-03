@@ -15,6 +15,7 @@ import { isFictional, resolveDetail, resolveSubject } from './continuity.ts';
 import { droppedNote, emptyContent, nextKey, type DraftBeat, type DraftShot, type DraftSubject, type ShotContent, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { beatBases, blockFacts, claimAllowed, inheritedMustShow, narrativeClass } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
+import { excludedTreatment } from './route.ts';
 import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput } from './schemas.ts';
 import type { CutPoint, Spine } from './spine.ts';
 import { minDurationMs } from './timing.ts';
@@ -149,7 +150,7 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
         importance: r.out.importance,
         complexity: r.out.complexity,
         continuity: { subjectKeys, notes: r.out.continuityNotes },
-        options: checkOptions(key, r.out.options, cls, seed, notes),
+        options: checkOptions(key, r.out.options, cls, seed, notes, facts.profile.effective),
       },
     };
   });
@@ -466,7 +467,7 @@ export function resolveShots(shots: readonly ShotOutput[], beats: readonly Draft
   return { shots: out, needRepair };
 }
 
-/** A beat's concept or treatment revised by a beat re-plan (a treatment outside the class matrix is refused, and noted). */
+/** A beat's concept or treatment revised by a beat re-plan (a treatment outside the class matrix, or archival material on a look that never uses it, is refused, and noted). */
 export function applyBeatRevisions(beats: DraftBeat[], revisions: ShotsOutput['beats'], approach: VisualApproach, facts: StoryboardFacts, notes: string[]): DraftBeat[] {
   return beats.map((b) => {
     const r = revisions.find((x) => x.beatKey === b.key);
@@ -476,8 +477,9 @@ export function applyBeatRevisions(beats: DraftBeat[], revisions: ShotsOutput['b
     if (r.treatment) {
       const range = { from: facts.spine.point(b.narration.from)!, to: facts.spine.point(b.narration.to)! };
       const cls = narrativeClass(blocksOf(facts.spine, range.from.position, range.to.position).map((x) => x.infoClass));
-      if (optionAllowed(r.treatment, cls)) content = { ...content, options: { ...content.options, [approach]: { ...content.options[approach], treatment: r.treatment } } };
-      else notes.push(droppedNote(b.key, `the treatment ${r.treatment}`, `it is not allowed over ${cls} narration`));
+      if (!optionAllowed(r.treatment, cls)) notes.push(droppedNote(b.key, `the treatment ${r.treatment}`, `it is not allowed over ${cls} narration`));
+      else if (excludedTreatment(r.treatment, facts.profile.effective)) notes.push(droppedNote(b.key, `the treatment ${r.treatment}`, 'it is archival material, which the visual profile never uses'));
+      else content = { ...content, options: { ...content.options, [approach]: { ...content.options[approach], treatment: r.treatment } } };
     }
     return { ...b, content };
   });

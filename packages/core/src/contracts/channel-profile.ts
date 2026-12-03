@@ -229,6 +229,13 @@ export type ChannelVoice = z.infer<typeof ChannelVoice>;
 export const ChannelVisual = z.strictObject({
   /** The picture medium the prompts name. */
   medium: Text(80).default('cut-out cartoon'),
+  /**
+   * The kind of film the storyboard is told it plans the pictures of ("an
+   * illustrated documentary's storyboard"); narrative.framing is the writing
+   * stages'. Absent: "documentary" (History & Economics, and every version
+   * stored before it).
+   */
+  framing: Text(80).optional(),
   /** Flat even light (time of day is a tint over the stage) or dramatic light drawn into the pictures. */
   lighting: z.enum(['flat-even', 'dramatic']).default('flat-even'),
   shading: z.enum(['none', 'cel']).default('none'),

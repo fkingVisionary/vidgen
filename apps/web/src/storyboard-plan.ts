@@ -972,10 +972,10 @@ export function usdOf(text: string): number | null | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
-/** "Cinematic History v1 · follows its current version", "… · pinned to v1 (v2 available)", "… · the library default". */
-export function productionText(p: { mode: 'FOLLOW' | 'PIN' | 'DEFAULT'; family: { name: string } | null; profile: { version: number } | null; newer: { version: number } | null }): string {
+/** "Cinematic History v1 · follows its current version", "… · pinned to v1 (v2 available)", "… · the library default", "… · the channel's profile". */
+export function productionText(p: { mode: 'FOLLOW' | 'PIN' | 'DEFAULT' | 'CHANNEL'; family: { name: string } | null; profile: { version: number } | null; newer: { version: number } | null }): string {
   if (!p.profile || !p.family) return 'none yet (the presets are made when the library is first opened)';
-  const how = p.mode === 'PIN' ? `pinned to v${p.profile.version}${p.newer ? ` (v${p.newer.version} available)` : ''}` : p.mode === 'FOLLOW' ? 'follows its current version' : 'the library default';
+  const how = p.mode === 'PIN' ? `pinned to v${p.profile.version}${p.newer ? ` (v${p.newer.version} available)` : ''}` : p.mode === 'FOLLOW' ? 'follows its current version' : p.mode === 'CHANNEL' ? "the channel's profile" : 'the library default';
   return `${p.family.name} v${p.profile.version} · ${how}`;
 }
 

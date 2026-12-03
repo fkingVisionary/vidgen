@@ -8,12 +8,13 @@ import {
   type ContinuitySpec,
   type ProductionMethod,
   type VisualCostEstimate,
+  type VisualStyleProfileConfig,
   type VisualTreatment,
 } from '@docengine/core';
 import type { PlannedShot, StoryboardFacts } from './draft.ts';
 import { sha256 } from './hash.ts';
 import { isFictional, isReal } from './inherit.ts';
-import { rollupBasis, routeShot } from './route.ts';
+import { excludedTreatment, rollupBasis, routeShot } from './route.ts';
 
 /**
  * Cheaper ways to show the same moments (§17), computed deterministically
@@ -42,13 +43,13 @@ const ARCHIVAL: Target = { treatment: 'ARCHIVAL_IMAGE', method: 'ARCHIVAL_SOURCI
 /** A shot of a place with no one in it and no depicted claim: an environment's asset can stand for it. */
 const emptyPlace = (s: PlannedShot) => s.subjects.length === 0 && !s.claims.some((c) => c.role === 'DEPICTS');
 
-/** What a shot could become instead of generated video, in the order offered. */
-function targetsFor(shot: PlannedShot, environments: ReadonlyMap<string, PlannedShot>): Target[] {
+/** What a shot could become instead of generated video, in the order offered (no archival images on a look that never uses archival material). */
+function targetsFor(shot: PlannedShot, environments: ReadonlyMap<string, PlannedShot>, profile: Pick<VisualStyleProfileConfig, 'archival'>): Target[] {
   const out: Target[] = [];
   const t = shot.treatment!;
   if (TREATMENT_METHODS[t].includes('STILL_MOTION')) out.push({ treatment: t, ...STILLS });
   if (t !== 'GENERATED_STILL') out.push(GENERATED_STILL);
-  if (shot.claims.some((c) => c.role === 'SHOWS_SOURCE')) out.push(DOCUMENT, ARCHIVAL);
+  if (shot.claims.some((c) => c.role === 'SHOWS_SOURCE')) out.push(DOCUMENT, ...(excludedTreatment(ARCHIVAL.treatment, profile) ? [] : [ARCHIVAL]));
   // Only a shot that shows no one and depicts nothing can become the place seen again (otherwise it would be its own asset, not a reuse);
   // generated footage lasts as long as it was made, so a longer shot cannot reuse it.
   const env = shot.spec.environment.subjectKey && emptyPlace(shot) ? environments.get(shot.spec.environment.subjectKey) : undefined;
@@ -68,7 +69,7 @@ export function costAlternatives(shots: readonly PlannedShot[], subjects: Readon
   for (const shot of shots) {
     if (shot.unplanned || !shot.method || !GENERATED_VIDEO_METHODS.includes(shot.method) || shot.startMs === null || shot.endMs === null) continue;
     const specs = shot.subjects.flatMap((s) => (subjects.get(s.subjectKey) ? [subjects.get(s.subjectKey)!.spec] : []));
-    for (const target of targetsFor(shot, environments)) {
+    for (const target of targetsFor(shot, environments, profile)) {
       const after = routeShot({ treatment: target.treatment, method: target.method, durationMs: shot.endMs - shot.startMs, realPerson: specs.some(isReal), fictionalSubject: specs.some(isFictional), recommendation: null, reuseOf: target.reuseOf ?? null }, profile, facts.catalog).estimate;
       const id = `alt-${shot.sectionKey.toLowerCase()}-${sha256([shot.treatment, shot.method, target.treatment, target.method, target.label].join('|')).slice(0, 10)}`;
       const g = groups.get(id) ?? { target, section: shot.sectionKey, from: { treatment: shot.treatment!, method: shot.method }, shots: [] };

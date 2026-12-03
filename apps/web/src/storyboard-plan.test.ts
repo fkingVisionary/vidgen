@@ -872,6 +872,10 @@ describe('visual profile forms', () => {
     expect(productionText({ mode: 'PIN', family: { name: 'Dark True Crime' }, profile: { version: 1 }, newer: { version: 3 } })).toBe('Dark True Crime v1 · pinned to v1 (v3 available)');
     expect(productionText({ mode: 'DEFAULT', family: null, profile: null, newer: null })).toMatch(/^none yet/);
   });
+
+  it("say when a project plans with its channel's profile", () => {
+    expect(productionText({ mode: 'CHANNEL', family: { name: 'Illustrated Documentary' }, profile: { version: 2 }, newer: null })).toBe("Illustrated Documentary v2 · the channel's profile");
+  });
 });
 
 describe("status note in the viewer's time zone", () => {

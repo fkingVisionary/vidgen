@@ -69,6 +69,7 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
   voice: { requireExplicit: true, delivery: 'Warm, curious, confident and conversational; a lift on reveals; measured and respectful on tragedies.' },
   visual: {
     medium: 'fully illustrated graphic-novel documentary',
+    framing: 'illustrated true-story documentary',
     lighting: 'dramatic',
     shading: 'cel',
     presence: 'presenter-only',

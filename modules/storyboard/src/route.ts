@@ -57,11 +57,23 @@ export interface RouteResult {
   reasons: string[];
 }
 
-/** The methods a treatment may be made with for this shot: a real person's portrait is sourced, a fictional one generated. */
-export function allowedMethods(treatment: VisualTreatment, o: { realPerson: boolean; fictionalSubject: boolean }, profile: Pick<VisualStyleProfileConfig, 'generation'>): ProductionMethod[] {
+/** A treatment only archival sourcing can make (archival images and film, news footage). */
+export const archivalOnly = (treatment: VisualTreatment): boolean => TREATMENT_METHODS[treatment].every((m) => m === 'ARCHIVAL_SOURCING');
+
+/** A treatment the profile never plans: one only archival sourcing makes, on a look that uses no archival material at all (archival NEVER). */
+export const excludedTreatment = (treatment: VisualTreatment, profile: Partial<Pick<VisualStyleProfileConfig, 'archival'>>): boolean => profile.archival === 'NEVER' && archivalOnly(treatment);
+
+/**
+ * The methods a treatment may be made with for this shot: a real person's
+ * portrait is sourced, a fictional one generated; a look that uses no
+ * archival material (archival NEVER) is never routed to archival sourcing
+ * while another method can make the treatment.
+ */
+export function allowedMethods(treatment: VisualTreatment, o: { realPerson: boolean; fictionalSubject: boolean }, profile: Pick<VisualStyleProfileConfig, 'generation'> & Partial<Pick<VisualStyleProfileConfig, 'archival'>>): ProductionMethod[] {
   let methods = [...TREATMENT_METHODS[treatment]];
   if (treatment === 'PORTRAIT' && o.realPerson) methods = methods.filter((m) => m === 'ARCHIVAL_SOURCING');
   else if (treatment === 'PORTRAIT' && o.fictionalSubject) methods = methods.filter((m) => GENERATIVE_METHODS.includes(m));
+  if (profile.archival === 'NEVER' && methods.some((m) => m !== 'ARCHIVAL_SOURCING')) methods = methods.filter((m) => m !== 'ARCHIVAL_SOURCING');
   if (profile.generation.preferStillMotion && methods.includes('STILL_MOTION')) methods = ['STILL_MOTION', ...methods.filter((m) => m !== 'STILL_MOTION')];
   return methods;
 }
