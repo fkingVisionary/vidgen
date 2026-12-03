@@ -1,0 +1,267 @@
+import { mkdir } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+import { ffmpegBin, ffprobeBin, probeVideo, run, type VideoProbe } from '../mix.ts';
+
+/**
+ * Episode segments brought to one stream (design §8.1–§8.3): every segment is
+ * an H.264 MP4; its picture becomes a video-only MPEG-TS (stream copy, or a
+ * re-encode when it is not the target stream) and its sound a PCM WAV of
+ * exactly the picture's length. The picture's frame count is the clock for
+ * the audio, the chapters and the captions. Pure argument builders, then the
+ * runners; ffmpeg is spawned with argument arrays, never a shell, and writes
+ * with +bitexact so a re-run makes the same bytes.
+ */
+
+/**
+ * The stream every segment must match, and the master is: H.264 High
+ * 1920×1080, SAR 1:1, yuv420p, 30 fps CFR on a 1/15360 timescale (what
+ * ffmpeg picks for 30 fps); AAC-LC 48 kHz stereo 192 kb/s.
+ */
+export const TARGET_STREAM = {
+  video: { codec: 'h264', profile: 'High', width: 1920, height: 1080, sar: '1:1', pixFmt: 'yuv420p', fps: 30, timescale: 15_360 },
+  audio: { codec: 'aac', profile: 'LC', sampleRate: 48_000, channels: 2, bitrate: '192k' },
+} as const;
+
+export interface VideoTarget {
+  codec: string;
+  profile: string;
+  width: number;
+  height: number;
+  sar: string;
+  pixFmt: string;
+  fps: number;
+  timescale: number;
+}
+
+export interface AudioTarget {
+  sampleRate: number;
+  channels: number;
+}
+
+/** The roles of an episode's parts (the episode_segments roles). */
+export type SegmentRole = 'COLD_OPEN' | 'INTRO' | 'STORY' | 'TRANSITION' | 'CONCLUSION';
+
+/** One part of the assembled episode on the master's timeline. */
+export interface SegmentTiming {
+  segmentKey: string;
+  role: SegmentRole;
+  startMs: number;
+  durationMs: number;
+}
+
+/** Fade at each segment edge of the audio (removes clicks at the joins). */
+export const JOIN_FADE_SEC = 0.015;
+
+const num = (n: number) => String(+n.toFixed(6));
+
+/** Why a segment cannot be stream-copied: each property that differs from the target (empty: copy it). */
+export const reencodeReasons = (probe: VideoProbe, target: VideoTarget = TARGET_STREAM.video): string[] => {
+  const p: string[] = [];
+  if (probe.videoCodec !== target.codec) p.push(`codec ${probe.videoCodec || 'unknown'}, expected ${target.codec}`);
+  if (probe.videoProfile !== target.profile) p.push(`profile ${probe.videoProfile ?? 'unknown'}, expected ${target.profile}`);
+  if (probe.width !== target.width || probe.height !== target.height) p.push(`size ${probe.width}x${probe.height}, expected ${target.width}x${target.height}`);
+  if (probe.sar !== target.sar) p.push(`sample aspect ratio ${probe.sar || 'unset'}, expected ${target.sar}`);
+  if (probe.pixFmt !== target.pixFmt) p.push(`pixel format ${probe.pixFmt || 'unknown'}, expected ${target.pixFmt}`);
+  if (probe.fps !== target.fps) p.push(`${probe.fps} fps, expected ${target.fps}`);
+  return p;
+};
+
+/** True when any of codec, profile, size, SAR, pixel format or frame rate differs from the target. */
+export const needsReencode = (probe: VideoProbe, target: VideoTarget = TARGET_STREAM.video): boolean => reencodeReasons(probe, target).length > 0;
+
+/**
+ * The fallback: the picture re-encoded to the target (video only; the sound
+ * is taken from the original). x264 CRF 18 High, yuv420p, CFR at the target
+ * rate and timescale; fitted inside the frame (letterboxed, never stretched)
+ * with square pixels.
+ */
+export const reencodeArgs = (input: string, out: string, target: VideoTarget = TARGET_STREAM.video) => {
+  const { width: w, height: h } = target;
+  return [
+    '-hide_banner',
+    '-v',
+    'error',
+    '-y',
+    '-i',
+    input,
+    '-map',
+    '0:v:0',
+    '-an',
+    '-vf',
+    `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+    '-c:v',
+    'libx264',
+    '-preset',
+    'medium',
+    '-crf',
+    '18',
+    '-profile:v',
+    target.profile.toLowerCase(),
+    '-pix_fmt',
+    target.pixFmt,
+    '-r',
+    String(target.fps),
+    '-fps_mode',
+    'cfr',
+    '-video_track_timescale',
+    String(target.timescale),
+    '-fflags',
+    '+bitexact',
+    out,
+  ];
+};
+
+/**
+ * The picture as a video-only MPEG-TS, stream-copied with the parameter sets
+ * in band (Annex B): segments whose encoder headers differ (level, x264
+ * options) then join cleanly, where an MP4 concat would keep only the first
+ * file's headers.
+ */
+export const tsArgs = (input: string, out: string) => [
+  '-hide_banner',
+  '-v',
+  'error',
+  '-y',
+  '-i',
+  input,
+  '-map',
+  '0:v:0',
+  '-c:v',
+  'copy',
+  '-bsf:v',
+  'h264_mp4toannexb',
+  '-fflags',
+  '+bitexact',
+  '-f',
+  'mpegts',
+  out,
+];
+
+/**
+ * The exact frame count of the first video stream. H.264 in MP4 or TS has one
+ * packet per frame, so the packets are counted (no decode; the same number
+ * `-count_frames` gives, in a fraction of the time).
+ */
+export const frameCountArgs = (file: string) => ['-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'json', file];
+
+/** The count from frameCountArgs' JSON (a TS lists its streams twice, under programs too; the first is the same). */
+export const parseFrameCount = (json: string): number => {
+  const p = JSON.parse(json) as { streams?: { nb_read_packets?: string }[] };
+  const n = Number(p.streams?.[0]?.nb_read_packets);
+  if (!Number.isInteger(n) || n <= 0) throw new Error('ffprobe counted no video frames');
+  return n;
+};
+
+/** Audio samples in a picture of `frames` frames (48 kHz at 30 fps: exactly 1600 per frame). */
+export const samplesForFrames = (frames: number, fps: number = TARGET_STREAM.video.fps, sampleRate: number = TARGET_STREAM.audio.sampleRate) =>
+  Math.round((frames * sampleRate) / fps);
+
+export interface WavOptions {
+  /** Exact length of the output in samples (samplesForFrames of the picture). */
+  samples: number;
+  /** The sound's own length, when known (probe): its end is faded where it really ends if that is before the picture's. */
+  audioSec?: number;
+  /** False: the segment has no sound, so the output is that many samples of silence. Default true. */
+  hasAudio?: boolean;
+  audio?: AudioTarget;
+}
+
+/**
+ * The segment's sound as 16-bit PCM of exactly `samples` samples: resampled
+ * to 48 kHz, faded in and out over 15 ms, padded with silence or cut to the
+ * picture's length. That removes AAC priming gaps and drift at the joins, so
+ * the concatenated WAVs are sample-exact.
+ */
+export const wavArgs = (input: string, out: string, o: WavOptions) => {
+  const { sampleRate, channels } = o.audio ?? TARGET_STREAM.audio;
+  const trim = `atrim=end_sample=${o.samples}`;
+  const tail = ['-c:a', 'pcm_s16le', '-ar', String(sampleRate), '-ac', String(channels), '-fflags', '+bitexact', out];
+  if (o.hasAudio === false) {
+    return ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `anullsrc=r=${sampleRate}:cl=stereo`, '-af', trim, ...tail];
+  }
+  const pictureSec = o.samples / sampleRate;
+  const fadeOutAt = Math.max(0, Math.min(o.audioSec ?? pictureSec, pictureSec) - JOIN_FADE_SEC);
+  const chain = `aresample=${sampleRate},afade=t=in:d=${JOIN_FADE_SEC},afade=t=out:st=${num(fadeOutAt)}:d=${JOIN_FADE_SEC},apad,${trim}`;
+  return ['-hide_banner', '-v', 'error', '-y', '-i', input, '-map', '0:a:0', '-af', chain, ...tail];
+};
+
+/**
+ * The segment clock: each segment's offset and duration on the master, from
+ * frame counts. Offsets are rounded from the cumulative frame count, so
+ * rounding never drifts and the durations add up to the total exactly.
+ */
+export const segmentClock = (frames: readonly number[], fps: number = TARGET_STREAM.video.fps) => {
+  const at = (f: number) => Math.round((f * 1000) / fps);
+  let cum = 0;
+  const offsetsMs: number[] = [];
+  const durationsMs: number[] = [];
+  for (const f of frames) {
+    offsetsMs.push(at(cum));
+    durationsMs.push(at(cum + f) - at(cum));
+    cum += f;
+  }
+  return { offsetsMs, durationsMs, totalFrames: cum, totalMs: at(cum) };
+};
+
+/** The segments laid end to end on the master's timeline, from their keys, roles and frame counts. */
+export const segmentTimeline = (parts: readonly { segmentKey: string; role: SegmentRole; frames: number }[], fps: number = TARGET_STREAM.video.fps): SegmentTiming[] => {
+  const clock = segmentClock(
+    parts.map((p) => p.frames),
+    fps,
+  );
+  return parts.map((p, i) => ({ segmentKey: p.segmentKey, role: p.role, startMs: clock.offsetsMs[i]!, durationMs: clock.durationsMs[i]! }));
+};
+
+// ── Runners ──────────────────────────────────────────────────────────────────
+
+export const countFrames = async (file: string, signal?: AbortSignal): Promise<number> => parseFrameCount((await run(ffprobeBin(), frameCountArgs(file), signal)).stdout);
+
+export interface NormalisedSegment {
+  /** Video-only MPEG-TS, ready for the stream-copy concat. */
+  ts: string;
+  /** PCM WAV of exactly `samples` samples. */
+  wav: string;
+  frames: number;
+  samples: number;
+  /** frames / fps, in ms (unrounded). */
+  durationMs: number;
+  /** How the picture got to the target stream. */
+  video: 'copy' | 'reencode';
+  /** Why it was re-encoded (empty for a copy). */
+  reasons: string[];
+  /** The sound's own length before padding or trimming (null without sound): QA's A/V check. */
+  audioSec: number | null;
+  probe: VideoProbe;
+}
+
+/**
+ * One segment through §8.2–§8.3 step 1: probe, re-encode only if it is not
+ * the target stream, the TS intermediate, the exact frame count, and the WAV
+ * of exactly that length. Outputs are named after `name` (default: the
+ * input's base name) in `dir`.
+ */
+export const normaliseSegment = async (
+  input: string,
+  dir: string,
+  opts: { name?: string; target?: VideoTarget; audio?: AudioTarget; signal?: AbortSignal } = {},
+): Promise<NormalisedSegment> => {
+  const target = opts.target ?? TARGET_STREAM.video;
+  const audio = opts.audio ?? TARGET_STREAM.audio;
+  const name = opts.name ?? basename(input, extname(input));
+  await mkdir(dir, { recursive: true });
+  const probe = await probeVideo(input, undefined, opts.signal);
+  const reasons = reencodeReasons(probe, target);
+  let picture = input;
+  if (reasons.length) {
+    picture = join(dir, `${name}.reencoded.mp4`);
+    await run(ffmpegBin(), reencodeArgs(input, picture, target), opts.signal);
+  }
+  const ts = join(dir, `${name}.ts`);
+  await run(ffmpegBin(), tsArgs(picture, ts), opts.signal);
+  const frames = await countFrames(ts, opts.signal);
+  const samples = samplesForFrames(frames, target.fps, audio.sampleRate);
+  const audioSec = probe.hasAudio ? (probe.audioDurationSec ?? null) : null;
+  const wav = join(dir, `${name}.wav`);
+  await run(ffmpegBin(), wavArgs(input, wav, { samples, audio, hasAudio: probe.hasAudio, ...(audioSec !== null ? { audioSec } : {}) }), opts.signal);
+  return { ts, wav, frames, samples, durationMs: (frames * 1000) / target.fps, video: reasons.length ? 'reencode' : 'copy', reasons, audioSec, probe };
+};

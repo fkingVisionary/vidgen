@@ -50,8 +50,8 @@ const GAP_LEAD_SEC = 0.1;
 /** silencedetect level for "no narration" (TTS narration is clean). */
 const SILENCE_NOISE_DB = -45;
 
-const ffmpegBin = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
-const ffprobeBin = () => process.env.FFPROBE_PATH ?? 'ffprobe';
+export const ffmpegBin = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
+export const ffprobeBin = () => process.env.FFPROBE_PATH ?? 'ffprobe';
 
 export interface MusicSegment {
   startMs: number;
@@ -158,7 +158,8 @@ export interface MixAudioResult {
 
 // ── Process helper ───────────────────────────────────────────────────────────
 
-const run = (bin: string, args: readonly string[], signal?: AbortSignal) =>
+/** Runs a binary with an argument array (never a shell); resolves with its output, rejects with the last lines of stderr. */
+export const run = (bin: string, args: readonly string[], signal?: AbortSignal) =>
   new Promise<{ stdout: string; stderr: string }>((res, rej) => {
     const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
     let stdout = '';
@@ -292,10 +293,15 @@ export const measureMixArgs = (o: MixArgsBase & { targetLufs: number; truePeak: 
   '-',
 ];
 
+/** A linear gain through an oversampled (≈ true-peak) limiter at the ceiling less the AAC margin, back at 48 kHz. */
+export const limiterChain = (gainDb: number, truePeak: number) => {
+  const limit = num(Math.min(1, 10 ** ((truePeak - LIMITER_MARGIN_DB) / 20)));
+  return `volume=${num(gainDb)}dB,aresample=192000,alimiter=limit=${limit}:attack=1:release=60:level=false:latency=true,aresample=${SAMPLE_RATE}`;
+};
+
 /** Pass 2: the mix at a linear gain through an oversampled (≈ true-peak) limiter, encoded. */
 export const renderMixArgs = (o: MixArgsBase & { gainDb: number; truePeak: number; out: string }) => {
-  const limit = num(Math.min(1, 10 ** ((o.truePeak - LIMITER_MARGIN_DB) / 20)));
-  const chain = `volume=${num(o.gainDb)}dB,aresample=192000,alimiter=limit=${limit}:attack=1:release=60:level=false:latency=true,aresample=${SAMPLE_RATE}`;
+  const chain = limiterChain(o.gainDb, o.truePeak);
   return [
     '-hide_banner',
     '-v',
@@ -430,7 +436,7 @@ export const probeArgs = (file: string) => [
   '-v',
   'error',
   '-show_entries',
-  'stream=codec_type,codec_name,width,height,sample_aspect_ratio,pix_fmt,r_frame_rate,sample_rate,channels:format=duration',
+  'stream=codec_type,codec_name,profile,width,height,sample_aspect_ratio,pix_fmt,r_frame_rate,sample_rate,channels,duration:format=duration',
   '-of',
   'json',
   file,
@@ -612,6 +618,13 @@ export interface VideoProbe {
   hasAudio: boolean;
   audioCodec: string | null;
   sampleRate: number | null;
+  /** The video codec's profile as ffprobe names it, e.g. "High" (absent when ffprobe reports none). */
+  videoProfile?: string;
+  /** Audio channels (absent without audio or when ffprobe reports none). */
+  audioChannels?: number;
+  /** Each stream's own duration (absent when the container does not give one). */
+  videoDurationSec?: number;
+  audioDurationSec?: number;
 }
 
 export interface VideoExpectation {
@@ -630,9 +643,24 @@ export interface VideoCheck {
 export const DURATION_TOLERANCE_SEC = 0.15;
 
 interface FfprobeJson {
-  streams?: { codec_type?: string; codec_name?: string; width?: number; height?: number; sample_aspect_ratio?: string; pix_fmt?: string; r_frame_rate?: string; sample_rate?: string }[];
+  streams?: {
+    codec_type?: string;
+    codec_name?: string;
+    profile?: string;
+    width?: number;
+    height?: number;
+    sample_aspect_ratio?: string;
+    pix_fmt?: string;
+    r_frame_rate?: string;
+    sample_rate?: string;
+    channels?: number;
+    duration?: string;
+  }[];
   format?: { duration?: string };
 }
+
+/** A stream duration as a number, or nothing when ffprobe gave none ("N/A"). */
+const streamSec = (d: string | undefined) => (d !== undefined && Number.isFinite(Number(d)) ? Number(d) : undefined);
 
 export const parseProbe = (json: string): VideoProbe => {
   const p = JSON.parse(json) as FfprobeJson;
@@ -651,6 +679,11 @@ export const parseProbe = (json: string): VideoProbe => {
     hasAudio: a !== undefined,
     audioCodec: a?.codec_name ?? null,
     sampleRate: a?.sample_rate ? Number(a.sample_rate) : null,
+    // Reported only when ffprobe gave them, so a probe without them reads exactly as before.
+    ...(v.profile ? { videoProfile: v.profile } : {}),
+    ...(a?.channels ? { audioChannels: a.channels } : {}),
+    ...(streamSec(v.duration) !== undefined ? { videoDurationSec: streamSec(v.duration) } : {}),
+    ...(a && streamSec(a.duration) !== undefined ? { audioDurationSec: streamSec(a.duration) } : {}),
   };
 };
 
