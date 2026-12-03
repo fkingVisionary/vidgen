@@ -560,7 +560,7 @@ async function loadFrameStory(db: Database, key: string, projectId: string): Pro
     scriptVersion: script.row.version,
     voiceAssemblyId: assembly?.id ?? null,
     measured,
-    seconds: assembly && measured ? round1(assembly.totalDurationMs / 1000 + MEMBER_FADES_SEC) : round1(script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0)),
+    seconds: measured ? round1(totalMs / 1000 + MEMBER_FADES_SEC) : round1(script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0)),
     hook: blocks.slice(0, 2).map(view),
     ending: blocks.slice(-2).map(view),
     cited: inDossierOrder(sets.cited),
@@ -1117,7 +1117,8 @@ class FrameRun {
         report,
         stats: {
           mode,
-          problemsLeft: problems.length,
+          // What the version as saved still has in the parts this run wrote (the fact check's kept changes included).
+          problemsLeft: inWritten([...missing, ...final]).length,
           frame: { episodeId: c.episode.id, orderVersion: c.episode.orderVersion, storiesSec: c.storiesSec, window: c.window, tight: c.tight },
           parts: draft.sections.map((s) => ({ seq: s.sequence, key: s.key, words: s.blocks.reduce((n, b) => n + b.wordCount, 0), budget: c.parts.find((p) => p.seq === s.sequence)!.words, written: s.written })),
           words,

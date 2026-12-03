@@ -278,6 +278,8 @@ describe('episode script writer (mock AI, real database)', () => {
 
   it("takes a story's payoff from its script's estimate when it has no narration, and aims low when the stories run long", async () => {
     const frame = await seedEpisodeFrame(db, { stories: 2, unnarrated: ['S2'], runtimeMinutes: { min: 9, max: 12 } });
+    // An assembly without its total: the story's length comes from its timeline, as its payoff does.
+    await db.voiceAssembly.updateMany({ where: { projectId: frame.stories[0]!.projectId }, data: { totalDurationMs: 0 } });
     const s = setup(frameMockFixtures(frame.stories));
     const job = await runJob(s, frame);
     expect(job.status, job.error ?? '').toBe('SUCCEEDED');
@@ -292,7 +294,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(report.checks.find((c) => c.id === 'episode.narration')).toMatchObject({ status: 'WARN', metric: 1 });
     expect(v1.row.stats).toMatchObject({ frame: { tight: true } });
     const prompt = s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[0]!;
-    expect(prompt).toContain('S2 5:00 estimated');
+    expect(prompt).toContain('S1 5:01, S2 5:00 estimated');
     expect(prompt).toContain('The stories ran long: aim for the low end of every budget.');
     expect(prompt).toContain('1. COLD_OPEN — Cold open: 75–150 words, aim for about 94 (30–60 s)');
   });
