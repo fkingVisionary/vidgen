@@ -1533,12 +1533,17 @@ Then `ffmpeg -f concat -safe 0 -i video.txt -c copy video.ts`.
 
 ### 8.3 Audio path: a PCM master, then one loudness pass
 
-1. For each segment: `ffmpeg -i <pos>.mp4 -map 0:a:0 -af "aresample=48000,afade=t=in:d=0.015,afade=t=out:st=<dur-0.015>:d=0.015,apad,atrim=end=<dur>" -c:a pcm_s16le -ac 2 <pos>.wav`. The audio is trimmed or padded to exactly the video duration, which removes AAC priming gaps and drift at joins. The audio's own pre-padding duration is recorded for QA's A/V check.
+1. For each segment: `ffmpeg -i <pos>.mp4 -map 0:a:0 -af "aresample=48000,afade=t=in:d=0.015,afade=t=out:st=<dur-0.015>:d=0.015,apad,atrim=end=<dur>" -c:a pcm_f32le -ac 2 <pos>.wav`. The WAVs are 32-bit float, so decoded peaks above full scale reach the limiter instead of being clipped. The audio is trimmed or padded to exactly the video duration, which removes AAC priming gaps and drift at joins. The audio's own pre-padding duration is recorded for QA's A/V check.
 2. `ffmpeg -f concat -safe 0 -i audio.txt -c copy audio.wav` (sample-exact).
 3. Master loudness reuses `mix.ts` primitives:
    - measure with `measureFileArgs(audio.wav, -14, -1)` and `parseLoudnorm`;
    - apply `volume=<gain>dB,aresample=192000,alimiter=limit=<TP−margin>…,aresample=48000` (the `renderMixArgs` chain);
-   - re-measure, with at most 2 passes and tolerance `LOUDNESS_TOLERANCE_LU` (0.3).
+   - re-measure. Each pass is judged on loudness (within `LOUDNESS_TOLERANCE_LU`, 0.3) and true peak (at most −1 dBTP), for up to 4 passes:
+     - a peak over the limit lowers the limiter's ceiling by the overshoot plus 0.3 dB (floor −20 dBTP), with make-up gain;
+     - a loudness miss is corrected with a guarded secant step;
+     - after 4 passes the result is `ok: false`, with readable `problems`.
+
+     One pass runs at about 15× realtime, so about 2 minutes for a 30-minute episode.
 
    Every segment is already at −14 LUFS, so the gain is normally under 0.5 dB. The pass guarantees the target across joins. A new `masterLoudness(input, out)` in `packages/render/src/episode/concat.ts` encodes AAC 192k at 48 kHz.
 4. Mux: `ffmpeg -i video.ts -i master.m4a -map 0:v -map 1:a -c:v copy -c:a copy -bsf:v h264_metadata=sample_aspect_ratio=1/1 -movflags +faststart master.mp4`. This follows `muxArgs` (`mix.ts:405`) with a TS input.
