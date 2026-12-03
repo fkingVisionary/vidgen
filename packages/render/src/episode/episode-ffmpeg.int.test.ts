@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { probeVideo } from '../mix.ts';
+import { mixAudio, probeVideo } from '../mix.ts';
 import { episodeChapters, episodeCues, toSrt, toVtt } from '../subtitles.ts';
 import { concatFiles, masterLoudness, muxMaster } from './concat.ts';
-import { assessDetections, detectMaster } from './detect.ts';
+import { assessDetections, detectMaster, parseEbur128 } from './detect.ts';
 import { contactSheets, extractFrames, frameLabel, sampleFrameTimes } from './frames.ts';
-import { countFrames, normaliseSegment, type NormalisedSegment, segmentClock, segmentTimeline, TARGET_STREAM } from './normalise.ts';
+import { countFrames, normaliseSegment, type NormalisedSegment, samplesForFrames, segmentClock, segmentTimeline, TARGET_STREAM, wavArgs } from './normalise.ts';
 
 /**
  * Assembly on real ffmpeg with tiny generated clips (320×180, a few seconds):
@@ -64,15 +64,28 @@ let dir = '';
 
 const sha256 = async (file: string) => createHash('sha256').update(await readFile(file)).digest('hex');
 const probeJson = (args: string[]) => JSON.parse(execFileSync(ffprobe, ['-v', 'error', ...args, '-of', 'json'], { encoding: 'utf8' })) as { streams: Record<string, string | number>[] };
-/** Samples in a 16-bit stereo WAV, from its data chunk. */
+/** Samples (per channel) in a WAV: its data chunk's size over the fmt chunk's block alignment. */
 const wavSamples = async (file: string) => {
   const b = await readFile(file);
+  let blockAlign = 0;
   for (let i = 12; i + 8 <= b.length; ) {
+    const id = b.toString('ascii', i, i + 4);
     const size = b.readUInt32LE(i + 4);
-    if (b.toString('ascii', i, i + 4) === 'data') return size / 4;
+    if (id === 'fmt ') blockAlign = b.readUInt16LE(i + 8 + 12);
+    if (id === 'data') {
+      if (!blockAlign) throw new Error(`${file} has no fmt chunk before its data`);
+      return size / blockAlign;
+    }
     i += 8 + size + (size & 1);
   }
   throw new Error(`${file} has no data chunk`);
+};
+/** A file's sample peak in dBFS (astats over all channels). */
+const samplePeakDb = (file: string) => {
+  const err = spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-af', 'astats=measure_perchannel=none:measure_overall=Peak_level', '-f', 'null', '-'], { encoding: 'utf8' }).stderr;
+  const m = /Peak level dB: (-?[\d.]+|-?inf)/.exec(err);
+  if (!m) throw new Error(`astats printed no peak for ${file}`);
+  return Number(m[1]);
 };
 
 /** A clip of exactly `frames` frames, its sound running on to its own length. */
@@ -164,6 +177,7 @@ describe('episode assembly on ffmpeg', () => {
   it('masters the joined sound to −14 LUFS within 0.3 LU, under the true-peak ceiling, and muxes the target stream', async () => {
     const m = first.mastered;
     expect(m.ok).toBe(true);
+    expect(m.problems).toEqual([]);
     expect(m.passes).toBeLessThanOrEqual(2);
     expect(Math.abs(m.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
     // About 2 dB went on, which would have taken the click (already over the ceiling) to about +1.5 dBTP.
@@ -177,6 +191,58 @@ describe('episode assembly on ffmpeg', () => {
     // Picture and sound end together (within a frame).
     expect(Math.abs(probe.videoDurationSec! - probe.audioDurationSec!)).toBeLessThanOrEqual(1 / 30);
     expect(probeJson(['-select_streams', 'v:0', '-show_entries', 'stream=time_base', first.master]).streams[0]!.time_base).toBe('1/15360');
+  });
+
+  it('keeps a sound that peaks over full scale whole in the segment WAV (float), for the master limiter to catch', async () => {
+    // A decoded segment can peak over full scale where the AAC encoder overshoots a transient; a lossless 1.4 stands in.
+    const hot = join(dir, 'hot.wav');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `aevalsrc='1.4*sin(2*PI*440*t)':s=48000:c=stereo:d=1`, '-c:a', 'pcm_f32le', hot]);
+    const wav = join(dir, 'hot.segment.wav');
+    execFileSync(ffmpeg, wavArgs(hot, wav, { samples: 30 * 1600, audioSec: 1 }));
+    expect(probeJson(['-show_entries', 'stream=codec_name', wav]).streams[0]!.codec_name).toBe('pcm_f32le');
+    expect(await wavSamples(wav)).toBe(30 * 1600);
+    // 1.4 is about +2.9 dBFS: 16-bit PCM would have clipped it at 0.
+    expect(samplePeakDb(wav)).toBeGreaterThan(2.5);
+    expect(first.segments.every((s) => probeJson(['-show_entries', 'stream=codec_name', s.wav]).streams[0]!.codec_name === 'pcm_f32le')).toBe(true);
+  });
+
+  it('brings a percussive sound whose AAC encode overshoots the ceiling under it, still on target', { timeout: 60_000 }, async () => {
+    // A segment's sound as the render mixes it (−14 LUFS, limiter at −1 dBTP): speech-like noise and a drum hit
+    // (a decaying burst of noise, different in each channel) every 1.3 s. The encoder overshoots the hits.
+    const work = join(dir, 'work-drums');
+    await mkdir(work, { recursive: true });
+    const narration = join(work, 'narration.wav');
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', `anoisesrc=color=pink:amplitude=0.5:seed=3:sample_rate=48000:duration=10,highpass=f=120,lowpass=f=5000,volume='0.35+0.65*abs(sin(2*PI*2.1*t))':eval=frame,aformat=channel_layouts=stereo`,
+      '-f', 'lavfi', '-i', `aevalsrc='0.9*exp(-mod(t,1.3)*25)*(random(0)*2-1)':s=48000:c=stereo:d=10`,
+      '-filter_complex', '[0:a][1:a]amix=inputs=2:normalize=0', '-c:a', 'pcm_f32le', narration,
+    ]);
+    const segment = await mixAudio({ narration, out: join(work, 'segment.m4a'), durationMs: 10_000 });
+    expect(segment.loudness.truePeakDb).toBeGreaterThan(-1);
+    const wav = join(work, 'segment.wav');
+    execFileSync(ffmpeg, wavArgs(segment.out, wav, { samples: samplesForFrames(300) }));
+    const m = await masterLoudness(wav, join(work, 'master.m4a'));
+    expect(m.loudness.truePeakDb).toBeLessThanOrEqual(-1);
+    // QA's meter on the encoded master agrees: no true-peak finding.
+    const qa = parseEbur128(spawnSync(ffmpeg, ['-hide_banner', '-nostats', '-i', m.out, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' }).stderr);
+    expect(qa.truePeakDb).toBeLessThanOrEqual(-1);
+    expect(Math.abs(m.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
+    expect(m).toMatchObject({ ok: true, problems: [] });
+    // It took the limiter down from the ceiling, over more than one pass.
+    expect(m.passes).toBeGreaterThan(1);
+    expect(m.ceilingDb).toBeLessThan(-1);
+  });
+
+  it('says so, and how, when the master cannot reach its target', async () => {
+    // A millisecond click a second between digital silence: gain cannot lift silence and the limiter holds the
+    // clicks, so the loudness stays near −28 LUFS whatever the gain.
+    const clicks = join(dir, 'clicks.wav');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `aevalsrc='0.9*lt(mod(t,1),0.001)*sin(2*PI*1000*t)':s=48000:c=stereo:d=3`, '-c:a', 'pcm_f32le', clicks]);
+    const m = await masterLoudness(clicks, join(dir, 'work-clicks', 'master.m4a'));
+    expect(m.ok).toBe(false);
+    expect(m.passes).toBe(4);
+    expect(m.problems[0]).toMatch(/^loudness -\d+(\.\d+)? LUFS, \d+(\.\d+)? LU from the -14 LUFS target \(tolerance 0\.3 LU\)$/);
   });
 
   it('the one-pass detector finds the 2 s of black and agrees on the loudness', async () => {

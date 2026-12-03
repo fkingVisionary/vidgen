@@ -167,15 +167,17 @@ export interface WavOptions {
 }
 
 /**
- * The segment's sound as 16-bit PCM of exactly `samples` samples: resampled
- * to 48 kHz, faded in and out over 15 ms, padded with silence or cut to the
- * picture's length. That removes AAC priming gaps and drift at the joins, so
- * the concatenated WAVs are sample-exact.
+ * The segment's sound as 32-bit float PCM of exactly `samples` samples:
+ * resampled to 48 kHz, faded in and out over 15 ms, padded with silence or
+ * cut to the picture's length. That removes AAC priming gaps and drift at the
+ * joins, so the concatenated WAVs are sample-exact. Float keeps a decoded
+ * peak over full scale (AAC overshoot) intact for the master's limiter, where
+ * 16-bit would clip it.
  */
 export const wavArgs = (input: string, out: string, o: WavOptions) => {
   const { sampleRate, channels } = o.audio ?? TARGET_STREAM.audio;
   const trim = `atrim=end_sample=${o.samples}`;
-  const tail = ['-c:a', 'pcm_s16le', '-ar', String(sampleRate), '-ac', String(channels), '-fflags', '+bitexact', out];
+  const tail = ['-c:a', 'pcm_f32le', '-ar', String(sampleRate), '-ac', String(channels), '-fflags', '+bitexact', out];
   if (o.hasAudio === false) {
     return ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `anullsrc=r=${sampleRate}:cl=stereo`, '-af', trim, ...tail];
   }

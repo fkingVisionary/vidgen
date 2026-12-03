@@ -91,12 +91,12 @@ describe('normalisation arguments', () => {
     expect(samplesForFrames(10_261)).toBe(16_417_600);
   });
 
-  it('makes the sound PCM of exactly the picture length: resampled, faded at both ends, padded and cut by sample', () => {
+  it('makes the sound float PCM of exactly the picture length: resampled, faded at both ends, padded and cut by sample', () => {
     const args = wavArgs('seg 1.mp4', 'seg 1.wav', { samples: 145_600 });
     expect(args).toEqual([
       '-hide_banner', '-v', 'error', '-y', '-i', 'seg 1.mp4', '-map', '0:a:0',
       '-af', 'aresample=48000,afade=t=in:d=0.015,afade=t=out:st=3.018333:d=0.015,apad,atrim=end_sample=145600',
-      '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', 'seg 1.wav',
+      '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', 'seg 1.wav',
     ]);
     // Sound that ends before the picture is faded where it really ends, then padded.
     expect(wavArgs('a.mp4', 'a.wav', { samples: 144_000, audioSec: 2.9 })[9]).toBe('aresample=48000,afade=t=in:d=0.015,afade=t=out:st=2.885:d=0.015,apad,atrim=end_sample=144000');
@@ -105,7 +105,7 @@ describe('normalisation arguments', () => {
     // No sound at all: the same length of silence.
     expect(wavArgs('a.mp4', 'a.wav', { samples: 144_000, hasAudio: false })).toEqual([
       '-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-af', 'atrim=end_sample=144000',
-      '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', 'a.wav',
+      '-c:a', 'pcm_f32le', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', 'a.wav',
     ]);
   });
 
