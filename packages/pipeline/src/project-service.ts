@@ -1,6 +1,7 @@
 import {
   CandidateOverrides,
   CreateProjectInput,
+  EpisodeFrameRef,
   ExploreAnglesInput,
   GenerateScriptInput,
   ReorderSelectionInput,
@@ -29,8 +30,10 @@ import {
   type ApprovalInput,
   type EnqueueJobInput,
   type JobType,
+  type ProjectKind,
   type ProjectStatus,
   type RewindInput,
+  type TransitionContext,
   type TransitionKind,
 } from '@docengine/core';
 import type { Approval, ContentOpportunity, Database, Job, Prisma, Project, StoryCandidate, Tx } from '@docengine/database';
@@ -69,6 +72,70 @@ interface StoryboardRequest {
 
 /** Storyboard jobs save versions numbered per project: one runs at a time, whatever its phase run or language. */
 const STORYBOARD_JOBS: readonly JobType[] = ['VISUAL_PLAN', 'STORYBOARD_PREVIEW'];
+
+/**
+ * What `createProject` sets at insert besides the request. An anthology episode's projects are made with their kind,
+ * their episode and their channel pin (docs/design/ANTHOLOGY_EPISODES.md §3.1, §6.1); any other project is a FILM,
+ * put in a channel (if at all) by the request's `channel`.
+ */
+export interface CreateProjectExtra {
+  slug?: string;
+  metadata?: Prisma.InputJsonValue;
+  /** FILM unless set: EPISODE_FRAME (an episode's frame project) or EPISODE_STORY (one of its stories). */
+  kind?: ProjectKind;
+  /**
+   * The episode the project is made for. A story is inserted with it (its episode exists); a frame is inserted without
+   * it, because the episode and its frame point at each other: the frame, then the episode, then the frame's episodeId,
+   * in one transaction (the caller's `tx`).
+   */
+  episodeId?: string;
+  /**
+   * The channel and the guide version the project is made with, pinned at insert (the version must be the channel's),
+   * and its format: a key of that version's formats (ANTHOLOGY), which the caller takes from the guide.
+   */
+  channelId?: string;
+  channelGuideId?: string;
+  format?: string;
+}
+
+/** An episode's frame script is written for one running order of its episode, and may name what the writer should do differently. */
+export type GenerateFrameScriptInput = EpisodeFrameRef & { notes?: string };
+const GenerateFrameScriptInput = EpisodeFrameRef.extend({ notes: GenerateScriptInput.shape.notes });
+
+/** Where a SCRIPT job may be enqueued from (besides a failed script run): the script phase, entered from an approved story architecture. */
+const SCRIPT_STATUSES: readonly ProjectStatus[] = ['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'];
+/**
+ * An episode's frame project has no research or story of its own: its script starts from IDEA, and its words are
+ * rewritten after its narration from VOICE_COMPLETE (the word-fix route of the episode's Gate 2 and final verdict).
+ */
+const FRAME_SCRIPT_STATUSES: readonly ProjectStatus[] = ['IDEA', ...SCRIPT_STATUSES, 'VOICE_COMPLETE'];
+
+/** Which projects a script request writes for: it returns why it refuses this one, or null. */
+type ScriptRequestFor = (project: Project) => string | null;
+/** A film's script request (FILM, and an episode's story, which is written like one): an episode's frame is written by the episode writer. */
+const filmsOnly =
+  (refusal: string): ScriptRequestFor =>
+  (project) =>
+    project.kind === 'EPISODE_FRAME' ? refusal : null;
+/** A request every project's script takes (a revision by section number). */
+const anyProject: ScriptRequestFor = () => null;
+/** The frame's own request: only an episode's frame project is written from a running order. */
+const framesOnly: ScriptRequestFor = (project) =>
+  project.kind === 'EPISODE_FRAME'
+    ? null
+    : `Only an episode's frame project has its script written from the episode's running order: this project is ${project.kind === 'EPISODE_STORY' ? "one of an episode's stories, written like a film" : 'a film'}, whose script is written from its approved story architecture`;
+
+/** The context a project's status moves in: where it failed from, and its kind (an episode's frame starts its script from IDEA). */
+function transitionContext(project: Project): TransitionContext {
+  return { failedFrom: project.failedFromStatus, projectKind: project.kind };
+}
+
+/** The episode and running order a frame script version was written for (its `content.episode`), or null when it names none. */
+function frameOfScript(content: Prisma.JsonValue | null): EpisodeFrameRef | null {
+  const episode = content !== null && typeof content === 'object' && !Array.isArray(content) ? content.episode : undefined;
+  const written = episode !== null && typeof episode === 'object' && !Array.isArray(episode) ? EpisodeFrameRef.safeParse({ episodeId: episode.episodeId, orderVersion: episode.orderVersion }) : null;
+  return written?.success ? written.data : null;
+}
 
 export interface ProjectServiceOptions {
   db: Database;
@@ -133,16 +200,27 @@ export class ProjectService {
 
   // ── Commands ──────────────────────────────────────────────────────────────
 
-  async createProject(
-    raw: CreateProjectInput,
-    actor: Actor,
-    extra: { slug?: string; metadata?: Prisma.InputJsonValue } = {},
-  ): Promise<Project> {
+  /**
+   * Create a project with its master language version. With `tx` it runs in the caller's transaction and opens none of
+   * its own (an episode's projects are created with the episode's rows), so it commits or rolls back with the caller's
+   * writes; without it, in a transaction of its own. `extra` sets what the request does not: the slug and the metadata,
+   * and an episode project's kind, episode and channel pin.
+   */
+  async createProject(raw: CreateProjectInput, actor: Actor, extra: CreateProjectExtra = {}, tx?: Tx): Promise<Project> {
     const input = CreateProjectInput.parse(raw);
     const bind = this.bindChannel;
     if (input.channel && !bind) throw new ConflictError('A project cannot be created in a channel here: put it in its channel once it exists');
-    return this.db.$transaction(async (tx) => {
+    const pinned = extra.channelId !== undefined || extra.channelGuideId !== undefined || extra.format !== undefined;
+    if (input.channel && pinned) throw new ConflictError('A project is put in its channel either by its request or pinned by its creator, not both');
+    const create = async (tx: Tx): Promise<Project> => {
+      if (pinned) await this.requirePin(tx, extra);
       const slug = await this.uniqueSlug(tx, extra.slug ?? slugify(input.title));
+      // An episode's project: what it is, the episode it is made for, and the channel guide version and format it is made with.
+      const episodeProject = {
+        ...(extra.kind ? { kind: extra.kind } : {}),
+        ...(extra.episodeId ? { episodeId: extra.episodeId } : {}),
+        ...(pinned ? { channelId: extra.channelId, channelGuideId: extra.channelGuideId, ...(extra.format ? { format: extra.format } : {}) } : {}),
+      };
       const project = await tx.project.create({
         data: {
           slug,
@@ -158,24 +236,35 @@ export class ProjectService {
           targetMinutesExplicit: raw.targetMinutesMin !== undefined || raw.targetMinutesMax !== undefined,
           masterLanguage: input.masterLanguage,
           metadata: extra.metadata ?? {},
+          ...episodeProject,
           // The master language version exists from day one: nothing assumes a single language.
           languageVersions: { create: { language: input.masterLanguage, status: 'IN_PRODUCTION' } },
         },
       });
-      await this.event(tx, project.id, EVENT.PROJECT_CREATED, `Project "${project.title}" created`, { actor, ...(input.channel ? { channel: input.channel } : {}) });
+      const made = project.kind === 'EPISODE_FRAME' ? " as an episode's frame project" : project.kind === 'EPISODE_STORY' ? " as one of an episode's stories" : '';
+      await this.event(tx, project.id, EVENT.PROJECT_CREATED, `Project "${project.title}" created${made}`, { actor, ...(input.channel ? { channel: input.channel } : {}), ...episodeProject });
       // Made for a channel: in it and pinned to its newest guide from the start (a channel that does not exist undoes the creation).
       if (input.channel && bind) {
         await bind(tx, project.id, input.channel);
         return tx.project.findUniqueOrThrow({ where: { id: project.id } });
       }
       return project;
-    });
+    };
+    return tx ? create(tx) : this.db.$transaction(create);
+  }
+
+  /** A pin made at insert: a version of the named channel's guide (with the format the caller took from it). */
+  private async requirePin(tx: Tx, extra: CreateProjectExtra): Promise<void> {
+    if (!extra.channelId || !extra.channelGuideId) throw new ConflictError('A project made in a channel is pinned at insert to one of its guide versions: name both the channel and the version');
+    const guide = await tx.channelStyleGuide.findUnique({ where: { id: extra.channelGuideId }, select: { channelId: true, version: true } });
+    if (!guide) throw new NotFoundError('Channel guide version', extra.channelGuideId);
+    if (guide.channelId !== extra.channelId) throw new ConflictError(`Guide v${guide.version} is another channel's: a project is pinned to a version of its own channel's guide`);
   }
 
   async enqueueJob(projectId: string, input: EnqueueJobInput, actor: Actor): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       let project = await this.lockProject(tx, projectId);
-      const resolution = resolveEnqueue(project.status, input.type);
+      const resolution = resolveEnqueue(project.status, input.type, transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       if (STORYBOARD_JOBS.includes(input.type)) await this.requireNoStoryboardJob(tx, project.id);
 
@@ -201,7 +290,7 @@ export class ProjectService {
       if (STORYBOARD_JOBS.includes(old.type)) await this.requireNoStoryboardJob(tx, project.id);
       if (isSideJob(old.type)) {
         // A side job runs again only where it may run; it never moves the project.
-        const resolution = resolveEnqueue(project.status, old.type);
+        const resolution = resolveEnqueue(project.status, old.type, transitionContext(project));
         if (!resolution.ok) throw new ConflictError(resolution.reason);
         return this.insertJob(tx, project, old.type, old.languageVersionId, old.input as Prisma.InputJsonValue, actor, old.id, old.checkpoint);
       }
@@ -213,7 +302,7 @@ export class ProjectService {
         }
         project = await this.transition(tx, project, phase, actor, `Retrying ${old.type} job ${old.id}`);
       } else {
-        const resolution = resolveEnqueue(project.status, old.type);
+        const resolution = resolveEnqueue(project.status, old.type, transitionContext(project));
         if (!resolution.ok) throw new ConflictError(resolution.reason);
         if (resolution.enterStatus) project = await this.transition(tx, project, resolution.enterStatus, actor, `Retrying ${old.type}`);
       }
@@ -338,7 +427,7 @@ export class ProjectService {
       let project = await this.lockProject(tx, projectId);
       const phase = jobPhase(type);
       if (project.status !== phase) {
-        const kind = getTransitionKind(project.status, phase, { failedFrom: project.failedFromStatus });
+        const kind = getTransitionKind(project.status, phase, transitionContext(project));
         if (kind !== 'REWIND') throw new ConflictError(`Cannot run ${type} again from ${project.status}`);
         project = await this.transition(tx, project, phase, actor, reason);
       }
@@ -375,7 +464,7 @@ export class ProjectService {
       if (input.angle) await this.requireAngle(tx, projectId, base.packId!, input.angle);
 
       if (project.status !== 'STORY_ARCHITECTING') {
-        const kind = getTransitionKind(project.status, 'STORY_ARCHITECTING', { failedFrom: project.failedFromStatus });
+        const kind = getTransitionKind(project.status, 'STORY_ARCHITECTING', transitionContext(project));
         if (kind !== 'START' && kind !== 'REWIND' && kind !== 'RECOVER') throw new ConflictError(`Cannot revise the architecture from ${project.status}`);
         project = await this.transition(tx, project, 'STORY_ARCHITECTING', actor, `Revising architecture v${base.version}`);
       }
@@ -403,7 +492,7 @@ export class ProjectService {
     const input = ExploreAnglesInput.parse(raw);
     const job = await this.db.$transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
-      const resolution = resolveEnqueue(project.status, 'STORY_ANGLES');
+      const resolution = resolveEnqueue(project.status, 'STORY_ANGLES', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       const pack = await tx.storyPack.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true } });
       const problem = await this.storyPoolProblem(tx, projectId, pack?.id ?? null, 'The current story pack');
@@ -430,9 +519,29 @@ export class ProjectService {
    */
   async generateScript(projectId: string, raw: GenerateScriptInput, actor: Actor): Promise<Job> {
     const input = GenerateScriptInput.parse(raw);
-    return this.scriptJob(projectId, actor, 'Writing a script draft', async (tx) => {
+    const forFilms = filmsOnly("A frame project's script is written by the episode writer from its episode's running order: a draft from an approved story architecture is for films");
+    return this.scriptJob(projectId, actor, 'Writing a script draft', forFilms, async (tx) => {
       await this.requireApprovedArchitecture(tx, projectId);
       return { ...(input.notes ? { notes: input.notes } : {}), ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
+    });
+  }
+
+  /**
+   * Write an anthology episode's frame script (its cold open, intro,
+   * transitions and conclusion) for a running order of the episode: a SCRIPT
+   * job whose input names the episode and the order (`episodeFrame`), which
+   * the script stage hands to the episode writer. A frame project has no
+   * research or story of its own, so no architecture is needed: this starts
+   * the script phase from IDEA, runs again in it, recovers a failed run, or
+   * replaces the version under review or approved (a rewind; every version is
+   * kept). Only on the episode's own frame project, for the episode's current
+   * running order.
+   */
+  async generateFrameScript(projectId: string, raw: GenerateFrameScriptInput, actor: Actor): Promise<Job> {
+    const input = GenerateFrameScriptInput.parse(raw);
+    return this.scriptJob(projectId, actor, `Writing the episode's frame script for running order v${input.orderVersion}`, framesOnly, async (tx, project) => {
+      const episodeFrame = await this.requireFrameOrder(tx, project, input);
+      return { episodeFrame, ...(input.notes ? { notes: input.notes } : {}) };
     });
   }
 
@@ -440,14 +549,25 @@ export class ProjectService {
    * Rewrite part or all of a script version from the editor's brief: the
    * listed sections (the others are copied unchanged, with no model calls) or
    * the whole script. A new version is created; every version is kept.
+   * An episode's frame script has no architecture: its revision is written for
+   * the episode and running order of the version revised (its
+   * `content.episode`), which must still be the episode's current order, and
+   * its words may also be rewritten after their narration (VOICE_COMPLETE).
    */
   async reviseScript(projectId: string, raw: ReviseScriptInput, actor: Actor): Promise<Job> {
     const input = ReviseScriptInput.parse(raw);
-    return this.scriptJob(projectId, actor, `Revising script v${input.baseVersion}`, async (tx) => {
-      const approved = await this.requireApprovedArchitecture(tx, projectId);
+    return this.scriptJob(projectId, actor, `Revising script v${input.baseVersion}`, anyProject, async (tx, project) => {
+      const frame = project.kind === 'EPISODE_FRAME';
+      const approved = frame ? null : await this.requireApprovedArchitecture(tx, projectId);
       const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, include: { scenes: { select: { sequenceNumber: true } } } });
       if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
-      if (base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      if (approved && base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      let episodeFrame: EpisodeFrameRef | null = null;
+      if (frame) {
+        const written = frameOfScript(base.content);
+        if (!written) throw new ConflictError(`Script v${base.version} names no episode running order it was written for: write the frame's script again`);
+        episodeFrame = await this.requireFrameOrder(tx, project, written, base.version);
+      }
       const known = base.scenes.map((s) => s.sequenceNumber);
       const unknown = input.sections.filter((n) => !known.includes(n));
       if (unknown.length) throw new ConflictError(`Script v${base.version} has no section ${unknown.join(', ')}`);
@@ -459,7 +579,7 @@ export class ProjectService {
         `${sections.length ? `Section${sections.length > 1 ? 's' : ''} ${sections.join(', ')}` : 'The whole script'} of v${base.version} to be rewritten: ${input.brief.length > 160 ? `${input.brief.slice(0, 159)}…` : input.brief}`,
         { actor, baseVersion: base.version, sections, brief: input.brief },
       );
-      return { notes: input.brief, revise: { baseVersion: base.version, sections }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
+      return { notes: input.brief, revise: { baseVersion: base.version, sections }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}), ...(episodeFrame ? { episodeFrame } : {}) };
     });
   }
 
@@ -474,7 +594,8 @@ export class ProjectService {
   async refineScript(projectId: string, raw: RefineScriptInput, actor: Actor): Promise<Job> {
     const input = RefineScriptInput.parse(raw);
     const instructions = input.instructions?.trim() || null;
-    return this.scriptJob(projectId, actor, `Refining the narration of script v${input.baseVersion}`, async (tx) => {
+    const forFilms = filmsOnly("A frame project's script is written by the episode writer: refine is for films");
+    return this.scriptJob(projectId, actor, `Refining the narration of script v${input.baseVersion}`, forFilms, async (tx) => {
       const approved = await this.requireApprovedArchitecture(tx, projectId);
       const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
       if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
@@ -501,7 +622,8 @@ export class ProjectService {
   async narrateScript(projectId: string, raw: NarrateScriptInput, actor: Actor): Promise<Job> {
     const input = NarrateScriptInput.parse(raw);
     const instructions = input.instructions?.trim() || null;
-    return this.scriptJob(projectId, actor, `Narration pass on script v${input.baseVersion}`, async (tx) => {
+    const forFilms = filmsOnly("A frame project's script is written by the episode writer: the Human Narration Pass is for films");
+    return this.scriptJob(projectId, actor, `Narration pass on script v${input.baseVersion}`, forFilms, async (tx) => {
       const approved = await this.requireApprovedArchitecture(tx, projectId);
       const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
       if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
@@ -526,7 +648,8 @@ export class ProjectService {
    */
   async factCheckScript(projectId: string, raw: FactCheckScriptInput, actor: Actor): Promise<Job> {
     const input = FactCheckScriptInput.parse(raw);
-    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, async (tx) => {
+    const forFilms = filmsOnly("A frame project's script is written by the episode writer, which checks its facts in every version: a fact check on its own is for films (rewrite the sections instead)");
+    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, forFilms, async (tx) => {
       const approved = await this.requireApprovedArchitecture(tx, projectId);
       const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
       if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
@@ -541,18 +664,29 @@ export class ProjectService {
    * STORY_APPROVED, REWIND from SCRIPT_APPROVED, RECOVER from a failed run, or
    * the SCRIPT gate's send-back path from SCRIPT_REVIEW (classified REJECT;
    * no gate decision is recorded, the version under review stays IN_REVIEW
-   * until the new version supersedes it).
+   * until the new version supersedes it). An episode's frame project also
+   * STARTs from IDEA (it has no story) and REWINDs from VOICE_COMPLETE (its
+   * words rewritten after their narration). `requestFor` refuses a project
+   * the request is not for before anything else is checked.
    */
-  private async scriptJob(projectId: string, actor: Actor, reason: string, prepare: (tx: Tx) => Promise<Record<string, unknown>>): Promise<Job> {
+  private async scriptJob(projectId: string, actor: Actor, reason: string, requestFor: ScriptRequestFor, prepare: (tx: Tx, project: Project) => Promise<Record<string, unknown>>): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       let project = await this.lockProject(tx, projectId);
+      const refusal = requestFor(project);
+      if (refusal) throw new ConflictError(refusal);
+      const frame = project.kind === 'EPISODE_FRAME';
+      if (frame && project.archivedAt) throw new ConflictError(`Frame project ${project.slug} is archived (its episode was denied, rejected or cancelled): its script is not written again`);
       const failedScript = project.status === 'FAILED' && project.failedFromStatus === 'SCRIPT_DRAFT';
-      if (!['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'].includes(project.status) && !failedScript) {
-        throw new ConflictError(`A script can be written once the story architecture is approved (the project is ${project.status})`);
+      if (!(frame ? FRAME_SCRIPT_STATUSES : SCRIPT_STATUSES).includes(project.status) && !failedScript) {
+        throw new ConflictError(
+          frame
+            ? `An episode's frame script is written from IDEA, again in the script phase, or after its narration is complete (the project is ${project.status})`
+            : `A script can be written once the story architecture is approved (the project is ${project.status})`,
+        );
       }
-      const input = await prepare(tx);
+      const input = await prepare(tx, project);
       if (project.status !== 'SCRIPT_DRAFT') {
-        const kind = getTransitionKind(project.status, 'SCRIPT_DRAFT', { failedFrom: project.failedFromStatus });
+        const kind = getTransitionKind(project.status, 'SCRIPT_DRAFT', transitionContext(project));
         if (kind !== 'START' && kind !== 'REWIND' && kind !== 'RECOVER' && kind !== 'REJECT') throw new ConflictError(`Cannot write a script from ${project.status}`);
         project = await this.transition(tx, project, 'SCRIPT_DRAFT', actor, reason);
       }
@@ -581,7 +715,7 @@ export class ProjectService {
       if (active) throw new ConflictError(`A voice job is already queued or running (${active.id}): wait for it to finish`);
       const input = await prepare(tx, project);
       if (project.status !== 'VOICE_GENERATING') {
-        const kind = getTransitionKind(project.status, 'VOICE_GENERATING', { failedFrom: project.failedFromStatus });
+        const kind = getTransitionKind(project.status, 'VOICE_GENERATING', transitionContext(project));
         if (kind !== 'START' && kind !== 'REWIND' && kind !== 'RECOVER' && kind !== 'REJECT') throw new ConflictError(`Cannot generate narration from ${project.status}`);
         project = await this.transition(tx, project, 'VOICE_GENERATING', actor, reason);
       }
@@ -620,7 +754,7 @@ export class ProjectService {
         throw new ConflictError(`${request.narration} is not the narration the VOICE gate approved: the storyboard reviewed at the STORYBOARD gate is planned on that narration (a preview may use another)`);
       }
       if (project.status !== 'VISUAL_PLANNING') {
-        const kind = getTransitionKind(project.status, 'VISUAL_PLANNING', { failedFrom: project.failedFromStatus });
+        const kind = getTransitionKind(project.status, 'VISUAL_PLANNING', transitionContext(project));
         if (kind !== 'START' && kind !== 'REWIND' && kind !== 'RECOVER' && kind !== 'REJECT') throw new ConflictError(`Cannot plan the storyboard from ${project.status}`);
         project = await this.transition(tx, project, 'VISUAL_PLANNING', actor, reason);
       }
@@ -641,7 +775,7 @@ export class ProjectService {
   async storyboardPreview(projectId: string, actor: Actor, reason: string, prepare: (tx: Tx, project: Project) => Promise<StoryboardJobRequest>): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
-      const resolution = resolveEnqueue(project.status, 'STORYBOARD_PREVIEW');
+      const resolution = resolveEnqueue(project.status, 'STORYBOARD_PREVIEW', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       await this.requireNoStoryboardJob(tx, project.id);
       const request = await this.storyboardRequest(tx, project, actor, await prepare(tx, project));
@@ -667,7 +801,7 @@ export class ProjectService {
   ): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
-      const resolution = resolveEnqueue(project.status, 'ANIMATION_RENDER');
+      const resolution = resolveEnqueue(project.status, 'ANIMATION_RENDER', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
       if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
@@ -760,6 +894,27 @@ export class ProjectService {
     if (!a) throw new ConflictError('No approved story architecture: approve one at the Story gate first');
     if (a.engineVersion !== 2) throw new ConflictError(`Architecture v${a.version} was built by story engine 1; the script engine needs a Story Engine 2.0 architecture`);
     return a;
+  }
+
+  /**
+   * The episode and running order a frame script is written for, checked against the episode as it is now: the project
+   * is the episode's frame, and the order is the episode's current one. A revision (`baseVersion`) rewrites only some
+   * parts of a version written for an earlier order, whose parts bridge that order's stories: the frame is written
+   * again for the current order instead.
+   */
+  private async requireFrameOrder(tx: Tx, project: Project, ref: EpisodeFrameRef, baseVersion?: number): Promise<EpisodeFrameRef> {
+    const episode = await tx.episode.findUnique({ where: { id: ref.episodeId }, select: { id: true, frameProjectId: true, orderVersion: true } });
+    if (!episode) throw new NotFoundError('Episode', ref.episodeId);
+    if (episode.frameProjectId !== project.id) throw new ConflictError(`Episode ${episode.id} has another frame project: an episode's frame script is written on its own frame project`);
+    if (episode.orderVersion === 0) throw new ConflictError(`Episode ${episode.id} has no running order yet: its frame script is written for one`);
+    if (episode.orderVersion !== ref.orderVersion) {
+      throw new ConflictError(
+        baseVersion === undefined
+          ? `Running order v${ref.orderVersion} is not the episode's current one (v${episode.orderVersion}): the frame script is written for the current running order`
+          : `Script v${baseVersion} was written for running order v${ref.orderVersion}, and the episode's running order is now v${episode.orderVersion}: write the frame's script again for it (a revision rewrites only some of its parts)`,
+      );
+    }
+    return { episodeId: episode.id, orderVersion: episode.orderVersion };
   }
 
   /** Why the units of `packId` cannot be used for a revision or angles now, or null. */
@@ -917,7 +1072,7 @@ export class ProjectService {
   async rewind(projectId: string, input: RewindInput, actor: Actor): Promise<Project> {
     return this.db.$transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
-      const kind = assertTransition(project.status, input.to, { failedFrom: project.failedFromStatus });
+      const kind = assertTransition(project.status, input.to, transitionContext(project));
       if (kind !== 'REWIND') throw new ConflictError(`${project.status} → ${input.to} is a ${kind}, not a rewind`);
       const updated = await this.transition(tx, project, input.to, actor, input.reason);
       if (input.to === 'STORY_SELECTION') {
@@ -991,7 +1146,7 @@ export class ProjectService {
   }
 
   private async transition(tx: Tx, project: Project, to: ProjectStatus, actor: Actor, reason: string): Promise<Project> {
-    const kind: TransitionKind = assertTransition(project.status, to, { failedFrom: project.failedFromStatus });
+    const kind: TransitionKind = assertTransition(project.status, to, transitionContext(project));
     const newRun = startsNewPhaseRun(kind);
     const updated = await tx.project.update({
       where: { id: project.id },
