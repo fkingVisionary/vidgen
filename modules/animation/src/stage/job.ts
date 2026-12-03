@@ -97,8 +97,6 @@ export interface AnimationRenderConfig {
   qaModel?: string;
   /** A scene whose lowest look score is under this is re-staged once (default 6 of 10; a channel's profile production.lookThreshold wins when set). */
   lookThreshold?: number;
-  /** False: no captions burned into the picture (default true: the channel's caption style). */
-  burnInCaptions?: boolean;
 }
 
 export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD };
@@ -586,8 +584,8 @@ class RenderRun {
       width: cfg.width,
       height: cfg.height,
       titleMs: cfg.titleMs,
-      // The channel's render style and caption preset (the guide version the project is pinned to).
-      ...renderLookOf(inputs.guide.content, { burnInCaptions: cfg.burnInCaptions }),
+      // The channel's render style and caption preset, or no burned-in captions (the guide version the project is pinned to).
+      ...renderLookOf(inputs.guide.content),
     });
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;

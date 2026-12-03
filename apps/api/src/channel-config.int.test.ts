@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HISTORY_ECONOMICS_CHANNEL, NewChannelProfile, historyEconomicsGuide, scriptStyleProfile, type IdeaBatchView, type IdeaView, type ProjectChannelGuideView, type ProjectDetailView } from '@docengine/core';
-import { createChannel, seedAnimationLibrary } from '@docengine/animation';
+import { createChannel, getEffectiveGuide, renderLookOf, seedAnimationLibrary } from '@docengine/animation';
 import { CHANNEL_GUIDE_EVENTS, resolveChannelConfig } from '@docengine/channel';
 import { BASE_RUBRICS, ideasPrompt, type GateArtifact } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
@@ -223,6 +223,25 @@ describe('channel guide versions on a production', () => {
     // MOCK pictures cost $0 whatever the model.
     const m = await start();
     expect((await m.call('PUT', '/api/channels/say-what/profile', { profile: withModel('unpriced-model') })).json()).toMatchObject({ changed: true });
+  });
+
+  it("switches the captions burned into the picture off through the channel's profile, for the renders of its new version", async () => {
+    const s = await start();
+    await sayWhat();
+    const before = await getEffectiveGuide(db, 'say-what');
+    expect(renderLookOf(before.content).captions).toBe('subtitle');
+    const off = { ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, burnInCaptions: false } };
+    const r = await s.call('PUT', '/api/channels/say-what/profile', { profile: off });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ changed: true });
+    const after = await getEffectiveGuide(db, 'say-what');
+    expect(after.version).toBe(before.version + 1);
+    expect(after.content.profile.visual.burnInCaptions).toBe(false);
+    // What the render of a project pinned to the new version draws: no captions, the same render style.
+    expect(renderLookOf(after.content)).toEqual({ style: renderLookOf(before.content).style, captions: null });
+    // Only a boolean.
+    const bad = await s.call('PUT', '/api/channels/say-what/profile', { profile: { ...off, visual: { ...off.visual, burnInCaptions: 'off' } } });
+    expect(bad.statusCode).toBe(400);
   });
 
   it("records a guide that cannot be read as an escalation, and never judges as if the channel had no guide", async () => {

@@ -84,12 +84,13 @@ export type SpecCaptions = RenderCaptions['style'] | null;
 /**
  * A guide version's render look: its profile's render style pack
  * (visual.render) with the guide's caption preset; without one, the cut-out
- * cartoon style with its bold captions (History & Economics, unchanged).
- * `burnInCaptions: false` leaves the captions out of the picture.
+ * cartoon style with its bold captions (History & Economics, unchanged). A
+ * profile whose visual.burnInCaptions is false leaves the captions out of the
+ * picture.
  */
-export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>, opts: { burnInCaptions?: boolean } = {}): { style: RenderStylePack; captions: SpecCaptions } {
+export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>): { style: RenderStylePack; captions: SpecCaptions } {
   const own = guide.profile.visual.render;
-  return { style: own ?? CARTOON_RENDER_STYLE, captions: opts.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
+  return { style: own ?? CARTOON_RENDER_STYLE, captions: guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
 }
 
 export function assembleSpec(a: {

@@ -257,6 +257,12 @@ export const ChannelVisual = z.strictObject({
   visualProfileFamilyId: z.uuid().nullable().default(null),
   /** The renderer's colours and fonts for the channel's videos (null: the cut-out cartoon render style). */
   render: RenderStylePack.nullable().default(null),
+  /**
+   * False: no captions are burned into the picture (the narration's words
+   * still time the render). Absent or true: they are, in the guide's caption
+   * style (History & Economics, and every version stored before it).
+   */
+  burnInCaptions: z.boolean().optional(),
 });
 export type ChannelVisual = z.infer<typeof ChannelVisual>;
 

@@ -4,10 +4,12 @@ import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.
 import { assembleSpec, renderLookOf, type SpecScene } from './spec.ts';
 import type { StageWord } from './types.ts';
 
-/** The render spec's look: the channel's render style and caption preset, captions that can be left out of the picture. */
+/** The render spec's look: the channel's render style and caption preset, captions its profile can leave out of the picture. */
 
 const he = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
 const sayWhat: ChannelStyleGuideContent = { ...he, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
+/** A guide whose profile burns no captions into the picture. */
+const captionsOff = (g: ChannelStyleGuideContent): ChannelStyleGuideContent => ({ ...g, profile: ChannelProfile.parse({ ...g.profile, visual: { ...g.profile.visual, burnInCaptions: false } }) });
 
 const words: StageWord[] = [
   { id: 'w0', text: 'Say', startMs: 1000, endMs: 1400 },
@@ -19,7 +21,8 @@ const base = { scenes, shots: [], words, title: { text: 'Title', subtitle: null 
 describe('the render look of a guide version', () => {
   it('is the cut-out cartoon style with bold captions for History & Economics', () => {
     expect(renderLookOf(he)).toEqual({ style: CARTOON_RENDER_STYLE, captions: 'bold' });
-    expect(renderLookOf(he, { burnInCaptions: false })).toEqual({ style: CARTOON_RENDER_STYLE, captions: null });
+    expect(he.profile.visual).not.toHaveProperty('burnInCaptions');
+    expect(renderLookOf(captionsOff(he))).toEqual({ style: CARTOON_RENDER_STYLE, captions: null });
     // The default spec is what the look builds (the golden spec is unchanged).
     expect(JSON.stringify(assembleSpec({ ...base, ...renderLookOf(he) }))).toBe(JSON.stringify(assembleSpec(base)));
   });
@@ -35,9 +38,13 @@ describe('the render look of a guide version', () => {
     expect(spec.captions).toEqual({ style: 'subtitle', words: [{ text: 'Say', startMs: 3000, endMs: 3400 }, { text: 'what?', startMs: 3400, endMs: 3900 }] });
   });
 
-  it('leaves the captions out of the picture when switched off, keeping everything else', () => {
+  it("leaves the captions out of the picture when the channel's profile switches them off, keeping everything else", () => {
+    // Say What? burns them in (its profile does not say otherwise); stated true is the same.
+    expect(sayWhat.profile.visual).not.toHaveProperty('burnInCaptions');
+    const stated = { ...sayWhat, profile: ChannelProfile.parse({ ...sayWhat.profile, visual: { ...sayWhat.profile.visual, burnInCaptions: true } }) };
+    expect(renderLookOf(stated)).toEqual(renderLookOf(sayWhat));
     const on = assembleSpec({ ...base, ...renderLookOf(sayWhat) });
-    const off = assembleSpec({ ...base, ...renderLookOf(sayWhat, { burnInCaptions: false }) });
+    const off = assembleSpec({ ...base, ...renderLookOf(captionsOff(sayWhat)) });
     expect(off.spec.captions).toBeUndefined();
     expect(off.spec.style).toEqual(on.spec.style);
     expect(off.spec.scenes).toEqual(on.spec.scenes);

@@ -284,3 +284,14 @@ describe('script style keys', () => {
     expect(ChannelStyleGuideContent.safeParse({ ...historyEconomicsGuide('2026-11-30T00:00:00.000Z'), scriptStyle: 'NOT_A_STYLE' }).success).toBe(false);
   });
 });
+
+describe("the profile's burned-in captions", () => {
+  it('are on unless a profile says otherwise: absent from every version stored before, and from History & Economics', () => {
+    expect(ChannelProfile.parse({}).visual).not.toHaveProperty('burnInCaptions');
+    expect(HISTORY_ECONOMICS_PROFILE.visual).not.toHaveProperty('burnInCaptions');
+    expect(NewChannelProfile.parse(SAY_WHAT_PROFILE_V1).visual).not.toHaveProperty('burnInCaptions');
+    expect(ChannelProfile.parse({ visual: { burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
+    expect(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
+    expect(ChannelProfile.safeParse({ visual: { burnInCaptions: 'no' } }).success).toBe(false);
+  });
+});
