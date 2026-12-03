@@ -71,10 +71,10 @@ export function runStorageContract(name: string, factory: Factory<StorageProvide
       expect(await s.head(`${prefix}/list/1`)).toBeNull();
     });
 
-    it('returns null from head and rejects get for missing keys', async () => {
+    it('returns null from head and rejects get for missing keys: a ProviderError with status 404, not retryable', async () => {
       const s = await factory();
       expect(await s.head(`${prefix}/missing`)).toBeNull();
-      await expect(s.get(`${prefix}/missing`)).rejects.toThrow();
+      await expect(s.get(`${prefix}/missing`)).rejects.toMatchObject({ name: 'ProviderError', status: 404, retryable: false });
     });
 
     it('rejects path traversal and absolute keys', async () => {

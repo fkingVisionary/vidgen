@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject } from '../storage.ts';
+import { ProviderError } from '../types.ts';
 import { mockInfo } from './common.ts';
 
 interface Entry {
@@ -11,6 +12,9 @@ interface Entry {
   etag: string;
   lastModified: Date;
 }
+
+/** A missing object fails as it does on S3: a ProviderError with status 404, not retryable. */
+const notFound = (key: string) => new ProviderError('mock', `GET ${key}: object not found (MOCK storage, in memory)`, false, { status: 404 });
 
 /**
  * MOCK storage: in-memory, per process. Contents vanish on restart. Signed
@@ -38,7 +42,7 @@ export class MockStorageProvider implements StorageProvider {
   async get(key: string): Promise<Uint8Array> {
     assertValidKey(key);
     const entry = this.objects.get(key);
-    if (!entry) throw new Error(`MOCK storage: object not found: ${key}`);
+    if (!entry) throw notFound(key);
     return new Uint8Array(entry.body);
   }
 
@@ -48,12 +52,23 @@ export class MockStorageProvider implements StorageProvider {
     return this.put(key, await readFile(path), opts);
   }
 
+  /**
+   * As on S3: the bytes go to a temporary file beside `path`, renamed into
+   * place only when complete; a failure removes it and leaves `path` as it was.
+   */
   async getToFile(key: string, path: string): Promise<StoredObject> {
     assertValidKey(key);
     const entry = this.objects.get(key);
-    if (!entry) throw new Error(`MOCK storage: object not found: ${key}`);
+    if (!entry) throw notFound(key);
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, entry.body);
+    const part = `${path}.part-${randomUUID().slice(0, 8)}`;
+    try {
+      await writeFile(part, entry.body);
+      await rename(part, path);
+    } catch (err) {
+      await rm(part, { force: true });
+      throw err;
+    }
     return this.describe(key, entry);
   }
 
