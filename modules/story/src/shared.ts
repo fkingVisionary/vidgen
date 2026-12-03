@@ -23,4 +23,4 @@ export {
   unknownProperNouns,
   wordTokens,
 } from './text.ts';
-export { projectScriptStyle } from './style.ts';
+export { configScriptStyle, projectScriptStyle } from './style.ts';

@@ -19,6 +19,7 @@ import {
   VISUAL_INTENTS,
   VISUAL_PRIORITIES,
 } from '../enums.ts';
+import { ChannelGuideRef } from './channel-profile.ts';
 import { NarrationRecord } from './writing.ts';
 
 /**
@@ -166,6 +167,8 @@ export const ScriptProvenance = z.object({
   brief: z.string().nullable(),
   requestedBy: z.string().nullable(),
   changeLog: ScriptChangeLog.nullable(),
+  /** The channel guide version the text was written under (null: the project had no channel; absent on versions made before projects were pinned). */
+  guide: ChannelGuideRef.nullable().optional(),
 });
 export type ScriptProvenance = z.infer<typeof ScriptProvenance>;
 

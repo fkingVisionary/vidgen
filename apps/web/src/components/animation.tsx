@@ -55,7 +55,7 @@ export function ChannelLine({ project: p, channel }: { project: ProjectDetailVie
   const set = useMutation({
     mutationFn: (ref: string) => api.setProjectChannel(p.id, ref),
     onSuccess: () => {
-      for (const key of [...KEYS, 'channels']) void queryClient.invalidateQueries({ queryKey: [key] });
+      for (const key of [...KEYS, 'channels', 'project-guide']) void queryClient.invalidateQueries({ queryKey: [key] });
     },
   });
   if (channel === undefined) return null;

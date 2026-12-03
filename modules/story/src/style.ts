@@ -1,14 +1,17 @@
-import { scriptStyleProfile, type ScriptStyleProfile } from '@docengine/core';
+import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
+import type { ScriptStyleProfile } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
 
+export { configScriptStyle };
+
 /**
- * The script style of a project's channel (its newest guide version), read by
- * every writing stage. A project in no channel, or a guide without a style, is
- * written as a DOCUMENTARY (the pipeline as it was).
+ * The script style of a project's channel, read by every writing stage: the
+ * style of the guide version the project is pinned to (a project put in its
+ * channel before pinning: the channel's newest version). A project in no
+ * channel, or a channel without a guide, is written as a DOCUMENTARY (the
+ * pipeline as it was). A guide that cannot be read is an error, never a
+ * documentary by default.
  */
 export async function projectScriptStyle(db: Database | Tx, projectId: string): Promise<ScriptStyleProfile> {
-  const project = await db.project.findUnique({ where: { id: projectId }, select: { channelId: true } });
-  if (!project?.channelId) return scriptStyleProfile(null);
-  const guide = await db.channelStyleGuide.findFirst({ where: { channelId: project.channelId }, orderBy: { version: 'desc' }, select: { scriptStyle: true } });
-  return scriptStyleProfile(guide?.scriptStyle ?? null);
+  return configScriptStyle(await resolveChannelConfig(db, projectId));
 }

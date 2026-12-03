@@ -1,3 +1,4 @@
+import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 import type { ReasoningEffort } from '@docengine/providers';
 
 /**
@@ -67,19 +68,8 @@ export const DEFAULT_RESEARCH_CONFIG: ResearchConfig = {
 /**
  * Generic focus areas for historical/economic topics. The plan turns them
  * into topic-specific questions; a project can add its own brief
- * (project.metadata.researchBrief).
+ * (project.metadata.researchBrief). A channel profile owns its focus areas
+ * (editorial.researchFocusAreas); these are the default profile's, the
+ * History & Economics channel's.
  */
-export const DEFAULT_FOCUS_AREAS = [
-  'What actually happened, separated from later retellings',
-  'Chronology: a dated sequence of events, with uncertain dates flagged',
-  'The thing being traded or valued: what it was, why it was valued, supply and rarity',
-  'Economic and social context of the place and period',
-  'Participants: who took part, their social background, the scale of participation',
-  'Mechanisms: how trading actually worked (venues, contracts, credit, settlement)',
-  'Price and quantitative evidence, and where each famous number comes from',
-  'The best-known stories and anecdotes: their origin and reliability',
-  'The turning point or collapse: what happened, when, and why',
-  'Consequences: what changed, what did not, short and long term',
-  'Interpretation: what historians and economists dispute; whether common labels (e.g. "bubble", "mania") are deserved',
-  'The later narrative: how the story was retold, how myths formed, and claims of modern relevance',
-] as const;
+export const DEFAULT_FOCUS_AREAS: readonly string[] = HISTORY_ECONOMICS_PROFILE.editorial.researchFocusAreas;

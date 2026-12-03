@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChannelGuideRef } from './channel-profile.ts';
 import { RENDER_TEMPLATES } from './render-spec.ts';
 
 /**
@@ -182,6 +183,8 @@ export const AnimationRenderReport = z.object({
   look: LookReviewReport.optional(),
   /** Where each storyboard section starts in the video (YouTube chapters), with the first words heard there. */
   chapters: z.array(z.object({ sectionKey: z.string(), startMs: z.number().int().min(0), firstWords: z.string() })).optional(),
+  /** The channel guide version the render was made with (absent on reports made before projects were pinned to one). */
+  guide: ChannelGuideRef.optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

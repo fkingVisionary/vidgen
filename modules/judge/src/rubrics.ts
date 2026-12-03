@@ -1,4 +1,4 @@
-import { Rubric, scriptStyleProfile, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type RubricCriterion } from '@docengine/core';
+import { Rubric, parseScriptStyle, type ChannelStyleGuideContent, type GuideRuleArea, type JudgeGate, type RubricCriterion } from '@docengine/core';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -123,8 +123,8 @@ export function rubricFor(gate: JudgeGate, guide: { version: number; content: Pi
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));
   const taken = new Set(base.criteria.map((x) => x.id));
-  // The channel's script style adds its own criteria (an animated explainer: comic beats, actable on a cartoon stage).
-  const style = scriptStyleProfile(guide.content.scriptStyle);
+  // The channel's script style adds its own criteria (an animated explainer: comic beats, actable on a cartoon stage). An unknown style is an error.
+  const style = parseScriptStyle(guide.content.scriptStyle);
   const styled = (style.judgeCriteria[gate as 'SCRIPT' | 'STORY' | 'STORYBOARD'] ?? []).map(([id, label, question]) => c(`style-${id}`, label, question, 2, 6));
   const extra = [
     ...styled,

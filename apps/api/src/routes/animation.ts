@@ -5,6 +5,7 @@ import {
   GUIDE_RULE_AREAS,
   GuideRuleId,
   ImportTrackInput,
+  SetChannelProfileInput,
   type AnimationEstimateView,
   type AnimationRenderView,
 } from '@docengine/core';
@@ -13,6 +14,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  setChannelProfile,
   setScriptStyle,
   addReviewNote,
   convertNoteToRule,
@@ -25,6 +27,7 @@ import {
   setProjectChannel,
   trackEligible,
 } from '@docengine/animation';
+import { adoptLatestGuide, projectGuideStatus } from '@docengine/channel';
 import type { MusicTrack, ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
@@ -179,15 +182,30 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
 
   // ── Channels ─────────────────────────────────────────────────────────────
 
-  /** Put the project in a channel (its guide, cast and music profile), or take it out (null). */
+  /**
+   * Put the project in a channel (its guide, cast and music profile), or take it out (null). The project is pinned to
+   * the channel's newest guide version; once it has a script it cannot move to another channel or leave its own (409).
+   */
   app.put('/api/projects/:id/channel', async (req) => {
     const project = await requireProject(req.params);
     const { channel } = ChannelBody.parse(req.body ?? {});
     const actor = actorOf(req);
-    await setProjectChannel(c.db, project.id, channel);
+    const guide = await setProjectChannel(c.db, project.id, channel);
     const now = await c.db.project.findUniqueOrThrow({ where: { id: project.id }, select: { channel: { select: { id: true, slug: true, name: true } } } });
-    req.log.info({ actor, projectId: project.id, channel: now.channel?.slug ?? null }, 'project channel set');
-    return { projectId: project.id, channel: now.channel };
+    req.log.info({ actor, projectId: project.id, channel: now.channel?.slug ?? null, guideVersion: guide?.version ?? null }, 'project channel set');
+    return { projectId: project.id, channel: now.channel, guide };
+  });
+
+  /** The project's channel guide versions: the one it is pinned to, the one its stages read, the channel's newest. */
+  app.get('/api/projects/:id/channel-guide', async (req) => projectGuideStatus(c.db, (await requireProject(req.params)).id));
+
+  /** Move the project to its channel's newest guide version (the only way a pinned project's guide changes). */
+  app.post('/api/projects/:id/channel-guide/adopt', async (req) => {
+    const project = await requireProject(req.params);
+    const actor = actorOf(req);
+    const adopted = await adoptLatestGuide(c.db, project.id, actor);
+    req.log.info({ actor, projectId: project.id, from: adopted.previous?.version ?? null, to: adopted.guide.version, changed: adopted.changed }, 'channel guide adopted');
+    return projectGuideStatus(c.db, project.id);
   });
 
   app.get('/api/channels', async () => {
@@ -219,6 +237,19 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const guide = await setScriptStyle(c.db, ref, style, actor);
     req.log.info({ actor, channelId: guide.channelId, style, guideVersion: guide.version }, 'channel script style set');
     return guide;
+  });
+
+  /**
+   * The channel's profile (a new guide version with the whole profile; its creative fields are stated, never inherited).
+   * Videos keep the version they are pinned to. `pending` lists what the profile names that the channel does not have yet.
+   */
+  app.put('/api/channels/:ref/profile', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = SetChannelProfileInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await setChannelProfile(c.db, ref, input, actor);
+    req.log.info({ actor, channelId: r.guide.channelId, guideVersion: r.guide.version, changed: r.changed, pending: r.pending.length }, 'channel profile set');
+    return r;
   });
 
   app.get('/api/channels/:ref/review-notes', async (req) => {

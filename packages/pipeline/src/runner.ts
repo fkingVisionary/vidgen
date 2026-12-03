@@ -36,6 +36,8 @@ export function isRetryable(err: unknown): boolean {
   if (err instanceof ProviderError) return err.retryable;
   if (err instanceof NonRetryableError) return false;
   if (err instanceof Error && err.name === 'ZodError') return false; // invalid data does not fix itself
+  // An error from a package below the pipeline that says so itself (a channel configuration that cannot be resolved).
+  if (err instanceof Error && (err as { retryable?: unknown }).retryable === false) return false;
   return true;
 }
 

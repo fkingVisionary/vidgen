@@ -53,6 +53,9 @@ importers:
       '@docengine/animation':
         specifier: workspace:*
         version: link:../../modules/animation
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../../modules/channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -172,6 +175,9 @@ importers:
 
   modules/animation:
     dependencies:
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -207,11 +213,23 @@ importers:
         specifier: workspace:*
         version: link:../script
 
+  modules/channel:
+    dependencies:
+      '@docengine/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@docengine/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+
   modules/judge:
     dependencies:
       '@docengine/animation':
         specifier: workspace:*
         version: link:../animation
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -257,6 +275,9 @@ importers:
 
   modules/script:
     dependencies:
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -281,6 +302,9 @@ importers:
 
   modules/story:
     dependencies:
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core

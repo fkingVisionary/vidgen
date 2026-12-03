@@ -1,3 +1,5 @@
+import { CHANNEL_GUIDE_EVENTS } from '@docengine/core';
+
 /** ProjectEvent.type values. */
 export const EVENT = {
   PROJECT_CREATED: 'PROJECT_CREATED',
@@ -73,4 +75,8 @@ export const EVENT = {
   AUTOPILOT_ACTION: 'AUTOPILOT_ACTION',
   /** A mock job succeeded where the transition requires real providers (e.g. publishing). */
   PHASE_BLOCKED_MOCK: 'PHASE_BLOCKED_MOCK',
+  /** The project was put in a channel and pinned to the channel's newest guide version (written by @docengine/channel). */
+  CHANNEL_GUIDE_PINNED: CHANNEL_GUIDE_EVENTS.PINNED,
+  /** A person moved the project to its channel's newest guide version (written by @docengine/channel). */
+  CHANNEL_GUIDE_ADOPTED: CHANNEL_GUIDE_EVENTS.ADOPTED,
 } as const;

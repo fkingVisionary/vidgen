@@ -13,6 +13,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
@@ -20,6 +21,7 @@ import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../compon
 import { ProgressBar, StagePipeline } from '../components/StagePipeline.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
+import { link } from '../components/ui.ts';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
@@ -55,6 +57,9 @@ export function ProjectPage() {
           <Meta label="Topic">{p.topic}</Meta>
           <Meta label="Category">{p.category ?? '—'}</Meta>
           <Meta label="Style">{p.style ?? '—'}</Meta>
+          <Meta label="Channel">
+            <ChannelGuideMeta project={p} />
+          </Meta>
           <Meta label="Runtime">{formatRuntime(p)}</Meta>
           <Meta label="Languages">
             {p.languageVersions.map((lv) => `${isLanguageCode(lv.language) ? SUPPORTED_LANGUAGES[lv.language] : lv.language}${lv.isMaster ? ' (master)' : ''}`).join(', ')}
@@ -163,6 +168,49 @@ function Meta({ label, children }: { label: string; children: ReactNode }) {
       <dt className="w-24 shrink-0 text-stone-400">{label}</dt>
       <dd>{children}</dd>
     </div>
+  );
+}
+
+/**
+ * The project's channel and the guide version its stages read: the version
+ * that was newest when the project was put in the channel, kept through newer
+ * ones until a person adopts the newest here (what is already made keeps the
+ * version it records). A project put in its channel before pinning reads the
+ * newest version until it is pinned.
+ */
+function ChannelGuideMeta({ project: p }: { project: ProjectDetailView }) {
+  const status = useQuery({ queryKey: ['project-guide', p.id], queryFn: () => api.projectChannelGuide(p.id) });
+  const queryClient = useQueryClient();
+  const adopt = useMutation({
+    mutationFn: () => api.adoptChannelGuide(p.id),
+    onSuccess: (view) => {
+      queryClient.setQueryData(['project-guide', p.id], view);
+      void queryClient.invalidateQueries({ queryKey: ['project'] });
+    },
+  });
+  if (status.isPending) return <span className="text-stone-400">…</span>;
+  if (status.isError) return <span className="break-words text-red-700">{plainReason(status.error.message)}</span>;
+  const g = status.data;
+  if (!g.channel) return <span>None</span>;
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2" data-project-guide={g.pinned?.version ?? 'unpinned'}>
+      <Link to={`/channels/${g.channel.slug}`} className="inline-flex min-h-6 items-center underline">
+        {g.channel.name}
+      </Link>
+      <span className="text-stone-500">{g.pinned ? `guide v${g.pinned.version}` : g.effective ? `guide v${g.effective.version} (the newest; not pinned)` : 'no guide yet'}</span>
+      {g.adoptable && g.latest && (
+        <button
+          type="button"
+          className={link}
+          disabled={adopt.isPending}
+          onClick={() => adopt.mutate()}
+          title={g.pinned ? `What is made from now on follows guide v${g.latest.version}; what is already made keeps v${g.pinned.version}.` : `Keep this project on guide v${g.latest.version} until a newer one is adopted.`}
+        >
+          {g.pinned ? `Adopt the latest (v${g.latest.version})` : `Pin to v${g.latest.version}`}
+        </button>
+      )}
+      {adopt.error && <span className="text-xs break-words text-red-700">{plainReason(adopt.error.message)}</span>}
+    </span>
   );
 }
 

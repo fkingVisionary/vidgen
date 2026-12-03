@@ -16,9 +16,10 @@ import {
   type ScriptReviewChange,
   type ScriptSectionPlan,
 } from '@docengine/core';
+import { resolveChannelConfig } from '@docengine/channel';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ProviderError } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, StepCheckpoint, projectScriptStyle, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
@@ -107,8 +108,10 @@ class ScriptRun {
     if (input.revise && !base) throw new NonRetryableError(`Script v${input.revise.baseVersion} does not exist`);
     const arch = await this.architecture(base);
     const evidence = await EvidenceBase.load(ctx.db, arch.dossierId);
-    // The channel's script style: its block goes into every system prompt, its relaxed warnings are not raised.
-    this.style = await projectScriptStyle(ctx.db, ctx.project.id);
+    // The channel's configuration (the guide version the project is pinned to): its script style's block goes into every
+    // system prompt, its relaxed warnings are not raised, and the version is recorded on the script.
+    const channelConfig = await resolveChannelConfig(ctx.db, ctx.project.id);
+    this.style = configScriptStyle(channelConfig);
     const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style });
     const target = runtimeTarget(ctx.project);
     const all = arch.content.sequences.map((s) => s.number);
@@ -340,6 +343,7 @@ class ScriptRun {
         brief,
         requestedBy: (await this.requester()) ?? null,
         changeLog,
+        guide: channelConfig.guide ? { id: channelConfig.guide.id, version: channelConfig.guide.version } : null,
       },
       ...(narration ? { narration } : {}),
     };

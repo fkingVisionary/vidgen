@@ -12,6 +12,7 @@ export { libraryCaller, type CallProvider } from './ledger.ts';
 export { GuideRuleConflictError, guideContent, ruleIdFor, tonesAllowed, trackEligible, withRule } from './channel/guide.ts';
 export {
   addGuideRule,
+  setChannelProfile,
   setScriptStyle,
   addReviewNote,
   convertNoteToRule,
@@ -23,6 +24,7 @@ export {
   projectGuide,
   setProjectChannel,
   type EffectiveGuide,
+  type ProfileSet,
 } from './channel/service.ts';
 export { seedAnimationLibrary } from './channel/seed.ts';
 export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCorePose, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './cast/prompts.ts';

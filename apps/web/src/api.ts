@@ -8,6 +8,7 @@ import type {
   GenerateScriptInput,
   HealthView,
   JobView,
+  ProjectChannelGuideView,
   ProjectDetailView,
   ProjectSummaryView,
   ResearchView,
@@ -74,6 +75,7 @@ import type {
   AnimationRenderView,
   CastAssetStatus,
   CastBasis,
+  ChannelGuideRef,
   ChannelStyleGuideContent,
   GuideRule,
   GuideRuleArea,
@@ -374,7 +376,12 @@ export const api = {
   addRenderNote: (renderId: string, text: string) => request<ReviewNoteView>('POST', `/api/animation/renders/${renderId}/notes`, { text }),
   noteToRule: (noteId: string, input: { area: GuideRuleArea; text?: string }) => request<{ note: ReviewNoteView; rule: GuideRule; guide: EffectiveGuideView }>('POST', `/api/review-notes/${noteId}/rule`, input),
   dismissNote: (noteId: string) => request<ReviewNoteView>('POST', `/api/review-notes/${noteId}/dismiss`),
-  setProjectChannel: (id: string, channel: string | null) => request<{ projectId: string; channel: { id: string; slug: string; name: string } | null }>('PUT', `/api/projects/${id}/channel`, { channel }),
+  /** Put the project in a channel (pinned to its newest guide version; 409 once the project has a script and the channel would change). */
+  setProjectChannel: (id: string, channel: string | null) => request<{ projectId: string; channel: { id: string; slug: string; name: string } | null; guide: ChannelGuideRef | null }>('PUT', `/api/projects/${id}/channel`, { channel }),
+  /** The project's channel guide versions: pinned, read, the channel's newest, and whether adopting would change anything. */
+  projectChannelGuide: (id: string) => request<ProjectChannelGuideView>('GET', `/api/projects/${encodeURIComponent(id)}/channel-guide`),
+  /** Move the project to its channel's newest guide version. */
+  adoptChannelGuide: (id: string) => request<ProjectChannelGuideView>('POST', `/api/projects/${encodeURIComponent(id)}/channel-guide/adopt`),
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
   inbox: () => request<InboxView>('GET', '/api/inbox'),

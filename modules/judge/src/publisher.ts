@@ -1,3 +1,4 @@
+import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
 import type { Database, Publication } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
@@ -21,6 +22,16 @@ const LIMIT_WAIT_MS = 2 * 3_600_000;
 const QUOTA_WAIT_MS = 6 * 3_600_000;
 const RETRY_WAIT_MS = 15 * 60_000;
 const MAX_ATTEMPTS = 4;
+
+/** A video's channel configuration for its upload; one that cannot be resolved stops the upload for a person (it does not fix itself). */
+async function channelProfile(db: Database, projectId: string): Promise<ChannelConfig> {
+  try {
+    return await resolveChannelConfig(db, projectId);
+  } catch (err) {
+    if (err instanceof ChannelConfigError) throw new PublishError('REJECTED', `the channel's configuration cannot be read: ${err.message}`);
+    throw err;
+  }
+}
 
 export const ApprovePublishInput = z
   .object({
@@ -219,7 +230,10 @@ export class Publisher {
       const pkg = p.packageId ? await db.videoPackage.findUnique({ where: { id: p.packageId } }) : null;
       const bytes = await providers.storage.get(render.asset.storageKey);
       const tags = Array.isArray(pkg?.tags) ? (pkg!.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [];
-      const videoId = p.externalVideoId ?? (await yt.upload(access, { bytes, title: p.title, description: pkg?.description ?? '', tags, privacy: p.privacy as 'public' | 'unlisted' | 'private', publishAt: p.publishAt }));
+      // The channel's publishing settings, from the guide version the video was made with.
+      const profile = (await channelProfile(db, p.projectId)).profile;
+      const channel = { categoryId: profile.publishing.categoryId, language: profile.identity.language, madeForKids: profile.publishing.madeForKids };
+      const videoId = p.externalVideoId ?? (await yt.upload(access, { bytes, title: p.title, description: pkg?.description ?? '', tags, privacy: p.privacy as 'public' | 'unlisted' | 'private', publishAt: p.publishAt, ...channel }));
       await db.publication.update({ where: { id: p.id }, data: { externalVideoId: videoId, url: `https://www.youtube.com/watch?v=${videoId}` } });
       let thumbnailSet = false;
       let note: string | null = null;

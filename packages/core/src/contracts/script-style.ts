@@ -28,7 +28,10 @@ export interface ScriptStyleProfile {
   label: string;
   /** One line for the channel page. */
   summary: string;
-  /** What the pictures are: a filmed/painted documentary, or a cut-out cartoon stage. */
+  /**
+   * What this style writes for: a filmed/painted documentary, or a cut-out cartoon stage. Descriptive only (nothing
+   * branches on it): what a channel's pictures are is its profile's visual.medium, which the picture prompts name.
+   */
   medium: 'film' | 'cartoon';
   /** Script warnings this style does not raise (they would fight the format). Never a blocking kind. */
   relaxedFindings: readonly string[];
@@ -110,14 +113,31 @@ export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleP
 
 export const ScriptStyleKeySchema = z.enum(SCRIPT_STYLES);
 
-/** A channel's script style profile (unknown or absent: DOCUMENTARY). */
+/**
+ * A script style profile by key, leniently (unknown or absent: DOCUMENTARY).
+ * Only for a key already validated, or none; a stored or received key goes
+ * through parseScriptStyle, where an unknown key is an error.
+ */
 export function scriptStyleProfile(key: string | null | undefined): ScriptStyleProfile {
   return (key && (SCRIPT_STYLE_PROFILES as Record<string, ScriptStyleProfile>)[key]) || SCRIPT_STYLE_PROFILES.DOCUMENTARY;
 }
 
+/**
+ * A script style profile by key, strictly: absent is DOCUMENTARY (a project in
+ * no channel is written as the pipeline always was), an unknown key is an
+ * error. A misconfigured channel must fail where it is read, not be written
+ * silently as a documentary.
+ */
+export function parseScriptStyle(key: string | null | undefined): ScriptStyleProfile {
+  if (key === null || key === undefined) return SCRIPT_STYLE_PROFILES.DOCUMENTARY;
+  const parsed = ScriptStyleKeySchema.safeParse(key);
+  if (!parsed.success) throw new Error(`Unknown script style "${key}" (known: ${SCRIPT_STYLES.join(', ')})`);
+  return SCRIPT_STYLE_PROFILES[parsed.data];
+}
+
 /** A stage's system prompt with the style's block appended (unchanged for DOCUMENTARY or a stage the style does not speak to). */
 export function withScriptStyle(system: string, style: ScriptStyleProfile | ScriptStyleKey | null | undefined, stage: ScriptStyleStage): string {
-  const profile = typeof style === 'string' || style === null || style === undefined ? scriptStyleProfile(style) : style;
+  const profile = typeof style === 'string' || style === null || style === undefined ? parseScriptStyle(style) : style;
   const block = profile.blocks[stage];
   return block ? `${system}\n\n${block}` : system;
 }
