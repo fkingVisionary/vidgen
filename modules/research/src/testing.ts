@@ -116,6 +116,8 @@ export class FakeResearchProvider implements ResearchProvider {
   readonly maxBatchSize = 5;
   searches = 0;
   queries: string[] = [];
+  /** The domains each search preferred. */
+  preferred: (readonly string[])[] = [];
   fetched: string[] = [];
   /** Fail the next fetchDocuments call with a transient (retryable) error. */
   failNextFetch = false;
@@ -124,6 +126,7 @@ export class FakeResearchProvider implements ResearchProvider {
   async search(q: ResearchQuery): Promise<SearchResponse> {
     this.searches++;
     this.queries.push(q.query);
+    this.preferred.push(q.preferDomains ?? []);
     const quoted = /^"(.+)" pdf$/.exec(q.query)?.[1];
     const entries = quoted
       ? FAKE_CORPUS.filter((e) => e.openAccessFor && FAKE_CORPUS.find((x) => x.url === e.openAccessFor)?.title === quoted)
@@ -195,6 +198,8 @@ export class FakeResearchAI implements AIProvider {
   failNextTask: string | null = null;
   /** User prompts of research.read calls, for asserting what the reader was told. */
   readPrompts: string[] = [];
+  /** System prompts by task, for asserting how each step was framed. */
+  systems: Record<string, string[]> = {};
   /** Insert one fabricated quote in this source's reading, to prove quote verification rejects it. */
   fabricateFor = 'https://www.economist.com/test-tulip-myth';
 
@@ -204,6 +209,7 @@ export class FakeResearchAI implements AIProvider {
 
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
+    (this.systems[req.task] ??= []).push(req.system ?? '');
     if (this.failNextTask === req.task) {
       this.failNextTask = null;
       throw new ProviderError('fake-ai', 'overloaded (test)', true);

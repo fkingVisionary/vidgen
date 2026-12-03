@@ -128,6 +128,13 @@ describe('a new channel states its creative fields', () => {
     expect(ChannelProfile.safeParse({ narrative: { fictionDevices: 'sometimes' } }).success).toBe(false);
   });
 
+  it("a channel's research lens: History & Economics researches economic history, Say What? any true story", () => {
+    expect(HISTORY_ECONOMICS_PROFILE.editorial.researchLens).toBe('economic-history');
+    expect(ChannelProfile.parse({}).editorial.researchLens).toBe('economic-history');
+    expect(NewChannelProfile.parse(SAY_WHAT_PROFILE_V1).editorial.researchLens).toBe('general');
+    expect(ChannelProfile.safeParse({ editorial: { researchLens: 'economics' } }).success).toBe(false);
+  });
+
   it('the full Say What? profile from its bible parses: anthology parts, commissioning, voice, look, presenter, brand, thumbnail', () => {
     const p = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
     expect(ChannelProfile.parse(SAY_WHAT_PROFILE_V1)).toEqual(p);

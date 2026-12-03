@@ -1,9 +1,26 @@
-import { HIGH_TIER_SOURCE_TYPES } from '@docengine/core';
+import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, type ChannelProfile, type ResearchLens } from '@docengine/core';
 
 /** Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. */
 export const PROMPT_VERSION = 'research-v1';
 
-const SOURCE_TYPES_GUIDE = `Source types (strongest first):
+/**
+ * What the research is for, from the channel's profile: the kind of film (narrative.framing) and what the dossier is
+ * built around (editorial.researchLens). The default profile's — History & Economics', and every project's in no
+ * channel — gives every prompt exactly as it always was.
+ */
+export interface ResearchFraming {
+  framing: string;
+  lens: ResearchLens;
+}
+
+export const researchFramingOf = (profile: Pick<ChannelProfile, 'narrative' | 'editorial'>): ResearchFraming => ({ framing: profile.narrative.framing, lens: profile.editorial.researchLens });
+
+export const DEFAULT_RESEARCH_FRAMING: ResearchFraming = researchFramingOf(HISTORY_ECONOMICS_PROFILE);
+
+/** The framing that changes nothing: a run under it keeps every cache key it always had. */
+export const isDefaultFraming = (f: ResearchFraming): boolean => f.framing === DEFAULT_RESEARCH_FRAMING.framing && f.lens === DEFAULT_RESEARCH_FRAMING.lens;
+
+const ECONOMIC_HISTORY_SOURCE_TYPES = `Source types (strongest first):
 - PRIMARY: documents from the period itself or eyewitnesses — contemporary pamphlets, notarial/archival records, price lists, letters, laws, period prints — including faithful digitised editions and translations of them.
 - ACADEMIC: peer-reviewed scholarship by historians/economists (journal articles, working papers, scholarly chapters).
 - BOOK: books by historians or economists, and historically significant later works (e.g. a 19th-century account that shaped the popular story — treat it as a primary source for the history of the narrative, not as evidence for the events).
@@ -12,21 +29,60 @@ const SOURCE_TYPES_GUIDE = `Source types (strongest first):
 - GENERAL_REFERENCE: encyclopedias and reference works (Wikipedia, Britannica, World History Encyclopedia).
 - GENERAL_WEB: blogs, SEO/content sites, finance explainers, forums, AI-generated or unattributed pages.`;
 
-export function planSystemPrompt(): string {
-  return `You are the lead researcher for a premium historical documentary studio. Before anyone writes a word of script, you design the research: the questions that must be answered with evidence, and the web searches that will find the best evidence.
+const GENERAL_SOURCE_TYPES = `Source types (strongest first):
+- PRIMARY: original records and first-hand accounts — documents, records, data and reports from the time or from the people involved, eyewitness testimony, letters, laws, official reports — including faithful digitised editions and translations of them.
+- ACADEMIC: peer-reviewed scholarship (journal articles, working papers, scholarly chapters).
+- BOOK: books by scholars, scientists and specialist authors, and significant later works (e.g. an early account that shaped the popular story — treat it as a primary source for the history of the story, not as evidence for the events).
+- ARCHIVE: archives, museums, libraries and universities presenting collections or research.
+- REPUTABLE_SECONDARY: quality journalism and magazines with editorial standards, written or informed by experts.
+- GENERAL_REFERENCE: encyclopedias and reference works (Wikipedia, Britannica, World History Encyclopedia).
+- GENERAL_WEB: blogs, SEO/content sites, content-farm explainers, forums, AI-generated or unattributed pages.`;
 
-The studio's standard: the finished documentary must distinguish WHAT WE KNOW from WHAT IS COMMONLY CLAIMED. Popular retellings of historical episodes are often exaggerated, so the research must reach primary evidence and serious scholarship, and must also document the popular version (to correct it).
+const sourceTypesGuide = (f: ResearchFraming) => (f.lens === 'economic-history' ? ECONOMIC_HISTORY_SOURCE_TYPES : GENERAL_SOURCE_TYPES);
 
-${SOURCE_TYPES_GUIDE}
+/** The words that differ by lens: economic history's are the prompts' as they always were. */
+const LENS_WORDS = {
+  'economic-history': {
+    retellings: 'Popular retellings of historical episodes are often exaggerated',
+    dispute: 'what historians dispute',
+    searcher: 'Write them the way a historian would search: names of key scholars and their works, names of specific primary documents, archives and collections, technical terms of the period (in the original language where useful), and specific dates, places and people.',
+    attribution: 'e.g. "Mackay (1841), as quoted by the author"',
+    disagree: 'or historians interpret it differently',
+    figure: 'e.g. a single recorded contract vs. a typical price',
+    interpretations: 'interpretations (competing historical positions and who holds them)',
+    avoid: 'Avoid generic queries that mostly return listicles and finance explainers.',
+  },
+  general: {
+    retellings: 'Popular retellings of extraordinary true stories are often exaggerated',
+    dispute: 'what experts dispute',
+    searcher: 'Write them the way an expert researcher would search: names of key scholars and their works, names of specific primary documents, records, archives and collections, technical terms of the field or the period (in the original language where useful), and specific dates, places and people.',
+    attribution: 'e.g. "an early newspaper report, as quoted by the author"',
+    disagree: 'or experts interpret it differently',
+    figure: 'e.g. a single recorded case vs. a typical figure',
+    interpretations: 'interpretations (competing explanations and who holds them)',
+    avoid: 'Avoid generic queries that mostly return listicles and content-farm explainers.',
+  },
+} as const satisfies Record<ResearchLens, Record<string, string>>;
+
+/** "2–4" search queries per question (a lighter run asks for fewer). */
+const queriesPerQuestion = (max: number) => (max > 2 ? `2–${max}` : `${max}`);
+
+export function planSystemPrompt(f: ResearchFraming = DEFAULT_RESEARCH_FRAMING, maxQueriesPerQuestion = 4): string {
+  const w = LENS_WORDS[f.lens];
+  return `You are the lead researcher for a premium ${f.framing} studio. Before anyone writes a word of script, you design the research: the questions that must be answered with evidence, and the web searches that will find the best evidence.
+
+The studio's standard: the finished documentary must distinguish WHAT WE KNOW from WHAT IS COMMONLY CLAIMED. ${w.retellings}, so the research must reach primary evidence and serious scholarship, and must also document the popular version (to correct it).
+
+${sourceTypesGuide(f)}
 
 Designing questions:
 - Cover every focus area you are given; split broad areas into focused questions where the evidence differs.
-- Include questions that test the popular story directly (where does each famous anecdote or number come from?) and questions about what historians dispute.
+- Include questions that test the popular story directly (where does each famous anecdote or number come from?) and questions about ${w.dispute}.
 
-Designing search queries (2–4 per question, each meaningfully different):
-- Write them the way a historian would search: names of key scholars and their works, names of specific primary documents, archives and collections, technical terms of the period (in the original language where useful), and specific dates, places and people.
+Designing search queries (${queriesPerQuestion(maxQueriesPerQuestion)} per question, each meaningfully different):
+- ${w.searcher}
 - Mix: queries aimed at scholarship, queries aimed at primary sources/archives, and at most one aimed at the popular account.
-- Avoid generic queries that mostly return listicles and finance explainers.`;
+- ${w.avoid}`;
 }
 
 export function planUserPrompt(p: { title: string; topic: string; description: string | null; brief: string[]; focusAreas: readonly string[]; maxQuestions: number }): string {
@@ -36,13 +92,13 @@ ${p.description ? `Editorial context: ${p.description}\n` : ''}${p.brief.length 
 Focus areas to cover:
 ${p.focusAreas.map((f, i) => `${i + 1}. ${f}`).join('\n')}
 
-Produce a research plan of 8–${p.maxQuestions} questions (ids Q1, Q2, …) with search queries.`;
+Produce a research plan of ${Math.min(8, Math.ceil((p.maxQuestions * 2) / 3))}–${p.maxQuestions} questions (ids Q1, Q2, …) with search queries.`;
 }
 
-export function triageSystemPrompt(): string {
+export function triageSystemPrompt(f: ResearchFraming = DEFAULT_RESEARCH_FRAMING): string {
   return `You select which web sources a documentary research team should retrieve and read in full. You see search results (title, URL, domain, snippet); the snippet is only a hint about the page.
 
-${SOURCE_TYPES_GUIDE}
+${sourceTypesGuide(f)}
 
 Selection principles:
 - Quality first: prefer primary sources, scholarship, books, archives/museums/universities, then reputable secondary sources.
@@ -62,17 +118,17 @@ ${p.candidates}
 Select up to ${p.maxSelect} candidates to retrieve, by candidateId.`;
 }
 
-export function readSystemPrompt(topic: string, focusAreas: { id: string; text: string }[]): string {
-  return `You are a research analyst for a historical documentary about: ${topic}
+export function readSystemPrompt(topic: string, focusAreas: { id: string; text: string }[], f: ResearchFraming = DEFAULT_RESEARCH_FRAMING): string {
+  return `You are a research analyst for a ${f.framing} about: ${topic}
 
 You read ONE retrieved source document and extract the evidence it contains that bears on the focus areas below. Another step will weigh evidence across sources; your job is to report faithfully what this source says.
 
-${SOURCE_TYPES_GUIDE}
+${sourceTypesGuide(f)}
 
 Rules for evidence:
 - "quote" must be copied VERBATIM from the document: one contiguous passage, exact words, normally one to three sentences (at most ~300 characters). It is checked mechanically against the document; evidence whose quote cannot be found is discarded. Never paraphrase inside "quote", never stitch distant sentences together. You may elide with "..." only within a single passage.
 - "statement" says, in your words, what the passage establishes. Keep numbers, currencies, units, dates, names and places exactly as the source gives them.
-- "attribution" says whose claim it is: the author's own finding, or a claim the author reports from someone else (e.g. "Mackay (1841), as quoted by the author"). Distinguish a source's evidence from its repetition of a story.
+- "attribution" says whose claim it is: the author's own finding, or a claim the author reports from someone else (${LENS_WORDS[f.lens].attribution}). Distinguish a source's evidence from its repetition of a story.
 - kind: FACT (event/circumstance), NUMBER (price, quantity, wage, count), DATE, INTERPRETATION (an argument or judgement), POPULAR_CLAIM (the source repeats a popular story or anecdote without evidence of its own), PRIMARY_TEXT (the document quotes or reproduces a period document).
 - Use only this document. Do not add facts from your own knowledge.
 - Extract what matters most: up to 25 items, favouring specific, checkable evidence over generalities. A page with nothing relevant gets relevance NONE and no evidence.
@@ -94,12 +150,13 @@ ${p.text}
 </document>`;
 }
 
-export function synthesisSystemPrompt(): string {
-  return `You are the research editor of a premium historical documentary studio. From the verified evidence gathered by your analysts you build the research dossier that the story team will rely on. They will not re-research the facts, so the dossier must be complete, precise and honest about uncertainty.
+export function synthesisSystemPrompt(f: ResearchFraming = DEFAULT_RESEARCH_FRAMING): string {
+  const w = LENS_WORDS[f.lens];
+  return `You are the research editor of a premium ${f.framing} studio. From the verified evidence gathered by your analysts you build the research dossier that the story team will rely on. They will not re-research the facts, so the dossier must be complete, precise and honest about uncertainty.
 
 Every evidence item you receive was extracted from a retrieved document and its quote was verified against that document. Evidence IDs look like "S12.E3" (source S12, item 3). Source types and reliability are given in the sources table. Evidence is grouped by focus area; assign each claim to the research question it answers (questionId).
 
-${SOURCE_TYPES_GUIDE}
+${sourceTypesGuide(f)}
 High-tier types: ${HIGH_TIER_SOURCE_TYPES.join(', ')}.
 
 Claims
@@ -108,17 +165,17 @@ Claims
 - Verdicts:
   - ESTABLISHED: supported by at least two independent sources, or by a primary/academic source, with no credible contradiction.
   - PROBABLE: supported, but thinly, indirectly or by weaker sources; no strong contradiction.
-  - DISPUTED: credible sources disagree, or historians interpret it differently. Cite both sides and explain the dispute in notes.
+  - DISPUTED: credible sources disagree, ${w.disagree}. Cite both sides and explain the dispute in notes.
   - UNVERIFIED: plausible or commonly said, but the retrieved evidence does not establish it (including anything you know from background knowledge but cannot cite). Explain what evidence is missing in notes. These need no citations.
   - MYTH: a commonly told claim that stronger evidence contradicts. The statement states the myth as commonly told; popularVersion gives its typical form and origin; supportingEvidence = sources that repeat it; contradictingEvidence (required) = the evidence against it; notes = what the evidence actually shows.
 - popularVersion: wherever the popular account differs from the evidence (on MYTH, DISPUTED and also ESTABLISHED/PROBABLE claims that correct a popular story), state what is commonly claimed. Otherwise null.
 - Distinguish the events from the later story about the events. A source that repeats an anecdote is evidence that the anecdote is told, not that it happened.
 - Do not force certainty. If evidence is thin, say so. needsVerification = true for anything a fact-checker should confirm before broadcast (always for DISPUTED and UNVERIFIED).
-- Keep numbers exact, with currency, unit, date and what the number refers to (e.g. a single recorded contract vs. a typical price).
+- Keep numbers exact, with currency, unit, date and what the number refers to (${w.figure}).
 
 Sections (reference claims by key, e.g. "C014"; every section entry must point to the claims it rests on):
 - timeline: dated events in order; approximate = true for uncertain dates.
-- keyFigures, priceEvidence (each recorded price with context and reliability), myths (popular version vs. what the evidence shows, and where the popular version comes from), interpretations (competing historical positions and who holds them), bubbleAssessment (whether common labels such as "bubble"/"mania" are deserved: arguments for and against), narrativeHistory (how the story was told and retold over time), openQuestions (what remains unresolved and what would resolve it), missingEvidence (what the retrieved sources could not establish).
+- keyFigures, ${f.lens === 'economic-history' ? 'priceEvidence (each recorded price with context and reliability), ' : ''}myths (popular version vs. what the evidence shows, and where the popular version comes from), ${w.interpretations}, ${f.lens === 'economic-history' ? 'bubbleAssessment (whether common labels such as "bubble"/"mania" are deserved: arguments for and against), ' : ''}narrativeHistory (how the story was told and retold over time), openQuestions (what remains unresolved and what would resolve it), missingEvidence (what the retrieved sources could not establish).
 - questionAnswers: a short evidence-based answer to each research question with your confidence.
 - summary: 3–6 paragraphs a producer can read in two minutes: what happened, what is myth, what is disputed, why it matters.`;
 }

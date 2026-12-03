@@ -1,4 +1,4 @@
-import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, type MinuteRange } from '@docengine/core';
 import type { ReasoningEffort } from '@docengine/providers';
 
 /**
@@ -9,6 +9,8 @@ import type { ReasoningEffort } from '@docengine/providers';
 export interface ResearchConfig {
   /** Research questions the plan may contain. */
   maxQuestions: number;
+  /** Search queries kept per question. */
+  maxQueriesPerQuestion: number;
   /** Search results requested per query. */
   resultsPerQuery: number;
   searchConcurrency: number;
@@ -44,6 +46,7 @@ export interface QualityThresholds {
 
 export const DEFAULT_RESEARCH_CONFIG: ResearchConfig = {
   maxQuestions: 12,
+  maxQueriesPerQuestion: 4,
   resultsPerQuery: 8,
   searchConcurrency: 4,
   maxSourcesToRetrieve: 45,
@@ -73,3 +76,48 @@ export const DEFAULT_RESEARCH_CONFIG: ResearchConfig = {
  * History & Economics channel's.
  */
 export const DEFAULT_FOCUS_AREAS: readonly string[] = HISTORY_ECONOMICS_PROFILE.editorial.researchFocusAreas;
+
+/** The longest production the defaults are tuned for (a 10–15 minute film): one this long or longer gets them in full. */
+export const RESEARCH_REFERENCE_MINUTES = 15;
+
+/** What a lighter research run never goes below: enough to find, cross-check and cite a short story's evidence. */
+export const RESEARCH_FLOORS = {
+  maxQuestions: 6,
+  maxQueriesPerQuestion: 2,
+  resultsPerQuery: 5,
+  maxSourcesToRetrieve: 15,
+  maxOpenAccessLookups: 3,
+  maxCostUsd: 10,
+  gate: { minClaims: 12, minKeyClaims: 5, minCitedSources: 6, minHighTierSources: 2, minDomains: 4 },
+} as const;
+
+/**
+ * The research configuration for a production of these minutes (its format's: a single film's total, one story of an
+ * anthology): the base in full for one of RESEARCH_REFERENCE_MINUTES or longer (every History & Economics film, every
+ * project in no channel), else the base scaled by its longest length over the reference — fewer questions, queries,
+ * results, sources read in full (one model call each), open-access lookups and a lower cost ceiling, the gate's counts
+ * scaled alike — never below RESEARCH_FLOORS, and never above the base. Shares, concurrency and efforts are kept.
+ */
+export function scaleResearchConfig(base: ResearchConfig, minutes: MinuteRange): ResearchConfig {
+  const factor = Math.min(1, minutes.max / RESEARCH_REFERENCE_MINUTES);
+  if (factor >= 1) return base;
+  const scaled = (value: number, floor: number) => Math.min(value, Math.max(floor, Math.round(value * factor)));
+  const f = RESEARCH_FLOORS;
+  return {
+    ...base,
+    maxQuestions: scaled(base.maxQuestions, f.maxQuestions),
+    maxQueriesPerQuestion: scaled(base.maxQueriesPerQuestion, f.maxQueriesPerQuestion),
+    resultsPerQuery: scaled(base.resultsPerQuery, f.resultsPerQuery),
+    maxSourcesToRetrieve: scaled(base.maxSourcesToRetrieve, f.maxSourcesToRetrieve),
+    maxOpenAccessLookups: scaled(base.maxOpenAccessLookups, f.maxOpenAccessLookups),
+    maxCostUsd: Math.min(base.maxCostUsd, Math.max(f.maxCostUsd, Math.round(base.maxCostUsd * factor * 100) / 100)),
+    gate: {
+      ...base.gate,
+      minClaims: scaled(base.gate.minClaims, f.gate.minClaims),
+      minKeyClaims: scaled(base.gate.minKeyClaims, f.gate.minKeyClaims),
+      minCitedSources: scaled(base.gate.minCitedSources, f.gate.minCitedSources),
+      minHighTierSources: scaled(base.gate.minHighTierSources, f.gate.minHighTierSources),
+      minDomains: scaled(base.gate.minDomains, f.gate.minDomains),
+    },
+  };
+}
