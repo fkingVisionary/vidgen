@@ -436,7 +436,7 @@ export const probeArgs = (file: string) => [
   '-v',
   'error',
   '-show_entries',
-  'stream=codec_type,codec_name,profile,width,height,sample_aspect_ratio,pix_fmt,r_frame_rate,sample_rate,channels,duration:format=duration',
+  'stream=codec_type,codec_name,profile,width,height,sample_aspect_ratio,pix_fmt,r_frame_rate,sample_rate,channels,duration,start_time:format=duration,start_time',
   '-of',
   'json',
   file,
@@ -625,6 +625,10 @@ export interface VideoProbe {
   /** Each stream's own duration (absent when the container does not give one). */
   videoDurationSec?: number;
   audioDurationSec?: number;
+  /** Where each stream, and the file, starts on the file's clock (absent when ffprobe gives none). */
+  videoStartSec?: number;
+  audioStartSec?: number;
+  startSec?: number;
 }
 
 export interface VideoExpectation {
@@ -655,11 +659,12 @@ interface FfprobeJson {
     sample_rate?: string;
     channels?: number;
     duration?: string;
+    start_time?: string;
   }[];
-  format?: { duration?: string };
+  format?: { duration?: string; start_time?: string };
 }
 
-/** A stream duration as a number, or nothing when ffprobe gave none ("N/A"). */
+/** A stream duration or start as a number, or nothing when ffprobe gave none ("N/A"). */
 const streamSec = (d: string | undefined) => (d !== undefined && Number.isFinite(Number(d)) ? Number(d) : undefined);
 
 export const parseProbe = (json: string): VideoProbe => {
@@ -684,6 +689,9 @@ export const parseProbe = (json: string): VideoProbe => {
     ...(a?.channels ? { audioChannels: a.channels } : {}),
     ...(streamSec(v.duration) !== undefined ? { videoDurationSec: streamSec(v.duration) } : {}),
     ...(a && streamSec(a.duration) !== undefined ? { audioDurationSec: streamSec(a.duration) } : {}),
+    ...(streamSec(v.start_time) !== undefined ? { videoStartSec: streamSec(v.start_time) } : {}),
+    ...(a && streamSec(a.start_time) !== undefined ? { audioStartSec: streamSec(a.start_time) } : {}),
+    ...(streamSec(p.format?.start_time) !== undefined ? { startSec: streamSec(p.format?.start_time) } : {}),
   };
 };
 

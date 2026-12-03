@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseProbe, type VideoProbe } from '../mix.ts';
 import {
   frameCountArgs,
+  frameCountProblem,
   needsReencode,
   parseFrameCount,
   reencodeArgs,
@@ -9,6 +10,7 @@ import {
   samplesForFrames,
   segmentClock,
   segmentTimeline,
+  soundAlignment,
   TARGET_STREAM,
   tsArgs,
   wavArgs,
@@ -36,6 +38,10 @@ describe('the target stream', () => {
 
   it('the probe reads the profile, channels and stream durations when ffprobe gives them', () => {
     expect(probe).toMatchObject({ videoProfile: 'High', audioChannels: 2, videoDurationSec: 342.033333, audioDurationSec: 342.026667, fps: 30, sar: '1:1' });
+    // And the starts, when given.
+    const started = parseProbe(RENDER_PROBE.replace('"duration":"342.033333"}', '"duration":"342.033333","start_time":"0.000000"}').replace('"duration":"342.026667"', '"duration":"342.026667","start_time":"0.278000"').replace('"format":{"duration":"342.033333"', '"format":{"duration":"342.033333","start_time":"0.000000"'));
+    expect(started).toMatchObject({ videoStartSec: 0, audioStartSec: 0.278, startSec: 0 });
+    expect(probe).not.toHaveProperty('videoStartSec');
     // "N/A" durations are left out, not NaN.
     const noDurations = parseProbe(RENDER_PROBE.replaceAll('"342.033333"', '"N/A"').replace('"342.026667"', '"N/A"'));
     expect(noDurations).not.toHaveProperty('videoDurationSec');
@@ -65,10 +71,10 @@ describe('the target stream', () => {
 });
 
 describe('normalisation arguments', () => {
-  it('re-encodes with the fallback settings, fitted into the frame with square pixels, picture only', () => {
+  it('re-encodes with the fallback settings from the first frame, fitted into the frame with square pixels, picture only', () => {
     expect(reencodeArgs('in.mp4', 'out.mp4')).toEqual([
       '-hide_banner', '-v', 'error', '-y', '-i', 'in.mp4', '-map', '0:v:0', '-an',
-      '-vf', 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1',
+      '-vf', 'setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1',
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-fps_mode', 'cfr',
       '-video_track_timescale', '15360', '-fflags', '+bitexact', 'out.mp4',
     ]);
@@ -83,6 +89,44 @@ describe('normalisation arguments', () => {
     expect(parseFrameCount('{"programs":[{"program_id":1,"streams":[{"nb_read_packets":"301"}]}],"streams":[{"nb_read_packets":"301"}]}')).toBe(301);
     expect(parseFrameCount('{"programs":[],"streams":[{"nb_read_packets":"90"}]}')).toBe(90);
     expect(() => parseFrameCount('{"programs":[],"streams":[]}')).toThrow(/no video frames/);
+  });
+
+  it('re-encodes after all when the counted frames are not what plays (an edit list, a variable frame rate)', () => {
+    const probe = parseProbe(RENDER_PROBE);
+    // 342.033333 s at 30 fps is 10261 frames; one off either way is rounding.
+    expect(frameCountProblem(10_261, probe)).toBeNull();
+    expect(frameCountProblem(10_262, probe)).toBeNull();
+    // A stream-copy cut: its edit list plays 5.167 s, but the TS keeps the 66 pre-roll frames from the keyframe before.
+    expect(frameCountProblem(221, { ...probe, videoDurationSec: 5.166992 })).toBe('221 frames in the stream but 155 in its 5.166992 s at 30 fps (an edit list or a variable frame rate)');
+    // Variable frame rate that probes as 30/1: 162 frames in 6 s.
+    expect(frameCountProblem(162, { ...probe, videoDurationSec: 6 })).toMatch(/^162 frames in the stream but 180 in its 6 s/);
+    // Without a stream duration the file's is used.
+    const { videoDurationSec: _, ...noStream } = probe;
+    expect(frameCountProblem(90, { ...noStream, durationSec: 3 })).toBeNull();
+  });
+
+  it('aligns the sound to the picture when their starts are more than a frame apart', () => {
+    const probe = parseProbe(RENDER_PROBE);
+    expect(soundAlignment({ ...probe, videoStartSec: 0, audioStartSec: 0, startSec: 0 })).toBeNull();
+    // AAC priming or a B-frame delay within a frame is left alone.
+    expect(soundAlignment({ ...probe, videoStartSec: 0, audioStartSec: -0.021333, startSec: -0.021333 })).toBeNull();
+    expect(soundAlignment({ ...probe, videoStartSec: 0, audioStartSec: 0.278, startSec: 0 })).toEqual({ startSec: 0, audioStartSec: 0.278 });
+    // The picture starting late: on ffmpeg's clock (the file's start at 0) the first frame is at 0.3.
+    expect(soundAlignment({ ...probe, videoStartSec: 1.7, audioStartSec: 1.4, startSec: 1.4 })).toEqual({ startSec: expect.closeTo(0.3, 9), audioStartSec: 0 });
+    // Not knowing both starts, or no sound: nothing to align.
+    expect(soundAlignment(probe)).toBeNull();
+    expect(soundAlignment({ ...probe, videoStartSec: 0, audioStartSec: 0.5, hasAudio: false })).toBeNull();
+  });
+
+  it('starts the WAV at the picture: silence before a late sound, an early one cut, each faded where it really starts and ends', () => {
+    // Sound 0.278 s after the picture, 2.5 s long, in a 3 s picture.
+    expect(wavArgs('late.mp4', 'late.wav', { samples: 144_000, audioSec: 2.5, align: { startSec: 0, audioStartSec: 0.278 } })[9]).toBe(
+      'aresample=48000:async=1:first_pts=0,afade=t=in:st=0.278:d=0.015,afade=t=out:st=2.763:d=0.015,apad,atrim=end_sample=144000',
+    );
+    // Picture 0.3 s after the sound, which runs on past it: shifted, cut at the start, faded at the picture's end.
+    expect(wavArgs('early.mp4', 'early.wav', { samples: 144_000, audioSec: 4, align: { startSec: 0.3, audioStartSec: 0 } })[9]).toBe(
+      'asetpts=PTS-0.3/TB,aresample=48000:async=1:first_pts=0,afade=t=in:st=0:d=0.015,afade=t=out:st=2.985:d=0.015,apad,atrim=end_sample=144000',
+    );
   });
 
   it('gives each frame exactly 1600 samples at 48 kHz and 30 fps', () => {

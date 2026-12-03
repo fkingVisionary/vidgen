@@ -73,7 +73,8 @@ export const needsReencode = (probe: VideoProbe, target: VideoTarget = TARGET_ST
  * The fallback: the picture re-encoded to the target (video only; the sound
  * is taken from the original). x264 CRF 18 High, yuv420p, CFR at the target
  * rate and timescale; fitted inside the frame (letterboxed, never stretched)
- * with square pixels.
+ * with square pixels. The first frame is put at 0, as the stream copy's TS
+ * starts at it too: the WAV is aligned to that frame (soundAlignment).
  */
 export const reencodeArgs = (input: string, out: string, target: VideoTarget = TARGET_STREAM.video) => {
   const { width: w, height: h } = target;
@@ -88,7 +89,7 @@ export const reencodeArgs = (input: string, out: string, target: VideoTarget = T
     '0:v:0',
     '-an',
     '-vf',
-    `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+    `setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
     '-c:v',
     'libx264',
     '-preset',
@@ -152,6 +153,42 @@ export const parseFrameCount = (json: string): number => {
   return n;
 };
 
+/**
+ * Whether the counted frames are the picture as it plays: more than a frame
+ * away from the probed length × fps means they are not. An MP4 edit list
+ * (a stream-copy cut) hides pre-roll frames that a TS copy keeps; a variable
+ * frame rate that probes as 30/1 has fewer or more frames than its length.
+ * Either way the picture is re-encoded. Null when the count agrees.
+ */
+export const frameCountProblem = (frames: number, probe: VideoProbe, fps: number = TARGET_STREAM.video.fps): string | null => {
+  const sec = probe.videoDurationSec ?? probe.durationSec;
+  const plays = Math.round(sec * fps);
+  if (Math.abs(frames - plays) <= 1) return null;
+  return `${frames} frames in the stream but ${plays} in its ${num(sec)} s at ${fps} fps (an edit list or a variable frame rate)`;
+};
+
+/** Where the picture's first frame and the sound start on the clock ffmpeg decodes the file to (its start at 0). */
+export interface SoundAlignment {
+  /** The picture's first frame: the WAV's sample 0. */
+  startSec: number;
+  /** The sound's first sample; later than startSec means silence first, earlier means the sound before the picture is cut. */
+  audioStartSec: number;
+}
+
+/**
+ * The picture's and the sound's starts when they are more than a frame
+ * apart (a delayed or early sound track; null otherwise, or when the probe
+ * does not give both). Every segment's picture starts the master at its
+ * first frame, so its WAV must start there too, or the sound plays early or
+ * late by the difference.
+ */
+export const soundAlignment = (probe: VideoProbe, fps: number = TARGET_STREAM.video.fps): SoundAlignment | null => {
+  const { videoStartSec: v, audioStartSec: a } = probe;
+  if (!probe.hasAudio || v === undefined || a === undefined || Math.abs(a - v) <= 1 / fps) return null;
+  const fileStart = probe.startSec ?? Math.min(v, a);
+  return { startSec: v - fileStart, audioStartSec: a - fileStart };
+};
+
 /** Audio samples in a picture of `frames` frames (48 kHz at 30 fps: exactly 1600 per frame). */
 export const samplesForFrames = (frames: number, fps: number = TARGET_STREAM.video.fps, sampleRate: number = TARGET_STREAM.audio.sampleRate) =>
   Math.round((frames * sampleRate) / fps);
@@ -164,6 +201,8 @@ export interface WavOptions {
   /** False: the segment has no sound, so the output is that many samples of silence. Default true. */
   hasAudio?: boolean;
   audio?: AudioTarget;
+  /** The sound starts more than a frame away from the picture: start the WAV at the picture's first frame. */
+  align?: SoundAlignment;
 }
 
 /**
@@ -182,6 +221,22 @@ export const wavArgs = (input: string, out: string, o: WavOptions) => {
     return ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `anullsrc=r=${sampleRate}:cl=stereo`, '-af', trim, ...tail];
   }
   const pictureSec = o.samples / sampleRate;
+  if (o.align) {
+    // On the picture's clock: shifted so its first frame is 0, then filled with silence up to the sound's first
+    // sample, or cut where the sound starts before the picture (async=1 fills and trims, never stretches).
+    const lead = o.align.audioStartSec - o.align.startSec;
+    const soundEnd = o.audioSec !== undefined ? lead + o.audioSec : pictureSec;
+    const fadeOutAt = Math.max(0, Math.min(soundEnd, pictureSec) - JOIN_FADE_SEC);
+    const chain = [
+      ...(o.align.startSec !== 0 ? [`asetpts=PTS-${num(o.align.startSec)}/TB`] : []),
+      `aresample=${sampleRate}:async=1:first_pts=0`,
+      `afade=t=in:st=${num(Math.max(0, lead))}:d=${JOIN_FADE_SEC}`,
+      `afade=t=out:st=${num(fadeOutAt)}:d=${JOIN_FADE_SEC}`,
+      'apad',
+      trim,
+    ].join(',');
+    return ['-hide_banner', '-v', 'error', '-y', '-i', input, '-map', '0:a:0', '-af', chain, ...tail];
+  }
   const fadeOutAt = Math.max(0, Math.min(o.audioSec ?? pictureSec, pictureSec) - JOIN_FADE_SEC);
   const chain = `aresample=${sampleRate},afade=t=in:d=${JOIN_FADE_SEC},afade=t=out:st=${num(fadeOutAt)}:d=${JOIN_FADE_SEC},apad,${trim}`;
   return ['-hide_banner', '-v', 'error', '-y', '-i', input, '-map', '0:a:0', '-af', chain, ...tail];
@@ -233,14 +288,17 @@ export interface NormalisedSegment {
   reasons: string[];
   /** The sound's own length before padding or trimming (null without sound): QA's A/V check. */
   audioSec: number | null;
+  /** Where the sound started against the picture's first frame (seconds, later positive) when more than a frame apart: the WAV was aligned to the picture. Null otherwise. */
+  soundOffsetSec: number | null;
   probe: VideoProbe;
 }
 
 /**
  * One segment through §8.2–§8.3 step 1: probe, re-encode only if it is not
- * the target stream, the TS intermediate, the exact frame count, and the WAV
- * of exactly that length. Outputs are named after `name` (default: the
- * input's base name) in `dir`.
+ * the target stream, the TS intermediate, the exact frame count (re-encoding
+ * after all when it is not what plays: frameCountProblem), and the WAV of
+ * exactly that length, starting at the picture's first frame. Outputs are
+ * named after `name` (default: the input's base name) in `dir`.
  */
 export const normaliseSegment = async (
   input: string,
@@ -253,17 +311,38 @@ export const normaliseSegment = async (
   await mkdir(dir, { recursive: true });
   const probe = await probeVideo(input, undefined, opts.signal);
   const reasons = reencodeReasons(probe, target);
-  let picture = input;
-  if (reasons.length) {
-    picture = join(dir, `${name}.reencoded.mp4`);
-    await run(ffmpegBin(), reencodeArgs(input, picture, target), opts.signal);
-  }
   const ts = join(dir, `${name}.ts`);
-  await run(ffmpegBin(), tsArgs(picture, ts), opts.signal);
-  const frames = await countFrames(ts, opts.signal);
+  /** The picture as a TS (re-encoded first when there are reasons) and its frame count. */
+  const picture = async () => {
+    let source = input;
+    if (reasons.length) {
+      source = join(dir, `${name}.reencoded.mp4`);
+      await run(ffmpegBin(), reencodeArgs(input, source, target), opts.signal);
+    }
+    await run(ffmpegBin(), tsArgs(source, ts), opts.signal);
+    return countFrames(ts, opts.signal);
+  };
+  let frames = await picture();
+  const timing = reasons.length ? null : frameCountProblem(frames, probe, target.fps);
+  if (timing) {
+    reasons.push(timing);
+    frames = await picture();
+  }
   const samples = samplesForFrames(frames, target.fps, audio.sampleRate);
   const audioSec = probe.hasAudio ? (probe.audioDurationSec ?? null) : null;
+  const align = soundAlignment(probe, target.fps);
   const wav = join(dir, `${name}.wav`);
-  await run(ffmpegBin(), wavArgs(input, wav, { samples, audio, hasAudio: probe.hasAudio, ...(audioSec !== null ? { audioSec } : {}) }), opts.signal);
-  return { ts, wav, frames, samples, durationMs: (frames * 1000) / target.fps, video: reasons.length ? 'reencode' : 'copy', reasons, audioSec, probe };
+  await run(ffmpegBin(), wavArgs(input, wav, { samples, audio, hasAudio: probe.hasAudio, ...(audioSec !== null ? { audioSec } : {}), ...(align ? { align } : {}) }), opts.signal);
+  return {
+    ts,
+    wav,
+    frames,
+    samples,
+    durationMs: (frames * 1000) / target.fps,
+    video: reasons.length ? 'reencode' : 'copy',
+    reasons,
+    audioSec,
+    soundOffsetSec: align ? +(align.audioStartSec - align.startSec).toFixed(6) : null,
+    probe,
+  };
 };

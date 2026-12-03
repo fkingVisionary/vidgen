@@ -88,6 +88,36 @@ const samplePeakDb = (file: string) => {
   return Number(m[1]);
 };
 
+/** Frame indices (in decode order, one per frame) whose picture is nearly white: the flash markers. */
+const flashFrames = (file: string) => {
+  const raw = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-map', '0:v:0', '-fps_mode', 'passthrough', '-vf', 'scale=32:18,format=gray', '-f', 'rawvideo', '-'], { maxBuffer: 1 << 28 });
+  const size = 32 * 18;
+  const out: number[] = [];
+  for (let f = 0; f * size < raw.length; f++) {
+    let sum = 0;
+    for (let i = f * size; i < (f + 1) * size; i++) sum += raw[i]!;
+    if (sum / size > 200) out.push(f);
+  }
+  return out;
+};
+/** Sample indices (48 kHz) where a beep marker starts: above 0.3 after at least 0.1 s below it. */
+const beepSamples = (file: string) => {
+  const raw = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
+  const pcm = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+  const out: number[] = [];
+  let last = -Infinity;
+  for (let i = 0; i < pcm.length; i++) {
+    if (Math.abs(pcm[i]!) <= 0.3) continue;
+    if (i - last > 4800) out.push(i);
+    last = i;
+  }
+  return out;
+};
+/** A white frame at each of `frames` (a drawbox enable expression). */
+const flashAt = (frames: number[]) => `drawbox=c=white:t=fill:enable='${frames.map((n) => `eq(n,${n})`).join('+')}'`;
+/** A 1 kHz beep a frame long at each of `secs`. */
+const beepAt = (secs: number[]) => `0.6*sin(2*PI*1000*t)*(${secs.map((t) => `between(t,${t},${t + 1 / 30})`).join('+')})`;
+
 /** A clip of exactly `frames` frames, its sound running on to its own length. */
 const makeClip = (c: Clip, out: string) => {
   const black = c.black ? `,drawbox=c=black:t=fill:enable='between(n,${c.black[0]},${c.black[1]})'` : '';
@@ -353,6 +383,88 @@ describe('episode assembly on ffmpeg', () => {
     expect(ts).toMatchObject({ profile: 'High', width: 320, height: 180, pix_fmt: 'yuv420p', r_frame_rate: '30/1', sample_aspect_ratio: '1:1' });
     expect(Math.abs(s.frames - 60)).toBeLessThanOrEqual(1);
     expect(await wavSamples(s.wav)).toBe(s.frames * 1600);
+  });
+
+  it('re-encodes a stream-copy cut to the frames that play (its edit list hides pre-roll a TS copy would keep), in step with its sound', async () => {
+    // A 13 s render with keyframes every 5 s, flashes and beeps at 8.0 s and 11.0 s, cut by stream copy from 7.3 s for
+    // 5 s: the cut's packets start at the keyframe at 5.0 s, its 2.3 s of pre-roll hidden by an edit list.
+    const work = join(dir, 'work-cut');
+    await mkdir(work, { recursive: true });
+    const render = join(work, 'render.mp4');
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=30:duration=13,${flashAt([240, 330])}`,
+      '-f', 'lavfi', '-i', `aevalsrc='${beepAt([8, 11])}':s=48000:c=stereo:d=13`,
+      '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-x264-params', 'keyint=150:min-keyint=150:scenecut=0',
+      '-c:a', 'aac', '-b:a', '192k', render,
+    ]);
+    const cut = join(work, 'cut.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-ss', '7.3', '-i', render, '-t', '5', '-c', 'copy', cut]);
+    const s = await normaliseSegment(cut, work, { name: 'cut', target: SMALL });
+    expect(s.video).toBe('reencode');
+    // The copy cut ends at a packet: the edit list plays 5.067 s, 152 frames; the TS would have kept all 221.
+    expect(s.reasons).toEqual([expect.stringMatching(/^221 frames in the stream but 152 in its 5\.06\d+ s at 30 fps/)]);
+    expect(s.frames).toBe(152);
+    // The flashes at 0.7 s and 3.7 s into the cut: frames 21 and 111, and the beeps with them.
+    expect(flashFrames(s.ts)).toEqual([21, 111]);
+    const beeps = beepSamples(s.wav);
+    expect(beeps).toHaveLength(2);
+    expect(Math.abs(beeps[0]! - 21 * 1600)).toBeLessThanOrEqual(1600);
+    expect(Math.abs(beeps[1]! - 111 * 1600)).toBeLessThanOrEqual(1600);
+  });
+
+  it('starts the sound where it starts against the picture: a track 0.3 s late stays 0.3 s in, one 0.3 s early is cut', async () => {
+    // As played, the beep (1.7 s into its track, which starts 0.3 s late) is heard with the flash at frame 60 (2.0 s).
+    const work = join(dir, 'work-late');
+    await mkdir(work, { recursive: true });
+    const picture = join(work, 'picture.mp4');
+    const sound = join(work, 'sound.m4a');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=30:duration=4,${flashAt([60])}`, '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', picture]);
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `aevalsrc='${beepAt([1.7])}':s=48000:c=stereo:d=3.7`, '-c:a', 'aac', '-b:a', '192k', sound]);
+    const late = join(work, 'late.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-i', picture, '-itsoffset', '0.3', '-i', sound, '-map', '0:v', '-map', '1:a', '-c', 'copy', late]);
+    expect(flashFrames(late)).toEqual([60]);
+    const s = await normaliseSegment(late, work, { name: 'late', target: SMALL });
+    expect(flashFrames(s.ts)).toEqual([60]);
+    const beeps = beepSamples(s.wav);
+    expect(beeps).toHaveLength(1);
+    expect(Math.abs(beeps[0]! - 60 * 1600)).toBeLessThanOrEqual(1600);
+    expect(s.frames).toBe(120);
+    expect(await wavSamples(s.wav)).toBe(120 * 1600);
+    expect(s.soundOffsetSec).toBeGreaterThan(0.25);
+
+    // The other way round: the picture 0.3 s late, the beep 2.3 s into the sound, heard with the flash. The WAV
+    // starts 0.3 s into the sound, at the first frame.
+    const sound2 = join(work, 'sound2.m4a');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', `aevalsrc='${beepAt([2.3])}':s=48000:c=stereo:d=4.3`, '-c:a', 'aac', '-b:a', '192k', sound2]);
+    const lateVideo = join(work, 'late-video.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-itsoffset', '0.3', '-i', picture, '-i', sound2, '-map', '0:v', '-map', '1:a', '-c', 'copy', lateVideo]);
+    const v = await normaliseSegment(lateVideo, work, { name: 'late-video', target: SMALL });
+    expect(flashFrames(v.ts)).toEqual([60]);
+    const beeps2 = beepSamples(v.wav);
+    expect(beeps2).toHaveLength(1);
+    expect(Math.abs(beeps2[0]! - 60 * 1600)).toBeLessThanOrEqual(1600);
+    expect(v.soundOffsetSec).toBeLessThan(-0.25);
+  });
+
+  it('re-encodes a variable frame rate that probes as 30/1 to constant 30 fps, flash and beep still together', async () => {
+    // Every tenth frame dropped from 6 s at 30 fps, timestamps kept: 162 frames, avg 27 fps, r_frame_rate 30/1.
+    const work = join(dir, 'work-vfr');
+    await mkdir(work, { recursive: true });
+    const vfr = join(work, 'vfr.mp4');
+    execFileSync(ffmpeg, [
+      '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=30:duration=6,${flashAt([150])},select='not(eq(mod(n\\,10)\\,5))'`,
+      '-f', 'lavfi', '-i', `aevalsrc='${beepAt([5])}':s=48000:c=stereo:d=6`,
+      '-fps_mode', 'passthrough', '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', vfr,
+    ]);
+    const s = await normaliseSegment(vfr, work, { name: 'vfr', target: SMALL });
+    expect(s.video).toBe('reencode');
+    expect(s.reasons).toEqual([expect.stringMatching(/^162 frames in the stream but 180 in its 6 s at 30 fps/)]);
+    expect(s.frames).toBe(180);
+    expect(flashFrames(s.ts)).toEqual([150]);
+    const beeps = beepSamples(s.wav);
+    expect(Math.abs(beeps[0]! - 150 * 1600)).toBeLessThanOrEqual(1600);
   });
 
   it('a second run from the same inputs makes the same bytes', { timeout: 60_000 }, async () => {
