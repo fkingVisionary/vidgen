@@ -99,9 +99,10 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
   /** Gate 2: approve the project's newest finished render for publishing (packaged first if it is not). */
   app.post('/api/projects/:id/publish', async (req, reply) => {
     const { id } = IdParams.parse(req.params);
-    const input = ApprovePublishInput.parse(req.body ?? {});
+    // Validated here; passed as sent, so a privacy not given is the channel's default (not the schema's).
+    ApprovePublishInput.parse(req.body ?? {});
     const actor = actorOf(req);
-    const pub = await c.publisher.approve(id, input, actor);
+    const pub = await c.publisher.approve(id, (req.body ?? {}) as ApprovePublishInput, actor);
     req.log.info({ actor, projectId: id, publicationId: pub.id, privacy: pub.privacy, publishAt: pub.publishAt }, 'approved for publishing');
     return reply.code(201).send(pub);
   });

@@ -36,6 +36,7 @@ async function channelProfile(db: Database, projectId: string): Promise<ChannelC
 export const ApprovePublishInput = z
   .object({
     title: z.string().trim().min(3).max(100).optional(),
+    /** Not given: the channel's default privacy (its profile's publishing section; 'public' for the default profile). */
     privacy: z.enum(['public', 'unlisted', 'private']).default('public'),
     /** ISO time it goes public (absent: as soon as it is uploaded). */
     publishAt: z.iso.datetime({ offset: true }).optional(),
@@ -157,6 +158,16 @@ export class Publisher {
     const project = await db.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundError('Project', projectId);
     if (!project.channelId) throw new ConflictError('The project belongs to no channel: nothing to publish it to');
+    // The privacy the person chose, else the channel's default (its profile's publishing section).
+    let privacy = input.privacy;
+    if (raw?.privacy === undefined) {
+      try {
+        privacy = (await resolveChannelConfig(db, projectId)).profile.publishing.defaultPrivacy;
+      } catch (err) {
+        if (err instanceof ChannelConfigError) throw new ConflictError(`The channel's configuration cannot be read: ${err.message}`);
+        throw err;
+      }
+    }
     const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, include: { asset: { select: { durationMs: true } } } });
     if (!render?.assetId) throw new ConflictError('The project has no finished render to publish');
     const open = await db.publication.findFirst({ where: { renderId: render.id, status: { in: ['SCHEDULED', 'UPLOADING', 'WAITING', 'PUBLISHED'] } } });
@@ -168,8 +179,8 @@ export class Publisher {
     const title = input.title ?? pkg.chosenTitle ?? pkg.titles[0] ?? project.title;
     const publishAt = input.publishAt ? new Date(input.publishAt) : null;
     if (publishAt && publishAt.getTime() < Date.now() + 60_000) throw new ConflictError('The publish time is in the past');
-    const row = await db.publication.create({ data: { projectId, channelId: project.channelId, renderId: render.id, packageId: pkg.id, title, privacy: input.privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
-    this.logger.info({ projectId, publicationId: row.id, publishAt, privacy: input.privacy }, 'video approved for publishing');
+    const row = await db.publication.create({ data: { projectId, channelId: project.channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
+    this.logger.info({ projectId, publicationId: row.id, publishAt, privacy }, 'video approved for publishing');
     void this.tick();
     return toPublicationView(row);
   }

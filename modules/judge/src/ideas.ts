@@ -10,7 +10,7 @@ import {
   type InboxView,
 } from '@docengine/core';
 import { libraryCaller, setProjectChannel } from '@docengine/animation';
-import { channelConfigById, configScriptStyle } from '@docengine/channel';
+import { ChannelConfigError, channelConfigById, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
@@ -391,6 +391,13 @@ export class IdeasService {
           const p = await db.videoPackage.findFirst({ where: { renderId: r.id }, orderBy: { createdAt: 'desc' } });
           return p ? toPackageView(p, p.thumbnailAssetId ? `/api/media/${p.thumbnailAssetId}` : null) : null;
         })(),
+        defaultPrivacy: await resolveChannelConfig(db, r.projectId).then(
+          (c) => c.profile.publishing.defaultPrivacy,
+          (err: unknown) => {
+            if (err instanceof ChannelConfigError) return null;
+            throw err;
+          },
+        ),
       });
       if (videos.length >= 20) break;
     }

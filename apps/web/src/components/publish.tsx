@@ -4,10 +4,10 @@ import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
 import { useIdeaRefresh } from './ideas.tsx';
 
-/** Gate 2: approve the video for publishing — privacy and, optionally, when it goes public. */
-export function PublishControl({ projectId }: { projectId: string }) {
+/** Gate 2: approve the video for publishing — privacy (the channel's default first) and, optionally, when it goes public. */
+export function PublishControl({ projectId, defaultPrivacy }: { projectId: string; defaultPrivacy?: 'public' | 'unlisted' | 'private' | null }) {
   const refresh = useIdeaRefresh();
-  const [privacy, setPrivacy] = useState<'public' | 'unlisted' | 'private'>('public');
+  const [privacy, setPrivacy] = useState<'public' | 'unlisted' | 'private'>(defaultPrivacy ?? 'public');
   const [when, setWhen] = useState('');
   const publish = useMutation({ mutationFn: () => api.publish(projectId, { privacy, ...(when ? { publishAt: new Date(when).toISOString() } : {}) }), onSuccess: refresh });
   return (

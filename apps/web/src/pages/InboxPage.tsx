@@ -73,7 +73,7 @@ export function InboxPage() {
                     </p>
                     {v.judge && <p className="text-xs break-words text-stone-600">{v.judge.summary}</p>}
                     <PackagePanel projectId={v.projectId} pkg={v.package} />
-                    <PublishControl projectId={v.projectId} />
+                    <PublishControl projectId={v.projectId} defaultPrivacy={v.defaultPrivacy ?? null} />
                   </li>
                 ))}
               </ul>

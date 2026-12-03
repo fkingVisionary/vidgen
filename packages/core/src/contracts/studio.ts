@@ -96,6 +96,8 @@ export interface InboxVideoView {
   judge: { verdict: string; score: number | null; summary: string } | null;
   /** Its YouTube package (titles, thumbnail…), once the Packager has made one. */
   package: VideoPackageView | null;
+  /** The privacy Gate 2 offers first: the channel's default (its profile's publishing section); null: it cannot be read. */
+  defaultPrivacy?: 'public' | 'unlisted' | 'private' | null;
 }
 
 export interface InboxView {
