@@ -142,16 +142,14 @@ export async function runEpisodeMediaSelfTest(opts: { timeoutMs?: number } = {})
   let ffmpegVersion: string | null = null;
   let dir: string | undefined;
 
-  /** Runs one check; false (and the rest not run) when it throws or reports a problem. */
+  /** Runs one check and records it: failed when it throws or reports a problem. */
   const check = async (name: (typeof SELF_TEST_CHECKS)[number], body: () => Promise<{ problems: string[]; detail: string }>) => {
     try {
       const { problems, detail } = await body();
       checks.push({ name, ok: problems.length === 0, detail: problems.length ? problems.join('; ') : detail });
-      return problems.length === 0;
     } catch (err) {
       const message = signal.aborted ? `gave up after ${timeoutMs / 1000} s` : err instanceof Error ? err.message : String(err);
       checks.push({ name, ok: false, detail: message.slice(0, 500) });
-      return false;
     }
   };
 
