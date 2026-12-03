@@ -331,8 +331,9 @@ function propSpark(ind, at, k = 0.4) {
 }
 
 // Open book seen from the outside (covers to the viewer, pages fanning above), spine roughly vertical.
-// Cover in palette red; pages white with the white cel-shade; ink spine and contours.
-function propBook(ind, { dx = 0, dy = 0, r = 0, k = 1, c = V(596, 968), coverFill = '#E53935' } = {}) {
+// Cover in the yellow shade (#F2AE00), so it does not compete with the red chest question mark; pages
+// white with the white cel-shade; ink spine and contours.
+function propBook(ind, { dx = 0, dy = 0, r = 0, k = 1, c = V(596, 968), coverFill = '#F2AE00' } = {}) {
   const fn = (p) => add(rot(add(c, mul(sub(p, c), k)), r, c), V(dx, dy));
   const m = (d) => mapPath(d, fn);
   const pages = 'M 426 902 C 462 860, 540 846, 596 872 C 652 846, 730 858, 768 900 L 768 940 L 426 940 Z';
@@ -450,11 +451,12 @@ export const POSES = [
   },
   {
     file: 'reading_question', name: 'reading question', face: 'thinking', tilt: 3,
-    desc: 'Reading pose: holding an open book up in front of the chest, puzzled thinking face, a red question mark floating beside the head.',
+    desc: 'Reading pose: holding an open book low in front of the body, below the chest question mark, puzzled thinking face, a red question mark floating beside the head.',
     headProps: [() => propSpark('    ', V(686, 126), 0.46), () => propQuestion(V(846, 168))],
-    book: { k: 1.14, r: -5, dy: -26, dx: 6 },
-    armRight: { sleeve: { E: V(222, 962), W: V(318, 1022) }, hand: { type: 'fist', a: 14 } },
-    armLeft: { sleeve: { E: V(808, 900), W: V(846, 984) }, hand: { type: 'grip', a: 196, flip: false } },
+    // Held low enough that the chest question mark's hook stays in view above the pages.
+    book: { k: 0.95, r: 4, dy: 78, dx: 0 },
+    armRight: { sleeve: { E: V(249, 1003), W: V(344, 1073) }, hand: { type: 'fist', a: 30 } },
+    armLeft: { sleeve: { E: V(823, 964), W: V(808, 1069) }, hand: { type: 'grip', a: 184, flip: false } },
     order: ['prop-book', 'arm-right', 'arm-left', 'head'],
   },
   {

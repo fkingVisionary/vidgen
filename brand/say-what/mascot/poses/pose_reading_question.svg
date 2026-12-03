@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="0 0 1000 1400">
   <title>Say What? TV mascot - pose: reading question</title>
-  <desc>Reading pose: holding an open book up in front of the chest, puzzled thinking face, a red question mark floating beside the head. Built from the locked canonical master (mascot_front.svg): backpack, legs, shoes, body, straps, chest question mark and #head are verbatim copies; #face is the verbatim thinking face. Only the arms and props are posed. Side names follow the CHARACTER (arm-left = viewer right).</desc>
+  <desc>Reading pose: holding an open book low in front of the body, below the chest question mark, puzzled thinking face, a red question mark floating beside the head. Built from the locked canonical master (mascot_front.svg): backpack, legs, shoes, body, straps, chest question mark and #head are verbatim copies; #face is the verbatim thinking face. Only the arms and props are posed. Side names follow the CHARACTER (arm-left = viewer right).</desc>
   <defs>
     <path id="casing-shape" d="M 312 284 C 420 279, 580 279, 688 284 C 776 288, 814 318, 816 396 C 819 470, 819 566, 816 640 C 814 716, 776 746, 688 750 C 580 755, 420 755, 312 750 C 224 746, 186 716, 184 640 C 181 566, 181 470, 184 396 C 186 318, 224 288, 312 284 Z"/>
     <clipPath id="casing-clip"><use xlink:href="#casing-shape"/></clipPath>
@@ -9,10 +9,10 @@
     <clipPath id="torso-clip"><path d="M 336 790 C 326 870, 316 960, 314 1022 C 313 1041, 324 1051, 344 1052 C 450 1057, 550 1057, 656 1052 C 676 1051, 687 1041, 686 1022 C 684 960, 674 870, 664 790 C 600 774, 400 774, 336 790 Z"/></clipPath>
     <clipPath id="shoe-right-clip"><path d="M 478 1214 C 472 1188, 430 1170, 368 1170 C 306 1170, 256 1194, 238 1232 C 224 1260, 218 1294, 222 1318 C 226 1340, 242 1350, 268 1350 L 456 1350 C 472 1350, 480 1340, 480 1320 C 480 1284, 480 1240, 478 1214 Z"/></clipPath>
     <clipPath id="shoe-left-clip"><path d="M 522 1214 C 528 1188, 570 1170, 632 1170 C 694 1170, 744 1194, 762 1232 C 776 1260, 782 1294, 778 1318 C 774 1340, 758 1350, 732 1350 L 544 1350 C 528 1350, 520 1340, 520 1320 C 520 1284, 520 1240, 522 1214 Z"/></clipPath>
-    <clipPath id="arm-right-sleeve-clip"><path d="M 334 840 C 318 834, 304 822, 298 806 C 278 823, 258 834, 238 856 C 219 877, 190 916, 179 933 C 168 950, 171 950, 170 959 C 170 968, 172 978, 176 986 C 180 994, 182 998, 194 1006 C 207 1015, 232 1027, 248 1037 C 264 1048, 276 1057, 290 1067 C 303 1075, 359 985, 346 977 C 331 969, 311 958, 301 953 C 291 947, 284 953, 286 946 C 289 938, 306 919, 315 907 C 323 895, 335 885, 338 874 C 341 863, 335 851, 334 840 Z"/></clipPath>
-    <clipPath id="arm-right-glove-clip"><path d="M 284 1054 C 310 1082, 372 1104, 415 1100 C 452 1095, 472 1067, 472 1032 C 472 996, 438 974, 397 968 C 358 963, 324 963, 303 976 C 283 989, 271 1037, 284 1054 Z"/></clipPath>
-    <clipPath id="arm-left-sleeve-clip"><path d="M 666 840 C 682 834, 696 822, 702 806 C 721 809, 738 808, 760 816 C 783 825, 821 848, 835 856 C 850 864, 844 862, 847 866 C 850 870, 851 869, 855 879 C 860 889, 868 912, 874 926 C 881 940, 888 950, 894 962 C 901 976, 804 1020, 798 1006 C 793 993, 788 980, 783 967 C 778 954, 779 939, 767 927 C 756 915, 729 903, 712 894 C 694 886, 670 883, 662 874 C 654 865, 665 851, 666 840 Z"/></clipPath>
-    <clipPath id="arm-left-glove-clip"><path d="M 858 1032 C 819 1037, 760 1022, 719 1001 C 699 991, 679 983, 677 967 C 675 951, 688 943, 701 945 C 686 936, 682 919, 692 908 C 701 898, 714 901, 724 906 C 713 896, 713 881, 727 878 C 746 875, 785 895, 815 910 C 845 923, 874 938, 885 955 C 894 971, 875 1028, 858 1032 Z"/></clipPath>
+    <clipPath id="arm-right-sleeve-clip"><path d="M 334 840 C 318 834, 304 822, 298 806 C 280 832, 261 853, 245 883 C 228 912, 208 962, 200 985 C 193 1007, 196 1008, 199 1018 C 202 1028, 206 1034, 218 1045 C 230 1056, 256 1070, 272 1082 C 287 1094, 299 1104, 313 1116 C 325 1125, 388 1040, 375 1030 C 361 1021, 343 1009, 331 1001 C 319 993, 303 998, 303 983 C 303 969, 325 933, 331 915 C 337 896, 337 886, 338 874 C 339 862, 335 851, 334 840 Z"/></clipPath>
+    <clipPath id="arm-right-glove-clip"><path d="M 303 1094 C 320 1129, 373 1167, 416 1174 C 452 1180, 480 1159, 490 1125 C 499 1090, 472 1060, 435 1043 C 399 1027, 366 1019, 343 1025 C 319 1031, 294 1074, 303 1094 Z"/></clipPath>
+    <clipPath id="arm-left-sleeve-clip"><path d="M 666 840 C 682 834, 696 822, 702 806 C 726 821, 749 830, 775 850 C 801 870, 844 911, 860 927 C 876 944, 870 940, 872 948 C 875 955, 876 958, 874 971 C 873 985, 867 1011, 864 1029 C 862 1046, 862 1061, 860 1076 C 858 1092, 753 1077, 756 1062 C 759 1046, 762 1029, 765 1015 C 768 1000, 782 993, 773 976 C 764 959, 728 932, 710 915 C 691 898, 669 886, 662 874 C 655 862, 665 851, 666 840 Z"/></clipPath>
+    <clipPath id="arm-left-glove-clip"><path d="M 830 1114 C 792 1126, 732 1124, 687 1113 C 666 1107, 645 1103, 639 1088 C 634 1072, 645 1062, 658 1061 C 642 1055, 634 1040, 641 1027 C 649 1015, 662 1015, 672 1018 C 660 1011, 657 996, 670 990 C 688 983, 730 994, 762 1003 C 794 1010, 826 1018, 840 1032 C 852 1046, 846 1106, 830 1114 Z"/></clipPath>
   </defs>
   <g id="character">
   <!-- paint order, back to front: backpack, legs, shoes, body, straps, question mark, prop-book, arm-right, arm-left, head -->
@@ -65,63 +65,63 @@
     <circle id="question-mark-dot" cx="578" cy="975" r="12" fill="#E53935"/>
   </g>
   <g id="prop-book">
-    <path id="book-pages" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 402 884 C 439 833, 526 809, 592 833 C 653 798, 743 804, 791 848 L 795 893 L 406 927 Z"/>
+    <path id="book-pages" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 439 972 C 476 935, 551 927, 602 955 C 657 934, 730 951, 764 993 L 761 1031 L 437 1008 Z"/>
     <g id="book-page-lines" fill="none" stroke="#D4DEE8" stroke-width="10" stroke-linecap="round">
-      <path d="M 424 875 C 461 842, 528 827, 586 843"/>
-      <path d="M 600 841 C 655 816, 728 817, 770 843"/>
+      <path d="M 459 968 C 493 945, 550 942, 596 962"/>
+      <path d="M 608 963 C 656 949, 716 959, 747 986"/>
     </g>
-    <path id="book-cover-back" fill="#E53935" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 594 847 C 539 845, 462 854, 406 877 C 410 941, 415 1006, 425 1070 C 486 1053, 554 1047, 612 1060 Z"/>
-    <path id="book-cover-front" fill="#E53935" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 594 847 C 654 832, 727 830, 788 841 C 798 904, 804 972, 802 1034 C 742 1028, 672 1037, 612 1060 Z"/>
-    <path id="book-label" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 639 888 C 681 880, 720 879, 750 883 C 755 908, 757 933, 757 958 C 727 954, 688 957, 645 963 C 641 939, 638 914, 639 888 Z"/>
+    <path id="book-cover-back" fill="#F2AE00" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 602 966 C 556 958, 492 955, 443 967 C 438 1020, 434 1075, 434 1128 C 486 1122, 543 1126, 589 1145 Z"/>
+    <path id="book-cover-front" fill="#F2AE00" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 602 966 C 653 962, 714 970, 762 987 C 762 1040, 758 1097, 749 1148 C 700 1135, 641 1133, 589 1145 Z"/>
+    <path id="book-label" fill="#FFFFFF" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 633 1007 C 669 1005, 701 1010, 726 1017 C 726 1038, 725 1059, 721 1080 C 697 1072, 665 1070, 629 1069 C 628 1048, 630 1027, 633 1007 Z"/>
     <g id="book-title" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round">
-      <path d="M 664 914 L 730 909"/>
-      <path d="M 666 936 L 716 933"/>
+      <path d="M 650 1031 L 705 1036"/>
+      <path d="M 649 1050 L 691 1054"/>
     </g>
-    <path id="book-spine" fill="none" stroke="#0B0B0E" stroke-width="16" stroke-linecap="round" d="M 594 847 L 612 1060"/>
+    <path id="book-spine" fill="none" stroke="#0B0B0E" stroke-width="16" stroke-linecap="round" d="M 602 966 L 589 1145"/>
   </g>
   <g id="arm-right">
-    <!-- rig pivots: shoulder 330 812, elbow 222 962, wrist 318 1022. Glove painted under the cuff. -->
+    <!-- rig pivots: shoulder 330 812, elbow 249 1003, wrist 344 1073. Glove painted under the cuff. -->
     <g id="arm-right-glove">
-      <!-- rig pivot (wrist): 318 1022 -->
-      <path id="arm-right-glove-shade" fill="#D4DEE8" d="M 284 1054 C 310 1082, 372 1104, 415 1100 C 452 1095, 472 1067, 472 1032 C 472 996, 438 974, 397 968 C 358 963, 324 963, 303 976 C 283 989, 271 1037, 284 1054 Z"/>
-      <g clip-path="url(#arm-right-glove-clip)"><path id="arm-right-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 284 1054 C 310 1082, 372 1104, 415 1100 C 452 1095, 472 1067, 472 1032 C 472 996, 438 974, 397 968 C 358 963, 324 963, 303 976 C 283 989, 271 1037, 284 1054 Z"/></g>
+      <!-- rig pivot (wrist): 344 1073 -->
+      <path id="arm-right-glove-shade" fill="#D4DEE8" d="M 303 1094 C 320 1129, 373 1167, 416 1174 C 452 1180, 480 1159, 490 1125 C 499 1090, 472 1060, 435 1043 C 399 1027, 366 1019, 343 1025 C 319 1031, 294 1074, 303 1094 Z"/>
+      <g clip-path="url(#arm-right-glove-clip)"><path id="arm-right-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 303 1094 C 320 1129, 373 1167, 416 1174 C 452 1180, 480 1159, 490 1125 C 499 1090, 472 1060, 435 1043 C 399 1027, 366 1019, 343 1025 C 319 1031, 294 1074, 303 1094 Z"/></g>
       <g id="arm-right-glove-creases" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round">
-        <path d="M 345 1087 C 362 1064, 392 1058, 431 1070"/>
-        <path d="M 440 1046 C 451 1046, 463 1043, 471 1036"/>
-        <path d="M 433 1008 C 447 1010, 459 1006, 467 999"/>
+        <path d="M 352 1143 C 374 1125, 405 1128, 440 1151"/>
+        <path d="M 454 1129 C 465 1133, 478 1133, 487 1128"/>
+        <path d="M 459 1092 C 471 1096, 484 1096, 494 1092"/>
       </g>
-      <path id="arm-right-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 284 1054 C 310 1082, 372 1104, 415 1100 C 452 1095, 472 1067, 472 1032 C 472 996, 438 974, 397 968 C 358 963, 324 963, 303 976 C 283 989, 271 1037, 284 1054 Z"/>
+      <path id="arm-right-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 303 1094 C 320 1129, 373 1167, 416 1174 C 452 1180, 480 1159, 490 1125 C 499 1090, 472 1060, 435 1043 C 399 1027, 366 1019, 343 1025 C 319 1031, 294 1074, 303 1094 Z"/>
     </g>
     <g id="arm-right-sleeve">
-      <path id="arm-right-sleeve-shade" fill="#F2AE00" d="M 334 840 C 318 834, 304 822, 298 806 C 278 823, 258 834, 238 856 C 219 877, 190 916, 179 933 C 168 950, 171 950, 170 959 C 170 968, 172 978, 176 986 C 180 994, 182 998, 194 1006 C 207 1015, 232 1027, 248 1037 C 264 1048, 276 1057, 290 1067 C 303 1075, 359 985, 346 977 C 331 969, 311 958, 301 953 C 291 947, 284 953, 286 946 C 289 938, 306 919, 315 907 C 323 895, 335 885, 338 874 C 341 863, 335 851, 334 840 Z"/>
+      <path id="arm-right-sleeve-shade" fill="#F2AE00" d="M 334 840 C 318 834, 304 822, 298 806 C 280 832, 261 853, 245 883 C 228 912, 208 962, 200 985 C 193 1007, 196 1008, 199 1018 C 202 1028, 206 1034, 218 1045 C 230 1056, 256 1070, 272 1082 C 287 1094, 299 1104, 313 1116 C 325 1125, 388 1040, 375 1030 C 361 1021, 343 1009, 331 1001 C 319 993, 303 998, 303 983 C 303 969, 325 933, 331 915 C 337 896, 337 886, 338 874 C 339 862, 335 851, 334 840 Z"/>
       <g clip-path="url(#arm-right-sleeve-clip)">
-        <path id="arm-right-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 334 840 C 318 834, 304 822, 298 806 C 278 823, 258 834, 238 856 C 219 877, 190 916, 179 933 C 168 950, 171 950, 170 959 C 170 968, 172 978, 176 986 C 180 994, 182 998, 194 1006 C 207 1015, 232 1027, 248 1037 C 264 1048, 276 1057, 290 1067 C 303 1075, 359 985, 346 977 C 331 969, 311 958, 301 953 C 291 947, 284 953, 286 946 C 289 938, 306 919, 315 907 C 323 895, 335 885, 338 874 C 341 863, 335 851, 334 840 Z"/>
-        <path id="arm-right-cuff" fill="#F2AE00" d="M 240 1079 C 283 1036, 315 985, 335 927 L 411 974 L 316 1127 Z"/>
-        <path id="arm-right-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 240 1079 C 283 1036, 315 985, 335 927"/>
+        <path id="arm-right-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 334 840 C 318 834, 304 822, 298 806 C 280 832, 261 853, 245 883 C 228 912, 208 962, 200 985 C 193 1007, 196 1008, 199 1018 C 202 1028, 206 1034, 218 1045 C 230 1056, 256 1070, 272 1082 C 287 1094, 299 1104, 313 1116 C 325 1125, 388 1040, 375 1030 C 361 1021, 343 1009, 331 1001 C 319 993, 303 998, 303 983 C 303 969, 325 933, 331 915 C 337 896, 337 886, 338 874 C 339 862, 335 851, 334 840 Z"/>
+        <path id="arm-right-cuff" fill="#F2AE00" d="M 262 1124 C 308 1084, 344 1036, 368 979 L 441 1033 L 334 1177 Z"/>
+        <path id="arm-right-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 262 1124 C 308 1084, 344 1036, 368 979"/>
       </g>
-      <path id="arm-right-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 334 840 C 318 834, 304 822, 298 806 C 278 823, 258 834, 238 856 C 219 877, 190 916, 179 933 C 168 950, 171 950, 170 959 C 170 968, 172 978, 176 986 C 180 994, 182 998, 194 1006 C 207 1015, 232 1027, 248 1037 C 264 1048, 276 1057, 290 1067 C 303 1075, 359 985, 346 977 C 331 969, 311 958, 301 953 C 291 947, 284 953, 286 946 C 289 938, 306 919, 315 907 C 323 895, 335 885, 338 874 C 341 863, 335 851, 334 840 Z"/>
+      <path id="arm-right-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 334 840 C 318 834, 304 822, 298 806 C 280 832, 261 853, 245 883 C 228 912, 208 962, 200 985 C 193 1007, 196 1008, 199 1018 C 202 1028, 206 1034, 218 1045 C 230 1056, 256 1070, 272 1082 C 287 1094, 299 1104, 313 1116 C 325 1125, 388 1040, 375 1030 C 361 1021, 343 1009, 331 1001 C 319 993, 303 998, 303 983 C 303 969, 325 933, 331 915 C 337 896, 337 886, 338 874 C 339 862, 335 851, 334 840 Z"/>
     </g>
   </g>
   <g id="arm-left">
-    <!-- rig pivots: shoulder 670 812, elbow 808 900, wrist 846 984. Glove painted under the cuff. -->
+    <!-- rig pivots: shoulder 670 812, elbow 823 964, wrist 808 1069. Glove painted under the cuff. -->
     <g id="arm-left-glove">
-      <!-- rig pivot (wrist): 846 984 -->
-      <path id="arm-left-glove-shade" fill="#D4DEE8" d="M 858 1032 C 819 1037, 760 1022, 719 1001 C 699 991, 679 983, 677 967 C 675 951, 688 943, 701 945 C 686 936, 682 919, 692 908 C 701 898, 714 901, 724 906 C 713 896, 713 881, 727 878 C 746 875, 785 895, 815 910 C 845 923, 874 938, 885 955 C 894 971, 875 1028, 858 1032 Z"/>
-      <g clip-path="url(#arm-left-glove-clip)"><path id="arm-left-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 858 1032 C 819 1037, 760 1022, 719 1001 C 699 991, 679 983, 677 967 C 675 951, 688 943, 701 945 C 686 936, 682 919, 692 908 C 701 898, 714 901, 724 906 C 713 896, 713 881, 727 878 C 746 875, 785 895, 815 910 C 845 923, 874 938, 885 955 C 894 971, 875 1028, 858 1032 Z"/></g>
+      <!-- rig pivot (wrist): 808 1069 -->
+      <path id="arm-left-glove-shade" fill="#D4DEE8" d="M 830 1114 C 792 1126, 732 1124, 687 1113 C 666 1107, 645 1103, 639 1088 C 634 1072, 645 1062, 658 1061 C 642 1055, 634 1040, 641 1027 C 649 1015, 662 1015, 672 1018 C 660 1011, 657 996, 670 990 C 688 983, 730 994, 762 1003 C 794 1010, 826 1018, 840 1032 C 852 1046, 846 1106, 830 1114 Z"/>
+      <g clip-path="url(#arm-left-glove-clip)"><path id="arm-left-glove-lit" fill="#FFFFFF" transform="translate(-18 -16)" d="M 830 1114 C 792 1126, 732 1124, 687 1113 C 666 1107, 645 1103, 639 1088 C 634 1072, 645 1062, 658 1061 C 642 1055, 634 1040, 641 1027 C 649 1015, 662 1015, 672 1018 C 660 1011, 657 996, 670 990 C 688 983, 730 994, 762 1003 C 794 1010, 826 1018, 840 1032 C 852 1046, 846 1106, 830 1114 Z"/></g>
       <g id="arm-left-glove-creases" fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round">
-        <path d="M 701 945 C 718 951, 734 955, 749 958"/>
-        <path d="M 724 906 C 737 914, 751 920, 763 924"/>
+        <path d="M 658 1061 C 676 1063, 693 1064, 708 1064"/>
+        <path d="M 672 1018 C 687 1023, 702 1026, 715 1028"/>
       </g>
-      <path id="arm-left-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 858 1032 C 819 1037, 760 1022, 719 1001 C 699 991, 679 983, 677 967 C 675 951, 688 943, 701 945 C 686 936, 682 919, 692 908 C 701 898, 714 901, 724 906 C 713 896, 713 881, 727 878 C 746 875, 785 895, 815 910 C 845 923, 874 938, 885 955 C 894 971, 875 1028, 858 1032 Z"/>
+      <path id="arm-left-glove-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 830 1114 C 792 1126, 732 1124, 687 1113 C 666 1107, 645 1103, 639 1088 C 634 1072, 645 1062, 658 1061 C 642 1055, 634 1040, 641 1027 C 649 1015, 662 1015, 672 1018 C 660 1011, 657 996, 670 990 C 688 983, 730 994, 762 1003 C 794 1010, 826 1018, 840 1032 C 852 1046, 846 1106, 830 1114 Z"/>
     </g>
     <g id="arm-left-sleeve">
-      <path id="arm-left-sleeve-shade" fill="#F2AE00" d="M 666 840 C 682 834, 696 822, 702 806 C 721 809, 738 808, 760 816 C 783 825, 821 848, 835 856 C 850 864, 844 862, 847 866 C 850 870, 851 869, 855 879 C 860 889, 868 912, 874 926 C 881 940, 888 950, 894 962 C 901 976, 804 1020, 798 1006 C 793 993, 788 980, 783 967 C 778 954, 779 939, 767 927 C 756 915, 729 903, 712 894 C 694 886, 670 883, 662 874 C 654 865, 665 851, 666 840 Z"/>
+      <path id="arm-left-sleeve-shade" fill="#F2AE00" d="M 666 840 C 682 834, 696 822, 702 806 C 726 821, 749 830, 775 850 C 801 870, 844 911, 860 927 C 876 944, 870 940, 872 948 C 875 955, 876 958, 874 971 C 873 985, 867 1011, 864 1029 C 862 1046, 862 1061, 860 1076 C 858 1092, 753 1077, 756 1062 C 759 1046, 762 1029, 765 1015 C 768 1000, 782 993, 773 976 C 764 959, 728 932, 710 915 C 691 898, 669 886, 662 874 C 655 862, 665 851, 666 840 Z"/>
       <g clip-path="url(#arm-left-sleeve-clip)">
-        <path id="arm-left-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 666 840 C 682 834, 696 822, 702 806 C 721 809, 738 808, 760 816 C 783 825, 821 848, 835 856 C 850 864, 844 862, 847 866 C 850 870, 851 869, 855 879 C 860 889, 868 912, 874 926 C 881 940, 888 950, 894 962 C 901 976, 804 1020, 798 1006 C 793 993, 788 980, 783 967 C 778 954, 779 939, 767 927 C 756 915, 729 903, 712 894 C 694 886, 670 883, 662 874 C 654 865, 665 851, 666 840 Z"/>
-        <path id="arm-left-cuff" fill="#F2AE00" d="M 749 988 C 810 976, 864 952, 913 914 L 950 996 L 786 1070 Z"/>
-        <path id="arm-left-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 749 988 C 810 976, 864 952, 913 914"/>
+        <path id="arm-left-sleeve-lit" fill="#FFD700" transform="translate(-24 -20)" d="M 666 840 C 682 834, 696 822, 702 806 C 726 821, 749 830, 775 850 C 801 870, 844 911, 860 927 C 876 944, 870 940, 872 948 C 875 955, 876 958, 874 971 C 873 985, 867 1011, 864 1029 C 862 1046, 862 1061, 860 1076 C 858 1092, 753 1077, 756 1062 C 759 1046, 762 1029, 765 1015 C 768 1000, 782 993, 773 976 C 764 959, 728 932, 710 915 C 691 898, 669 886, 662 874 C 655 862, 665 851, 666 840 Z"/>
+        <path id="arm-left-cuff" fill="#F2AE00" d="M 724 1021 C 781 1043, 841 1051, 902 1046 L 889 1135 L 711 1110 Z"/>
+        <path id="arm-left-cuff-line" fill="none" stroke="#0B0B0E" stroke-width="12" d="M 724 1021 C 781 1043, 841 1051, 902 1046"/>
       </g>
-      <path id="arm-left-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 666 840 C 682 834, 696 822, 702 806 C 721 809, 738 808, 760 816 C 783 825, 821 848, 835 856 C 850 864, 844 862, 847 866 C 850 870, 851 869, 855 879 C 860 889, 868 912, 874 926 C 881 940, 888 950, 894 962 C 901 976, 804 1020, 798 1006 C 793 993, 788 980, 783 967 C 778 954, 779 939, 767 927 C 756 915, 729 903, 712 894 C 694 886, 670 883, 662 874 C 654 865, 665 851, 666 840 Z"/>
+      <path id="arm-left-sleeve-outline" fill="none" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 666 840 C 682 834, 696 822, 702 806 C 726 821, 749 830, 775 850 C 801 870, 844 911, 860 927 C 876 944, 870 940, 872 948 C 875 955, 876 958, 874 971 C 873 985, 867 1011, 864 1029 C 862 1046, 862 1061, 860 1076 C 858 1092, 753 1077, 756 1062 C 759 1046, 762 1029, 765 1015 C 768 1000, 782 993, 773 976 C 764 959, 728 932, 710 915 C 691 898, 669 886, 662 874 C 655 862, 665 851, 666 840 Z"/>
     </g>
   </g>
   <g id="head-tilt" transform="rotate(3 500 766)">
