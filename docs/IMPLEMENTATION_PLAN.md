@@ -148,7 +148,7 @@ channel or in pinned productions.
 
 | Input | Blocks | Notes |
 |---|---|---|
-| The approved ElevenLabs voice | All Say What? narration (SW-008) | Bound to the channel's voice profile once supplied |
+| ~~The approved ElevenLabs voice~~ | — | **Supplied 2026-12-03:** Jarnathan (`c6SfcYrb2t09NHXiT80T`). The Stage 3 seed binds it through Say What?'s own voice profile family (SW-011) |
 | The episode budget | Autopilot runs past the $15 per-video cap; render ceilings | Planning estimate (not measured): $30–55 per 25–36 min episode. Option A: a $60 cap per episode. Option B: a 3-story pilot first |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
 | The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback` |

@@ -222,6 +222,10 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
     supplies the voice.
   - Until then, the storyboard and render can be exercised only on mock
     narration.
+- **Update (2026-12-03):** the owner chose the voice (SW-011). The rule
+  stays: the library default and `ELEVENLABS_VOICE_ID` are the same voice,
+  but they carry History & Economics' delivery settings, so Say What? still
+  narrates only through its own bound family.
 
 ## SW-009: Render each story as a segment, then assemble with FFmpeg
 
@@ -269,6 +273,33 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
     For example, ARCHITECTURE.md is being changed on another branch.
   - A review that was lighter than usual is noted in its commit or in
     STATUS.
+
+## SW-011: Say What? is narrated by Jarnathan, through its own voice profile family
+
+- **Date:** 2026-12-03
+- **Decision:**
+  - The narrator is the ElevenLabs voice "Jarnathan – Confident and
+    Versatile" (`c6SfcYrb2t09NHXiT80T`), as the owner chose.
+  - History & Economics uses the same voice: it is in its default family,
+    "House Documentary — Expressive", and is also the global default.
+  - Say What? gets its own versioned voice profile family, bound through
+    `Channel.voiceProfileFamilyId` (D125).
+  - `requireExplicit` (SW-008) stays on.
+- **Why:**
+  - The owner named the voice.
+  - With a separate family, Say What?'s delivery (stability, style, pace,
+    pronunciation) can be tuned for a conversational presenter without
+    changing History & Economics' narration.
+  - Each channel's pinned productions stay reproducible.
+- **Alternatives considered:**
+  - Pointing Say What? at History & Economics' family: any tuning would
+    change both channels at once.
+- **Consequences:**
+  - The Stage 3 seed creates the family (version 1) with this voice and the
+    delivery in `SAY_WHAT.md` §6, then binds it to the channel.
+  - Until the seed runs, SW-008 still refuses narration for the channel.
+  - The two channels share a timbre. Their identity has to come from
+    delivery, writing and visuals.
 
 ---
 

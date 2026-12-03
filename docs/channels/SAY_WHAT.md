@@ -100,9 +100,11 @@ potential, transitions, ending, runtime and audience appeal.
 
 ## 6. Voice
 
-- Provider: ElevenLabs. **PENDING: the approved voice ID** (the mandate says an
-  approved voice direction exists; it is not in the supplied material). Until
-  it is set, nothing is narrated for this channel.
+- Provider: ElevenLabs. Voice: **Jarnathan – Confident and Versatile**
+  (`c6SfcYrb2t09NHXiT80T`), the owner's choice (2026-12-03). It is the same
+  ElevenLabs voice as History & Economics' house narrator, but Say What?
+  reaches it only through its own versioned voice profile family (SW-011),
+  so the two channels' delivery settings can differ.
 - Delivery: warm, curious, confident and conversational; a lift on reveals;
   measured and respectful on tragedies.
 - No voice auditions during ordinary production.
@@ -170,11 +172,16 @@ rejected, with the reason recorded.
 - Packages: titles, description, chapters, captions, thumbnail variants,
   metadata and a scheduling proposal.
 
-## 11. Pending owner inputs
+## 11. Owner inputs
+
+Pending:
 
 1. The separate branding / visual identity document (not in the uploads).
-2. The approved ElevenLabs voice ID.
-3. The budget for a 25–36 minute episode (above the platform's current
+2. The budget for a 25–36 minute episode (above the platform's current
    $15-per-video cap).
-4. The YouTube OAuth client, for publishing.
-5. Visual approval of the vector mascot master and its derived set.
+3. The YouTube OAuth client, for publishing.
+4. Visual approval of the vector mascot master and its derived set.
+
+Resolved:
+
+- The ElevenLabs voice: Jarnathan (§6), 2026-12-03.
