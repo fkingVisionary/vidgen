@@ -1,5 +1,5 @@
 import { VOICE_ACCEPTANCE_EXPERIMENT, VoiceRunConfig, VoiceTakeConfig, type JobType } from '@docengine/core';
-import { Prisma } from '@docengine/database';
+import { Prisma, type Tx } from '@docengine/database';
 import { ConflictError, JobRunner, NotFoundError, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockVoiceProvider, createProviders, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
@@ -102,6 +102,78 @@ async function rows(table: 'voice_profiles' | 'voice_runs' | 'voice_generations'
   return new Map(out.map((r) => [r.id, r.j]));
 }
 
+// ── Requests at the same time ────────────────────────────────────────────────
+
+/** Its functions bound to it: the client's own methods read their state from it, not from a stand-in around it. */
+const member = (target: object, prop: string | symbol): unknown => {
+  const value: unknown = Reflect.get(target, prop);
+  return typeof value === 'function' ? value.bind(target) : value;
+};
+
+/**
+ * Another request, made with a voice service of its own that is held at one point until it is released: on its way
+ * into its transaction ('transaction': what it read before is all it has read), or inside it right after one of its
+ * queries ('model.operation': its locks held, nothing committed). `reached`: it is there.
+ */
+function heldRequest(s: Setup, at: 'transaction' | `${'voiceProfile' | 'voiceProfileFamily' | 'voiceSelection'}.${'create' | 'update' | 'findUnique'}`) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let reach!: () => void;
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  const hold = async () => {
+    reach();
+    await released;
+  };
+  const [model, operation] = at.split('.');
+  const holding = (tx: Tx): Tx =>
+    new Proxy(tx, {
+      get: (target, prop) => {
+        if (prop !== model) return member(target, prop);
+        return new Proxy(Reflect.get(target, prop) as object, {
+          get: (delegate, op) => {
+            if (op !== operation) return member(delegate, op);
+            const query = Reflect.get(delegate, op) as (...args: unknown[]) => Promise<unknown>;
+            return async (...args: unknown[]) => {
+              const result = await query.apply(delegate, args);
+              await hold();
+              return result;
+            };
+          },
+        });
+      },
+    });
+  const client = new Proxy(db, {
+    get: (target, prop) => {
+      if (prop !== '$transaction') return member(target, prop);
+      return async (fn: (tx: Tx) => Promise<unknown>) => {
+        if (at === 'transaction') await hold();
+        return target.$transaction((tx) => fn(at === 'transaction' ? tx : holding(tx)));
+      };
+    },
+  });
+  const service = new VoiceService({ db: client, projects: s.projects, providers: s.providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
+  return { service, reached, release };
+}
+
+/** Once every request has finished or waits for a lock (a held request's): it is then past whatever it read before it. */
+async function waitingOrDone(...requests: Promise<unknown>[]): Promise<void> {
+  const done = requests.map(() => false);
+  requests.forEach((r, i) =>
+    r.then(
+      () => (done[i] = true),
+      () => (done[i] = true),
+    ),
+  );
+  for (const deadline = Date.now() + 10_000; ; ) {
+    const open = done.filter((d) => !d).length;
+    if (!open) return;
+    const [waiting] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    if (waiting!.n >= open) return;
+    if (Date.now() > deadline) throw new Error(`${open} request(s) neither finished nor waited for a lock`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 describe('saved voice profiles (MOCK voice, real database)', () => {
   it('creates a profile, edits it into new versions, refuses an edit that changes nothing or was overtaken, duplicates, archives and makes it the default', async () => {
     const s = setup();
@@ -185,14 +257,168 @@ describe('saved voice profiles (MOCK voice, real database)', () => {
   it('lets one of two edits saved at the same time become the next version and refuses the other', async () => {
     const s = setup();
     const a = await s.service.createProfileFamily({ name: 'Tulip narrator' }, 'editor');
-    const results = await Promise.allSettled([
-      s.service.newProfileVersion(a.familyId, { expectedCurrent: a.versionId, fields: { numberStyle: 'US' } }, 'one'),
-      s.service.newProfileVersion(a.familyId, { expectedCurrent: a.versionId, fields: { strategy: 'PLAIN' } }, 'two'),
+    // Two edits of v1: the second reaches its transaction once the first has saved v2.
+    const late = heldRequest(s, 'transaction');
+    const two = late.service.newProfileVersion(a.familyId, { expectedCurrent: a.versionId, fields: { strategy: 'PLAIN' } }, 'two');
+    await late.reached;
+    const one = await s.service.newProfileVersion(a.familyId, { expectedCurrent: a.versionId, fields: { numberStyle: 'US' } }, 'one');
+    expect(one.version).toBe(2);
+    late.release();
+    await refused(two, /^Profile Tulip narrator changed since you opened it \(now v2\): review it and save again$/);
+    // Two edits of v2: the second arrives while the first is being saved, waits for it, and finds v3.
+    const saving = heldRequest(s, 'voiceProfile.create');
+    const three = saving.service.newProfileVersion(a.familyId, { expectedCurrent: one.versionId, fields: { strategy: 'PLAIN' } }, 'three');
+    await saving.reached;
+    const four = s.service.newProfileVersion(a.familyId, { expectedCurrent: one.versionId, fields: { strategy: 'EXPRESSIVE' } }, 'four');
+    await waitingOrDone(four);
+    saving.release();
+    expect((await three).version).toBe(3);
+    await refused(four, /^Profile Tulip narrator changed since you opened it \(now v3\): review it and save again$/);
+    const versions = await db.voiceProfile.findMany({ where: { familyId: a.familyId }, orderBy: { version: 'asc' } });
+    expect(versions.map((v) => [v.version, v.createdBy])).toEqual([
+      [1, 'editor'],
+      [2, 'one'],
+      [3, 'three'],
     ]);
-    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const [lost] = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
-    expect(lost!.reason).toBeInstanceOf(ConflictError);
-    expect((await db.voiceProfile.findMany({ where: { familyId: a.familyId }, orderBy: { version: 'asc' } })).map((v) => v.version)).toEqual([1, 2]);
+  });
+
+  it('checks an edit against the version saved just before it: a change already made is nothing changed, another is built on it', async () => {
+    const s = setup();
+    const a = await s.service.createProfileFamily({ name: 'Tulip narrator' }, 'editor');
+    // The same change saved twice at the same time (no version named): the second finds it made.
+    const late = heldRequest(s, 'transaction');
+    const again = late.service.newProfileVersion(a.familyId, { fields: { numberStyle: 'US' } }, 'two');
+    await late.reached;
+    expect((await s.service.newProfileVersion(a.familyId, { fields: { numberStyle: 'US' } }, 'one')).version).toBe(2);
+    late.release();
+    await refused(again, /^Nothing changed: v2 of Tulip narrator already has this configuration$/);
+    // Another change, arriving while v3 is being saved: it waits, and is v4, made from v3.
+    const saving = heldRequest(s, 'voiceProfile.create');
+    const plain = saving.service.newProfileVersion(a.familyId, { fields: { strategy: 'PLAIN' } }, 'three');
+    await saving.reached;
+    const steadier = s.service.newProfileVersion(a.familyId, { fields: { providerSettings: { stability: 0.3 } } }, 'four');
+    await waitingOrDone(steadier);
+    saving.release();
+    expect((await plain).version).toBe(3);
+    expect((await steadier).version).toBe(4);
+    const v3 = await db.voiceProfile.findFirstOrThrow({ where: { familyId: a.familyId, version: 3 } });
+    expect(await db.voiceProfile.findFirstOrThrow({ where: { familyId: a.familyId, version: 4 } })).toMatchObject({
+      origin: { kind: 'EDIT', basedOnVersion: 3 },
+      basedOnId: v3.id,
+      config: { numberStyle: 'US', strategy: 'PLAIN', providerSettings: { stability: 0.3 } },
+    });
+  });
+
+  it('gives a name to one of two profiles named at the same time, ignoring case', async () => {
+    const s = setup();
+    // The second request checked the name before the first saved it.
+    const late = heldRequest(s, 'transaction');
+    const second = late.service.createProfileFamily({ name: 'tulip NARRATOR' }, 'two');
+    await late.reached;
+    const tulip = await s.service.createProfileFamily({ name: 'Tulip narrator' }, 'one');
+    late.release();
+    await refused(second, /^A voice profile is already named "Tulip narrator": choose another name$/);
+    // A rename arriving while a duplicate is saving the name waits for it.
+    const saving = heldRequest(s, 'voiceProfileFamily.create');
+    const copy = saving.service.duplicateProfile(tulip.familyId, { name: 'Copy narrator' }, 'three');
+    await saving.reached;
+    const other = await db.voiceProfileFamily.create({ data: { name: 'Other narrator' } });
+    const rename = s.service.updateProfileFamily(other.id, { name: 'COPY narrator' }, 'four');
+    await waitingOrDone(rename);
+    saving.release();
+    await copy;
+    await refused(rename, /^A voice profile is already named "Copy narrator": choose another name$/);
+    // The house profile, made while a profile of its name is being saved, takes another.
+    const housing = heldRequest(s, 'voiceProfileFamily.create');
+    const named = housing.service.createProfileFamily({ name: 'house NARRATOR' }, 'five');
+    await housing.reached;
+    const house = libraryDefault(db, voice, 'en', { create: true, actor: 'system' });
+    await waitingOrDone(house);
+    housing.release();
+    await named;
+    expect(await house).toMatchObject({ name: 'House narrator (mock, en)', family: { isDefault: true } });
+    expect((await db.voiceProfileFamily.findMany()).map((f) => f.name).sort()).toEqual(['Copy narrator', 'House narrator (mock, en)', 'Other narrator', 'Tulip narrator', 'house NARRATOR']);
+  });
+
+  it('archives a profile and makes it the library default in turn: the second sees the first', async () => {
+    const s = setup();
+    const tulip = await s.service.createProfileFamily({ name: 'Tulip narrator' }, 'editor');
+    // Made the default while it is being archived: refused once it is.
+    const archiving = heldRequest(s, 'voiceProfileFamily.update');
+    const archive = archiving.service.updateProfileFamily(tulip.familyId, { archived: true }, 'editor');
+    await archiving.reached;
+    const toDefault = s.service.updateProfileFamily(tulip.familyId, { isDefault: true }, 'editor');
+    await waitingOrDone(toDefault);
+    archiving.release();
+    await archive;
+    await refused(toDefault, /^Tulip narrator is archived: unarchive it before making it the library default$/);
+    // Archived while it is being made the default: refused once it is.
+    await s.service.updateProfileFamily(tulip.familyId, { archived: false }, 'editor');
+    const defaulting = heldRequest(s, 'voiceProfileFamily.update');
+    const madeDefault = defaulting.service.updateProfileFamily(tulip.familyId, { isDefault: true }, 'editor');
+    await defaulting.reached;
+    const toArchive = s.service.updateProfileFamily(tulip.familyId, { archived: true }, 'editor');
+    await waitingOrDone(toArchive);
+    defaulting.release();
+    await madeDefault;
+    await refused(toArchive, /^Tulip narrator is the library default: make another profile the library default first$/);
+    expect(await db.voiceProfileFamily.findUniqueOrThrow({ where: { id: tulip.familyId } })).toMatchObject({ isDefault: true, archivedAt: null });
+  });
+
+  it('saves a run into a profile in turn with an edit, an archive or a name saved at the same time, and uses it in turn with the project’s choice', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    const tulip = await s.service.createProfileFamily({ name: 'Tulip narrator' }, 'editor');
+    const { run: number } = await s.service.createRun(projectId, { scope: { kind: 'AUDITION', seconds: 60 } }, 'editor');
+    await s.runner.drain();
+    const runId = (await db.voiceRun.findUniqueOrThrow({ where: { projectId_number: { projectId, number } } })).id;
+
+    // Saved into the profile while an edit of it is being saved: it waits, and is the version after the edit's.
+    const editing = heldRequest(s, 'voiceProfile.create');
+    const edit = editing.service.newProfileVersion(tulip.familyId, { fields: { numberStyle: 'US' } }, 'editor');
+    await editing.reached;
+    const saved = s.service.saveRunAsProfile(runId, { familyId: tulip.familyId }, 'saver');
+    await waitingOrDone(saved);
+    editing.release();
+    expect((await edit).version).toBe(2);
+    expect(await saved).toMatchObject({ familyId: tulip.familyId, version: 3, selected: false });
+
+    // Saved into it, or edited, while it is being archived: each waits, and is refused.
+    const archiving = heldRequest(s, 'voiceProfileFamily.update');
+    const archive = archiving.service.updateProfileFamily(tulip.familyId, { archived: true }, 'editor');
+    await archiving.reached;
+    const intoArchived = s.service.saveRunAsProfile(runId, { familyId: tulip.familyId }, 'saver');
+    const editArchived = s.service.newProfileVersion(tulip.familyId, { fields: { strategy: 'PLAIN' } }, 'editor');
+    await waitingOrDone(intoArchived, editArchived);
+    archiving.release();
+    await archive;
+    await refused(intoArchived, /^Profile Tulip narrator is archived: unarchive it to add a version$/);
+    await refused(editArchived, /^Profile Tulip narrator is archived: unarchive it to edit it$/);
+    expect((await db.voiceProfile.findMany({ where: { familyId: tulip.familyId }, orderBy: { version: 'asc' } })).map((v) => v.version)).toEqual([1, 2, 3]);
+    await s.service.updateProfileFamily(tulip.familyId, { archived: false }, 'editor');
+
+    // Saved as a new profile by a name another request is saving: refused once that one has it.
+    const naming = heldRequest(s, 'voiceProfileFamily.create');
+    const named = naming.service.createProfileFamily({ name: 'Saved narrator' }, 'editor');
+    await naming.reached;
+    const sameName = s.service.saveRunAsProfile(runId, { name: 'saved NARRATOR' }, 'saver');
+    await waitingOrDone(sameName);
+    naming.release();
+    await named;
+    await refused(sameName, /^A voice profile is already named "Saved narrator": choose another name$/);
+
+    // Used for the project while its choice is being saved: the choice is saved after it, refused at its revision.
+    await s.service.setSelection(projectId, { familyId: null, overrides: { numberStyle: 'US' }, revision: 0 }, 'editor');
+    const using = heldRequest(s, 'voiceSelection.findUnique');
+    const use = using.service.saveRunAsProfile(runId, { familyId: tulip.familyId, use: true }, 'saver');
+    await using.reached;
+    const choice = s.service.setSelection(projectId, { familyId: null, overrides: { providerSettings: { stability: 0.4 } }, revision: 1 }, 'editor');
+    await waitingOrDone(choice);
+    using.release();
+    // What it cleared is what the project had when it was used.
+    expect(await use).toMatchObject({ version: 4, selected: true, clearedOverrides: { numberStyle: 'US' } });
+    await refused(choice, /^The voice profile for en changed in another tab \(revision 1, now 2\): reload and choose again$/);
+    expect(await production(projectId)).toMatchObject({ mode: 'FOLLOW', revision: 2, overrides: {}, family: { id: tulip.familyId }, version: { version: 4 } });
   });
 
   it('adopts versions written without a family (code from before saved profiles) when the library default is needed, and never on a read', async () => {
