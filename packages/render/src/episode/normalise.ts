@@ -9,7 +9,9 @@ import { ffmpegBin, ffprobeBin, probeVideo, run, type VideoProbe } from '../mix.
  * exactly the picture's length. The picture's frame count is the clock for
  * the audio, the chapters and the captions. Pure argument builders, then the
  * runners; ffmpeg is spawned with argument arrays, never a shell, and writes
- * with +bitexact so a re-run makes the same bytes.
+ * with +bitexact (no version strings), so a re-run on the same machine makes
+ * the same bytes. A re-encoded picture can differ between machines: x264's
+ * output depends on its thread count.
  */
 
 /**
@@ -72,9 +74,11 @@ export const needsReencode = (probe: VideoProbe, target: VideoTarget = TARGET_ST
 /**
  * The fallback: the picture re-encoded to the target (video only; the sound
  * is taken from the original). x264 CRF 18 High, yuv420p, CFR at the target
- * rate and timescale; fitted inside the frame (letterboxed, never stretched)
- * with square pixels. The first frame is put at 0, as the stream copy's TS
- * starts at it too: the WAV is aligned to that frame (soundAlignment).
+ * rate and timescale, tagged BT.709 limited range like a render. Non-square
+ * pixels are first made square at the picture's display shape (its SAR),
+ * then the picture is fitted inside the frame (letterboxed, never
+ * stretched). The first frame is put at 0, as the stream copy's TS starts at
+ * it too: the WAV is aligned to that frame (soundAlignment).
  */
 export const reencodeArgs = (input: string, out: string, target: VideoTarget = TARGET_STREAM.video) => {
   const { width: w, height: h } = target;
@@ -89,7 +93,7 @@ export const reencodeArgs = (input: string, out: string, target: VideoTarget = T
     '0:v:0',
     '-an',
     '-vf',
-    `setpts=PTS-STARTPTS,scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+    `setpts=PTS-STARTPTS,scale=trunc(iw*sar/2)*2:ih,scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
     '-c:v',
     'libx264',
     '-preset',
@@ -100,6 +104,14 @@ export const reencodeArgs = (input: string, out: string, target: VideoTarget = T
     target.profile.toLowerCase(),
     '-pix_fmt',
     target.pixFmt,
+    '-colorspace',
+    'bt709',
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709',
+    '-color_range',
+    'tv',
     '-r',
     String(target.fps),
     '-fps_mode',

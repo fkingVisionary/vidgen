@@ -385,6 +385,26 @@ describe('episode assembly on ffmpeg', () => {
     expect(await wavSamples(s.wav)).toBe(s.frames * 1600);
   });
 
+  it('re-encodes non-square pixels at their display shape, filling the frame, and tags the picture BT.709', async () => {
+    // 240×180 at SAR 4:3 displays as 320×180: square, it fills the small target with no bars.
+    const anamorphic = join(dir, 'anamorphic.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x808080:size=240x180:rate=30:duration=1,setsar=4/3', '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', anamorphic]);
+    const s = await normaliseSegment(anamorphic, join(dir, 'work-anamorphic'), { target: SMALL });
+    expect(s.reasons).toEqual(['size 240x180, expected 320x180', 'sample aspect ratio 4:3, expected 1:1']);
+    const gray = execFileSync(ffmpeg, ['-v', 'error', '-i', s.ts, '-frames:v', '1', '-vf', 'scale=32:18,format=gray', '-f', 'rawvideo', '-']);
+    const column = (x: number) => Array.from({ length: 18 }, (_, y) => gray[y * 32 + x]!).reduce((a, b) => a + b, 0) / 18;
+    // Edge to edge, not pillarboxed (a 240-wide picture fitted as is would leave 40 black columns each side).
+    expect(column(0)).toBeGreaterThan(100);
+    expect(column(31)).toBeGreaterThan(100);
+    expect(probeJson(['-select_streams', 'v:0', '-show_entries', 'stream=color_space,color_transfer,color_primaries,color_range,sample_aspect_ratio', s.ts]).streams[0]).toMatchObject({
+      color_space: 'bt709',
+      color_transfer: 'bt709',
+      color_primaries: 'bt709',
+      color_range: 'tv',
+      sample_aspect_ratio: '1:1',
+    });
+  });
+
   it('re-encodes a stream-copy cut to the frames that play (its edit list hides pre-roll a TS copy would keep), in step with its sound', async () => {
     // A 13 s render with keyframes every 5 s, flashes and beeps at 8.0 s and 11.0 s, cut by stream copy from 7.3 s for
     // 5 s: the cut's packets start at the keyframe at 5.0 s, its 2.3 s of pre-roll hidden by an edit list.

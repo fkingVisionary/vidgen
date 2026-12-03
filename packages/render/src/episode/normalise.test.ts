@@ -71,11 +71,12 @@ describe('the target stream', () => {
 });
 
 describe('normalisation arguments', () => {
-  it('re-encodes with the fallback settings from the first frame, fitted into the frame with square pixels, picture only', () => {
+  it('re-encodes with the fallback settings from the first frame: square pixels at the display shape, fitted into the frame, BT.709, picture only', () => {
     expect(reencodeArgs('in.mp4', 'out.mp4')).toEqual([
       '-hide_banner', '-v', 'error', '-y', '-i', 'in.mp4', '-map', '0:v:0', '-an',
-      '-vf', 'setpts=PTS-STARTPTS,scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1',
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-fps_mode', 'cfr',
+      '-vf', 'setpts=PTS-STARTPTS,scale=trunc(iw*sar/2)*2:ih,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1',
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-r', '30', '-fps_mode', 'cfr',
       '-video_track_timescale', '15360', '-fflags', '+bitexact', 'out.mp4',
     ]);
   });
