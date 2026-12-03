@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject } from '../storage.ts';
 import { mockInfo } from './common.ts';
 
@@ -38,6 +40,21 @@ export class MockStorageProvider implements StorageProvider {
     const entry = this.objects.get(key);
     if (!entry) throw new Error(`MOCK storage: object not found: ${key}`);
     return new Uint8Array(entry.body);
+  }
+
+  /** The mock keeps objects in memory, so it reads the file whole. */
+  async putFile(key: string, path: string, opts: PutOptions): Promise<StoredObject> {
+    assertValidKey(key);
+    return this.put(key, await readFile(path), opts);
+  }
+
+  async getToFile(key: string, path: string): Promise<StoredObject> {
+    assertValidKey(key);
+    const entry = this.objects.get(key);
+    if (!entry) throw new Error(`MOCK storage: object not found: ${key}`);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, entry.body);
+    return this.describe(key, entry);
   }
 
   async head(key: string): Promise<StoredObject | null> {

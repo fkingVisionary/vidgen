@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AssetKind } from '@docengine/core';
-import type { ProviderInfo } from './types.ts';
+import { ProviderError, type ProviderInfo } from './types.ts';
 
 export interface PutOptions {
   contentType: string;
@@ -35,6 +35,31 @@ export interface StorageProvider {
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<StoredObject[]>;
   getSignedUrl(key: string, opts?: SignedUrlOptions): Promise<string>;
+  /**
+   * Upload a local file in one streamed request, never holding it in memory
+   * (the in-memory mock excepted). No multipart and no resume: a failed
+   * upload is retried whole.
+   * Optional so that test doubles written before it still type-check; the
+   * S3 and mock providers implement it. `fileStorage()` asserts it is there.
+   */
+  putFile?(key: string, path: string, opts: PutOptions): Promise<StoredObject>;
+  /**
+   * Download an object to a local file in one streamed request (parent
+   * directories are created). The file appears only once complete; a failed
+   * download leaves nothing behind and is retried whole.
+   */
+  getToFile?(key: string, path: string): Promise<StoredObject>;
+}
+
+/** Storage that streams whole files to and from local disk. */
+export type FileStorageProvider = StorageProvider & Required<Pick<StorageProvider, 'putFile' | 'getToFile'>>;
+
+/** The storage, typed with its streamed file transfers; throws if it has none. */
+export function fileStorage(storage: StorageProvider): FileStorageProvider {
+  if (typeof storage.putFile !== 'function' || typeof storage.getToFile !== 'function') {
+    throw new ProviderError(storage.info.name, 'this storage cannot stream files (putFile and getToFile)', false);
+  }
+  return storage as FileStorageProvider;
 }
 
 export class StorageKeyError extends Error {
