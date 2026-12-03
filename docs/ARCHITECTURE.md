@@ -2738,8 +2738,10 @@ render colour or font outside the brand, is a parse error.
 a new whole profile under the channel's lock, after checking what it names:
 each brand asset a media asset of this channel's library of a type its role
 allows (a font file for `font`), the visual profile family present and not
-archived, the presenter a character of the channel's cast library (one not
-drawn yet is returned as `pending`; a rejected one is refused). Versions are
+archived, the presenter the item imported from its vector master into the
+channel's cast library (`checkProfileReferences`: none yet, or a painted row
+under the presenter's key, is returned as `pending`; a rejected import is
+refused). Versions are
 stored expanded (every field written), so a changed default reaches only
 `{}` rows, never a version written since, and removing or renaming a field
 needs a data migration of `channel_style_guides.profile`.
@@ -2841,6 +2843,44 @@ resolved profile:
 `POST /api/channels` creates a channel with its first guide version (a
 duplicate slug is 409). A project can be created in a channel, which binds
 and pins it in the creating transaction.
+
+**The Say What? configuration (Stage 3).** The channel's configuration is
+code: `modules/channel/src/channels/say-what.ts` states the decisions of
+`docs/channels/SAY_WHAT.md` as the profile, the guide and the list of brand
+files, and `say-what.test.ts` fails when the two disagree. The deploy seed
+runs `seedSayWhat` (`modules/animation/src/channel/say-what-seed.ts`) after
+History & Economics. It uploads the brand files under content-addressed keys
+first, then in one transaction ensures the illustrated-documentary visual
+profile, creates the channel at guide v1 and L0 (its profile names the brand
+files and that family), registers the files, makes and binds the channel's
+own voice profile family, and imports the presenter from the vector master.
+On a channel that exists it only fills in what is missing (brand files, the
+voice family, the presenter): it never writes a guide version, changes the
+profile or the autonomy level, or rebinds a voice a person unbound, and it
+says what it left. With MOCK storage the deploy seed skips it, said so.
+
+**The brand asset registry.** A brand file is a library media asset of its
+channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
+`registry: 'brand'`, its role, the brand set and version, the licence (with
+a font's licence file), the source path, and whether it is approved or
+awaits the owner; `checksumSha256` holds its digest. A role names what the
+file is (`mascot.master`, `mascot.head.<expression>`, `mascot.pose.<pose>`,
+`mascot.mouth.<expression>_<state>`, `mascot.view.<view>`, `logo.<name>`,
+`logo.outlined.<name>`, `font.<family>-<weight>`), so
+`presenterMascotAssets(await channelBrandAssets(db, channelId))`
+(`modules/channel/src/brand.ts`) gives the presenter rig's files under
+`PresenterMascotFiles`' keys with no lookup table, each saying whether it
+still awaits the owner's approval. The profile's `brand.assets` names the
+same files (its key is the role with hyphens).
+
+**The imported presenter.** The presenter's cast item is imported from the
+registered vector master (`importPresenterMaster`,
+`modules/animation/src/cast/import.ts`): the master is its base and original
+asset, with no provider call and no cost, APPROVED, and the master's
+metadata carries the import marker (`castImport: 'vector-master'`). Only
+such an item counts as the presenter (`isImportedVectorMaster`, KI-57). The
+animation stage drops the presenter from the cast it stages (`storyCast`),
+so the SVG master is never staged, or offered to the Packager, as a sprite.
 
 **Adding a section (or a field).** Define it in `channel-profile.ts` as a
 strict zod object whose every field has a default equal to what the code does

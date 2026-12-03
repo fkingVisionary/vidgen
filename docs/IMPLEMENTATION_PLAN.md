@@ -114,7 +114,37 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (PLANNED; the vector brand set is built and approved; #3 done in Stage 2B; the talking mouths for #5 are drawn and await the owner's OK)
+## Stage 3: Say What? configuration and brand (BUILT on `saywhat/3-s3-seed`, in review: #1, #2, #4 and #6; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths are drawn and await the owner's OK)
+
+Built as planned, with these notes:
+- **#1:** the canonical configuration is `modules/channel/src/channels/say-what.ts`
+  (the profile, the guide, the brand files), held to the bible by
+  `say-what.test.ts`; `test/fixtures/say-what-profile.ts` derives from it.
+  `seedSayWhat` (`modules/animation/src/channel/say-what-seed.ts`) runs from
+  `apps/api/src/seed.ts` after History & Economics on every deploy: on an
+  empty database it creates the channel at guide v1 and L0 in one
+  transaction, after uploading the brand files under content-addressed keys.
+  On a channel that exists it only fills in what is missing (brand files,
+  the voice family, the presenter) and never writes a guide version, changes
+  the profile or the autonomy level. With MOCK storage it is skipped, said
+  so; with storage configured but unusable, the deploy's seed fails.
+- **#2:** no schema change. Brand files are the channel's library media
+  assets (VECTOR and FONT) with their provenance in `metadata` (role,
+  version, licence, source, approval) and the digest in `checksumSha256`;
+  `channelBrandAssets` and `presenterMascotAssets` (`modules/channel/src/brand.ts`)
+  read them by role, under `PresenterMascotFiles`' keys. The talking mouths
+  are registered as awaiting the owner's approval, and say so.
+- **#4:** the presenter's cast item is imported from the vector master
+  (`modules/animation/src/cast/import.ts`), never painted; only that item
+  counts as the presenter (KI-57).
+- **#6:** done. The three variants and the pays-off check came with Stage
+  2B; the profile names the shocked pose as the mascot's reaction, so the
+  mascot layout draws approved vector art
+  (`modules/judge/src/packaging-say-what.test.ts`). No Packager change.
+- The voice (SW-011): Say What?'s own voice profile family, version 1, bound
+  through `Channel.voiceProfileFamilyId`; History & Economics' voice and the
+  library default are unchanged. The look: the illustrated-documentary visual
+  profile, named in the profile (KI-54).
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
