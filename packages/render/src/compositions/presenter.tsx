@@ -13,11 +13,15 @@ import { LowerThird } from './lower-third.tsx';
 import {
   buildMascotRig,
   type FaceLayer,
+  FIGURE_BOX,
+  HALO,
   mascotBox,
   type MascotRig,
   presenterFrame,
   presenterTimeline,
   type PresenterTimeline,
+  meanLuma,
+  needsHalo,
   rigTransforms,
   type SvgElement,
   type SvgNode,
@@ -81,8 +85,12 @@ export const loadMascotRig = (files: PresenterMascotFiles): Promise<MascotRig> =
   return p;
 };
 
-/** The rig, holding the frame (delayRender) until it is loaded and drawn; a bad file fails the render. */
-const useMascotRig = (files: PresenterMascotFiles): MascotRig | null => {
+/**
+ * The rig, holding the frame (delayRender) from mount until the caller
+ * releases it (once the mascot is drawn) or unmounts; a bad file fails the
+ * render.
+ */
+const useMascotRig = (files: PresenterMascotFiles): { rig: MascotRig | null; release: () => void } => {
   const key = JSON.stringify(files);
   const [handle] = useState(() => delayRender('Loading the mascot vector set', { timeoutInMilliseconds: LOAD_TIMEOUT_MS }));
   const [rig, setRig] = useState<MascotRig | null>(null);
@@ -102,11 +110,8 @@ const useMascotRig = (files: PresenterMascotFiles): MascotRig | null => {
       alive = false;
     };
   }, [key]);
-  useLayoutEffect(() => {
-    if (rig) release();
-  }, [rig, release]);
   useEffect(() => release, [release]);
-  return rig;
+  return { rig, release };
 };
 
 // ── Drawing a parsed SVG tree ────────────────────────────────────────────────
@@ -181,17 +186,38 @@ const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string): Rea
 
 type Box = ReturnType<typeof mascotBox>;
 
-const PoseDrawing: FC<{ rig: MascotRig; pose: PresenterPose; transforms: Record<string, string>; faces: readonly FaceLayer[]; ns: string; box: Box; style: CSSProperties }> = ({
-  rig,
-  pose,
-  transforms,
-  faces,
-  ns,
-  box,
-  style,
-}) => {
+/** The sticker halo (SW-013) as an SVG filter in master units: the figure's alpha grown round, flooded white, under the figure. */
+const HaloFilter: FC<{ id: string }> = ({ id }) => {
+  const blur = HALO.widthUnits * HALO.blurOfWidth;
+  return (
+    <filter id={id} x="-10%" y="-10%" width="120%" height="120%" colorInterpolationFilters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation={+blur.toFixed(3)} />
+      <feComponentTransfer result="grown">
+        <feFuncA type="linear" slope={HALO.slope} intercept={+(-HALO.slope * HALO.cut).toFixed(4)} />
+      </feComponentTransfer>
+      <feFlood floodColor="#FFFFFF" />
+      <feComposite in2="grown" operator="in" result="halo" />
+      <feMerge>
+        <feMergeNode in="halo" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  );
+};
+
+const PoseDrawing: FC<{
+  rig: MascotRig;
+  pose: PresenterPose;
+  transforms: Record<string, string>;
+  faces: readonly FaceLayer[];
+  ns: string;
+  box: Box;
+  halo: boolean;
+  style: CSSProperties;
+}> = ({ rig, pose, transforms, faces, ns, box, halo, style }) => {
   const root = rig.poses[pose];
   const faceNs = `${ns}f-`;
+  const drawing = root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs) }, i));
   return (
     <svg
       viewBox={root.attrs.viewBox}
@@ -199,13 +225,16 @@ const PoseDrawing: FC<{ rig: MascotRig; pose: PresenterPose; transforms: Record<
       height={box.height}
       style={{ position: 'absolute', left: box.left, top: box.top, overflow: 'visible', ...style }}
     >
-      <defs>{rig.faceDefs.map((def, i) => draw(def, { ns: faceNs }, i))}</defs>
-      {root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs) }, i))}
+      <defs>
+        {rig.faceDefs.map((def, i) => draw(def, { ns: faceNs }, i))}
+        {halo && <HaloFilter id={`${ns}halo`} />}
+      </defs>
+      {halo ? <g filter={`url(#${ns}halo)`}>{drawing}</g> : drawing}
     </svg>
   );
 };
 
-const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string }> = ({ rig, tl, frame, box, ns }) => {
+const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean }> = ({ rig, tl, frame, box, ns, halo }) => {
   const shown = presenterFrame(tl, frame);
   const t = frame / tl.fps;
   return (
@@ -219,6 +248,7 @@ const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Bo
           faces={shown.faces}
           ns={`${ns}${p.pose}-`}
           box={box}
+          halo={halo}
           style={i === 0 ? { opacity: p.opacity } : { opacity: p.opacity, ...ADDED }}
         />
       ))}
@@ -232,8 +262,15 @@ const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Bo
  * The backdrop, cover-fitted, blurred and darkened once into a canvas (a CSS
  * blur would be filtered again on every frame). It is drawn larger than the
  * frame by three blur radii, so the blur never pulls in transparent edges.
+ * Once drawn, it reports its mean luma behind the figure (`behind`, px).
  */
-const Backdrop: FC<{ image: string; darken: number; blurPx: number }> = ({ image, darken, blurPx }) => {
+const Backdrop: FC<{ image: string; darken: number; blurPx: number; behind: { x: number; y: number; w: number; h: number }; onLuma: (luma: number) => void }> = ({
+  image,
+  darken,
+  blurPx,
+  behind,
+  onLuma,
+}) => {
   const { width, height, u } = useTheme();
   const canvas = useRef<HTMLCanvasElement>(null);
   const { images, release } = useImages([image]);
@@ -254,13 +291,15 @@ const Backdrop: FC<{ image: string; darken: number; blurPx: number }> = ({ image
       ctx.fillStyle = `rgba(0,0,0,${darken})`;
       ctx.fillRect(0, 0, width, height);
     }
+    const x = Math.max(0, Math.floor(behind.x));
+    const y = Math.max(0, Math.floor(behind.y));
+    const w = Math.min(width - x, Math.ceil(behind.w));
+    const h = Math.min(height - y, Math.ceil(behind.h));
+    onLuma(w > 0 && h > 0 ? meanLuma(ctx.getImageData(x, y, w, h).data) : 255);
     release();
-  }, [images, release, width, height, u, blurPx, darken]);
+  }, [images, release, width, height, u, blurPx, darken, behind.x, behind.y, behind.w, behind.h, onLuma]);
   return <canvas ref={canvas} width={width} height={height} style={{ position: 'absolute', left: 0, top: 0, width, height, background: '#000' }} />;
 };
-
-/** The figure's horizontal extent on the master canvas (arms and props included), for the free side's width. */
-const FIGURE_X = [130, 870] as const;
 
 /** The side the lower third and the sting take: away from the presenter (a centred presenter leaves the lower third the left, the sting the right). */
 const freeSide = (placement: PresenterPlacement, what: 'lowerThird' | 'sting'): 'left' | 'right' =>
@@ -268,7 +307,7 @@ const freeSide = (placement: PresenterPlacement, what: 'lowerThird' | 'sting'): 
 
 /** The width (px) between the frame's edge on `side` and the figure, less a margin. */
 const freeWidth = (box: Box, frameWidth: number, side: 'left' | 'right', margin: number) =>
-  Math.max(0, side === 'right' ? frameWidth - (box.left + FIGURE_X[1] * box.unit) - margin : box.left + FIGURE_X[0] * box.unit - margin);
+  Math.max(0, side === 'right' ? frameWidth - (box.left + FIGURE_BOX.x1 * box.unit) - margin : box.left + FIGURE_BOX.x0 * box.unit - margin);
 
 /** The logo sting's timing (frames). */
 export const STING = {
@@ -291,8 +330,8 @@ const Sting: FC<{ kind: PresenterSting; logo: string; side: 'left' | 'right'; bo
   let lift = 0;
   let turn = 0;
   if (kind === 'logo-in') {
-    const s = spring({ frame: frame - STING.landFrom, fps, config: { damping: 11, mass: 0.6, stiffness: 140 } });
-    scale = 0.55 + 0.45 * s;
+    const s = spring({ frame: frame - STING.landFrom, fps, config: { damping: 15, mass: 0.6, stiffness: 140 } });
+    scale = 0.6 + 0.4 * s;
     turn = -7 * (1 - s);
     lift = 36 * u * (1 - s);
     opacity = interpolate(frame, [STING.landFrom, STING.landFrom + 5], [0, 1], clamp);
@@ -329,17 +368,25 @@ export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }
   const { fps } = useVideoConfig();
   const frames = useSceneFrames();
   const { width, height, u } = useTheme();
-  const rig = useMascotRig(params.mascot);
+  const { rig, release } = useMascotRig(params.mascot);
+  const [halo, setHalo] = useState<boolean | null>(null);
+  const onLuma = useCallback((luma: number) => setHalo(needsHalo(luma)), []);
   const ns = useNamespace();
   const levels = useMemo(() => decodeMouthLevels(params.mouth.levels), [params.mouth.levels]);
   const tl = useMemo(() => presenterTimeline(params.track, levels, frames, fps), [params.track, levels, frames, fps]);
   const box = mascotBox(width, height, params.placement, params.scale);
+  const behind = { x: box.left + FIGURE_BOX.x0 * box.unit, y: box.top + FIGURE_BOX.y0 * box.unit, w: (FIGURE_BOX.x1 - FIGURE_BOX.x0) * box.unit, h: (FIGURE_BOX.y1 - FIGURE_BOX.y0) * box.unit };
+  const drawn = rig !== null && halo !== null;
+  // The frame is held until the mascot is drawn, with its halo decided from the backdrop.
+  useLayoutEffect(() => {
+    if (drawn) release();
+  }, [drawn, release]);
   const lt = params.lowerThird;
   const ltSide = freeSide(params.placement, 'lowerThird');
   return (
     <AbsoluteFill>
-      <Backdrop image={params.backdrop.image} darken={params.backdrop.darken} blurPx={params.backdrop.blurPx} />
-      {rig && <Mascot rig={rig} tl={tl} frame={frame} box={box} ns={ns} />}
+      <Backdrop image={params.backdrop.image} darken={params.backdrop.darken} blurPx={params.backdrop.blurPx} behind={behind} onLuma={onLuma} />
+      {drawn && <Mascot rig={rig} tl={tl} frame={frame} box={box} ns={ns} halo={halo} />}
       {params.sting && params.logo && <Sting kind={params.sting} logo={params.logo} side={freeSide(params.placement, 'sting')} box={box} />}
       {lt && (
         <LowerThird

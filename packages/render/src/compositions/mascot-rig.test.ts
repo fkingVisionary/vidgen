@@ -22,10 +22,14 @@ import {
   elements,
   emphasisFrames,
   fadeWeight,
+  FIGURE_BOX,
   findById,
+  HALO,
   isElement,
   mascotBox,
   MASCOT_CANVAS,
+  meanLuma,
+  needsHalo,
   type MascotSources,
   mouthFor,
   parseSvg,
@@ -363,5 +367,32 @@ describe('placement', () => {
     const big = mascotBox(1920, 1080, 'left', 1);
     expect(((MASCOT_CANVAS.soles - MASCOT_CANVAS.top) * big.unit) / 1080).toBeCloseTo(0.86, 6);
     expect(mascotBox(1920, 1080, 'left', 0.5).unit).toBeCloseTo(big.unit / 2, 6);
+  });
+});
+
+describe('sticker halo (SW-013)', () => {
+  it("is the brand sheets' halo: 1/85 of the art's width, its alpha blurred by 0.6 of that and cut at 6/255", () => {
+    expect(HALO.widthUnits).toBeCloseTo(1000 / 85, 9);
+    expect(HALO.blurOfWidth).toBe(0.6);
+    expect(HALO.cut).toBeCloseTo(6 / 255, 9);
+  });
+
+  it('goes round the figure only on a near-black backdrop', () => {
+    const px = (rgb: [number, number, number], n = 4, a = 255) => Array.from({ length: n }, () => [...rgb, a]).flat();
+    expect(meanLuma(px([0x0b, 0x0b, 0x0e]))).toBeCloseTo(11.22, 2);
+    expect(meanLuma(px([255, 255, 255]))).toBeCloseTo(255, 6);
+    expect(meanLuma(px([255, 255, 255], 4, 0))).toBe(0);
+    expect(meanLuma([])).toBe(0);
+    // The brand near-black and a dark night still: halo. A mid-tone illustrated set: none.
+    expect(needsHalo(meanLuma(px([0x0b, 0x0b, 0x0e])))).toBe(true);
+    expect(needsHalo(meanLuma(px([20, 24, 36])))).toBe(true);
+    expect(needsHalo(meanLuma(px([47, 106, 130])))).toBe(false);
+  });
+
+  it("measures the backdrop behind the whole figure, antennae to soles", () => {
+    expect(FIGURE_BOX.y0).toBeLessThanOrEqual(MASCOT_CANVAS.top);
+    expect(FIGURE_BOX.y1).toBe(MASCOT_CANVAS.soles);
+    expect(FIGURE_BOX.x0).toBeGreaterThan(0);
+    expect(FIGURE_BOX.x1).toBeLessThan(MASCOT_CANVAS.width);
   });
 });

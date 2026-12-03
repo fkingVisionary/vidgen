@@ -725,3 +725,40 @@ export const mascotBox = (width: number, height: number, placement: PresenterPla
   const cx = Math.min(width - w / 2, Math.max(w / 2, L.centre[placement] * width));
   return { left: cx - w / 2, top: L.floor * height - C.soles * px, width: w, height: h, unit: px };
 };
+
+// ── The sticker halo (SW-013) ────────────────────────────────────────────────
+
+/**
+ * The boards' white sticker halo, drawn round the whole figure whenever it
+ * stands on a near-black backdrop (SW-013: presentation only, never part of
+ * the SVGs). As the brand's review sheets make it: the art's alpha blurred by
+ * 0.6 of the halo width and cut at 6/255, the halo width being 1/85 of the
+ * art's width (here the master canvas, in master units).
+ */
+export const HALO = {
+  widthUnits: MASCOT_CANVAS.width / 85,
+  blurOfWidth: 0.6,
+  cut: 6 / 255,
+  /** The cut's ramp (alpha per unit of blurred alpha): steep, but antialiased. */
+  slope: 30,
+  /** A backdrop is near-black when its mean luma (Rec. 709, 0..255) behind the figure is at most this. */
+  nearBlackLuma: 40,
+} as const;
+
+/** The figure's extent on the master canvas (arms, props and antennae included), master units. */
+export const FIGURE_BOX = { x0: 130, y0: 80, x1: 870, y1: 1360 } as const;
+
+/** The mean Rec. 709 luma (0..255) of RGBA pixels, weighted by their alpha over black. */
+export const meanLuma = (rgba: ArrayLike<number>): number => {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i + 3 < rgba.length; i += 4) {
+    sum += ((0.2126 * rgba[i]! + 0.7152 * rgba[i + 1]! + 0.0722 * rgba[i + 2]!) * rgba[i + 3]!) / 255;
+    n++;
+  }
+  return n ? sum / n : 0;
+};
+
+/** Whether the figure needs its sticker halo on a backdrop of this mean luma behind it. */
+export const needsHalo = (luma: number): boolean => luma <= HALO.nearBlackLuma;
+
