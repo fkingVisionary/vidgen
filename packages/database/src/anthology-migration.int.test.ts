@@ -84,6 +84,8 @@ interface Shape {
   columns: string[];
   indexes: string[];
   constraints: string[];
+  /** Each table's storage file (pg_class.relfilenode): a rewrite of the table gives it a new one. */
+  files: Record<string, string>;
 }
 let before: Shape;
 let afterEnumValues: Shape;
@@ -105,6 +107,9 @@ const shape = async (): Promise<Shape> => {
     columns: await text(`SELECT concat_ws(' ', table_name, column_name, data_type, udt_name, is_nullable, column_default) AS v FROM information_schema.columns WHERE table_schema = 'public' ORDER BY 1`),
     indexes: await text(`SELECT indexdef AS v FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`),
     constraints: await text(`SELECT conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) AS v FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1`),
+    files: Object.fromEntries(
+      (await db.query<{ relname: string; file: string }>(`SELECT relname, relfilenode::text AS file FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1`)).rows.map((r) => [r.relname, r.file]),
+    ),
   };
 };
 
@@ -210,6 +215,31 @@ describe(`migrations ${ENUM_VALUES} and ${MIGRATION} on existing rows`, () => {
     expect(indexedAnew).toEqual(['approvals_episode_cut_id_idx', 'projects_episode_id_idx', 'projects_kind_archived_at_idx', 'publications_episode_cut_id_idx', 'qa_reports_episode_cut_id_qa_version_key', 'video_packages_episode_cut_id_idx']);
     expect(before.constraints.filter((c) => !after.constraints.includes(c))).toEqual([]);
     expect(after.tables.filter((t) => !before.tables.includes(t))).toEqual(NEW_TABLES);
+  });
+
+  it('rewrites no existing table: the five it adds columns to keep their storage files', () => {
+    for (const t of Object.keys(ADDED_COLUMNS)) expect(after.files[t], t).toBe(before.files[t]);
+    expect(Object.fromEntries(before.tables.map((t) => [t, after.files[t]]))).toEqual(before.files);
+  });
+
+  it('still deletes an existing film with everything of it (in a transaction rolled back)', async () => {
+    const left = async () => {
+      const out: Record<string, number> = {};
+      for (const t of ['jobs', 'judgements', 'approvals', 'qa_reports', 'video_packages', 'publications', 'media_assets']) {
+        out[t] = (await db.query(`SELECT 1 FROM "${t}" WHERE "project_id" = $1`, [FILM])).rowCount ?? 0;
+      }
+      return out;
+    };
+    const seeded = await left();
+    expect(Object.values(seeded).every((n) => n > 0)).toBe(true);
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`DELETE FROM "projects" WHERE "id" = $1`, [FILM])).resolves.toMatchObject({ rowCount: 1 });
+      expect(Object.values(await left()).every((n) => n === 0)).toBe(true);
+    } finally {
+      await db.query('ROLLBACK');
+    }
+    expect(await left()).toEqual(seeded);
   });
 
   it('creates the six tables empty', async () => {
