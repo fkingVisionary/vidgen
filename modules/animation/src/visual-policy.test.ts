@@ -192,7 +192,7 @@ describe('dramatic light and cel shading', () => {
 
 describe('channel isolation', () => {
   it("never gives another channel History & Economics' wording or worked examples", () => {
-    const HE = /cut-out cartoon history channel|comedic history|1637|haarlem|tulip|florist|quay|merchants|clay pipe|coin purse|\bslate\b|\bjug\b|like the tavern/i;
+    const HE = /cut-out cartoon history channel|comedic history|1637|haarlem|tulip|florist|quay|merchants|clay pipe|coin purse|\bslate\b|\bjug\b|like the tavern|breeches/i;
     for (const [name, text] of Object.entries(everyPrompt(sayWhat))) {
       const hit = HE.exec(text.replace(/a lanky young florist/g, ''));
       expect(hit?.[0] ?? null, name).toBeNull();
@@ -217,6 +217,17 @@ describe('channel isolation', () => {
 });
 
 describe('per-channel generation settings', () => {
+  it("holds a channel's look bar between 4 and 9, whatever a version stored before says", () => {
+    const bar = (lookThreshold: number) => ({ ...sayWhat, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, lookThreshold } }) });
+    expect(lookThresholdOf(bar(0), 5)).toBe(4);
+    expect(lookThresholdOf(bar(2.5), undefined)).toBe(4);
+    expect(lookThresholdOf(bar(10), 5)).toBe(9);
+    expect(lookThresholdOf(bar(4), 5)).toBe(4);
+    expect(lookThresholdOf(bar(8.5), 5)).toBe(8.5);
+    // The deployment's own setting is the operator's.
+    expect(lookThresholdOf(sayWhat, 2)).toBe(2);
+  });
+
   it("reads the channel's image model and look bar from its profile", () => {
     const own: ChannelStyleGuideContent = { ...sayWhat, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, imageModel: 'channel-image-model', lookThreshold: 7.5 } }) };
     expect(imageModelOf({ content: own })).toBe('channel-image-model');
@@ -293,5 +304,14 @@ describe('an illustrated stage acts calmly', () => {
     // History & Economics keeps them (word for word: the golden tests).
     const h = choreographySystemPrompt(he);
     for (const x of ['little hops', 'comic pops', 'a sunburst pattern only for a title beat', 'a child or a deliberate size joke', 'a pose change, a hop, a prop move', "A FICTION subject (a composite, the viewer's stand-in)"]) expect(h).toContain(x);
+  });
+});
+
+describe('period costume', () => {
+  it("is asked for in words of no one period, except in the cut-out cartoon's own examples", () => {
+    const direction = artDirectionSystemPrompt(sayWhat, { character: true, set: true });
+    expect(direction).toContain('Every character gets a PERIOD COSTUME head to toe with colours (what their period, place and station wore: headwear, top, trousers or skirt, shoes)');
+    expect(direction).not.toMatch(/breeches|collar/);
+    expect(artDirectionSystemPrompt(he, { character: true, set: true })).toContain('Every character gets a PERIOD COSTUME head to toe with colours (hat, collar, coat, breeches or skirt, shoes; correct for the period and their station)');
   });
 });

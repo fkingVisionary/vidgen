@@ -7,6 +7,7 @@ import {
   ChannelProfile,
   CommissioningProfile,
   HISTORY_ECONOMICS_PROFILE,
+  LOOK_THRESHOLD_RANGE,
   NewChannelProfile,
   PROFILE_FIELDS_WITHOUT_DEFAULT,
   criterionLine,
@@ -293,5 +294,23 @@ describe("the profile's burned-in captions", () => {
     expect(ChannelProfile.parse({ visual: { burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
     expect(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, burnInCaptions: false } }).visual.burnInCaptions).toBe(false);
     expect(ChannelProfile.safeParse({ visual: { burnInCaptions: 'no' } }).success).toBe(false);
+  });
+});
+
+describe("a channel's look bar", () => {
+  const withBar = (lookThreshold: number | null) => ({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, lookThreshold } });
+
+  it('is between 4 and 9 in a new profile, or none (the studio setting)', () => {
+    expect(LOOK_THRESHOLD_RANGE).toEqual({ min: 4, max: 9 });
+    for (const ok of [null, 4, 6.5, 9]) expect(NewChannelProfile.safeParse(withBar(ok)).success, String(ok)).toBe(true);
+    for (const bad of [0, 3.9, 9.5, 10]) {
+      const r = NewChannelProfile.safeParse(withBar(bad));
+      expect(r.success, String(bad)).toBe(false);
+      expect(JSON.stringify(r.error?.issues)).toMatch(/a look bar is between 4 and 9/);
+    }
+  });
+
+  it('of a version stored before is read as it was', () => {
+    expect(ChannelProfile.parse({ production: { lookThreshold: 2 } }).production.lookThreshold).toBe(2);
   });
 });

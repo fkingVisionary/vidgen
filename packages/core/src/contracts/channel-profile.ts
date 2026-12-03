@@ -341,6 +341,14 @@ export type ChannelThumbnail = z.infer<typeof ChannelThumbnail>;
 
 // ── Production, publishing ───────────────────────────────────────────────────
 
+/**
+ * The bar a channel may set for its rendered scenes' look (lowest score of
+ * 0–10): under 4 lets scenes that look wrong pass, over 9 re-stages nearly
+ * every scene. A new profile is refused outside it; a version stored before
+ * is read as it was and its bar held inside it where it is used.
+ */
+export const LOOK_THRESHOLD_RANGE = { min: 4, max: 9 } as const;
+
 /** Spend and model settings of the channel's productions; null everywhere: the studio's settings. */
 export const ChannelProduction = z.strictObject({
   /** The per-video budget across all stages (USD). */
@@ -349,7 +357,7 @@ export const ChannelProduction = z.strictObject({
   animationCapUsd: z.number().min(0.1).max(50).nullable().default(null),
   /** The image model cast pictures are drawn with. */
   imageModel: Text(100).nullable().default(null),
-  /** A rendered scene whose lowest look score (0–10) is under this is staged again once. */
+  /** A rendered scene whose lowest look score (0–10) is under this is staged again once (a new profile: LOOK_THRESHOLD_RANGE). */
   lookThreshold: z.number().min(0).max(10).nullable().default(null),
 });
 export type ChannelProduction = z.infer<typeof ChannelProduction>;
@@ -465,6 +473,11 @@ export const NewChannelProfile = z
   .superRefine((v, ctx) => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) return void ctx.addIssue({ code: 'custom', message: 'a profile is an object' });
     for (const [section, field] of PROFILE_FIELDS_WITHOUT_DEFAULT) if (!stated(v, section, field)) ctx.addIssue({ code: 'custom', message: 'a new profile states this (it has no default)', path: [section, field] });
+    const bar = (v as { production?: { lookThreshold?: unknown } }).production?.lookThreshold;
+    const { min, max } = LOOK_THRESHOLD_RANGE;
+    if (typeof bar === 'number' && (bar < min || bar > max)) {
+      ctx.addIssue({ code: 'custom', message: `a look bar is between ${min} and ${max} (under ${min} lets scenes that look wrong pass; over ${max} re-stages nearly every scene)`, path: ['production', 'lookThreshold'] });
+    }
   })
   .pipe(ChannelProfile) as unknown as z.ZodType<ChannelProfile, ChannelProfileInput>;
 

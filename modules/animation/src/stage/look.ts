@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ChannelStyleGuideContent, LookSceneScore } from '@docengine/core';
+import { LOOK_THRESHOLD_RANGE, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
 import { cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
@@ -23,8 +23,15 @@ export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
 
-/** A render's look bar: the channel's (its profile's production.lookThreshold) when set, else the deployment's setting, else 6. */
-export const lookThresholdOf = (guide: Pick<ChannelStyleGuideContent, 'profile'>, configured?: number | null): number => guide.profile.production.lookThreshold ?? configured ?? DEFAULT_LOOK_THRESHOLD;
+/**
+ * A render's look bar: the channel's (its profile's production.lookThreshold,
+ * held inside LOOK_THRESHOLD_RANGE: a version stored before the range read
+ * as it was) when set, else the deployment's setting, else 6.
+ */
+export const lookThresholdOf = (guide: Pick<ChannelStyleGuideContent, 'profile'>, configured?: number | null): number => {
+  const own = guide.profile.production.lookThreshold;
+  return own !== null ? Math.min(LOOK_THRESHOLD_RANGE.max, Math.max(LOOK_THRESHOLD_RANGE.min, own)) : (configured ?? DEFAULT_LOOK_THRESHOLD);
+};
 
 export const LookJudgeOutput = z
   .object({
