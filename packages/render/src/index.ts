@@ -1,4 +1,4 @@
-export { renderEntryPoint, renderVideo, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
+export { renderEntryPoint, renderStills, renderVideo, type RenderStillsOptions, type RenderVideoOptions, type RenderVideoProgress, type RenderVideoResult } from './render.ts';
 export { BUNDLED_FONTS, FontUnavailableError, bundledFaces, familyHasFace, isGenericFamily, styleFontFamilies, type BundledFont, type FontRole } from './fonts.ts';
 export {
   bedCues,

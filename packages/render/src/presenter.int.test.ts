@@ -1,20 +1,34 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CARTOON_RENDER_STYLE, encodeMouthLevels, presenterMascotFilesIn, RENDER_SPEC_VERSION, type RenderPresenterParams, type RenderSpec } from '@docengine/core';
+import {
+  CARTOON_RENDER_STYLE,
+  encodeMouthLevels,
+  PRESENTER_EXPRESSIONS,
+  presenterMascotFilesIn,
+  RENDER_SPEC_VERSION,
+  type PresenterExpression,
+  type RenderPresenterParams,
+  type RenderSpec,
+} from '@docengine/core';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FIGURE_BOX, mascotBox } from './compositions/mascot-rig.ts';
 import { mouthLevels } from './mouth.ts';
-import { renderVideo } from './render.ts';
+import { renderStills, renderVideo } from './render.ts';
 
 /**
  * The presenter on real tools: the mascot's vector set (brand/say-what/
  * mascot, linked into the render's public directory) through Remotion.
  *  - At rest, frame 0 draws the master exactly as the browser draws the
  *    file's own markup (codec noise aside).
+ *  - At rest, every expression's face is its canonical file's, pixel for
+ *    pixel up to anti-aliasing: a lossless still of each, against the file
+ *    drawn by the same browser in the same place (SW-014: talking mouths are
+ *    a temporary state; the art at rest is the approved art).
  *  - A 3-second scene (pose dissolves, face cross-fades, talking mouths, the
  *    lower third) matches its golden stills within tolerance. The stills are
  *    test/golden/presenter-f<frame>.png at half size; UPDATE_GOLDEN=1 rewrites
@@ -146,6 +160,35 @@ const difference = (a: Buffer, b: Buffer, w: number, region: { x0: number; y0: n
   return { mean: sum / n, worstBlock: worst };
 };
 
+/** Each expression's canonical file: the master draws the presenter (default) face, the head files the others. */
+const canonicalFile = (e: PresenterExpression) => (e === 'default' ? 'mascot_front.svg' : `heads/head_${e}.svg`);
+
+/** A page drawing `html` on the flat colour, screenshot by the test's browser at w×h. */
+const browserShot = (html: string, name: string, w: number, h: number): string => {
+  const page = join(dir, `${name}.html`);
+  const shot = join(dir, `${name}.png`);
+  writeFileSync(page, `<!doctype html><html><head><style>html,body{margin:0;background:${FLAT};overflow:hidden}</style></head><body>${html}</body></html>`);
+  execFileSync(browserExecutable!, ['--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1', `--window-size=${w},${h}`, `--screenshot=${shot}`, `file://${page}`], { stdio: 'ignore' });
+  return shot;
+};
+
+/**
+ * A canonical file drawn where the rig draws the mascot: an <svg> with the
+ * presenter's box and viewBox (master units), holding the file's own root
+ * <svg>, unchanged but for its placement. The master fills the box; a head
+ * file is placed so its shared head transform, translate(-20 -6) scale(0.64)
+ * (SPEC §7), lands on master units: its 600-unit canvas at (31.25, 9.375),
+ * 937.5 units square. `css` is added to the page (to isolate the props).
+ */
+const canonicalPage = (e: PresenterExpression, box: ReturnType<typeof mascotBox>, css = '') => {
+  const place = e === 'default' ? 'x="0" y="0" width="1000" height="1400"' : 'x="31.25" y="9.375" width="937.5" height="937.5"';
+  const file = readFileSync(join(MASCOT_DIR, canonicalFile(e)), 'utf8').replace(/<\?xml[^>]*\?>/, '').replace('<svg ', `<svg ${place} `);
+  return `${css ? `<style>${css}</style>` : ''}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1400" width="${box.width}" height="${box.height}" style="position:absolute;left:${box.left}px;top:${box.top}px;overflow:visible">${file}</svg>`;
+};
+
+/** A picture as raw RGB. */
+const rgb = async (file: string) => sharp(file).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+
 describe('presenter template render', () => {
   it.skipIf(!browserExecutable)('draws the master at rest exactly as the browser draws the file', { timeout: 120_000 }, async () => {
     const video = join(dir, 'rest.mp4');
@@ -170,6 +213,83 @@ describe('presenter template render', () => {
     const diff = difference(grab(video, 0, half.w, half.h, 'gray'), decode(join(dir, 'reference.png'), half.w, half.h, 'gray'), half.w, figure, 'gray');
     expect(diff.mean).toBeLessThan(3.5);
     expect(diff.worstBlock).toBeLessThan(16);
+  });
+
+  it.skipIf(!browserExecutable)('draws every expression at rest as its canonical file, pixel for pixel up to anti-aliasing', { timeout: 300_000 }, async () => {
+    // One scene per expression, at rest (no mouth levels), each still taken at the scene's frame 0, where the
+    // rig's idle motion is at its neutral phase (every angle zero, the breath 1: mascot-rig.test.ts). 1080p, so
+    // the face is drawn at its production size.
+    const [w, h] = [1920, 1080];
+    const sceneMs = 200;
+    const scenes = PRESENTER_EXPRESSIONS.map((expression, i) => ({
+      id: `rest-${expression}`,
+      shotKey: null,
+      startMs: i * sceneMs,
+      endMs: (i + 1) * sceneMs,
+      transitionIn: 'cut' as const,
+      transitionOut: 'cut' as const,
+      template: 'presenter' as const,
+      params: { ...atRest(), track: [{ fromMs: 0, expression, pose: 'front' as const }] },
+    }));
+    const spec: RenderSpec = { ...presenterSpec(sceneMs * scenes.length, atRest()), width: w, height: h, scenes };
+    const stills = await renderStills(spec, { frames: scenes.map((_, i) => (i * sceneMs * 30) / 1000), outDir: join(dir, 'rest-stills'), publicDir: dir, browserExecutable });
+    const box = mascotBox(w, h, 'left', 1);
+    const px = (x: number, y: number) => [Math.floor(box.left + x * box.unit), Math.floor(box.top + y * box.unit)] as const;
+    // The screen's outer box (master units, SPEC §3), where every face is drawn; for the default face the whole figure too.
+    const [sx0, sy0] = px(282, 317);
+    const [sx1, sy1] = px(780, 710);
+    const [fx0, fy0] = px(FIGURE_BOX.x0, FIGURE_BOX.y0);
+    const [fx1, fy1] = px(FIGURE_BOX.x1, FIGURE_BOX.y1);
+    for (const [i, e] of PRESENTER_EXPRESSIONS.entries()) {
+      const still = await rgb(stills[i]!);
+      const ref = await rgb(browserShot(canonicalPage(e, box), `rest-${e}`, w, h));
+      expect([still.info.width, still.info.height]).toEqual([w, h]);
+      // The head files' props (chin-rest hand, magnifier, burst) are drawn outside #face and the rig does not draw them:
+      // the file is drawn again with only its props, and their pixels (grown by 3 px for their anti-aliased edge) are left out.
+      const props = e === 'default' ? null : await rgb(browserShot(canonicalPage(e, box, '#head > :not([id^="prop-"]) { display: none }'), `rest-${e}-props`, w, h));
+      const flat = [0x3d, 0x6b, 0x80];
+      const prop = new Uint8Array(w * h);
+      if (props) {
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const k = (y * w + x) * 3;
+            if (Math.abs(props.data[k]! - flat[0]!) + Math.abs(props.data[k + 1]! - flat[1]!) + Math.abs(props.data[k + 2]! - flat[2]!) === 0) continue;
+            for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) if (y + dy >= 0 && y + dy < h && x + dx >= 0 && x + dx < w) prop[(y + dy) * w + x + dx] = 1;
+          }
+        }
+      }
+      const compare = (x0: number, y0: number, x1: number, y1: number) => {
+        let pixels = 0;
+        let differing = 0;
+        let worst = 0;
+        for (let y = y0; y < Math.min(h, y1); y++) {
+          for (let x = x0; x < x1; x++) {
+            if (prop[y * w + x]) continue;
+            const k = (y * w + x) * 3;
+            const d = Math.max(Math.abs(still.data[k]! - ref.data[k]!), Math.abs(still.data[k + 1]! - ref.data[k + 1]!), Math.abs(still.data[k + 2]! - ref.data[k + 2]!));
+            pixels++;
+            if (d > 0) differing++;
+            worst = Math.max(worst, d);
+          }
+        }
+        return { pixels, differing, worst };
+      };
+      // Anti-aliasing only: the rig draws the head untransformed at frame 0, a head file through its 0.64 head
+      // transform undone by the placement, and the float rounding of that product moves a curve's edge by a few
+      // hundredths of a pixel. Measured: the master's screen is identical; a head file's differs by at most 7/255 on
+      // at most 175 of its 104,468 pixels (0.17%), and the master's whole figure by 7/255 on 0.23%. The bounds leave
+      // room for that and nothing more: a drawing change (skeptical's flat line at rest, say) moves whole features by
+      // about 240/255, ink against the white screen.
+      const screen = compare(sx0, sy0, sx1, sy1);
+      expect(screen.pixels, e).toBeGreaterThan(0.8 * (sx1 - sx0) * (sy1 - sy0));
+      expect(screen.worst, `${e}: worst pixel in the screen`).toBeLessThanOrEqual(12);
+      expect(screen.differing / screen.pixels, `${e}: pixels that differ in the screen`).toBeLessThan(0.005);
+      if (e === 'default') {
+        const figure = compare(fx0, fy0, fx1, fy1);
+        expect(figure.worst, 'default: worst pixel of the figure').toBeLessThanOrEqual(12);
+        expect(figure.differing / figure.pixels, 'default: pixels that differ in the figure').toBeLessThan(0.005);
+      }
+    }
   });
 
   it('acts out its track and matches the golden stills', { timeout: 180_000 }, async () => {

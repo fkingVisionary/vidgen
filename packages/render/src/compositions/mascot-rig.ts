@@ -609,6 +609,20 @@ export const mouthFor = (expression: PresenterExpression, level: number | undefi
   return MOUTH_STATES[level as 0 | 1 | 2];
 };
 
+/**
+ * The #face a face layer draws. At rest (mouth null) it is the expression's
+ * #face exactly as its file has it: the same parsed tree, approved mouth and
+ * all (none for neutral and skeptical). While the face talks, it is a copy
+ * with the mouth state's #mouth in place of the face's own; the talking mouth
+ * files are a temporary state over the approved art, never the art at rest.
+ */
+export const faceTree = (rig: MascotRig, layer: Pick<FaceLayer, 'expression' | 'mouth'>): SvgElement => {
+  const face = rig.faces[layer.expression].group;
+  if (layer.mouth === null || layer.expression === 'neutral') return face;
+  const mouth = rig.mouths[layer.expression][layer.mouth].group;
+  return { ...face, children: face.children.map((c) => (isElement(c) && c.attrs.id === 'mouth' ? mouth : c)) };
+};
+
 export interface PresenterTimeline {
   frames: number;
   fps: number;

@@ -13,6 +13,7 @@ import {
   PRESENTER_POSES,
   PRESENTER_SPEAKING_EXPRESSIONS,
   type PresenterBeat,
+  type PresenterExpression,
 } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
@@ -21,6 +22,7 @@ import {
   commentPivots,
   elements,
   emphasisFrames,
+  faceTree,
   fadeWeight,
   FIGURE_BOX,
   findById,
@@ -37,10 +39,13 @@ import {
   presenterFrame,
   presenterTimeline,
   readPivots,
+  referencedIds,
   restMouth,
   RIG_LAYER_IDS,
   rigMotion,
   rigTransforms,
+  sameTree,
+  type SvgNode,
   vectorProblem,
 } from './mascot-rig.ts';
 
@@ -216,6 +221,100 @@ describe('faces and mouths', () => {
     const ids = rig.faceDefs.map((d) => d.attrs.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(expect.arrayContaining(['mouth-default-clip', 'mouth-shocked-clip', 'mouth-excited-clip', 'mouth-default-half-clip']));
+  });
+});
+
+// ── Rest is the approved art ────────────────────────────────────────────────
+
+/** Each expression's canonical file: the master draws the presenter (default) face, the head files the others. */
+const CANONICAL = Object.fromEntries(PRESENTER_EXPRESSIONS.map((e) => [e, e === 'default' ? 'mascot_front.svg' : `heads/head_${e}.svg`])) as Record<PresenterExpression, string>;
+
+/** The <g id="…"> element of a file, verbatim (balanced <g> tags). */
+const groupText = (src: string, id: string): string => {
+  const start = src.indexOf(`<g id="${id}"`);
+  const re = /<g\b[^>]*?(\/?)>|<\/g>/g;
+  re.lastIndex = start;
+  let depth = 0;
+  for (let m = re.exec(src); m; m = re.exec(src)) {
+    if (m[0] === '</g>') depth--;
+    else if (!m[1]) depth++;
+    if (depth === 0) return src.slice(start, re.lastIndex);
+  }
+  throw new Error(`no balanced #${id}`);
+};
+/** A parsed tree written back as markup: attributes in file order, comments kept, childless elements self-closed. */
+const markup = (n: SvgNode): string =>
+  'comment' in n
+    ? `<!--${n.comment}-->`
+    : 'text' in n
+      ? n.text
+      : `<${n.tag}${Object.entries(n.attrs).map(([k, v]) => ` ${k}="${v}"`).join('')}${n.children.length ? `>${n.children.map(markup).join('')}</${n.tag}>` : '/>'}`;
+
+describe('rest is the approved art', () => {
+  it("draws every expression at rest as its canonical file's #face: the same tree, the same markup and the same clip paths", () => {
+    for (const e of PRESENTER_EXPRESSIONS) {
+      const src = read(CANONICAL[e]);
+      const file = parseSvg(src, CANONICAL[e]);
+      const face = findById(file, 'face')!;
+      const rest = faceTree(rig, { expression: e, mouth: null });
+      // The parsed file's own #face, not a copy or an edit of it.
+      expect(rest, e).toBe(rig.faces[e].group);
+      expect(sameTree(rest, face), e).toBe(true);
+      // Byte for byte but for the indentation between tags.
+      expect(markup(rest), e).toBe(groupText(src, 'face').replace(/>\s+</g, '><'));
+      for (const id of referencedIds(face)) {
+        const def = rig.faceDefs.find((d) => d.attrs.id === id);
+        expect(def !== undefined && sameTree(def, findById(file, id)!), `${e} #${id}`).toBe(true);
+      }
+    }
+    // Neutral and skeptical are mouthless at rest.
+    for (const e of ['neutral', 'skeptical'] as const) expect(markup(restMouth(rig.faces[e])), e).toBe('<g id="mouth"/>');
+  });
+
+  it("never shows skeptical's flat line at rest: the line is a talking state, between words only (SW-014)", () => {
+    // Rest, speech with closed frames between words, a pause, speech again, then past the end of the levels.
+    const levels = levelsOf('rrr0112210r0rrrr01102rr');
+    const tl = presenterTimeline([{ fromMs: 0, expression: 'skeptical', pose: 'front' }], levels, 30, 30);
+    const restFace = findById(parseSvg(read(CANONICAL.skeptical)), 'face')!;
+    const seen = new Set<string>();
+    for (let f = 0; f < 30; f++) {
+      const faces = presenterFrame(tl, f).faces;
+      expect(faces).toHaveLength(1);
+      const tree = faceTree(rig, faces[0]!);
+      const line = findById(tree, 'mouth-line');
+      if (tl.levels[f] === R) {
+        expect(faces[0]!.mouth, `frame ${f}`).toBeNull();
+        expect(tree, `frame ${f}`).toBe(rig.faces.skeptical.group);
+        expect(sameTree(tree, restFace), `frame ${f}`).toBe(true);
+        expect(line, `frame ${f}`).toBeNull();
+        seen.add('rest');
+      } else {
+        const state = MOUTH_STATES[tl.levels[f] as 0 | 1 | 2];
+        expect(faces[0]!.mouth, `frame ${f}`).toBe(state);
+        expect(findById(tree, 'mouth'), `frame ${f}`).toBe(rig.mouths.skeptical[state].group);
+        // The flat line is the closed state, and only the closed state.
+        expect(line !== null, `frame ${f}`).toBe(state === 'closed');
+        seen.add(state);
+      }
+      // Brows and eyes stay the approved ones while it talks.
+      for (const id of ['brows', 'eyes']) expect(findById(tree, id), `frame ${f} #${id}`).toBe(findById(rig.faces.skeptical.group, id));
+    }
+    expect([...seen].sort()).toEqual(['closed', 'half', 'open', 'rest']);
+    // No mouth file is the mouthless rest, so nothing can mistake the closed line for the approved face.
+    expect(approvedMouthState(rig, 'skeptical')).toBeNull();
+    expect(mouthFor('skeptical', MOUTH_LEVEL.rest)).toBeNull();
+    expect(mouthFor('skeptical', undefined)).toBeNull();
+  });
+
+  it('keeps every face at rest through a cross-fade between two silent beats', () => {
+    const track: PresenterBeat[] = PRESENTER_EXPRESSIONS.map((expression, i) => ({ fromMs: i * 500, expression, pose: 'front' }));
+    const tl = presenterTimeline(track, new Uint8Array(0), 120, 30);
+    for (let f = 0; f < 120; f++) {
+      for (const layer of presenterFrame(tl, f).faces) {
+        expect(layer.mouth, `frame ${f}`).toBeNull();
+        expect(faceTree(rig, layer), `frame ${f}`).toBe(rig.faces[layer.expression].group);
+      }
+    }
   });
 });
 
