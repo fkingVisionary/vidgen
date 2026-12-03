@@ -387,14 +387,14 @@ export type EpisodeManifestSegment = z.infer<typeof EpisodeManifestSegment>;
 /**
  * episode_cuts.manifest: everything the master is made from, so it can be reproduced. The Director writes the segments
  * in playback order and the assembler version (manifest_hash is their hash); `reencode` names segments an ASSEMBLY fix
- * re-encodes; the assembly job records the target stream and the ffmpeg version it used.
+ * re-encodes; the assembly job records the target stream and the encoder version it used.
  */
 export const EpisodeCutManifest = z.looseObject({
   assemblerVersion: Text(40),
   segments: z.array(EpisodeManifestSegment).min(1),
   reencode: z.array(SegmentKey).optional(),
   target: z.unknown().optional(),
-  ffmpegVersion: z.string().max(200).optional(),
+  encoderVersion: z.string().max(200).optional(),
 });
 export type EpisodeCutManifest = z.infer<typeof EpisodeCutManifest>;
 

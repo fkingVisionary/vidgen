@@ -3183,7 +3183,7 @@ model Episode {
   @@index([channelId, status, createdAt])
   @@index([status, leaseUntil])
   // + partial unique index episodes_one_open_pitch ON episodes (channel_id) WHERE status IN ('PITCHING','PITCHED'):
-  //   raw SQL in 20261212100000_anthology_episodes (Prisma cannot express it); the drift checks exclude it by name.
+  //   raw SQL in 20261212100000_anthology_episodes (the schema cannot express it); the drift checks exclude it by name.
   @@map("episodes")
 }
 
@@ -3343,7 +3343,7 @@ model EpisodeCut {
   orderVersion     Int              @map("order_version")
   status           EpisodeCutStatus @default(ASSEMBLING)
   /// Per segment: { key, role, assetId, inputHash, offsetMs, durationMs, video: 'copy'|'reencode', audioGainDb }; plus
-  /// the target stream and the ffmpeg version: everything needed to reproduce the master.
+  /// the target stream and the encoder version: everything needed to reproduce the master.
   manifest         Json
   /// sha256 of the manifest's inputs (segment asset ids + hashes + assembler version).
   manifestHash     String           @map("manifest_hash")

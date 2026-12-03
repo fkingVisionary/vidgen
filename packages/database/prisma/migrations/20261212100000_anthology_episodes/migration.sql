@@ -339,6 +339,6 @@ ALTER TABLE "episode_cuts" ADD CONSTRAINT "episode_cuts_episode_id_fkey" FOREIGN
 -- AddForeignKey
 ALTER TABLE "episode_cuts" ADD CONSTRAINT "episode_cuts_asset_id_fkey" FOREIGN KEY ("asset_id") REFERENCES "media_assets"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- At most one open pitch per channel (Prisma cannot express a partial index; schema.prisma declares it as a comment and
--- the drift checks exclude it by name).
+-- At most one open pitch per channel (the schema cannot express a partial index: schema.prisma declares it as a comment
+-- and the drift checks exclude it by name).
 CREATE UNIQUE INDEX "episodes_one_open_pitch" ON "episodes"("channel_id") WHERE "status" IN ('PITCHING', 'PITCHED');
