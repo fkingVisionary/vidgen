@@ -960,6 +960,7 @@ model Approval {
   storyboardDecisions StoryboardDecision[]
 
   @@index([projectId, createdAt])
+  @@index([episodeCutId])
   @@map("approvals")
 }
 
@@ -3056,6 +3057,7 @@ model VideoPackage {
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@index([projectId, createdAt])
+  @@index([episodeCutId])
   @@map("video_packages")
 }
 
@@ -3117,6 +3119,7 @@ model Publication {
 
   @@index([status, notBefore])
   @@index([projectId, createdAt])
+  @@index([episodeCutId])
   @@map("publications")
 }
 

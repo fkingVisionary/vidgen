@@ -200,6 +200,14 @@ describe(`migrations ${ENUM_VALUES} and ${MIGRATION} on existing rows`, () => {
     for (const [table, columns] of Object.entries(ADDED_COLUMNS)) expect(addedTo(table).sort(), table).toEqual([...columns].sort());
     expect(newColumns.every((c) => NEW_TABLES.includes(c.split(' ')[0]!) || ADDED_COLUMNS[c.split(' ')[0]!] !== undefined)).toBe(true);
     expect(before.indexes.filter((i) => !after.indexes.includes(i))).toEqual([]);
+    // The indexes added to existing tables: the per-cut and per-episode lookups, and one QA report per cut and version.
+    const indexedAnew = after.indexes
+      .filter((i) => !before.indexes.includes(i))
+      .map((i) => /^CREATE (?:UNIQUE )?INDEX (\S+) ON public\.(\S+) /.exec(i)!)
+      .filter((m) => before.tables.includes(m[2]!))
+      .map((m) => m[1])
+      .sort();
+    expect(indexedAnew).toEqual(['approvals_episode_cut_id_idx', 'projects_episode_id_idx', 'projects_kind_archived_at_idx', 'publications_episode_cut_id_idx', 'qa_reports_episode_cut_id_qa_version_key', 'video_packages_episode_cut_id_idx']);
     expect(before.constraints.filter((c) => !after.constraints.includes(c))).toEqual([]);
     expect(after.tables.filter((t) => !before.tables.includes(t))).toEqual(NEW_TABLES);
   });
