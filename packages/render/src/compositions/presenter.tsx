@@ -8,6 +8,7 @@ import {
 } from '@docengine/core';
 import { createElement, type CSSProperties, type FC, Fragment, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { useImages } from './images.ts';
 import { LowerThird } from './lower-third.tsx';
 import {
   buildMascotRig,
@@ -227,20 +228,35 @@ const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Bo
 
 // ── Backdrop, sting, layout ──────────────────────────────────────────────────
 
+/**
+ * The backdrop, cover-fitted, blurred and darkened once into a canvas (a CSS
+ * blur would be filtered again on every frame). It is drawn larger than the
+ * frame by three blur radii, so the blur never pulls in transparent edges.
+ */
 const Backdrop: FC<{ image: string; darken: number; blurPx: number }> = ({ image, darken, blurPx }) => {
   const { width, height, u } = useTheme();
-  const blur = blurPx * u;
-  // Blur fades the picture's own edges: draw it larger than the frame so they fall outside.
-  const pad = Math.ceil(blur * 3);
-  return (
-    <AbsoluteFill style={{ overflow: 'hidden', background: '#000' }}>
-      <Img
-        src={assetSrc(image)}
-        style={{ position: 'absolute', left: -pad, top: -pad, width: width + 2 * pad, height: height + 2 * pad, objectFit: 'cover', filter: blur > 0 ? `blur(${blur.toFixed(2)}px)` : undefined }}
-      />
-      {darken > 0 && <AbsoluteFill style={{ background: `rgba(0,0,0,${darken})` }} />}
-    </AbsoluteFill>
-  );
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { images, release } = useImages([image]);
+  useLayoutEffect(() => {
+    const img = images?.[0];
+    const ctx = canvas.current?.getContext('2d');
+    if (!img || !ctx) return;
+    const blur = blurPx * u;
+    const pad = Math.ceil(blur * 3);
+    const iw = img.naturalWidth || width;
+    const ih = img.naturalHeight || height;
+    const s = Math.max((width + 2 * pad) / iw, (height + 2 * pad) / ih);
+    ctx.clearRect(0, 0, width, height);
+    ctx.filter = blur > 0 ? `blur(${blur.toFixed(2)}px)` : 'none';
+    ctx.drawImage(img, (width - iw * s) / 2, (height - ih * s) / 2, iw * s, ih * s);
+    ctx.filter = 'none';
+    if (darken > 0) {
+      ctx.fillStyle = `rgba(0,0,0,${darken})`;
+      ctx.fillRect(0, 0, width, height);
+    }
+    release();
+  }, [images, release, width, height, u, blurPx, darken]);
+  return <canvas ref={canvas} width={width} height={height} style={{ position: 'absolute', left: 0, top: 0, width, height, background: '#000' }} />;
 };
 
 /** The figure's horizontal extent on the master canvas (arms and props included), for the free side's width. */
