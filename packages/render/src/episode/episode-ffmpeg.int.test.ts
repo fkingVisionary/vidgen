@@ -199,11 +199,12 @@ describe('episode assembly on ffmpeg', () => {
 
   it('samples frames of the master into a labelled contact sheet; a frame inside the black is black', async () => {
     const samples = sampleFrameTimes(timeline());
-    expect(samples.map((s) => s.frame)).toEqual([30, 60, 89, 90, 150, 209, 210, 240, 270]);
+    // Joins at frames 90 and 210, each sampled 15 frames (0.5 s) out on both sides.
+    expect(samples.map((s) => s.frame)).toEqual([30, 60, 75, 105, 150, 195, 225, 240, 270]);
     const frames = await extractFrames(first.master, samples, join(dir, 'frames'));
     const mean = async (file: string) => (await sharp(file).greyscale().stats()).channels[0]!.mean;
     expect(await mean(frames.find((f) => f.frame === 150)!.file)).toBeLessThan(25);
-    expect(await mean(frames.find((f) => f.frame === 89)!.file)).toBeGreaterThan(60);
+    expect(await mean(frames.find((f) => f.frame === 75)!.file)).toBeGreaterThan(60);
     expect((await sharp(frames[0]!.file).metadata()).width).toBe(640);
     const [sheet, ...rest] = await contactSheets(frames.map((f) => ({ image: f.file, label: frameLabel(f) })));
     expect(rest).toEqual([]);
@@ -215,17 +216,19 @@ describe('episode assembly on ffmpeg', () => {
     // A ramp: every frame a different flat grey (luma 16 + 3n), B-frames and one keyframe.
     const ramp = join(dir, 'ramp.mp4');
     execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', "nullsrc=s=64x36:r=30,geq=lum='16+3*N':cb=128:cr=128", '-frames:v', '60', '-c:v', 'libx264', '-crf', '4', '-pix_fmt', 'yuv420p', ramp]);
-    const samples = sampleFrameTimes([
+    const sampled = sampleFrameTimes([
       { segmentKey: 'A', role: 'INTRO', startMs: 0, durationMs: 1000 },
       { segmentKey: 'B', role: 'STORY', startMs: 1000, durationMs: 1000 },
     ]);
-    expect(samples.map((s) => [s.frame, s.kind])).toEqual([
+    expect(sampled.map((s) => [s.frame, s.kind])).toEqual([
       [10, 'third'],
+      [15, 'before-join'],
       [20, 'third'],
-      [29, 'before-join'],
-      [30, 'after-join'],
-      [45, 'interval'],
+      [45, 'after-join'],
     ]);
+    // The frames right at the join too (no longer sampled, but a seek there must still be exact).
+    const at = (frame: number, segmentKey: string) => ({ segmentKey, kind: 'interval' as const, frame, atMs: Math.round((frame * 1000) / 30), seekSec: +((frame - 0.5) / 30).toFixed(3) });
+    const samples = [...sampled.slice(0, 3), at(29, 'A'), at(30, 'B'), ...sampled.slice(3)];
     const pixels = async (file: string) => sharp(file).raw().toBuffer();
     /** Frame n by its index, decoding from the start: the reference. */
     const picked = async (n: number) => {
@@ -236,7 +239,8 @@ describe('episode assembly on ffmpeg', () => {
     const seeked = await extractFrames(ramp, samples, join(dir, 'ramp-frames'));
     for (const s of seeked) expect((await pixels(s.file)).equals(await picked(s.frame)), `frame ${s.frame}`).toBe(true);
     // Neighbouring frames differ, so the match is the frame and not its neighbour.
-    expect((await pixels(seeked[3]!.file)).equals(await picked(29))).toBe(false);
+    expect(seeked[4]!.frame).toBe(30);
+    expect((await pixels(seeked[4]!.file)).equals(await picked(29))).toBe(false);
   });
 
   it('a clip off the target stream is re-encoded to it', async () => {

@@ -97,6 +97,7 @@ export {
   extractFrames,
   FRAME_WIDTH,
   frameArgs,
+  JOIN_SAMPLE_OFFSET_MS,
   frameLabel,
   mmss,
   sampleFrameTimes,

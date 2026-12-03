@@ -14,6 +14,14 @@ import { type SegmentTiming, TARGET_STREAM } from './normalise.ts';
 export const FRAME_WIDTH = 640;
 /** One story frame about every this long. */
 export const STORY_SAMPLE_EVERY_MS = 20_000;
+/**
+ * How far from each join its two samples sit. Every join is a dip to black
+ * (§7.7: a story fades over 0.4 s, a connective part dips over 8 frames), so
+ * the frames right at a join are the darkest of all; half a second out the
+ * picture is back, and the sample after the cut is still inside the first
+ * GOP of its part (a short seek).
+ */
+export const JOIN_SAMPLE_OFFSET_MS = 500;
 
 export const CONTACT_SHEET = {
   columns: 3,
@@ -42,7 +50,9 @@ export interface FrameSample {
  * The frames to sample, in time order (one per frame index):
  * - two per connective segment, a third and two thirds of the way through;
  * - across each story, one about every 20 s (evenly spaced, at least one);
- * - the last frame before and the first frame after every join.
+ * - around every join, the frame half a second before it (in the earlier
+ *   part) and the one half a second after it (in the later part), each kept
+ *   inside its own part when the part is shorter than that.
  */
 export const sampleFrameTimes = (segments: readonly SegmentTiming[], fps: number = TARGET_STREAM.video.fps): FrameSample[] => {
   const toFrame = (ms: number) => Math.round((ms * fps) / 1000);
@@ -54,8 +64,9 @@ export const sampleFrameTimes = (segments: readonly SegmentTiming[], fps: number
     const first = toFrame(s.startMs);
     const frames = Math.max(1, toFrame(s.startMs + s.durationMs) - first);
     if (i > 0) {
-      pick(first - 1, segments[i - 1]!.segmentKey, 'before-join');
-      pick(first, s.segmentKey, 'after-join');
+      const before = segments[i - 1]!;
+      pick(Math.max(toFrame(before.startMs), toFrame(s.startMs - JOIN_SAMPLE_OFFSET_MS)), before.segmentKey, 'before-join');
+      pick(Math.min(first + frames - 1, toFrame(s.startMs + JOIN_SAMPLE_OFFSET_MS)), s.segmentKey, 'after-join');
     }
     if (s.role === 'STORY') {
       const count = Math.max(1, Math.round(s.durationMs / STORY_SAMPLE_EVERY_MS));

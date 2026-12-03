@@ -37,11 +37,33 @@ describe('frame sampling', () => {
     expect(s2.slice(1).map((t, i) => t - s2[i]!)).toEqual(Array.from({ length: 14 }, () => 20_000));
   });
 
-  it('the last frame before a join is the earlier part, the first after it the later one', () => {
+  it('samples each join half a second out on both sides, clear of the dip to black (§7.7), each side its own part', () => {
     const atJoin = samples.filter((s) => s.kind === 'before-join' || s.kind === 'after-join').slice(4, 6);
+    // The join S1 → T1 is at 417 s (frame 12 510): the samples are 15 frames before and after it.
     expect(atJoin).toEqual([
-      { segmentKey: 'S1', kind: 'before-join', frame: 12_509, atMs: 416_967, seekSec: 416.95 },
-      { segmentKey: 'T1', kind: 'after-join', frame: 12_510, atMs: 417_000, seekSec: 416.983 },
+      { segmentKey: 'S1', kind: 'before-join', frame: 12_495, atMs: 416_500, seekSec: 416.483 },
+      { segmentKey: 'T1', kind: 'after-join', frame: 12_525, atMs: 417_500, seekSec: 417.483 },
+    ]);
+    // Every join: a story fades out over 0.4 s and a connective part dips over 8 frames, so no sample is within 0.4 s of a join.
+    const joins = EPISODE.slice(1).map((s) => s.startMs);
+    for (const s of samples.filter((x) => x.kind === 'before-join' || x.kind === 'after-join')) {
+      expect(Math.min(...joins.map((j) => Math.abs(s.atMs - j)))).toBe(500);
+    }
+  });
+
+  it('keeps a join sample inside its own part when a part is shorter than half a second', () => {
+    const short = sampleFrameTimes([
+      { segmentKey: 'A', role: 'INTRO', startMs: 0, durationMs: 300 },
+      { segmentKey: 'B', role: 'TRANSITION', startMs: 300, durationMs: 300 },
+      { segmentKey: 'C', role: 'CONCLUSION', startMs: 600, durationMs: 3000 },
+    ]);
+    // A: frames 0–8, B: 9–17, C: 18–107. Half a second before a join is before A or B began: their first frames;
+    // half a second after the first join is past B's end: its last frame.
+    expect(short.filter((s) => s.kind !== 'third').map((s) => [s.segmentKey, s.kind, s.frame])).toEqual([
+      ['A', 'before-join', 0],
+      ['B', 'before-join', 9],
+      ['B', 'after-join', 17],
+      ['C', 'after-join', 33],
     ]);
   });
 
