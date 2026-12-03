@@ -10,11 +10,12 @@ export const MOUTHS = join(MASCOT, 'mouths');
 export const STATES = ['closed', 'half', 'open'];
 // The speaking expressions, in sheet order. `approved` is the state that IS the approved mouth
 // (byte for byte), so a frame at rest shows the approved art. Neutral is mouthless and never speaks:
-// a neutral beat with speech is spoken with the default face.
+// a neutral beat with speech is spoken with the default face. `round`: the shocked O has no corners;
+// its states share their widest points instead.
 export const SPEAKING = {
   default: { approved: 'open', source: 'mascot_front.svg' },
   excited: { approved: 'open', source: 'heads/head_excited.svg' },
-  shocked: { approved: 'open', source: 'heads/head_shocked.svg' },
+  shocked: { approved: 'open', source: 'heads/head_shocked.svg', round: true },
   thinking: { approved: 'closed', source: 'heads/head_thinking.svg' },
   investigating: { approved: 'closed', source: 'heads/head_investigating.svg' },
   skeptical: { approved: 'closed', source: 'heads/head_skeptical.svg' },
@@ -58,6 +59,19 @@ export function approvedMouth(expr) {
   const src = readSource(expr);
   const group = grab(grab(src, 'face'), 'mouth');
   return { group, clips: clipsFor(src, group) };
+}
+/**
+ * The two corners of a mouth: the start of its outline (the line, or the cavity) and the end of the
+ * outline's first segment. Every cornered mouth is drawn from its left corner along its top edge to its
+ * right corner. Null for an empty mouth.
+ */
+export function cornersOf(group) {
+  const d = (group.match(/ d="([^"]+)"/) || [])[1];
+  if (!d) return null;
+  const [, start, cmd, rest] = d.match(/^M ([-\d. ]+?) ([CL]) ([^CLZ]+)/);
+  const n = rest.split(/[ ,]+/).filter(Boolean).map(Number);
+  const end = cmd === 'C' ? n.slice(4, 6) : n.slice(0, 2);
+  return [start.split(' ').map(Number), end];
 }
 /** A mouth file's <g id="mouth"> and its clipPaths. */
 export function readMouth(expr, state, path = mouthPath(expr, state)) {
