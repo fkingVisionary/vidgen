@@ -260,14 +260,19 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
 /** The channel present: only what is missing, never a new guide version, the profile, the autonomy level or a person's voice choice. */
 async function complete(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions, files: readonly ReadFile[], master: ReadFile, channelId: string): Promise<SayWhatSeedResult> {
   const notes: string[] = [];
-  const registered = await channelBrandAssets(db, channelId);
-  const missing = files.filter((f) => !registered.has(f.file.role));
-  for (const f of files) {
-    const have = registered.get(f.file.role);
-    if (have && have.checksumSha256 !== f.sha256) notes.push(`${f.file.path} differs from its registered asset ${have.assetId} (${f.file.role}): left as registered`);
-  }
-  const uploaded = await upload(storage, missing);
+  const unregistered = await channelBrandAssets(db, channelId).then((r) => files.filter((f) => !r.has(f.file.role)));
+  const uploaded = await upload(storage, unregistered);
   return db.$transaction(async (tx) => {
+    // The channel's lock first (as every guide write takes it): a seed run at the same time waits, then finds this one's
+    // rows, so nothing is registered, made or imported twice.
+    await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+    const registered = await channelBrandAssets(tx, channelId);
+    for (const f of files) {
+      const have = registered.get(f.file.role);
+      if (have && have.checksumSha256 !== f.sha256) notes.push(`${f.file.path} differs from its registered asset ${have.assetId} (${f.file.role}): left as registered`);
+    }
+    // Only what was missing before the uploads and still is (a file registered meanwhile is left to its row).
+    const missing = unregistered.filter((f) => !registered.has(f.file.role));
     const visual = await ensureVisualPreset(tx, SAY_WHAT_VISUAL_PRESET, SAY_WHAT_SEED_ACTOR);
     const channel = await tx.channel.findUniqueOrThrow({ where: { id: channelId }, select: { id: true, slug: true, voiceProfileFamilyId: true } });
     const guide = await getEffectiveGuide(tx, channelId);

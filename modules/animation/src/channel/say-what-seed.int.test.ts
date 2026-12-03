@@ -200,6 +200,27 @@ describe('seedSayWhat again (every deploy)', () => {
     expect(await db.castCharacter.findUniqueOrThrow({ where: { channelId_key: { channelId: made.channelId, key: SAY_WHAT_PRESENTER.castKey } } })).toMatchObject({ styleGuideId: made.guideId, status: 'APPROVED' });
   });
 
+  it('two deploys at once on an empty database: one creates the channel, the other finds it; nothing is made twice', async () => {
+    const storage = new MockStorageProvider();
+    const [a, b] = await Promise.all([seedSayWhat(db, storage, { voice: VOICE }), seedSayWhat(db, storage, { voice: VOICE })]);
+    expect([a.created, b.created].sort()).toEqual([false, true]);
+    expect(b.channelId).toBe(a.channelId);
+    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: SAY_WHAT_BRAND_FILES.length, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
+  });
+
+  it("two deploys at once on a channel a person made: its brand files, its voice family and its presenter, each filled in once", async () => {
+    const made = await createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
+    const storage = new MockStorageProvider();
+    const runs = await Promise.all([seedSayWhat(db, storage, { voice: VOICE }), seedSayWhat(db, storage, { voice: VOICE })]);
+    // The one that took the channel's lock first fills everything in; the other finds it done.
+    expect(runs.map((r) => r.registered).sort((x, y) => x - y)).toEqual([0, SAY_WHAT_BRAND_FILES.length]);
+    expect(runs.filter((r) => r.voiceFamilyCreated)).toHaveLength(1);
+    expect(runs.filter((r) => r.presenterImported)).toHaveLength(1);
+    expect(runs[0]!.voiceFamilyId).toBe(runs[1]!.voiceFamilyId);
+    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: SAY_WHAT_BRAND_FILES.length, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
+    expect(await db.channel.findUniqueOrThrow({ where: { id: made.channelId } })).toMatchObject({ voiceProfileFamilyId: runs[0]!.voiceFamilyId });
+  });
+
   it('refuses loudly and leaves nothing half-written; a retry reuses what reached storage', async () => {
     // Storage lost half way: nothing in the database.
     const storage = new FailingStorage(10);
