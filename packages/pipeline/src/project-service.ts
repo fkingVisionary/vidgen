@@ -136,6 +136,8 @@ export class ProjectService {
           style: input.style ?? null,
           targetMinutesMin: input.targetMinutesMin,
           targetMinutesMax: input.targetMinutesMax,
+          // Without a target of its own, a project in a channel follows its pinned format's minutes.
+          targetMinutesExplicit: raw.targetMinutesMin !== undefined || raw.targetMinutesMax !== undefined,
           masterLanguage: input.masterLanguage,
           metadata: extra.metadata ?? {},
           // The master language version exists from day one: nothing assumes a single language.

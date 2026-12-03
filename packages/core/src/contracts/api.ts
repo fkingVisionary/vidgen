@@ -24,6 +24,9 @@ import { STORY_LIMITS } from '../story.ts';
 
 /** Request bodies accepted by the HTTP API. Validated server-side; reused by the dashboard for typing. */
 
+/** The target length of a project created without one, out of a channel (in a channel, it follows its pinned format's minutes). */
+export const DEFAULT_TARGET_MINUTES = { min: 10, max: 15 } as const;
+
 export const CreateProjectInput = z
   .object({
     title: z.string().trim().min(1).max(200),
@@ -32,8 +35,8 @@ export const CreateProjectInput = z
     description: z.string().trim().max(5000).optional(),
     category: z.string().trim().max(100).optional(),
     style: z.string().trim().max(200).optional(),
-    targetMinutesMin: z.number().int().min(1).max(180).default(10),
-    targetMinutesMax: z.number().int().min(1).max(180).default(15),
+    targetMinutesMin: z.number().int().min(1).max(180).default(DEFAULT_TARGET_MINUTES.min),
+    targetMinutesMax: z.number().int().min(1).max(180).default(DEFAULT_TARGET_MINUTES.max),
     masterLanguage: z.enum(LANGUAGE_CODES).default(DEFAULT_MASTER_LANGUAGE),
   })
   .refine((v) => v.targetMinutesMin <= v.targetMinutesMax, {
