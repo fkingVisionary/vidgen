@@ -1,4 +1,5 @@
 import {
+  QualityReport,
   ReorderScriptBlocksInput,
   RestoreScriptInput,
   ReviewScriptSectionInput,
@@ -77,8 +78,8 @@ async function editable(tx: Tx, scriptId: string): Promise<{ project: Project; s
   return { project, script };
 }
 
-/** Re-run the gate on a version as it now stands, and store the result with its totals. */
-export async function recheck(tx: Tx, scriptId: string, project: Project, scope: ScriptScope): Promise<{ passed: boolean }> {
+/** The gate on a version as it now stands, with the rules as they are now (no model calls). */
+async function gateOf(tx: Tx, scriptId: string, project: Project, scope: ScriptScope, note: string) {
   const row = await tx.script.findUniqueOrThrow({ where: { id: scriptId }, include: SCRIPT_INCLUDE });
   const { draft, content } = toDraft(row);
   const target = runtimeTarget(project);
@@ -86,10 +87,32 @@ export async function recheck(tx: Tx, scriptId: string, project: Project, scope:
   const baseId = content?.provenance.baseId ?? null;
   const previous = baseId && baseId !== scriptId ? ((await loadById(tx, baseId))?.draft ?? null) : null;
   const findings = checkScript(draft, scope, { target, factIssues: factIssuesOf(content), previous, kept: content?.provenance.changeLog?.kept ?? [] });
-  const blocks = allBlocks(draft);
-  const timing = scriptTiming(blocks, target);
-  const notes = ['Re-checked after the editor\'s change (rules only, no model calls)'];
-  const report = computeScriptReport({ findings, timing, content: content ?? { editor: null, factCheck: null }, notes, draft });
+  const timing = scriptTiming(allBlocks(draft), target);
+  const report = computeScriptReport({ findings, timing, content: content ?? { editor: null, factCheck: null }, notes: [note], draft });
+  return { row, draft, timing, report };
+}
+
+/**
+ * The script gate as the rules are now, on the version under review, before an approval decides: a version's report
+ * is stored when it is made (and after each edit), and a rule may have changed since — what an open critical fact
+ * issue blocks (KI-01), a fact check that never answered (KI-02). Re-checked (rules only, no model calls), and stored
+ * when a check's outcome differs from the stored report, so the approval (and the dashboard) go by today's rules.
+ */
+export async function recheckForApproval(tx: Tx, projectId: string): Promise<void> {
+  const project = await lockProject(tx, projectId);
+  const script = await tx.script.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, select: { id: true, storyId: true, qualityReport: true, qualityPassed: true } });
+  // No architecture (the placeholder pipeline): nothing of the script engine's to check.
+  if (!script?.storyId) return;
+  const { report } = await gateOf(tx, script.id, project, await scopeFor(tx, script.storyId), 'Re-checked at approval (rules only, no model calls): the rules as they are now');
+  const stored = QualityReport.safeParse(script.qualityReport);
+  const outcome = (r: QualityReport) => r.checks.map((c) => `${c.id}:${c.status}`).join(' ');
+  if (stored.success && script.qualityPassed === report.passed && outcome(stored.data) === outcome(report)) return;
+  await tx.script.update({ where: { id: script.id }, data: { qualityReport: report as unknown as Prisma.InputJsonValue, qualityPassed: report.passed } });
+}
+
+/** Re-run the gate on a version as it now stands, and store the result with its totals. */
+export async function recheck(tx: Tx, scriptId: string, project: Project, scope: ScriptScope): Promise<{ passed: boolean }> {
+  const { row, draft, timing, report } = await gateOf(tx, scriptId, project, scope, 'Re-checked after the editor\'s change (rules only, no model calls)');
   await tx.script.update({
     where: { id: scriptId },
     data: { qualityReport: report as unknown as Prisma.InputJsonValue, qualityPassed: report.passed, wordCount: timing.words, estimatedDurationSec: Math.round(timing.totalSec) },

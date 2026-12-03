@@ -79,6 +79,12 @@ export interface ProjectServiceOptions {
   onJobQueued?: (job: Job) => void | Promise<void>;
   /** Gate checks owned by a stage module (the VOICE gate's are the voice module's). */
   gateHooks?: Partial<Record<ApprovalGate, GateHook>>;
+  /**
+   * Re-checks the script version under review with the script engine's rules as they are now, storing its quality
+   * report when the outcome changed (the script module's `recheckForApproval`): run before a SCRIPT approval, which
+   * then decides on the report as it is now, not as it was stored when the version was made.
+   */
+  scriptRecheck?: (tx: Tx, projectId: string) => Promise<void>;
 }
 
 /** Who performed an action, recorded on events and approvals. */
@@ -107,6 +113,7 @@ export class ProjectService {
   private readonly jobMaxAttempts: number;
   private readonly onJobQueued: ProjectServiceOptions['onJobQueued'];
   private readonly gateHooks: NonNullable<ProjectServiceOptions['gateHooks']>;
+  private readonly scriptRecheck: ProjectServiceOptions['scriptRecheck'];
 
   constructor(opts: ProjectServiceOptions) {
     this.db = opts.db;
@@ -114,6 +121,7 @@ export class ProjectService {
     this.jobMaxAttempts = opts.jobMaxAttempts ?? 3;
     this.onJobQueued = opts.onJobQueued;
     this.gateHooks = opts.gateHooks ?? {};
+    this.scriptRecheck = opts.scriptRecheck;
   }
 
   // ── Commands ──────────────────────────────────────────────────────────────
@@ -203,6 +211,9 @@ export class ProjectService {
   }
 
   async recordApproval(projectId: string, input: ApprovalInput, actor: Actor): Promise<{ approval: Approval; project: Project }> {
+    // The script gate is the rules as they are now: the version under review is re-checked (and a changed report stored,
+    // in its own transaction, so a refusal still shows why) before the approval decides on it.
+    if (input.gate === 'SCRIPT' && input.decision === 'APPROVED' && this.scriptRecheck) await this.db.$transaction((tx) => this.scriptRecheck!(tx, projectId));
     return this.db.$transaction(async (tx) => {
       let project = await this.lockProject(tx, projectId);
       const complete = await this.phaseJobsComplete(tx, project);

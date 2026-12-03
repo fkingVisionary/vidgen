@@ -5,7 +5,7 @@ import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createM
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
 import { createResearchStage, type ResearchConfig } from '@docengine/research';
-import { ScriptEditing, createScriptStage, parseNarrationModes, parseScriptModels, type ScriptConfig } from '@docengine/script';
+import { ScriptEditing, createScriptStage, parseNarrationModes, parseScriptModels, recheckForApproval, type ScriptConfig } from '@docengine/script';
 import { createStoryAnglesStage, createStoryArchitectureStage, createStoryMiningStage, type StoryConfig } from '@docengine/story';
 import { StoryboardService, createStoryboardStage, parseStoryboardModels, storyboardGate, type StoryboardConfig } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate, type VoiceStageConfig } from '@docengine/voice';
@@ -168,6 +168,7 @@ export function createContainer(
     jobMaxAttempts: env.JOB_MAX_ATTEMPTS,
     onJobQueued: (job) => queue.notify(job),
     gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog: visualCatalog }) },
+    scriptRecheck: recheckForApproval,
   });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: env.VOICE_CONFIRM_CHARACTERS, maxCharacters: env.VOICE_MAX_CHARACTERS } });
   // Real stages replace MOCK placeholders when the providers they need are real.

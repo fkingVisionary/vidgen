@@ -5,7 +5,7 @@ import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine
 import { seedFakeDossier } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { ScriptEditing } from './editing.ts';
+import { ScriptEditing, recheckForApproval } from './editing.ts';
 import { createScriptStage } from './stage.ts';
 import { loadVersion } from './store.ts';
 import { FakeScriptAI } from './testing.ts';
@@ -19,10 +19,10 @@ import { FakeScriptAI } from './testing.ts';
 
 const db = useTestDatabase();
 
-function setup() {
+function setup(opts: { recheckAtApproval?: boolean } = {}) {
   const ai = new FakeScriptAI();
   const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
-  const projects = new ProjectService({ db });
+  const projects = new ProjectService({ db, ...(opts.recheckAtApproval ? { scriptRecheck: recheckForApproval } : {}) });
   const runner = new JobRunner({
     db,
     queue: new PostgresJobQueue(db),
@@ -102,6 +102,46 @@ describe('a critical fact issue is settled by the narration, then a new fact che
     expect(v2.row.qualityPassed).toBe(true);
     await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
     expect((await db.script.findMany({ where: { projectId }, orderBy: { version: 'asc' } })).map((x) => `v${x.version} ${x.status}`)).toEqual(['v1 SUPERSEDED', 'v2 APPROVED']);
+  });
+});
+
+describe('the script gate at approval: the rules as they are now, not the report stored when the version was made', () => {
+  it('a version stored as passing under older rules is refused, and its report shows why', async () => {
+    const s = setup({ recheckAtApproval: true });
+    const projectId = await scripted(s);
+    const v1 = await version(projectId, 1);
+    expect(v1.row.qualityPassed).toBe(true);
+    // A version made before KI-02: its fact checker never answered, and its report passed all the same.
+    await db.script.update({ where: { id: v1.row.id }, data: { content: { ...(v1.row.content as object), factCheck: null } } });
+    await expect(s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor')).rejects.toThrow(/Script v1 has blocking quality findings \(The fact checker reviewed this version\)/);
+    const after = await version(projectId, 1);
+    expect(after.row.status).toBe('IN_REVIEW');
+    expect(after.row.qualityPassed).toBe(false);
+    const report = QualityReport.parse(after.row.qualityReport);
+    expect(report.checks.find((c) => c.id === 'fact_checked')?.status).toBe('FAIL');
+    expect(report.normalizations).toEqual(['Re-checked at approval (rules only, no model calls): the rules as they are now']);
+  });
+
+  it('a current report is approved as it stands, and kept; a refusal the rules no longer make is lifted', async () => {
+    const s = setup({ recheckAtApproval: true });
+    const projectId = await scripted(s);
+    const v1 = await version(projectId, 1);
+    const stored = QualityReport.parse(v1.row.qualityReport);
+    // Stored as refused, though nothing in the version fails the rules as they are now.
+    await db.script.update({ where: { id: v1.row.id }, data: { qualityPassed: false } });
+    await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
+    const after = await version(projectId, 1);
+    expect(after.row.status).toBe('APPROVED');
+    expect(after.row.qualityPassed).toBe(true);
+    expect(QualityReport.parse(after.row.qualityReport).checks.map((c) => [c.id, c.status])).toEqual(stored.checks.map((c) => [c.id, c.status]));
+  });
+
+  it('a report whose outcome is unchanged is not rewritten', async () => {
+    const s = setup({ recheckAtApproval: true });
+    const projectId = await scripted(s);
+    const before = (await version(projectId, 1)).row.qualityReport;
+    await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
+    expect((await version(projectId, 1)).row.qualityReport).toEqual(before);
   });
 });
 
