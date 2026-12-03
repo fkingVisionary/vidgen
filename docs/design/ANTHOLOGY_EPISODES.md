@@ -204,7 +204,7 @@ Today's code refuses this path in four places. A2 changes exactly these:
 
    The frame script therefore stores each part as a Scene whose `sequenceNumber` runs 1…N in playback order (`COLD_OPEN` = 1, `INTRO` = 2, `T1` = 3, …, `CONCLUSION` = N). Its `sceneKey` is the segment key, and its blocks are keyed `<sequenceNumber>.<n>`. The mapping is kept in `Script.content.episode.parts = [{seq, key}]`. Revision, send-back and the digest then work unchanged, and the frame rubric asks the Judge to name fixes by section number.
 
-In addition, `createProject` (`:119`) takes `extra.kind`, `extra.episodeId`, `channelId`, `channelGuideId` and `format` at insert, plus an optional `tx`. That avoids the nested `$transaction` (`:125`). At `VOICE_COMPLETE`, the Autopilot nudges the Director for frame projects instead of calling `startStoryboard`.
+In addition, `createProject` (`:119`) takes `extra.kind`, `extra.episodeId`, `channelId`, `channelGuideId` and `format` at insert, plus an optional `tx`. That avoids the nested `$transaction` (`:125`). A frame project is inserted without `episodeId`, because the episode and its frame point at each other and neither key is deferrable: in one transaction, the frame (`episode_id` null), then the episode, then the frame's `episode_id` (§3.1). A story project is inserted with its `episodeId`, because its episode already exists (§6.1). At `VOICE_COMPLETE`, the Autopilot nudges the Director for frame projects instead of calling `startStoryboard`.
 
 ### 1.7 Triggers
 
@@ -834,9 +834,10 @@ The e2e test (§12.4) asserts that the anthology channel receives no `ChannelIde
 
 **Trigger.** `ensurePitched(channelId)` pitches when the channel has no episode in `PITCHING` or `PITCHED`, and does nothing otherwise. The partial unique index `episodes_one_open_pitch` (§2.1) makes "one open pitch per channel" hold even when two processes race: the losing insert fails with a unique violation and is ignored. If the guide's `production.episodeCapUsd` is null, nothing is pitched and the channel shows "set the episode budget" (§13.1). The owner can also pitch with `POST /api/channels/:ref/episodes/pitch`, which follows the same rules.
 
-**`EpisodeService.pitch(channelId, actor)`** runs one transaction:
-- an `Episode(PITCHING)` pinned to the channel's newest guide version, with `settings` (format, commissioning profile, research preset, expected costs) and both caps snapshotted (§11.1);
-- the frame `Project` through `ProjectService.createProject(…, {kind: 'EPISODE_FRAME', episodeId, channelId, channelGuideId, format: 'ANTHOLOGY'}, tx)`, with its `LanguageVersion('en')` and title `'Episode (pitching)'`.
+**`EpisodeService.pitch(channelId, actor)`** runs one transaction, in three steps. `episodes.frame_project_id` and `projects.episode_id` point at each other and neither key is deferrable, so the frame cannot be inserted with its `episodeId` set:
+1. the frame `Project` through `ProjectService.createProject(…, {kind: 'EPISODE_FRAME', channelId, channelGuideId, format: 'ANTHOLOGY'}, tx)`, with `episode_id` null, its `LanguageVersion('en')` and title `'Episode (pitching)'`;
+2. the `Episode(PITCHING)` with `frame_project_id` set to that project, pinned to the channel's newest guide version, with `settings` (format, commissioning profile, research preset, expected costs) and both caps snapshotted (§11.1);
+3. the frame project's `episode_id` set to the episode.
 
 The `EPISODE_PITCH {episodeId, mode: 'INITIAL', want: 8}` job is then ensured by the Director's next advance (an episode in `PITCHING` with no EPISODE_PITCH job QUEUED, RUNNING or SUCCEEDED), so no job insert needs the transaction.
 
@@ -1220,7 +1221,7 @@ The machinery is the same; only the episode's numbers change. Nothing here is a 
 
 ### 6.1 The story project
 
-When the Director commissions a candidate, it creates the story project in one transaction through `ProjectService.createProject(raw, actor, extra, tx)`. `extra` is `{kind: 'EPISODE_STORY', episodeId, channelId, channelGuideId: episode.channelGuideId, format: 'ANTHOLOGY'}`, and the same transaction sets `episode_candidates.project_id`:
+When the Director commissions a candidate, it creates the story project in one transaction through `ProjectService.createProject(raw, actor, extra, tx)`. `extra` is `{kind: 'EPISODE_STORY', episodeId, channelId, channelGuideId: episode.channelGuideId, format: 'ANTHOLOGY'}`, and the same transaction sets `episode_candidates.project_id`. The episode exists by then, so the story project is inserted with its `episode_id` set. Only the frame project needs the three-step insert of §3.1: the frame with `episode_id` null, then the episode, then the frame's `episode_id`.
 
 - `title = candidate.title`, `topic = premise`, `description = hook`.
 - `target_minutes_min = floor(minutesEach.min)`, `target_minutes_max = ceil(minutesEach.max)` (§2.4).
