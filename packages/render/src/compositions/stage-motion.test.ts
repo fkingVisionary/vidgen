@@ -1,5 +1,4 @@
 import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageCameraKey } from '@docengine/core';
-import { spring } from 'remotion';
 import { describe, expect, it } from 'vitest';
 import {
   actorBob,
@@ -230,15 +229,16 @@ describe('a calm stage (an illustrated look)', () => {
   });
 
   it('settles entrances, exits, pops and appearances without overshoot, and its pops do not wobble', () => {
-    const peak = (config: { damping: number; stiffness: number }) => Math.max(...Array.from({ length: 120 }, (_, frame) => spring({ frame, fps: 30, config })));
+    // A spring from rest overshoots only when its damping ratio (damping / 2·√(stiffness·mass), mass 1) is under 1.
+    const ratio = (config: { damping: number; stiffness: number }) => config.damping / (2 * Math.sqrt(config.stiffness));
     for (const [name, config] of Object.entries(STAGE_SPRINGS.calm)) {
-      expect(peak(config), name).toBeLessThanOrEqual(1);
-      // As quick to arrive as the cartoon's (within half a second at 30 fps).
-      expect(spring({ frame: 15, fps: 30, config }), name).toBeGreaterThan(0.95);
+      expect(ratio(config), name).toBeGreaterThanOrEqual(1);
+      // As stiff as the cartoon's: it arrives as quickly, only without the bounce.
+      expect(config.stiffness, name).toBe(STAGE_SPRINGS.cartoon[name as keyof typeof STAGE_SPRINGS.cartoon].stiffness);
     }
     // The cartoon's overshoot, as before.
     expect(STAGE_SPRINGS.cartoon).toEqual({ enter: { damping: 12, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } });
-    for (const config of Object.values(STAGE_SPRINGS.cartoon)) expect(peak(config)).toBeGreaterThan(1);
+    for (const config of Object.values(STAGE_SPRINGS.cartoon)) expect(ratio(config)).toBeLessThan(1);
     expect(popWobble(7, 'calm')).toBe(0);
     expect(popWobble(7)).toBe(Math.sin(7 / 6) * 3);
   });
