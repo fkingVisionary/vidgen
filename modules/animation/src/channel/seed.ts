@@ -64,3 +64,6 @@ export async function seedAnimationLibrary(db: Database, storage?: StorageProvid
   await setStyleAnchors(db, channelId, { character, set }, 'seed');
   return { channelId, created, anchorsSet: true };
 }
+
+// Say What? (Stage 3): seeded after History & Economics by the same deploy step.
+export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeedResult, type SeedSayWhatOptions } from './say-what-seed.ts';

@@ -18,7 +18,8 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  *   (the canonical profile adds the two cel shades, which are for cel shading
  *   only).
  */
-const canonical = structuredClone(SAY_WHAT_PROFILE);
+// A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
+const canonical = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
 const { burnInCaptions: _burnInCaptions, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
