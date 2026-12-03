@@ -29,6 +29,10 @@ import {
   runtimeTarget,
   selectionProblem,
   structuralDurationSec,
+  STORY_LIMITS,
+  STORY_LIMIT_FLOORS,
+  packSelectionLimits,
+  storyLimitsFor,
   type StoryEvidenceClaim,
 } from './story.ts';
 
@@ -94,6 +98,14 @@ describe('selection and runtime', () => {
     expect(selectionProblem(5)).toBeNull();
     expect(selectionProblem(10)).toBeNull();
     expect(selectionProblem(11)).toMatch(/at most 10/);
+  });
+
+  it("checks a selection against the limits it is given (a shorter production's pack)", () => {
+    const limits = { min: 2, max: 5 };
+    expect(selectionProblem(1, limits)).toBe('Select at least 2 story units (1 selected)');
+    expect(selectionProblem(2, limits)).toBeNull();
+    expect(selectionProblem(5, limits)).toBeNull();
+    expect(selectionProblem(6, limits)).toBe('Select at most 5 story units (6 selected)');
   });
 
   it('targets the middle of the project range, tolerates 20% outside it, never under 8 minutes for a long video', () => {
@@ -205,5 +217,39 @@ describe('Story Engine 2.0 scoring', () => {
     expect(isArchitectureV2(content)).toBe(false);
     // Engine-1 pack content has no SE2 selection fields: defaults fill them.
     expect(StoryPackContent.parse({ selection: { candidateKeys: ['S01'], workingPremise: 'w', rationale: 'r', alternates: [] }, removed: [], carriedOver: [], editorNotes: null }).selection).toMatchObject({ centralQuestion: '', narrativeMode: null, povStrategy: null });
+  });
+});
+
+describe('story limits for the production\'s minutes', () => {
+  it('a production of 15 minutes or more (History & Economics, every project in no channel) keeps STORY_LIMITS, the same object', () => {
+    expect(storyLimitsFor({ max: 15 })).toBe(STORY_LIMITS);
+    expect(storyLimitsFor({ max: 20 })).toBe(STORY_LIMITS);
+    const base = { candidates: { fail: 9, min: 13, max: 26 }, selection: { min: 4, max: 8 } };
+    expect(storyLimitsFor({ max: 15 }, base)).toBe(base);
+  });
+
+  it('a 4–7 minute story is mined for 7–14 candidates and told from 2–5 units', () => {
+    expect(storyLimitsFor({ max: 7 })).toEqual({ candidates: { fail: 5, min: 7, max: 14 }, selection: { min: 2, max: 5 } });
+    // A 10-minute production: two thirds of the full sizes.
+    expect(storyLimitsFor({ max: 10 })).toEqual({ candidates: { fail: 7, min: 10, max: 20 }, selection: { min: 3, max: 7 } });
+  });
+
+  it('never goes below the floors, never above the base, and stays a usable range', () => {
+    expect(storyLimitsFor({ max: 1 })).toEqual(STORY_LIMIT_FLOORS);
+    for (let max = 1; max <= 30; max++) {
+      const l = storyLimitsFor({ max });
+      expect(l.candidates.fail).toBeLessThanOrEqual(l.candidates.min);
+      expect(l.candidates.min).toBeLessThanOrEqual(l.candidates.max);
+      expect(l.selection.min).toBeLessThanOrEqual(l.selection.max);
+      expect(l.selection.max).toBeLessThanOrEqual(STORY_LIMITS.selection.max);
+      expect(l.candidates.max).toBeLessThanOrEqual(STORY_LIMITS.candidates.max);
+    }
+  });
+
+  it("reads back the selection limits a pack recorded; a pack without them, or an unreadable record, has STORY_LIMITS'", () => {
+    expect(packSelectionLimits({ limits: { selection: { min: 2, max: 5 }, candidates: {} } })).toEqual({ min: 2, max: 5 });
+    for (const stats of [null, undefined, {}, { limits: null }, { limits: { selection: { min: 0, max: 5 } } }, { limits: { selection: { min: 6, max: 5 } } }, { limits: { selection: { min: '2', max: 5 } } }]) {
+      expect(packSelectionLimits(stats)).toEqual(STORY_LIMITS.selection);
+    }
   });
 });

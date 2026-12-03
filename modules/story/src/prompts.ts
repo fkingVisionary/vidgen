@@ -1,9 +1,15 @@
-import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, NARRATIVE_MODES, STORY_LIMITS, type RuntimeTarget } from '@docengine/core';
+import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type RuntimeTarget } from '@docengine/core';
 
 /** Bump when a prompt changes meaningfully (recorded in pack/architecture stats; invalidates saved progress). */
 export const PROMPT_VERSION = 'story-2.1-2026-10-04.1';
 
 const minutes = (sec: number) => Math.round(sec / 60);
+
+/**
+ * The kind of film the story team is told it makes: the channel profile's narrative.framing. The default profile's
+ * (History & Economics, every project in no channel) gives every prompt exactly as it always was.
+ */
+export const DEFAULT_STORY_FRAMING = HISTORY_ECONOMICS_PROFILE.narrative.framing;
 
 /*
  * Every example in these prompts is an invented illustration of FORM, not a
@@ -44,8 +50,8 @@ const MINING_RULES = `EVIDENCE RULES — a candidate that breaks one is discarde
 7. The cold open may place the viewer in a scene in the second person ("you"): that is a RECONSTRUCTION (or FICTION), never DOCUMENTED, and it may not add facts the evidence lacks. Do not invent named characters here; fictional companions are decided later, in the architecture.
 8. No duplicates: two candidates must not tell the same events from the same claims.`;
 
-export function miningSystemPrompt(): string {
-  return `You are the story producer of a premium historical documentary series. Find STORIES in an approved research dossier — not interesting facts, and not topics.
+export function miningSystemPrompt(framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the story producer of a premium ${framing} series. Find STORIES in an approved research dossier — not interesting facts, and not topics.
 
 ${PHILOSOPHY}
 
@@ -128,8 +134,8 @@ export function miningUserPrompt(p: MiningPromptInput): string {
   return parts.join('\n');
 }
 
-export function criticSystemPrompt(): string {
-  return `You are the senior editor of a premium historical documentary series reviewing story candidates mined from an approved research dossier. For each candidate do two things.
+export function criticSystemPrompt(framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the senior editor of a premium ${framing} series reviewing story candidates mined from an approved research dossier. For each candidate do two things.
 
 1. CHECK SUPPORT. Compare every statement in the candidate (hook, characters, human stakes, arc, reveal, cold open, myth thread) with the evidence of the claims it cites, shown under it. Mark:
 - SUPPORTED: everything is backed by the cited evidence.
@@ -156,8 +162,8 @@ HISTORICAL VALUE:
 Be discriminating: use the whole scale; few candidates deserve 9 or 10 on anything. A historically important event with no human story should score low on story value — that is the point of scoring them separately. Assess every candidate exactly once, by its id.`;
 }
 
-export function selectionSystemPrompt(target: RuntimeTarget): string {
-  const { min, max } = STORY_LIMITS.selection;
+export function selectionSystemPrompt(target: RuntimeTarget, limits: { min: number; max: number } = STORY_LIMITS.selection): string {
+  const { min, max } = limits;
   return `You are the series producer choosing which story units become one documentary of about ${minutes(target.targetSec)} minutes (${minutes(target.minSec)}–${minutes(target.maxSec)}). From the ranked candidates, select between ${min} and ${max} primary units that together make the strongest film.
 
 Choose for the whole, not the parts:
@@ -207,8 +213,8 @@ const CONTINUITY_GUIDE = `CONTINUITY — the documentary is ONE story, not a ser
 - timeJump: NONE when time runs on; FORWARD, FLASHBACK or PARALLEL when the sequence jumps.
 - Every sequence but the last ends with a transition into the next.`;
 
-export function architectSystemPrompt(target: RuntimeTarget): string {
-  return `You are the story architect of a premium historical documentary series. Turn the editor's selected story units into the blueprint of ONE cinematic documentary. Do NOT write the script or any narration: describe what happens dramatically. The script stage will turn it into prose.
+export function architectSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the story architect of a premium ${framing} series. Turn the editor's selected story units into the blueprint of ONE cinematic documentary. Do NOT write the script or any narration: describe what happens dramatically. The script stage will turn it into prose.
 
 ${PHILOSOPHY}
 
@@ -252,14 +258,14 @@ const REVISION_GUIDE = `THIS IS A REVISION. The editor has reviewed the architec
 - Return the FULL revised architecture, and changeLog: a short summary, every change that matters (area, what changed, why — tied to the brief), and what you deliberately kept.`;
 
 /** The architect's system prompt for a revision of an existing architecture. */
-export function architectRevisionSystemPrompt(target: RuntimeTarget): string {
-  return `${architectSystemPrompt(target)}
+export function architectRevisionSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `${architectSystemPrompt(target, framing)}
 
 ${REVISION_GUIDE}`;
 }
 
-export function storyEditorSystemPrompt(target: RuntimeTarget): string {
-  return `You are the story editor (showrunner) of a premium historical documentary series. A story architecture has been drafted and checked against the evidence. Your job: make it a better STORY without breaking a single evidence rule. When the editor's brief for a revision is shown, judge above all whether the architecture now answers it.
+export function storyEditorSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the story editor (showrunner) of a premium ${framing} series. A story architecture has been drafted and checked against the evidence. Your job: make it a better STORY without breaking a single evidence rule. When the editor's brief for a revision is shown, judge above all whether the architecture now answers it.
 
 ${PHILOSOPHY}
 
@@ -291,8 +297,8 @@ ${ARCHITECTURE_EVIDENCE}
 ${CONTINUITY_GUIDE}`;
 }
 
-export function reviewSystemPrompt(target: RuntimeTarget): string {
-  return `You are the fact-checking editor of a premium historical documentary series. Review a story architecture against the evidence shown and the automated findings before it goes to the human editor, then fix what can be fixed. Creative freedom applies to presentation, never to historical truth: your word is final on the facts. When it is a revision made from the editor's brief, the brief never licenses new facts: a restructured story must still rest on the units' evidence.
+export function reviewSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the fact-checking editor of a premium ${framing} series. Review a story architecture against the evidence shown and the automated findings before it goes to the human editor, then fix what can be fixed. Creative freedom applies to presentation, never to historical truth: your word is final on the facts. When it is a revision made from the editor's brief, the brief never licenses new facts: a restructured story must still rest on the units' evidence.
 
 Look for:
 - story material that does not come from the selected units' own claims (other claims may only be labelled background);
@@ -319,9 +325,9 @@ ${CONTINUITY_GUIDE}`;
 
 // ── Content opportunities ────────────────────────────────────────────────────
 
-export function opportunitiesSystemPrompt(target: RuntimeTarget): string {
+export function opportunitiesSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
   const s = CONTENT_LIMITS.short;
-  return `You are the content strategist of a premium historical documentary series. A story architecture for a ${minutes(target.minSec)}–${minutes(target.maxSec)} minute documentary has passed its evidence checks. Identify the CONTENT OPPORTUNITIES inside it: independent stories that could stand on their own.
+  return `You are the content strategist of a premium ${framing} series. A story architecture for a ${minutes(target.minSec)}–${minutes(target.maxSec)} minute documentary has passed its evidence checks. Identify the CONTENT OPPORTUNITIES inside it: independent stories that could stand on their own.
 
 Classify each:
 - SHORT: a vertical short-form piece (${s.minSec}–${s.maxSec} seconds) built around one hook and one payoff;
@@ -343,8 +349,8 @@ Score each 0–10: hookScore, payoffScore, standaloneScore, visualScore, emotion
 
 // ── Alternative angles ───────────────────────────────────────────────────────
 
-export function anglesSystemPrompt(target: RuntimeTarget, count: number): string {
-  return `You are the series producer of a premium historical documentary series. Before the editor commits to one story architecture, propose ${count} MATERIALLY DIFFERENT narrative approaches to the same curated story units, for a documentary of ${minutes(target.minSec)}–${minutes(target.maxSec)} minutes.
+export function anglesSystemPrompt(target: RuntimeTarget, count: number, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `You are the series producer of a premium ${framing} series. Before the editor commits to one story architecture, propose ${count} MATERIALLY DIFFERENT narrative approaches to the same curated story units, for a documentary of ${minutes(target.minSec)}–${minutes(target.maxSec)} minutes.
 
 ${PHILOSOPHY}
 

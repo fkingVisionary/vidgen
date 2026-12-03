@@ -1,0 +1,118 @@
+import { STORY_LIMITS, historyEconomicsGuide, type JobType } from '@docengine/core';
+import { pinProjectGuide } from '@docengine/channel';
+import type { Prisma } from '@docengine/database';
+import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
+import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
+import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { createStoryAnglesStage } from './angles-stage.ts';
+import { createStoryArchitectureStage } from './architecture-stage.ts';
+import { createStoryMiningStage } from './mining-stage.ts';
+import { FakeStoryAI, seedFakeDossier } from './testing.ts';
+
+/**
+ * The story stages and the project's channel: a production's pack and
+ * selection sizes scale with its minutes and are recorded on the pack (every
+ * later check of its selection reads them back), and the prompts name the
+ * channel's kind of film. A project in no channel is mined exactly as before.
+ */
+
+const db = useTestDatabase();
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+
+function setup() {
+  const ai = new FakeStoryAI();
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
+  const projects = new ProjectService({ db });
+  const runner = new JobRunner({
+    db,
+    queue: new PostgresJobQueue(db),
+    projects,
+    providers,
+    handlers: { ...createMockStageHandlers(), STORY_MINING: createStoryMiningStage(), STORY_ARCHITECTURE: createStoryArchitectureStage(), STORY_ANGLES: createStoryAnglesStage() },
+    retryBaseDelayMs: 0,
+  });
+  return { ai, projects, runner };
+}
+type Setup = ReturnType<typeof setup>;
+
+async function researched(s: Setup, sayWhat: boolean) {
+  const p = await s.projects.createProject(tulipInput, 'test');
+  if (sayWhat) {
+    const ch = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?' } });
+    await db.channelStyleGuide.create({ data: { channelId: ch.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'CURIOSITY_DOCUMENTARY', profile: json(SAY_WHAT_PROFILE_V1) } });
+    await db.project.update({ where: { id: p.id }, data: { channelId: ch.id } });
+    await pinProjectGuide(db, p.id);
+  }
+  await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
+  await seedFakeDossier(db, p.id);
+  return p.id;
+}
+
+async function run(s: Setup, projectId: string, type: JobType) {
+  const job = await s.projects.enqueueJob(projectId, { type }, 'test');
+  await s.runner.drain();
+  return db.job.findUniqueOrThrow({ where: { id: job.id } });
+}
+
+const latestPack = (projectId: string) => db.storyPack.findFirstOrThrow({ where: { projectId }, orderBy: { version: 'desc' }, include: { candidates: { orderBy: { rank: 'asc' } } } });
+
+async function selectFirst(projectId: string, n: number) {
+  const pack = await latestPack(projectId);
+  await db.storyCandidate.updateMany({ where: { packId: pack.id }, data: { selected: false } });
+  await db.storyCandidate.updateMany({ where: { id: { in: pack.candidates.slice(0, n).map((c) => c.id) } }, data: { selected: true } });
+}
+
+describe("story mining and the project's channel", () => {
+  it('a project in no channel: the full limits recorded on the pack, the default framing, the selection of 5–10', async () => {
+    const s = setup();
+    const projectId = await researched(s, false);
+    expect((await run(s, projectId, 'STORY_MINING')).status).toBe('SUCCEEDED');
+    const pack = await latestPack(projectId);
+    expect(pack.stats).toMatchObject({ limits: STORY_LIMITS, minutes: { min: 8, max: 15 } });
+    expect(s.ai.prompts['story.mine']![0]).toContain('Propose 24 story candidates');
+    expect(s.ai.systems['story.mine']![0]).toMatch(/^You are the story producer of a premium historical documentary series\./);
+    expect(s.ai.systems['story.critic']![0]).toMatch(/^You are the senior editor of a premium historical documentary series /);
+    expect(s.ai.systems['story.select']![0]).toContain('select between 5 and 10 primary units');
+    // The fake proposes seven units: within 5–10, all kept.
+    expect(pack.candidates.filter((c) => c.aiSelected)).toHaveLength(7);
+  });
+
+  it('a Say What? story of 4–7 minutes: a smaller pack and selection recorded on the pack and read back by the architecture; its framing in the prompts', async () => {
+    const s = setup();
+    const projectId = await researched(s, true);
+    expect((await run(s, projectId, 'STORY_MINING')).status).toBe('SUCCEEDED');
+    const pack = await latestPack(projectId);
+    expect(pack.stats).toMatchObject({ limits: { candidates: { fail: 5, min: 7, max: 14 }, selection: { min: 2, max: 5 } }, minutes: { min: 4, max: 7 } });
+    expect(pack.candidates.length).toBeLessThanOrEqual(14);
+    expect(s.ai.prompts['story.mine']![0]).toContain('Propose 11 story candidates');
+    expect(s.ai.systems['story.mine']![0]).toMatch(/^You are the story producer of a premium illustrated true-story documentary series\./);
+    expect(s.ai.systems['story.critic']![0]).toMatch(/^You are the senior editor of a premium illustrated true-story documentary series /);
+    expect(s.ai.systems['story.select']![0]).toContain('select between 2 and 5 primary units');
+    for (const system of Object.values(s.ai.systems).flat()) expect(system).not.toContain('historical documentary series');
+    // The fake proposes seven units: cut to the story's five.
+    expect(pack.candidates.filter((c) => c.aiSelected)).toHaveLength(5);
+
+    // Six units are too many for this pack; the architecture refuses them by the pack's own rules.
+    await selectFirst(projectId, 6);
+    const tooMany = await run(s, projectId, 'STORY_ARCHITECTURE');
+    expect(tooMany.status).toBe('FAILED');
+    expect(tooMany.error).toMatch(/Cannot build the architecture: Select at most 5 story units \(6 selected\)/);
+  });
+
+  it('three units are enough for a Say What? story (fewer than the five a long film needs)', async () => {
+    const s = setup();
+    const projectId = await researched(s, true);
+    expect((await run(s, projectId, 'STORY_MINING')).status).toBe('SUCCEEDED');
+    await selectFirst(projectId, 3);
+    // Three sequences of 110 seconds: inside the story's 4–7 minutes (the target follows its format).
+    s.ai.architectOptions = { secondsPerSequence: 110 };
+    const job = await run(s, projectId, 'STORY_ARCHITECTURE');
+    expect(job.error ?? '').toBe('');
+    expect(job.status).toBe('SUCCEEDED');
+    expect(s.ai.systems['story.architect']![0]).toMatch(/^You are the story architect of a premium illustrated true-story documentary series\./);
+    expect(s.ai.systems['story.storyEditor']?.[0] ?? '').not.toContain('historical documentary series');
+  });
+});

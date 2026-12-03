@@ -1,5 +1,5 @@
 import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
-import { projectScriptStyle } from './style.ts';
+import { projectStoryChannel } from './style.ts';
 import {
   AnyStoryArchitectureContent,
   CANDIDATE_PRIORITIES,
@@ -18,6 +18,7 @@ import {
   StoryJobInput,
   isArchitectureV2,
   runtimeTarget,
+  packSelectionLimits,
   selectionProblem,
   type AngleOrigin,
   type ArchitectureProvenance,
@@ -38,7 +39,15 @@ import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
 import { diffArchitectures, unaddressedAspects } from './diff.ts';
 import { buildOpportunities, type BuiltOpportunity, type RemovedOpportunity } from './opportunities.ts';
-import { PROMPT_VERSION, architectRevisionSystemPrompt, architectSystemPrompt, opportunitiesSystemPrompt, reviewSystemPrompt, storyEditorSystemPrompt } from './prompts.ts';
+import {
+  DEFAULT_STORY_FRAMING,
+  PROMPT_VERSION,
+  architectRevisionSystemPrompt,
+  architectSystemPrompt,
+  opportunitiesSystemPrompt,
+  reviewSystemPrompt,
+  storyEditorSystemPrompt,
+} from './prompts.ts';
 import { computeArchitectureReport, fmtMinutes, type StoryEditorVerdict } from './quality.ts';
 import { orderedKeys } from './rules.ts';
 import { ArchitectOutput, ArchitectRevisionOutput, ArchitectureReviewOutput, OpportunityOutput, StoryEditorOutput } from './schemas.ts';
@@ -125,9 +134,13 @@ class ArchitectureRun {
 
   /** The channel's script style (loaded first in run): its block goes into the system prompts. */
   private style: ScriptStyleProfile = scriptStyleProfile(null);
+  /** The kind of film the channel makes (its profile's narrative framing). */
+  private framing = DEFAULT_STORY_FRAMING;
 
   async run(): Promise<Record<string, unknown>> {
-    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
+    const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
+    this.style = channel.style;
+    this.framing = channel.framing;
     const started = Date.now();
     const { ctx } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -142,7 +155,8 @@ class ArchitectureRun {
     const pool = revision !== null || input.angle !== undefined;
     const pack = await this.loadPack(revision?.base ?? null, pool);
     const selected = pack.candidates.filter((c) => c.selected);
-    const problem = selectionProblem(selected.length);
+    // The selection rules the pack was mined with (scaled to the production's minutes).
+    const problem = selectionProblem(selected.length, packSelectionLimits(pack.stats));
     if (problem) throw new NonRetryableError(`Cannot build the architecture: ${problem}.`);
 
     const evidence = await EvidenceBase.load(ctx.db, pack.dossierId);
@@ -471,7 +485,7 @@ class ArchitectureRun {
           task: 'story.architect',
           schema: ArchitectOutput,
           schemaName: 'StoryArchitecture',
-          system: withScriptStyle(architectSystemPrompt(target), this.style, 'story'),
+          system: withScriptStyle(architectSystemPrompt(target, this.framing), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -534,7 +548,7 @@ class ArchitectureRun {
           task: 'story.revise',
           schema: ArchitectRevisionOutput,
           schemaName: 'StoryArchitectureRevision',
-          system: withScriptStyle(architectRevisionSystemPrompt(target), this.style, 'story'),
+          system: withScriptStyle(architectRevisionSystemPrompt(target, this.framing), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -585,7 +599,7 @@ class ArchitectureRun {
             task: 'story.storyEditor',
             schema: StoryEditorOutput,
             schemaName: 'StoryEditorReview',
-            system: withScriptStyle(storyEditorSystemPrompt(target), this.style, 'story'),
+            system: withScriptStyle(storyEditorSystemPrompt(target, this.framing), this.style, 'story'),
             messages: [{ role: 'user', content: this.reviewContent(draft, units, evidence, target, brief) }],
             effort: cfg.effort.review,
             maxTokens: cfg.maxTokens.review,
@@ -612,7 +626,7 @@ class ArchitectureRun {
             task: 'story.review',
             schema: ArchitectureReviewOutput,
             schemaName: 'ArchitectureReview',
-            system: reviewSystemPrompt(target),
+            system: reviewSystemPrompt(target, this.framing),
             messages: [{ role: 'user', content: this.reviewContent(current, units, evidence, target, brief) }],
             effort: cfg.effort.review,
             maxTokens: cfg.maxTokens.review,
@@ -649,7 +663,7 @@ class ArchitectureRun {
             task: 'story.opportunities',
             schema: OpportunityOutput,
             schemaName: 'ContentOpportunities',
-            system: opportunitiesSystemPrompt(target),
+            system: opportunitiesSystemPrompt(target, this.framing),
             messages: [{ role: 'user', content }],
             effort: cfg.effort.opportunities,
             maxTokens: cfg.maxTokens.opportunities,

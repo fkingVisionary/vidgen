@@ -9,6 +9,7 @@ import {
   type QualityCheck,
   type QualityReport,
   type RuntimeTarget,
+  type StoryLimits,
   type StoryArchitectureContentV2,
 } from '@docengine/core';
 import { NO_REASON, describeFinding, totalDurationSec, type ArchitectureFinding, type FindingKind, type SelectedUnit } from './architecture.ts';
@@ -43,7 +44,7 @@ export function computeMiningReport(args: {
   selectionKeys: readonly string[];
   removed: readonly RemovedCandidate[];
   normalizations: readonly string[];
-  limits?: typeof STORY_LIMITS;
+  limits?: StoryLimits;
   now?: Date;
 }): QualityReport {
   const { candidates: cands, evidence } = args;

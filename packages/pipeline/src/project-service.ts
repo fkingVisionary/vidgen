@@ -20,6 +20,7 @@ import {
   jobPhase,
   resolveApproval,
   resolveEnqueue,
+  packSelectionLimits,
   selectionProblem,
   startsNewPhaseRun,
   type AngleRef,
@@ -738,12 +739,13 @@ export class ProjectService {
 
   /** Why the units of `packId` cannot be used for a revision or angles now, or null. */
   private async storyPoolProblem(tx: Tx, projectId: string, packId: string | null, what: string): Promise<string | null> {
-    const latest = await tx.storyPack.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, version: true, status: true } });
+    const latest = await tx.storyPack.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, version: true, status: true, stats: true } });
     if (!latest || !packId) return 'No story pack yet: run Story Mining first';
     if (latest.id !== packId) return `${what} was built from an earlier story pack; a newer mining pass (pack v${latest.version}) replaced it`;
     if (latest.status !== 'IN_REVIEW' && latest.status !== 'APPROVED') return `Story pack v${latest.version} is ${latest.status}`;
     const selected = await tx.storyCandidate.count({ where: { packId, selected: true, status: { not: 'REJECTED' } } });
-    return selectionProblem(selected);
+    // The selection rules the pack was mined with (a shorter production's are smaller).
+    return selectionProblem(selected, packSelectionLimits(latest.stats));
   }
 
   private async requireAngle(tx: Tx, projectId: string, packId: string, ref: AngleRef): Promise<void> {

@@ -14,6 +14,7 @@ import {
   StoryDesign,
   StoryPackContent,
   isArchitectureV2,
+  packSelectionLimits,
   selectionProblem,
   type ContentOpportunityView,
   type ContentPackageRequest,
@@ -152,6 +153,7 @@ export async function loadStoryView(
   const pack = chosenPack ? await loadPack(db, chosenPack, counts.get(chosenPack.id) ?? 0) : null;
   const architecture = chosenArch ? await loadArchitecture(db, chosenArch, oppCounts.get(chosenArch.id) ?? NO_OPPORTUNITIES) : null;
   const count = pack?.candidates.filter((c) => c.selected && c.status !== 'REJECTED').length ?? 0;
+  const selectionLimits = chosenPack ? packSelectionLimits(chosenPack.stats) : { min: STORY_LIMITS.selection.min, max: STORY_LIMITS.selection.max };
   const editorial = await editorialActions(db, project, packs[0] ?? null, architectures, realStages);
   const exploration = chosenExploration ? await loadExploration(db, chosenExploration, editorial.poolKeys, architectures) : null;
   return {
@@ -163,7 +165,8 @@ export async function loadStoryView(
     exploration,
     editorial,
     editable: project.status === 'STORY_SELECTION' && chosenPack !== undefined && chosenPack.id === packs[0]?.id && chosenPack.status === 'IN_REVIEW',
-    selection: { count, min: STORY_LIMITS.selection.min, max: STORY_LIMITS.selection.max, problem: pack ? selectionProblem(count) : 'No story pack yet' },
+    // The selection rules the chosen pack was mined with (a shorter production's are smaller).
+    selection: { count, ...selectionLimits, problem: pack ? selectionProblem(count, selectionLimits) : 'No story pack yet' },
   };
 }
 
@@ -370,10 +373,10 @@ export async function loadStorySummary(db: Database, projectId: string): Promise
 
 /** Why STORY_ARCHITECTURE cannot be enqueued now, or null if it can. */
 export async function architecturePreflight(db: Database, projectId: string): Promise<string | null> {
-  const pack = await db.storyPack.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, select: { id: true } });
+  const pack = await db.storyPack.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, select: { id: true, stats: true } });
   if (!pack) return 'No story pack is open for selection: run Story Mining first';
   const count = await db.storyCandidate.count({ where: { packId: pack.id, selected: true, status: { not: 'REJECTED' } } });
-  return selectionProblem(count);
+  return selectionProblem(count, packSelectionLimits(pack.stats));
 }
 
 /**
@@ -479,7 +482,7 @@ async function editorialActions(
     ? 'No story pack yet: run Story Mining first'
     : latestPack.status !== 'IN_REVIEW' && latestPack.status !== 'APPROVED'
       ? `Story pack v${latestPack.version} is ${latestPack.status}`
-      : selectionProblem(selected);
+      : selectionProblem(selected, packSelectionLimits(latestPack.stats));
   const canRevise = ['STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED'].includes(project.status) || (project.status === 'FAILED' && project.failedFromStatus === 'STORY_ARCHITECTING');
   const ofPack = architectures.filter((a) => a.packId === latestPack?.id);
   const reviseReason = !realStages.includes('STORY_ARCHITECTURE')

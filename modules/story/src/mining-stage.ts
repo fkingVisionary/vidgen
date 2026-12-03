@@ -1,5 +1,5 @@
 import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
-import { projectScriptStyle } from './style.ts';
+import { projectStoryChannel } from './style.ts';
 import {
   CURRENT_STORY_ENGINE,
   HumanStakes,
@@ -20,7 +20,7 @@ import { Prisma } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { z } from 'zod';
 import { StepCheckpoint } from './checkpoint.ts';
-import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
+import { DEFAULT_STORY_CONFIG, scaleStoryConfig, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
 import {
   applyAssessments,
@@ -36,7 +36,7 @@ import {
   type RemovedCandidate,
   type ScoredCandidate,
 } from './mining.ts';
-import { PROMPT_VERSION, criticSystemPrompt, miningSystemPrompt, miningUserPrompt, selectionSystemPrompt } from './prompts.ts';
+import { DEFAULT_STORY_FRAMING, PROMPT_VERSION, criticSystemPrompt, miningSystemPrompt, miningUserPrompt, selectionSystemPrompt } from './prompts.ts';
 import { computeMiningReport } from './quality.ts';
 import { CriticOutput, MiningOutput, SelectionOutput } from './schemas.ts';
 import { CostCeiling, countBy, renderCandidateForCritic } from './util.ts';
@@ -75,6 +75,10 @@ interface Stats {
   candidates: number;
   selected: number;
   resumedSteps: string[];
+  /** The pack and selection sizes it was mined with (scaled to the production's minutes; read back by every check of its selection). */
+  limits: StoryConfig['limits'];
+  /** The production's minutes the limits were scaled for. */
+  minutes: { min: number; max: number };
   durationMs?: number;
 }
 
@@ -92,19 +96,30 @@ class MiningRun {
   private readonly ceiling: CostCeiling;
   private stats!: Stats;
 
+  /** The configuration, scaled to the production's minutes when the run starts. */
+  private cfg: StoryConfig;
+
   constructor(
     private readonly ctx: StageContext,
-    private readonly cfg: StoryConfig,
+    base: StoryConfig,
   ) {
+    this.cfg = base;
     this.steps = new StepCheckpoint(ctx, STEPS);
-    this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd.mining, 'Story mining');
+    this.ceiling = new CostCeiling(ctx, base.maxCostUsd.mining, 'Story mining');
   }
 
   /** The channel's script style (loaded first in run): its block goes into the system prompts. */
   private style: ScriptStyleProfile = scriptStyleProfile(null);
+  /** The kind of film the channel makes (its profile's narrative framing). */
+  private framing = DEFAULT_STORY_FRAMING;
+  private minutes = { min: 0, max: 0 };
 
   async run(): Promise<Record<string, unknown>> {
-    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
+    const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
+    this.style = channel.style;
+    this.framing = channel.framing;
+    this.minutes = { ...channel.minutes };
+    this.cfg = scaleStoryConfig(this.cfg, channel.minutes);
     const started = Date.now();
     const { ctx, cfg } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -129,6 +144,8 @@ class MiningRun {
       candidates: 0,
       selected: 0,
       resumedSteps: [],
+      limits: structuredClone(cfg.limits),
+      minutes: this.minutes,
     };
     await ctx.progress(
       `Story mining on research dossier v${dossier.version}: ${evidence.claims.size} claims` +
@@ -144,7 +161,7 @@ class MiningRun {
     const notes: string[] = [];
 
     // 1. Mine.
-    const count = Math.max(12, cfg.mineCount - carried.length);
+    const count = Math.max(Math.min(12, cfg.mineCount), cfg.mineCount - carried.length);
     const mined = await this.steps.step('mine', MiningOutput, () => this.mine(evidence, target, count, editorNotes, carried, prior, []));
     this.stats.proposed += mined.candidates.length;
     const first = normalizeMined(mined.candidates, evidence, { firstRef: 1, known, rejected });
@@ -282,7 +299,7 @@ class MiningRun {
           task: 'story.mine',
           schema: MiningOutput,
           schemaName: 'StoryCandidates',
-          system: withScriptStyle(miningSystemPrompt(), this.style, 'story'),
+          system: withScriptStyle(miningSystemPrompt(this.framing), this.style, 'story'),
           messages: [
             {
               role: 'user',
@@ -348,7 +365,7 @@ class MiningRun {
           task: 'story.critic',
           schema: CriticOutput,
           schemaName: 'StoryAssessments',
-          system: criticSystemPrompt(),
+          system: criticSystemPrompt(this.framing),
           messages: [
             {
               role: 'user',
@@ -381,7 +398,7 @@ class MiningRun {
           task: 'story.select',
           schema: SelectionOutput,
           schemaName: 'StorySelection',
-          system: withScriptStyle(selectionSystemPrompt(target), this.style, 'story'),
+          system: withScriptStyle(selectionSystemPrompt(target, this.cfg.limits.selection), this.style, 'story'),
           messages: [
             {
               role: 'user',
