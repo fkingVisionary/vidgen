@@ -270,15 +270,26 @@ export interface VisualProduction {
  * family its channel's profile names (the guide version the project is
  * pinned to: visual.visualProfileFamilyId), else the library default; with
  * the project's overrides. A family the channel names that the library does
- * not have is an error naming it, never the library default. `create` (plan
- * time, the library's first use) makes the presets when they do not exist
- * yet; a read never writes.
+ * not have is never replaced by the library default: planning (`create`)
+ * refuses, naming it; a read shows it as a notice, with no profile, so the
+ * project's storyboards can still be read. `create` (plan time, the
+ * library's first use) makes the presets when they do not exist yet; a read
+ * never writes.
  */
 export async function resolveVisualProduction(db: Db, projectId: string, opts: { create?: boolean; actor?: string } = {}): Promise<VisualProduction> {
   const sel = await db.visualSelection.findUnique({ where: { projectId }, include: { family: true, pinnedVersion: { include: { family: true } } } });
   const notices: string[] = [];
   // The channel step reads the project's channel only when the project made no choice of its own.
-  const channel = sel?.familyId && sel.family ? null : await channelVisualFamily(db, projectId);
+  let channel: Awaited<ReturnType<typeof channelVisualFamily>> = null;
+  let missing: string | null = null;
+  if (!(sel?.familyId && sel.family)) {
+    try {
+      channel = await channelVisualFamily(db, projectId);
+    } catch (err) {
+      if (opts.create || !(err instanceof VisualProfileError)) throw err;
+      missing = err.message;
+    }
+  }
   let mode: VisualSelectionMode;
   let family: VisualProfileFamily | null;
   let version: VisualProfileRow | null;
@@ -298,6 +309,12 @@ export async function resolveVisualProduction(db: Db, projectId: string, opts: {
       version = await familyCurrent(db, family.id);
     }
     if (family.archivedAt) notices.push(`${family.name} is archived: this project keeps it, but it is offered for no new choice`);
+  } else if (missing) {
+    // The channel names a family the library does not have: nothing to plan with until it is set again (planning refuses above).
+    mode = 'CHANNEL';
+    family = null;
+    version = null;
+    notices.push(missing);
   } else if (channel) {
     mode = 'CHANNEL';
     if (opts.create) await ensurePresets(db, opts.actor ?? 'system');

@@ -632,7 +632,9 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
           ? `A storyboard job (${activeJob.type}) is running`
           : !kind
             ? `A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`
-            : null;
+            : production.mode === 'CHANNEL' && !production.family
+              ? (production.notices[0] ?? "The channel's visual profile is not in the library: set it again")
+              : null;
   return {
     script: script ? { id: script.id, version: script.version, status: script.status as ArtifactStatus } : null,
     architecture: architecture ? { id: architecture.id, version: architecture.version, status: architecture.status as ArtifactStatus } : null,

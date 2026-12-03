@@ -203,6 +203,18 @@ describe('channel guide versions on a production', () => {
     expect((await setProfile({ ...tighter, visual: { ...tighter.visual, visualProfileFamilyId: archived.id } })).json().message).toMatch(/"Retired look" is archived/);
   });
 
+  it('refuses a new channel whose profile names a visual profile the library does not have, or an archived one', async () => {
+    const guide = (visualProfileFamilyId: string | null) => ({ ...historyEconomicsGuide(new Date().toISOString()), profile: { ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, visualProfileFamilyId } } });
+    const create = (visualProfileFamilyId: string | null) => createChannel(db, { slug: 'say-what', name: 'Say What?', niche: null, guide: guide(visualProfileFamilyId) }, 'test');
+    const gone = randomUUID();
+    await expect(create(gone)).rejects.toThrow(gone);
+    const archived = await db.visualProfileFamily.create({ data: { name: 'Retired look', archivedAt: new Date() } });
+    await expect(create(archived.id)).rejects.toThrow(/"Retired look" is archived/);
+    expect(await db.channel.findUnique({ where: { slug: 'say-what' } })).toBeNull();
+    const drawn = await db.visualProfileFamily.create({ data: { name: 'Drawn look' } });
+    expect((await create(drawn.id)).content.profile.visual.visualProfileFamilyId).toBe(drawn.id);
+  });
+
   it('refuses a profile whose image model the (real) image provider has no price for; MOCK pictures take any', async () => {
     const mock = createProviders(ALL_MOCK).image;
     const priced = {

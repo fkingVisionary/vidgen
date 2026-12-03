@@ -75,11 +75,20 @@ const guideData = (channelId: string, version: number, content: ChannelStyleGuid
   ...extra,
 });
 
-/** A new channel with its first guide version. */
+/** The visual profile family a profile names (none: nothing to check): one the storyboard library has and has not archived. */
+async function checkVisualFamily(db: Db, familyId: string | null): Promise<void> {
+  if (!familyId) return;
+  const found = await db.visualProfileFamily.findUnique({ where: { id: familyId }, select: { name: true, archivedAt: true } });
+  if (!found) throw new NotFoundError('Visual profile', familyId);
+  if (found.archivedAt) throw new ConflictError(`The visual profile "${found.name}" is archived`);
+}
+
+/** A new channel with its first guide version; the visual profile family its profile names is one the storyboard library has and has not archived. */
 export async function createChannel(db: Db, input: CreateChannelInput, actor: string): Promise<EffectiveGuide> {
   const v = CreateChannelInput.parse(input);
   return inTx(db, async (tx) => {
     if (await tx.channel.findUnique({ where: { slug: v.slug }, select: { id: true } })) throw new ConflictError(`A channel "${v.slug}" already exists`);
+    await checkVisualFamily(tx, v.guide.profile.visual.visualProfileFamilyId);
     const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche } });
     const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, 1, v.guide, { note: 'first version', basedOnId: null, createdBy: actor }) });
     return effective(channel, row);
@@ -275,12 +284,7 @@ export async function setChannelProfile(db: Db, channelRef: string, input: SetCh
     const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
     if (!allowed.includes(asset.mimeType)) throw new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`);
   }
-  const family = profile.visual.visualProfileFamilyId;
-  if (family) {
-    const found = await db.visualProfileFamily.findUnique({ where: { id: family }, select: { name: true, archivedAt: true } });
-    if (!found) throw new NotFoundError('Visual profile', family);
-    if (found.archivedAt) throw new ConflictError(`The visual profile "${found.name}" is archived`);
-  }
+  await checkVisualFamily(db, profile.visual.visualProfileFamilyId);
   const presenter = profile.identity.presenter;
   if (presenter) {
     const cast = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: channel.id, key: presenter.castKey } }, select: { status: true } });

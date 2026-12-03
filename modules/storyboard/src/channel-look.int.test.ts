@@ -166,13 +166,55 @@ describe("a channel's look in the storyboard (real database)", () => {
     await adoptLatestGuide(db, project.id, 'editor');
     expect(await resolveVisualProduction(db, project.id)).toMatchObject({ mode: 'DEFAULT', family: { name: 'Cinematic History' } });
 
-    // A family the library does not have is an error naming the channel, never the library default.
+    // A family the library does not have is never the library default: planning refuses, naming the channel; a read shows it.
     const gone = '00000000-0000-4000-8000-000000000001';
     await guideVersion(channel.id, 4, gone);
     await adoptLatestGuide(db, project.id, 'editor');
-    const err = await resolveVisualProduction(db, project.id).catch((e: unknown) => e);
+    const message = `Say What?'s profile names the visual profile ${gone}, which is not in the library: set the channel's visual profile again`;
+    const err = await resolveVisualProduction(db, project.id, { create: true }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(VisualProfileError);
-    expect((err as Error).message).toBe(`Say What?'s profile names the visual profile ${gone}, which is not in the library: set the channel's visual profile again`);
+    expect((err as Error).message).toBe(message);
+    const read = await resolveVisualProduction(db, project.id);
+    expect(read).toMatchObject({ mode: 'CHANNEL', family: null, version: null, effective: null });
+    expect(read.notices).toEqual([message]);
+  });
+
+  it("keeps a project's storyboards readable when its channel's profile names a family the library does not have; planning refuses, naming it", async () => {
+    const s = setup();
+    const { projectId, runId } = await narrated(s);
+    const drawn = await ensureVisualPreset(db, 'illustrated-documentary');
+    const channel = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?', niche: null } });
+    await guideVersion(channel.id, 1, drawn.id);
+    await bind(projectId, channel.id);
+    const production = await s.storyboards.production(projectId);
+    await s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: production.revision, confirm: true }, 'editor');
+    await s.runner.drain();
+    expect(await db.storyboard.count({ where: { projectId } })).toBe(1);
+
+    // A newer guide version names a family the library does not have (a profile written before it was checked), and the project adopts it.
+    const gone = '00000000-0000-4000-8000-000000000002';
+    await guideVersion(channel.id, 2, gone);
+    await adoptLatestGuide(db, projectId, 'editor');
+    const message = `Say What?'s profile names the visual profile ${gone}, which is not in the library: set the channel's visual profile again`;
+
+    // Every read still works, and says why there is no profile.
+    const now = await s.storyboards.production(projectId);
+    expect(now).toMatchObject({ mode: 'CHANNEL', family: null, profile: null, effective: null });
+    expect(now.notices).toContain(message);
+    const view = await s.storyboards.view(projectId);
+    expect(view.storyboard?.version).toBe(1);
+    expect(view.storyboard?.qa.live.map((f) => f.kind)).toContain('STALE_PROFILE');
+    expect(view.versions.map((v) => v.version)).toEqual([1]);
+    expect(await s.storyboards.summary(projectId)).toMatchObject({ version: 1 });
+    const inputs = await s.storyboards.inputs(projectId);
+    expect(inputs.profile).toMatchObject({ family: null, notices: expect.arrayContaining([message]) });
+    expect(inputs.blocked).toBe(message);
+
+    // Planning refuses, naming it (never the library default).
+    await expect(s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: now.revision, confirm: true }, 'editor')).rejects.toThrow(message);
+    // Choosing a profile for the project is the way out.
+    await s.storyboards.setSelection(projectId, { familyId: drawn.id, overrides: {}, revision: now.revision }, 'editor');
+    expect(await resolveVisualProduction(db, projectId, { create: true })).toMatchObject({ mode: 'FOLLOW', family: { id: drawn.id } });
   });
 
   it("plans a storyboard with the channel's look and framing: illustrated, no archival material offered or kept", async () => {
