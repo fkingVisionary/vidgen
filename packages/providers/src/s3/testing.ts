@@ -30,10 +30,13 @@ const xmlError = (res: ServerResponse, status: number, code: string, message: st
   res.writeHead(status, { 'content-type': 'application/xml' }).end(`<Error><Code>${code}</Code><Message>${message}</Message></Error>`);
 };
 
+const escapeXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /**
  * A local S3 endpoint for tests (path style, bucket "media"). It checks each
  * request's signature against the headers it received, keeps uploads as
- * files (streamed through, never held whole), and serves them back streamed.
+ * files (streamed through, never held whole), and serves them back streamed;
+ * HEAD, DELETE and listing (ListObjectsV2, one page) work as on S3.
  * On cue it refuses a key, breaks a download off halfway, or stalls one.
  */
 export async function startFakeS3(opts: FakeS3Options) {
@@ -85,6 +88,25 @@ export async function startFakeS3(opts: FakeS3Options) {
       const etag = put.sha256.slice(0, 32);
       objects.set(key, { file, size: put.bytes, type: req.headers['content-type'] ?? 'application/octet-stream', etag });
       return res.writeHead(200, { etag: `"${etag}"` }).end();
+    }
+    if (req.method === 'GET' && key === '' && url.searchParams.get('list-type') === '2') {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      const items = [...objects.entries()]
+        .filter(([k]) => k.startsWith(prefix))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, o]) => `<Contents><Key>${escapeXml(k)}</Key><LastModified>${opts.date.toISOString()}</LastModified><ETag>&quot;${o.etag}&quot;</ETag><Size>${o.size}</Size></Contents>`);
+      return res.writeHead(200, { 'content-type': 'application/xml' }).end(`<ListBucketResult><Name>media</Name><Prefix>${escapeXml(prefix)}</Prefix><KeyCount>${items.length}</KeyCount><IsTruncated>false</IsTruncated>${items.join('')}</ListBucketResult>`);
+    }
+    if (req.method === 'HEAD') {
+      const o = objects.get(key);
+      if (!o) return res.writeHead(404).end();
+      return res.writeHead(200, { 'content-type': o.type, 'content-length': String(o.size), etag: `"${o.etag}"`, 'last-modified': opts.date.toUTCString() }).end();
+    }
+    if (req.method === 'DELETE') {
+      const o = objects.get(key);
+      objects.delete(key);
+      if (o) await rm(o.file, { force: true });
+      return res.writeHead(204).end();
     }
     if (req.method === 'GET') {
       const o = objects.get(key);

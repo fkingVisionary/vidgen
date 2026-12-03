@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runStorageContract } from '../contract/index.ts';
 import { S3StorageProvider, presignUrl, signHeaders } from './s3.ts';
 import { startFakeS3 } from './testing.ts';
 
@@ -227,4 +228,20 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
     expect(await s3.getToFile('episodes/c1/empty.vtt', join(dir, 'empty-back.vtt'))).toMatchObject({ size: 0, contentType: 'text/vtt' });
     expect((await readFile(join(dir, 'empty-back.vtt'))).length).toBe(0);
   });
+});
+
+describe('the S3 provider against a local endpoint that checks every signature', () => {
+  const KEYS = { region: 'auto', accessKeyId: 'AKID', secretAccessKey: 'SECRET', date: new Date('2026-10-05T12:00:00Z') };
+  let fake: Awaited<ReturnType<typeof startFakeS3>>;
+  let s3: S3StorageProvider;
+  beforeAll(async () => {
+    fake = await startFakeS3(KEYS);
+    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000 });
+  });
+  afterAll(async () => {
+    await fake?.close();
+  });
+
+  // The same contract as the MOCK: the streamed transfers included.
+  runStorageContract('s3', () => s3);
 });

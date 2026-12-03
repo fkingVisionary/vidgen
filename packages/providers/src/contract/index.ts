@@ -2,10 +2,16 @@
  * Provider contract test suites.
  *
  * Each `run…Contract(factory)` describes behaviour every implementation of an
- * interface must have. Today they run against the MOCK providers; when a real
- * provider is added (S3 against MinIO, ElevenLabs, Higgsfield…) the same suite
- * runs against it, so swapping vendors cannot silently change behaviour.
+ * interface must have. Today they run against the MOCK providers (and the
+ * storage contract against the S3 provider too, through a local endpoint);
+ * when a real provider is added the same suite runs against it, so swapping
+ * vendors cannot silently change behaviour.
  */
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ProviderSettingValues } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -16,7 +22,7 @@ import type { MusicProvider } from '../music.ts';
 import type { PublishingProvider } from '../publishing.ts';
 import type { RenderProvider } from '../render.ts';
 import type { ResearchProvider } from '../research.ts';
-import type { StorageProvider } from '../storage.ts';
+import { fileStorage, type StorageProvider } from '../storage.ts';
 import type { CallMeta, ProviderInfo } from '../types.ts';
 import { waitForGeneration, type VideoProvider } from '../video.ts';
 import type { VoiceProvider } from '../voice.ts';
@@ -88,6 +94,54 @@ export function runStorageContract(name: string, factory: Factory<StorageProvide
       const s = await factory();
       await s.put(`${prefix}/signed`, 'x', { contentType: 'text/plain' });
       expect(await s.getSignedUrl(`${prefix}/signed`, { expiresInSec: 60 })).toMatch(/\S/);
+    });
+
+    /** A scratch directory for the file transfers, removed afterwards. */
+    const withDir = async (run: (dir: string) => Promise<void>) => {
+      const dir = await mkdtemp(join(tmpdir(), 'storage-contract-'));
+      try {
+        await run(dir);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    };
+    const partFiles = async (dir: string) => (await readdir(dir, { recursive: true })).filter((f) => f.includes('.part-'));
+
+    it('streams a file up and back down (putFile, getToFile): the same object put, get and head see', async () => {
+      const s = fileStorage(await factory());
+      await withDir(async (dir) => {
+        // Several reads of the file, and bytes no text conversion would survive.
+        const bytes = randomBytes(150_000);
+        await writeFile(join(dir, 'in.bin'), bytes);
+        const key = `${prefix}/streamed/in.bin`;
+        expect(await s.putFile(key, join(dir, 'in.bin'), { contentType: 'video/mp4', metadata: { cut: 'c1' } })).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
+        expect(Buffer.from(await s.get(key)).equals(bytes)).toBe(true);
+        expect(await s.head(key)).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
+        const out = join(dir, 'a', 'b', 'out.bin');
+        expect(await s.getToFile(key, out)).toMatchObject({ key, size: bytes.length, contentType: 'video/mp4' });
+        expect((await readFile(out)).equals(bytes)).toBe(true);
+
+        // An object written whole downloads the same way; an empty file round-trips.
+        await s.put(`${prefix}/streamed/small.txt`, 'tulpen € ✓', { contentType: 'text/plain' });
+        expect(await s.getToFile(`${prefix}/streamed/small.txt`, join(dir, 'small.txt'))).toMatchObject({ size: 14, contentType: 'text/plain' });
+        expect(await readFile(join(dir, 'small.txt'), 'utf8')).toBe('tulpen € ✓');
+        await writeFile(join(dir, 'empty.vtt'), '');
+        expect(await s.putFile(`${prefix}/streamed/empty.vtt`, join(dir, 'empty.vtt'), { contentType: 'text/vtt' })).toMatchObject({ size: 0 });
+        expect(await s.getToFile(`${prefix}/streamed/empty.vtt`, join(dir, 'empty-back.vtt'))).toMatchObject({ size: 0 });
+        expect((await readFile(join(dir, 'empty-back.vtt'))).length).toBe(0);
+        expect((await s.list(`${prefix}/streamed/`)).map((o) => o.key)).toEqual([`${prefix}/streamed/empty.vtt`, key, `${prefix}/streamed/small.txt`]);
+        expect(await partFiles(dir)).toEqual([]);
+      });
+    });
+
+    it('getToFile of a missing object rejects as get does (status 404, not retryable) and writes nothing', async () => {
+      const s = fileStorage(await factory());
+      await withDir(async (dir) => {
+        const out = join(dir, 'x', 'missing.bin');
+        await expect(s.getToFile(`${prefix}/missing`, out)).rejects.toMatchObject({ name: 'ProviderError', status: 404, retryable: false });
+        expect(existsSync(out)).toBe(false);
+        expect(await partFiles(dir)).toEqual([]);
+      });
     });
   });
 }
