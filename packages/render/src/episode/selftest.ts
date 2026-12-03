@@ -134,8 +134,14 @@ const wavSamples = async (file: string) => {
 
 const db = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}`;
 
-export async function runEpisodeMediaSelfTest(opts: { timeoutMs?: number } = {}): Promise<EpisodeMediaSelfTest> {
+/**
+ * `tmpRoot` is the directory its working directory is made in (default: the
+ * system's temporary directory); a test passes its own, so another process
+ * running the self-test at the same time cannot be mistaken for a leftover.
+ */
+export async function runEpisodeMediaSelfTest(opts: { timeoutMs?: number; tmpRoot?: string } = {}): Promise<EpisodeMediaSelfTest> {
   const timeoutMs = opts.timeoutMs ?? 60_000;
+  const tmpRoot = opts.tmpRoot ?? tmpdir();
   const started = performance.now();
   const signal = AbortSignal.timeout(timeoutMs);
   const checks: SelfTestCheck[] = [];
@@ -173,7 +179,7 @@ export async function runEpisodeMediaSelfTest(opts: { timeoutMs?: number } = {})
     [
       'test parts',
       async () => {
-        dir = await mkdtemp(join(tmpdir(), 'episode-selftest-'));
+        dir = await mkdtemp(join(tmpRoot, 'episode-selftest-'));
         for (const p of PARTS) await run(ffmpegBin(), partArgs(p, join(dir, `${p.name}.mp4`)), signal);
         return { problems: [], detail: `${PARTS.length} parts of ${PARTS.map((p) => p.frames).join(', ')} frames (x264, AAC) with fades, a flash and a beep in each` };
       },
