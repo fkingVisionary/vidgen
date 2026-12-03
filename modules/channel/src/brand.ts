@@ -34,7 +34,7 @@ export interface RegisteredBrandAsset {
   checksumSha256: string | null;
   /** The brand set's version the file belongs to. */
   version: number;
-  /** Registered while it awaits the owner's approval (nothing outside the registry reads it yet). */
+  /** Registered while it awaits the owner's approval: a reader must not use it as approved art. */
   awaitingApproval: boolean;
 }
 
@@ -81,10 +81,12 @@ export async function channelBrandAssets(db: Db, channelId: string): Promise<Map
   return byRole;
 }
 
-/** A registered file as the presenter rig takes it: the asset and where it is stored. */
+/** A registered file as the presenter rig takes it: the asset, where it is stored, and whether it still awaits the owner's approval. */
 export interface BrandFileRef {
   assetId: string;
   storageKey: string;
+  /** The talking mouths are registered before the owner approves them: a render must not use such a file as approved art. */
+  awaitingApproval: boolean;
 }
 
 /** The presenter's vector set (PresenterMascotFiles' shape) from the registry. */
@@ -110,9 +112,9 @@ export function presenterMascotAssets(registry: ReadonlyMap<string, RegisteredBr
     const a = registry.get(role);
     if (!a) {
       missing.push(role);
-      return { assetId: '', storageKey: '' };
+      return { assetId: '', storageKey: '', awaitingApproval: false };
     }
-    return { assetId: a.assetId, storageKey: a.storageKey };
+    return { assetId: a.assetId, storageKey: a.storageKey, awaitingApproval: a.awaitingApproval };
   };
   const each = <K extends string>(keys: readonly K[], role: (k: K) => string) => Object.fromEntries(keys.map((k) => [k, ref(role(k))])) as Record<K, BrandFileRef>;
   const files: PresenterMascotAssets = {

@@ -149,7 +149,10 @@ describe('seedSayWhat on an empty database', () => {
     expect(Object.keys(keys.poses)).toHaveLength(5);
     expect(Object.keys(keys.mouths)).toHaveLength(18);
     expect(files.master.assetId).toBe(registry.get(brandRole.mascotMaster)!.assetId);
-    expect(files.mouths.skeptical_open).toEqual({ assetId: registry.get('mascot.mouth.skeptical_open')!.assetId, storageKey: registry.get('mascot.mouth.skeptical_open')!.storageKey });
+    expect(files.mouths.skeptical_open).toEqual({ assetId: registry.get('mascot.mouth.skeptical_open')!.assetId, storageKey: registry.get('mascot.mouth.skeptical_open')!.storageKey, awaitingApproval: true });
+    // Only the talking mouths await the owner's approval: the rig can tell, with no lookup of its own.
+    expect(Object.values(files.mouths).every((m) => m.awaitingApproval)).toBe(true);
+    expect([files.master, ...Object.values(files.heads), ...Object.values(files.poses)].some((f) => f.awaitingApproval)).toBe(false);
     expect(keys.poses.reading_question).toMatch(/^library\/brand\/say-what\/v1\/mascot\.pose\.reading_question\.[0-9a-f]{16}\.svg$/);
     // A registry without one of them names what is missing.
     const partial = new Map(registry);
