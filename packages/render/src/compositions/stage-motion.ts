@@ -1,12 +1,17 @@
-import type { RenderStageParams, StageActor, StageCameraEase, StageCameraKey, StagePose, StageProp, StageRotationKey } from '@docengine/core';
+import type { RenderStageParams, RenderStylePack, StageActor, StageCameraEase, StageCameraKey, StageMotion, StagePose, StageProp, StageRotationKey } from '@docengine/core';
 
 /**
  * The stage template's motion as pure functions of time (ms from the scene
  * start): which pose shows, where the camera looks, where a prop is, how high
  * an actor hops. The composition (stage.tsx) adds only springs and drawing,
  * so everything here is unit-tested and every frame renders the same in any
- * order.
+ * order. The style pack's motion says how the stage acts: the cut-out
+ * cartoon's acting, or calm (an illustrated look: no squash, bob, tilt, hops
+ * or rebounds, and springs that settle without overshoot).
  */
+
+/** How a style pack's stage acts: the cut-out cartoon's acting unless the pack says calm. */
+export const stageMotionOf = (style: Pick<RenderStylePack, 'motion'>): StageMotion => style.motion ?? 'cartoon';
 
 export const STAGE_MOTION = {
   /** A snap camera move (and a snap rotation) takes this long and arrives on its key's time. */
@@ -30,6 +35,21 @@ export const STAGE_MOTION = {
   /** How long an entrance, exit, pop or appearance counts as motion for the still check. */
   actionMs: 600,
 } as const;
+
+type SpringConfig = { damping: number; stiffness: number };
+
+/**
+ * The springs of an entrance, an exit, a pop and a shape appearing. The
+ * cartoon's overshoot; a calm stage's settle without (a damping of at least
+ * 2·√stiffness, mass 1, never overshoots).
+ */
+export const STAGE_SPRINGS: Record<StageMotion, Record<'enter' | 'exit' | 'pop' | 'appear', SpringConfig>> = {
+  cartoon: { enter: { damping: 12, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } },
+  calm: { enter: { damping: 200, stiffness: 120 }, exit: { damping: 200, stiffness: 120 }, pop: { damping: 200, stiffness: 180 }, appear: { damping: 200, stiffness: 160 } },
+};
+
+/** A pop's wobble (degrees) at a frame; a calm stage's pops hold still. */
+export const popWobble = (frame: number, motion: StageMotion = 'cartoon'): number => (motion === 'calm' ? 0 : Math.sin(frame / 6) * 3);
 
 // ── Easing ───────────────────────────────────────────────────────────────────
 
@@ -111,22 +131,23 @@ export const poseIndexAt = (poses: readonly StagePose[], ms: number): number => 
   return k;
 };
 
-/** Horizontal stretch of a pose-swap squash (1: none); the vertical is its inverse. */
-export const poseSquash = (poses: readonly StagePose[], ms: number): number => {
+/** Horizontal stretch of a pose-swap squash (1: none; a calm stage swaps poses without one); the vertical is its inverse. */
+export const poseSquash = (poses: readonly StagePose[], ms: number, motion: StageMotion = 'cartoon'): number => {
   const i = poseIndexAt(poses, ms);
-  if (i === 0) return 1;
+  if (i === 0 || motion === 'calm') return 1;
   const since = ms - poses[i]!.atMs;
   return since < STAGE_MOTION.squashMs ? 1 + STAGE_MOTION.squash * Math.sin((since / STAGE_MOTION.squashMs) * Math.PI) : 1;
 };
 
-/** How high the actor is off the ground at a time, as a fraction of its height. */
-export const hopLift = (hops: readonly number[], ms: number): number =>
-  hops.reduce((acc, at) => acc + (ms >= at && ms < at + STAGE_MOTION.hopMs ? Math.sin(((ms - at) / STAGE_MOTION.hopMs) * Math.PI) * STAGE_MOTION.hopLift : 0), 0);
+/** How high the actor is off the ground at a time, as a fraction of its height (a calm stage draws no hops). */
+export const hopLift = (hops: readonly number[], ms: number, motion: StageMotion = 'cartoon'): number =>
+  motion === 'calm' ? 0 : hops.reduce((acc, at) => acc + (ms >= at && ms < at + STAGE_MOTION.hopMs ? Math.sin(((ms - at) / STAGE_MOTION.hopMs) * Math.PI) * STAGE_MOTION.hopLift : 0), 0);
 
 export const isTalking = (talk: readonly (readonly [number, number])[], ms: number) => talk.some(([a, b]) => ms >= a && ms <= b);
 
-/** Idle or talking bob (fraction of height, up positive) and tilt (degrees); `phase` keeps actors out of step. */
-export const actorBob = (actor: Pick<StageActor, 'talk'>, ms: number, phase: number) => {
+/** Idle or talking bob (fraction of height, up positive) and tilt (degrees); `phase` keeps actors out of step. A calm stage's actors hold still. */
+export const actorBob = (actor: Pick<StageActor, 'talk'>, ms: number, phase: number, motion: StageMotion = 'cartoon') => {
+  if (motion === 'calm') return { lift: 0, tilt: 0 };
   const talking = isTalking(actor.talk, ms);
   return talking
     ? { lift: Math.sin(ms / 73 + phase) * STAGE_MOTION.talkBob, tilt: Math.sin(ms / 110 + phase) * STAGE_MOTION.talkTilt }
@@ -165,12 +186,12 @@ export interface PropState {
   squash: number;
 }
 
-/** Where a prop is at a time; null before its first key. */
-export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'>, ms: number): PropState | null => {
+/** Where a prop is at a time; null before its first key. A calm stage lands every prop as landing 'none' (no rebound, no squash). */
+export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'>, ms: number, motion: StageMotion = 'cartoon'): PropState | null => {
   const keys = prop.keys;
   const first = keys[0]!;
   if (ms < first.atMs) return null;
-  const bounce = prop.landing === 'bounce';
+  const bounce = prop.landing === 'bounce' && motion !== 'calm';
   const moved = (i: number) => i > 0 && (keys[i]!.x !== keys[i - 1]!.x || keys[i]!.y !== keys[i - 1]!.y);
   let i = keys.findIndex((k) => k.atMs > ms);
   if (i === -1) i = keys.length;
@@ -233,15 +254,18 @@ export const mixColour = (a: string, b: string, t: number) => {
  * The longest stretch (ms) of a stage scene in which nothing inside the frame
  * acts: no entrance or exit, pose swap, hop, talking, prop move or landing,
  * pop, shape appearing or turning, or camera move. Idle bob and effects do not
- * count. R6 wants this ≤ ~3 s.
+ * count; nor, on a calm stage, hops, talking or a landing's rebound (it draws
+ * none of them). R6 wants this ≤ ~3 s.
  */
-export const longestStillMs = (p: RenderStageParams, sceneMs: number): number => {
+export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: StageMotion = 'cartoon'): number => {
   const m = STAGE_MOTION;
+  const calm = motion === 'calm';
   const spans: [number, number][] = [];
   for (const a of p.actors) {
     spans.push([a.enter.atMs, a.enter.atMs + (a.enter.from === 'none' ? m.squashMs : m.actionMs)]);
     if (a.exit) spans.push([a.exit.atMs, a.exit.atMs + m.actionMs]);
     a.poses.slice(1).forEach((x) => spans.push([x.atMs, x.atMs + m.squashMs]));
+    if (calm) continue;
     a.hops.forEach((t) => spans.push([t, t + m.hopMs]));
     a.talk.forEach(([s, e]) => spans.push([s, e]));
   }
@@ -250,7 +274,7 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number): number =>
       const prev = pr.keys[i - 1];
       if (!prev) return spans.push([k.atMs, k.atMs]);
       const changes = prev.x !== k.x || prev.y !== k.y || (prev.rotation ?? 0) !== (k.rotation ?? 0) || (prev.scale ?? 1) !== (k.scale ?? 1);
-      if (changes) spans.push([prev.atMs, k.atMs + (pr.landing === 'bounce' ? m.landingMs : 0)]);
+      if (changes) spans.push([prev.atMs, k.atMs + (pr.landing === 'bounce' && !calm ? m.landingMs : 0)]);
     });
   }
   for (const pop of p.pops) spans.push([pop.atMs, pop.atMs + m.actionMs]);

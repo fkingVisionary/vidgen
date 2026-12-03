@@ -1,6 +1,8 @@
-import type { RenderStageParams, StageCameraKey } from '@docengine/core';
+import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageCameraKey } from '@docengine/core';
+import { spring } from 'remotion';
 import { describe, expect, it } from 'vitest';
 import {
+  actorBob,
   cameraAt,
   cameraTransform,
   hopLift,
@@ -8,12 +10,15 @@ import {
   keyProgress,
   longestStillMs,
   mixColour,
+  popWobble,
   poseIndexAt,
   poseSquash,
   propAt,
   rotationAt,
   sideOffset,
   STAGE_MOTION,
+  STAGE_SPRINGS,
+  stageMotionOf,
   turnAbout,
 } from './stage-motion.ts';
 
@@ -189,5 +194,68 @@ describe('colour', () => {
   it('mixes hex colours', () => {
     expect(mixColour('#000000', '#ffffff', 0.5)).toBe('#808080');
     expect(mixColour('#f6e3b4', '#ffffff', 0)).toBe('#f6e3b4');
+  });
+});
+
+describe('a calm stage (an illustrated look)', () => {
+  const poses = [
+    { atMs: 500, sprite: 'a.png' },
+    { atMs: 1000, sprite: 'b.png' },
+  ];
+  const drop = { keys: [{ atMs: 0, x: 0.5, y: -0.2 }, { atMs: 400, x: 0.5, y: 0.65 }], arc: 0, landing: 'bounce' as const };
+
+  it('is the cut-out cartoon unless the style pack says calm', () => {
+    expect(stageMotionOf(CARTOON_RENDER_STYLE)).toBe('cartoon');
+    expect(stageMotionOf(DEFAULT_RENDER_STYLE)).toBe('cartoon');
+    expect(stageMotionOf({ ...CARTOON_RENDER_STYLE, motion: 'calm' })).toBe('calm');
+    expect(stageMotionOf({ ...CARTOON_RENDER_STYLE, motion: 'cartoon' })).toBe('cartoon');
+  });
+
+  it('swaps poses without a squash, draws no hops and holds its actors still, talking or not', () => {
+    expect(poseSquash(poses, 1000 + STAGE_MOTION.squashMs / 2, 'calm')).toBe(1);
+    expect(hopLift([1000], 1000 + STAGE_MOTION.hopMs / 2, 'calm')).toBe(0);
+    for (const ms of [0, 999, 1234, 1500, 4321]) expect(actorBob({ talk: [[1000, 2000]] }, ms, 0.7, 'calm')).toEqual({ lift: 0, tilt: 0 });
+    // The cartoon (the default) still acts.
+    expect(poseSquash(poses, 1000 + STAGE_MOTION.squashMs / 2)).toBeGreaterThan(1);
+    expect(hopLift([1000], 1000 + STAGE_MOTION.hopMs / 2)).toBeGreaterThan(0);
+    expect(actorBob({ talk: [[1000, 2000]] }, 1234, 0.7).lift).not.toBe(0);
+    expect(actorBob({ talk: [[1000, 2000]] }, 1234, 0.7, 'cartoon')).toEqual(actorBob({ talk: [[1000, 2000]] }, 1234, 0.7));
+  });
+
+  it('lands a dropped prop without a rebound or a squash, as a landing of none', () => {
+    for (const ms of [0, 100, 200, 400, 400 + STAGE_MOTION.landingSquashMs / 2, 400 + STAGE_MOTION.landingMs / 4, 2000]) {
+      expect(propAt(drop, ms, 'calm')).toEqual(propAt({ ...drop, landing: 'none' }, ms));
+    }
+    expect(propAt(drop, 400 + STAGE_MOTION.landingMs / 4)!.bounce).toBeGreaterThan(0);
+  });
+
+  it('settles entrances, exits, pops and appearances without overshoot, and its pops do not wobble', () => {
+    const peak = (config: { damping: number; stiffness: number }) => Math.max(...Array.from({ length: 120 }, (_, frame) => spring({ frame, fps: 30, config })));
+    for (const [name, config] of Object.entries(STAGE_SPRINGS.calm)) {
+      expect(peak(config), name).toBeLessThanOrEqual(1);
+      // As quick to arrive as the cartoon's (within half a second at 30 fps).
+      expect(spring({ frame: 15, fps: 30, config }), name).toBeGreaterThan(0.95);
+    }
+    // The cartoon's overshoot, as before.
+    expect(STAGE_SPRINGS.cartoon).toEqual({ enter: { damping: 12, stiffness: 120 }, exit: { damping: 14, stiffness: 120 }, pop: { damping: 8, stiffness: 180 }, appear: { damping: 10, stiffness: 160 } });
+    for (const config of Object.values(STAGE_SPRINGS.cartoon)) expect(peak(config)).toBeGreaterThan(1);
+    expect(popWobble(7, 'calm')).toBe(0);
+    expect(popWobble(7)).toBe(Math.sin(7 / 6) * 3);
+  });
+
+  it('counts no hops, talking or rebounds as motion in the still check: it draws none of them', () => {
+    const scene: RenderStageParams = {
+      set: { colour: '#f6e3b4' },
+      actors: [{ id: 'a', poses: [{ atMs: 0, sprite: 'a.png' }], x: 0.5, y: 0.9, height: 0.5, enter: { atMs: 0, from: 'none' }, hops: [3000, 4000], talk: [[1000, 6000]], zIndex: 0 }],
+      props: [{ id: 'p', sprite: 'p.png', height: 0.2, keys: [{ atMs: 6000, x: 0.5, y: -0.2 }, { atMs: 6400, x: 0.5, y: 0.65 }], arc: 0, landing: 'bounce', zIndex: 1 }],
+      pops: [],
+      shapes: [],
+      camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] },
+      effects: [],
+    };
+    // The cartoon: acting until 6000 (talk), the drop 6000–6400 and its landing to 7000; the tail to 9000 is still.
+    expect(longestStillMs(scene, 9000)).toBe(2000);
+    // Calm: the entrance (to 250), then nothing until the drop 6000–6400; the tail to 9000 is still.
+    expect(longestStillMs(scene, 9000, 'calm')).toBe(5750);
   });
 });

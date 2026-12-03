@@ -34,8 +34,22 @@ describe('the render look of a guide version', () => {
     expect(look.captions).toBe('subtitle');
     expect(renderLookOf({ ...sayWhat, captionStyle: { ...sayWhat.captionStyle, preset: 'shorts' } }).captions).toBe('shorts');
     const { spec } = assembleSpec({ ...base, ...look });
-    expect(spec.style).toEqual(sayWhat.profile.visual.render);
+    // Its pack, acting calmly on the stage (an illustrated look, not the flat cut-out cartoon).
+    expect(spec.style).toEqual({ ...sayWhat.profile.visual.render, motion: 'calm' });
     expect(spec.captions).toEqual({ style: 'subtitle', words: [{ text: 'Say', startMs: 3000, endMs: 3400 }, { text: 'what?', startMs: 3400, endMs: 3900 }] });
+  });
+
+  it('acts calmly on the stage for a look other than the flat cut-out cartoon, unless its pack says how it moves', () => {
+    expect(renderLookOf(he).style).not.toHaveProperty('motion');
+    expect(renderLookOf(sayWhat).style).toEqual({ ...SAY_WHAT_PROFILE_V1.visual!.render, motion: 'calm' });
+    // An illustrated look without a pack of its own: the cartoon pack's colours and fonts, acting calmly.
+    const noPack = { ...sayWhat, profile: ChannelProfile.parse({ ...sayWhat.profile, visual: { ...sayWhat.profile.visual, render: null } }) };
+    expect(renderLookOf(noPack).style).toEqual({ ...CARTOON_RENDER_STYLE, motion: 'calm' });
+    // A pack that says how it moves keeps it.
+    const stated = { ...sayWhat, profile: ChannelProfile.parse({ ...sayWhat.profile, visual: { ...sayWhat.profile.visual, render: { ...sayWhat.profile.visual.render!, motion: 'cartoon' } } }) };
+    expect(renderLookOf(stated).style.motion).toBe('cartoon');
+    // The spec carries it to the renderer.
+    expect(assembleSpec({ ...base, ...renderLookOf(sayWhat) }).spec.style.motion).toBe('calm');
   });
 
   it("leaves the captions out of the picture when the channel's profile switches them off, keeping everything else", () => {

@@ -36,5 +36,5 @@ export {
   type MusicRole,
   type Span,
 } from './loudness.ts';
-export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, type CameraPose, type PropState } from './compositions/stage-motion.ts';
+export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';

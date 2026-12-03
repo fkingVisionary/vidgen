@@ -380,6 +380,23 @@ describe('R6: something moves at least every maxStaticHoldMs', () => {
     expect(fixed.params.camera.keys.length).toBeLessThanOrEqual(RENDER_LIMITS.stage.maxKeys);
   });
 
+  it('gives a calm stage (an illustrated look) slow camera moves, never idle hops, and counts no talking as motion', () => {
+    const talker: RenderStageParams = { ...still, actors: [{ id: 'a', poses: [{ atMs: 0, sprite: 'a.png' }], x: 0.5, y: 0.9, height: 0.5, enter: { atMs: 0, from: 'none' }, hops: [], talk: [[0, 11_000]], zIndex: 0 }] };
+    // Talking is motion on the cartoon stage (it bobs); a calm stage draws no bob, so it holds still.
+    expect(ensureMotion(talker, 12_000, 3000).fixed).toBe(false);
+    const calm = ensureMotion(talker, 12_000, 3000, 'calm');
+    expect(calm.fixed).toBe(true);
+    expect(calm.longestStillMs).toBeLessThanOrEqual(3000);
+    expect(calm.params.camera.keys.length).toBeGreaterThan(1);
+    expect(calm.params.camera.keys.slice(1).every((k) => k.ease === 'smooth')).toBe(true);
+    expect(calm.params.actors[0]!.hops).toEqual([]);
+    expect(stageIssues(calm.params, 12_000)).toEqual([]);
+    // A camera with no room for more keys: the cartoon's actor hops; a calm stage's never does.
+    const crowded: RenderStageParams = { ...talker, actors: [{ ...talker.actors[0]!, talk: [] }], camera: { keys: Array.from({ length: RENDER_LIMITS.stage.maxKeys }, (_, i) => ({ atMs: i * 10, zoom: 1, x: 0, y: 0, ease: 'snap' as const })) } };
+    expect(ensureMotion(crowded, 9000, 1500).params.actors[0]!.hops.length).toBeGreaterThan(0);
+    expect(ensureMotion(crowded, 9000, 1500, 'calm').params.actors[0]!.hops).toEqual([]);
+  });
+
   it('leaves a scene that already acts alone', () => {
     const r = staged(stageFromChoreography(scene(), shot(), ctx(), checkNewCast(empty, ctx(), [])));
     const m = ensureMotion(r.params, 4000, 3000);

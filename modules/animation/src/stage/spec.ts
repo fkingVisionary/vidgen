@@ -12,6 +12,7 @@ import {
   type ScenePurpose,
 } from '@docengine/core';
 import { purposeFromBeat, type CueScene, type CueWord } from '../music/cues.ts';
+import { flatLook, visualPolicy } from '../visual-policy.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
@@ -85,12 +86,16 @@ export type SpecCaptions = RenderCaptions['style'] | null;
  * A guide version's render look: its profile's render style pack
  * (visual.render) with the guide's caption preset; without one, the cut-out
  * cartoon style with its bold captions (History & Economics, unchanged). A
- * profile whose visual.burnInCaptions is false leaves the captions out of the
- * picture.
+ * look other than the flat cut-out cartoon acts calmly on the stage (no
+ * squash, bob, hops or bouncing landings) unless its pack says how it moves.
+ * A profile whose visual.burnInCaptions is false leaves the captions out of
+ * the picture.
  */
 export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | 'captionStyle'>): { style: RenderStylePack; captions: SpecCaptions } {
   const own = guide.profile.visual.render;
-  return { style: own ?? CARTOON_RENDER_STYLE, captions: guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
+  const pack = own ?? CARTOON_RENDER_STYLE;
+  const style: RenderStylePack = pack.motion || flatLook(visualPolicy(guide.profile)) ? pack : { ...pack, motion: 'calm' };
+  return { style, captions: guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
 }
 
 export function assembleSpec(a: {

@@ -545,6 +545,10 @@ class RenderRun {
     const anchorPath = this.anchors.set ? ANCHOR_SET_PATH : null;
     const has = (path: string) => available.has(path) || (anchorPath !== null && path === anchorPath);
     const dressed = withSets(planned, has, anchorPath);
+    // The channel's render style and caption preset, or no burned-in captions (the guide version the project is pinned to);
+    // its motion says how the stage acts (a calm one gets slow camera moves where it holds still too long, never hops).
+    const look = renderLookOf(inputs.guide.content);
+    const motion = look.style.motion ?? 'cartoon';
     const final: SpecScene[] = dressed.scenes.map((x) => {
       if (x.template !== 'stage') {
         reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
@@ -567,13 +571,13 @@ class RenderRun {
       const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, this.surfaces.get(lit.params.set.background ?? '') ?? null));
       // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
       const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
-      const moved = ensureMotion(pre.params, sceneMs, maxHold);
+      const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
       const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
       const framed = { params: post.params, changed: pre.changed + post.changed };
-      const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs) : moved.longestStillMs };
+      const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
       stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
       if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
-      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`camera punch-ins or idle hops added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
+      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
       return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
     });
     const assembled = assembleSpec({
@@ -584,8 +588,7 @@ class RenderRun {
       width: cfg.width,
       height: cfg.height,
       titleMs: cfg.titleMs,
-      // The channel's render style and caption preset, or no burned-in captions (the guide version the project is pinned to).
-      ...renderLookOf(inputs.guide.content),
+      ...look,
     });
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;

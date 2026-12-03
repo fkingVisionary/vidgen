@@ -279,3 +279,19 @@ describe("the channel's presenter", () => {
     expect(visionPassed(fine, 'character')).toBe(true);
   });
 });
+
+describe('an illustrated stage acts calmly', () => {
+  it("never teaches the choreographer the cut-out cartoon's devices; History & Economics keeps them", () => {
+    const c = choreographySystemPrompt(sayWhat);
+    expect(c).not.toMatch(/little hops|a hop,|comic pops|sunburst|size joke|the viewer's stand-in/);
+    expect(c).toContain('The stage acts calmly, never like a cartoon: leave hops empty and add no slapstick');
+    expect(c).toContain('never a bare plain colour, never a pattern');
+    expect(c).toContain('camera beats (slow pushes in, pans, cuts back out)');
+    expect(c).toContain('unless sizeGag is true (a child);');
+    expect(c).toContain('a pose change, a prop move, a pop or a camera beat.');
+    expect(c).toContain('A FICTION subject (a composite) is a FICTION character.');
+    // History & Economics keeps them (word for word: the golden tests).
+    const h = choreographySystemPrompt(he);
+    for (const x of ['little hops', 'comic pops', 'a sunburst pattern only for a title beat', 'a child or a deliberate size joke', 'a pose change, a hop, a prop move', "A FICTION subject (a composite, the viewer's stand-in)"]) expect(h).toContain(x);
+  });
+});

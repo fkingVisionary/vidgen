@@ -106,6 +106,10 @@ export type RenderRegion = z.infer<typeof RenderRegion>;
 
 // ── Style pack ───────────────────────────────────────────────────────────────
 
+/** How a stage scene acts: the cut-out cartoon's springy acting, or calm (an illustrated look). */
+export const STAGE_MOTIONS = ['cartoon', 'calm'] as const;
+export type StageMotion = (typeof STAGE_MOTIONS)[number];
+
 /** A channel's look as data: colours, fonts and the strength of the always-on grade and grain. */
 export const RenderStylePack = z.object({
   name: Text(80),
@@ -130,6 +134,15 @@ export const RenderStylePack = z.object({
   fonts: z.object({ display: FontFamily, body: FontFamily, caption: FontFamily }),
   grain: Unit,
   vignette: Unit,
+  /**
+   * How stage scenes act. Absent or 'cartoon': the cut-out cartoon's acting
+   * (a squash on a pose swap, idle and talking bob and tilt, hops, bouncing
+   * landings, springs that overshoot, wobbling pops). 'calm': an illustrated
+   * look's (an actor holds still between poses and draws no hops, a dropped
+   * prop lands without a rebound, entrances, pops and shapes settle without
+   * overshoot).
+   */
+  motion: z.enum(STAGE_MOTIONS).optional(),
 });
 export type RenderStylePack = z.infer<typeof RenderStylePack>;
 

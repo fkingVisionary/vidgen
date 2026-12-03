@@ -35,6 +35,16 @@ function onStage(v: VisualPolicy): string {
 /** The channel's presenter, named and described: never in these scenes, nor anything that looks like it (History & Economics has none). */
 const presenterLine = (v: VisualPolicy): string => (v.presenter ? ` The channel's presenter, ${presenterDescribed(v.presenter)}, never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.` : '');
 
+/**
+ * What a scene is made of: the cut-out cartoon's devices (little hops, comic
+ * pops, a sunburst for a title beat), or an illustrated stage's, which acts
+ * calmly (its renderer draws no hops, bounces or squash).
+ */
+function sceneParts(v: VisualPolicy): string {
+  if (flatLook(v)) return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).`;
+  return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour, never a pattern), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out), props on keyframed paths (carried, set down, handed over, dropped), pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (slow pushes in, pans, cuts back out). The stage acts calmly, never like a cartoon: leave hops empty and add no slapstick; a figure changes pose, an object moves, the camera moves.`;
+}
+
 /** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own. */
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
@@ -45,9 +55,9 @@ THE LOOK
 ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 
 THE STAGE
-- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).
+${sceneParts(v)}
 - Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
-- STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child or a deliberate size joke); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
+- STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child${flatLook(v) ? ' or a deliberate size joke' : ''}); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
 - THIS IS ${flatLook(v) ? 'A CARTOON' : 'AN ILLUSTRATED STAGE'}, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: ${translation(v)}
 ${onStage(v)}
 - NO WORDS ON THE PICTURE${guide.pacing.onScreenText === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : guide.pacing.onScreenText === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${guide.pacing.onScreenText === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}. Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
@@ -55,7 +65,7 @@ ${onStage(v)}
 - A HELD OBJECT IS A POSE, NEVER A PROP: ${cutOutExamples(v) ? 'a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand")' : 'a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand")'}. Never put a prop next to a hand to fake holding it.
 - Props are the art director's objects at their planned size (code sets the size); never a window, door, wall or any part of a place (that is the set), never a full-frame picture.
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
-- Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, a hop, a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
+- Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move, a pop or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
 
 THE CAST
@@ -65,7 +75,7 @@ THE CAST
 
 THE RULES OF EVIDENCE
 - A REAL person (a storyboard subject marked REAL PERSON) is never given a likeness: only a character of basis REAL_LABELLED, drawn as a generic ${v.periodCostume ? 'period ' : ''}figure ("genericFigure", which must not name them), and shown with a name label. Real groups and roles (a crowd of buyers, a notary) are GENERIC figures.
-- A FICTION subject (a composite, the viewer's stand-in) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
+- A FICTION subject (a composite${guideInEveryScene(v) ? ", the viewer's stand-in" : ''}) is a FICTION character. Fiction never interacts with real people: it may observe them or stand near, never speak to, touch, hand anything to or trade with them.
 - An ABSENCE shot shows no people at all: stage the place, objects and pops only.
 - A shot marked DOCUMENT is a character holding up or reading a paper: a POSE drawn holding it (e.g. pose "holding-paper": "holding a small sheet of paper up in both hands, reading it"), never a loose sheet in the air and never a real archival record; code labels it "Illustration".
 - Respect each shot's must-show and must-avoid lists, its mood and its information class. Never add a fact the narration does not say.

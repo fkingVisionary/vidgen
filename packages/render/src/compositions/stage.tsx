@@ -10,31 +10,32 @@ import {
   cameraTransform,
   hopLift,
   mixColour,
+  popWobble,
   poseIndexAt,
   poseSquash,
   propAt,
   rotationAt,
   sideOffset,
+  STAGE_SPRINGS,
+  stageMotionOf,
   turnAbout,
 } from './stage-motion.ts';
 import { assetSrc, useTheme } from './theme.tsx';
 import { msToFrame } from './timing.ts';
 
 /**
- * The stage: a cut-out cartoon scene. A set under a camera; on it shapes,
- * actors and props in zIndex order, comic pops on top, light effects over
- * all, the scene's label outside the camera. Positions and timing come from
- * the spec; the acting (springs, bob, wobble, squash, hops, arcs, landings)
- * is the same for every scene, as functions of the frame (stage-motion.ts).
+ * The stage: a cut-out cartoon scene, or an illustrated one. A set under a
+ * camera; on it shapes, actors and props in zIndex order, pops on top, light
+ * effects over all, the scene's label outside the camera. Positions and
+ * timing come from the spec; the acting (springs, bob, wobble, squash, hops,
+ * arcs, landings) is the same for every scene, as functions of the frame
+ * (stage-motion.ts), and the style pack's motion says whether it is the
+ * cartoon's or calm.
  */
 
 const INK = '#111111';
 const POP_Z = 1000;
 const BACKDROP_Z = -1000;
-const ENTER_SPRING = { damping: 12, stiffness: 120 };
-const EXIT_SPRING = { damping: 14, stiffness: 120 };
-const POP_SPRING = { damping: 8, stiffness: 180 };
-const APPEAR_SPRING = { damping: 10, stiffness: 160 };
 const POP_OUT_MS = 120;
 
 /** ms from the scene start → the scene's frame; and the frame → ms. */
@@ -113,9 +114,9 @@ const ShapeBody: FC<{ shape: StageShape; cx: number; cy: number; w: number; h: n
 
 const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
   const { frame, fps, ms } = useSceneMs();
-  const { width, height, u } = useTheme();
+  const { width, height, u, style } = useTheme();
   if (ms < shape.atMs || (shape.untilMs !== undefined && ms > shape.untilMs)) return null;
-  const appear = shape.atMs > 0 ? spring({ frame: frame - msToFrame(shape.atMs, fps), fps, config: APPEAR_SPRING }) : 1;
+  const appear = shape.atMs > 0 ? spring({ frame: frame - msToFrame(shape.atMs, fps), fps, config: STAGE_SPRINGS[stageMotionOf(style)].appear }) : 1;
   const cx = shape.x * width;
   const cy = shape.y * height;
   const rot = rotationAt(shape.rotationKeys, ms);
@@ -141,15 +142,16 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
   const h = actor.height * height;
   const footX = actor.x * width;
   const footY = actor.y * height;
-  const enter = spring({ frame: frame - enterFrame, fps, config: ENTER_SPRING });
-  const leave = exitFrame !== null ? spring({ frame: frame - exitFrame, fps, config: EXIT_SPRING }) : 0;
+  const motion = stageMotionOf(style);
+  const enter = spring({ frame: frame - enterFrame, fps, config: STAGE_SPRINGS[motion].enter });
+  const leave = exitFrame !== null ? spring({ frame: frame - exitFrame, fps, config: STAGE_SPRINGS[motion].exit }) : 0;
   const from = sideOffset(actor.enter.from, footX, footY, h, width, height);
   const to = actor.exit ? sideOffset(actor.exit.to, footX, footY, h, width, height) : { dx: 0, dy: 0 };
   const scale = (actor.enter.from === 'none' ? enter : 1) * (actor.exit?.to === 'none' ? 1 - leave : 1);
-  const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2);
-  const squash = poseSquash(actor.poses, ms);
+  const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2, motion);
+  const squash = poseSquash(actor.poses, ms, motion);
   const left = footX + from.dx * (1 - enter) + to.dx * leave;
-  const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms) + bob.lift) * h;
+  const top = footY + from.dy * (1 - enter) + to.dy * leave - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
   return (
     <div
@@ -193,8 +195,8 @@ const Actor: FC<{ actor: StageActor; seed: string }> = ({ actor, seed }) => {
 
 const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[] }> = ({ prop, shapes }) => {
   const { ms } = useSceneMs();
-  const { width, height, u } = useTheme();
-  const st = propAt(prop, ms);
+  const { width, height, u, style } = useTheme();
+  const st = propAt(prop, ms, stageMotionOf(style));
   if (!st) return null;
   const h = prop.height * height;
   let x = st.x * width;
@@ -228,7 +230,8 @@ const Pop: FC<{ pop: StagePop }> = ({ pop }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
   if (ms < pop.atMs || (pop.untilMs !== undefined && ms > pop.untilMs + POP_OUT_MS)) return null;
-  const k = spring({ frame: frame - msToFrame(pop.atMs, fps), fps, config: POP_SPRING });
+  const motion = stageMotionOf(style);
+  const k = spring({ frame: frame - msToFrame(pop.atMs, fps), fps, config: STAGE_SPRINGS[motion].pop });
   const out = pop.untilMs !== undefined && ms > pop.untilMs ? 1 - (ms - pop.untilMs) / POP_OUT_MS : 1;
   const size = pop.size * u;
   return (
@@ -238,7 +241,7 @@ const Pop: FC<{ pop: StagePop }> = ({ pop }) => {
         left: pop.x * width,
         top: pop.y * height,
         zIndex: POP_Z,
-        transform: `translate(-50%, -50%) scale(${+(k * out).toFixed(5)}) rotate(${+(pop.rotation + Math.sin(frame / 6) * 3).toFixed(3)}deg)`,
+        transform: `translate(-50%, -50%) scale(${+(k * out).toFixed(5)}) rotate(${+(pop.rotation + popWobble(frame, motion)).toFixed(3)}deg)`,
         fontFamily: style.fonts.display,
         fontWeight: 900,
         fontSize: size,
