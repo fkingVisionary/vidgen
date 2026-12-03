@@ -1,4 +1,4 @@
-import { selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { packSelectionLimits, selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { approvedScript } from '@docengine/voice';
 import type { GateFacts, RenderFacts } from './verdict.ts';
@@ -84,6 +84,7 @@ async function research(db: Database, projectId: string): Promise<GateArtifact |
 }
 
 async function selection(db: Database, projectId: string): Promise<GateArtifact | null> {
+  // Every column, its stats included: the selection limits the pack was mined with are recorded there.
   const pack = await db.storyPack.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' } });
   if (!pack) return null;
   const units = await db.storyCandidate.findMany({ where: { packId: pack.id, selected: true, status: { not: 'REJECTED' } }, orderBy: [{ selectionOrder: 'asc' }, { rank: 'asc' }] });
@@ -104,7 +105,8 @@ async function selection(db: Database, projectId: string): Promise<GateArtifact 
       ),
       section(`Mining quality report (${pack.qualityPassed ? 'passed' : 'not passed'})`, reportLines(pack.qualityReport)),
     ]),
-    facts: { gate: 'STORY_SELECTION', qualityPassed: pack.qualityPassed, failedChecks: failed(pack.qualityReport), selectionProblem: selectionProblem(units.length) },
+    // The pack's own limits (a short production's selection is smaller), as the architecture checks them.
+    facts: { gate: 'STORY_SELECTION', qualityPassed: pack.qualityPassed, failedChecks: failed(pack.qualityReport), selectionProblem: selectionProblem(units.length, packSelectionLimits(pack.stats)) },
   };
 }
 
