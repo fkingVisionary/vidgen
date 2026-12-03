@@ -292,6 +292,46 @@ describe('resolveApproval', () => {
   });
 });
 
+/**
+ * The whole film pipeline as data: the transition kind of every status pair (FAILED once for each status it can have
+ * failed from), resolveEnqueue for every status and job type, and the actions offered in every status. It was
+ * snapshotted before anthology episodes taught the pipeline a project kind: the file stays byte for byte as it is,
+ * which is the proof that films are untouched.
+ */
+function filmPipelineTable(): string {
+  const lines = ['# getTransitionKind(from, to): every legal pair (a pair not listed is illegal)'];
+  for (const from of PROJECT_STATUSES) {
+    for (const to of PROJECT_STATUSES) {
+      const kind = getTransitionKind(from, to);
+      if (kind) lines.push(`${from} → ${to}: ${kind}`);
+    }
+  }
+  lines.push('', '# getTransitionKind(FAILED, to, { failedFrom }): every legal pair (a pair not listed is illegal)');
+  for (const failedFrom of PROJECT_STATUSES) {
+    for (const to of PROJECT_STATUSES) {
+      const kind = getTransitionKind('FAILED', to, { failedFrom });
+      if (kind) lines.push(`FAILED (from ${failedFrom}) → ${to}: ${kind}`);
+    }
+  }
+  lines.push('', '# resolveEnqueue(status, type): every status and job type');
+  for (const status of PROJECT_STATUSES) {
+    for (const type of JOB_TYPES) {
+      const r = resolveEnqueue(status, type);
+      lines.push(`${status} + ${type}: ${r.ok ? `ok${r.enterStatus ? ` → ${r.enterStatus}` : ''}` : `refused: ${r.reason}`}`);
+    }
+  }
+  lines.push('', '# getAvailableActions(status), and FAILED with each status it can have failed from');
+  for (const status of PROJECT_STATUSES) lines.push(`${status}: ${JSON.stringify(getAvailableActions(status))}`);
+  for (const failedFrom of PROJECT_STATUSES) lines.push(`FAILED (from ${failedFrom}): ${JSON.stringify(getAvailableActions('FAILED', { failedFrom }))}`);
+  return `${lines.join('\n')}\n`;
+}
+
+describe('the film pipeline', () => {
+  it('is byte for byte the table it was before projects had a kind', async () => {
+    await expect(filmPipelineTable()).toMatchFileSnapshot('./__snapshots__/pipeline.film-table.txt');
+  });
+});
+
 describe('getAvailableActions', () => {
   it('offers the next phase from a milestone', () => {
     expect(getAvailableActions('IDEA')).toMatchObject({ runnableJobs: ['RESEARCH'], startsPhase: 'RESEARCHING', gate: null });
