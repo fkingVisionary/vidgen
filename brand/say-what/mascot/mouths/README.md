@@ -81,9 +81,9 @@ centre is x = 530 (SPEC §8).
 |---|---|---|---|---|---|
 | default | (446, 566), (614, 566) | 530 | smile line dipping to y 590 | D, bottom 622 | **approved** D, bottom 672 |
 | excited | (419, 512), (647, 512) | 533 | smile line dipping to y 550 | grin, bottom 596 | **approved** grin, bottom 664 |
-| shocked | no corners: widest at y ≈ 593–596, x 487–576 | 531.5 | short line, slight frown, y ≈ 591–596 | "o" 75 × 80, y 553–633 | **approved** O 77 × 127, y 528–655 |
+| shocked | no corners: widest at y ≈ 593–596, x 487–576 | 531.5 | short, nearly flat line, y 593–595 | "o" 75 × 80, y 553–633 | **approved** O 77 × 127, y 528–655 |
 | thinking | (528, 588), (598, 585) | 563 | **approved** line | lozenge hanging from the line, bottom 611 | lozenge, top lifted to 580, bottom 626 |
-| investigating | (470, 596), (580, 581) | 525 | **approved** smirk | smirk opening, bottom 616 | smirk opening, bottom 637 |
+| investigating | (470, 596), (580, 581) | 525 | **approved** smirk | smirk opening, bottom 620 | smirk opening, bottom 637 |
 | skeptical | (490, 604), (570, 604) | 530 | **approved** (no mouth) | flat-topped deadpan mouth, bottom 628 | the same, bottom 648 |
 
 **Style (SPEC §5, §6).**
