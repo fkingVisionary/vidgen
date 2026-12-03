@@ -89,7 +89,7 @@ export const DEFAULT_VISUAL_POLICY: VisualPolicy = Object.freeze(visualPolicy(HI
 /** The cut-out look: flat even light and no shading (time of day is a tint the renderer lays over the stage). */
 export const flatLook = (v: Pick<VisualPolicy, 'lighting' | 'shading'>): boolean => v.lighting === 'flat-even' && v.shading === 'none';
 
-/** Light is drawn into the pictures (sets carry it; sprites carry a key and a rim light), never a tint over the stage. */
+/** Light is drawn into the pictures (sets carry it; sprites carry a key light, never a rim light), never a tint over the stage. */
 export const dramaticLight = (v: Pick<VisualPolicy, 'lighting'>): boolean => v.lighting === 'dramatic';
 
 /** A character is on stage in every scene: the viewer's guide (a FICTION character) stands in where the record shows nobody. */
@@ -106,7 +106,7 @@ export const cutOutExamples = (v: Pick<VisualPolicy, 'lighting' | 'shading' | 'p
 /** "a cut-out cartoon …", "an illustrated …". */
 export const withArticle = (s: string): string => `${/^[aeiou]/i.test(s.trim()) ? 'an' : 'a'} ${s.trim()}`;
 
-/** The look's light and shading in a few words, for the judges ("cel shading, dramatic key and rim light"); empty for the flat look. */
+/** The look's light and shading in a few words, for the judges ("cel shading, dramatic key light"); empty for the flat look. */
 export function lookWords(v: Pick<VisualPolicy, 'lighting' | 'shading'>): string {
-  return [v.shading === 'cel' ? 'cel shading' : null, v.lighting === 'dramatic' ? 'dramatic key and rim light' : null].filter(Boolean).join(', ');
+  return [v.shading === 'cel' ? 'cel shading' : null, v.lighting === 'dramatic' ? 'dramatic key light' : null].filter(Boolean).join(', ');
 }

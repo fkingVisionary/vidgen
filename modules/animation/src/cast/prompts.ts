@@ -65,10 +65,14 @@ export function defaultLikenessRule(basis: CastBasis): string {
  * cut-out look (the channel's visual policy: flat even light, no shading)
  * they are drawn in flat even light, and night, dusk and candlelight are a
  * set-level tint the renderer lays over the stage, never painted. Under
- * dramatic lighting a sprite carries its own key and rim light (cel-shaded
- * when the policy says so), still isolated on white with no cast shadow and a
- * closed bold outline, and a set is painted in its own light, atmosphere and
- * depth.
+ * dramatic lighting a sprite carries its own key light (cel-shaded when the
+ * policy says so) but never a rim light, whose bright edge bleeds into the
+ * white and defeats the key-out: it is still isolated on plain white with a
+ * hard clean closed outline, no backdrop, no glow and no cast shadow, and a
+ * set is painted in its own light, atmosphere and depth. Outside the cut-out
+ * look what the key-out needs is said in the prompt itself, and so is a real
+ * person's generic, non-portrait face: an image model run without guidance
+ * ignores the negative prompt.
  */
 export interface PromptStyle {
   pack: ChannelStylePack;
@@ -89,20 +93,24 @@ const SPRITE_LIGHT_AVOID = ['dark background', 'night', 'shadows', 'dramatic lig
 
 /**
  * How a sprite is lit and framed: the cut-out look's flat even light, else
- * its own light and shading, always isolated on plain pure white with no cast
- * shadow and a closed bold outline (what the edge key-out needs).
+ * its own key light and shading (never a rim light), always isolated on plain
+ * pure white with a hard clean closed outline, no backdrop, no glow and no
+ * cast shadow (what the edge key-out needs, said in the prompt itself).
  */
 export function spriteFraming(v: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY): string {
   if (flatLook(v)) return SPRITE_FRAMING;
-  const light = v.lighting === 'dramatic' ? (v.shading === 'cel' ? 'cel-shaded with a dramatic key light and a rim light' : 'lit by a dramatic key light and a rim light') : 'cel-shaded, flat even lighting';
-  return `${light}, bold closed outline, isolated on a plain pure white background, no cast shadow, nothing else in the picture`;
+  const light = v.lighting === 'dramatic' ? (v.shading === 'cel' ? 'cel-shaded with a dramatic key light' : 'lit by a dramatic key light') : 'cel-shaded, flat even lighting';
+  return `${light}, a hard clean bold outline closed all around, isolated on a plain pure white background, no backdrop, no glow, no cast shadow, nothing else in the picture`;
 }
 
 /** What a sprite never shows: anything that would defeat the key-out (and, in the cut-out look, any light at all). */
 export function spriteLightAvoid(v: Pick<VisualPolicy, 'lighting' | 'shading'> = DEFAULT_VISUAL_POLICY): string[] {
   if (flatLook(v)) return SPRITE_LIGHT_AVOID;
-  return ['dark background', 'black background', 'gradient background', 'cast shadow', ...(v.lighting === 'dramatic' ? ['night sky', 'soft blurry edges'] : ['night', 'dramatic lighting'])];
+  return ['dark background', 'black background', 'gradient background', 'cast shadow', 'backdrop', 'glow', ...(v.lighting === 'dramatic' ? ['night sky', 'soft blurry edges', 'rim light'] : ['night', 'dramatic lighting'])];
 }
+
+/** A real person's face in a sprite outside the cut-out look: said in the prompt, since a negative prompt may be ignored. */
+const GENERIC_FACE = 'a generic, non-portrait face';
 
 /** Time-of-day and lighting words are taken out of a sprite's or set's description: light is the renderer's tint. */
 const LIGHTING = /\b(?:at\s+)?(?:night(?:time)?|midnight|dusk|twilight|dawn|sunset|sunrise|evening|moonlit|moonlight|candle-?lit|candlelight|lamplight|torchlight|lantern-?lit|darkness|in the dark|dark|dim(?:ly)?(?:\s+lit)?|shadowy|gloomy|silhouetted?|backlit|chiaroscuro)\b/gi;
@@ -122,7 +130,7 @@ export interface CharacterLook {
 
 /** The look part of a character's prompt: one person, the costume, the distinguishing features. */
 function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>): string {
-  const body = c.basis === 'REAL_LABELLED' ? `a generic ${flatLook(v) ? 'cartoon' : 'illustrated'} figure: ${clean(c.genericFigure!)}, not a likeness of any real person` : withoutLighting(c.description);
+  const body = c.basis === 'REAL_LABELLED' ? (flatLook(v) ? `a generic cartoon figure: ${clean(c.genericFigure!)}, not a likeness of any real person` : `a generic illustrated figure with ${GENERIC_FACE}: ${clean(c.genericFigure!)}, not a likeness of any real person`) : withoutLighting(c.description);
   return [
     `one single person: ${body}`,
     c.costume?.trim() ? `wearing ${withoutLighting(c.costume)}` : null,
@@ -161,9 +169,10 @@ export function poseDescription(poseKey: string, given?: string | null): string 
  */
 export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null; features?: string | null }, description: string): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
+  const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, same face, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }

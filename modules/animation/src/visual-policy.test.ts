@@ -84,22 +84,22 @@ describe('the visual policy of a guide version', () => {
         look: expect.stringMatching(/^a retro television set for a head: yellow casing, white screen/),
       },
     });
-    expect(lookWords(visualPolicy(sayWhat.profile))).toBe('cel shading, dramatic key and rim light');
+    expect(lookWords(visualPolicy(sayWhat.profile))).toBe('cel shading, dramatic key light');
   });
 });
 
 describe('dramatic light and cel shading', () => {
   const style = promptStyleOf({ content: sayWhat }, true);
-  const FRAMING = 'cel-shaded with a dramatic key light and a rim light, bold closed outline, isolated on a plain pure white background, no cast shadow, nothing else in the picture';
+  const FRAMING = 'cel-shaded with a dramatic key light, a hard clean bold outline closed all around, isolated on a plain pure white background, no backdrop, no glow, no cast shadow, nothing else in the picture';
 
-  it('draws characters, poses and props cel-shaded in a key and rim light, still isolated on pure white with no cast shadow', () => {
+  it('draws characters, poses and props cel-shaded in a key light, still isolated on pure white with no cast shadow', () => {
     const c = characterPrompt(style, thijs);
     const p = posePrompt(style, { basis: 'FICTION', costume: 'a green doublet', features: 'a red nose' }, 'pointing at a moonlit canal');
     const prop = propPrompt(style, 'a clay cup glowing at night');
     for (const x of [c, p, prop]) {
       expect(x.prompt.endsWith(FRAMING)).toBe(true);
       expect(x.prompt).not.toMatch(/flat even lighting|cartoon/);
-      expect(x.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['cast shadow', 'dark background', 'black background', 'gradient background', 'ground shadow']));
+      expect(x.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['cast shadow', 'dark background', 'black background', 'gradient background', 'ground shadow', 'rim light', 'glow', 'backdrop']));
       expect(x.negativePrompt).not.toMatch(/dramatic lighting|\bshadows\b/);
       // A sprite carries no time of day: the set does.
       expect(x.prompt).not.toMatch(/\bat night\b|\bmoonlit\b|\bdimly lit\b|candlelight/);
@@ -113,6 +113,21 @@ describe('dramatic light and cel shading', () => {
     expect(s.prompt).toContain('background scene: a still canal at night between brick houses, moonlit, an illustrated environment with dramatic lighting, atmosphere, depth and perspective, cel-shaded, wide shot');
     expect(s.negativePrompt).not.toContain('dark night scene');
     expect(s.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['people', 'characters', 'text']));
+  });
+
+  it('puts what the key-out needs in the prompt itself, never a rim light: a model run without guidance ignores the negative prompt', () => {
+    const real = { name: 'Jan Steen', description: 'the painter', basis: 'REAL_LABELLED' as const, genericFigure: 'a painter in a dark smock', costume: 'a smock', features: 'a brush' };
+    const prompts = [characterPrompt(style, thijs), characterPrompt(style, real), posePrompt(style, { basis: 'FICTION', costume: 'a green doublet' }, 'pointing'), posePrompt(style, { basis: 'REAL_LABELLED', costume: 'a smock' }, 'pointing'), propPrompt(style, 'a clay cup')];
+    for (const x of prompts) {
+      for (const must of ['plain pure white background', 'a hard clean bold outline closed all around', 'no backdrop', 'no glow', 'no cast shadow']) expect(x.prompt).toContain(must);
+      expect(x.prompt).not.toMatch(/\brim\b/);
+    }
+    // A real person's generic face is in the prompt too (the likeness words of the negative prompt may be ignored).
+    expect(characterPrompt(style, real).prompt).toContain('one single person: a generic illustrated figure with a generic, non-portrait face: a painter in a dark smock, not a likeness of any real person');
+    expect(posePrompt(style, { basis: 'REAL_LABELLED', costume: 'a smock' }, 'pointing').prompt).toMatch(/^the same character as the first reference image, same face \(a generic, non-portrait face\), same facial hair/);
+    expect(characterPrompt(style, thijs).prompt).not.toContain('non-portrait');
+    // The art director and the judges no longer ask for (or excuse) a rim light on a sprite.
+    for (const text of [artDirectionSystemPrompt(sayWhat, { character: true, set: true }), qaSystemPrompt(sayWhat), castReviewSystemPrompt(sayWhat), lookSystemPrompt(sayWhat, true)]) expect(text).not.toMatch(/\brim\b/);
   });
 
   it('keys a cel-shaded, rim-lit figure with a closed bold outline out of its white background', async () => {
@@ -141,23 +156,23 @@ describe('dramatic light and cel shading', () => {
   it("has the asset QA and the look judge judge against the channel's look instead of failing it", () => {
     const qa = qaSystemPrompt(sayWhat);
     expect(qa).toContain('You are the art QA of an illustrated documentary entertainment channel of extraordinary true stories.');
-    expect(qa).toContain("the figure's own cel shading, dramatic key and rim light are this channel's look, never a fault; sets: true (a set carries dramatic light, atmosphere, depth and perspective).");
-    expect(qa).toContain('(line weight, bold closed outline, proportions, cel shading, dramatic key and rim light)');
+    expect(qa).toContain("the figure's own cel shading, dramatic key light are this channel's look, never a fault; sets: true (a set carries dramatic light, atmosphere, depth and perspective).");
+    expect(qa).toContain('(line weight, bold closed outline, proportions, cel shading, dramatic key light)');
     expect(qa).not.toMatch(/evenly lit|wobbly outline|flat colours/);
     const look = lookSystemPrompt(sayWhat, true);
-    expect(look).toContain("no photoreal look (cel shading, dramatic key and rim light and bold outlines are this channel's look, never a fault)");
+    expect(look).toContain("no photoreal look (cel shading, dramatic key light and bold outlines are this channel's look, never a fault)");
     expect(look).toContain('never mark a set down for its light, darkness, atmosphere or depth');
     expect(look).toContain('Never ask to add a stand-in character or the presenter to a scene');
     expect(look).not.toMatch(/CARTOON|guide character|painted look/);
     const review = castReviewSystemPrompt(sayWhat);
     expect(review).toContain('fully illustrated graphic-novel documentary');
-    expect(review).toContain('cel shading, dramatic key and rim light');
+    expect(review).toContain('cel shading, dramatic key light');
   });
 
   it('tells the art director and the choreographer that sets carry the light and nobody stands in', () => {
     const direction = artDirectionSystemPrompt(sayWhat, { character: true, set: true });
     expect(direction).toContain('You are the art director of an illustrated documentary entertainment channel of extraordinary true stories.');
-    expect(direction).toContain('sprites are drawn cel-shaded with a dramatic key light and a rim light, isolated on white');
+    expect(direction).toContain('sprites are drawn cel-shaded with a dramatic key light and a hard clean outline, isolated on plain white with no backdrop and no glow');
     expect(direction).toContain('the same place by day and by night is two sets');
     expect(direction).toContain(
       'NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion. The channel\'s presenter, "The Say What? presenter" (a retro television set for a head: yellow casing, white screen',
@@ -197,7 +212,7 @@ describe('channel isolation', () => {
     const qa = qaSystemPrompt(modern);
     expect(qa).toContain('clothes, objects and setting fit the time and place given');
     const sprite = characterPrompt(promptStyleOf({ content: modern }, false), thijs);
-    expect(sprite.prompt.endsWith('cel-shaded, flat even lighting, bold closed outline, isolated on a plain pure white background, no cast shadow, nothing else in the picture')).toBe(true);
+    expect(sprite.prompt.endsWith('cel-shaded, flat even lighting, a hard clean bold outline closed all around, isolated on a plain pure white background, no backdrop, no glow, no cast shadow, nothing else in the picture')).toBe(true);
   });
 });
 

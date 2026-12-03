@@ -95,7 +95,7 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     ? 'Every character gets a PERIOD COSTUME head to toe with colours (hat, collar, coat, breeches or skirt, shoes; correct for the period and their station)'
     : 'Every character gets a COSTUME head to toe with colours (what they wear for their time, place and station: headwear, top, trousers or skirt, shoes)';
   const drawn = dramaticLight(v)
-    ? `Describe only what is drawn: a character or prop gets no time of day and no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}with a dramatic key light and a rim light, isolated on white), while a SET's description names its own light, time of day, weather and atmosphere; no text, letters, numbers or labels on anything.`
+    ? `Describe only what is drawn: a character or prop gets no time of day and no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}with a dramatic key light and a hard clean outline, isolated on plain white with no backdrop and no glow), while a SET's description names its own light, time of day, weather and atmosphere; no text, letters, numbers or labels on anything.`
     : `Describe only what is drawn: no lighting, no time of day, no background (sprites are drawn ${v.shading === 'cel' ? 'cel-shaded ' : ''}in flat even light on white; night is a tint added later), no text, letters, numbers or labels on anything.`;
   const sets = dramaticLight(v)
     ? 'Sets: empty places (no people, no text), each listing the shot keys staged in it; a set is drawn in its own light (time of day, weather, atmosphere), so the same place by day and by night is two sets. Few sets, reused: a video\'s scenes mostly happen in two or three places.'
