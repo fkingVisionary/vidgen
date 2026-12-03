@@ -76,15 +76,23 @@ describe("a project's runtime target and its channel's format", () => {
     expect(await target(half.id)).toEqual([10, 12, true]);
   });
 
-  it("History & Economics: a single film's total (8–15), held to the 8-minute monetisation floor", async () => {
+  it("History & Economics: a project without minutes of its own runs its format's 8–15 (intended: the channel's videos run 8 to 15 minutes, never under 8); minutes of its own are kept", async () => {
     const projects = new ProjectService({ db });
     const channel = await db.channel.create({ data: { slug: 'history-economics', name: 'History & Economics' } });
     await guideVersion(channel.id, 1, content.profile);
     const p = await projects.createProject(tulipInput, 'test');
     await bind(p.id, channel.id);
+    // Not the 10–15 defaults: the single film's 8–15, by decision.
     expect(await target(p.id)).toEqual([8, 15, false]);
     const t = runtimeTarget(await db.project.findUniqueOrThrow({ where: { id: p.id } }));
+    expect(t).toEqual({ minSec: 480, maxSec: 900, targetSec: 690 });
+    // Held to the 8-minute monetisation floor: never under 8 minutes.
     expect(runtimeFloorSec(t)).toBe(480);
+    // Minutes of its own are kept: 10–15 is the target the frozen History & Economics prompts are written with, byte for byte.
+    const own = await projects.createProject({ ...tulipInput, targetMinutesMin: 10, targetMinutesMax: 15 }, 'test');
+    await bind(own.id, channel.id);
+    expect(await target(own.id)).toEqual([10, 15, true]);
+    expect(runtimeTarget(await db.project.findUniqueOrThrow({ where: { id: own.id } }))).toEqual({ minSec: 600, maxSec: 900, targetSec: 750 });
     // A channel without a guide pins nothing: the defaults.
     const bare = await db.channel.create({ data: { slug: 'bare', name: 'Bare' } });
     await bind(p.id, bare.id);
