@@ -18,10 +18,9 @@ still describes V1 (KNOWN_ISSUES KI-96).
 **Health at `485509c`.** Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
 - 2537 unit tests pass, in 151 files.
-- Integration, last full run at `e44bdb4` (just before the A1 merge): 404
-  tests pass in 59 files, one skipped (the large-file storage test; local
-  Postgres 16, about 560 s). A1's own branch passed its full run before
-  the merge.
+- 417 integration tests pass, in 60 files, with one skipped (the
+  large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
+  about 600 s.
 - The dashboard builds, with the usual chunk-size warning.
 - The schema has 71 tables, 69 enums and 34 migrations.
 
