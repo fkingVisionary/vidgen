@@ -22,13 +22,14 @@ import { ShotKey } from './storyboard.ts';
  *      effect `variant` ('cartoon' flakes / flat glow). Purely additive: every v1 spec is
  *      a valid v2 spec unchanged, so parsing accepts version 1 and upgrades it to 2 in
  *      place (no field moves). A v1-only renderer must refuse version 2.
- *  3 — adds the `presenter` and `clip` templates (an anthology episode's connective
- *      segments) and the spec's optional `boundary` (its own fade in from black and dip
- *      to black). Purely additive in the same way: versions 1 and 2 are upgraded to 3.
+ *  The `presenter` and `clip` templates (an anthology episode's connective segments)
+ *  and the spec's optional `boundary` (its own fade in from black and dip to black) came
+ *  later, within version 2: a story's spec stays byte-identical (the History & Economics
+ *  golden), and a renderer without them refuses those templates by name.
  */
-export const RENDER_SPEC_VERSION = 3;
+export const RENDER_SPEC_VERSION = 2;
 /** Versions RenderSpec still parses (each is upgraded to RENDER_SPEC_VERSION). */
-export const RENDER_SPEC_READABLE_VERSIONS = [1, 2, 3] as const;
+export const RENDER_SPEC_READABLE_VERSIONS = [1, 2] as const;
 
 export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage', 'presenter', 'clip'] as const;
 export type RenderTemplate = (typeof RENDER_TEMPLATES)[number];
@@ -862,7 +863,7 @@ const isAspect = (w: number, h: number) => w * 9 === h * 16 || w * 16 === h * 9;
 export const RenderSpec = z
   .object({
     /** Older readable versions are upgraded on parse (see RENDER_SPEC_VERSION). */
-    version: z.union([z.literal(1), z.literal(2), z.literal(RENDER_SPEC_VERSION)]).transform((): typeof RENDER_SPEC_VERSION => RENDER_SPEC_VERSION),
+    version: z.union([z.literal(1), z.literal(RENDER_SPEC_VERSION)]).transform((): typeof RENDER_SPEC_VERSION => RENDER_SPEC_VERSION),
     fps: z.literal(RENDER_LIMITS.fps),
     width: z.number().int().min(RENDER_LIMITS.minSide).max(RENDER_LIMITS.maxSide),
     height: z.number().int().min(RENDER_LIMITS.minSide).max(RENDER_LIMITS.maxSide),

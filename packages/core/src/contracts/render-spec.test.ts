@@ -234,10 +234,11 @@ describe('stage template', () => {
 });
 
 describe('spec version', () => {
-  it('reads version 1 and 2 specs and upgrades them; refuses unknown versions', () => {
-    expect(RENDER_SPEC_VERSION).toBe(3);
-    for (const version of [1, 2, 3]) expect(RenderSpec.parse(spec([motion('a', 0, 6000)], { version })).version).toBe(RENDER_SPEC_VERSION);
-    expect(RenderSpec.safeParse(spec([motion('a', 0, 6000)], { version: 4 })).success).toBe(false);
+  it('reads version 1 specs and upgrades them; refuses unknown versions', () => {
+    const v1 = RenderSpec.parse(spec([motion('a', 0, 6000)], { version: 1 }));
+    expect(v1.version).toBe(RENDER_SPEC_VERSION);
+    expect(RENDER_SPEC_VERSION).toBe(2);
+    expect(RenderSpec.safeParse(spec([motion('a', 0, 6000)], { version: 3 })).success).toBe(false);
   });
 });
 
