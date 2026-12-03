@@ -80,6 +80,14 @@ enum JobType {
   RENDER
   QA
   PUBLISH
+  /// Artifact side job on an episode's frame project: the themed pitch (theme + 6–8 candidates).
+  EPISODE_PITCH
+  /// Artifact side job: renders the connective segments (cold open, intro, transitions, conclusion).
+  EPISODE_FRAME_RENDER
+  /// Artifact side job: normalises and joins the segments into the master, with captions and chapters.
+  EPISODE_ASSEMBLE
+  /// Artifact side job: independent final QA of one cut (detectors, coverage, vision review).
+  EPISODE_QA
 }
 
 enum AnimationRenderStatus {
@@ -349,6 +357,10 @@ enum AssetKind {
   SUBTITLE
   RENDER
   DOCUMENT
+  /// A vector drawing (SVG): a channel's brand master, such as the mascot and its expressions and poses.
+  VECTOR
+  /// A font file (a brand font the channel's thumbnails and renders set text in).
+  FONT
   OTHER
 }
 
@@ -599,7 +611,8 @@ enum AutonomyLevel {
   L3
 }
 
-/// The gates the Judge scores: the stage approval gates and the story-mining gate (the curated selection).
+/// The gates the Judge scores: the stage approval gates and the story-mining gate (the curated selection), and the
+/// anthology episode's gates.
 enum JudgeGate {
   RESEARCH
   STORY_SELECTION
@@ -609,6 +622,12 @@ enum JudgeGate {
   STORYBOARD
   /// The finished animated render, judged before Gate 2.
   ANIMATION
+  /// A story candidate after its research: the channel's commissioning criteria, hard failures, rights.
+  COMMISSION
+  /// An episode's running order, before narration.
+  EPISODE
+  /// The assembled episode and its package, before Gate 2.
+  EPISODE_FINAL
 }
 
 /// The Judge's verdict: approve, send back with fixes, or leave it to a person.
@@ -616,6 +635,110 @@ enum JudgeVerdict {
   PASS
   SEND_BACK
   ESCALATE
+  /// Recorded only, never produced by a model: code decided the candidate is not commissioned
+  /// (its ledger row says whether it is in reserve or rejected).
+  REJECT
+}
+
+/// What a project is: a standalone film, one story of an anthology episode, or the project an episode's own work
+/// runs on.
+enum ProjectKind {
+  /// A standalone film (every project made before this migration).
+  FILM
+  /// One story of an anthology episode: the catalogue unit.
+  EPISODE_STORY
+  /// The project that hosts an episode's own jobs, connective script, narration, packages and publications.
+  EPISODE_FRAME
+}
+
+/// Where an anthology episode is (driven by the EpisodeDirector; an escalation holds it without changing it).
+enum EpisodeStatus {
+  PITCHING
+  PITCHED
+  DENIED
+  COMMISSIONING
+  SCRIPTING
+  ORDERING
+  /// The running order passed; stories narrate and the measured runtime is checked.
+  NARRATING
+  PRODUCING
+  ASSEMBLING
+  QA
+  AWAITING_APPROVAL
+  APPROVED
+  PUBLISHED
+  REJECTED
+  CANCELLED
+}
+
+/// Where one story pitched for an episode is, from the pitch to its selection.
+enum EpisodeCandidateStatus {
+  /// In the pitch; not researched.
+  PITCHED
+  /// Its story project exists and is in research, or in more research.
+  RESEARCHING
+  /// Passed commissioning and holds a slot.
+  ACCEPTED
+  /// Passed commissioning as a further story held back for runtime: scripted, not narrated.
+  STANDBY
+  /// Commissionable but not needed now (released standby, dropped from the order, or REVIEW band after more research).
+  RESERVE
+  /// Not commissioned (see its ledger rows).
+  REJECTED
+  /// Dropped at pitch time by the resurfacing guard or by the probe (the event could not be found).
+  DROPPED
+  /// Never researched: the episode filled without it (it may be pitched again; it was not rejected).
+  UNUSED
+}
+
+/// The stage a commissioning decision was made at.
+enum CommissioningStage {
+  PITCH
+  RESEARCH
+  STORY
+  SCRIPT
+  EPISODE
+  FINAL
+}
+
+/// What a commissioning decision did with the story.
+enum CommissioningOutcome {
+  ACCEPTED
+  MORE_RESEARCH
+  RESERVE
+  REJECTED
+}
+
+/// The part of an episode a segment plays.
+enum EpisodeSegmentRole {
+  COLD_OPEN
+  INTRO
+  STORY
+  TRANSITION
+  CONCLUSION
+}
+
+/// A segment of one running order version: planned, rendered (its MP4 exists), failed, or replaced by a newer order.
+enum EpisodeSegmentStatus {
+  PLANNED
+  RENDERED
+  FAILED
+  SUPERSEDED
+}
+
+/// A cut's lifecycle. QA, package and FINAL results are read from their own rows (qa_reports, video_packages,
+/// judgements), never mirrored into the status.
+enum EpisodeCutStatus {
+  /// The EPISODE_ASSEMBLE job is making it.
+  ASSEMBLING
+  /// Master, captions and chapters exist; QA, packaging, FINAL and Gate 2 work on it.
+  READY
+  /// Sent back by QA or FINAL, or rejected at Gate 2 (rejected_by, reason, target).
+  REJECTED
+  /// Approved at Gate 2.
+  APPROVED
+  /// Assembly failed after its retries.
+  FAILED
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -624,45 +747,61 @@ enum JudgeVerdict {
 
 /// A documentary episode. `status` is the master pipeline phase (see packages/core/src/pipeline.ts).
 model Project {
-  id               String         @id @default(uuid(7)) @db.Uuid
-  slug             String         @unique
-  title            String
-  workingTitle     String?        @map("working_title")
-  topic            String
-  description      String?
-  category         String?
-  style            String?
-  targetMinutesMin Int            @default(10) @map("target_minutes_min")
-  targetMinutesMax Int            @default(15) @map("target_minutes_max")
+  id                    String         @id @default(uuid(7)) @db.Uuid
+  slug                  String         @unique
+  title                 String
+  workingTitle          String?        @map("working_title")
+  topic                 String
+  description           String?
+  category              String?
+  style                 String?
+  targetMinutesMin      Int            @default(10) @map("target_minutes_min")
+  targetMinutesMax      Int            @default(15) @map("target_minutes_max")
   /// False: created without a target length of its own. While it is pinned to a channel guide version its target is
   /// that version's format minutes (set when it is pinned or adopts a version); out of one, the defaults.
-  targetMinutesExplicit Boolean @default(true) @map("target_minutes_explicit")
+  targetMinutesExplicit Boolean        @default(true) @map("target_minutes_explicit")
   /// Language the master story is written and approved in. Its LanguageVersion is the master.
-  masterLanguage   String         @default("en") @map("master_language")
-  status           ProjectStatus  @default(IDEA)
+  masterLanguage        String         @default("en") @map("master_language")
+  status                ProjectStatus  @default(IDEA)
   /// Set while status = FAILED: the status the project failed in (bounds recovery/rewind).
-  failedFromStatus ProjectStatus? @map("failed_from_status")
+  failedFromStatus      ProjectStatus? @map("failed_from_status")
   /// Incremented each time a new phase run starts. Jobs are stamped with it; only jobs of the
   /// current run count towards completing a phase.
-  phaseSeq         Int            @default(0) @map("phase_seq")
-  statusChangedAt  DateTime       @default(now()) @map("status_changed_at") @db.Timestamptz(3)
+  phaseSeq              Int            @default(0) @map("phase_seq")
+  statusChangedAt       DateTime       @default(now()) @map("status_changed_at") @db.Timestamptz(3)
   /// Planning estimate for the whole episode. Actual cost is summed from provider_calls.
-  estimatedCostUsd Decimal?       @map("estimated_cost_usd") @db.Decimal(14, 6)
-  metadata         Json           @default("{}")
+  estimatedCostUsd      Decimal?       @map("estimated_cost_usd") @db.Decimal(14, 6)
+  metadata              Json           @default("{}")
   /// The channel the episode is made for (its style guide, cast and music profile); null: none yet.
-  channelId        String?        @map("channel_id") @db.Uuid
+  channelId             String?        @map("channel_id") @db.Uuid
   /// The channel guide version the episode is made with: set when the channel is bound, moved on only by adopting a
   /// newer version. Null: not pinned (no channel, or bound before pinning existed: the channel's newest version).
-  channelGuideId   String?        @map("channel_guide_id") @db.Uuid
+  channelGuideId        String?        @map("channel_guide_id") @db.Uuid
   /// The project's format: a key of its guide's profile formats (SINGLE_FILM, ANTHOLOGY), fixed when it is pinned
   /// (the pinned version's default format) and kept through adoptions. A project is one film: under ANTHOLOGY, one
   /// story of an episode. Null: not pinned yet (the default format of the version it reads).
-  format           String?
-  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  format                String?
+  /// FILM (default: every existing row), EPISODE_STORY or EPISODE_FRAME.
+  kind                  ProjectKind    @default(FILM)
+  /// The episode the project was made for: a story's original episode association, or the frame's episode.
+  episodeId             String?        @map("episode_id") @db.Uuid
+  /// Set when the project will never move again (a rejected candidate, a denied pitch's frame). Kept, never deleted.
+  archivedAt            DateTime?      @map("archived_at") @db.Timestamptz(3)
+  /// Autopilot lease: one advancer per project across processes. Every kind, FILM included.
+  autopilotLeaseOwner   String?        @map("autopilot_lease_owner")
+  autopilotLeaseUntil   DateTime?      @map("autopilot_lease_until") @db.Timestamptz(3)
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   channel              Channel?             @relation(fields: [channelId], references: [id], onDelete: SetNull)
   channelGuide         ChannelStyleGuide?   @relation(fields: [channelGuideId], references: [id], onDelete: SetNull)
+  episode              Episode?             @relation("EpisodeProjects", fields: [episodeId], references: [id], onDelete: SetNull)
+  /// The episode whose frame project this is (kind EPISODE_FRAME).
+  frameOf              Episode?             @relation("EpisodeFrame")
+  /// The candidate this story project was commissioned for (kind EPISODE_STORY).
+  episodeCandidate     EpisodeCandidate?
+  /// The running order segments that play this story.
+  episodeSegments      EpisodeSegment[]
   reviewNotes          ReviewNote[]
   languageVersions     LanguageVersion[]
   jobs                 Job[]
@@ -699,6 +838,8 @@ model Project {
   @@index([status])
   @@index([channelId])
   @@index([channelGuideId])
+  @@index([episodeId])
+  @@index([kind, archivedAt])
   @@map("projects")
 }
 
@@ -766,18 +907,20 @@ model Job {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  project           Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  languageVersion   LanguageVersion?    @relation(fields: [languageVersionId], references: [id], onDelete: SetNull)
-  providerCalls     ProviderCall[]
-  events            ProjectEvent[]
-  dossiers          ResearchDossier[]
-  storyPacks        StoryPack[]
-  stories           StoryArchitecture[]
-  storyExplorations StoryExploration[]
-  scripts           Script[]
-  voiceGenerations  VoiceGeneration[]
-  storyboards       Storyboard[]
-  animationRenders  AnimationRender[]
+  project                Project                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  languageVersion        LanguageVersion?        @relation(fields: [languageVersionId], references: [id], onDelete: SetNull)
+  providerCalls          ProviderCall[]
+  events                 ProjectEvent[]
+  dossiers               ResearchDossier[]
+  storyPacks             StoryPack[]
+  stories                StoryArchitecture[]
+  storyExplorations      StoryExploration[]
+  scripts                Script[]
+  voiceGenerations       VoiceGeneration[]
+  storyboards            Storyboard[]
+  animationRenders       AnimationRender[]
+  /// Commissioning ledger rows whose judged output was this job (the research run at RESEARCH).
+  commissioningDecisions CommissioningDecision[]
 
   @@index([status, runAfter])
   @@index([projectId, type, status])
@@ -801,6 +944,8 @@ model Approval {
   voiceAssemblyId   String?          @map("voice_assembly_id") @db.Uuid
   storyboardId      String?          @map("storyboard_id") @db.Uuid
   renderId          String?          @map("render_id") @db.Uuid
+  /// The episode cut a Gate 2 decision is on (gate FINAL_VIDEO on the episode's frame project).
+  episodeCutId      String?          @map("episode_cut_id") @db.Uuid
   createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
 
   project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -811,6 +956,7 @@ model Approval {
   voiceAssembly       VoiceAssembly?       @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
   storyboard          Storyboard?          @relation(fields: [storyboardId], references: [id], onDelete: SetNull)
   render              Render?              @relation(fields: [renderId], references: [id], onDelete: SetNull)
+  episodeCut          EpisodeCut?          @relation(fields: [episodeCutId], references: [id], onDelete: SetNull)
   storyboardDecisions StoryboardDecision[]
 
   @@index([projectId, createdAt])
@@ -930,6 +1076,8 @@ model MediaAsset {
   setOriginals     CastSet[]         @relation("CastSetOriginal")
   musicTrack       MusicTrack?
   animationRenders AnimationRender[]
+  episodeSegments  EpisodeSegment[]
+  episodeCuts      EpisodeCut[]
 
   @@index([projectId, kind])
   @@index([channelId, kind])
@@ -2329,6 +2477,12 @@ model QaReport {
   hasBlockingErrors Boolean  @default(false) @map("has_blocking_errors")
   /// QaFindings contract: overallScore, categoryScores, warnings, blockingErrors.
   findings          Json
+  /// The episode cut this is the final QA of (on the episode's frame project).
+  episodeCutId      String?  @map("episode_cut_id") @db.Uuid
+  /// The QA's version ("episode-qa.1"): one report per cut and version.
+  qaVersion         String?  @map("qa_version")
+  /// The model of the vision review, recorded to show it differs from the creators'.
+  reviewerModel     String?  @map("reviewer_model")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   project         Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -2408,18 +2562,20 @@ model Channel {
   createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  voiceProfileFamily VoiceProfileFamily? @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
-  ideas              ChannelIdea[]
-  ideaBatches        IdeaBatch[]
-  connection         ChannelConnection?
-  publications       Publication[]
-  guides             ChannelStyleGuide[]
-  reviewNotes        ReviewNote[]
-  projects           Project[]
-  characters         CastCharacter[]
-  props              CastProp[]
-  sets               CastSet[]
-  assets             MediaAsset[]
+  voiceProfileFamily     VoiceProfileFamily?     @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
+  ideas                  ChannelIdea[]
+  ideaBatches            IdeaBatch[]
+  connection             ChannelConnection?
+  publications           Publication[]
+  guides                 ChannelStyleGuide[]
+  reviewNotes            ReviewNote[]
+  projects               Project[]
+  characters             CastCharacter[]
+  props                  CastProp[]
+  sets                   CastSet[]
+  assets                 MediaAsset[]
+  episodes               Episode[]
+  commissioningDecisions CommissioningDecision[]
 
   @@map("channels")
 }
@@ -2462,6 +2618,7 @@ model ChannelStyleGuide {
   props       CastProp[]
   sets        CastSet[]
   projects    Project[]
+  episodes    Episode[]
 
   @@unique([channelId, version])
   @@map("channel_style_guides")
@@ -2709,11 +2866,12 @@ model AnimationRender {
   finishedAt        DateTime?             @map("finished_at") @db.Timestamptz(3)
   updatedAt         DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  storyboard    Storyboard     @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
-  voiceAssembly VoiceAssembly? @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
-  job           Job?           @relation(fields: [jobId], references: [id], onDelete: SetNull)
-  asset         MediaAsset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  project         Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  storyboard      Storyboard       @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
+  voiceAssembly   VoiceAssembly?   @relation(fields: [voiceAssemblyId], references: [id], onDelete: SetNull)
+  job             Job?             @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  asset           MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  episodeSegments EpisodeSegment[]
 
   @@index([projectId, createdAt])
   @@index([storyboardId])
@@ -2759,8 +2917,9 @@ model Judgement {
   advisory        Boolean       @default(false)
   createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  providerCall ProviderCall? @relation(fields: [providerCallId], references: [id], onDelete: SetNull)
+  project                Project                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  providerCall           ProviderCall?           @relation(fields: [providerCallId], references: [id], onDelete: SetNull)
+  commissioningDecisions CommissioningDecision[]
 
   @@index([projectId, createdAt])
   @@index([projectId, gate, artifactId])
@@ -2859,34 +3018,38 @@ model IdeaBatch {
 /// credits and the AI disclosure, tags, and a thumbnail composed from the video's own set and cast. The person
 /// picks a title at Gate 2; a new render gets a new package.
 model VideoPackage {
-  id               String    @id @default(uuid(7)) @db.Uuid
-  projectId        String    @map("project_id") @db.Uuid
-  renderId         String    @map("render_id") @db.Uuid
-  status           String    @default("DRAFT")
+  id               String   @id @default(uuid(7)) @db.Uuid
+  projectId        String   @map("project_id") @db.Uuid
+  renderId         String   @map("render_id") @db.Uuid
+  status           String   @default("DRAFT")
   /// string[]: the Packager's title options, best first.
   titles           Json
-  chosenTitle      String?   @map("chosen_title")
+  chosenTitle      String?  @map("chosen_title")
   description      String
   /// { startMs, title }[]
   chapters         Json
   /// string[]
   tags             Json
-  thumbnailText    String?   @map("thumbnail_text")
+  thumbnailText    String?  @map("thumbnail_text")
   /// The thumbnail used: the chosen variant's, else the default variant's (null: none can be used by default).
-  thumbnailAssetId String?   @map("thumbnail_asset_id") @db.Uuid
+  thumbnailAssetId String?  @map("thumbnail_asset_id") @db.Uuid
   /// The variants, one per layout the channel allows: [{ layout, assetId, text, paysOff, reason }].
-  thumbnails       Json      @default("[]")
+  thumbnails       Json     @default("[]")
   /// The layout the person chose (null: the default variant).
-  chosenThumbnail  String?   @map("chosen_thumbnail")
+  chosenThumbnail  String?  @map("chosen_thumbnail")
   /// Layouts not drawn, with why: [{ layout, reason }].
-  skippedLayouts   Json      @default("[]") @map("skipped_layouts")
+  skippedLayouts   Json     @default("[]") @map("skipped_layouts")
   /// The pays-off check of the titles and the thumbnail's words ({ status, items, error }); null: not asked for.
-  payOffCheck      Json?     @map("pay_off_check")
+  payOffCheck      Json?    @map("pay_off_check")
   /// The Packager's notes on the thumbnail and title (why they should be clicked).
-  notes            Json      @default("[]")
-  providerCallId   String?   @map("provider_call_id") @db.Uuid
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  notes            Json     @default("[]")
+  /// An episode's package: the cut it packages (render_id holds the cut id too).
+  episodeCutId     String?  @map("episode_cut_id") @db.Uuid
+  /// The proposed publishing date ({ publishAt, rule }), confirmed or edited at Gate 2; null: none proposed.
+  scheduleProposal Json?    @map("schedule_proposal")
+  providerCallId   String?  @map("provider_call_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
@@ -2925,6 +3088,8 @@ model Publication {
   projectId       String    @map("project_id") @db.Uuid
   channelId       String    @map("channel_id") @db.Uuid
   renderId        String    @map("render_id") @db.Uuid
+  /// An episode's upload: the cut it publishes (render_id holds the cut id too).
+  episodeCutId    String?   @map("episode_cut_id") @db.Uuid
   packageId       String?   @map("package_id") @db.Uuid
   /// SCHEDULED (waiting to upload) | UPLOADING | PUBLISHED (uploaded; public at publishAt) | WAITING (a platform
   /// limit; tried again later) | FAILED.
@@ -2951,4 +3116,301 @@ model Publication {
   @@index([status, notBefore])
   @@index([projectId, createdAt])
   @@map("publications")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §2): an episode composes
+// story projects (kind EPISODE_STORY) and the connective segments its frame
+// project (kind EPISODE_FRAME) narrates; the commissioning ledger records every
+// decision on a story; an approved story is a catalogue unit.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One anthology episode: its theme (Gate 1), its candidates and running order, its frame project, its cuts.
+/// The frame project and the episode point at each other: insert the frame project first (episode_id null), then the
+/// episode, then set the frame's episode_id, in one transaction.
+model Episode {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  channelId        String        @map("channel_id") @db.Uuid
+  /// The guide version the whole episode is made with (every member project is pinned to it).
+  channelGuideId   String        @map("channel_guide_id") @db.Uuid
+  /// A key of the guide's formats: ANTHOLOGY (later: COMPILATION).
+  format           String        @default("ANTHOLOGY")
+  frameProjectId   String        @unique @map("frame_project_id") @db.Uuid
+  status           EpisodeStatus @default(PITCHING)
+  theme            String        @default("")
+  /// Normalised theme (themeKeyOf): the same theme is not pitched twice while one is open or was denied < 90 days ago.
+  themeKey         String        @default("") @map("theme_key")
+  logline          String        @default("")
+  whyItWorks       String        @default("") @map("why_it_works")
+  /// Set at insert: the format's story count (its stories.min), or for a pilot the pitch's own count (3 up to stories.max).
+  /// The Director adds one story when the runtime needs it.
+  storiesTarget    Int           @default(5) @map("stories_target")
+  /// Snapshot taken at insert from the pinned guide: the format, the commissioning profile, the research preset and the
+  /// expected costs (EpisodeSettings). Later guide versions never change a running episode.
+  settings         Json          @default("{}")
+  /// Snapshotted at insert: the story cap from production.videoCapUsd.
+  storyCapUsd      Decimal       @map("story_cap_usd") @db.Decimal(14, 6)
+  /// Snapshotted at insert: production.episodeCapUsd, scaled by storiesTarget over the format's story count for a pilot
+  /// unless the request names a lower cap. A channel whose guide has no episodeCapUsd is never pitched.
+  episodeCapUsd    Decimal       @map("episode_cap_usd") @db.Decimal(14, 6)
+  /// The current running order version (0: none yet).
+  orderVersion     Int           @default(0) @map("order_version")
+  replacementsUsed Int           @default(0) @map("replacements_used")
+  repitchesUsed    Int           @default(0) @map("repitches_used")
+  /// Set by an escalation: the Director does nothing until the owner clears it.
+  holdReason       String?       @map("hold_reason")
+  heldAt           DateTime?     @map("held_at") @db.Timestamptz(3)
+  /// Gate 1.
+  themeDecidedBy   String?       @map("theme_decided_by")
+  themeDecidedAt   DateTime?     @map("theme_decided_at") @db.Timestamptz(3)
+  themeReason      String?       @map("theme_reason")
+  /// Director lease: one advancer per episode across processes.
+  leaseOwner       String?       @map("lease_owner")
+  leaseUntil       DateTime?     @map("lease_until") @db.Timestamptz(3)
+  createdBy        String        @map("created_by")
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  channel      Channel                 @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  channelGuide ChannelStyleGuide       @relation(fields: [channelGuideId], references: [id], onDelete: Restrict)
+  frame        Project                 @relation("EpisodeFrame", fields: [frameProjectId], references: [id], onDelete: Restrict)
+  projects     Project[]               @relation("EpisodeProjects")
+  candidates   EpisodeCandidate[]
+  segments     EpisodeSegment[]
+  cuts         EpisodeCut[]
+  decisions    CommissioningDecision[]
+
+  @@index([channelId, status, createdAt])
+  @@index([status, leaseUntil])
+  // + partial unique index episodes_one_open_pitch ON episodes (channel_id) WHERE status IN ('PITCHING','PITCHED'):
+  //   raw SQL in 20261212100000_anthology_episodes (Prisma cannot express it); the drift checks exclude it by name.
+  @@map("episodes")
+}
+
+/// One story pitched for an episode, from pitch to selection. The decision history is in commissioning_decisions.
+model EpisodeCandidate {
+  id              String                 @id @default(uuid(7)) @db.Uuid
+  episodeId       String                 @map("episode_id") @db.Uuid
+  /// "K1".."K12", stable within the episode (a top-up continues the numbering).
+  candidateKey    String                 @map("candidate_key")
+  /// The story's identity across episodes: storyKeyOf(subjectKey), e.g. "dyatlov-pass-incident-1959".
+  storyKey        String                 @map("story_key")
+  status          EpisodeCandidateStatus @default(PITCHED)
+  title           String
+  /// The canonical name of the event, person or thing, as the pitch gave it ("Dyatlov Pass incident, 1959").
+  subjectKey      String                 @map("subject_key")
+  hook            String
+  premise         String
+  angle           String
+  evidenceNotes   String                 @map("evidence_notes")
+  /// One of the profile's editorial.subjects ("science").
+  subject         String
+  /// Decade or century bucket ("1950s", "17th century", "present").
+  era             String
+  /// Country or region ("Soviet Union, Ural Mountains").
+  region          String
+  /// MYSTERY | TRIUMPH | TRAGEDY | ABSURD | WONDER | SCANDAL.
+  tone            String
+  /// For a story rejected before (resolvable): what is new since. The guard admits it only with this.
+  newEvidence     String?                @map("new_evidence")
+  /// IdeaRisk[] (IDEA_RISKS) as pitched.
+  risks           Json                   @default("[]")
+  /// The pitch estimate: { [criterionKey]: 0–10 } from the pitch writer (never used to accept).
+  pitchScores     Json                   @map("pitch_scores")
+  /// Weighted by code with the profile's weights.
+  pitchScore      Float                  @map("pitch_score")
+  /// { searches, results, preferredHits, coverageHits } from the discovery probe.
+  probe           Json                   @default("{}")
+  /// Pitch rank by code (1 = researched first).
+  rank            Int
+  /// The story project, once commissioned for research.
+  projectId       String?                @unique @map("project_id") @db.Uuid
+  /// Denormalised from the newest ledger row (lists, ordering).
+  commissionScore Float?                 @map("commission_score")
+  band            String?
+  createdAt       DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  episode Episode  @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@unique([episodeId, candidateKey])
+  @@index([storyKey])
+  @@index([episodeId, status])
+  @@map("episode_candidates")
+}
+
+/// Append-only commissioning ledger: every acceptance, request for more research, reserve and rejection of a story,
+/// at every stage, with its evidence. A row is never updated: retiring a story is a new row. Only the EpisodeDirector
+/// (and the owner's Gate 1 and retire actions, through EpisodeService) write it.
+model CommissioningDecision {
+  id           String               @id @default(uuid(7)) @db.Uuid
+  /// Idempotency key: the durable fact the row was derived from (DECISION_KEYS). A second insert is a no-op.
+  decisionKey  String               @unique @map("decision_key")
+  channelId    String               @map("channel_id") @db.Uuid
+  episodeId    String?              @map("episode_id") @db.Uuid
+  candidateId  String?              @map("candidate_id") @db.Uuid
+  projectId    String?              @map("project_id") @db.Uuid
+  /// The story's identity (the mandate's "story ID"): the guard matches on it across episodes.
+  storyKey     String               @map("story_key")
+  /// The version judged: dossier version (RESEARCH), architecture version (STORY), script version (SCRIPT), running
+  /// order version (EPISODE), cut version (FINAL); null at PITCH.
+  storyVersion Int?                 @map("story_version")
+  stage        CommissioningStage
+  outcome      CommissioningOutcome
+  /// { [criterionKey]: 0–10 } as the Judge scored them (empty when decided by code or a person).
+  scores       Json                 @default("{}")
+  /// Weighted mean, by code.
+  score        Float?
+  /// STRONG | REVIEW | REJECT, by code from the profile's strongAt / reviewAt and the floors.
+  band         String?
+  /// [{ failure: <profile hardFailures text> | 'floor:<criterion>', evidence: string }]: any one rejects.
+  hardFailures Json                 @default("[]") @map("hard_failures")
+  reason       String
+  /// { claimKeys, sourceIds, qualityReport?, rights?, researchFailure?: { kind, message }, runtime?, notes? }
+  evidence     Json                 @default("{}")
+  /// Could more research resolve it? false: it never returns, whatever the pitch says.
+  resolvable   Boolean
+  /// Retired: never pitched again for this channel.
+  retired      Boolean              @default(false)
+  /// The guide version whose commissioning profile applied.
+  guideVersion Int                  @map("guide_version")
+  judgementId  String?              @map("judgement_id") @db.Uuid
+  /// The job whose output was judged (the research run at RESEARCH).
+  jobId        String?              @map("job_id") @db.Uuid
+  /// judge | code | <person>.
+  decidedBy    String               @map("decided_by")
+  createdAt    DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  channel   Channel    @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  episode   Episode?   @relation(fields: [episodeId], references: [id], onDelete: SetNull)
+  judgement Judgement? @relation(fields: [judgementId], references: [id], onDelete: SetNull)
+  job       Job?       @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@index([channelId, storyKey, createdAt])
+  @@index([episodeId, createdAt])
+  @@map("commissioning_decisions")
+}
+
+/// One part of one running order version. A new order is a new set of rows; the old rows become SUPERSEDED. A STORY
+/// row points at a catalogue story (a story project and the render used); a connective row at its scene of the frame
+/// script and the MP4 the frame render made.
+model EpisodeSegment {
+  id                String               @id @default(uuid(7)) @db.Uuid
+  episodeId         String               @map("episode_id") @db.Uuid
+  orderVersion      Int                  @map("order_version")
+  /// 0-based playback position.
+  position          Int
+  role              EpisodeSegmentRole
+  /// COLD_OPEN, INTRO, S1..S6, T1..T5 (T1 bridges S1 → S2), CONCLUSION.
+  segmentKey        String               @map("segment_key")
+  storyProjectId    String?              @map("story_project_id") @db.Uuid
+  candidateId       String?              @map("candidate_id") @db.Uuid
+  animationRenderId String?              @map("animation_render_id") @db.Uuid
+  /// Connective: the frame script scene key it is narrated by ("COLD_OPEN", "T2").
+  sceneKey          String?              @map("scene_key")
+  /// The segment's MP4 (a STORY: its render's asset; connective: the frame render's output).
+  assetId           String?              @map("asset_id") @db.Uuid
+  /// sha256 of everything the MP4 was made from; equal hash and an existing asset: not rendered again.
+  inputHash         String?              @map("input_hash")
+  /// The part's planned range from the format ({ min, max } seconds; STORY: minutesEach × 60).
+  plannedSec        Json                 @map("planned_sec")
+  durationMs        Int?                 @map("duration_ms")
+  /// Narration start inside the MP4 (captions and cold-open clip timing).
+  narrationOffsetMs Int?                 @map("narration_offset_ms")
+  status            EpisodeSegmentStatus @default(PLANNED)
+  error             String?
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  episode         Episode          @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  /// Restrict (story, render, asset): a published episode never loses a segment's source.
+  storyProject    Project?         @relation(fields: [storyProjectId], references: [id], onDelete: Restrict)
+  animationRender AnimationRender? @relation(fields: [animationRenderId], references: [id], onDelete: Restrict)
+  asset           MediaAsset?      @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([episodeId, orderVersion, segmentKey])
+  @@unique([episodeId, orderVersion, position])
+  @@index([storyProjectId])
+  @@map("episode_segments")
+}
+
+/// One assembly of one running order: the master MP4 and its captions, chapters and manifest; QA and Gate 2 judge it.
+model EpisodeCut {
+  id               String           @id @default(uuid(7)) @db.Uuid
+  episodeId        String           @map("episode_id") @db.Uuid
+  version          Int
+  orderVersion     Int              @map("order_version")
+  status           EpisodeCutStatus @default(ASSEMBLING)
+  /// Per segment: { key, role, assetId, inputHash, offsetMs, durationMs, video: 'copy'|'reencode', audioGainDb }; plus
+  /// the target stream and the ffmpeg version: everything needed to reproduce the master.
+  manifest         Json
+  /// sha256 of the manifest's inputs (segment asset ids + hashes + assembler version).
+  manifestHash     String           @map("manifest_hash")
+  /// The job allowed to write this cut's result: a stale run's final write changes nothing.
+  assembleJobId    String?          @map("assemble_job_id") @db.Uuid
+  assetId          String?          @map("asset_id") @db.Uuid
+  srtAssetId       String?          @map("srt_asset_id") @db.Uuid
+  vttAssetId       String?          @map("vtt_asset_id") @db.Uuid
+  /// { startMs, title, segmentKey }[] (chapters: transitions fold into the next story).
+  chapters         Json             @default("[]")
+  durationMs       Int?             @map("duration_ms")
+  /// { integratedLufs, truePeakDb, lra, passes, gainDb }
+  loudness         Json?
+  qaReportId       String?          @map("qa_report_id") @db.Uuid
+  finalJudgementId String?          @map("final_judgement_id") @db.Uuid
+  /// Who rejected it: 'qa' (blocking QA findings), 'judge' (FINAL send-back) or the owner (Gate 2).
+  rejectedBy       String?          @map("rejected_by")
+  /// Why it did not go out: the QA findings, the FINAL fixes, or the owner's reason (also on the Approval).
+  rejectionReason  String?          @map("rejection_reason")
+  /// What the rejection targets: segment keys, ASSEMBLY, PACKAGE or EPISODE.
+  rejectionTarget  String[]         @default([]) @map("rejection_target")
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  finishedAt       DateTime?        @map("finished_at") @db.Timestamptz(3)
+
+  episode   Episode     @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  asset     MediaAsset? @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  /// Gate 2 decisions on this cut.
+  approvals Approval[]
+
+  @@unique([episodeId, version])
+  @@index([episodeId, manifestHash])
+  @@map("episode_cuts")
+}
+
+/// An independently approved story: the reusable catalogue unit. Pointers only; the artifacts live where they always
+/// have. Written when the story's render passes the ANIMATION gate; its QA status follows the episode's final QA. A
+/// future compilation selects these, never old episode masters.
+model CatalogueStory {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  channelId         String    @map("channel_id") @db.Uuid
+  projectId         String    @unique @map("project_id") @db.Uuid
+  storyKey          String    @map("story_key")
+  title             String
+  subject           String
+  era               String
+  region            String
+  tone              String
+  /// The approved versions: research dossier, story architecture, script, narration, storyboard and render.
+  dossierId         String    @map("dossier_id") @db.Uuid
+  storyId           String    @map("story_id") @db.Uuid
+  scriptId          String    @map("script_id") @db.Uuid
+  voiceAssemblyId   String    @map("voice_assembly_id") @db.Uuid
+  storyboardId      String    @map("storyboard_id") @db.Uuid
+  animationRenderId String    @map("animation_render_id") @db.Uuid
+  durationMs        Int       @map("duration_ms")
+  /// The rights screen's result plus the render report's asset provenance (cast, sets, music licences).
+  rights            Json      @default("{}")
+  /// RENDER_PASSED (ANIMATION gate) → EPISODE_QA_PASSED (its episode passed final QA) | WITHDRAWN.
+  qaStatus          String    @default("RENDER_PASSED") @map("qa_status")
+  /// Original episode association.
+  originalEpisodeId String    @map("original_episode_id") @db.Uuid
+  commissionScore   Float     @map("commission_score")
+  approvedAt        DateTime  @default(now()) @map("approved_at") @db.Timestamptz(3)
+  withdrawnAt       DateTime? @map("withdrawn_at") @db.Timestamptz(3)
+  withdrawnReason   String?   @map("withdrawn_reason")
+
+  @@index([channelId, qaStatus])
+  @@index([storyKey])
+  @@map("catalogue_stories")
 }
