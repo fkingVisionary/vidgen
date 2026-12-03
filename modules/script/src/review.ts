@@ -46,6 +46,8 @@ export const INVARIANT: Partial<Record<ScriptFindingKind, string>> = {
   FICTION_REAL_INTERACTION: 'fictional-character boundaries',
   FICTION_DOCUMENTED_ACT: 'fictional-character boundaries',
   FICTION_WITH_FACTS: 'fictional-character boundaries',
+  FICTION_INVENTED_LINE: "the channel's fiction policy (no invented lines)",
+  INVENTED_INTERIORITY: "the channel's fiction policy (no invented thoughts or motives)",
   UNDECLARED_SPEAKER: 'architecture constraints',
   REAL_PERSON_INVENTED_SPEECH: 'real-person boundaries',
   FICTIONAL_RECORDED_QUOTE: 'recorded-quote integrity',

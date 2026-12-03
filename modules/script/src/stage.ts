@@ -10,6 +10,7 @@ import {
   fmtVariance,
   runtimeTarget,
   scriptTiming,
+  type FictionDevicePolicy,
   type RuntimeTarget,
   type ScriptChangeLog,
   type ScriptContent,
@@ -25,7 +26,7 @@ import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
 import { fitPerformance, performanceBudget, renderBudget, type PerformanceBudget } from './performance.ts';
-import { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, withFictionPolicy, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
 import { renderTrimPlan, selfReportMismatch, type Refrain } from './craft.ts';
 import { computeScriptReport } from './quality.ts';
 import { renderArchitecture, renderEvidence, renderScript } from './render.ts';
@@ -113,7 +114,8 @@ class ScriptRun {
     // system prompt, its relaxed warnings are not raised, and the version is recorded on the script.
     const channelConfig = await resolveChannelConfig(ctx.db, ctx.project.id);
     this.style = configScriptStyle(channelConfig);
-    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style });
+    this.fictionDevices = channelConfig.profile.narrative.fictionDevices;
+    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style, fictionDevices: this.fictionDevices });
     const target = runtimeTarget(ctx.project);
     const all = arch.content.sequences.map((s) => s.number);
     const mode: Mode = !input.revise ? 'DRAFT' : input.revise.factCheck ? 'FACT_CHECK' : input.revise.narration ? 'NARRATION' : input.revise.refine ? 'REFINEMENT' : input.revise.sections.length ? 'SECTIONS' : 'REVISION';
@@ -779,6 +781,7 @@ class ScriptRun {
   }
 
   private style: ScriptStyleProfile = scriptStyleProfile(null);
+  private fictionDevices: FictionDevicePolicy = 'allowed';
 
   private async call<T>(step: ScriptStep, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>): Promise<T> {
     const { ctx, cfg } = this;
@@ -790,7 +793,7 @@ class ScriptRun {
           task,
           schema,
           schemaName,
-          system: withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'),
+          system: withFictionPolicy(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), this.fictionDevices),
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

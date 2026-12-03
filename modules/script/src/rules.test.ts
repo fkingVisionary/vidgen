@@ -255,3 +255,43 @@ describe('the script rules', () => {
     expect(warned).toEqual([]);
   });
 });
+
+describe("the channel's fiction policy (narrative.fictionDevices)", () => {
+  const forbidden = { ...scope, fictionDevices: 'forbidden' as const };
+  const found = (d: ScriptDraft, sc = scope) => checkScript(d, sc, { target });
+  const blockingIn = (d: ScriptDraft, sc = scope) => found(d, sc).filter((f) => SCRIPT_BLOCKING.includes(f.kind)).map((f) => f.kind);
+
+  it('allowed (the default, History & Economics): a fictional device keeps its invented line, an invented thought only warns', () => {
+    expect(scope.fictionDevices).toBe('allowed');
+    const d = fixtureDraft();
+    expect(allBlocks(d).some((b) => b.speakerId === 'F1' && b.speechKind === 'INVENTED')).toBe(true);
+    expect(blockingIn(d)).toEqual([]);
+    const thought = withBlock(1, 2, { text: 'The buyers sign contracts while Testbroek fears the worst.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] });
+    expect(found(thought).map((f) => f.kind)).toContain('REAL_INTERIORITY');
+    expect(blockingIn(thought)).toEqual([]);
+  });
+
+  it('forbidden: a device given a line, or an invented line in quotation marks, blocks approval', () => {
+    const d = fixtureDraft(forbidden);
+    const lines = found(d, forbidden).filter((f) => f.kind === 'FICTION_INVENTED_LINE');
+    expect(lines.map((f) => f.ref)).toEqual([allBlocks(d).find((b) => b.speakerId === 'F1')!.key]);
+    expect(SCRIPT_BLOCKING).toEqual(expect.arrayContaining(['FICTION_INVENTED_LINE', 'INVENTED_INTERIORITY']));
+    const quoted = withBlock(1, 3, { text: 'Pieter mutters, "This will all end in tears."', infoClass: 'FICTION', beatIds: ['1.3'] });
+    expect(found(quoted, forbidden).filter((f) => f.kind === 'FICTION_INVENTED_LINE').map((f) => f.detail)).toContain('Block 1.4: "This will all end in tears." is an invented line, but the channel uses no fiction devices: no invented dialogue');
+    // The same line is fiction, labelled, where devices are allowed.
+    expect(found(quoted).map((f) => f.kind)).not.toContain('FICTION_INVENTED_LINE');
+  });
+
+  it('forbidden: an invented thought or motive blocks, of a real person or a device, in either tense — unless hedged, admitted unknown, or on the record', () => {
+    const at = (text: string, raw: Parameters<typeof fixtureBlock>[1] = { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }) => found(withBlock(1, 2, { ...raw, text }), forbidden).map((f) => f.kind);
+    expect(at('The buyers sign contracts while Testbroek fears the worst.')).toContain('INVENTED_INTERIORITY');
+    expect(at('The buyers sign contracts while Testbroek fears the worst.')).not.toContain('REAL_INTERIORITY');
+    expect(at('The buyers signed contracts, and Testbroek feared the worst.')).toContain('INVENTED_INTERIORITY');
+    expect(at('Pieter wonders whether to bid.', { text: '', infoClass: 'FICTION', beatIds: ['1.3'] })).toContain('INVENTED_INTERIORITY');
+    expect(at('Records suggest Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at("Nobody knows what Testbroek thought. We can't know whether Testbroek feared the worst.")).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek wrote that Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    // Speaking to the viewer is not inventing anyone's thoughts.
+    expect(at('You might think the buyers were mad. They were not.')).not.toContain('INVENTED_INTERIORITY');
+  });
+});

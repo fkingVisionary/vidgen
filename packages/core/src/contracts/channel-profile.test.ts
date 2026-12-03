@@ -73,7 +73,7 @@ describe('channel profile defaults', () => {
   it("reproduces today's literals", () => {
     const p = HISTORY_ECONOMICS_PROFILE;
     expect(p.identity).toEqual({ descriptor: 'cut-out cartoon history channel', tagline: null, promise: null, audience: null, language: 'en', personality: [], presenter: null });
-    expect(p.narrative).toEqual({ framing: 'historical documentary' });
+    expect(p.narrative).toEqual({ framing: 'historical documentary', fictionDevices: 'allowed' });
     expect(p.visual).toEqual({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'every-scene', periodCostume: true, visualProfileFamilyId: null, render: null });
     expect(p.voice).toEqual({ requireExplicit: false, delivery: null });
     expect(p.editorial.researchFocusAreas).toEqual(TODAY_FOCUS_AREAS);
@@ -121,6 +121,13 @@ describe('channel profile defaults', () => {
 });
 
 describe('a new channel states its creative fields', () => {
+  it("a channel's fiction policy: History & Economics allows fiction devices, Say What? forbids them, nothing else is read", () => {
+    expect(HISTORY_ECONOMICS_PROFILE.narrative.fictionDevices).toBe('allowed');
+    expect(ChannelProfile.parse({}).narrative.fictionDevices).toBe('allowed');
+    expect(NewChannelProfile.parse(SAY_WHAT_PROFILE_V1).narrative.fictionDevices).toBe('forbidden');
+    expect(ChannelProfile.safeParse({ narrative: { fictionDevices: 'sometimes' } }).success).toBe(false);
+  });
+
   it('the full Say What? profile from its bible parses: anthology parts, commissioning, voice, look, presenter, brand, thumbnail', () => {
     const p = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
     expect(ChannelProfile.parse(SAY_WHAT_PROFILE_V1)).toEqual(p);
@@ -166,7 +173,7 @@ describe('a new channel states its creative fields', () => {
     expect(r.success).toBe(false);
     expect(issues(r)).toEqual(PROFILE_FIELDS_WITHOUT_DEFAULT.map(([section, field]) => `${section}.${field}: a new profile states this (it has no default)`));
     const { narrative: _n, ...noNarrative } = SAY_WHAT_PROFILE_V1;
-    expect(issues(NewChannelProfile.safeParse(noNarrative))).toEqual(['narrative.framing: a new profile states this (it has no default)']);
+    expect(issues(NewChannelProfile.safeParse(noNarrative))).toEqual(['narrative.framing: a new profile states this (it has no default)', 'narrative.fictionDevices: a new profile states this (it has no default)']);
     // Stated as null where null is allowed is stated.
     expect(NewChannelProfile.safeParse({ ...SAY_WHAT_PROFILE_V1, identity: { ...SAY_WHAT_PROFILE_V1.identity, audience: null } }).success).toBe(true);
     expect(NewChannelProfile.safeParse(null).success).toBe(false);

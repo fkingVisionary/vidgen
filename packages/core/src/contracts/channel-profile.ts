@@ -205,9 +205,20 @@ export type ChannelEditorial = z.infer<typeof ChannelEditorial>;
 
 // ── Narrative and voice ──────────────────────────────────────────────────────
 
+/**
+ * Fiction devices: invented characters (a composite, a guide, the viewer's
+ * stand-in) and what they say. 'allowed' (History & Economics): a FICTION
+ * block may give a fictional device an invented line, labelled as fiction.
+ * 'forbidden': no invented line in any block, and an invented thought or
+ * motive (of a real person or a device) blocks approval instead of warning.
+ */
+export const FICTION_DEVICE_POLICIES = ['allowed', 'forbidden'] as const;
+export type FictionDevicePolicy = (typeof FICTION_DEVICE_POLICIES)[number];
+
 export const ChannelNarrative = z.strictObject({
   /** The kind of film the writing stages are told they make. */
   framing: Text(80).default('historical documentary'),
+  fictionDevices: z.enum(FICTION_DEVICE_POLICIES).default('allowed'),
 });
 export type ChannelNarrative = z.infer<typeof ChannelNarrative>;
 
@@ -413,6 +424,7 @@ export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
   ['editorial', 'commissioning'],
   ['editorial', 'researchFocusAreas'],
   ['narrative', 'framing'],
+  ['narrative', 'fictionDevices'],
   ['visual', 'medium'],
   ['visual', 'lighting'],
   ['visual', 'shading'],

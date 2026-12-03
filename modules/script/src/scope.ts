@@ -5,6 +5,7 @@ import {
   type ClaimPresentation,
   type ScriptStyleProfile,
   type ClaimVerdict,
+  type FictionDevicePolicy,
   type InformationClass,
   type Presentation,
   type StoryArchitectureContentV2,
@@ -38,6 +39,8 @@ export interface ScriptScope {
   known: { has(word: string): boolean };
   /** The channel's script style (DOCUMENTARY when the project has no channel): its relaxed warnings are not raised. */
   style: ScriptStyleProfile;
+  /** The channel's fiction devices (its profile's narrative.fictionDevices; 'allowed' without a channel). */
+  fictionDevices: FictionDevicePolicy;
 }
 
 export interface CastInfo {
@@ -68,7 +71,7 @@ const DEFAULT_INSTRUCTION: Record<Presentation, string> = {
   INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
 };
 
-export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile }): ScriptScope {
+export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy }): ScriptScope {
   const { architecture: a, evidence } = args;
   const cited = new Set<string>();
   const add = (keys: readonly string[]) => keys.forEach((k) => evidence.has(k) && cited.add(k));
@@ -104,6 +107,7 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
   return {
     ...args,
     style: args.style ?? scriptStyleProfile(null),
+    fictionDevices: args.fictionDevices ?? 'allowed',
     claims,
     claimSet: new Set(claims),
     sequences: new Map(a.sequences.map((s) => [s.number, s])),

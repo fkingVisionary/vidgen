@@ -61,6 +61,8 @@ export const SCRIPT_FINDING_KINDS = [
   'FICTION_REAL_INTERACTION', // a fictional character speaking to, touching or trading with a real person
   'FICTION_DOCUMENTED_ACT', // a fictional character performing a documented or dated act
   'FICTION_WITH_FACTS', // fiction carrying figures or dates
+  'FICTION_INVENTED_LINE', // an invented line, where the channel forbids fiction devices
+  'INVENTED_INTERIORITY', // an invented thought or motive, where the channel forbids fiction devices
   // Speech and quotations
   'UNDECLARED_SPEAKER', // a speaker who is not in the architecture's cast
   'REAL_PERSON_INVENTED_SPEECH', // words given to a real person that are not a recorded quotation
@@ -156,6 +158,10 @@ export const blockingCount = (fs: readonly ScriptFinding[]) => fs.filter(isBlock
 // ── Wording patterns (heuristics) ────────────────────────────────────────────
 
 export { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN };
+/** Thoughts and feelings in either tense: where fiction devices are forbidden, none may be invented. */
+const INNER_VERBS = new Set([...MENTAL_VERBS, ...'thought believed wondered feared hoped felt realised realized regretted worried dreamed dreamt imagined panicked despaired suspected'.split(' ')]);
+/** Words that put a thought on the record: the person's own words, as the sources keep them. */
+const ON_RECORD = /\b(?:wrote|write|writes|said|says|told|recalled|admitted|testified|confessed|complained|in (?:his|her|their) (?:own )?(?:words|letters?|diary|diaries|memoirs?|journal))\b/i;
 /** Words a narrator uses to admit not knowing what someone thought. */
 const UNKNOWABLE = /\b(we (?:can't|cannot|don't|do not) know|no (?:record|source|letter|diary) (?:tells|says|records|shows)|perhaps|may have|might have|must have|probably|likely)\b/i;
 
@@ -206,6 +212,8 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   const fictionalTokens = fictional.flatMap((c) => c.tokens);
   const realTokens = real.flatMap((c) => c.tokens);
   const verdict = (k: string) => scope.evidence.claim(k)?.verdict;
+  /** The channel uses no fiction devices: no invented lines, thoughts or motives. */
+  const forbidden = scope.fictionDevices === 'forbidden';
 
   // Evidence boundary.
   const outside = b.claimKeys.filter((k) => !scope.claimSet.has(k));
@@ -288,20 +296,32 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
       if (!spoken.every(verifiedIn)) f('UNVERIFIED_RECORDED_QUOTE', `the words given to ${sp.member.name} are not a verified quotation of ${b.claimKeys.join(', ') || 'any cited claim'}`);
     }
     if (sp?.fictional && b.speechKind === 'INVENTED' && b.infoClass !== 'FICTION') f('CLASS_MISMATCH', `an invented line of ${sp.member.name} is FICTION, not ${b.infoClass}`);
+    if (sp?.fictional && forbidden) f('FICTION_INVENTED_LINE', `${sp.member.name} is given a line, but the channel uses no fiction devices: nobody speaks words the sources do not record`);
   } else {
     const namesReal = realTokens.some((t) => words.has(t));
     for (const q of quotedPassages(text)) {
       if (verifiedIn(q)) continue;
-      if (b.infoClass === 'FICTION' && !namesReal) continue; // an invented line of a fictional device, labelled as fiction
+      if (b.infoClass === 'FICTION' && !namesReal) {
+        // An invented line of a fictional device, labelled as fiction: allowed only where the channel allows fiction devices.
+        if (forbidden) f('FICTION_INVENTED_LINE', `"${q}" is an invented line, but the channel uses no fiction devices: no invented dialogue`);
+        continue;
+      }
       f('FABRICATED_QUOTE', `"${q}" is in quotation marks but is not a verified quotation of the block's claims`);
     }
   }
 
-  // Warnings.
+  // Thoughts and motives: a warning, or (fiction devices forbidden) blocking, for real people and devices alike.
   const realSubjects = realTokens.filter((t) => t !== 'you' && t !== 'your');
-  if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
+  if (forbidden) {
+    const subjects = [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')];
+    if (subjectVerbObject(text, subjects, INNER_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text) && !ON_RECORD.test(text)) {
+      f('INVENTED_INTERIORITY', 'gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows');
+    }
+  } else if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
     out.push({ kind: 'REAL_INTERIORITY', ref: b.key, detail: `${at} may give a real person thoughts or feelings no source records; frame them ("we can't know what he thought")` });
   }
+
+  // Warnings.
   const bare = b.visual.mustShow.filter((m) => m.claimKeys.length === 0);
   if (bare.length) out.push({ kind: 'VISUAL_WITHOUT_EVIDENCE', ref: b.key, detail: `${at}: must show ${bare.map((m) => `"${m.detail}"`).join(', ')} without the claims that ground it` });
   if (b.wordCount > 90) out.push({ kind: 'LONG_BLOCK', ref: b.key, detail: `${at} runs ${b.wordCount} words; split it so each block carries one beat` });

@@ -65,7 +65,7 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
       'Where each famous detail comes from and how reliable it is',
     ],
   },
-  narrative: { framing: 'illustrated true-story documentary' },
+  narrative: { framing: 'illustrated true-story documentary', fictionDevices: 'forbidden' },
   voice: { requireExplicit: true, delivery: 'Warm, curious, confident and conversational; a lift on reveals; measured and respectful on tragedies.' },
   visual: {
     medium: 'fully illustrated graphic-novel documentary',
