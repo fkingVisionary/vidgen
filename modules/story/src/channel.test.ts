@@ -90,14 +90,32 @@ describe("the story prompts name the channel's kind of film", () => {
     expect(framed(DEFAULT_STORY_FRAMING)).toEqual(defaults);
   });
 
-  it("a Say What? project's prompts name its framing where the default names a historical documentary, and differ in nothing else", () => {
+  it("a Say What? project's prompts name its framing where the default names a historical documentary, a true story where it names history, and differ in nothing else", () => {
     expect(SAY_WHAT_FRAMING).toBe('illustrated true-story documentary');
     const sayWhat = framed(SAY_WHAT_FRAMING);
     expect(sayWhat.mining).toMatch(/^You are the story producer of a premium illustrated true-story documentary series\./);
     expect(sayWhat.critic).toMatch(/^You are the senior editor of a premium illustrated true-story documentary series /);
+    // Where the default's words name history, and what a true story's prompts say instead.
+    const history: [said: string, byDefault: string][] = [
+      ['not like an expert writing', 'not like a historian writing'],
+      ['experience this story?', 'experience this history?'],
+      ['→ consequence → revelation.', '→ consequence → historical revelation.'],
+      ['inside the event:', 'inside the historical event:'],
+      ['An event without human stakes', 'A historical event without human stakes'],
+      ['Cover the whole story:', 'Cover the whole history:'],
+      ['SUBJECT VALUE:', 'HISTORICAL VALUE:'],
+      ['significance: how much it mattered\n', 'significance: how much it mattered to the history\n'],
+      ['An important event with no human story', 'A historically important event with no human story'],
+      ['It is never a real person.', 'It is never a historical person.'],
+      ['documented details', 'historical details'],
+      ['understand the truth while', 'understand the historical truth while'],
+      ['never to the truth:', 'never to historical truth:'],
+    ];
     for (const [name, text] of Object.entries(sayWhat)) {
-      expect(text, name).not.toContain('historical documentary series');
-      expect(text.replaceAll(SAY_WHAT_FRAMING, DEFAULT_STORY_FRAMING), name).toBe(defaults[name as keyof typeof defaults]);
+      // Nothing says history but a narrative mode's name.
+      expect(text.replaceAll('HISTORICAL_MYSTERY', ''), name).not.toMatch(/histor/i);
+      const byDefault = history.reduce((t, [said, was]) => t.replaceAll(said, was), text.replaceAll(SAY_WHAT_FRAMING, DEFAULT_STORY_FRAMING));
+      expect(byDefault, name).toBe(defaults[name as keyof typeof defaults]);
     }
   });
 
