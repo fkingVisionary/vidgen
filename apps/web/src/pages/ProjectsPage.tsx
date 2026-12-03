@@ -79,10 +79,12 @@ function NewProjectForm() {
     targetMinutesMin: 10,
     targetMinutesMax: 15,
     masterLanguage: 'en' as LanguageCode,
+    channel: '',
   });
+  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels });
   const create = useMutation({
     mutationFn: () =>
-      api.createProject({ ...form, workingTitle: form.workingTitle || undefined, category: form.category || undefined }),
+      api.createProject({ ...form, workingTitle: form.workingTitle || undefined, category: form.category || undefined, channel: form.channel || undefined }),
     onSuccess: (p) => {
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void navigate(`/projects/${p.slug}`);
@@ -111,6 +113,17 @@ function NewProjectForm() {
       <label className="text-sm">
         Category
         <input className={input} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
+      </label>
+      <label className="text-sm">
+        Channel
+        <select className={input} value={form.channel} onChange={(e) => setForm({ ...form, channel: e.target.value })} data-new-project-channel>
+          <option value="">No channel</option>
+          {(channels.data ?? []).map((ch) => (
+            <option key={ch.id} value={ch.slug}>
+              {ch.name} (guide v{ch.guideVersion ?? '?'}: pinned at creation)
+            </option>
+          ))}
+        </select>
       </label>
       <div className="grid grid-cols-3 gap-2">
         <label className="text-sm">

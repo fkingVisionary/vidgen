@@ -1,4 +1,5 @@
 import type {
+  CreateChannelInput,
   ApprovalInput,
   ContentOpportunityView,
   ContentPackageView,
@@ -383,6 +384,8 @@ export const api = {
   /** Move the project to its channel's newest guide version. */
   adoptChannelGuide: (id: string) => request<ProjectChannelGuideView>('POST', `/api/projects/${encodeURIComponent(id)}/channel-guide/adopt`),
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
+  /** A new channel: its first guide version, the profile's creative fields all stated (validated by the server). */
+  createChannel: (input: CreateChannelInput) => request<EffectiveGuideView>('POST', '/api/channels', input),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
   inbox: () => request<InboxView>('GET', '/api/inbox'),
   connection: (ref: string) => request<ConnectionView>('GET', `/api/channels/${encodeURIComponent(ref)}/connection`),

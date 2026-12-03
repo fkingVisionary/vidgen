@@ -2,6 +2,7 @@ import {
   ScriptStyleKeySchema,
   AddGuideRuleInput,
   AnimationRenderRequest,
+  CreateChannelInput,
   GUIDE_RULE_AREAS,
   GuideRuleId,
   ImportTrackInput,
@@ -14,6 +15,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  createChannel,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,
@@ -220,6 +222,18 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   app.get('/api/channels', async () => {
     const channels = await c.db.channel.findMany({ orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
     return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, targetMinutesMin: ch.targetMinutesMin, targetMinutesMax: ch.targetMinutesMax, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
+  });
+
+  /**
+   * A new channel: its slug, name and niche, and its first guide version — the profile with every creative field
+   * stated (NewChannelProfile: never inherited from History & Economics), validated. 201 with the effective guide.
+   */
+  app.post('/api/channels', async (req, reply) => {
+    const input = CreateChannelInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const created = await createChannel(c.db, input, actor);
+    req.log.info({ actor, channelId: created.channelId, slug: input.slug, guideVersion: created.version }, 'channel created');
+    return reply.code(201).send(created);
   });
 
   /** A channel's effective style guide (its newest version) with its rules. */

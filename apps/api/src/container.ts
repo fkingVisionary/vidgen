@@ -1,4 +1,4 @@
-import { AnimationService, createAnimationRenderStage } from '@docengine/animation';
+import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
 import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
@@ -168,6 +168,7 @@ export function createContainer(
     jobMaxAttempts: env.JOB_MAX_ATTEMPTS,
     onJobQueued: (job) => queue.notify(job),
     gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog: visualCatalog }) },
+    bindChannel: (tx, projectId, channelRef) => setProjectChannel(tx, projectId, channelRef),
   });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: env.VOICE_CONFIRM_CHARACTERS, maxCharacters: env.VOICE_MAX_CHARACTERS } });
   // Real stages replace MOCK placeholders when the providers they need are real.

@@ -35,6 +35,8 @@ export const CreateProjectInput = z
     targetMinutesMin: z.number().int().min(1).max(180).default(10),
     targetMinutesMax: z.number().int().min(1).max(180).default(15),
     masterLanguage: z.enum(LANGUAGE_CODES).default(DEFAULT_MASTER_LANGUAGE),
+    /** The channel it is made for (slug or id), pinned to that channel's newest guide version at creation; absent: no channel. */
+    channel: z.string().trim().min(1).max(100).optional(),
   })
   .refine((v) => v.targetMinutesMin <= v.targetMinutesMax, {
     message: 'targetMinutesMin must be ≤ targetMinutesMax',

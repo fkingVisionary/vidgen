@@ -77,6 +77,11 @@ export interface ProjectServiceOptions {
   onJobQueued?: (job: Job) => void | Promise<void>;
   /** Gate checks owned by a stage module (the VOICE gate's are the voice module's). */
   gateHooks?: Partial<Record<ApprovalGate, GateHook>>;
+  /**
+   * Puts a project being created in its channel, pinned to the channel's newest guide version, in the creating
+   * transaction (the channel module's; unset: a project cannot be created in a channel).
+   */
+  bindChannel?: (tx: Tx, projectId: string, channelRef: string) => Promise<unknown>;
 }
 
 /** Who performed an action, recorded on events and approvals. */
@@ -105,6 +110,7 @@ export class ProjectService {
   private readonly jobMaxAttempts: number;
   private readonly onJobQueued: ProjectServiceOptions['onJobQueued'];
   private readonly gateHooks: NonNullable<ProjectServiceOptions['gateHooks']>;
+  private readonly bindChannel: ProjectServiceOptions['bindChannel'];
 
   constructor(opts: ProjectServiceOptions) {
     this.db = opts.db;
@@ -112,6 +118,7 @@ export class ProjectService {
     this.jobMaxAttempts = opts.jobMaxAttempts ?? 3;
     this.onJobQueued = opts.onJobQueued;
     this.gateHooks = opts.gateHooks ?? {};
+    this.bindChannel = opts.bindChannel;
   }
 
   // ── Commands ──────────────────────────────────────────────────────────────
@@ -122,6 +129,8 @@ export class ProjectService {
     extra: { slug?: string; metadata?: Prisma.InputJsonValue } = {},
   ): Promise<Project> {
     const input = CreateProjectInput.parse(raw);
+    const bind = this.bindChannel;
+    if (input.channel && !bind) throw new ConflictError('A project cannot be created in a channel here: put it in its channel once it exists');
     return this.db.$transaction(async (tx) => {
       const slug = await this.uniqueSlug(tx, extra.slug ?? slugify(input.title));
       const project = await tx.project.create({
@@ -141,7 +150,12 @@ export class ProjectService {
           languageVersions: { create: { language: input.masterLanguage, status: 'IN_PRODUCTION' } },
         },
       });
-      await this.event(tx, project.id, EVENT.PROJECT_CREATED, `Project "${project.title}" created`, { actor });
+      await this.event(tx, project.id, EVENT.PROJECT_CREATED, `Project "${project.title}" created`, { actor, ...(input.channel ? { channel: input.channel } : {}) });
+      // Made for a channel: in it and pinned to its newest guide from the start (a channel that does not exist undoes the creation).
+      if (input.channel && bind) {
+        await bind(tx, project.id, input.channel);
+        return tx.project.findUniqueOrThrow({ where: { id: project.id } });
+      }
       return project;
     });
   }
