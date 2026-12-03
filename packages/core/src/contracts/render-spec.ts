@@ -22,12 +22,16 @@ import { ShotKey } from './storyboard.ts';
  *      effect `variant` ('cartoon' flakes / flat glow). Purely additive: every v1 spec is
  *      a valid v2 spec unchanged, so parsing accepts version 1 and upgrades it to 2 in
  *      place (no field moves). A v1-only renderer must refuse version 2.
+ *  The `presenter` and `clip` templates (an anthology episode's connective segments)
+ *  and the spec's optional `boundary` (its own fade in from black and dip to black) came
+ *  later, within version 2: a story's spec stays byte-identical (the History & Economics
+ *  golden), and a renderer without them refuses those templates by name.
  */
 export const RENDER_SPEC_VERSION = 2;
 /** Versions RenderSpec still parses (each is upgraded to RENDER_SPEC_VERSION). */
 export const RENDER_SPEC_READABLE_VERSIONS = [1, 2] as const;
 
-export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage'] as const;
+export const RENDER_TEMPLATES = ['painted', 'map', 'document', 'chart', 'timeline', 'motion', 'stage', 'presenter', 'clip'] as const;
 export type RenderTemplate = (typeof RENDER_TEMPLATES)[number];
 
 /** cut: hard; fade: cross-fade with an overlapping neighbour, else from/to black over transitionMs; dip: through black over transitionMs. */
@@ -74,6 +78,22 @@ export const RENDER_LIMITS = {
     popSize: { min: 16, max: 400 },
     maxStrokePx: 40,
   },
+  /** Presenter template (the mascot in front of an illustrated backdrop). */
+  presenter: {
+    maxBeats: 200,
+    /** `mouth.levels` holds one level per frame, at most this many (10 minutes at 30 fps). */
+    maxMouthFrames: 18_000,
+    /** A lower third is on screen at least this long: a 12-frame slide in, a hold and a 12-frame slide out. */
+    minLowerThirdMs: 1000,
+    darken: { min: 0, max: 0.6 },
+    /** Design px (1/1080 of the frame's short side). */
+    blurPx: { min: 0, max: 12 },
+    scale: { min: 0.5, max: 1 },
+  },
+  /** A clip may come up short of its scene by at most this much (one frame); the rest would freeze. */
+  clipShortfallMs: 34,
+  /** A spec's own boundary fades (§7.7 of the anthology design: a connective segment's 6-frame fade in and 8-frame dip). */
+  maxBoundaryMs: 2000,
 } as const;
 
 // ── Primitives ───────────────────────────────────────────────────────────────
@@ -564,6 +584,225 @@ export type RenderStageParams = z.infer<typeof RenderStageParams>;
  */
 export const stageIssues = (params: RenderStageParams, sceneMs: number): StageIssue[] => [...stageShapeIssues(params), ...stageTimeIssues(params, sceneMs)];
 
+// ── Presenter and clip (an anthology episode's connective segments) ─────────
+//
+// The presenter is the channel's mascot, drawn only from its canonical vector
+// set (SW-006): the master, the expression heads, the poses and the talking
+// mouths, each an SVG file the renderer parses and animates (the rig: nods,
+// antenna sway, arm sway, breathing, face swaps, the mouth track, pose
+// dissolves). The spec says what the presenter does and when; the renderer
+// adds the motion. A clip is a piece of story footage under the presenter's
+// voice. Times are ms from the scene's start.
+
+/** The faces: the master's own (default, the presenter face) and the six expression heads. */
+export const PRESENTER_HEAD_EXPRESSIONS = ['neutral', 'thinking', 'shocked', 'excited', 'skeptical', 'investigating'] as const;
+export type PresenterHeadExpression = (typeof PRESENTER_HEAD_EXPRESSIONS)[number];
+export const PRESENTER_EXPRESSIONS = ['default', ...PRESENTER_HEAD_EXPRESSIONS] as const;
+export type PresenterExpression = (typeof PRESENTER_EXPRESSIONS)[number];
+
+/**
+ * The faces that talk, each with a closed, half and open mouth file. Neutral
+ * is mouthless and never speaks: a neutral beat with speech is spoken with
+ * the default face.
+ */
+export const PRESENTER_SPEAKING_EXPRESSIONS = ['default', 'excited', 'shocked', 'thinking', 'investigating', 'skeptical'] as const;
+export type PresenterSpeakingExpression = (typeof PRESENTER_SPEAKING_EXPRESSIONS)[number];
+
+/** The pose files, plus front: the master itself (arms down). Poses switch with a dissolve, never interpolated. */
+export const PRESENTER_POSE_FILES = ['presenting', 'investigating', 'reading_question', 'shocked', 'shrug_laugh'] as const;
+export type PresenterPoseFile = (typeof PRESENTER_POSE_FILES)[number];
+export const PRESENTER_POSES = ['front', ...PRESENTER_POSE_FILES] as const;
+export type PresenterPose = (typeof PRESENTER_POSES)[number];
+
+export const PRESENTER_PLACEMENTS = ['left', 'center', 'right'] as const;
+export type PresenterPlacement = (typeof PRESENTER_PLACEMENTS)[number];
+
+/** logo-in: the wordmark lands beside the presenter and holds; logo-out: it is on screen at the start and leaves. */
+export const PRESENTER_STINGS = ['logo-in', 'logo-out'] as const;
+export type PresenterSting = (typeof PRESENTER_STINGS)[number];
+
+export const MOUTH_STATES = ['closed', 'half', 'open'] as const;
+export type MouthState = (typeof MOUTH_STATES)[number];
+
+/** The talking-mouth files, `<expression>_<state>`. */
+export const PRESENTER_MOUTH_KEYS = [
+  'default_closed', 'default_half', 'default_open',
+  'excited_closed', 'excited_half', 'excited_open',
+  'shocked_closed', 'shocked_half', 'shocked_open',
+  'thinking_closed', 'thinking_half', 'thinking_open',
+  'investigating_closed', 'investigating_half', 'investigating_open',
+  'skeptical_closed', 'skeptical_half', 'skeptical_open',
+] as const satisfies readonly `${PresenterSpeakingExpression}_${MouthState}`[];
+export type PresenterMouthKey = (typeof PRESENTER_MOUTH_KEYS)[number];
+
+/**
+ * One frame of `mouth.levels`. closed, half and open are the mouth during
+ * speech (closed: between syllables, the expression's closed mouth file);
+ * rest is a frame with no speech, which shows the expression's approved
+ * mouth exactly as its head (or master) file draws it. Frames past the end
+ * of the levels are rest.
+ */
+export const MOUTH_LEVEL = { closed: 0, half: 1, open: 2, rest: 3 } as const;
+export type MouthLevel = (typeof MOUTH_LEVEL)[keyof typeof MOUTH_LEVEL];
+
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Mouth levels (one per frame) → `mouth.levels`: the bytes in standard base64. */
+export const encodeMouthLevels = (levels: ArrayLike<number>): string => {
+  let out = '';
+  for (let i = 0; i < levels.length; i += 3) {
+    const has1 = i + 1 < levels.length;
+    const has2 = i + 2 < levels.length;
+    const n = ((levels[i]! & 255) << 16) | ((has1 ? levels[i + 1]! & 255 : 0) << 8) | (has2 ? levels[i + 2]! & 255 : 0);
+    out += BASE64[(n >> 18) & 63]! + BASE64[(n >> 12) & 63]! + (has1 ? BASE64[(n >> 6) & 63]! : '=') + (has2 ? BASE64[n & 63]! : '=');
+  }
+  return out;
+};
+
+/** `mouth.levels` → one level per frame. Throws on anything but standard padded base64. */
+export const decodeMouthLevels = (encoded: string): Uint8Array => {
+  if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error('mouth levels are not standard padded base64');
+  const pad = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((encoded.length / 4) * 3 - pad);
+  let o = 0;
+  for (let i = 0; i < encoded.length; i += 4) {
+    let n = 0;
+    for (let k = 0; k < 4; k++) {
+      const c = encoded[i + k]!;
+      n = (n << 6) | (c === '=' ? 0 : BASE64.indexOf(c));
+    }
+    if (o < out.length) out[o++] = (n >> 16) & 255;
+    if (o < out.length) out[o++] = (n >> 8) & 255;
+    if (o < out.length) out[o++] = n & 255;
+  }
+  return out;
+};
+
+const P = RENDER_LIMITS.presenter;
+
+/** base64 of one MOUTH_LEVEL per frame at 30 fps, frame 0 at the scene's start. */
+const MouthLevels = z
+  .string()
+  .max(Math.ceil(P.maxMouthFrames / 3) * 4)
+  .superRefine((s, ctx) => {
+    let levels: Uint8Array;
+    try {
+      levels = decodeMouthLevels(s);
+    } catch (err) {
+      ctx.addIssue({ code: 'custom', message: (err as Error).message });
+      return;
+    }
+    const bad = levels.findIndex((l) => l > MOUTH_LEVEL.rest);
+    if (bad >= 0) ctx.addIssue({ code: 'custom', message: `Frame ${bad} has mouth level ${levels[bad]} (0 closed, 1 half, 2 open, 3 rest)` });
+  });
+
+/** The mascot's vector set (SW-006), each file an SVG the renderer parses; never a raster. */
+export const PresenterMascotFiles = z.object({
+  /** mascot_front.svg: the canonical master (the default face, the rig's pivots, the front pose). */
+  master: RenderAsset,
+  /** heads/head_<expression>.svg: each expression's face. */
+  heads: z.record(z.enum(PRESENTER_HEAD_EXPRESSIONS), RenderAsset),
+  /** poses/pose_<pose>.svg. */
+  poses: z.record(z.enum(PRESENTER_POSE_FILES), RenderAsset),
+  /** mouths/<expression>_<state>.svg: the talking mouths. */
+  mouths: z.record(z.enum(PRESENTER_MOUTH_KEYS), RenderAsset),
+});
+export type PresenterMascotFiles = z.infer<typeof PresenterMascotFiles>;
+
+/** The vector set laid out as the brand folder lays it out (brand/say-what/mascot), under `dir` (a public-directory path or a URL). */
+export const presenterMascotFilesIn = (dir: string): PresenterMascotFiles => {
+  const base = dir.replace(/\/+$/, '');
+  const each = <K extends string>(keys: readonly K[], file: (k: K) => string) => Object.fromEntries(keys.map((k) => [k, `${base}/${file(k)}`])) as Record<K, string>;
+  return {
+    master: `${base}/mascot_front.svg`,
+    heads: each(PRESENTER_HEAD_EXPRESSIONS, (e) => `heads/head_${e}.svg`),
+    poses: each(PRESENTER_POSE_FILES, (p) => `poses/pose_${p}.svg`),
+    mouths: each(PRESENTER_MOUTH_KEYS, (k) => `mouths/${k}.svg`),
+  };
+};
+
+/** A beat of the presenter's track: from this time the face and the pose are these (the first beat holds from the scene's start). */
+export const PresenterBeat = z.object({ fromMs: Ms, expression: z.enum(PRESENTER_EXPRESSIONS), pose: z.enum(PRESENTER_POSES) });
+export type PresenterBeat = z.infer<typeof PresenterBeat>;
+
+/** The brand lower third: a kicker ("STORY 3 OF 5") over a title, sliding in at fromMs and out by toMs. */
+export const PresenterLowerThird = z.object({ kicker: Text(60), title: Text(120), fromMs: Ms, toMs: Ms });
+export type PresenterLowerThird = z.infer<typeof PresenterLowerThird>;
+
+const PresenterParamsObject = z.object({
+  /** The illustrated set behind the presenter, cover-fitted, darkened (0..0.6 black) and blurred (design px). */
+  backdrop: z.object({ image: RenderAsset, darken: z.number().min(P.darken.min).max(P.darken.max), blurPx: z.number().min(P.blurPx.min).max(P.blurPx.max) }),
+  /** Where the presenter stands; the lower third and the sting take the other side. */
+  placement: z.enum(PRESENTER_PLACEMENTS),
+  /** The presenter's size: 1 is a full figure about 0.86 of the frame's height. */
+  scale: z.number().min(P.scale.min).max(P.scale.max),
+  mascot: PresenterMascotFiles,
+  /** Beats in time order: expression swaps cross-fade over 4 frames, pose changes dissolve over 6. */
+  track: z.array(PresenterBeat).min(1).max(P.maxBeats),
+  mouth: z.object({ fps: z.literal(RENDER_LIMITS.fps), levels: MouthLevels }),
+  lowerThird: PresenterLowerThird.optional(),
+  sting: z.enum(PRESENTER_STINGS).optional(),
+  /** The wordmark the sting shows: an outlined logo SVG (no live text). Required with a sting. */
+  logo: RenderAsset.optional(),
+});
+
+/** The checks that need no scene length: track order, the lower third's span, the sting's logo. */
+const presenterShapeIssues = (p: z.infer<typeof PresenterParamsObject>): StageIssue[] => {
+  const out: StageIssue[] = [];
+  if (!ascending(p.track.map((b) => b.fromMs), true)) out.push({ path: ['track'], message: 'Beats are out of time order' });
+  if (p.lowerThird && p.lowerThird.toMs - p.lowerThird.fromMs < P.minLowerThirdMs) {
+    out.push({ path: ['lowerThird', 'toMs'], message: `A lower third is on screen at least ${P.minLowerThirdMs} ms` });
+  }
+  if (p.sting && !p.logo) out.push({ path: ['logo'], message: 'A sting needs the logo' });
+  return out;
+};
+
+const presenterTimeIssues = (p: z.infer<typeof PresenterParamsObject>, sceneMs: number): StageIssue[] => {
+  const times: [number, (string | number)[]][] = [
+    ...p.track.map((b, i): [number, (string | number)[]] => [b.fromMs, ['track', i, 'fromMs']]),
+    ...(p.lowerThird ? [[p.lowerThird.toMs, ['lowerThird', 'toMs']] as [number, (string | number)[]]] : []),
+  ];
+  return times.filter(([t]) => t > sceneMs).map(([t, path]) => ({ path, message: `${t} ms is after the scene's end (${sceneMs} ms)` }));
+};
+
+/** The presenter: the mascot on a backdrop, with a face and pose track, a mouth track, a lower third and a logo sting. */
+export const RenderPresenterParams = PresenterParamsObject.superRefine((p, ctx) => {
+  for (const i of presenterShapeIssues(p)) ctx.addIssue({ code: 'custom', path: i.path, message: i.message });
+});
+export type RenderPresenterParams = z.infer<typeof RenderPresenterParams>;
+
+/** Every issue of a presenter scene of the given length (ms). */
+export const presenterIssues = (params: RenderPresenterParams, sceneMs: number): StageIssue[] => [...presenterShapeIssues(params), ...presenterTimeIssues(params, sceneMs)];
+
+/** A piece of footage (video only) played from inMs, under a vignette, with an optional lower third ("COMING UP"). */
+export const RenderClipParams = z
+  .object({
+    video: RenderAsset,
+    /** The range of the video the scene plays; it covers the scene. */
+    inMs: Ms,
+    outMs: Ms,
+    /** On screen for the whole scene, sliding in and out. */
+    lowerThird: z.object({ kicker: Text(60), title: Text(120) }).optional(),
+    /** Darkening of the frame's edges, 0 none .. 1 strong. */
+    vignette: Unit,
+  })
+  .refine((c) => c.outMs > c.inMs, { message: 'The clip ends before it starts', path: ['outMs'] });
+export type RenderClipParams = z.infer<typeof RenderClipParams>;
+
+/**
+ * A spec's boundary (§7.7 of the anthology design): its own fade in from
+ * black over its first frames and dip to black over its last, drawn over
+ * everything. A connective segment uses CONNECTIVE_BOUNDARY.
+ */
+export const RenderBoundary = z.object({
+  fadeInMs: z.number().int().min(0).max(RENDER_LIMITS.maxBoundaryMs),
+  dipOutMs: z.number().int().min(0).max(RENDER_LIMITS.maxBoundaryMs),
+});
+export type RenderBoundary = z.infer<typeof RenderBoundary>;
+
+/** A connective segment's boundary: a 6-frame fade in from black and an 8-frame dip to black (at 30 fps). */
+export const CONNECTIVE_BOUNDARY: RenderBoundary = { fadeInMs: 200, dipOutMs: 267 };
+
 // ── Scenes ───────────────────────────────────────────────────────────────────
 
 const SceneBase = z.object({
@@ -586,6 +825,13 @@ export const RenderScene = z.discriminatedUnion('template', [
   SceneBase.extend({ template: z.literal('stage'), params: RenderStageParams }).superRefine((s, ctx) => {
     // Shape issues are already reported by the params schema; here only the scene-length ones.
     for (const i of stageTimeIssues(s.params, s.endMs - s.startMs)) ctx.addIssue({ code: 'custom', path: ['params', ...i.path], message: i.message });
+  }),
+  SceneBase.extend({ template: z.literal('presenter'), params: RenderPresenterParams }).superRefine((s, ctx) => {
+    for (const i of presenterTimeIssues(s.params, s.endMs - s.startMs)) ctx.addIssue({ code: 'custom', path: ['params', ...i.path], message: i.message });
+  }),
+  SceneBase.extend({ template: z.literal('clip'), params: RenderClipParams }).superRefine((s, ctx) => {
+    const short = s.endMs - s.startMs - (s.params.outMs - s.params.inMs);
+    if (short > RENDER_LIMITS.clipShortfallMs) ctx.addIssue({ code: 'custom', path: ['params', 'outMs'], message: `The clip is ${short} ms shorter than its scene (it would freeze)` });
   }),
 ]);
 export type RenderScene = z.infer<typeof RenderScene>;
@@ -628,10 +874,15 @@ export const RenderSpec = z
     scenes: z.array(RenderScene).min(1).max(2000),
     captions: RenderCaptions.optional(),
     audio: RenderAudio.optional(),
+    /** The video's own fade in from black and dip to black (a connective segment's, §7.7); absent: none. */
+    boundary: RenderBoundary.optional(),
   })
   .superRefine((spec, ctx) => {
     if (!isAspect(spec.width, spec.height) || spec.width % 2 || spec.height % 2) {
       ctx.addIssue({ code: 'custom', path: ['width'], message: `${spec.width}x${spec.height} is not an even 16:9 or 9:16 size` });
+    }
+    if (spec.boundary && spec.boundary.fadeInMs + spec.boundary.dipOutMs > spec.durationMs) {
+      ctx.addIssue({ code: 'custom', path: ['boundary'], message: 'The boundary fades are longer than the video' });
     }
     const ids = new Set<string>();
     spec.scenes.forEach((s, i) => {

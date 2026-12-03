@@ -1,4 +1,4 @@
-import type { RenderSpec } from '@docengine/core';
+import type { RenderBoundary, RenderSpec } from '@docengine/core';
 
 /** The composition every RenderSpec renders through. */
 export const EPISODE_COMPOSITION_ID = 'Episode';
@@ -44,4 +44,16 @@ export const sceneOpacity = (timing: Pick<SceneTiming, 'durationInFrames' | 'fad
   const inn = timing.fadeIn > 0 ? Math.min(1, Math.max(0, frame / timing.fadeIn)) : 1;
   const out = timing.fadeOut > 0 ? Math.min(1, Math.max(0, (timing.durationInFrames - 1 - frame) / timing.fadeOut)) : 1;
   return Math.min(inn, out);
+};
+
+/**
+ * How much black lies over the whole picture at a frame of the video
+ * (0 none .. 1 black) for the spec's boundary: a fade in from black over its
+ * first frames and a dip to black over its last, as a scene's own fades run
+ * (frame 0 and the last frame black, full picture `fadeIn` frames in).
+ */
+export const boundaryShade = (boundary: RenderBoundary, totalFrames: number, fps: number, frame: number) => {
+  const fadeIn = msToFrame(boundary.fadeInMs, fps);
+  const dipOut = msToFrame(boundary.dipOutMs, fps);
+  return 1 - sceneOpacity({ durationInFrames: totalFrames, fadeIn, fadeOut: dipOut }, frame);
 };

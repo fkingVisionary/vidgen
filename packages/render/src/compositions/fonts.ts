@@ -1,6 +1,6 @@
 import type { RenderStylePack } from '@docengine/core';
 import { continueRender, delayRender, cancelRender } from 'remotion';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import bebasNeue from '../../fonts/BebasNeue-Regular.ttf';
 import montserratItalic from '../../fonts/Montserrat-Italic-Variable.ttf';
 import montserrat from '../../fonts/Montserrat-Variable.ttf';
@@ -86,4 +86,46 @@ export function useStyleFonts(style: RenderStylePack): void {
       (err: unknown) => cancelRender(err instanceof Error ? err : new Error(String(err))),
     );
   }, [handle, style]);
+}
+
+/** Loads every bundled face of the given families (a template's own brand type, whatever the style pack). */
+export async function loadBundledFamilies(families: readonly string[]): Promise<void> {
+  for (const family of families) {
+    const faces = bundledFaces(family);
+    if (!faces.length) throw new Error(`The font family "${family}" is not bundled with the renderer`);
+    await Promise.all(faces.map(loadFace));
+  }
+}
+
+/**
+ * Holds the frame until the given bundled families are loaded (a failure
+ * cancels the render) and the component has drawn with them. Returns whether
+ * they are loaded: text measured before then is measured in a fallback face.
+ */
+export function useBundledFamilies(families: readonly string[]): boolean {
+  const key = families.join('|');
+  const [handle] = useState(() => delayRender(`Loading the fonts ${families.join(', ')}`));
+  const [ready, setReady] = useState(false);
+  const released = useRef(false);
+  const release = useCallback(() => {
+    if (released.current) return;
+    released.current = true;
+    continueRender(handle);
+  }, [handle]);
+  useEffect(() => {
+    let alive = true;
+    loadBundledFamilies(key.split('|')).then(
+      () => alive && setReady(true),
+      (err: unknown) => cancelRender(err instanceof Error ? err : new Error(String(err))),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [key]);
+  // Released once the component has drawn with the fonts, or when it goes.
+  useLayoutEffect(() => {
+    if (ready) release();
+  }, [ready, release]);
+  useEffect(() => release, [release]);
+  return ready;
 }

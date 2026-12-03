@@ -1,6 +1,6 @@
-import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderScene, type RenderSpec } from '@docengine/core';
+import { CONNECTIVE_BOUNDARY, DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderScene, type RenderSpec } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { msToFrame, sceneOpacity, sceneTimings, specFrames } from './timing.ts';
+import { boundaryShade, msToFrame, sceneOpacity, sceneTimings, specFrames } from './timing.ts';
 
 const scene = (id: string, startMs: number, endMs: number, transitionIn: RenderScene['transitionIn'], transitionOut: RenderScene['transitionOut']): RenderScene => ({
   id,
@@ -50,5 +50,16 @@ describe('scene timing', () => {
     expect(sceneOpacity(t, 15)).toBe(1);
     expect(sceneOpacity(t, 29)).toBe(0);
     expect(sceneOpacity({ durationInFrames: 30, fadeIn: 0, fadeOut: 0 }, 0)).toBe(1);
+  });
+
+  it("shades a connective segment's boundary: 6 frames in from black, an 8-frame dip", () => {
+    const shade = (f: number) => boundaryShade(CONNECTIVE_BOUNDARY, 90, 30, f);
+    expect(shade(0)).toBe(1);
+    expect(shade(3)).toBeCloseTo(0.5, 9);
+    expect(shade(6)).toBe(0);
+    expect(shade(81)).toBe(0);
+    expect(shade(85)).toBeCloseTo(0.5, 9);
+    expect(shade(89)).toBe(1);
+    expect(boundaryShade({ fadeInMs: 0, dipOutMs: 0 }, 90, 30, 0)).toBe(0);
   });
 });
