@@ -340,6 +340,13 @@ export const ChannelPublishing = z.strictObject({
   madeForKids: z.boolean().default(false),
   /** The line every description ends with: how the video was made. */
   disclosureLine: Text(500).default('Illustrated and animated with AI-assisted tools; the history is researched from the sources above.'),
+  /**
+   * Honest curiosity: the Packager writes titles by the honest-curiosity rules (specific, a gap built on a verified
+   * surprising fact, front-loaded, no listicle hype, nothing the video does not pay off), and an independent check
+   * reads every title and the thumbnail's words against the approved script: one that fails is flagged with why and
+   * never chosen by default. Absent or false: the packaging of the default profile, unchanged.
+   */
+  honestTitles: z.boolean().optional(),
 });
 export type ChannelPublishing = z.infer<typeof ChannelPublishing>;
 

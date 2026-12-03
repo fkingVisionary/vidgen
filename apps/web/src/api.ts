@@ -394,6 +394,7 @@ export const api = {
   publications: (projectId?: string) => request<PublicationView[]>('GET', `/api/publications${projectId ? `?projectId=${projectId}` : ''}`),
   packageVideo: (projectId: string) => request<VideoPackageView>('POST', `/api/projects/${projectId}/package`, {}),
   chooseTitle: (packageId: string, title: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/title`, { title }),
+  chooseThumbnail: (packageId: string, layout: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/thumbnail`, { layout }),
   ideas: (q: { channel?: string; status?: IdeaStatus } = {}) => request<IdeaView[]>('GET', `/api/ideas?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()}`),
   generateIdeas: (ref: string, count = 5) => request<IdeaBatchView>('POST', `/api/channels/${encodeURIComponent(ref)}/ideas/generate`, { count }),
   ideaBatch: (id: string) => request<IdeaBatchView>('GET', `/api/idea-batches/${id}`),

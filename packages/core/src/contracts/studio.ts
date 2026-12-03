@@ -132,10 +132,44 @@ export interface VideoPackageView {
   chapters: { startMs: number; title: string }[];
   tags: string[];
   thumbnailText: string | null;
+  /** The thumbnail used (the chosen variant's, else the default's); null: none could be used. */
   thumbnailUrl: string | null;
   notes: string[];
   createdAt: string;
+  /** The thumbnail variants, one per layout the channel allows (at most three), each with its pays-off verdict when checked. */
+  thumbnails: PackageThumbnailView[];
+  /** The layout the person chose (null: the default variant is used). */
+  chosenThumbnail: string | null;
+  /** Layouts that were not drawn, with why (the mascot layout without a mascot image among the brand assets). */
+  skippedLayouts: { layout: string; reason: string }[];
+  /**
+   * The pays-off check of every title and the thumbnail's words against the approved script (null: not asked for —
+   * the channel's packaging is the default profile's).
+   */
+  payOffCheck: PayOffCheckView | null;
+  /** The title used when the person chooses none: the first that is not flagged (null: every title is flagged). */
+  defaultTitle: string | null;
+}
+
+export interface PackageThumbnailView {
+  layout: string;
+  url: string;
+  text: string;
+  /** null: not checked. */
+  paysOff: boolean | null;
+  reason: string | null;
+}
+
+export interface PayOffCheckView {
+  /** RAN: every item has its verdict; FAILED: the check could not run (nothing is chosen by default). */
+  status: 'RAN' | 'FAILED';
+  items: { kind: 'title' | 'thumbnail'; text: string; paysOff: boolean; reason: string }[];
+  error: string | null;
 }
 
 export const ChooseTitleInput = z.object({ title: z.string().trim().min(3).max(100) }).strict();
 export type ChooseTitleInput = z.infer<typeof ChooseTitleInput>;
+
+/** The thumbnail variant (by its layout) the person picks at Gate 2. */
+export const ChooseThumbnailInput = z.object({ layout: z.string().trim().min(1).max(40) }).strict();
+export type ChooseThumbnailInput = z.infer<typeof ChooseThumbnailInput>;

@@ -1,4 +1,4 @@
-import { ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
+import { ChooseThumbnailInput, ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
 import { ApprovePublishInput } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
@@ -62,6 +62,15 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
     const { id } = IdParams.parse(req.params);
     const { title } = ChooseTitleInput.parse(req.body ?? {});
     return c.packager.chooseTitle(id, title);
+  });
+
+  /** The thumbnail (by its layout) the person picked at Gate 2: one of the package's variants, a flagged one too. */
+  app.put('/api/packages/:id/thumbnail', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const { layout } = ChooseThumbnailInput.parse(req.body ?? {});
+    const pkg = await c.packager.chooseThumbnail(id, layout);
+    req.log.info({ actor: actorOf(req), packageId: id, layout }, 'thumbnail chosen');
+    return pkg;
   });
 
   // ── Publishing ─────────────────────────────────────────────────────────────

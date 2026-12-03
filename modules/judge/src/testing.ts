@@ -2,6 +2,7 @@ import { IDEAS_TASK } from './ideas.ts';
 import { JUDGE_GATES, type JudgeGate, type JudgeOutput } from '@docengine/core';
 import type { ObjectGenerationRequest, ObjectGenerationResult } from '@docengine/providers';
 import { FakeStoryboardAI } from '@docengine/storyboard/testing';
+import { PACKAGE_CHECK_TASK, PACKAGE_TASK, type PackageOutput } from './packaging.ts';
 import { judgeTask } from './prompts.ts';
 
 /**
@@ -54,6 +55,19 @@ export class FakeStudioAI extends FakeStoryboardAI {
   /** The Ideas agent's instructions (system prompts), in call order. */
   ideasSystems: string[] = [];
 
+  /** The Packager's answer: three titles, the thumbnail's words, a chapter name per chapter given; override fields per test. */
+  packageAnswer: Partial<PackageOutput> = {};
+  /** The Packager's briefs and instructions, in call order. */
+  packagePrompts: string[] = [];
+  packageSystems: string[] = [];
+  /** The pays-off check: the refs that fail (T1… the titles in order, TH the thumbnail's words), each with why. */
+  payOffFailing: Record<string, string> = {};
+  /** Make the next pays-off check fail (the model could not answer). */
+  payOffDown = false;
+  /** The pays-off check's prompts and instructions, in call order. */
+  payOffPrompts: string[] = [];
+  payOffSystems: string[] = [];
+
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (req.task === IDEAS_TASK) {
       const user = req.messages.map((m) => m.content).join('\n');
@@ -81,6 +95,7 @@ export class FakeStudioAI extends FakeStoryboardAI {
       }));
       return { object: req.schema.parse({ ideas }), meta: { provider: 'fake-ai', model: 'fake-ideas', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 1500 }] } };
     }
+    if (req.task === PACKAGE_TASK || req.task === PACKAGE_CHECK_TASK) return this.packaging(req);
     const gate = JUDGE_GATES.find((g) => judgeTask(g) === req.task);
     if (!gate) return super.generateObject(req);
     this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
@@ -95,5 +110,36 @@ export class FakeStudioAI extends FakeStoryboardAI {
       object: req.schema.parse(judgeAnswer(user, scripted)),
       meta: { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 800 }] },
     };
+  }
+
+  private packaging<T>(req: ObjectGenerationRequest<T>): ObjectGenerationResult<T> {
+    this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
+    const user = req.messages.map((m) => m.content).join('\n');
+    const meta = { provider: 'fake-ai', model: 'fake-packager', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 600 }] };
+    if (req.task === PACKAGE_CHECK_TASK) {
+      this.payOffPrompts.push(user);
+      this.payOffSystems.push(req.system ?? '');
+      if (this.payOffDown) {
+        this.payOffDown = false;
+        throw new Error('overloaded (test)');
+      }
+      const refs = [...user.matchAll(/^- (T\d+|TH) \(/gm)].map((m) => m[1]!);
+      const items = refs.map((ref) => (ref in this.payOffFailing ? { ref, paysOff: false, reason: this.payOffFailing[ref]! } : { ref, paysOff: true, reason: 'The narration tells it and answers it (test).' }));
+      return { object: req.schema.parse({ items }), meta };
+    }
+    this.packagePrompts.push(user);
+    this.packageSystems.push(req.system ?? '');
+    const chapterKeys = [...(user.split('CHAPTERS (sectionKey, start, first words heard):\n')[1] ?? '').matchAll(/^- (\S+) at /gm)].map((m) => m[1]!);
+    const answer: PackageOutput = {
+      titles: ['The Tulip Crash That Never Happened', 'One Bulb for a Canal House', 'Why the Tulip Buyers Vanished'],
+      lead: 'A single tulip bulb once sold for the price of a canal house. Then the buyers stopped coming.',
+      summary: 'How a tavern trade in flower futures became a legend of madness, and what the records really show.',
+      chapterTitles: chapterKeys.map((sectionKey) => ({ sectionKey, title: `Part ${sectionKey}` })),
+      tags: ['tulip mania', 'history'],
+      thumbnail: { text: 'IT WAS A SCAM', characterKey: null, poseKey: null, setKey: null, side: 'left' },
+      notes: ['A paradox beats a plain statement (test).'],
+      ...this.packageAnswer,
+    };
+    return { object: req.schema.parse(answer), meta };
   }
 }

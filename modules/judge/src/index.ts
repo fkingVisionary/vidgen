@@ -34,6 +34,41 @@ export { AUTOPILOT_ACTOR, Autopilot, GATE_OF_STATUS, HUMAN_GATES, JUDGE_ACTOR, b
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
-export { PACKAGE_PROMPT_VERSION, PACKAGE_TASK, PackageOutput, Packager, composeDescription, composeThumbnail, packagePrompt, packageSystemPrompt, thumbLines, toPackageView, youtubeChapters, type PackagerDeps } from './packaging.ts';
+export {
+  LAYOUT_WORDS,
+  MASCOT_ROLES,
+  MAX_THUMBNAIL_VARIANTS,
+  PACKAGE_CHECK_PROMPT_VERSION,
+  PACKAGE_CHECK_TASK,
+  PACKAGE_PROMPT_VERSION,
+  PACKAGE_TASK,
+  PackageOutput,
+  Packager,
+  PayOffOutput,
+  THUMBNAIL_REF,
+  composeDescription,
+  composeMascotReaction,
+  composeSubjectDominant,
+  composeThumbnail,
+  composeThumbnailLayout,
+  defaultTitleOf,
+  defaultVariantOf,
+  mascotAsset,
+  packagePrompt,
+  packageSystemPrompt,
+  payOffCheckOf,
+  payOffPrompt,
+  payOffSystemPrompt,
+  stackedLines,
+  thumbLines,
+  thumbnailLayoutsFor,
+  titleRef,
+  toPackageView,
+  youtubeChapters,
+  type PackagerDeps,
+  type PayOffPromptInput,
+  type ScriptClaim,
+  type ThumbnailInput,
+} from './packaging.ts';
 export { PublishError, YOUTUBE_SCOPES, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, type YouTubeConfig } from './youtube.ts';
 export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView, type PublicationView, type PublisherDeps } from './publisher.ts';

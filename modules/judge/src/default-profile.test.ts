@@ -2,8 +2,9 @@ import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DEFAULT_PROFILE_SNAPSHOT as snapshot } from './fixtures/snapshot.ts';
-import { IDEAS_SAMPLE } from './fixtures/default-profile-samples.ts';
+import { IDEAS_SAMPLE, PACKAGE_SAMPLE } from './fixtures/default-profile-samples.ts';
 import { IdeasOutput, ideasOutputFor, ideasPrompt, ideasSystemPrompt } from './ideas.ts';
+import { PackageOutput, packagePrompt, packageSystemPrompt } from './packaging.ts';
 import { judgeSystemPrompt } from './prompts.ts';
 
 /**
@@ -23,6 +24,13 @@ describe('the default profile builds the prompts it built before profiles', () =
     expect(ideasPrompt(IDEAS_SAMPLE)).toBe(snapshot.ideasPrompt);
     expect(ideasOutputFor(HISTORY_ECONOMICS_PROFILE.editorial.commissioning)).toBe(IdeasOutput);
     expect(json(IdeasOutput)).toEqual(snapshot.ideasOutputSchema);
+  });
+
+  it("the Packager: its instructions, its brief and the answer it asks for", () => {
+    expect(packageSystemPrompt()).toBe(snapshot.packageSystemPrompt);
+    expect(packageSystemPrompt(HISTORY_ECONOMICS_PROFILE)).toBe(snapshot.packageSystemPrompt);
+    expect(packagePrompt(PACKAGE_SAMPLE)).toBe(snapshot.packagePrompt);
+    expect(json(PackageOutput)).toEqual(snapshot.packageOutputSchema);
   });
 
   it("the Judge's instructions", () => {

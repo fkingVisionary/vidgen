@@ -2867,7 +2867,16 @@ model VideoPackage {
   /// string[]
   tags             Json
   thumbnailText    String?   @map("thumbnail_text")
+  /// The thumbnail used: the chosen variant's, else the default variant's (null: none can be used by default).
   thumbnailAssetId String?   @map("thumbnail_asset_id") @db.Uuid
+  /// The variants, one per layout the channel allows: [{ layout, assetId, text, paysOff, reason }].
+  thumbnails       Json      @default("[]")
+  /// The layout the person chose (null: the default variant).
+  chosenThumbnail  String?   @map("chosen_thumbnail")
+  /// Layouts not drawn, with why: [{ layout, reason }].
+  skippedLayouts   Json      @default("[]") @map("skipped_layouts")
+  /// The pays-off check of the titles and the thumbnail's words ({ status, items, error }); null: not asked for.
+  payOffCheck      Json?     @map("pay_off_check")
   /// The Packager's notes on the thumbnail and title (why they should be clicked).
   notes            Json      @default("[]")
   providerCallId   String?   @map("provider_call_id") @db.Uuid
