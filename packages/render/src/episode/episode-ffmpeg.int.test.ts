@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -241,6 +241,30 @@ describe('episode assembly on ffmpeg', () => {
     // Neighbouring frames differ, so the match is the frame and not its neighbour.
     expect(seeked[4]!.frame).toBe(30);
     expect((await pixels(seeked[4]!.file)).equals(await picked(29))).toBe(false);
+  });
+
+  it('a frame past the end fails the extraction instead of resolving without a file; no ffmpeg starts after a failure', async () => {
+    // A wrapper that logs every start, so the test can count them.
+    const log = join(dir, 'ffmpeg-starts.log');
+    const wrapper = join(dir, 'ffmpeg-wrapper.sh');
+    await writeFile(wrapper, `#!/bin/sh\necho start >> '${log}'\nexec '${ffmpeg}' "$@"\n`);
+    await chmod(wrapper, 0o755);
+    const at = (frame: number, seekSec: number) => ({ segmentKey: 'X', kind: 'interval' as const, frame, atMs: Math.round(seekSec * 1000), seekSec });
+    const samples = [at(1, 0.5), at(99_999, 9999), ...Array.from({ length: 30 }, (_, i) => at(2 + i, 1 + i * 0.25))];
+    const saved = process.env.FFMPEG_PATH;
+    process.env.FFMPEG_PATH = wrapper;
+    try {
+      // A stale file from an earlier run must not pass for the missing frame.
+      await mkdir(join(dir, 'past-end'), { recursive: true });
+      await writeFile(join(dir, 'past-end', '099999.png'), 'stale');
+      await expect(extractFrames(first.master, samples, join(dir, 'past-end'), { concurrency: 2 })).rejects.toThrow(/no frame 99999 .*9999\.000 s/);
+    } finally {
+      if (saved === undefined) delete process.env.FFMPEG_PATH;
+      else process.env.FFMPEG_PATH = saved;
+    }
+    // Two workers: the failing frame and at most one other in flight, then nothing more.
+    const starts = (await readFile(log, 'utf8')).trim().split('\n').length;
+    expect(starts).toBeLessThanOrEqual(3);
   });
 
   it('a clip off the target stream is re-encoded to it', async () => {

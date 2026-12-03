@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp, { type OverlayOptions } from 'sharp';
 import { ffmpegBin, run } from '../mix.ts';
@@ -109,7 +109,11 @@ export const frameArgs = (input: string, seekSec: number, out: string, width: nu
 
 /**
  * Extracts each sampled frame of `input` into `dir` as `<frame>.png`, a few
- * ffmpeg processes at a time (each seeks to its own frame).
+ * ffmpeg processes at a time (each seeks to its own frame). Every file is
+ * checked: ffmpeg asked for a frame past the end exits 0 having written
+ * nothing, which is an error here. After the first failure no further
+ * ffmpeg is started and those still running are stopped; the promise
+ * settles (with that first error) only once all of them have exited.
  */
 export const extractFrames = async (
   input: string,
@@ -119,14 +123,35 @@ export const extractFrames = async (
 ): Promise<(FrameSample & { file: string })[]> => {
   await mkdir(dir, { recursive: true });
   const out = samples.map((s) => ({ ...s, file: join(dir, `${String(s.frame).padStart(6, '0')}.png`) }));
+  const stop = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+  let failure: { error: unknown } | null = null;
   let next = 0;
+  const extract = async (s: (typeof out)[number]) => {
+    // A file left by an earlier run must not pass for this one.
+    await rm(s.file, { force: true });
+    await run(ffmpegBin(), frameArgs(input, s.seekSec, s.file, opts.width ?? FRAME_WIDTH), signal);
+    const size = await stat(s.file).then(
+      (st) => st.size,
+      () => 0,
+    );
+    if (size === 0) throw new Error(`ffmpeg wrote no frame ${s.frame} (${s.seekSec.toFixed(3)} s) of ${input}: is it past the end?`);
+  };
   const worker = async () => {
-    while (next < out.length) {
+    while (!failure && next < out.length) {
       const s = out[next++]!;
-      await run(ffmpegBin(), frameArgs(input, s.seekSec, s.file, opts.width ?? FRAME_WIDTH), opts.signal);
+      try {
+        await extract(s);
+      } catch (err) {
+        if (!failure) {
+          failure = { error: err };
+          stop.abort(err);
+        }
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 4, out.length)) }, worker));
+  if (failure) throw (failure as { error: unknown }).error;
   return out;
 };
 
