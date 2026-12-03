@@ -104,3 +104,67 @@ describe('a critical fact issue is settled by the narration, then a new fact che
     expect((await db.script.findMany({ where: { projectId }, orderBy: { version: 'asc' } })).map((x) => `v${x.version} ${x.status}`)).toEqual(['v1 SUPERSEDED', 'v2 APPROVED']);
   });
 });
+
+describe('a critical fact issue across versions: a new version carries it while its words stand', () => {
+  const flaggedNote = 'The block misstates the claim (test).';
+  const flagging = () => ({ verdict: 'One date is wrong (test).', issues: [{ ref: '5.2', severity: 'CRITICAL' as const, kind: 'WRONG_DATE' as const, note: flaggedNote }], edits: [], removals: [], insertions: [] });
+  const clean = () => ({ verdict: 'Every block matches its evidence (test).', issues: [], edits: [], removals: [], insertions: [] });
+  const blocksOf = (v: Awaited<ReturnType<typeof version>>) => v.draft.sections.flatMap((x) => x.blocks);
+
+  it('a fact check that does not find the issue again, on the words it was found in, leaves the version blocked', async () => {
+    const s = setup();
+    s.ai.factChecker = flagging;
+    const projectId = await scripted(s);
+    const words = blocksOf(await version(projectId, 1)).find((b) => b.key === '5.2')!.text;
+    // The fresh fact check of v1 as it stands does not flag 5.2 again; nobody changed its words.
+    s.ai.factChecker = clean;
+    await s.projects.factCheckScript(projectId, { baseVersion: 1 }, 'editor');
+    await s.runner.drain();
+    expect(s.ai.prompts['script.factCheck']!.at(-1)).toMatch(/# A fact check of this version as it stands — check these blocks first.*\n- 5\.2: the fact checker found "The block misstates the claim \(test\)\.", and the narration is unchanged: ".*" — the issue stands until the narration changes/);
+    const v2 = await version(projectId, 2);
+    const content = ScriptContent.parse(v2.row.content);
+    expect(content.factCheck).toEqual({ verdict: 'Every block matches its evidence (test).', issues: [] });
+    expect(content.carriedFactIssues).toEqual([{ ref: '5.2', severity: 'CRITICAL', kind: 'WRONG_DATE', note: flaggedNote, resolution: 'open: found in v1; the words it was found in are still spoken', checkedText: words, carriedFrom: 1 }]);
+    expect(v2.row.qualityPassed).toBe(false);
+    expect(await factCheckState(projectId, 2)).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Block 5\.2: the fact checker found "The block misstates the claim \(test\)\." in v1 and it is not fixed/) });
+    await expect(s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor')).rejects.toThrow(/blocking quality findings/);
+
+    // Fact-checked again: still carried, still found in v1.
+    await s.projects.factCheckScript(projectId, { baseVersion: 2 }, 'editor');
+    await s.runner.drain();
+    expect(ScriptContent.parse((await version(projectId, 3)).row.content).carriedFactIssues?.map((i) => [i.ref, i.carriedFrom])).toEqual([['5.2', 1]]);
+
+    // New words for the block, then a fact check of them: settled.
+    const target = await blockAt(projectId, 3, '5.2');
+    await s.editing.editBlock(target.id, { text: 'The record shows what happened next (edited, test).' }, 'editor');
+    expect(await factCheckState(projectId, 3)).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Block 5\.2: its narration changed after the fact checker found .* in v1; run a fact check/) });
+    await s.projects.factCheckScript(projectId, { baseVersion: 3 }, 'editor');
+    await s.runner.drain();
+    const v4 = await version(projectId, 4);
+    expect(ScriptContent.parse(v4.row.content).carriedFactIssues).toBeUndefined();
+    expect(v4.row.qualityPassed).toBe(true);
+  });
+
+  it('a rewrite of another section leaves the version blocked; edited words in a section it did not rewrite wait for a fact check', async () => {
+    const s = setup();
+    s.ai.factChecker = flagging;
+    const projectId = await scripted(s);
+    s.ai.factChecker = clean;
+    await s.projects.reviseScript(projectId, { baseVersion: 1, sections: [1], brief: 'Open on the auction itself, not the tavern (test).' }, 'editor');
+    await s.runner.drain();
+    const v2 = await version(projectId, 2);
+    expect(v2.draft.sections.find((x) => x.sequence === 1)!.blocks.some((b) => b.text.includes('This time it is told more tightly (test).'))).toBe(true);
+    expect(ScriptContent.parse(v2.row.content).carriedFactIssues?.map((i) => [i.ref, i.carriedFrom, i.resolution])).toEqual([['5.2', 1, 'open: found in v1; the words it was found in are still spoken']]);
+    expect(v2.row.qualityPassed).toBe(false);
+    expect(await factCheckState(projectId, 2)).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Block 5\.2: the fact checker found .* in v1 and it is not fixed/) });
+
+    // The editor rewords 5.2 in v2, then rewrites section 1 again: the new words of 5.2 were never fact-checked.
+    await s.editing.editBlock((await blockAt(projectId, 2, '5.2')).id, { text: 'The record shows what happened next (edited, test).' }, 'editor');
+    await s.projects.reviseScript(projectId, { baseVersion: 2, sections: [1], brief: 'Tighter still, the auction first (test).' }, 'editor');
+    await s.runner.drain();
+    const v3 = await version(projectId, 3);
+    expect(ScriptContent.parse(v3.row.content).carriedFactIssues?.map((i) => [i.ref, i.resolution])).toEqual([['5.2', 'open: found in v1; the narration changed and has not been fact-checked since']]);
+    expect(v3.row.qualityPassed).toBe(false);
+    expect(await factCheckState(projectId, 3)).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Block 5\.2: its narration changed after the fact checker found .* in v1; run a fact check/) });
+  });
+});

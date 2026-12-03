@@ -12,6 +12,7 @@ import type { Database, Prisma, Project, Tx } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
 import { resolveChannelConfig } from '@docengine/channel';
 import { EvidenceBase, checkFigures, configScriptStyle } from '@docengine/story/shared';
+import { factIssuesOf } from './carry.ts';
 import { allBlocks, derive, sectionDurationSec, sectionWords, type DraftBlock } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
 import { checkScript } from './rules.ts';
@@ -84,7 +85,7 @@ export async function recheck(tx: Tx, scriptId: string, project: Project, scope:
   // The same comparison the job made: the version it came from (its refrains must survive) and the lines kept on purpose.
   const baseId = content?.provenance.baseId ?? null;
   const previous = baseId && baseId !== scriptId ? ((await loadById(tx, baseId))?.draft ?? null) : null;
-  const findings = checkScript(draft, scope, { target, factIssues: content?.factCheck?.issues, previous, kept: content?.provenance.changeLog?.kept ?? [] });
+  const findings = checkScript(draft, scope, { target, factIssues: factIssuesOf(content), previous, kept: content?.provenance.changeLog?.kept ?? [] });
   const blocks = allBlocks(draft);
   const timing = scriptTiming(blocks, target);
   const notes = ['Re-checked after the editor\'s change (rules only, no model calls)'];
@@ -224,7 +225,7 @@ export class ScriptEditing {
       };
       const languageVersionId = loaded.row.scenes[0]?.narrations[0]?.languageVersionId ?? (await tx.languageVersion.findFirstOrThrow({ where: { projectId, isMaster: true }, select: { id: true } })).id;
       const target = runtimeTarget(project);
-      const findings = checkScript(loaded.draft, scope, { target, factIssues: content.factCheck?.issues });
+      const findings = checkScript(loaded.draft, scope, { target, factIssues: factIssuesOf(content) });
       const report = computeScriptReport({ findings, timing: scriptTiming(allBlocks(loaded.draft), target), content, notes: [`Restored from v${input.version} (no model calls)`], draft: loaded.draft });
       const saved = await saveVersion(tx, {
         projectId,

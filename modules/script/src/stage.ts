@@ -23,6 +23,7 @@ import { ProviderError } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
+import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText } from './carry.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
 import { fitPerformance, performanceBudget, renderBudget, type PerformanceBudget } from './performance.ts';
@@ -306,8 +307,21 @@ class ScriptRun {
       notes.push(...perf.notes.map((n) => `Performance: ${n}`));
     }
 
+    // The base's open critical fact issues that still stand: their words still spoken, or changed and not fact-checked in this run (KI-01).
+    const carried = base
+      ? carryFactIssues({
+          base: { version: base.row.version, draft: base.draft, issues: factIssuesOf(base.content) },
+          draft,
+          keyMaps,
+          reviewed: 'unavailable' in checked ? new Set<number>() : allowed,
+          rewritten: new Set(mode === 'NARRATION' || mode === 'FACT_CHECK' ? [] : written),
+          found: factCheck?.issues ?? [],
+        })
+      : [];
+    if (carried.length) notes.push(`Fact check: ${carried.length} open critical issue(s) of v${base!.row.version} still stand in this version (${carried.map((i) => i.ref).join(', ')})`);
+
     // Writing Engine 2: what the version is now — names, money context, diagnostics — and the record of the narration pass.
-    const findings = checkScript(draft, scope, { target, factIssues: factCheck?.issues, previous: base?.draft ?? null, kept: keptLines });
+    const findings = checkScript(draft, scope, { target, factIssues: [...(factCheck?.issues ?? []), ...carried], previous: base?.draft ?? null, kept: keptLines });
     const names = scriptNames(draft, scope);
     const afterUses = moneyUses(draft, scope);
     const after = diagnose({ blocks: narrationBlocks(draft), findings: countKinds(findings), money: afterUses, names });
@@ -367,6 +381,7 @@ class ScriptRun {
       performanceNotes: 'unavailable' in perf ? (mode === 'FACT_CHECK' ? [...(base!.content?.performanceNotes ?? [])] : []) : perf.notes,
       editor,
       factCheck,
+      ...(carried.length ? { carriedFactIssues: carried } : {}),
       reviewChanges,
       provenance: {
         origin: mode,
@@ -401,6 +416,7 @@ class ScriptRun {
       warnings: findings.length - blockingCount(findings),
       editorIssues: editor?.issues.length ?? null,
       factIssues: factCheck?.issues.length ?? null,
+      ...(carried.length ? { carriedFactIssues: carried.length } : {}),
       pronunciations: draft.pronunciations.length,
       writingEngine: narrating ? 2 : 1,
       ...(narration
@@ -469,6 +485,7 @@ class ScriptRun {
         warnings: warned.map((c) => `${c.id}: ${c.detail}`),
         editorScores: editor ? Object.fromEntries(Object.entries(editor.scores).map(([k, v]) => [k, v.score])) : null,
         factIssues: factCheck?.issues.map((i) => `${i.severity} ${i.ref ?? ''} ${i.kind}: ${i.note} [${i.resolution}]`) ?? null,
+        ...(carried.length ? { carriedFactIssues: carried.map((i) => `${i.severity} ${i.ref ?? ''} ${i.kind} (v${i.carriedFrom}): ${i.note} [${i.resolution}]`) } : {}),
         pronunciations: draft.pronunciations.map((p) => `${p.term} = ${p.respelling} (${p.confidence})`),
         models: this.models,
         estimatedCostUsd: spend,
@@ -597,7 +614,7 @@ class ScriptRun {
     const sectionNotes = base.draft.sections.filter((s) => s.editorNotes || s.reviewStatus === 'REJECTED').map((s) => `- Section ${s.sequence}${s.reviewStatus === 'REJECTED' ? ' (rejected by the editor)' : ''}: ${s.editorNotes ?? 'no note'}`);
     const editor = base.content?.editor;
     const factCheck = base.content?.factCheck;
-    const findings = checkScript(base.draft, scope, { target, factIssues: factCheck?.issues }).filter((f) => f.kind !== 'RUNTIME_PLAN');
+    const findings = checkScript(base.draft, scope, { target, factIssues: factIssuesOf(base.content) }).filter((f) => f.kind !== 'RUNTIME_PLAN');
     const { text: cuts, refrains } = cutPlan(base.draft, scope, { target, kept: base.content?.provenance.changeLog?.kept ?? [] });
     const parts = [
       this.header(target),
@@ -691,7 +708,7 @@ class ScriptRun {
       kept?: readonly string[];
       changeLog?: ScriptChangeLog | null;
       reviewed?: readonly ScriptReviewChange[];
-      /** A fact check of a version as it stands: the blocks to check first (changed since the last fact check). */
+      /** A fact check of a version as it stands: the blocks to check first (an open critical issue, or changed since the last fact check). */
       recheck?: readonly string[];
     } = {},
   ): string {
@@ -711,7 +728,7 @@ class ScriptRun {
       `This version runs ${fmtClock(timing.totalSec)} (${timing.words} spoken words), measured from the script.`,
       ...(brief ? ['', `# The editor's brief for this version\n${brief}`] : []),
       ...(opts.recheck
-        ? ['', `# A fact check of this version as it stands — check these blocks first: their narration changed since the last fact check (${opts.recheck.length})`, ...(opts.recheck.length ? opts.recheck : ['- none: check the whole script'])]
+        ? ['', `# A fact check of this version as it stands — check these blocks first: a critical issue found in them before, or narration changed since the last fact check (${opts.recheck.length})`, ...(opts.recheck.length ? opts.recheck : ['- none: check the whole script'])]
         : []),
       ...(opts.refinement && previous ? ['', `This version is a ${opts.narration ? 'narration pass on' : 'narrative refinement of'} v${previous.row.version}: rewording must not change what the evidence supports — hedges kept, numbers and dates unchanged, quotations exact, fiction still fiction, every factual sentence still citing the claim behind it.`] : []),
       '',
@@ -978,18 +995,22 @@ function editorialSummary(base: LoadedScript, saved: { id: string; version: numb
 }
 
 /**
- * The blocks of a version to fact-check first: those whose narration changed after the fact checker found a critical
- * issue in them, and those the editor rewrote by hand.
+ * The blocks of a version to fact-check first: those with an open critical issue (found in this version or carried
+ * from an earlier one) — whose narration changed since, or whose words still stand, which a fact check that does not
+ * find the issue again does not settle — and those the editor rewrote by hand.
  */
 export function recheckOf(base: Pick<LoadedScript, 'draft' | 'content'>): string[] {
-  const blocks = allBlocks(base.draft);
-  const flagged = (base.content?.factCheck?.issues ?? []).filter((i) => i.severity === 'CRITICAL' && i.resolution.startsWith('open') && i.ref);
+  const flagged = factIssuesOf(base.content).filter(openCritical);
   const lines: string[] = [];
-  for (const b of blocks) {
-    const issue = flagged.find((i) => i.ref === b.key);
-    const changed = issue ? (issue.checkedText !== undefined ? issue.checkedText.replace(/\s+/g, ' ').trim() !== b.text.replace(/\s+/g, ' ').trim() : b.editedAt !== null) : false;
-    if (issue && changed) lines.push(`- ${b.key}: the fact checker found "${issue.note}"${issue.checkedText !== undefined ? ` in "${clip(issue.checkedText, 300)}"` : ''}; the narration is now "${clip(b.text, 400)}"`);
-    else if (b.editedAt) lines.push(`- ${b.key}: rewritten by the editor${b.editedBy ? ` (${b.editedBy})` : ''}: "${clip(b.text, 400)}"`);
+  for (const b of allBlocks(base.draft)) {
+    const issues = flagged.filter((i) => i.ref === b.key);
+    for (const issue of issues) {
+      const found = `the fact checker found "${issue.note}"${issue.carriedFrom ? ` in v${issue.carriedFrom}` : ''}`;
+      const checked = checkedWords(issue, b);
+      if (checked !== undefined && spokenText(checked) === spokenText(b.text)) lines.push(`- ${b.key}: ${found}, and the narration is unchanged: "${clip(b.text, 400)}" — the issue stands until the narration changes (fix it with an edit if the evidence shows how)`);
+      else lines.push(`- ${b.key}: ${found}${issue.checkedText !== undefined ? ` in "${clip(issue.checkedText, 300)}"` : ''}; the narration is now "${clip(b.text, 400)}"`);
+    }
+    if (!issues.length && b.editedAt) lines.push(`- ${b.key}: rewritten by the editor${b.editedBy ? ` (${b.editedBy})` : ''}: "${clip(b.text, 400)}"`);
   }
   return lines;
 }

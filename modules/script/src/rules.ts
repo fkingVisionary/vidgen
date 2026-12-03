@@ -15,6 +15,7 @@ import {
   wordTokens,
 } from '@docengine/story/shared';
 import { stockPhrases } from '@docengine/writing';
+import { openCritical, spokenText } from './carry.ts';
 import { editorialFindings } from './editorial.ts';
 import { evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
@@ -188,9 +189,6 @@ const STOPWORDS = new Set('the a an of to in and or but that this it is was were
 
 const PAUSE_RANK = { NONE: 0, MICRO: 1, SHORT: 2, MEDIUM: 3, LONG: 4 } as const;
 
-/** Narration as it is spoken: whitespace does not change what a block says. */
-const spokenText = (text: string) => text.replace(/\s+/g, ' ').trim();
-
 // ── Block rules ──────────────────────────────────────────────────────────────
 
 /** Classes a block may take, given the classes of the beats it realises. */
@@ -333,7 +331,7 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
 
 export interface CheckOptions {
   target: RuntimeTarget;
-  /** The fact checker's issues on this version (open CRITICAL ones on a block block approval until fixed). */
+  /** The fact issues this version answers for (`factIssuesOf`: its own and those it carries); open CRITICAL ones block approval until fixed. */
   factIssues?: readonly ScriptIssue[];
   /** The version this one refines: its refrains and callbacks must survive. */
   previous?: ScriptDraft | null;
@@ -386,17 +384,23 @@ function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions)
     }
   }
 
-  // Fact checker's critical issues on a block. Only a change to the block's narration can settle one (a delivery or a
-  // visual edit leaves the faulty words as they were), and the changed narration must be fact-checked again; a block
-  // that is gone is settled. An issue recorded before the checked text was kept cannot tell what changed: an edited
-  // block then needs the fact check again too (fail closed).
+  // Fact checker's critical issues on a block (this version's own, and those it carries from the version before it).
+  // Only a change to the block's narration can settle one (a delivery or a visual edit leaves the faulty words as they
+  // were), and the changed narration must be fact-checked again. An issue recorded before the checked text was kept
+  // cannot tell what changed: an edited block then needs the fact check again too. An issue on a ref that names no
+  // block of the version (a section, a key the checker got wrong) cannot be settled by an edit: it blocks until a new
+  // version's fact check (all fail closed).
   for (const i of opts.factIssues ?? []) {
-    if (i.severity !== 'CRITICAL' || !i.resolution.startsWith('open') || !i.ref) continue;
+    if (!openCritical(i)) continue;
+    const found = `the fact checker found "${i.note}"${i.carriedFrom ? ` in v${i.carriedFrom}` : ''}`;
     const b = blocks.find((x) => x.key === i.ref);
-    if (!b) continue;
+    if (!b) {
+      out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: i.ref, detail: `${i.ref}: ${found}, on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with` });
+      continue;
+    }
     const rewritten = i.checkedText !== undefined ? spokenText(b.text) !== spokenText(i.checkedText) : b.editedAt !== null;
-    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: the fact checker found "${i.note}" and it is not fixed; change the block's narration or rewrite its section` });
-    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after the fact checker found "${i.note}"; run a fact check of this version before approval` });
+    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: ${found} and it is not fixed; change the block's narration or rewrite its section` });
+    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after ${found}; run a fact check of this version before approval` });
   }
 
   // The script quality rules, then (over the maximum) where to cut.

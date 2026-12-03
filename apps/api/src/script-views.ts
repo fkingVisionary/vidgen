@@ -21,7 +21,7 @@ import {
   type ScriptEditorialView,
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
-import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, loadById, moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
+import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
 import { changeReport, deliveryMark, diagnose, directionLeaks } from '@docengine/writing';
 import { jobCost } from './research-views.ts';
 import { evidenceFor } from './story-views.ts';
@@ -261,7 +261,7 @@ export async function loadScriptEditorial(db: Database, projectId: string, versi
   const { draft, content } = loaded;
   const scope = row.storyId ? await scopeFor(db, row.storyId).catch(() => null) : null;
   const blocks = narrationBlocks(draft);
-  const findings = scope ? checkScript(draft, scope, { target: runtimeTarget(project), factIssues: content?.factCheck?.issues }) : [];
+  const findings = scope ? checkScript(draft, scope, { target: runtimeTarget(project), factIssues: factIssuesOf(content) }) : [];
   const kinds: Record<string, number> = {};
   for (const f of findings) kinds[f.kind] = (kinds[f.kind] ?? 0) + 1;
   const diagnostics = diagnose({ blocks, findings: kinds, money: scope ? moneyUses(draft, scope) : [], names: scope ? scriptNames(draft, scope) : [] }).diagnostics;

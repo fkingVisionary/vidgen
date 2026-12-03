@@ -209,9 +209,19 @@ describe('the script rules', () => {
     block.text = 'In April 1637 the courts sent the unsettled contracts back to the towns (edited, test).';
     expect(found()).toEqual(['FACT_RECHECK_REQUIRED']);
     expect(SCRIPT_BLOCKING).toContain('FACT_RECHECK_REQUIRED');
-    // A removed block is settled; an issue that is not critical, or already fixed, never blocks.
-    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, ref: '9.9' }] }).some((f) => f.kind === 'FACT_RECHECK_REQUIRED' || f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+    // An issue that is not critical, or already fixed, never blocks.
     expect(checkScript(d, scope, { target, factIssues: [{ ...issue, severity: 'MAJOR' }, { ...issue, resolution: 'fixed by its own change (F1)' }] }).some((f) => f.kind === 'FACT_RECHECK_REQUIRED' || f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+  });
+
+  it('an open critical issue on a ref that names no block of the version fails closed: no edit can settle it', () => {
+    const d = fixtureDraft();
+    const issue = { ref: '9.9', severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor' };
+    for (const ref of ['9.9', 'S2']) {
+      const found = checkScript(d, scope, { target, factIssues: [{ ...issue, ref }] }).filter((f) => f.kind === 'OPEN_CRITICAL_FACT_ISSUE');
+      expect(found.map((f) => [f.ref, f.detail])).toEqual([[ref, `${ref}: the fact checker found "The month is wrong (test).", on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with`]]);
+    }
+    // An issue about the script as a whole is recorded, not left open: it never blocks.
+    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, ref: null, resolution: 'recorded' }] }).some((f) => f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
   });
 
   it('an issue recorded before the checked text was kept fails closed: an edited block needs a fact check again', () => {

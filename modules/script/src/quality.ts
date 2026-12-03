@@ -1,5 +1,6 @@
 import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
 import { rhythmProfile, summarise as fingerprint } from '@docengine/writing';
+import { factIssuesOf } from './carry.ts';
 import { allBlocks, type ScriptDraft } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
 import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST } from './prompts.ts';
@@ -56,7 +57,7 @@ const listed = (refs: readonly string[]) => (refs.length ? `${refs.slice(0, 12).
 export function computeScriptReport(args: {
   findings: readonly ScriptFinding[];
   timing: ScriptTiming;
-  content: Pick<ScriptContent, 'editor' | 'factCheck'> & Partial<Pick<ScriptContent, 'reviewChanges' | 'narration' | 'provenance'>>;
+  content: Pick<ScriptContent, 'editor' | 'factCheck'> & Partial<Pick<ScriptContent, 'carriedFactIssues' | 'reviewChanges' | 'narration' | 'provenance'>>;
   notes: readonly string[];
   reviewers?: { editor: string | null; factCheck: string | null };
   /** The script, for the measurements. */
@@ -96,9 +97,9 @@ export function computeScriptReport(args: {
     metric: content.factCheck ? 1 : 0,
     threshold: 1,
   });
-  const coherenceIssues: CoherenceIssue[] = [...(content.factCheck?.issues ?? []), ...(content.editor?.issues ?? [])].map((i) => ({
+  const coherenceIssues: CoherenceIssue[] = [...factIssuesOf(content), ...(content.editor?.issues ?? [])].map((i) => ({
     severity: i.severity,
-    description: `${i.ref ? `${i.ref}: ` : ''}[${i.kind}] ${i.note}`,
+    description: `${i.ref ? `${i.ref}: ` : ''}[${i.kind}] ${i.note}${i.carriedFrom ? ` (found in v${i.carriedFrom})` : ''}`,
     claimKeys: [],
     resolution: i.resolution,
   }));
