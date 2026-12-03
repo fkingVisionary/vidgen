@@ -1,4 +1,4 @@
-import { LANGUAGE_CODES, SUPPORTED_LANGUAGES, type LanguageCode } from '@docengine/core';
+import { DEFAULT_TARGET_MINUTES, LANGUAGE_CODES, SUPPORTED_LANGUAGES, type LanguageCode } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -6,6 +6,7 @@ import { api } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { ProgressBar } from '../components/StagePipeline.tsx';
 import { formatDate, formatRuntime } from '../format.ts';
+import { ownMinutes } from '../project-minutes.ts';
 
 export function ProjectsPage() {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, refetchInterval: 10_000 });
@@ -76,13 +77,21 @@ function NewProjectForm() {
     workingTitle: '',
     topic: '',
     category: 'Economic History',
-    targetMinutesMin: 10,
-    targetMinutesMax: 15,
+    // Empty: the project follows its channel format's minutes.
+    targetMinutesMin: '',
+    targetMinutesMax: '',
     masterLanguage: 'en' as LanguageCode,
   });
   const create = useMutation({
     mutationFn: () =>
-      api.createProject({ ...form, workingTitle: form.workingTitle || undefined, category: form.category || undefined }),
+      api.createProject({
+        title: form.title,
+        topic: form.topic,
+        masterLanguage: form.masterLanguage,
+        workingTitle: form.workingTitle || undefined,
+        category: form.category || undefined,
+        ...ownMinutes(form.targetMinutesMin, form.targetMinutesMax),
+      }),
     onSuccess: (p) => {
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void navigate(`/projects/${p.slug}`);
@@ -113,13 +122,13 @@ function NewProjectForm() {
         <input className={input} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} />
       </label>
       <div className="grid grid-cols-3 gap-2">
-        <label className="text-sm">
+        <label className="text-sm" title="Leave empty to follow the channel format's minutes">
           Min (min)
-          <input type="number" min={1} max={180} className={input} value={form.targetMinutesMin} onChange={(e) => setForm({ ...form, targetMinutesMin: Number(e.target.value) })} />
+          <input type="number" min={1} max={180} className={input} value={form.targetMinutesMin} placeholder="format" onChange={(e) => setForm({ ...form, targetMinutesMin: e.target.value })} />
         </label>
-        <label className="text-sm">
+        <label className="text-sm" title="Leave empty to follow the channel format's minutes">
           Max (min)
-          <input type="number" min={1} max={180} className={input} value={form.targetMinutesMax} onChange={(e) => setForm({ ...form, targetMinutesMax: Number(e.target.value) })} />
+          <input type="number" min={1} max={180} className={input} value={form.targetMinutesMax} placeholder="format" onChange={(e) => setForm({ ...form, targetMinutesMax: e.target.value })} />
         </label>
         <label className="text-sm">
           Master language
@@ -132,6 +141,9 @@ function NewProjectForm() {
           </select>
         </label>
       </div>
+      <p className="text-xs text-stone-500 sm:col-span-2">
+        Length: leave the minutes empty and the project follows its channel format ({DEFAULT_TARGET_MINUTES.min}–{DEFAULT_TARGET_MINUTES.max} min out of a channel); set them to give it a target of its own.
+      </p>
       <div className="flex items-center gap-3 sm:col-span-2">
         <button disabled={create.isPending} className="rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700 disabled:opacity-50">
           {create.isPending ? 'Creating…' : 'Create project'}

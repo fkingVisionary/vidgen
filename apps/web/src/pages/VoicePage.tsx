@@ -58,7 +58,9 @@ import {
   outsideNatural,
   overrideProblems,
   plansEstimate,
+  noOwnVoiceLabel,
   productionMode,
+  productionModeWord,
   profileLabel,
   profileNameFor,
   pruneOverrides,
@@ -699,16 +701,20 @@ interface VariantRequest {
 }
 interface VariantPlan extends VariantRequest {
   plan: VoicePlanView;
+  /** The version the editor picked for it, named as the voice to narrate with; none: the production profile. */
+  picked?: string;
 }
 
 /**
  * Plans and a confirmation that belong to one exact request: when the
  * request changes they are dropped before the next render, so a plan or a
  * tick made for other inputs can never queue them. What was planned is what
- * is generated: each variant is generated on the profile version it was
- * planned with (a version made since, in another tab, cannot change it), and
+ * is generated: a variant on a profile the editor picked names that version;
+ * one on the production profile names none (production is not a choice of
+ * voice: its channel may block it) but is guarded to the version first
+ * planned (a version made since, in another tab, refuses it: plan again); all
  * at the project's selection revision of the first plan (a change of the
- * production profile or its overrides since refuses it: plan again).
+ * production profile or its overrides since refuses it too).
  */
 function usePlans(projectId: string, key: string, scope: VoiceScope, variants: readonly VariantRequest[], profileId?: string) {
   const [state, setState] = useState<{ key: string; plans: VariantPlan[] | null; confirmed: boolean }>({ key, plans: null, confirmed: false });
@@ -717,14 +723,15 @@ function usePlans(projectId: string, key: string, scope: VoiceScope, variants: r
   const plan = useVoiceRequest(async () => {
     const plans: VariantPlan[] = [];
     // One after another: each plan brings the pronunciation list up to date; the first fixes the production version and the revision.
-    let pinned = profileId;
+    let production: string | undefined;
     let revision: number | undefined;
     for (const v of variants) {
-      const named = v.profileId ?? pinned;
-      const made = await api.voiceRunPlan(projectId, { scope, options: v.options, ...(named ? { profileId: named } : {}), ...(revision !== undefined ? { selectionRevision: revision } : {}) });
+      const picked = v.profileId ?? profileId;
+      const voice = picked ? { profileId: picked } : production ? { productionVersionId: production } : {};
+      const made = await api.voiceRunPlan(projectId, { scope, options: v.options, ...voice, ...(revision !== undefined ? { selectionRevision: revision } : {}) });
       revision ??= made.configuration.selectionRevision;
-      if (!v.profileId) pinned ??= made.profile.id;
-      plans.push({ ...v, plan: made });
+      if (!picked) production ??= made.profile.id;
+      plans.push({ ...v, plan: made, ...(picked ? { picked } : {}) });
     }
     setState((s) => (s.key === key ? { ...s, plans } : s));
   });
@@ -733,11 +740,18 @@ function usePlans(projectId: string, key: string, scope: VoiceScope, variants: r
   return { plans, revision: plans?.[0]?.plan.configuration.selectionRevision, confirmed: current.confirmed, setConfirmed, plan };
 }
 
+/** The voice a request narrates with: the version the editor picked, else the production profile, guarded to the version planned. */
+const voiceOf = (x: VariantPlan) => (x.picked ? { profileId: x.picked } : { productionVersionId: x.plan.profile.id });
+
 /** A comparison's request: every variant on the version it was planned with, at the plans' revision. */
-const experimentRequest = (plans: readonly VariantPlan[]) => ({
-  selectionRevision: plans[0]!.plan.configuration.selectionRevision,
-  variants: plans.map((x) => ({ label: x.label, ...x.options, profileId: x.plan.profile.id })),
-});
+const experimentRequest = (plans: readonly VariantPlan[]) => {
+  const production = plans.find((x) => !x.picked);
+  return {
+    selectionRevision: plans[0]!.plan.configuration.selectionRevision,
+    ...(production ? voiceOf(production) : {}),
+    variants: plans.map((x) => ({ label: x.label, ...x.options, ...(x.picked ? { profileId: x.picked } : {}) })),
+  };
+};
 
 type Compare = 'none' | 'direction' | 'context' | 'size' | 'profiles';
 
@@ -819,7 +833,7 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
     const plans = p.plans!;
     const run = compared
       ? (await api.createVoiceExperiment(projectId, { scope, name: compared.name, ...experimentRequest(plans), confirm: p.confirmed })).runs[0]!
-      : (await api.createVoiceRun(projectId, { scope, profileId: plans[0]!.plan.profile.id, selectionRevision: plans[0]!.plan.configuration.selectionRevision, options, confirm: p.confirmed })).run;
+      : (await api.createVoiceRun(projectId, { scope, ...voiceOf(plans[0]!), selectionRevision: plans[0]!.plan.configuration.selectionRevision, options, confirm: p.confirmed })).run;
     onQueued(run);
   });
   if (!v.editorial.generate.allowed) return <p className="text-sm text-stone-600">{v.editorial.generate.reason}</p>;
@@ -832,7 +846,7 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
           <span className="block text-xs text-stone-500">Narrate with</span>
           <select value={chosen ? familyId : ''} onChange={(e) => setFamilyId(e.target.value)} aria-label="Profile" className="mt-1 w-full max-w-full rounded-md border border-stone-300 px-2 py-1 sm:w-auto">
             <option value="">
-              Production profile ({named} — {production.mode === 'FOLLOW' ? 'follows' : production.mode === 'PIN' ? 'pinned' : 'library default'})
+              Production profile ({named} — {productionModeWord(production)})
             </option>
             {others.map((f) => (
               <option key={f.id} value={f.id}>
@@ -1286,15 +1300,20 @@ function ProductionCard({ view: v }: { view: VoiceView }) {
 
 /**
  * Choose the production profile — a saved profile following its current
- * version or pinned to one, or the library default — and the project's
- * overrides. Saved at the revision shown: a change made in another tab
- * since is refused, and the form stays as it was until Reload reads the
- * project's choice again. Editing the profile itself is the library's.
+ * version or pinned to one, or none of the project's own: its channel's
+ * voice (in a channel), else the library default — and the project's
+ * overrides. Following the channel saves no profile of the project's, so a
+ * change of the channel's voice reaches the project. Saved at the revision
+ * shown: a change made in another tab since is refused, and the form stays
+ * as it was until Reload reads the project's choice again. Editing the
+ * profile itself is the library's.
  */
 function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: string }) {
   const p = v.production;
   const queryClient = useQueryClient();
-  const [familyId, setFamilyId] = useState(p.mode === 'DEFAULT' ? '' : (p.family?.id ?? ''));
+  // The project's own choice (FOLLOW, PIN); the channel's voice and the library default are no choice of the project's.
+  const own = p.mode === 'FOLLOW' || p.mode === 'PIN';
+  const [familyId, setFamilyId] = useState(own ? (p.family?.id ?? '') : '');
   const [pin, setPin] = useState(p.mode === 'PIN');
   const [versionId, setVersionId] = useState(p.mode === 'PIN' ? (p.profile?.id ?? '') : '');
   const [overrides, setOverrides] = useState<EditedOverrides>(p.overrides);
@@ -1306,14 +1325,13 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
   const history = useQuery({ queryKey: ['voice-profile', familyId], queryFn: () => api.voiceProfile(familyId), enabled: !!familyId && pin });
   const family = families.find((f) => f.id === familyId) ?? null;
   const libraryDefault = v.library.find((f) => f.isDefault) ?? null;
-  const version: VoiceProfileView | null = familyId
-    ? pin
-      ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null))
-      : (family?.current ?? null)
-    : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
+  // No voice of the project's own: the channel's voice (its current version), else — where the channel allows it — the library default.
+  const channelFamily = p.channel?.family ? (v.library.find((f) => f.id === p.channel!.family!.id)?.current ?? (p.mode === 'CHANNEL' ? p.profile : null)) : null;
+  const followed = p.channel?.family ? channelFamily : p.channel?.requireExplicit ? null : (libraryDefault?.current ?? (p.mode === 'DEFAULT' ? p.profile : null));
+  const version: VoiceProfileView | null = familyId ? (pin ? (history.data?.history.find((x) => x.id === versionId) ?? (versionId === p.profile?.id ? p.profile : null)) : (family?.current ?? null)) : followed;
   const base = version ? versionEffective(version) : null;
   const next = { familyId: familyId || null, versionId: familyId && pin ? versionId || null : null };
-  const unchanged = next.familyId === (p.mode === 'DEFAULT' ? null : (p.family?.id ?? null)) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameOverrides(overrides, p.overrides);
+  const unchanged = next.familyId === (own ? (p.family?.id ?? null) : null) && next.versionId === (p.mode === 'PIN' ? (p.profile?.id ?? null) : null) && sameOverrides(overrides, p.overrides);
   const problems = overrideProblems(overrides, v.provider.settings, 'PROJECT');
   const reload = () => {
     for (const key of ['voice', 'voice-profiles', 'voice-profile']) void queryClient.invalidateQueries({ queryKey: [key] });
@@ -1334,7 +1352,7 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
             aria-label="Production profile"
             className="mt-1 w-full rounded-md border border-stone-300 px-2 py-1"
           >
-            <option value="">The library default{libraryDefault?.current ? ` (${libraryDefault.name} v${libraryDefault.current.version})` : ''}</option>
+            <option value="">{noOwnVoiceLabel(p.channel, libraryDefault?.current ? { name: libraryDefault.name, version: libraryDefault.current.version } : null)}</option>
             {families.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
@@ -1369,7 +1387,19 @@ function ChooseProduction({ view: v, projectId }: { view: VoiceView; projectId: 
       </div>
       <h3 className="mt-4 text-sm font-medium text-stone-800">Project overrides</h3>
       <p className="text-xs text-stone-500">Overrides apply to this project's new runs only; the saved profile is unchanged.</p>
-      <div className="mt-2">{base ? <OverridesEditor base={base} value={overrides} onChange={setOverrides} settings={v.provider.settings} scope="PROJECT" fields={PROJECT_FIELDS} /> : <p className="text-xs text-stone-500">{pin ? 'Choose the version to pin.' : 'There is no profile to override yet: the house profile is made at the first plan.'}</p>}</div>
+      <div className="mt-2">
+        {base ? (
+          <OverridesEditor base={base} value={overrides} onChange={setOverrides} settings={v.provider.settings} scope="PROJECT" fields={PROJECT_FIELDS} />
+        ) : (
+          <p className="text-xs text-stone-500">
+            {familyId && pin
+              ? 'Choose the version to pin.'
+              : !familyId && p.channel && !p.channel.family && p.channel.requireExplicit
+                ? `${p.channel.name} has no voice yet: set the channel's voice, or choose a saved profile for this project.`
+                : 'There is no profile to override yet: the house profile is made at the first plan.'}
+          </p>
+        )}
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button disabled={save.isPending || unchanged || !!problems.length || (!!familyId && pin && !versionId)} onClick={() => save.mutate()} className={`${button} bg-stone-900 text-white hover:bg-stone-800`}>
           Save the production profile

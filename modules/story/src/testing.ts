@@ -755,6 +755,8 @@ export class FakeStoryAI implements AIProvider {
   calls: Record<string, number> = {};
   /** User prompts by task, in call order. */
   prompts: Record<string, string[]> = {};
+  /** System prompts by task, in call order. */
+  systems: Record<string, string[]> = {};
   /** Fail the next call for this task with a transient error (the job is retried). */
   failNextTask: string | null = null;
   /** Fail every call for this task with a permanent error (the step is reported unavailable). */
@@ -789,6 +791,7 @@ export class FakeStoryAI implements AIProvider {
     this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
     const user = req.messages.map((m) => m.content).join('\n');
     (this.prompts[req.task] ??= []).push(user);
+    (this.systems[req.task] ??= []).push(req.system ?? '');
     if (this.failNextTask === req.task) {
       this.failNextTask = null;
       throw new ProviderError('fake-ai', 'overloaded (test)', true);

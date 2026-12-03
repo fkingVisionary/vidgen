@@ -10,6 +10,7 @@ import {
   fmtVariance,
   runtimeTarget,
   scriptTiming,
+  type FictionDevicePolicy,
   type RuntimeTarget,
   type ScriptChangeLog,
   type ScriptContent,
@@ -22,10 +23,11 @@ import { ProviderError } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
+import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText } from './carry.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
 import { fitPerformance, performanceBudget, renderBudget, type PerformanceBudget } from './performance.ts';
-import { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, withFictionPolicy, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
 import { renderTrimPlan, selfReportMismatch, type Refrain } from './craft.ts';
 import { computeScriptReport } from './quality.ts';
 import { renderArchitecture, renderEvidence, renderScript } from './render.ts';
@@ -34,7 +36,7 @@ import { CRAFT_KINDS, blockingCount, checkScript, cutPlan, isBlocking, ruleDiges
 import { FactCheckOutput, NarrationOutput, PerformanceOutput, PlannerOutput, RefineOutput, ScriptEditorOutput, WriterOutput } from './schemas.ts';
 import { approvedHouseExamples, asRecord, changeReport, diagnose, loadCorpus, withHouseExamples } from '@docengine/writing';
 import { moneyUses, narrationBlocks, scriptNames } from './editorial.ts';
-import { composeLineage, countKinds, moneyUsed, moveToVisual, narrationBase, narrationGuard, narrationRecord, planNarration, renderNarrationContext, toNarrationPatch, uncertaintyOf, type NarrationPlan } from './narration.ts';
+import { composeLineage, countKinds, keepReview, moneyUsed, moveToVisual, narrationBase, narrationGuard, narrationRecord, planNarration, renderNarrationContext, toNarrationPatch, uncertaintyOf, type NarrationPlan } from './narration.ts';
 import { buildScope, type ScriptScope } from './scope.ts';
 import { loadVersion, saveVersion, type LoadedScript } from './store.ts';
 
@@ -75,7 +77,8 @@ const Given = { corpusVersion: z.string(), retrieved: z.array(RetrievedExample) 
 const Narrated = NarrationOutput.extend(Given);
 const NarrateStep = z.union([Narrated, Unavailable.extend(Given)]);
 
-type Mode = ScriptMode;
+/** How the job makes its version: a writing mode, or the fact checker alone on the version as it stands. */
+type Mode = ScriptMode | 'FACT_CHECK';
 
 interface Architecture {
   id: string;
@@ -112,20 +115,24 @@ class ScriptRun {
     // system prompt, its relaxed warnings are not raised, and the version is recorded on the script.
     const channelConfig = await resolveChannelConfig(ctx.db, ctx.project.id);
     this.style = configScriptStyle(channelConfig);
-    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style });
+    this.fictionDevices = channelConfig.profile.narrative.fictionDevices;
+    const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style, fictionDevices: this.fictionDevices });
     const target = runtimeTarget(ctx.project);
     const all = arch.content.sequences.map((s) => s.number);
-    const mode: Mode = !input.revise ? 'DRAFT' : input.revise.narration ? 'NARRATION' : input.revise.refine ? 'REFINEMENT' : input.revise.sections.length ? 'SECTIONS' : 'REVISION';
-    const written = mode === 'SECTIONS' ? input.revise!.sections : all;
+    const mode: Mode = !input.revise ? 'DRAFT' : input.revise.factCheck ? 'FACT_CHECK' : input.revise.narration ? 'NARRATION' : input.revise.refine ? 'REFINEMENT' : input.revise.sections.length ? 'SECTIONS' : 'REVISION';
+    const written = mode === 'SECTIONS' ? input.revise!.sections : mode === 'FACT_CHECK' ? [] : all;
     const unknown = written.filter((n) => !all.includes(n));
     if (unknown.length) throw new NonRetryableError(`Sections ${unknown.join(', ')} are not sequences of architecture v${arch.version}`);
     const brief = input.notes?.trim() || null;
-    const allowed = new Set(written);
+    // A fact check rewrites nothing, but its own fixes may touch any block.
+    const allowed = new Set(mode === 'FACT_CHECK' ? all : written);
     const notes: string[] = [];
 
     await ctx.progress(
       mode === 'DRAFT'
         ? `Script draft from architecture v${arch.version}: ${all.length} sequences, ${scope.claims.length} claims; target ${fmtClock(target.targetSec)}`
+        : mode === 'FACT_CHECK'
+          ? `Fact check of script v${base!.row.version} as it stands (no writer; the fact checker's own fixes are judged like any reviewer's)`
         : mode === 'NARRATION'
           ? `Human Narration Pass on script v${base!.row.version} (Writing Engine 2): targeted edits from the house-style corpus and the diagnostics, every block's evidence kept — ${brief ? `with the director's instructions: "${clip(brief, 140)}"` : 'the house style, no director\'s instructions'}`
           : mode === 'REFINEMENT'
@@ -139,7 +146,7 @@ class ScriptRun {
     // A. Plan (a section rewrite and a refinement keep the base version's plan).
     let plans = new Map<number, ScriptSectionPlan>(base ? base.draft.sections.flatMap((s) => (s.plan ? [[s.sequence, s.plan] as const] : [])) : []);
     let narrator = base?.content?.narrator ?? { persona: '', tone: '', approach: '' };
-    if (mode === 'SECTIONS' || mode === 'REFINEMENT' || mode === 'NARRATION') await this.steps.skip('plan');
+    if (mode === 'SECTIONS' || mode === 'REFINEMENT' || mode === 'NARRATION' || mode === 'FACT_CHECK') await this.steps.skip('plan');
     else {
       await this.ceiling.check();
       const plan = await this.steps.step('plan', PlannerOutput, () => this.plan(scope, target, brief, base));
@@ -152,9 +159,10 @@ class ScriptRun {
     await this.ceiling.check();
     let writerOut: (WriterOutput & { keptLines?: string[] }) | null = null;
     let draft: ScriptDraft;
-    if (mode === 'NARRATION') {
+    if (mode === 'NARRATION' || mode === 'FACT_CHECK') {
       await this.steps.skip('write');
       draft = narrationBase(base!);
+      if (mode === 'FACT_CHECK') draft = { ...draft, sections: draft.sections.map((sec) => ({ ...sec, written: false })) };
     } else {
       writerOut =
         mode === 'REFINEMENT'
@@ -162,12 +170,12 @@ class ScriptRun {
           : await this.steps.step('write', WriterOutput, () => (mode === 'SECTIONS' ? this.rewrite(scope, target, base!, written, brief, plans) : this.write(scope, target, brief, plans, narrator, base)));
       draft = this.assemble(writerOut, scope, base, written, plans, notes, mode === 'REFINEMENT');
     }
-    const keptLines = mode === 'REFINEMENT' ? (writerOut?.keptLines ?? []).map((l) => l.trim()).filter(Boolean) : mode === 'NARRATION' ? [...(base!.content?.provenance.changeLog?.kept ?? [])] : [];
+    const keptLines = mode === 'REFINEMENT' ? (writerOut?.keptLines ?? []).map((l) => l.trim()).filter(Boolean) : mode === 'NARRATION' || mode === 'FACT_CHECK' ? [...(base!.content?.provenance.changeLog?.kept ?? [])] : [];
     // Models misjudge the length of what they wrote: the system measures it, and says so when the change log is wrong.
     const misstated = writerOut?.changeLog ? selfReportMismatch([writerOut.changeLog.summary, ...writerOut.changeLog.changes.map((c) => `${c.what} ${c.why}`)].join('\n'), scriptTiming(allBlocks(draft), target)) : null;
     if (misstated) notes.push(`Length: ${misstated} — the measured length is the one that counts`);
     const draftFindings = checkScript(draft, scope, { target });
-    await ctx.progress(`Script ${mode === 'DRAFT' ? 'draft' : mode === 'REFINEMENT' ? 'refinement' : mode === 'NARRATION' ? `v${base!.row.version}, as the narration pass starts` : 'rewrite'}: ${allBlocks(draft).length} blocks, ${allBlocks(draft).reduce((n, b) => n + b.wordCount, 0)} words, ~${fmtClock(scriptTiming(allBlocks(draft), target).totalSec)}; ${blockingCount(draftFindings)} blocking findings`, {
+    await ctx.progress(`Script ${mode === 'DRAFT' ? 'draft' : mode === 'REFINEMENT' ? 'refinement' : mode === 'NARRATION' ? `v${base!.row.version}, as the narration pass starts` : mode === 'FACT_CHECK' ? `v${base!.row.version}, as the fact check starts` : 'rewrite'}: ${allBlocks(draft).length} blocks, ${allBlocks(draft).reduce((n, b) => n + b.wordCount, 0)} words, ~${fmtClock(scriptTiming(allBlocks(draft), target).totalSec)}; ${blockingCount(draftFindings)} blocking findings`, {
       findings: draftFindings.filter(isBlocking).map((f) => f.detail).slice(0, 30),
     });
 
@@ -177,7 +185,7 @@ class ScriptRun {
     const keyMaps: Map<string, string | null>[] = [];
 
     // B½. The Human Narration Pass (Writing Engine 2): targeted edits from the corpus and the diagnostics, judged one by one.
-    const narrating = mode === 'NARRATION' || this.cfg.narration.includes(mode);
+    const narrating = mode === 'NARRATION' || (mode !== 'FACT_CHECK' && this.cfg.narration.includes(mode));
     let narrationPlan: NarrationPlan | null = null;
     let narrationOut: NarrationOutput | null = null;
     let narrationUnavailable: string | null = null;
@@ -226,13 +234,18 @@ class ScriptRun {
     const checklist = mode === 'REFINEMENT' ? REFINEMENT_CHECKLIST : mode === 'NARRATION' ? NARRATION_CHECKLIST : null;
     const context = { base: base?.draft ?? null, changeLog: writerOut?.changeLog ?? null, kept: keptLines };
     const narrated = reviewChanges.length ? [...reviewChanges] : undefined;
-    const edited = await this.steps.step('edit', EditStep, () =>
-      this.unavailableOnError(() =>
-        this.call('edit', 'script.edit', ScriptEditorOutput, 'ScriptEditorReview', scriptEditorSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: base, refinement: refined !== null, narration: mode === 'NARRATION', checklist, cuts: true, reviewed: narrated }), (x) => ({ issues: x.issues.length, edits: x.edits.length, assessment: x.assessment.length })),
-      ),
-    );
-    let editor: ScriptContent['editor'] = null;
-    if ('unavailable' in edited) notes.push(`Script editor unavailable: ${edited.unavailable}`);
+    // A fact check does not ask the script editor again: the text is the base's, and so is the editor's verdict on it.
+    const edited =
+      mode === 'FACT_CHECK'
+        ? await this.steps.skip('edit').then(() => ({ unavailable: `not asked again: a fact check of v${base!.row.version}` }))
+        : await this.steps.step('edit', EditStep, () =>
+            this.unavailableOnError(() =>
+              this.call('edit', 'script.edit', ScriptEditorOutput, 'ScriptEditorReview', scriptEditorSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: base, refinement: refined !== null, narration: mode === 'NARRATION', checklist, cuts: true, reviewed: narrated }), (x) => ({ issues: x.issues.length, edits: x.edits.length, assessment: x.assessment.length })),
+            ),
+          );
+    let editor: ScriptContent['editor'] = mode === 'FACT_CHECK' ? (base!.content?.editor ?? null) : null;
+    if (mode === 'FACT_CHECK') notes.push(`Script editor: not asked again (a fact check of v${base!.row.version}); ${editor ? `its verdict on v${base!.row.version} is kept` : `v${base!.row.version} had no verdict of its own`}`);
+    else if ('unavailable' in edited) notes.push(`Script editor unavailable: ${edited.unavailable}`);
     else {
       const r = reviewPatch(draft, edited, 'SCRIPT_EDITOR', judged);
       draft = r.draft;
@@ -248,7 +261,7 @@ class ScriptRun {
     await this.ceiling.check();
     const checked = await this.steps.step('factCheck', FactStep, () =>
       this.unavailableOnError(() =>
-        this.call('factCheck', 'script.factCheck', FactCheckOutput, 'ScriptFactCheck', factCheckSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: base, refinement: refined !== null, narration: mode === 'NARRATION', reviewed: reviewChanges }), (x) => ({ issues: x.issues.length, edits: x.edits.length })),
+        this.call('factCheck', 'script.factCheck', FactCheckOutput, 'ScriptFactCheck', factCheckSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: mode === 'FACT_CHECK' ? null : base, refinement: refined !== null, narration: mode === 'NARRATION', reviewed: reviewChanges, recheck: mode === 'FACT_CHECK' ? recheckOf(base!) : undefined }), (x) => ({ issues: x.issues.length, edits: x.edits.length })),
       ),
     );
     let factCheck: ScriptContent['factCheck'] = null;
@@ -261,15 +274,29 @@ class ScriptRun {
       reviewChanges.push(...r.changes);
       keyMaps.push(r.keyMap);
       notes.push(...r.notes, ...[reviewSummary('Fact checker', r.changes)].filter((x): x is string => x !== null));
-      factCheck = { verdict: checked.verdict, issues: checked.issues.map((i) => ({ ...i, ...issueResolution(i.ref, r) })) };
+      // An issue left open keeps the narration it was judged on: only a change to that text can settle it.
+      const textAt = new Map(allBlocks(draft).map((b) => [b.key, b.text]));
+      factCheck = {
+        verdict: checked.verdict,
+        issues: checked.issues.map((i) => {
+          const at = { ...i, ...issueResolution(i.ref, r) };
+          const text = at.ref && at.resolution.startsWith('open') ? textAt.get(at.ref) : undefined;
+          return text === undefined ? at : { ...at, checkedText: text };
+        }),
+      };
       if (editor) editor = { ...editor, issues: editor.issues.map((i) => (i.ref && r.keyMap.has(i.ref) ? { ...i, ref: r.keyMap.get(i.ref) ?? i.ref } : i)) };
     }
 
     // E. Performance: delivery where it matters, pauses with a reason, pronunciation — within the runtime budget.
     await this.ceiling.check();
     const budget = performanceBudget(draft, target, allowed);
-    const perf = await this.steps.step('perform', PerformStep, () => this.unavailableOnError(() => this.perform(draft, scope, allowed, budget)));
-    if ('unavailable' in perf) notes.push(`Performance pass unavailable: ${perf.unavailable}`);
+    // A fact check keeps the base's performance marks: the delivery was decided for this text.
+    const perf =
+      mode === 'FACT_CHECK'
+        ? await this.steps.skip('perform').then(() => ({ unavailable: `not run again: a fact check of v${base!.row.version} keeps its delivery` }))
+        : await this.steps.step('perform', PerformStep, () => this.unavailableOnError(() => this.perform(draft, scope, allowed, budget)));
+    if (mode === 'FACT_CHECK') notes.push(`Performance: v${base!.row.version}'s delivery kept (a fact check)`);
+    else if ('unavailable' in perf) notes.push(`Performance pass unavailable: ${perf.unavailable}`);
     else {
       draft = applyPerformance(draft, perf, scope, allowed, notes);
       const fit = fitPerformance(draft, target, allowed, { allowOverMax: input.allowPerformanceOverMax });
@@ -280,8 +307,21 @@ class ScriptRun {
       notes.push(...perf.notes.map((n) => `Performance: ${n}`));
     }
 
+    // The base's open critical fact issues that still stand: their words still spoken, or changed and not fact-checked in this run (KI-01).
+    const carried = base
+      ? carryFactIssues({
+          base: { version: base.row.version, draft: base.draft, issues: factIssuesOf(base.content) },
+          draft,
+          keyMaps,
+          reviewed: 'unavailable' in checked ? new Set<number>() : allowed,
+          rewritten: new Set(mode === 'NARRATION' || mode === 'FACT_CHECK' ? [] : written),
+          found: factCheck?.issues ?? [],
+        })
+      : [];
+    if (carried.length) notes.push(`Fact check: ${carried.length} open critical issue(s) of v${base!.row.version} still stand in this version (${carried.map((i) => i.ref).join(', ')})`);
+
     // Writing Engine 2: what the version is now — names, money context, diagnostics — and the record of the narration pass.
-    const findings = checkScript(draft, scope, { target, factIssues: factCheck?.issues, previous: base?.draft ?? null, kept: keptLines });
+    const findings = checkScript(draft, scope, { target, factIssues: [...(factCheck?.issues ?? []), ...carried], previous: base?.draft ?? null, kept: keptLines });
     const names = scriptNames(draft, scope);
     const afterUses = moneyUses(draft, scope);
     const after = diagnose({ blocks: narrationBlocks(draft), findings: countKinds(findings), money: afterUses, names });
@@ -320,7 +360,14 @@ class ScriptRun {
           retrieved: given.retrieved.map((x) => ({ ...x, refs: x.refs.flatMap((ref) => savedAt(ref) ?? []) })),
         }
       : undefined;
-    const changeLog = mode === 'NARRATION' ? narrationChangeLog(reviewChanges, narrationOut, draft, keptLines) : mode === 'REFINEMENT' ? { ...writerOut!.changeLog, kept: keptLines } : (writerOut?.changeLog ?? null);
+    const changeLog =
+      mode === 'NARRATION'
+        ? narrationChangeLog(reviewChanges, narrationOut, draft, keptLines)
+        : mode === 'REFINEMENT'
+          ? { ...writerOut!.changeLog, kept: keptLines }
+          : mode === 'FACT_CHECK'
+            ? { summary: `Fact check of v${base!.row.version} as it stands`, changes: [], ...(keptLines.length ? { kept: keptLines } : {}) }
+            : (writerOut?.changeLog ?? null);
 
     // The gate, the content, the new version.
     const posed = allBlocks(draft).find((b) => b.centralQuestion === 'POSED')?.key ?? null;
@@ -331,9 +378,10 @@ class ScriptRun {
       narrator,
       centralQuestion: { text: arch.content.centralQuestion, posedIn: posed, answeredIn: answered },
       pronunciations: draft.pronunciations,
-      performanceNotes: 'unavailable' in perf ? [] : perf.notes,
+      performanceNotes: 'unavailable' in perf ? (mode === 'FACT_CHECK' ? [...(base!.content?.performanceNotes ?? [])] : []) : perf.notes,
       editor,
       factCheck,
+      ...(carried.length ? { carriedFactIssues: carried } : {}),
       reviewChanges,
       provenance: {
         origin: mode,
@@ -368,6 +416,7 @@ class ScriptRun {
       warnings: findings.length - blockingCount(findings),
       editorIssues: editor?.issues.length ?? null,
       factIssues: factCheck?.issues.length ?? null,
+      ...(carried.length ? { carriedFactIssues: carried.length } : {}),
       pronunciations: draft.pronunciations.length,
       writingEngine: narrating ? 2 : 1,
       ...(narration
@@ -381,6 +430,8 @@ class ScriptRun {
       resumedSteps: [...this.steps.reused],
       durationMs: Date.now() - started,
     };
+    // A fact check rewrites nothing: the editor's notes and rejections on the base stand in the new version.
+    if (mode === 'FACT_CHECK') draft = keepReview(draft, base!.draft);
     const claimIds = new Map([...scope.claims].map((k) => [k, evidence.claim(k)!.id]));
     const saved = await ctx.db.$transaction((tx) =>
       saveVersion(tx, {
@@ -436,6 +487,7 @@ class ScriptRun {
         warnings: warned.map((c) => `${c.id}: ${c.detail}`),
         editorScores: editor ? Object.fromEntries(Object.entries(editor.scores).map(([k, v]) => [k, v.score])) : null,
         factIssues: factCheck?.issues.map((i) => `${i.severity} ${i.ref ?? ''} ${i.kind}: ${i.note} [${i.resolution}]`) ?? null,
+        ...(carried.length ? { carriedFactIssues: carried.map((i) => `${i.severity} ${i.ref ?? ''} ${i.kind} (v${i.carriedFrom}): ${i.note} [${i.resolution}]`) } : {}),
         pronunciations: draft.pronunciations.map((p) => `${p.term} = ${p.respelling} (${p.confidence})`),
         models: this.models,
         estimatedCostUsd: spend,
@@ -564,7 +616,7 @@ class ScriptRun {
     const sectionNotes = base.draft.sections.filter((s) => s.editorNotes || s.reviewStatus === 'REJECTED').map((s) => `- Section ${s.sequence}${s.reviewStatus === 'REJECTED' ? ' (rejected by the editor)' : ''}: ${s.editorNotes ?? 'no note'}`);
     const editor = base.content?.editor;
     const factCheck = base.content?.factCheck;
-    const findings = checkScript(base.draft, scope, { target, factIssues: factCheck?.issues }).filter((f) => f.kind !== 'RUNTIME_PLAN');
+    const findings = checkScript(base.draft, scope, { target, factIssues: factIssuesOf(base.content) }).filter((f) => f.kind !== 'RUNTIME_PLAN');
     const { text: cuts, refrains } = cutPlan(base.draft, scope, { target, kept: base.content?.provenance.changeLog?.kept ?? [] });
     const parts = [
       this.header(target),
@@ -658,6 +710,8 @@ class ScriptRun {
       kept?: readonly string[];
       changeLog?: ScriptChangeLog | null;
       reviewed?: readonly ScriptReviewChange[];
+      /** A fact check of a version as it stands: the blocks to check first (an open critical issue, or changed since the last fact check). */
+      recheck?: readonly string[];
     } = {},
   ): string {
     const only = allowed.size === scope.architecture.sequences.length ? undefined : allowed;
@@ -675,6 +729,9 @@ class ScriptRun {
       this.header(target),
       `This version runs ${fmtClock(timing.totalSec)} (${timing.words} spoken words), measured from the script.`,
       ...(brief ? ['', `# The editor's brief for this version\n${brief}`] : []),
+      ...(opts.recheck
+        ? ['', `# A fact check of this version as it stands — check these blocks first: a critical issue found in them before, or narration changed since the last fact check (${opts.recheck.length})`, ...(opts.recheck.length ? opts.recheck : ['- none: check the whole script'])]
+        : []),
       ...(opts.refinement && previous ? ['', `This version is a ${opts.narration ? 'narration pass on' : 'narrative refinement of'} v${previous.row.version}: rewording must not change what the evidence supports — hedges kept, numbers and dates unchanged, quotations exact, fiction still fiction, every factual sentence still citing the claim behind it.`] : []),
       '',
       `# The script${only ? ` — review and change only section${only.size > 1 ? 's' : ''} ${[...only].join(', ')}` : ''}`,
@@ -743,6 +800,7 @@ class ScriptRun {
   }
 
   private style: ScriptStyleProfile = scriptStyleProfile(null);
+  private fictionDevices: FictionDevicePolicy = 'allowed';
 
   private async call<T>(step: ScriptStep, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>): Promise<T> {
     const { ctx, cfg } = this;
@@ -754,7 +812,7 @@ class ScriptRun {
           task,
           schema,
           schemaName,
-          system: withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'),
+          system: withFictionPolicy(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), this.fictionDevices),
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],
@@ -936,4 +994,25 @@ function editorialSummary(base: LoadedScript, saved: { id: string; version: numb
       .slice(0, 12)
       .map((b) => ({ ref: `${b.baseRef} → ${b.ref}`, original: clipped(b.original), revised: clipped(b.revised), why: b.reasons, evidencePreserved: b.evidencePreserved, uncertaintyPreserved: b.uncertaintyPreserved, moneyContext: b.moneyContext, aiPatternsRemoved: b.aiPatternsRemoved, aiPatternsAdded: b.aiPatternsAdded, visualDuplicationRemoved: b.visualDuplicationRemoved, pronunciationCandidates: b.pronunciationCandidates })),
   };
+}
+
+/**
+ * The blocks of a version to fact-check first: those with an open critical issue (found in this version or carried
+ * from an earlier one) — whose narration changed since, or whose words still stand, which a fact check that does not
+ * find the issue again does not settle — and those the editor rewrote by hand.
+ */
+export function recheckOf(base: Pick<LoadedScript, 'draft' | 'content'>): string[] {
+  const flagged = factIssuesOf(base.content).filter(openCritical);
+  const lines: string[] = [];
+  for (const b of allBlocks(base.draft)) {
+    const issues = flagged.filter((i) => i.ref === b.key);
+    for (const issue of issues) {
+      const found = `the fact checker found "${issue.note}"${issue.carriedFrom ? ` in v${issue.carriedFrom}` : ''}`;
+      const checked = checkedWords(issue, b);
+      if (checked !== undefined && spokenText(checked) === spokenText(b.text)) lines.push(`- ${b.key}: ${found}, and the narration is unchanged: "${clip(b.text, 400)}" — the issue stands until the narration changes (fix it with an edit if the evidence shows how)`);
+      else lines.push(`- ${b.key}: ${found}${issue.checkedText !== undefined ? ` in "${clip(issue.checkedText, 300)}"` : ''}; the narration is now "${clip(b.text, 400)}"`);
+    }
+    if (!issues.length && b.editedAt) lines.push(`- ${b.key}: rewritten by the editor${b.editedBy ? ` (${b.editedBy})` : ''}: "${clip(b.text, 400)}"`);
+  }
+  return lines;
 }

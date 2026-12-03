@@ -257,6 +257,8 @@ export interface StoryPackSummaryView {
   qualityPassed: boolean | null;
   candidateCount: number;
   selectedCount: number;
+  /** How many units the selection takes: the limits the pack was mined with (scaled to the production's minutes). */
+  selection: { min: number; max: number };
   createdAt: string;
 }
 
@@ -583,6 +585,8 @@ export interface ScriptEditorialActions {
   refine: { allowed: boolean; reason: string | null };
   /** The Human Narration Pass on the shown version (Writing Engine 2: targeted edits, evidence unchanged). */
   narrate: { allowed: boolean; reason: string | null };
+  /** Fact-check the shown version again as it stands (the fact checker only; no writing): a new version. */
+  factCheck: { allowed: boolean; reason: string | null };
   /** Edit blocks and review sections of the shown version. */
   edit: { allowed: boolean; reason: string | null };
   approve: { allowed: boolean; reason: string | null };

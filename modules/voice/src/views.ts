@@ -29,6 +29,7 @@ import {
 } from '@docengine/core';
 import type { Database, Project, VoiceGeneration, VoiceProfile, VoiceProfileFamily } from '@docengine/database';
 import type { ProviderSet, VoiceProvider } from '@docengine/providers';
+import { resolveChannelConfig } from '@docengine/channel';
 import { z } from 'zod';
 import { newRunConfig, runConfig, takeConfig, type ProfileRow } from './config.ts';
 import { LEDGER, sumReported, takeCost, type LedgerRow, type TakeCost } from './cost.ts';
@@ -311,7 +312,16 @@ export async function loadProfileHistory(deps: ProfileViewDeps, familyId: string
 }
 
 /** Production as a view: its version, and the effective configuration a new run would start from (the project's overrides over the version). */
-async function productionView(db: Database, voice: VoiceProvider, p: Production): Promise<VoiceProductionView> {
+/** The project's channel and its voice: what "no voice of the project's own" narrates with (null: in no channel). */
+async function channelVoice(db: Database, projectId: string): Promise<VoiceProductionView['channel']> {
+  const config = await resolveChannelConfig(db, projectId);
+  if (!config.channel) return null;
+  const id = config.channel.voiceProfileFamilyId;
+  const family = id ? await db.voiceProfileFamily.findUnique({ where: { id }, select: { id: true, name: true } }) : null;
+  return { name: config.channel.name, family, requireExplicit: config.profile.voice.requireExplicit };
+}
+
+async function productionView(db: Database, voice: VoiceProvider, p: Production, channel: VoiceProductionView['channel']): Promise<VoiceProductionView> {
   const [profile] = p.version ? await profileViews(db, voice, [p.version]) : [];
   const config = p.version ? newRunConfig({ version: p.version, selection: { mode: p.mode, revision: p.revision }, projectOverrides: p.overrides, runOptions: {} }, voice) : null;
   return {
@@ -326,8 +336,10 @@ async function productionView(db: Database, voice: VoiceProvider, p: Production)
     provenance: config?.provenance ?? {},
     sent: config?.sent ?? {},
     ignored: config?.ignored ?? [],
-    problem: p.problem,
+    // A production blocked by its channel (a voice required, none chosen) cannot be used by a new run: that is its problem.
+    problem: p.problem ?? p.blocked,
     notices: p.notices,
+    channel,
     updatedBy: p.updatedBy,
     updatedAt: p.updatedAt?.toISOString() ?? null,
   };
@@ -339,7 +351,7 @@ export async function loadProduction(deps: ProfileViewDeps, project: Pick<Projec
   const voice = deps.providers.voice;
   const lv = await db.languageVersion.findUnique({ where: { projectId_language: { projectId: project.id, language: language ?? project.masterLanguage } }, select: { id: true, language: true, projectId: true } });
   if (!lv) return null;
-  return productionView(db, voice, await resolveProduction(db, voice, lv));
+  return productionView(db, voice, await resolveProduction(db, voice, lv), await channelVoice(db, project.id));
 }
 
 /**

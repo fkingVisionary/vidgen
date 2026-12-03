@@ -104,6 +104,12 @@ export const SynthesisOutput = z.object({
 });
 export type SynthesisOutput = z.infer<typeof SynthesisOutput>;
 
+/** The synthesis of a channel that does not research economic history (editorial.researchLens): no price evidence and no bubble assessment are asked for. */
+export const GeneralSynthesisOutput = SynthesisOutput.omit({ priceEvidence: true, bubbleAssessment: true });
+
+/** The economics sections of a dossier whose synthesis was not asked for them: empty. */
+export const NO_ECONOMICS: Pick<SynthesisOutput, 'priceEvidence' | 'bubbleAssessment'> = { priceEvidence: [], bubbleAssessment: { summary: '', argumentsFor: [], argumentsAgainst: [], claimKeys: [] } };
+
 export const ReviewOutput = z.object({
   issues: z.array(
     z.object({

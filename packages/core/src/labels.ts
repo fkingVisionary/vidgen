@@ -458,6 +458,7 @@ export const SCRIPT_ORIGIN_LABELS: Record<ScriptOrigin, string> = {
   RESTORE: 'Restored',
   REFINEMENT: 'Narrative refinement',
   NARRATION: 'Narration pass (Writing Engine 2)',
+  FACT_CHECK: 'Fact-checked again',
 };
 
 export const SCRIPT_SCORE_LABELS: Record<ScriptScore, string> = {
@@ -513,6 +514,7 @@ export const SELECTION_MODE_LABELS: Record<SelectionMode, string> = {
   PIN: 'pinned to a version',
   DEFAULT: 'library default',
   EXPLICIT: 'chosen for the run',
+  CHANNEL: "the channel's voice",
 };
 /** What a take was made with. */
 export const TAKE_CONFIG_BASE_LABELS: Record<VoiceTakeConfig['base'], string> = { RUN: "the run's configuration", PRODUCTION: 'the production profile' };

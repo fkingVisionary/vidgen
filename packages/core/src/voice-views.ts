@@ -108,7 +108,8 @@ export interface VoiceProfileLibraryView {
 /** What a language version narrates with now (what a new run would use). */
 export interface VoiceProductionView {
   language: string;
-  mode: 'FOLLOW' | 'PIN' | 'DEFAULT';
+  /** The project's choice (FOLLOW, PIN), else its channel's voice (CHANNEL), else the library default (DEFAULT). */
+  mode: 'FOLLOW' | 'PIN' | 'CHANNEL' | 'DEFAULT';
   /** Incremented by every change of the project's choice or overrides (0: no choice made yet). */
   revision: number;
   family: { id: string; name: string; archived: boolean; isDefault: boolean } | null;
@@ -125,6 +126,11 @@ export interface VoiceProductionView {
   problem: string | null;
   /** Worth knowing, not blocking (an archived profile; a newer version while pinned; the house profile is made at the first plan). */
   notices: string[];
+  /**
+   * The project's channel, whose voice a project with no voice of its own follows (null: in no channel): its voice
+   * (null: none set), and whether it narrates only with a voice chosen for it (then never the library default).
+   */
+  channel: { name: string; family: { id: string; name: string } | null; requireExplicit: boolean } | null;
   updatedBy: string | null;
   updatedAt: string | null;
 }

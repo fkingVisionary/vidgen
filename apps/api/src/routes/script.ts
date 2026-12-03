@@ -1,4 +1,4 @@
-import { GenerateScriptInput, NarrateScriptInput, RefineScriptInput, ReorderScriptBlocksInput, RestoreScriptInput, ReviewScriptSectionInput, ReviseScriptInput, UpdateScriptBlockInput } from '@docengine/core';
+import { FactCheckScriptInput, GenerateScriptInput, NarrateScriptInput, RefineScriptInput, ReorderScriptBlocksInput, RestoreScriptInput, ReviewScriptSectionInput, ReviseScriptInput, UpdateScriptBlockInput } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -77,6 +77,15 @@ export async function scriptRoutes(app: FastifyInstance, c: AppContainer): Promi
     const input = NarrateScriptInput.parse(req.body ?? {});
     requireReal();
     const job = await c.projects.narrateScript(project.id, input, actorOf(req));
+    return reply.code(202).send(toJobView(job));
+  });
+
+  /** Fact-check a version again as it stands (after the editor changed a block the fact checker flagged): a new version. */
+  app.post('/api/projects/:id/script/fact-check', async (req, reply) => {
+    const project = await requireProject(req.params);
+    const input = FactCheckScriptInput.parse(req.body ?? {});
+    requireReal();
+    const job = await c.projects.factCheckScript(project.id, input, actorOf(req));
     return reply.code(202).send(toJobView(job));
   });
 

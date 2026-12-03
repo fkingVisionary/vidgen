@@ -1,6 +1,6 @@
 import { styleBibleText } from '@docengine/writing';
 import { describe, expect, it } from 'vitest';
-import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, withFictionPolicy, writerSystemPrompt } from './prompts.ts';
 
 /**
  * Production prompts are generic: they shape every documentary, so no fact,
@@ -138,5 +138,20 @@ describe('script prompts', () => {
     expect(REFINEMENT_CHECKLIST).toHaveLength(13);
     expect(REFINEMENT_CHECKLIST.every((q) => q.endsWith('?'))).toBe(true);
     expect(REFINEMENT_CHECKLIST).toContain('Is it free of unnecessary explanations?');
+  });
+});
+
+describe("the channel's fiction policy in the script prompts", () => {
+  it('adds nothing where fiction devices are allowed (History & Economics, no channel): every prompt is unchanged', () => {
+    for (const text of Object.values(prompts)) expect(withFictionPolicy(text, 'allowed')).toBe(text);
+  });
+
+  it('where they are forbidden, appends the policy after the whole prompt, overriding what allows invented lines', () => {
+    const w = withFictionPolicy(prompts.writer, 'forbidden');
+    expect(w.startsWith(prompts.writer)).toBe(true);
+    expect(w.endsWith(`\n\n${NO_FICTION_DEVICES}`)).toBe(true);
+    expect(NO_FICTION_DEVICES).toMatch(/no invented dialogue/);
+    expect(NO_FICTION_DEVICES).toMatch(/No invented thoughts, feelings or motives/);
+    expect(NO_FICTION_DEVICES).not.toMatch(TOPIC);
   });
 });

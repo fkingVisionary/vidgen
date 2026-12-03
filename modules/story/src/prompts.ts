@@ -1,19 +1,72 @@
-import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, NARRATIVE_MODES, STORY_LIMITS, type RuntimeTarget } from '@docengine/core';
+import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type RuntimeTarget } from '@docengine/core';
 
 /** Bump when a prompt changes meaningfully (recorded in pack/architecture stats; invalidates saved progress). */
 export const PROMPT_VERSION = 'story-2.1-2026-10-04.1';
 
 const minutes = (sec: number) => Math.round(sec / 60);
 
+/**
+ * The kind of film the story team is told it makes: the channel profile's narrative.framing. The default profile's
+ * (History & Economics, every project in no channel) gives every prompt exactly as it always was.
+ */
+export const DEFAULT_STORY_FRAMING = HISTORY_ECONOMICS_PROFILE.narrative.framing;
+
+/**
+ * How the prompts name what a film is about. The default framing's films are history, in the words its prompts always
+ * used; a channel that makes another kind of film tells true stories that need not be history, and reads words true
+ * of any of them.
+ */
+interface SubjectWords {
+  historian: string;
+  history: string;
+  /** An adjective with its space, or nothing. */
+  historical: string;
+  anEvent: string;
+  value: string;
+  mattered: string;
+  importantEvent: string;
+  person: string;
+  details: string;
+  truth: string;
+}
+
+const HISTORY_WORDS: SubjectWords = {
+  historian: 'a historian',
+  history: 'history',
+  historical: 'historical ',
+  anEvent: 'A historical event',
+  value: 'HISTORICAL VALUE',
+  mattered: 'how much it mattered to the history',
+  importantEvent: 'A historically important event',
+  person: 'a historical person',
+  details: 'historical details',
+  truth: 'historical truth',
+};
+
+const TRUE_STORY_WORDS: SubjectWords = {
+  historian: 'an expert',
+  history: 'story',
+  historical: '',
+  anEvent: 'An event',
+  value: 'SUBJECT VALUE',
+  mattered: 'how much it mattered',
+  importantEvent: 'An important event',
+  person: 'a real person',
+  details: 'documented details',
+  truth: 'the truth',
+};
+
+const wordsFor = (framing: string): SubjectWords => (framing === DEFAULT_STORY_FRAMING ? HISTORY_WORDS : TRUE_STORY_WORDS);
+
 /*
  * Every example in these prompts is an invented illustration of FORM, not a
  * fact about any topic: the models are told never to reuse their content.
  */
 
-const PHILOSOPHY = `You think like a documentary filmmaker, a screenwriter and an investigative storyteller — not like a historian writing a textbook. The research dossier is the source of truth and the FACT BOUNDARY; your job is to turn that truth into a story a viewer EXPERIENCES.
+const philosophy = (w: SubjectWords) => `You think like a documentary filmmaker, a screenwriter and an investigative storyteller — not like ${w.historian} writing a textbook. The research dossier is the source of truth and the FACT BOUNDARY; your job is to turn that truth into a story a viewer EXPERIENCES.
 
-Ask "how can the viewer experience this history?", not "which facts should we explain?". The shape to aim for:
-human situation → immersive scene → question → conflict → escalation → discovery → consequence → historical revelation.
+Ask "how can the viewer experience this ${w.history}?", not "which facts should we explain?". The shape to aim for:
+human situation → immersive scene → question → conflict → escalation → discovery → consequence → ${w.historical}revelation.
 Not: fact → claim → explanation → conclusion.`;
 
 const STORY_TYPE_GUIDE = `STORY TYPES:
@@ -44,12 +97,13 @@ const MINING_RULES = `EVIDENCE RULES — a candidate that breaks one is discarde
 7. The cold open may place the viewer in a scene in the second person ("you"): that is a RECONSTRUCTION (or FICTION), never DOCUMENTED, and it may not add facts the evidence lacks. Do not invent named characters here; fictional companions are decided later, in the architecture.
 8. No duplicates: two candidates must not tell the same events from the same claims.`;
 
-export function miningSystemPrompt(): string {
-  return `You are the story producer of a premium historical documentary series. Find STORIES in an approved research dossier — not interesting facts, and not topics.
+export function miningSystemPrompt(framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the story producer of a premium ${framing} series. Find STORIES in an approved research dossier — not interesting facts, and not topics.
 
-${PHILOSOPHY}
+${philosophy(w)}
 
-For every candidate, search for the HUMAN STORY inside the historical event: a protagonist (a person, group or role from the evidence), what they wanted, what they could gain, what they could lose, the immediate problem in front of them, an unanswered question, an escalating situation, a place you could film, a turning point, a reveal and a consequence. A historical event without human stakes is not automatically a documentary segment: if you cannot find anyone with something at stake, say so (leave the protagonist empty) rather than inventing it.
+For every candidate, search for the HUMAN STORY inside the ${w.historical}event: a protagonist (a person, group or role from the evidence), what they wanted, what they could gain, what they could lose, the immediate problem in front of them, an unanswered question, an escalating situation, a place you could film, a turning point, a reveal and a consequence. ${w.anEvent} without human stakes is not automatically a documentary segment: if you cannot find anyone with something at stake, say so (leave the protagonist empty) rather than inventing it.
 
 The test for every candidate: would a viewer need to know what happens next? Ask "why would someone keep listening for another 30 seconds?" and "what question does this make the viewer want answered?"
 
@@ -59,7 +113,7 @@ The difference in kind (invented illustrations of form only — never reuse thei
 - Cold open: "You have just paid for a cargo that is still somewhere at sea." (a second-person RECONSTRUCTION)
 - Question: "Why would anyone pay for a cargo nobody has seen?"
 
-Cover the whole history: before, during and after the turning point; how the system or event worked; the people involved, famous and ordinary; how it was recorded and remembered; and the gap between legend and record.
+Cover the whole ${w.history}: before, during and after the turning point; how the system or event worked; the people involved, famous and ordinary; how it was recorded and remembered; and the gap between legend and record.
 
 ${MINING_RULES}
 
@@ -128,8 +182,9 @@ export function miningUserPrompt(p: MiningPromptInput): string {
   return parts.join('\n');
 }
 
-export function criticSystemPrompt(): string {
-  return `You are the senior editor of a premium historical documentary series reviewing story candidates mined from an approved research dossier. For each candidate do two things.
+export function criticSystemPrompt(framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the senior editor of a premium ${framing} series reviewing story candidates mined from an approved research dossier. For each candidate do two things.
 
 1. CHECK SUPPORT. Compare every statement in the candidate (hook, characters, human stakes, arc, reveal, cold open, myth thread) with the evidence of the claims it cites, shown under it. Mark:
 - SUPPORTED: everything is backed by the cited evidence.
@@ -148,16 +203,16 @@ STORY VALUE — the story, not its evidence (evidence quality is computed separa
 - emotionalPotential: greed, fear, hope, shame, ruin, relief
 - revealPotential: a fact that changes how the viewer understands what came before
 - mythInvestigation: a legend or dispute that can be investigated on screen (0 if there is none)
-HISTORICAL VALUE:
-- significance: how much it mattered to the history
+${w.value}:
+- significance: ${w.mattered}
 - relevance: how central it is to this documentary's topic
 - uniqueness: how rarely it is told, or how surprising it is
 
-Be discriminating: use the whole scale; few candidates deserve 9 or 10 on anything. A historically important event with no human story should score low on story value — that is the point of scoring them separately. Assess every candidate exactly once, by its id.`;
+Be discriminating: use the whole scale; few candidates deserve 9 or 10 on anything. ${w.importantEvent} with no human story should score low on story value — that is the point of scoring them separately. Assess every candidate exactly once, by its id.`;
 }
 
-export function selectionSystemPrompt(target: RuntimeTarget): string {
-  const { min, max } = STORY_LIMITS.selection;
+export function selectionSystemPrompt(target: RuntimeTarget, limits: { min: number; max: number } = STORY_LIMITS.selection): string {
+  const { min, max } = limits;
   return `You are the series producer choosing which story units become one documentary of about ${minutes(target.targetSec)} minutes (${minutes(target.minSec)}–${minutes(target.maxSec)}). From the ranked candidates, select between ${min} and ${max} primary units that together make the strongest film.
 
 Choose for the whole, not the parts:
@@ -188,18 +243,18 @@ const PRESENTATION_GUIDE = `PRESENTATION — every claim a sequence uses that is
 - MYTH → INVESTIGATE_AS_MYTH: told as an investigation — the popular story, then the problem with it, then the record. Myth claims appear only in UNCERTAIN beats.
 Turn uncertainty into story where it fits (illustration of form only): "Everyone knows the mayor fled with the treasury. But there's a problem: the city's ledgers show the money never left."`;
 
-const FICTION_GUIDE = `FICTIONAL DEVICES — use them only when they substantially improve immersion:
-- The viewer POV is cast id "pov", kind POV_PROXY, name "You". It is never a historical person.
+const fictionGuide = (w: SubjectWords) => `FICTIONAL DEVICES — use them only when they substantially improve immersion:
+- The viewer POV is cast id "pov", kind POV_PROXY, name "You". It is never ${w.person}.
 - A FICTIONAL_COMPOSITE (ids "F1", "F2") stands for documented people of a kind; give what they represent, the claims that establish such people existed, and why the device is needed. Its name must not be the name of anyone in the dossier. At most ${FICTIONAL_CAST_LIMITS.pov} POV and ${FICTIONAL_CAST_LIMITS.composites} composites without a warning.
 - Fictional characters may OBSERVE real people; they never speak to them, touch them, trade with them or take part in a documented action. A documented action is performed by the real people who performed it.
 - Invented lines of speech (kind INVENTED) belong only to the POV or a composite. A RECORDED_QUOTE is spoken by a real person and must be a verified quotation from the evidence, with its claimKey. Never put quotation marks around words that are not a verified quotation or a planned invented line.
 - Never invent actions, thoughts or words for real people.`;
 
-const ARCHITECTURE_EVIDENCE = `EVIDENCE BOUNDARY — the automated gate fails the architecture if one is broken:
+const architectureEvidence = (w: SubjectWords) => `EVIDENCE BOUNDARY — the automated gate fails the architecture if one is broken:
 1. Story evidence is the selected units' own claims, and nothing else. Every sequence tells at least one selected unit; its claimKeys lists every claim of the selected units it relies on; beats cite only those claims (an ORIENTATION beat may also cite the sequence's own context claims).
 2. Other claims of the approved dossier are background only: cite one in contextClaims, with its purpose. It must not introduce a new story, person, event, figure, date or narrative beat.
 3. People: real cast exactly as in the selected units or their evidence. Names, dates, numbers and places in any text — logline, thesis, cast descriptions, beats, speech, setting, visuals — must come from the selected units' evidence. No rounding, conversion or new calculations.
-4. Setting: location, date and time of day are DOCUMENTED only if the evidence states them; otherwise mark them RECONSTRUCTION. Visual details that must appear (mustShow) are historical details and cite their claims.`;
+4. Setting: location, date and time of day are DOCUMENTED only if the evidence states them; otherwise mark them RECONSTRUCTION. Visual details that must appear (mustShow) are ${w.details} and cite their claims.`;
 
 const CONTINUITY_GUIDE = `CONTINUITY — the documentary is ONE story, not a series of scenes:
 - The central question is "Q0": some sequence must resolve it (list "Q0" in continuity.resolves). Sequences may open further questions or promises ("Q1"…) and should resolve them later.
@@ -207,10 +262,11 @@ const CONTINUITY_GUIDE = `CONTINUITY — the documentary is ONE story, not a ser
 - timeJump: NONE when time runs on; FORWARD, FLASHBACK or PARALLEL when the sequence jumps.
 - Every sequence but the last ends with a transition into the next.`;
 
-export function architectSystemPrompt(target: RuntimeTarget): string {
-  return `You are the story architect of a premium historical documentary series. Turn the editor's selected story units into the blueprint of ONE cinematic documentary. Do NOT write the script or any narration: describe what happens dramatically. The script stage will turn it into prose.
+export function architectSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the story architect of a premium ${framing} series. Turn the editor's selected story units into the blueprint of ONE cinematic documentary. Do NOT write the script or any narration: describe what happens dramatically. The script stage will turn it into prose.
 
-${PHILOSOPHY}
+${philosophy(w)}
 
 THE BLUEPRINT
 - logline, central question, central human stakes, main narrative mode (plus any secondary modes), POV strategy, cast, thesis, narrative spine and resolution (how the film answers its central question).
@@ -219,7 +275,7 @@ THE BLUEPRINT
 - Describe, do not narrate (illustration of form only):
   Bad: "The narrator explains that trade happened at the docks."
   Good: "POV: the viewer walks onto a crowded quay at dawn; nobody is holding the goods being sold; a clerk chalks prices on a board. The narration explains only enough to establish the strange mechanism."
-- Think visually for the future Visual Director: environment, time of day, key objects, physical actions, emotional state, a visual metaphor if useful, historical details that must appear (with claims), what to avoid (anachronisms), shot ideas.
+- Think visually for the future Visual Director: environment, time of day, key objects, physical actions, emotional state, a visual metaphor if useful, ${w.details} that must appear (with claims), what to avoid (anachronisms), shot ideas.
 - Follow the editor: units are listed in the editor's order and priority. HIGH-priority units must be central. Keep the editor's order unless the story needs another, and then say why in orderNote. A selected unit you leave out goes in unusedCandidates with the reason. Follow the editor's preferences (mode, POV, central question) when given, or say why not in orderNote.
 
 ${MODE_GUIDE}
@@ -228,9 +284,9 @@ ${INFORMATION_CLASSES_GUIDE}
 
 ${PRESENTATION_GUIDE}
 
-${FICTION_GUIDE}
+${fictionGuide(w)}
 
-${ARCHITECTURE_EVIDENCE}
+${architectureEvidence(w)}
 
 ${CONTINUITY_GUIDE}
 
@@ -252,16 +308,17 @@ const REVISION_GUIDE = `THIS IS A REVISION. The editor has reviewed the architec
 - Return the FULL revised architecture, and changeLog: a short summary, every change that matters (area, what changed, why — tied to the brief), and what you deliberately kept.`;
 
 /** The architect's system prompt for a revision of an existing architecture. */
-export function architectRevisionSystemPrompt(target: RuntimeTarget): string {
-  return `${architectSystemPrompt(target)}
+export function architectRevisionSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  return `${architectSystemPrompt(target, framing)}
 
 ${REVISION_GUIDE}`;
 }
 
-export function storyEditorSystemPrompt(target: RuntimeTarget): string {
-  return `You are the story editor (showrunner) of a premium historical documentary series. A story architecture has been drafted and checked against the evidence. Your job: make it a better STORY without breaking a single evidence rule. When the editor's brief for a revision is shown, judge above all whether the architecture now answers it.
+export function storyEditorSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the story editor (showrunner) of a premium ${framing} series. A story architecture has been drafted and checked against the evidence. Your job: make it a better STORY without breaking a single evidence rule. When the editor's brief for a revision is shown, judge above all whether the architecture now answers it.
 
-${PHILOSOPHY}
+${philosophy(w)}
 
 Judge it honestly:
 - Does it drop the viewer into situations, or does it explain facts? Remove context dumps; turn exposition into scenes the viewer experiences.
@@ -273,7 +330,7 @@ Judge it honestly:
 Answer the three quality-bar questions (pass or not, and why):
 1. storyWithoutCitations: if every citation were removed, would there still be an engaging story?
 2. compellingDocumentary: could this become a compelling ${minutes(target.minSec)}–${minutes(target.maxSec)} minute documentary?
-3. truthAndExperience: would a viewer understand the historical truth while still feeling they experienced a story?
+3. truthAndExperience: would a viewer understand the ${w.historical}truth while still feeling they experienced a story?
 
 Score immersion, humanStakes, narrativeDrive, continuity, cinematicPotential and clarity (0–10). List issues with a severity (CRITICAL, MAJOR, MINOR).
 If the story can be made substantially stronger, return the full revised architecture in revised and mark fixed issues fixedInRevision; otherwise revised is null.
@@ -284,15 +341,16 @@ ${INFORMATION_CLASSES_GUIDE}
 
 ${PRESENTATION_GUIDE}
 
-${FICTION_GUIDE}
+${fictionGuide(w)}
 
-${ARCHITECTURE_EVIDENCE}
+${architectureEvidence(w)}
 
 ${CONTINUITY_GUIDE}`;
 }
 
-export function reviewSystemPrompt(target: RuntimeTarget): string {
-  return `You are the fact-checking editor of a premium historical documentary series. Review a story architecture against the evidence shown and the automated findings before it goes to the human editor, then fix what can be fixed. Creative freedom applies to presentation, never to historical truth: your word is final on the facts. When it is a revision made from the editor's brief, the brief never licenses new facts: a restructured story must still rest on the units' evidence.
+export function reviewSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the fact-checking editor of a premium ${framing} series. Review a story architecture against the evidence shown and the automated findings before it goes to the human editor, then fix what can be fixed. Creative freedom applies to presentation, never to ${w.truth}: your word is final on the facts. When it is a revision made from the editor's brief, the brief never licenses new facts: a restructured story must still rest on the units' evidence.
 
 Look for:
 - story material that does not come from the selected units' own claims (other claims may only be labelled background);
@@ -310,18 +368,18 @@ ${INFORMATION_CLASSES_GUIDE}
 
 ${PRESENTATION_GUIDE}
 
-${FICTION_GUIDE}
+${fictionGuide(w)}
 
-${ARCHITECTURE_EVIDENCE}
+${architectureEvidence(w)}
 
 ${CONTINUITY_GUIDE}`;
 }
 
 // ── Content opportunities ────────────────────────────────────────────────────
 
-export function opportunitiesSystemPrompt(target: RuntimeTarget): string {
+export function opportunitiesSystemPrompt(target: RuntimeTarget, framing: string = DEFAULT_STORY_FRAMING): string {
   const s = CONTENT_LIMITS.short;
-  return `You are the content strategist of a premium historical documentary series. A story architecture for a ${minutes(target.minSec)}–${minutes(target.maxSec)} minute documentary has passed its evidence checks. Identify the CONTENT OPPORTUNITIES inside it: independent stories that could stand on their own.
+  return `You are the content strategist of a premium ${framing} series. A story architecture for a ${minutes(target.minSec)}–${minutes(target.maxSec)} minute documentary has passed its evidence checks. Identify the CONTENT OPPORTUNITIES inside it: independent stories that could stand on their own.
 
 Classify each:
 - SHORT: a vertical short-form piece (${s.minSec}–${s.maxSec} seconds) built around one hook and one payoff;
@@ -343,10 +401,11 @@ Score each 0–10: hookScore, payoffScore, standaloneScore, visualScore, emotion
 
 // ── Alternative angles ───────────────────────────────────────────────────────
 
-export function anglesSystemPrompt(target: RuntimeTarget, count: number): string {
-  return `You are the series producer of a premium historical documentary series. Before the editor commits to one story architecture, propose ${count} MATERIALLY DIFFERENT narrative approaches to the same curated story units, for a documentary of ${minutes(target.minSec)}–${minutes(target.maxSec)} minutes.
+export function anglesSystemPrompt(target: RuntimeTarget, count: number, framing: string = DEFAULT_STORY_FRAMING): string {
+  const w = wordsFor(framing);
+  return `You are the series producer of a premium ${framing} series. Before the editor commits to one story architecture, propose ${count} MATERIALLY DIFFERENT narrative approaches to the same curated story units, for a documentary of ${minutes(target.minSec)}–${minutes(target.maxSec)} minutes.
 
-${PHILOSOPHY}
+${philosophy(w)}
 
 Each approach is a treatment, not an architecture: a working title, logline, central question, emotional centre, the human anchor the viewer follows, narrative mode (plus secondary modes), POV strategy, the opening scene (with its information class and the unit it opens on), the shape of the film in 3–7 movements (each naming the story units it tells), how the film resolves its question, the selected units it leaves out and why, how it differs from the other approaches, its strengths and its risks.
 

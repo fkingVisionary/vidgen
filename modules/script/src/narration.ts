@@ -330,6 +330,23 @@ export function narrationBase(base: LoadedScript): ScriptDraft {
   };
 }
 
+/**
+ * A fact check of a version as it stands rewrites nothing, so the editor's review of that version stands in the new
+ * one: each section's notes, and a rejection (a rejected section still blocks approval until it is rewritten or
+ * approved). An approval is not carried: the fact checker's own fixes may have changed the words approved.
+ */
+export function keepReview(draft: ScriptDraft, base: ScriptDraft): ScriptDraft {
+  const was = new Map(base.sections.map((s) => [s.sequence, s]));
+  return {
+    ...draft,
+    sections: draft.sections.map((s) => {
+      const b = was.get(s.sequence);
+      if (!b) return s;
+      return { ...s, editorNotes: b.editorNotes, ...(b.reviewStatus === 'REJECTED' ? { reviewStatus: b.reviewStatus, reviewedBy: b.reviewedBy, reviewedAt: b.reviewedAt } : {}) };
+    }),
+  };
+}
+
 /** The picture description the kept edits moved out of the narration, written into each block's visual note. */
 export function moveToVisual(draft: ScriptDraft, out: NarrationOutput, changes: readonly ScriptReviewChange[], scope: ScriptScope): { draft: ScriptDraft; moved: { ref: string; note: string }[] } {
   const edits = byChange(out);

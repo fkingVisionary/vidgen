@@ -208,7 +208,7 @@ describe('story API', () => {
     let view = await story(app, p.id);
     expect(view).toMatchObject({ editable: true, selection: { count: 7, min: 5, max: 10, problem: null } });
     const pack = view.pack!;
-    expect(pack).toMatchObject({ version: 1, status: 'IN_REVIEW', qualityPassed: true, candidateCount: 15, selectedCount: 7, dossierVersion: 1 });
+    expect(pack).toMatchObject({ version: 1, status: 'IN_REVIEW', qualityPassed: true, candidateCount: 15, selectedCount: 7, selection: { min: 5, max: 10 }, dossierVersion: 1 });
     expect(pack.cost).toMatchObject({ calls: 3, includesEstimates: true });
     expect(pack.qualityReport?.passed).toBe(true);
     for (const cand of pack.candidates) {
@@ -561,7 +561,7 @@ describe('script API', () => {
     expect(v1.timing).toMatchObject({ minSec: 120, maxSec: 240, targetSec: 180, words: v1.wordCount });
     expect(v1.evidence.claims.map((x) => x.key).sort()).toEqual([...new Set(v1.sections.flatMap((s) => s.blocks.flatMap((b) => b.claimKeys)))].sort());
     expect(v1.voice).toMatchObject({ provider: 'elevenlabs', pendingPronunciations: 2 });
-    expect(view.editorial).toMatchObject({ edit: { allowed: true }, approve: { allowed: true }, revise: { allowed: true }, restore: { allowed: false, reason: 'This is the version under review' } });
+    expect(view.editorial).toMatchObject({ edit: { allowed: true }, approve: { allowed: true }, revise: { allowed: true }, factCheck: { allowed: true }, restore: { allowed: false, reason: 'This is the version under review' } });
     expect((await app.inject({ method: 'GET', url: `/api/projects/${id}` })).json<ProjectDetailView>()).toMatchObject({ status: 'SCRIPT_REVIEW', script: { version: 1, status: 'IN_REVIEW', qualityPassed: true } });
 
     // Edit one block's text and delivery: the generated text is kept, the gate re-run at once.
@@ -708,7 +708,7 @@ describe('script API', () => {
     expect(mock.json().message).toMatch(/MOCK/);
     expect((await app.inject({ method: 'POST', url: `/api/projects/${p.id}/script/revise`, payload: { baseVersion: 1, brief: BRIEF } })).statusCode).toBe(409);
     expect((await app.inject({ method: 'POST', url: `/api/projects/${p.id}/script/refine`, payload: { baseVersion: 1 } })).statusCode).toBe(409);
-    expect(await script(app, p.id)).toMatchObject({ realStage: false, script: null, editorial: { generate: { allowed: false, reason: expect.stringMatching(/MOCK/) }, refine: { allowed: false } } });
+    expect(await script(app, p.id)).toMatchObject({ realStage: false, script: null, editorial: { generate: { allowed: false, reason: expect.stringMatching(/MOCK/) }, refine: { allowed: false }, factCheck: { allowed: false } } });
 
     const { app: real } = await start({}, { fakeScript: true });
     const q = (await real.inject({ method: 'POST', url: '/api/projects', payload: tulipInput })).json<ProjectDetailView>();

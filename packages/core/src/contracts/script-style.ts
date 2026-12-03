@@ -16,7 +16,7 @@ import { z } from 'zod';
  * any style.
  */
 
-export const SCRIPT_STYLES = ['DOCUMENTARY', 'ANIMATED_EXPLAINER'] as const;
+export const SCRIPT_STYLES = ['DOCUMENTARY', 'ANIMATED_EXPLAINER', 'CURIOSITY_DOCUMENTARY'] as const;
 export type ScriptStyleKey = (typeof SCRIPT_STYLES)[number];
 
 /** The writing stages a style speaks to. */
@@ -78,6 +78,40 @@ const EXPLAINER_STORYBOARD = `THE CHANNEL'S SCRIPT STYLE: ANIMATED EXPLAINER —
 - Keep shots short and varied, a new action at least every few seconds.
 ${NEVER_OVERRIDDEN}`;
 
+const CURIOSITY_VOICE = `THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY — this replaces every instruction above about the narrator's voice, tone and format where the two differ.
+This is curiosity-driven documentary entertainment: true stories so surprising the viewer says "say what?" — told by a narrator who is clearly delighted by them, not a solemn voice-over and not a lecture.
+- Voice: conversational, intelligent, curious and clear, talking to ONE viewer ("you"), the way a well-read friend tells you the strangest true thing they learned this week. Warm and confident; occasionally cheeky — a dry aside or an understatement where the material earns it — never smug, never mocking real people's suffering, never a joke that adds a fact.
+- Evidence-led: the narration says how we know. Let the viewer hear the evidence and its limits in plain spoken words: "the records show…", "a letter from that winter says…", "historians disagree about why…", "nobody knows what happened next", "the numbers are shaky, but…". A gap in the record is part of the story, not something to paper over. Never more certain than the class and the verdict of the block allow.
+- Dramatic structure in every story: a beginning (who, where, what they wanted or expected), development (how it unfolds), escalation (each step bigger, stranger or riskier), and the payoff — the "say what?" moment: the true, sourced fact or turn that makes the story worth telling, placed late and landed cleanly. Then out, fast.
+- Curiosity drives the telling: pose the question the viewer is already asking, then answer it with evidence. A question is a promise; keep every one you make, and do not stack them.
+- RETENTION IS THE JOB:
+  - The opening lines: the most surprising true thing and what is at stake, straight away. No greeting, no "in this video", no throat-clearing, no context first.
+  - Open a loop early and pay it off at the "say what?" moment; open smaller loops along the way and close each one.
+  - Each section opens with a reason to keep watching and ends on a turn, not a summary.
+  - Never a minute without a reveal, a reversal or a rise in stakes. Cut anything the viewer could skip without losing the story; never pad.
+- Never read facts as a list: every fact is there because the story needs it, attached to a person, a decision or a consequence.
+${NEVER_OVERRIDDEN}`;
+
+const CURIOSITY_STORY = `THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY — this replaces every instruction above about the shape and choice of stories where the two differ.
+The video is curiosity-driven documentary entertainment: an extraordinary true story with an unexpected truth at its heart. Choose and shape stories for it:
+- Choose stories with a genuine "say what?" moment: a sourced fact, outcome or reversal that makes a viewer stop and repeat it to someone else. A story without one, however worthy, is not this channel's.
+- Every story has four movements: a beginning (who, where, what they wanted or expected), development (how it unfolds), escalation (each step bigger, stranger or riskier than the last) and the payoff — the "say what?" moment, placed late, then a short landing on what it means.
+- The evidence is part of the story: what the records show, where the sources disagree, and what nobody knows are told, not hidden; a story whose payoff the evidence cannot support is dropped.
+- Built for retention: the central question is posed in the opening seconds as an open loop the payoff answers; every sequence ends on a turn that makes the next necessary; no sequence is pure context (context is fed in while something happens).
+- Never pad a story to fill time: a story is as long as its material sustains.
+${NEVER_OVERRIDDEN}`;
+
+const CURIOSITY_PERFORMANCE = `THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY — this replaces the documentary delivery above where the two differ.
+Delivery is conversational and engaged: one person telling another a story they find genuinely astonishing. CURIOUS is the home register; lean in (EXCITED, never shouting) as a story escalates; give the "say what?" moment a beat of pause before it and let it land flat and clear; read a cheeky aside dry; keep SOMBER for real suffering. Never a trailer voice, never a lecture.`;
+
+const CURIOSITY_STORYBOARD = `THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY — the pictures follow the story's four movements and serve its payoff.
+- Every shot shows what the narration needs the viewer to see now: the people, the place, the object or the record the words are about.
+- Where the narration cites evidence ("the records show", "a letter says"), show the evidence: the document, the ledger, the map or the chart, as a picture or its own graphic.
+- The "say what?" moment gets its own shot, built for it: one clear focal subject, held long enough to land.
+- A reconstruction looks like one and shows only what the evidence supports; nobody is shown saying or doing what the sources do not record.
+- Escalation reads in the pictures: as the stakes rise, the shots tighten and change more often; the landing after the payoff is calmer.
+${NEVER_OVERRIDDEN}`;
+
 export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleProfile>> = {
   DOCUMENTARY: {
     key: 'DOCUMENTARY',
@@ -107,6 +141,33 @@ export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleP
         ['retention', 'Built for retention', 'Does the first 15 seconds land the most surprising true thing and the stakes (no greeting, no context first); does an open loop set up early pay off at the end; does every section open with a re-hook and end on a turn; is there never a minute without a reveal, reversal, joke or rise in stakes?'],
       ],
       STORYBOARD: [['stageable', 'Stageable as a cartoon', 'Is every shot a cartoon scene with characters acting in a set, with no shot the stage cannot draw (macro of a page, hands, textures, an empty landscape as the subject, a full-frame painting)?']],
+    },
+  },
+  CURIOSITY_DOCUMENTARY: {
+    key: 'CURIOSITY_DOCUMENTARY',
+    label: 'Curiosity documentary',
+    summary: 'Curiosity-driven documentary entertainment: a conversational, evidence-led narrator telling one viewer a true story that builds to a "say what?" moment.',
+    // Descriptive only: what the pictures are (illustrated, filmed…) is the channel profile's visual.medium.
+    medium: 'film',
+    // Talking to the viewer ("let's go back", "you'll see") and asking the question the viewer is asking are the format, not faults.
+    relaxedFindings: ['META_NARRATION', 'RHETORICAL_QUESTIONS'],
+    blocks: { story: CURIOSITY_STORY, script: CURIOSITY_VOICE, performance: CURIOSITY_PERFORMANCE, storyboard: CURIOSITY_STORYBOARD },
+    judgeCriteria: {
+      STORY: [
+        ['say-what-moment', 'A "say what?" moment', 'Does every story build to a payoff — a sourced fact, outcome or reversal surprising enough that a viewer would repeat it — that the evidence actually supports?'],
+        ['four-movements', 'Beginning, development, escalation, payoff', 'Does every story have a clear beginning, a development, an escalation in which each step is bigger or riskier, and a payoff placed late, without padding?'],
+        ['retention-shape', 'Shaped for watch time', 'Is the central question an open loop posed in the opening seconds and paid off by the "say what?" moment; does every sequence end on a turn that makes the next necessary; is no sequence pure context?'],
+      ],
+      SCRIPT: [
+        ['talks-to-one-viewer', 'Talks to one viewer', 'Does the narrator sound like a curious, well-read person telling one viewer a story they find astonishing — conversational, clear, occasionally cheeky, never a lecture or a solemn voice-over, and never a list of facts?'],
+        ['evidence-language', 'Says how we know', 'Does the narration let the viewer hear the evidence and its limits in spoken words ("the records show", "historians disagree", "nobody knows"), never more certain than the evidence?'],
+        ['payoff-lands', 'The payoff lands', 'Does each story build through escalation to its "say what?" moment, land it cleanly, and get out fast?'],
+        ['retention', 'Built for retention', 'Do the opening lines land the most surprising true thing and the stakes (no greeting, no context first); does an open loop set up early pay off at the end; does every section open with a reason to keep watching and end on a turn; is there never a minute without a reveal, reversal or rise in stakes?'],
+      ],
+      STORYBOARD: [
+        ['shows-the-evidence', 'Shows the evidence', 'Where the narration cites a record, does the picture show it (the document, the ledger, the map, the chart)?'],
+        ['payoff-shot', 'A shot for the payoff', 'Does each "say what?" moment get its own clear shot with one focal subject, held long enough to land?'],
+      ],
     },
   },
 };

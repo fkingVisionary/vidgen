@@ -348,3 +348,17 @@ OUTPUT
 - edits: one per block you change — ref, the complete new text, the reason (one sentence: what was wrong and what the change does), fixes (AI_PATTERN, RHYTHM, CLARITY, DENSITY, CONTEXT, VISUAL_SEPARATION), moneyContext (the ids used, or empty) and visualNote (the picture description moved out of the narration, or null).
 - kept: the strongest lines you deliberately left as they are.`;
 }
+
+/**
+ * The channel's fiction policy where it forbids fiction devices (narrative.fictionDevices 'forbidden'), appended
+ * to every script system prompt after the style's block. Where fiction devices are allowed (History & Economics,
+ * a project in no channel) nothing is added: the prompts stay as they were.
+ */
+export const NO_FICTION_DEVICES = `THE CHANNEL'S FICTION POLICY: NO FICTION DEVICES — this overrides every instruction above that allows invented lines, invented dialogue or an invented character's speech.
+- Nobody speaks words the sources do not record: no invented dialogue, no invented lines for a composite, a guide or the viewer's stand-in, no quotation marks around words nobody is recorded saying. Quotations come from the sources, attributed.
+- No invented thoughts, feelings or motives, for real people or anyone else. Say what the records show they did, said or wrote; where the sources are silent, say so ("nobody knows what he thought", "the records don't say why").
+- A fictional or composite figure, if the architecture has one, is narrated about, never voiced, and never given an inner life.`;
+
+export function withFictionPolicy(system: string, policy: 'allowed' | 'forbidden'): string {
+  return policy === 'forbidden' ? `${system}\n\n${NO_FICTION_DEVICES}` : system;
+}

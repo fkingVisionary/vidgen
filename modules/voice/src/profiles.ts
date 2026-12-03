@@ -16,6 +16,7 @@ import {
   type VoiceProfileFieldsInput,
   type VoiceProfileView,
 } from '@docengine/core';
+import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Project, Tx, VoiceProfile, VoiceProfileFamily, VoiceRun } from '@docengine/database';
 import { NotFoundError } from '@docengine/pipeline';
 import type { VoiceProvider } from '@docengine/providers';
@@ -237,7 +238,8 @@ export async function libraryDefault(db: Db, provider: VoiceProvider, language: 
 export interface Production {
   languageVersionId: string;
   language: string;
-  mode: 'FOLLOW' | 'PIN' | 'DEFAULT';
+  /** The project's choice (FOLLOW, PIN), else its channel's voice (CHANNEL), else the library default (DEFAULT). */
+  mode: 'FOLLOW' | 'PIN' | 'CHANNEL' | 'DEFAULT';
   /** Incremented by every change of the choice or overrides (0: none made yet). */
   revision: number;
   family: VoiceProfileFamily | null;
@@ -247,6 +249,12 @@ export interface Production {
   newer: ProfileRow | null;
   overrides: VoiceConfigOverrides;
   problem: string | null;
+  /**
+   * Why no new run may narrate with it although it can be shown: the channel narrates only with a voice chosen for it
+   * (its profile's voice.requireExplicit) and neither the channel nor the project chose one. The version is then the
+   * library default a run would otherwise have used, for the plan's preview; null otherwise.
+   */
+  blocked: string | null;
   notices: string[];
   updatedBy: string | null;
   updatedAt: Date | null;
@@ -261,9 +269,14 @@ const sameProvider = (v: Pick<VoiceProfile, 'name' | 'version' | 'provider' | 'l
 
 /**
  * A language version's production profile: its project's choice (following
- * a family's current version, or pinned to one) or the library default,
- * and the project's overrides. `create` (plan, run and regeneration time)
- * may adopt or make the library default; a read never writes.
+ * a family's current version, or pinned to one), else its channel's voice
+ * (the current version of the channel's voice family, read live: a channel's
+ * voice change acts on the next run), else the library default; and the
+ * project's overrides. A channel whose profile requires an explicit voice
+ * (voice.requireExplicit) never falls back to the library default: without
+ * a voice of the channel's or the project's, the production is `blocked`.
+ * `create` (plan, run and regeneration time) may adopt or make the library
+ * default; a read never writes.
  */
 export async function resolveProduction(db: Db, provider: VoiceProvider, lv: { id: string; language: string; projectId: string }, opts: { create?: boolean; actor?: string } = {}): Promise<Production> {
   const sel = await db.voiceSelection.findUnique({ where: { languageVersionId: lv.id }, include: { family: true, pinnedVersion: { include: { family: true } } } });
@@ -272,6 +285,10 @@ export async function resolveProduction(db: Db, provider: VoiceProvider, lv: { i
   let family: VoiceProfileFamily | null;
   let version: ProfileRow | null;
   let newer: ProfileRow | null = null;
+  let blocked: string | null = null;
+  // The channel step reads the project's channel only when the project made no choice of its own.
+  const config = sel?.familyId && sel.family ? null : await resolveChannelConfig(db, lv.projectId);
+  const channelFamily = config?.channel?.voiceProfileFamilyId ? await db.voiceProfileFamily.findUnique({ where: { id: config.channel.voiceProfileFamilyId } }) : null;
   if (sel?.familyId && sel.family) {
     // Versions written without a family join the library here too (the library default adopts them otherwise).
     if (opts.create) await adopt(db, provider.info.name, lv.language, opts.actor ?? 'system');
@@ -289,11 +306,20 @@ export async function resolveProduction(db: Db, provider: VoiceProvider, lv: { i
       version = await familyCurrent(db, family.id);
     }
     if (family.archivedAt) notices.push(`${family.name} is archived: this project keeps it, but it is offered for no new choice`);
+  } else if (channelFamily && config?.channel) {
+    if (opts.create) await adopt(db, provider.info.name, lv.language, opts.actor ?? 'system');
+    mode = 'CHANNEL';
+    family = channelFamily;
+    version = await familyCurrent(db, family.id);
+    notices.push(`${config.channel.name}'s voice: the project has no voice of its own`);
   } else {
     mode = 'DEFAULT';
     version = await libraryDefault(db, provider, lv.language, { create: !!opts.create, actor: opts.actor ?? 'system' });
     family = version?.family ?? null;
     if (!version) notices.push(`No library default for ${provider.info.name} (${lv.language}) yet: the house profile is made at the first plan`);
+    if (config?.channel && config.profile.voice.requireExplicit) {
+      blocked = `${config.channel.name} narrates only with a voice chosen for it, and none is: set the channel's voice (or choose one for this project) — the library default is never used`;
+    }
   }
   const problem = version ? sameProvider(version, provider.info.name, lv.language) : family ? `Profile ${family.name} has no version` : null;
   return {
@@ -306,6 +332,7 @@ export async function resolveProduction(db: Db, provider: VoiceProvider, lv: { i
     newer,
     overrides: VoiceConfigOverrides.catch({}).parse(sel?.overrides ?? {}),
     problem,
+    blocked,
     notices,
     updatedBy: sel?.updatedBy ?? null,
     updatedAt: sel?.updatedAt ?? null,

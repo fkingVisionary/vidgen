@@ -27,7 +27,7 @@ describe('the script rules', () => {
   it('pass a script that tells every beat as its class and verdicts require', () => {
     const d = fixtureDraft();
     expect(blocking(d)).toEqual([]);
-    const report = computeScriptReport({ findings: checkScript(d, scope, { target }), timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck: null }, notes: [] });
+    const report = computeScriptReport({ findings: checkScript(d, scope, { target }), timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck: { verdict: 'Sound (test).', issues: [] } }, notes: [] });
     expect(report.passed).toBe(true);
     expect(report.checks.find((c) => c.id === 'runtime')?.detail).toMatch(/^Target 1:00 \(0:40–1:20\) · script 0:\d\d · variance /);
   });
@@ -191,6 +191,49 @@ describe('the script rules', () => {
     expect(checkScript(d, scope, { target, factIssues: [issue] }).map((f) => f.kind)).not.toContain('OPEN_CRITICAL_FACT_ISSUE');
   });
 
+  it('a delivery-only or visual-only edit never settles a critical fact issue; a changed narration must be fact-checked again', () => {
+    const d = fixtureDraft();
+    const block = d.sections[1]!.blocks[1]!;
+    const issue = { ref: block.key, severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor', checkedText: block.text };
+    const found = () => checkScript(d, scope, { target, factIssues: [issue] }).filter((f) => f.ref === block.key && (f.kind === 'OPEN_CRITICAL_FACT_ISSUE' || f.kind === 'FACT_RECHECK_REQUIRED')).map((f) => f.kind);
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // The editor changes the delivery and the visual note: the words the checker flagged are still spoken.
+    block.editedAt = new Date().toISOString();
+    block.delivery = { ...block.delivery, pace: 'SLOW' };
+    block.visual = { ...block.visual, note: 'A closer picture (test).' };
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // Whitespace is not a change of narration.
+    block.text = `  ${issue.checkedText.replace(/ /g, '  ')} `;
+    expect(found()).toEqual(['OPEN_CRITICAL_FACT_ISSUE']);
+    // A new narration settles the issue, and is itself unchecked: still blocking, until a fact check of the version.
+    block.text = 'In April 1637 the courts sent the unsettled contracts back to the towns (edited, test).';
+    expect(found()).toEqual(['FACT_RECHECK_REQUIRED']);
+    expect(SCRIPT_BLOCKING).toContain('FACT_RECHECK_REQUIRED');
+    // An issue that is not critical, or already fixed, never blocks.
+    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, severity: 'MAJOR' }, { ...issue, resolution: 'fixed by its own change (F1)' }] }).some((f) => f.kind === 'FACT_RECHECK_REQUIRED' || f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+  });
+
+  it('an open critical issue on a ref that names no block of the version fails closed: no edit can settle it', () => {
+    const d = fixtureDraft();
+    const issue = { ref: '9.9', severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor' };
+    for (const ref of ['9.9', 'S2']) {
+      const found = checkScript(d, scope, { target, factIssues: [{ ...issue, ref }] }).filter((f) => f.kind === 'OPEN_CRITICAL_FACT_ISSUE');
+      expect(found.map((f) => [f.ref, f.detail])).toEqual([[ref, `${ref}: the fact checker found "The month is wrong (test).", on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with`]]);
+    }
+    // An issue about the script as a whole is recorded, not left open: it never blocks.
+    expect(checkScript(d, scope, { target, factIssues: [{ ...issue, ref: null, resolution: 'recorded' }] }).some((f) => f.kind === 'OPEN_CRITICAL_FACT_ISSUE')).toBe(false);
+  });
+
+  it('an issue recorded before the checked text was kept fails closed: an edited block needs a fact check again', () => {
+    const d = fixtureDraft();
+    const legacy = { ref: '2.2', severity: 'CRITICAL' as const, kind: 'WRONG_DATE', note: 'The month is wrong (test).', resolution: 'open: left for the editor' };
+    expect(checkScript(d, scope, { target, factIssues: [legacy] }).map((f) => f.kind)).toContain('OPEN_CRITICAL_FACT_ISSUE');
+    d.sections[1]!.blocks[1]!.editedAt = new Date().toISOString();
+    const kinds = checkScript(d, scope, { target, factIssues: [legacy] }).map((f) => f.kind);
+    expect(kinds).toContain('FACT_RECHECK_REQUIRED');
+    expect(kinds).not.toContain('OPEN_CRITICAL_FACT_ISSUE');
+  });
+
   it('blocks a direction or a claim key in the narration, and not an aside or a code that only looks like one', () => {
     const at = (text: string) => kinds(withBlock(2, 1, { text, infoClass: 'DOCUMENTED', beatIds: ['2.2'], claimKeys: ['C007'] }));
     expect(at('In April 1637 the courts sent the unsettled contracts back to the towns. (pause)')).toContain('DIRECTION_IN_NARRATION');
@@ -220,5 +263,74 @@ describe('the script rules', () => {
     const asked = diagnose({ blocks: narrationBlocks(d) }).actionable.filter((s) => s.pattern === 'contrast_formula').map((s) => s.ref);
     expect(warned).toEqual(asked);
     expect(warned).toEqual([]);
+  });
+});
+
+describe("the channel's fiction policy (narrative.fictionDevices)", () => {
+  const forbidden = { ...scope, fictionDevices: 'forbidden' as const };
+  const found = (d: ScriptDraft, sc = scope) => checkScript(d, sc, { target });
+  const blockingIn = (d: ScriptDraft, sc = scope) => found(d, sc).filter((f) => SCRIPT_BLOCKING.includes(f.kind)).map((f) => f.kind);
+
+  it('allowed (the default, History & Economics): a fictional device keeps its invented line, an invented thought only warns', () => {
+    expect(scope.fictionDevices).toBe('allowed');
+    const d = fixtureDraft();
+    expect(allBlocks(d).some((b) => b.speakerId === 'F1' && b.speechKind === 'INVENTED')).toBe(true);
+    expect(blockingIn(d)).toEqual([]);
+    const thought = withBlock(1, 2, { text: 'The buyers sign contracts while Testbroek fears the worst.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] });
+    expect(found(thought).map((f) => f.kind)).toContain('REAL_INTERIORITY');
+    expect(blockingIn(thought)).toEqual([]);
+  });
+
+  it('forbidden: a device given a line, or an invented line in quotation marks, blocks approval', () => {
+    const d = fixtureDraft(forbidden);
+    const lines = found(d, forbidden).filter((f) => f.kind === 'FICTION_INVENTED_LINE');
+    expect(lines.map((f) => f.ref)).toEqual([allBlocks(d).find((b) => b.speakerId === 'F1')!.key]);
+    expect(SCRIPT_BLOCKING).toEqual(expect.arrayContaining(['FICTION_INVENTED_LINE', 'INVENTED_INTERIORITY']));
+    const quoted = withBlock(1, 3, { text: 'Pieter mutters, "This will all end in tears."', infoClass: 'FICTION', beatIds: ['1.3'] });
+    expect(found(quoted, forbidden).filter((f) => f.kind === 'FICTION_INVENTED_LINE').map((f) => f.detail)).toContain('Block 1.4: "This will all end in tears." is an invented line, but the channel uses no fiction devices: no invented dialogue');
+    // The same line is fiction, labelled, where devices are allowed.
+    expect(found(quoted).map((f) => f.kind)).not.toContain('FICTION_INVENTED_LINE');
+  });
+
+  it('forbidden: an invented thought or motive blocks, of a real person or a device, in either tense — unless hedged, admitted unknown, or on the record', () => {
+    const at = (text: string, raw: Parameters<typeof fixtureBlock>[1] = { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }) => found(withBlock(1, 2, { ...raw, text }), forbidden).map((f) => f.kind);
+    expect(at('The buyers sign contracts while Testbroek fears the worst.')).toContain('INVENTED_INTERIORITY');
+    expect(at('The buyers sign contracts while Testbroek fears the worst.')).not.toContain('REAL_INTERIORITY');
+    expect(at('The buyers signed contracts, and Testbroek feared the worst.')).toContain('INVENTED_INTERIORITY');
+    expect(at('Pieter wonders whether to bid.', { text: '', infoClass: 'FICTION', beatIds: ['1.3'] })).toContain('INVENTED_INTERIORITY');
+    expect(at('Records suggest Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at("Nobody knows what Testbroek thought. We can't know whether Testbroek feared the worst.")).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek wrote that Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    // Speaking to the viewer is not inventing anyone's thoughts.
+    expect(at('You might think the buyers were mad. They were not.')).not.toContain('INVENTED_INTERIORITY');
+  });
+
+  it('forbidden: the channel’s own ways of putting a thought on the record, or saying nobody knows it, do not block; a body’s state is not a thought', () => {
+    const at = (text: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }), forbidden).map((f) => f.kind);
+    // A source as the subject of the sentence.
+    expect(at('The records show Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('A letter from that winter shows Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek feared the worst, the records say.')).not.toContain('INVENTED_INTERIORITY');
+    // Saying the motive is not known.
+    expect(at('Historians disagree about why Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('The court papers don’t say why Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
+    // A body's state.
+    expect(at('Testbroek felt ill and stayed home.')).not.toContain('INVENTED_INTERIORITY');
+    expect(at('Testbroek felt the cold in the unheated hall.')).not.toContain('INVENTED_INTERIORITY');
+  });
+
+  it('forbidden: each sentence answers for itself, and "he" or "she" stands for the person the block named', () => {
+    const blocked = (text: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }), forbidden).filter((f) => f.kind === 'INVENTED_INTERIORITY');
+    // The letter of one sentence does not put on the record what the next one invents.
+    expect(blocked('Testbroek wrote to the council in May. That night Testbroek feared the worst.').map((f) => f.detail)).toEqual([
+      'Block 1.3: "That night Testbroek feared the worst." gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows',
+    ]);
+    expect(blocked('Testbroek sold his last bulbs in February. He feared the worst.')).toHaveLength(1);
+    expect(blocked('Testbroek sold his last bulbs in February, and she feared the worst.')).toHaveLength(1);
+    expect(blocked('Testbroek wrote to the council in May. In that letter he feared the worst.')).toHaveLength(0);
+    // Nobody named in the block: the pronoun is not read as anyone.
+    expect(blocked('He feared the worst.')).toHaveLength(0);
+    // A feeling, not a body's state.
+    expect(blocked('Testbroek felt the worst was coming.')).toHaveLength(1);
   });
 });

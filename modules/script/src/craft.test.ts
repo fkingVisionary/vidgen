@@ -308,6 +308,20 @@ describe('meta-narration, introductions and evidence (history)', () => {
     expect(explainer.filter(isBlocking)).toEqual(documentary.filter(isBlocking));
   });
 
+  it('a curiosity documentary talks to one viewer: META_NARRATION is not raised, the blocking checks and the other warnings still are', () => {
+    const draft = syntheticDraft(history, [
+      [{ text: 'In this film, we will find out who opened the warehouses on the night of the fire.', infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys: ['H1'] }],
+      [{ text: 'As we will see, the harbourmaster Elias Brandt probably gave the order himself.', infoClass: 'UNCERTAIN', beatIds: ['2.1'], claimKeys: ['H2'] }],
+      [{ text: "Let's go back to the quays. The town council rebuilt them within five years.", infoClass: 'DOCUMENTED', beatIds: ['3.1'], claimKeys: ['H3'] }],
+    ]);
+    const documentary = checkScript(draft, history, { target: ONE_MINUTE });
+    const curiosity = checkScript(draft, { ...history, style: SCRIPT_STYLE_PROFILES.CURIOSITY_DOCUMENTARY }, { target: ONE_MINUTE });
+    expect(of(documentary, 'META_NARRATION').length).toBeGreaterThan(0);
+    expect(of(curiosity, 'META_NARRATION')).toEqual([]);
+    expect(curiosity.filter(isBlocking)).toEqual(documentary.filter(isBlocking));
+    expect(curiosity).toEqual(documentary.filter((f) => !['META_NARRATION', 'RHETORICAL_QUESTIONS'].includes(f.kind)));
+  });
+
   it('wants a fictional device introduced once, plainly, and a real person introduced by what they do', () => {
     const labelled = syntheticDraft(history, [
       [

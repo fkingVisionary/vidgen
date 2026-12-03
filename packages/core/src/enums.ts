@@ -419,6 +419,7 @@ export const SCRIPT_ORIGINS = [
   'RESTORE', // a copy of an earlier version, made current again (no model calls)
   'REFINEMENT', // the whole script's narration rewritten for the ear; story, structure and evidence unchanged
   'NARRATION', // the Human Narration Pass on an earlier version: targeted edits, every block's evidence kept (Writing Engine 2)
+  'FACT_CHECK', // an earlier version fact-checked again (the text as it stands, the fact checker's own fixes judged; no writer)
 ] as const;
 export type ScriptOrigin = (typeof SCRIPT_ORIGINS)[number];
 

@@ -120,9 +120,48 @@ export const STORY_LIMITS = {
   selection: { min: 5, max: 10 },
 } as const;
 
-/** Why a selection of `count` units cannot be architected, or null if it can. */
-export function selectionProblem(count: number): string | null {
-  const { min, max } = STORY_LIMITS.selection;
+/** Pack and selection sizes (STORY_LIMITS for a film of 15 minutes or more; fewer for a shorter production). */
+export interface StoryLimits {
+  candidates: { fail: number; min: number; max: number };
+  selection: { min: number; max: number };
+}
+
+/** The longest production STORY_LIMITS are made for (a 10–15 minute film): one this long or longer gets them in full. */
+export const STORY_REFERENCE_MINUTES = 15;
+
+/** What a shorter production's limits never go below. */
+export const STORY_LIMIT_FLOORS: StoryLimits = { candidates: { fail: 4, min: 6, max: 10 }, selection: { min: 2, max: 3 } };
+
+/**
+ * The pack and selection sizes for a production of these minutes (its format's: a single film's total, one story of
+ * an anthology): `base` in full for one of STORY_REFERENCE_MINUTES or longer (every History & Economics film, every
+ * project in no channel), else scaled by its longest length over the reference — a 4–7 minute story is mined for 7–14
+ * candidates and told from 2–5 units — never below STORY_LIMIT_FLOORS and never above `base`.
+ */
+export function storyLimitsFor(minutes: { max: number }, base: StoryLimits = STORY_LIMITS): StoryLimits {
+  const factor = Math.min(1, minutes.max / STORY_REFERENCE_MINUTES);
+  if (factor >= 1) return base;
+  const scaled = (value: number, floor: number) => Math.min(value, Math.max(floor, Math.round(value * factor)));
+  const f = STORY_LIMIT_FLOORS;
+  return {
+    candidates: { fail: scaled(base.candidates.fail, f.candidates.fail), min: scaled(base.candidates.min, f.candidates.min), max: scaled(base.candidates.max, f.candidates.max) },
+    selection: { min: scaled(base.selection.min, f.selection.min), max: scaled(base.selection.max, f.selection.max) },
+  };
+}
+
+/**
+ * The selection limits a story pack was mined with: recorded in its stats (`limits`); a pack mined before they were
+ * recorded, or a record that cannot be read, has STORY_LIMITS'.
+ */
+export function packSelectionLimits(stats: unknown): { min: number; max: number } {
+  const selection = (stats as { limits?: { selection?: { min?: unknown; max?: unknown } } } | null)?.limits?.selection;
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1;
+  return selection && ok(selection.min) && ok(selection.max) && selection.min <= selection.max ? { min: selection.min, max: selection.max } : STORY_LIMITS.selection;
+}
+
+/** Why a selection of `count` units cannot be architected, or null if it can (`limits`: the pack's, STORY_LIMITS' by default). */
+export function selectionProblem(count: number, limits: { min: number; max: number } = STORY_LIMITS.selection): string | null {
+  const { min, max } = limits;
   if (count < min) return `Select at least ${min} story units (${count} selected)`;
   if (count > max) return `Select at most ${max} story units (${count} selected)`;
   return null;

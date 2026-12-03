@@ -64,8 +64,9 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
       'What the records show, what experts argue, and what nobody knows',
       'Where each famous detail comes from and how reliable it is',
     ],
+    researchLens: 'general',
   },
-  narrative: { framing: 'illustrated true-story documentary' },
+  narrative: { framing: 'illustrated true-story documentary', fictionDevices: 'forbidden' },
   voice: { requireExplicit: true, delivery: 'Warm, curious, confident and conversational; a lift on reveals; measured and respectful on tragedies.' },
   visual: {
     medium: 'fully illustrated graphic-novel documentary',

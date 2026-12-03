@@ -7,4 +7,4 @@
  */
 export { ChannelConfigError } from './errors.ts';
 export { guideContent, type GuideRow } from './guide.ts';
-export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, type AdoptedGuide, type ChannelConfig, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
+export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';

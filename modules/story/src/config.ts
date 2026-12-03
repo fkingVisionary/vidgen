@@ -1,4 +1,4 @@
-import { STORY_LIMITS } from '@docengine/core';
+import { STORY_LIMITS, STORY_REFERENCE_MINUTES, storyLimitsFor, type MinuteRange, type StoryLimits } from '@docengine/core';
 import type { ReasoningEffort } from '@docengine/providers';
 
 /**
@@ -10,7 +10,7 @@ export interface StoryConfig {
   mineCount: number;
   /** Asked for on top of the shortfall when a second mining call is needed. */
   topUpExtra: number;
-  limits: typeof STORY_LIMITS;
+  limits: StoryLimits;
   /** Abort a job if its recorded provider cost exceeds this (USD, estimated). */
   maxCostUsd: { mining: number; architecture: number; angles: number };
   /** `review` covers both architecture reviewers (story editor and fact checker). */
@@ -26,3 +26,16 @@ export const DEFAULT_STORY_CONFIG: StoryConfig = {
   effort: { mine: 'high', critic: 'high', select: 'high', architect: 'high', review: 'high', opportunities: 'high', angles: 'high' },
   maxTokens: { mine: 64_000, critic: 32_000, select: 16_000, architect: 64_000, review: 64_000, opportunities: 32_000, angles: 32_000 },
 };
+
+/**
+ * The story configuration for a production of these minutes (its format's: a single film's total, one story of an
+ * anthology): `base` in full for a production of 15 minutes or more, else its pack and selection sizes scaled
+ * (storyLimitsFor) and as many candidates mined as the smaller pack needs (its minimum and some headroom). Costs,
+ * efforts and token limits are kept.
+ */
+export function scaleStoryConfig(base: StoryConfig, minutes: MinuteRange): StoryConfig {
+  const limits = storyLimitsFor(minutes, base.limits);
+  if (limits === base.limits) return base;
+  const factor = Math.min(1, minutes.max / STORY_REFERENCE_MINUTES);
+  return { ...base, limits, mineCount: Math.min(base.mineCount, Math.max(limits.candidates.min + base.topUpExtra, Math.round(base.mineCount * factor))) };
+}

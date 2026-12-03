@@ -1,5 +1,6 @@
 import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
 import { rhythmProfile, summarise as fingerprint } from '@docengine/writing';
+import { factIssuesOf } from './carry.ts';
 import { allBlocks, type ScriptDraft } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
 import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST } from './prompts.ts';
@@ -21,17 +22,17 @@ const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'assertions', label: 'Every factual assertion rests on a claim the block cites', kinds: ['PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'PERSON_WITHOUT_EVIDENCE_SCENE', 'UNCITED_CLAIM_MATCH'] },
   { id: 'information_classes', label: 'Information classes are preserved', kinds: ['CLASS_MISMATCH', 'DOCUMENTED_NOT_ESTABLISHED', 'FRAMING_WITH_FACTS', 'FICTION_NOT_ALLOWED'] },
   { id: 'uncertainty', label: 'Uncertain history is worded as uncertain, never upgraded', kinds: ['MYTH_AS_FACT', 'DISPUTED_AS_FACT', 'UNVERIFIED_AS_FACT', 'PROBABLE_UNHEDGED', 'UNCERTAINTY_UPGRADED'] },
-  { id: 'fiction_boundary', label: 'Fiction stays fiction', kinds: ['FICTION_IN_DOCUMENTED', 'FICTION_REAL_INTERACTION', 'FICTION_DOCUMENTED_ACT', 'FICTION_WITH_FACTS'] },
+  { id: 'fiction_boundary', label: 'Fiction stays fiction', kinds: ['FICTION_IN_DOCUMENTED', 'FICTION_REAL_INTERACTION', 'FICTION_DOCUMENTED_ACT', 'FICTION_WITH_FACTS', 'FICTION_INVENTED_LINE'] },
   { id: 'speech', label: 'Real people speak only in recorded quotations', kinds: ['UNDECLARED_SPEAKER', 'REAL_PERSON_INVENTED_SPEECH', 'FICTIONAL_RECORDED_QUOTE', 'UNVERIFIED_RECORDED_QUOTE', 'FABRICATED_QUOTE'] },
   { id: 'structure', label: 'The architecture is told in full and its question answered', kinds: ['SEQUENCE_MISSING', 'CENTRAL_QUESTION_NOT_POSED', 'CENTRAL_QUESTION_ABANDONED'] },
-  { id: 'fact_check', label: "The fact checker's critical issues are fixed", kinds: ['OPEN_CRITICAL_FACT_ISSUE'] },
+  { id: 'fact_check', label: "The fact checker's critical issues are fixed", kinds: ['OPEN_CRITICAL_FACT_ISSUE', 'FACT_RECHECK_REQUIRED'] },
   { id: 'story_shape', label: 'A story, not a lecture', kinds: ['CONSECUTIVE_FACTS', 'EXPOSITION_HEAVY', 'LOW_HUMAN_PRESENCE', 'QUESTION_POSED_LATE', 'BEAT_FROM_OTHER_SEQUENCE'] },
   { id: 'redundancy', label: 'Said once (deliberate echoes aside)', kinds: ['RETOLD_CONTENT', 'RECAP_SECTION', 'CLAIM_RETOLD', 'REFRAIN_LOST'] },
   { id: 'exposition', label: 'Every fact earns its place', kinds: ['PASSENGER_FACT', 'SOURCE_CHATTER', 'NAME_LOAD'] },
   { id: 'meta_narration', label: 'The story, not the film about it', kinds: ['META_NARRATION'] },
   { id: 'introductions', label: 'People and devices introduced once, plainly', kinds: ['DEVICE_RELABELLED', 'DEVICE_LABEL_STACKED', 'DEVICE_UNINTRODUCED', 'PERSON_UNINTRODUCED'] },
   { id: 'reconstruction_budget', label: 'Reconstruction and fiction within budget', kinds: ['RECONSTRUCTION_BUDGET'] },
-  { id: 'real_people', label: 'Real people are not given invented thoughts', kinds: ['REAL_INTERIORITY'] },
+  { id: 'real_people', label: 'Real people are not given invented thoughts', kinds: ['REAL_INTERIORITY', 'INVENTED_INTERIORITY'] },
   {
     id: 'spoken_language',
     label: 'Written for the ear',
@@ -56,7 +57,7 @@ const listed = (refs: readonly string[]) => (refs.length ? `${refs.slice(0, 12).
 export function computeScriptReport(args: {
   findings: readonly ScriptFinding[];
   timing: ScriptTiming;
-  content: Pick<ScriptContent, 'editor' | 'factCheck'> & Partial<Pick<ScriptContent, 'reviewChanges' | 'narration' | 'provenance'>>;
+  content: Pick<ScriptContent, 'editor' | 'factCheck'> & Partial<Pick<ScriptContent, 'carriedFactIssues' | 'reviewChanges' | 'narration' | 'provenance'>>;
   notes: readonly string[];
   reviewers?: { editor: string | null; factCheck: string | null };
   /** The script, for the measurements. */
@@ -84,9 +85,21 @@ export function computeScriptReport(args: {
     metric: timing.totalSec,
     threshold: timing.targetSec,
   });
-  const coherenceIssues: CoherenceIssue[] = [...(content.factCheck?.issues ?? []), ...(content.editor?.issues ?? [])].map((i) => ({
+  // The fact checker must have reviewed the version (fail closed): a checker that could not answer (a truncated
+  // answer, a refusal, an overflowing context) leaves the facts unchecked, so approval waits for a fact check.
+  checks.splice(checks.findIndex((c) => c.id === 'fact_check') + 1, 0, {
+    id: 'fact_checked',
+    label: 'The fact checker reviewed this version',
+    status: content.factCheck ? 'PASS' : 'FAIL',
+    detail: content.factCheck
+      ? 'Reviewed'
+      : `Not fact-checked${args.reviewers?.factCheck ? ` (${args.reviewers.factCheck})` : ''}: approval waits until a fact check of this version answers (run a fact check, or make a new version)`,
+    metric: content.factCheck ? 1 : 0,
+    threshold: 1,
+  });
+  const coherenceIssues: CoherenceIssue[] = [...factIssuesOf(content), ...(content.editor?.issues ?? [])].map((i) => ({
     severity: i.severity,
-    description: `${i.ref ? `${i.ref}: ` : ''}[${i.kind}] ${i.note}`,
+    description: `${i.ref ? `${i.ref}: ` : ''}[${i.kind}] ${i.note}${i.carriedFrom ? ` (found in v${i.carriedFrom})` : ''}`,
     claimKeys: [],
     resolution: i.resolution,
   }));

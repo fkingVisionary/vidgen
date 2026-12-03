@@ -2,6 +2,7 @@ import {
   GATE_LABELS,
   JOB_TYPE_LABELS,
   STATUS_LABELS,
+  STORY_LIMITS,
   SUPPORTED_LANGUAGES,
   fmtClock,
   isLanguageCode,
@@ -341,6 +342,8 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
   );
   const heldJobs = p.actions.runnableJobs.filter(held);
   const storyPage = `/projects/${p.slug}/story`;
+  // How many units the selection takes: the pack's own limits (a short production's pack takes fewer).
+  const selection = p.story.pack?.selection ?? STORY_LIMITS.selection;
   const scriptPage = `/projects/${p.slug}/script`;
   const storyboardPage = `/projects/${p.slug}/storyboard`;
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
@@ -362,7 +365,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             <p className="text-sm font-medium text-sky-950">Your turn: choose the stories</p>
             <p className="mt-1 text-sm text-sky-900">
               Story mining found {p.story.pack?.candidateCount ?? 0} story candidates; {p.story.pack?.selectedCount ?? 0} are selected for the documentary so far. On the Story page,
-              read them, approve, reject or flag each one, keep 5–10 selected, then generate the story architecture there.
+              read them, approve, reject or flag each one, keep {selection.min}–{selection.max} selected, then generate the story architecture there.
             </p>
             <Link to={storyPage} className={`${button} mt-2 inline-block bg-sky-700 text-white hover:bg-sky-600`}>
               Review story candidates →

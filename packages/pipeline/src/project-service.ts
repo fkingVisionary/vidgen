@@ -5,6 +5,7 @@ import {
   GenerateScriptInput,
   ReorderSelectionInput,
   ReviseArchitectureInput,
+  FactCheckScriptInput,
   NarrateScriptInput,
   RefineScriptInput,
   ReviseScriptInput,
@@ -19,6 +20,7 @@ import {
   jobPhase,
   resolveApproval,
   resolveEnqueue,
+  packSelectionLimits,
   selectionProblem,
   startsNewPhaseRun,
   type AngleRef,
@@ -77,6 +79,12 @@ export interface ProjectServiceOptions {
   onJobQueued?: (job: Job) => void | Promise<void>;
   /** Gate checks owned by a stage module (the VOICE gate's are the voice module's). */
   gateHooks?: Partial<Record<ApprovalGate, GateHook>>;
+  /**
+   * Re-checks the script version under review with the script engine's rules as they are now, storing its quality
+   * report when the outcome changed (the script module's `recheckForApproval`): run before a SCRIPT approval, which
+   * then decides on the report as it is now, not as it was stored when the version was made.
+   */
+  scriptRecheck?: (tx: Tx, projectId: string) => Promise<void>;
 }
 
 /** Who performed an action, recorded on events and approvals. */
@@ -105,6 +113,7 @@ export class ProjectService {
   private readonly jobMaxAttempts: number;
   private readonly onJobQueued: ProjectServiceOptions['onJobQueued'];
   private readonly gateHooks: NonNullable<ProjectServiceOptions['gateHooks']>;
+  private readonly scriptRecheck: ProjectServiceOptions['scriptRecheck'];
 
   constructor(opts: ProjectServiceOptions) {
     this.db = opts.db;
@@ -112,6 +121,7 @@ export class ProjectService {
     this.jobMaxAttempts = opts.jobMaxAttempts ?? 3;
     this.onJobQueued = opts.onJobQueued;
     this.gateHooks = opts.gateHooks ?? {};
+    this.scriptRecheck = opts.scriptRecheck;
   }
 
   // ── Commands ──────────────────────────────────────────────────────────────
@@ -135,6 +145,8 @@ export class ProjectService {
           style: input.style ?? null,
           targetMinutesMin: input.targetMinutesMin,
           targetMinutesMax: input.targetMinutesMax,
+          // Without a target of its own, a project in a channel follows its pinned format's minutes.
+          targetMinutesExplicit: raw.targetMinutesMin !== undefined || raw.targetMinutesMax !== undefined,
           masterLanguage: input.masterLanguage,
           metadata: extra.metadata ?? {},
           // The master language version exists from day one: nothing assumes a single language.
@@ -199,6 +211,9 @@ export class ProjectService {
   }
 
   async recordApproval(projectId: string, input: ApprovalInput, actor: Actor): Promise<{ approval: Approval; project: Project }> {
+    // The script gate is the rules as they are now: the version under review is re-checked (and a changed report stored,
+    // in its own transaction, so a refusal still shows why) before the approval decides on it.
+    if (input.gate === 'SCRIPT' && input.decision === 'APPROVED' && this.scriptRecheck) await this.db.$transaction((tx) => this.scriptRecheck!(tx, projectId));
     return this.db.$transaction(async (tx) => {
       let project = await this.lockProject(tx, projectId);
       const complete = await this.phaseJobsComplete(tx, project);
@@ -489,6 +504,25 @@ export class ProjectService {
   }
 
   /**
+   * Fact-check a whole script version again as it stands: a new version with
+   * the same text, the fact checker's issues recorded against it and its own
+   * fixes judged like any reviewer's (no writer, no narration pass, the
+   * delivery kept). How a critical fact issue is settled once the editor has
+   * changed the block's narration. The base is kept; every version is kept.
+   */
+  async factCheckScript(projectId: string, raw: FactCheckScriptInput, actor: Actor): Promise<Job> {
+    const input = FactCheckScriptInput.parse(raw);
+    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, async (tx) => {
+      const approved = await this.requireApprovedArchitecture(tx, projectId);
+      const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
+      if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
+      if (base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      await this.event(tx, projectId, EVENT.SCRIPT_REVISION_REQUESTED, `v${base.version} to be fact-checked again as it stands`, { actor, baseVersion: base.version, kind: 'FACT_CHECK' });
+      return { revise: { baseVersion: base.version, sections: [], factCheck: true } };
+    });
+  }
+
+  /**
    * Enqueue a SCRIPT job, entering SCRIPT_DRAFT first when needed: START from
    * STORY_APPROVED, REWIND from SCRIPT_APPROVED, RECOVER from a failed run, or
    * the SCRIPT gate's send-back path from SCRIPT_REVIEW (classified REJECT;
@@ -716,12 +750,13 @@ export class ProjectService {
 
   /** Why the units of `packId` cannot be used for a revision or angles now, or null. */
   private async storyPoolProblem(tx: Tx, projectId: string, packId: string | null, what: string): Promise<string | null> {
-    const latest = await tx.storyPack.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, version: true, status: true } });
+    const latest = await tx.storyPack.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, version: true, status: true, stats: true } });
     if (!latest || !packId) return 'No story pack yet: run Story Mining first';
     if (latest.id !== packId) return `${what} was built from an earlier story pack; a newer mining pass (pack v${latest.version}) replaced it`;
     if (latest.status !== 'IN_REVIEW' && latest.status !== 'APPROVED') return `Story pack v${latest.version} is ${latest.status}`;
     const selected = await tx.storyCandidate.count({ where: { packId, selected: true, status: { not: 'REJECTED' } } });
-    return selectionProblem(selected);
+    // The selection rules the pack was mined with (a shorter production's are smaller).
+    return selectionProblem(selected, packSelectionLimits(latest.stats));
   }
 
   private async requireAngle(tx: Tx, projectId: string, packId: string, ref: AngleRef): Promise<void> {

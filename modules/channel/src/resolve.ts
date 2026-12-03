@@ -1,4 +1,4 @@
-import { CHANNEL_GUIDE_EVENTS, HISTORY_ECONOMICS_PROFILE, SCRIPT_STYLE_PROFILES, formatOf, productionMinutes, type AutonomyLevel, type ChannelFormat, type ChannelGuideRef, type ChannelProfile, type ChannelStyleGuideContent, type MinuteRange, type ProjectChannelGuideView, type ScriptStyleProfile } from '@docengine/core';
+import { CHANNEL_GUIDE_EVENTS, DEFAULT_TARGET_MINUTES, HISTORY_ECONOMICS_PROFILE, SCRIPT_STYLE_PROFILES, formatOf, productionMinutes, type AutonomyLevel, type ChannelFormat, type ChannelGuideRef, type ChannelProfile, type ChannelStyleGuideContent, type MinuteRange, type ProjectChannelGuideView, type ScriptStyleProfile } from '@docengine/core';
 import type { ChannelStyleGuide, Database, Prisma, Tx } from '@docengine/database';
 import { ChannelConfigError, notFound } from './errors.ts';
 import { guideContent } from './guide.ts';
@@ -121,6 +121,27 @@ export async function channelConfigById(db: Db, channelId: string): Promise<Chan
 }
 
 /**
+ * The target length of a project created without one of its own: its format's minutes while it is pinned (a single
+ * film's total, one story of an anthology), else the defaults. Nothing for a project with a target of its own.
+ */
+function followedTarget(project: { targetMinutesExplicit: boolean }, format: ChannelFormat | null): { targetMinutesMin: number; targetMinutesMax: number } | Record<string, never> {
+  if (project.targetMinutesExplicit) return {};
+  if (!format) return { targetMinutesMin: DEFAULT_TARGET_MINUTES.min, targetMinutesMax: DEFAULT_TARGET_MINUTES.max };
+  const m = productionMinutes(format);
+  return { targetMinutesMin: Math.max(1, Math.floor(m.min)), targetMinutesMax: Math.max(1, Math.ceil(m.max)) };
+}
+
+/**
+ * The minutes a production's research and story mining are sized for: its format's (productionMinutes), or the
+ * project's own target when it set a longer one (a longer film needs more sources and story units). Never fewer than
+ * its format's, so a production of a 15-minute format (History & Economics, every project in no channel) is sized in
+ * full, as it always was, whatever its own target.
+ */
+export function sizingMinutes(format: MinuteRange, project: { targetMinutesExplicit: boolean; targetMinutesMin: number; targetMinutesMax: number }): MinuteRange {
+  return project.targetMinutesExplicit && project.targetMinutesMax > format.max ? { min: project.targetMinutesMin, max: project.targetMinutesMax } : format;
+}
+
+/**
  * Pins a project that is in a channel but not pinned to the channel's newest
  * guide version, and fixes its format (the project's own, else that version's
  * default format); a project in no channel is unpinned. Called when a project
@@ -131,16 +152,17 @@ export async function channelConfigById(db: Db, channelId: string): Promise<Chan
  * Returns the version pinned (null: no channel, or a channel without a guide).
  */
 export async function pinProjectGuide(db: Db, projectId: string): Promise<ChannelGuideRef | null> {
-  const project = await db.project.findUnique({ where: { id: projectId }, select: { slug: true, format: true, channelGuide: { select: { id: true, version: true, channelId: true } }, channel: { select: { id: true, slug: true, name: true } } } });
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { slug: true, format: true, targetMinutesExplicit: true, channelGuide: { select: { id: true, version: true, channelId: true } }, channel: { select: { id: true, slug: true, name: true } } } });
   if (!project) throw notFound('Project', projectId);
   if (project.channel && project.channelGuide?.channelId === project.channel.id) return { id: project.channelGuide.id, version: project.channelGuide.version };
   const newest = project.channel ? await newestGuide(db, project.channel.id) : null;
   if (!project.channel || !newest) {
-    if (project.channelGuide) await db.project.update({ where: { id: projectId }, data: { channelGuideId: null } });
+    const target = followedTarget(project, null);
+    if (project.channelGuide || Object.keys(target).length) await db.project.update({ where: { id: projectId }, data: { channelGuideId: null, ...target } });
     return null;
   }
   const format = formatFor(guideContent(newest).profile, project.format, `Project ${project.slug} cannot be pinned to ${project.channel.name}'s guide v${newest.version}`);
-  await db.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format: format.key } });
+  await db.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format: format.key, ...followedTarget(project, format) } });
   await db.projectEvent.create({
     data: {
       projectId,
@@ -174,7 +196,7 @@ export async function adoptLatestGuide(db: Db, projectId: string, actor: string)
     // The project's row lock: a binding or another adoption of the same project waits for this one.
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
     if (!locked.length) throw notFound('Project', projectId);
-    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, format: true, channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
+    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, format: true, targetMinutesExplicit: true, channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
     if (!project.channel) throw new ChannelConfigError(`Project ${project.slug} is in no channel: it has no guide to adopt`);
     const newest = await newestGuide(tx, project.channel.id);
     if (!newest) throw new ChannelConfigError(`Channel ${project.channel.slug} has no style guide`);
@@ -185,8 +207,8 @@ export async function adoptLatestGuide(db: Db, projectId: string, actor: string)
     if (previous?.id === newest.id) return { previous, guide, changed: false };
     // The format the project is made in now: its own, else the default of the version it reads.
     const format = project.format ?? formatOf(guideContent(current).profile, null).key;
-    formatFor(guideContent(newest).profile, format, `Project ${project.slug} cannot adopt ${project.channel.name}'s guide v${newest.version}`);
-    await tx.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format } });
+    const adopted = formatFor(guideContent(newest).profile, format, `Project ${project.slug} cannot adopt ${project.channel.name}'s guide v${newest.version}`);
+    await tx.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format, ...followedTarget(project, adopted) } });
     await tx.projectEvent.create({
       data: {
         projectId,

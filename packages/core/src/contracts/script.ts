@@ -143,6 +143,17 @@ export const ScriptIssue = z.object({
   note: z.string(),
   /** Fixed by the reviewer's own edit (kept), or left for the editor. */
   resolution: z.string(),
+  /**
+   * The block's narration as the fact checker judged it (absent on issues recorded before it was kept, and on issues
+   * without a block). An open critical issue is settled by changing this text, never by a delivery or visual edit,
+   * and the changed block must then be fact-checked again.
+   */
+  checkedText: z.string().optional(),
+  /**
+   * An open critical issue a version carries from the version before it (its `carriedFactIssues`): the version whose
+   * fact check found it. Absent on a version's own issues.
+   */
+  carriedFrom: z.number().int().min(1).optional(),
 });
 export type ScriptIssue = z.infer<typeof ScriptIssue>;
 
@@ -234,6 +245,13 @@ export const ScriptContent = z.object({
     .nullable(),
   /** The fact checker's issues (evidence). */
   factCheck: z.object({ verdict: z.string(), issues: z.array(ScriptIssue) }).nullable(),
+  /**
+   * Open critical fact issues of the version this one was made from that still stand in it (each with `carriedFrom`,
+   * in this version's numbering): its words are unchanged, or they changed and this run did not fact-check them. A
+   * later fact check does not settle one by not finding it again; only a change to the narration, then a fact check,
+   * does. Absent on versions made before issues were carried, and on a first draft.
+   */
+  carriedFactIssues: z.array(ScriptIssue).optional(),
   provenance: ScriptProvenance,
   /** Every change the reviewers proposed in the run that made this version, and what became of each (versions before granular review have none). */
   reviewChanges: z.array(ScriptReviewChange).optional(),

@@ -1,5 +1,5 @@
 import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
-import { projectScriptStyle } from './style.ts';
+import { projectStoryChannel } from './style.ts';
 import {
   AnyStoryArchitectureContent,
   ExploreAnglesInput,
@@ -8,6 +8,7 @@ import {
   StoryExplorationContent,
   isArchitectureV2,
   runtimeTarget,
+  packSelectionLimits,
   selectionProblem,
   type QualityCheck,
   type RuntimeTarget,
@@ -21,7 +22,7 @@ import { candidateInclude, renderUnit, toUnit } from './architecture-stage.ts';
 import { StepCheckpoint } from './checkpoint.ts';
 import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
-import { PROMPT_VERSION, anglesSystemPrompt } from './prompts.ts';
+import { DEFAULT_STORY_FRAMING, PROMPT_VERSION, anglesSystemPrompt } from './prompts.ts';
 import { fmtMinutes } from './quality.ts';
 import { AnglesOutput } from './schemas.ts';
 import { CostCeiling } from './util.ts';
@@ -57,9 +58,13 @@ class AnglesRun {
 
   /** The channel's script style (loaded first in run): its block goes into the system prompts. */
   private style: ScriptStyleProfile = scriptStyleProfile(null);
+  /** The kind of film the channel makes (its profile's narrative framing). */
+  private framing = DEFAULT_STORY_FRAMING;
 
   async run(): Promise<Record<string, unknown>> {
-    this.style = await projectScriptStyle(this.ctx.db, this.ctx.project.id);
+    const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
+    this.style = channel.style;
+    this.framing = channel.framing;
     const started = Date.now();
     const { ctx } = this;
     const parsed = ExploreAnglesInput.safeParse(ctx.job.input ?? {});
@@ -70,7 +75,8 @@ class AnglesRun {
     const pack = await ctx.db.storyPack.findFirst({ where: { projectId: ctx.project.id }, orderBy: { version: 'desc' }, include: candidateInclude(true) });
     if (!pack || (pack.status !== 'IN_REVIEW' && pack.status !== 'APPROVED')) throw new NonRetryableError('No story pack to explore: run Story Mining first.');
     const selected = pack.candidates.filter((c) => c.selected);
-    const problem = selectionProblem(selected.length);
+    // The selection rules the pack was mined with (scaled to the production's minutes).
+    const problem = selectionProblem(selected.length, packSelectionLimits(pack.stats));
     if (problem) throw new NonRetryableError(`Cannot explore angles: ${problem}.`);
     const evidence = await EvidenceBase.load(ctx.db, pack.dossierId);
     const units = [
@@ -153,7 +159,7 @@ class AnglesRun {
           task: 'story.angles',
           schema: AnglesOutput,
           schemaName: 'StoryAngles',
-          system: withScriptStyle(anglesSystemPrompt(target, count), this.style, 'story'),
+          system: withScriptStyle(anglesSystemPrompt(target, count, this.framing), this.style, 'story'),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.angles,
           maxTokens: cfg.maxTokens.angles,

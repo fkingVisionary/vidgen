@@ -1,8 +1,8 @@
-import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
-import type { ScriptStyleProfile } from '@docengine/core';
+import { configScriptStyle, resolveChannelConfig, sizingMinutes } from '@docengine/channel';
+import type { MinuteRange, ScriptStyleProfile } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
 
-export { configScriptStyle };
+export { configScriptStyle, sizingMinutes };
 
 /**
  * The script style of a project's channel, read by every writing stage: the
@@ -14,4 +14,17 @@ export { configScriptStyle };
  */
 export async function projectScriptStyle(db: Database | Tx, projectId: string): Promise<ScriptStyleProfile> {
   return configScriptStyle(await resolveChannelConfig(db, projectId));
+}
+
+/** What the story stages read from a project's channel: its script style, the kind of film it makes (narrative.framing) and the production's minutes. */
+export interface StoryChannel {
+  style: ScriptStyleProfile;
+  framing: string;
+  /** The production's minutes by its format (a project's own longer target sizes it up: sizingMinutes). */
+  minutes: MinuteRange;
+}
+
+export async function projectStoryChannel(db: Database | Tx, projectId: string): Promise<StoryChannel> {
+  const config = await resolveChannelConfig(db, projectId);
+  return { style: configScriptStyle(config), framing: config.profile.narrative.framing, minutes: config.minutes };
 }

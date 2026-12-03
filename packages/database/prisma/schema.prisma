@@ -634,6 +634,9 @@ model Project {
   style            String?
   targetMinutesMin Int            @default(10) @map("target_minutes_min")
   targetMinutesMax Int            @default(15) @map("target_minutes_max")
+  /// False: created without a target length of its own. While it is pinned to a channel guide version its target is
+  /// that version's format minutes (set when it is pinned or adopts a version); out of one, the defaults.
+  targetMinutesExplicit Boolean @default(true) @map("target_minutes_explicit")
   /// Language the master story is written and approved in. Its LanguageVersion is the master.
   masterLanguage   String         @default("en") @map("master_language")
   status           ProjectStatus  @default(IDEA)

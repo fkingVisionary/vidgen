@@ -1,32 +1,38 @@
+import { resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import {
   CLAIM_VERDICTS,
   QualityReport,
   SOURCE_TIER,
   ResearchDossierContent,
+  type ChannelProfile,
   type CoherenceIssue,
+  type MinuteRange,
   type SourceType,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ProviderError } from '@docengine/providers';
-import { DEFAULT_FOCUS_AREAS, DEFAULT_RESEARCH_CONFIG, type ResearchConfig } from './config.ts';
-import { EXCLUDED_DOMAINS, PREFERRED_DOMAINS, isExcludedDomain, sourceTypeHint } from './domains.ts';
+import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
+import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
 import { buildDraft, normalizeDraft, type DossierDraft, type DraftSource, type EvidenceRecord } from './draft.ts';
 import {
   PROMPT_VERSION,
+  isDefaultFraming,
   planSystemPrompt,
   planUserPrompt,
   readSystemPrompt,
   readUserPrompt,
+  researchFramingOf,
   reviewSystemPrompt,
   synthesisSystemPrompt,
   synthesisUserPrompt,
   triageSystemPrompt,
   triageUserPrompt,
+  type ResearchFraming,
 } from './prompts.ts';
 import { emptyCheckpoint, readCheckpoint, type PlanQuestion, type ResearchCheckpoint, type SavedCandidate, type SavedRetrieved } from './checkpoint.ts';
 import { computeQualityReport } from './quality.ts';
-import { PlanOutput, ReadOutput, ReviewOutput, SynthesisOutput, TriageOutput } from './schemas.ts';
+import { GeneralSynthesisOutput, NO_ECONOMICS, PlanOutput, ReadOutput, ReviewOutput, SynthesisOutput, TriageOutput } from './schemas.ts';
 import { SAME_WORK_THRESHOLD, openAccessLookup, sameWorkScore, titleTokens, type OpenAccessLookup } from './open-access.ts';
 import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, sha256, textSimilarity, topicKeywords, verifyQuote } from './text.ts';
 import { domainOf, normalizeUrl } from './urls.ts';
@@ -42,10 +48,25 @@ import { countBy, errorMessage, mapLimit } from './util.ts';
  *
  * Retrieved documents and their per-source analyses are stored, so a retry
  * or a later version re-reads only what is new.
+ *
+ * The project's channel profile shapes it (resolveChannelConfig): its focus
+ * areas, the kind of film the prompts name, its research lens, and the
+ * configuration, scaled to the production's minutes (a short story reads
+ * fewer sources than a film; sizingMinutes: its format's, or the project's
+ * own longer target) and recorded in the dossier's stats. The default
+ * profile, and a production of 15 minutes or more, change nothing.
  */
 export function createResearchStage(overrides: Partial<ResearchConfig> = {}): StageHandler {
   const cfg: ResearchConfig = { ...DEFAULT_RESEARCH_CONFIG, ...overrides, gate: { ...DEFAULT_RESEARCH_CONFIG.gate, ...overrides.gate } };
-  return { type: 'RESEARCH', mock: false, run: (ctx) => new ResearchRun(ctx, cfg).run() };
+  return {
+    type: 'RESEARCH',
+    mock: false,
+    run: async (ctx) => {
+      const channel = await resolveChannelConfig(ctx.db, ctx.project.id);
+      const minutes = sizingMinutes(channel.minutes, ctx.project);
+      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes).run();
+    },
+  };
 }
 
 /** The run's recorded spend passed RESEARCH_MAX_COST_USD. Not retried: raising the ceiling is a human decision. */
@@ -127,6 +148,8 @@ interface Stats {
   models: string[];
   /** Steps reused from an earlier attempt's saved progress (no new provider calls). */
   resumedSteps: string[];
+  /** The configuration the run used: scaled for a production of these minutes (scale 1: in full), and its framing. */
+  config: ResearchConfig & { minutes: MinuteRange; scale: number; framing: ResearchFraming };
   durationMs?: number;
 }
 
@@ -159,6 +182,7 @@ class ResearchRun {
     evidenceRejected: 0,
     models: [],
     resumedSteps: [],
+    config: undefined as unknown as Stats['config'], // set in the constructor
   };
   private cp: ResearchCheckpoint = emptyCheckpoint();
   /** True while saved steps are being replayed; the first step that runs afresh ends it. */
@@ -167,16 +191,25 @@ class ResearchRun {
   private readonly brief: string[];
   /** Topic words used to pick the relevant passages of very long documents. */
   private readonly keywords: string[];
+  /** The kind of film and the research lens, from the channel's profile. */
+  private readonly framing: ResearchFraming;
+  /** A key of a framing other than the default's, kept on the checkpoint (none for the default's: its checkpoints stay as they were). */
+  private readonly framingKey: string | undefined;
 
   constructor(
     private readonly ctx: StageContext,
     private readonly cfg: ResearchConfig,
+    profile: ChannelProfile,
+    minutes: MinuteRange,
   ) {
     const meta = (ctx.project.metadata ?? {}) as { researchBrief?: unknown; editorialBrief?: unknown };
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
     this.brief = [...list(meta.researchBrief), ...list(meta.editorialBrief)];
-    this.focusAreas = [...DEFAULT_FOCUS_AREAS, ...list(meta.researchBrief)].map((text, i) => ({ id: `F${i + 1}`, text }));
+    this.focusAreas = [...profile.editorial.researchFocusAreas, ...list(meta.researchBrief)].map((text, i) => ({ id: `F${i + 1}`, text }));
     this.keywords = topicKeywords(ctx.project.title, ctx.project.topic);
+    this.framing = researchFramingOf(profile);
+    this.framingKey = isDefaultFraming(this.framing) ? undefined : sha256(`${this.framing.framing}\n${this.framing.lens}`).slice(0, 16);
+    this.stats.config = { ...structuredClone(cfg), minutes: { ...minutes }, scale: Math.round(Math.min(1, minutes.max / RESEARCH_REFERENCE_MINUTES) * 1000) / 1000, framing: this.framing };
   }
 
   async run(): Promise<Record<string, unknown>> {
@@ -241,14 +274,15 @@ class ResearchRun {
   // ── Saved progress (jobs.checkpoint) ───────────────────────────────────────
   private async loadCheckpoint() {
     const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
-    const { checkpoint, ignored } = readCheckpoint(row?.checkpoint);
+    // A checkpoint saved under another framing (one saved before research read the channel's: planned as History & Economics) starts over.
+    const { checkpoint, ignored } = readCheckpoint(row?.checkpoint, this.framingKey);
     this.cp = checkpoint;
-    if (ignored) this.ctx.logger.warn({ jobId: this.ctx.job.id }, 'saved research progress is from another version; starting over');
+    if (ignored) this.ctx.logger.warn({ jobId: this.ctx.job.id }, 'saved research progress is from another version or framing; starting over');
   }
 
   /** Save a completed step. Later steps are dropped: they were derived from the previous value. */
   private async save<K extends Step>(step: K, value: NonNullable<ResearchCheckpoint[K]>) {
-    const next: ResearchCheckpoint = { version: this.cp.version, promptVersion: this.cp.promptVersion };
+    const next: ResearchCheckpoint = { version: this.cp.version, promptVersion: this.cp.promptVersion, ...(this.cp.framing ? { framing: this.cp.framing } : {}) };
     const index = STEPS.indexOf(step);
     for (const earlier of STEPS.slice(0, index)) if (this.cp[earlier] !== undefined) (next as unknown as Record<string, unknown>)[earlier] = this.cp[earlier];
     next[step] = value;
@@ -280,7 +314,7 @@ class ResearchRun {
   /** Mark a validated saved step as reused, restoring the statistics saved with it. */
   private accept(step: Step) {
     const saved = this.cp.stats?.[step];
-    if (saved) Object.assign(this.stats, saved, { promptVersion: PROMPT_VERSION, resumedSteps: this.stats.resumedSteps });
+    if (saved) Object.assign(this.stats, saved, { promptVersion: PROMPT_VERSION, resumedSteps: this.stats.resumedSteps, config: this.stats.config });
     this.stats.resumedSteps.push(step);
   }
 
@@ -354,7 +388,7 @@ class ResearchRun {
           task: 'research.plan',
           schema: PlanOutput,
           schemaName: 'ResearchPlan',
-          system: planSystemPrompt(),
+          system: planSystemPrompt(this.framing, this.cfg.maxQueriesPerQuestion),
           messages: [{ role: 'user', content: planUserPrompt({ title: p.title, topic: p.topic, description: p.description, brief: this.brief, focusAreas: this.focusAreas.map((f) => f.text), maxQuestions: this.cfg.maxQuestions }) }],
           effort: this.cfg.effort.plan,
           maxTokens: 16_000,
@@ -371,7 +405,7 @@ class ResearchRun {
         category: q.category.trim() || 'general',
         question: q.question.trim(),
         rationale: q.rationale.trim(),
-        queries: [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, 4),
+        queries: [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, this.cfg.maxQueriesPerQuestion),
       }))
       .filter((q) => q.question && q.queries.length > 0);
     if (questions.length < 3) throw new NonRetryableError(`Research plan too thin (${questions.length} usable questions)`);
@@ -394,7 +428,7 @@ class ResearchRun {
         this.ctx.callProvider(
           'research',
           'search',
-          () => research.search({ query, maxResults: this.cfg.resultsPerQuery, depth: 'advanced', preferDomains: [...PREFERRED_DOMAINS], excludeDomains: [...EXCLUDED_DOMAINS] }),
+          () => research.search({ query, maxResults: this.cfg.resultsPerQuery, depth: 'advanced', preferDomains: [...preferredDomains(this.framing.lens)], excludeDomains: [...EXCLUDED_DOMAINS] }),
           { request: { query, questionId: q.id }, summarize: (r) => ({ results: r.results.length }) },
         ),
       this.ctx.signal,
@@ -471,7 +505,7 @@ class ResearchRun {
           task: 'research.triage',
           schema: TriageOutput,
           schemaName: 'SourceTriage',
-          system: triageSystemPrompt(),
+          system: triageSystemPrompt(this.framing),
           messages: [{ role: 'user', content: triageUserPrompt({ questions: plan, candidates: lines, maxSelect: this.cfg.maxSourcesToRetrieve }) }],
           effort: this.cfg.effort.triage,
           maxTokens: 16_000,
@@ -800,8 +834,10 @@ class ResearchRun {
   // ── 5. Read ────────────────────────────────────────────────────────────────
   private async read(retrieved: Retrieved[]): Promise<Map<string, EvidenceRecord>> {
     const { db } = this.ctx;
-    const cacheKey = `${PROMPT_VERSION}:${sha256(`${this.ctx.project.topic}\n${this.focusAreas.map((f) => f.text).join('\n')}`).slice(0, 16)}`;
-    const system = readSystemPrompt(this.ctx.project.topic, this.focusAreas);
+    // Another channel's framing reads another way: its analyses are its own (the default's keep the key they always had).
+    const framing = isDefaultFraming(this.framing) ? '' : `\n${this.framing.framing}\n${this.framing.lens}`;
+    const cacheKey = `${PROMPT_VERSION}:${sha256(`${this.ctx.project.topic}\n${this.focusAreas.map((f) => f.text).join('\n')}${framing}`).slice(0, 16)}`;
+    const system = readSystemPrompt(this.ctx.project.topic, this.focusAreas, this.framing);
     const evidence = new Map<string, EvidenceRecord>();
     const toRead = retrieved.filter((r) => !r.duplicateOfId);
 
@@ -945,15 +981,17 @@ class ResearchRun {
       })
       .join('\n\n');
 
+    // A channel that does not research economic history is not asked for price evidence or a bubble assessment (they stay empty).
+    const economics = this.framing.lens === 'economic-history';
     const r = await this.ctx.callProvider(
       'ai',
       'generateObject',
       () =>
         this.ctx.providers.ai.generateObject({
           task: 'research.synthesize',
-          schema: SynthesisOutput,
+          schema: economics ? SynthesisOutput : GeneralSynthesisOutput,
           schemaName: 'ResearchDossier',
-          system: synthesisSystemPrompt(),
+          system: synthesisSystemPrompt(this.framing),
           messages: [
             {
               role: 'user',
@@ -973,7 +1011,7 @@ class ResearchRun {
       { request: { task: 'research.synthesize', sources: usedSources.length, evidence: evidence.size }, summarize: (x) => ({ claims: x.object.claims.length }) },
     );
     this.noteModel(r.meta.model);
-    const synthesis = cleanJson(r.object);
+    const synthesis: SynthesisOutput = economics ? cleanJson(r.object as SynthesisOutput) : { ...cleanJson(r.object), ...structuredClone(NO_ECONOMICS) };
     await this.save('synthesis', synthesis);
     await this.ctx.progress(`Synthesis: ${synthesis.claims.length} claims drafted from ${evidence.size} evidence items`);
     return synthesis;
@@ -990,7 +1028,7 @@ class ResearchRun {
         return `${c.key} [${c.importance}|${c.verdict}|${c.confidence}] ${c.statement}${c.popularVersion ? ` | popular: ${c.popularVersion}` : ''}${c.notes ? ` | notes: ${c.notes}` : ''}${cites ? ` | ${cites}` : ''}`;
       })
       .join('\n');
-    const sections = JSON.stringify({ timeline: draft.content.timeline, myths: draft.content.myths, priceEvidence: draft.content.priceEvidence }, null, 0);
+    const sections = JSON.stringify({ timeline: draft.content.timeline, myths: draft.content.myths, ...(this.framing.lens === 'economic-history' ? { priceEvidence: draft.content.priceEvidence } : {}) }, null, 0);
 
     let output: ReviewOutput;
     try {

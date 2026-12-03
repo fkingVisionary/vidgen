@@ -15,6 +15,7 @@ import {
   wordTokens,
 } from '@docengine/story/shared';
 import { stockPhrases } from '@docengine/writing';
+import { openCritical, spokenText } from './carry.ts';
 import { editorialFindings } from './editorial.ts';
 import { evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
@@ -61,6 +62,8 @@ export const SCRIPT_FINDING_KINDS = [
   'FICTION_REAL_INTERACTION', // a fictional character speaking to, touching or trading with a real person
   'FICTION_DOCUMENTED_ACT', // a fictional character performing a documented or dated act
   'FICTION_WITH_FACTS', // fiction carrying figures or dates
+  'FICTION_INVENTED_LINE', // an invented line, where the channel forbids fiction devices
+  'INVENTED_INTERIORITY', // an invented thought or motive, where the channel forbids fiction devices
   // Speech and quotations
   'UNDECLARED_SPEAKER', // a speaker who is not in the architecture's cast
   'REAL_PERSON_INVENTED_SPEECH', // words given to a real person that are not a recorded quotation
@@ -73,6 +76,7 @@ export const SCRIPT_FINDING_KINDS = [
   'CENTRAL_QUESTION_ABANDONED', // the central question is not answered at the end
   'RUNTIME_OFF', // far from the target runtime
   'OPEN_CRITICAL_FACT_ISSUE', // a critical fact issue on a block nobody has fixed
+  'FACT_RECHECK_REQUIRED', // a block whose narration changed after a critical fact issue: it must be fact-checked again
   // Semantic layers (Writing Engine 2)
   'DIRECTION_IN_NARRATION', // a production direction, label, tag or claim key inside the narration text
   // Warnings: the editor decides
@@ -155,8 +159,63 @@ export const blockingCount = (fs: readonly ScriptFinding[]) => fs.filter(isBlock
 // ── Wording patterns (heuristics) ────────────────────────────────────────────
 
 export { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN };
+/** Thoughts and feelings in either tense: where fiction devices are forbidden, none may be invented. */
+const INNER_VERBS = new Set([...MENTAL_VERBS, ...'thought believed wondered feared hoped felt realised realized regretted worried dreamed dreamt imagined panicked despaired suspected'.split(' ')]);
+/** Kinds of source a sentence can name as the one that keeps a thought on the record. */
+const SOURCES = 'records?|letters?|diary|diaries|journals?|memoirs?|accounts?|testimony|archives?|documents?|sources?|chronicles?|registers?|ledgers?|petitions?|minutes|evidence';
+/**
+ * Words that put a thought on the record, in the sentence that gives it: the person's own words as the sources keep
+ * them ("wrote", "told", "in a letter"), a source as the subject ("the records show", "a letter from that winter
+ * shows", "the records say"), or "according to".
+ */
+const ON_RECORD = new RegExp(
+  "\\b(?:wrote|write|writes|said|say|says|told|recalled|admitted|testified|confessed|complained|according to|in (?:a|an|one|his|her|their|that|this|the) (?:own )?(?:words|letters?|diary|diaries|memoirs?|journals?))\\b" +
+    `|\\b(?:${SOURCES})\\b(?:\\s+[\\p{L}\\p{N}'’-]+){0,4}?\\s+(?:show|shows|showed|shown|say|says|said|reveal|reveals|revealed|suggest|suggests|suggested|record|records|recorded|describe|describes|described|tell|tells|confirm|confirms|confirmed|mention|mentions|mentioned|state|states|stated|report|reports|reported)\\b`,
+  'iu',
+);
 /** Words a narrator uses to admit not knowing what someone thought. */
 const UNKNOWABLE = /\b(we (?:can't|cannot|don't|do not) know|no (?:record|source|letter|diary) (?:tells|says|records|shows)|perhaps|may have|might have|must have|probably|likely)\b/i;
+/**
+ * Where the channel invents nothing, more ways of saying the motive is not known: that nobody knows it, that
+ * historians disagree about it, that the sources do not say it.
+ */
+const NOT_KNOWN = new RegExp(
+  `${UNKNOWABLE.source}|\\bwe (?:can['’]t|don['’]t) know\\b|\\b(?:nobody|no one|no-one) (?:knows|knew|can know|can say)\\b` +
+    "|\\b(?:disagree|disagrees|disagreed|debate|debates|debated|argue|argues|argued|differ|differs|differed|dispute|disputes|disputed)(?: (?:about|over|on|as to))? (?:why|whether|what|how)\\b" +
+    "|\\b(?:don['’]t|do not|doesn['’]t|does not|didn['’]t|did not|never) (?:say|says|tell|record|explain|show|reveal) (?:why|what|whether|how)\\b" +
+    '|\\b(?:is|are|was|were|remains?|remained) (?:not known|unknown|unclear|a mystery)\\b',
+  'i',
+);
+/** A body's state, not a thought: "felt ill", "feels the cold". */
+const BODILY = new Set('ill sick unwell cold hot warm tired weak faint feverish dizzy hungry thirsty exhausted numb nauseous sore'.split(' '));
+const FEELING = new Set(['felt', 'feels', 'feel']);
+/** A pronoun that stands for a person the block has already named. */
+const PERSON_PRONOUNS = new Set(['he', 'she']);
+
+/**
+ * The first sentence that gives one of `subjects` (or "he"/"she", once one of them is named in the block) a thought,
+ * feeling or motive, and neither hedges it, admits not knowing it, nor puts it on the record. Each sentence answers
+ * for itself: a letter quoted in one sentence does not put on the record what the next one invents.
+ */
+function inventedInteriority(text: string, subjects: readonly string[]): string | null {
+  if (subjects.length === 0) return null;
+  let named = false;
+  for (const s of sentences(text)) {
+    const words = wordTokens(s);
+    let gives = false;
+    for (let i = 0; i < words.length - 1; i++) {
+      const w = words[i]!;
+      const subject = subjects.includes(w) || (named && PERSON_PRONOUNS.has(w));
+      if (subjects.includes(w)) named = true;
+      if (!subject || !INNER_VERBS.has(words[i + 1]!)) continue;
+      const next = words[i + 2] === 'the' ? words[i + 3] : words[i + 2];
+      if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
+      gives = true;
+    }
+    if (gives && !HEDGE_PATTERN.test(s) && !NOT_KNOWN.test(s) && !ON_RECORD.test(s)) return s;
+  }
+  return null;
+}
 
 const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
   PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
@@ -202,6 +261,8 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   const fictionalTokens = fictional.flatMap((c) => c.tokens);
   const realTokens = real.flatMap((c) => c.tokens);
   const verdict = (k: string) => scope.evidence.claim(k)?.verdict;
+  /** The channel uses no fiction devices: no invented lines, thoughts or motives. */
+  const forbidden = scope.fictionDevices === 'forbidden';
 
   // Evidence boundary.
   const outside = b.claimKeys.filter((k) => !scope.claimSet.has(k));
@@ -284,20 +345,30 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
       if (!spoken.every(verifiedIn)) f('UNVERIFIED_RECORDED_QUOTE', `the words given to ${sp.member.name} are not a verified quotation of ${b.claimKeys.join(', ') || 'any cited claim'}`);
     }
     if (sp?.fictional && b.speechKind === 'INVENTED' && b.infoClass !== 'FICTION') f('CLASS_MISMATCH', `an invented line of ${sp.member.name} is FICTION, not ${b.infoClass}`);
+    if (sp?.fictional && forbidden) f('FICTION_INVENTED_LINE', `${sp.member.name} is given a line, but the channel uses no fiction devices: nobody speaks words the sources do not record`);
   } else {
     const namesReal = realTokens.some((t) => words.has(t));
     for (const q of quotedPassages(text)) {
       if (verifiedIn(q)) continue;
-      if (b.infoClass === 'FICTION' && !namesReal) continue; // an invented line of a fictional device, labelled as fiction
+      if (b.infoClass === 'FICTION' && !namesReal) {
+        // An invented line of a fictional device, labelled as fiction: allowed only where the channel allows fiction devices.
+        if (forbidden) f('FICTION_INVENTED_LINE', `"${q}" is an invented line, but the channel uses no fiction devices: no invented dialogue`);
+        continue;
+      }
       f('FABRICATED_QUOTE', `"${q}" is in quotation marks but is not a verified quotation of the block's claims`);
     }
   }
 
-  // Warnings.
+  // Thoughts and motives: a warning, or (fiction devices forbidden) blocking, for real people and devices alike.
   const realSubjects = realTokens.filter((t) => t !== 'you' && t !== 'your');
-  if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
+  if (forbidden) {
+    const invented = inventedInteriority(text, [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')]);
+    if (invented) f('INVENTED_INTERIORITY', `"${invented}" gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows`);
+  } else if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
     out.push({ kind: 'REAL_INTERIORITY', ref: b.key, detail: `${at} may give a real person thoughts or feelings no source records; frame them ("we can't know what he thought")` });
   }
+
+  // Warnings.
   const bare = b.visual.mustShow.filter((m) => m.claimKeys.length === 0);
   if (bare.length) out.push({ kind: 'VISUAL_WITHOUT_EVIDENCE', ref: b.key, detail: `${at}: must show ${bare.map((m) => `"${m.detail}"`).join(', ')} without the claims that ground it` });
   if (b.wordCount > 90) out.push({ kind: 'LONG_BLOCK', ref: b.key, detail: `${at} runs ${b.wordCount} words; split it so each block carries one beat` });
@@ -309,7 +380,7 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
 
 export interface CheckOptions {
   target: RuntimeTarget;
-  /** The fact checker's issues on this version (open CRITICAL ones on a block block approval until fixed). */
+  /** The fact issues this version answers for (`factIssuesOf`: its own and those it carries); open CRITICAL ones block approval until fixed. */
   factIssues?: readonly ScriptIssue[];
   /** The version this one refines: its refrains and callbacks must survive. */
   previous?: ScriptDraft | null;
@@ -362,11 +433,23 @@ function allFindings(draft: ScriptDraft, scope: ScriptScope, opts: CheckOptions)
     }
   }
 
-  // Fact checker's critical issues on a block, until the block is fixed (edited by the editor, or gone).
+  // Fact checker's critical issues on a block (this version's own, and those it carries from the version before it).
+  // Only a change to the block's narration can settle one (a delivery or a visual edit leaves the faulty words as they
+  // were), and the changed narration must be fact-checked again. An issue recorded before the checked text was kept
+  // cannot tell what changed: an edited block then needs the fact check again too. An issue on a ref that names no
+  // block of the version (a section, a key the checker got wrong) cannot be settled by an edit: it blocks until a new
+  // version's fact check (all fail closed).
   for (const i of opts.factIssues ?? []) {
-    if (i.severity !== 'CRITICAL' || !i.resolution.startsWith('open') || !i.ref) continue;
+    if (!openCritical(i)) continue;
+    const found = `the fact checker found "${i.note}"${i.carriedFrom ? ` in v${i.carriedFrom}` : ''}`;
     const b = blocks.find((x) => x.key === i.ref);
-    if (b && !b.editedAt) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: the fact checker found "${i.note}" and it is not fixed; edit the block or rewrite its section` });
+    if (!b) {
+      out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: i.ref, detail: `${i.ref}: ${found}, on no block of this version, so no edit can settle it: make a new version (a fact check, or a rewrite) once it is dealt with` });
+      continue;
+    }
+    const rewritten = i.checkedText !== undefined ? spokenText(b.text) !== spokenText(i.checkedText) : b.editedAt !== null;
+    if (!rewritten) out.push({ kind: 'OPEN_CRITICAL_FACT_ISSUE', ref: b.key, detail: `Block ${b.key}: ${found} and it is not fixed; change the block's narration or rewrite its section` });
+    else out.push({ kind: 'FACT_RECHECK_REQUIRED', ref: b.key, detail: `Block ${b.key}: its narration changed after ${found}; run a fact check of this version before approval` });
   }
 
   // The script quality rules, then (over the maximum) where to cut.

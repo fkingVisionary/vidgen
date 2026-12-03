@@ -187,6 +187,16 @@ const RESEARCH_FOCUS_AREAS = [
   'The later narrative: how the story was retold, how myths formed, and claims of modern relevance',
 ];
 
+/**
+ * What a research dossier is built around. 'economic-history' (History & Economics): the dossier also records every
+ * price with its context (priceEvidence) and weighs whether labels such as "bubble" or "mania" are deserved
+ * (bubbleAssessment), its prompts speak of historians and economists, and search prefers economics sources too.
+ * 'general': a true story of any subject (science, mysteries, disasters…): neither economics section is asked for
+ * (both stay empty) and search prefers no economics sources.
+ */
+export const RESEARCH_LENSES = ['economic-history', 'general'] as const;
+export type ResearchLens = (typeof RESEARCH_LENSES)[number];
+
 export const ChannelEditorial = z
   .strictObject({
     /** The subjects the channel covers (none: its niche says it). */
@@ -196,6 +206,7 @@ export const ChannelEditorial = z
     defaultFormat: z.enum(FORMAT_KEYS).default('SINGLE_FILM'),
     commissioning: CommissioningProfile.prefault({}),
     researchFocusAreas: z.array(Text(300)).min(1).max(30).default(RESEARCH_FOCUS_AREAS),
+    researchLens: z.enum(RESEARCH_LENSES).default('economic-history'),
   })
   .superRefine((e, ctx) => {
     if (!unique(e.formats.map((f) => f.key))) ctx.addIssue({ code: 'custom', message: 'a format is listed twice', path: ['formats'] });
@@ -205,9 +216,20 @@ export type ChannelEditorial = z.infer<typeof ChannelEditorial>;
 
 // ── Narrative and voice ──────────────────────────────────────────────────────
 
+/**
+ * Fiction devices: invented characters (a composite, a guide, the viewer's
+ * stand-in) and what they say. 'allowed' (History & Economics): a FICTION
+ * block may give a fictional device an invented line, labelled as fiction.
+ * 'forbidden': no invented line in any block, and an invented thought or
+ * motive (of a real person or a device) blocks approval instead of warning.
+ */
+export const FICTION_DEVICE_POLICIES = ['allowed', 'forbidden'] as const;
+export type FictionDevicePolicy = (typeof FICTION_DEVICE_POLICIES)[number];
+
 export const ChannelNarrative = z.strictObject({
   /** The kind of film the writing stages are told they make. */
   framing: Text(80).default('historical documentary'),
+  fictionDevices: z.enum(FICTION_DEVICE_POLICIES).default('allowed'),
 });
 export type ChannelNarrative = z.infer<typeof ChannelNarrative>;
 
@@ -412,7 +434,9 @@ export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
   ['editorial', 'defaultFormat'],
   ['editorial', 'commissioning'],
   ['editorial', 'researchFocusAreas'],
+  ['editorial', 'researchLens'],
   ['narrative', 'framing'],
+  ['narrative', 'fictionDevices'],
   ['visual', 'medium'],
   ['visual', 'lighting'],
   ['visual', 'shading'],

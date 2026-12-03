@@ -1,4 +1,4 @@
-import type { SourceType } from '@docengine/core';
+import type { ResearchLens, SourceType } from '@docengine/core';
 import { matchesDomain } from './urls.ts';
 
 /**
@@ -48,6 +48,17 @@ export const EXCLUDED_DOMAINS = [
 
 /** Domains search should favour (Tavily "prefer" mode: others still appear). */
 export const PREFERRED_DOMAINS: readonly string[] = [...SCHOLARLY_DOMAINS, ...BOOK_DOMAINS, ...ARCHIVE_DOMAINS, ...REPUTABLE_SECONDARY_DOMAINS];
+
+/** Economics scholarship and the financial press: favoured only where the channel researches economic history. */
+export const ECONOMICS_DOMAINS: readonly string[] = [
+  'nber.org', 'ssrn.com', 'aeaweb.org', 'econstor.eu', 'ideas.repec.org', 'tseg.nl', 'eh.net', 'cepr.org', 'voxeu.org',
+  'economist.com', 'ft.com', 'wsj.com', 'bloomberg.com',
+];
+
+/** The domains search favours for a channel's research lens: every preferred domain for economic history (as always), none of the economics ones otherwise. */
+export function preferredDomains(lens: ResearchLens): readonly string[] {
+  return lens === 'economic-history' ? PREFERRED_DOMAINS : PREFERRED_DOMAINS.filter((d) => !ECONOMICS_DOMAINS.includes(d));
+}
 
 const ACADEMIC_TLDS = /\.(edu|ac\.[a-z]{2}|edu\.[a-z]{2})$/;
 

@@ -12,6 +12,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@docengine/channel": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
     "@docengine/pipeline": "workspace:*",

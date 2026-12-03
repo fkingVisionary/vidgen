@@ -24,6 +24,9 @@ import { STORY_LIMITS } from '../story.ts';
 
 /** Request bodies accepted by the HTTP API. Validated server-side; reused by the dashboard for typing. */
 
+/** The target length of a project created without one, out of a channel (in a channel, it follows its pinned format's minutes). */
+export const DEFAULT_TARGET_MINUTES = { min: 10, max: 15 } as const;
+
 export const CreateProjectInput = z
   .object({
     title: z.string().trim().min(1).max(200),
@@ -32,8 +35,8 @@ export const CreateProjectInput = z
     description: z.string().trim().max(5000).optional(),
     category: z.string().trim().max(100).optional(),
     style: z.string().trim().max(200).optional(),
-    targetMinutesMin: z.number().int().min(1).max(180).default(10),
-    targetMinutesMax: z.number().int().min(1).max(180).default(15),
+    targetMinutesMin: z.number().int().min(1).max(180).default(DEFAULT_TARGET_MINUTES.min),
+    targetMinutesMax: z.number().int().min(1).max(180).default(DEFAULT_TARGET_MINUTES.max),
     masterLanguage: z.enum(LANGUAGE_CODES).default(DEFAULT_MASTER_LANGUAGE),
   })
   .refine((v) => v.targetMinutesMin <= v.targetMinutesMax, {
@@ -190,8 +193,11 @@ export const ScriptJobInput = z.object({
       refine: z.boolean().default(false),
       /** The Human Narration Pass alone on the whole script (Writing Engine 2): targeted edits, every block's evidence kept. */
       narration: z.boolean().default(false),
+      /** The fact checker alone on the version as it stands (e.g. after the editor rewrote a block it had flagged): no writer, no narration pass. */
+      factCheck: z.boolean().default(false),
     })
     .refine((r) => !(r.narration && (r.refine || r.sections.length)), { message: 'A narration pass works on the whole script and is not a refinement' })
+    .refine((r) => !(r.factCheck && (r.narration || r.refine || r.sections.length)), { message: 'A fact check works on the whole script as it stands: it rewrites nothing' })
     .optional(),
 });
 export type ScriptJobInput = z.infer<typeof ScriptJobInput>;
@@ -243,6 +249,15 @@ export const NarrateScriptInput = z.object({
   allowPerformanceOverMax: z.boolean().optional(),
 });
 export type NarrateScriptInput = z.input<typeof NarrateScriptInput>;
+
+/**
+ * Fact-check a whole script version again as it stands: a new version, the
+ * same text, the fact checker's issues recorded against it (and its own fixes
+ * judged like any reviewer's). What the editor does after a critical fact
+ * issue: change the block's narration, then have it fact-checked again.
+ */
+export const FactCheckScriptInput = z.object({ baseVersion: z.number().int().min(1) });
+export type FactCheckScriptInput = z.input<typeof FactCheckScriptInput>;
 
 /** The editor's change to one narration block (the version under review only). */
 export const UpdateScriptBlockInput = z

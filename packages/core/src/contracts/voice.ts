@@ -329,8 +329,8 @@ export const VoiceProfileRef = z.object({
 });
 export type VoiceProfileRef = z.infer<typeof VoiceProfileRef>;
 
-/** How a run's profile version was chosen: following the family's current version, pinned to one, the library default, or named by the request. */
-export const SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT', 'EXPLICIT'] as const;
+/** How a run's profile version was chosen: following the family's current version, pinned to one, the library default, or named by the request; CHANNEL: the current version of the channel's voice (the project chose none). */
+export const SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT', 'EXPLICIT', 'CHANNEL'] as const;
 export type SelectionMode = (typeof SELECTION_MODES)[number];
 
 /** What a run was made with, frozen when it was created. */
@@ -338,7 +338,7 @@ export const VoiceRunConfig = z.object({
   /** Read back from a run made before saved profiles (rebuilt from its profile version, strategy and settings). */
   reconstructed: z.boolean(),
   profile: VoiceProfileRef,
-  /** How the version was chosen: the project's choice (FOLLOW, PIN, DEFAULT) at `revision`, or EXPLICIT (named by the request); null when reconstructed. */
+  /** How the version was chosen: the project's choice (FOLLOW, PIN, DEFAULT; CHANNEL: its channel's voice) at `revision`, or EXPLICIT (named by the request); null when reconstructed. */
   selection: z.object({ mode: z.enum(SELECTION_MODES), revision: z.number().int().min(0) }).nullable(),
   projectOverrides: VoiceConfigOverrides,
   runOptions: VoiceConfigOverrides,
@@ -638,6 +638,11 @@ export const PlanVoiceRunInput = z.object({
   scope: VoiceScope,
   /** A profile version to narrate with (default: the project's production profile). */
   profileId: z.uuid().optional(),
+  /**
+   * With no `profileId`: the production version the request was planned with, refused when production now narrates
+   * with another (plan again). A guard, not a choice of voice: production's channel block still applies.
+   */
+  productionVersionId: z.uuid().optional(),
   options: VoiceRunOptions.optional(),
   selectionRevision: SelectionRevision.optional(),
 });
@@ -678,6 +683,8 @@ export type VoiceExperimentVariant = z.input<typeof VoiceExperimentVariant>;
 export const VoiceExperimentInput = z.object({
   scope: VoiceScope,
   profileId: z.uuid().optional(),
+  /** For the variants that name no version: the production version they were planned with (a guard, as on a run). */
+  productionVersionId: z.uuid().optional(),
   name: z.string().trim().min(1).max(80),
   variants: z
     .array(VoiceExperimentVariant)
@@ -896,7 +903,7 @@ export const VoiceSelectionInput = z
   .object({
     /** The language version (default: the master language). */
     language: z.string().trim().min(2).max(10).optional(),
-    /** Null: the library default. */
+    /** Null: no voice of the project's own — its channel's voice, else the library default. */
     familyId: z.uuid().nullable(),
     /** Pinned to this version of the family (null or absent: follow its current version). */
     versionId: z.uuid().nullable().optional(),

@@ -432,11 +432,35 @@ export function productionRefusal(run: Pick<EffectiveVoiceConfig, 'language' | '
   return null;
 }
 
-/** How production's version is chosen: "follows the current version", "pinned to v1 (v2 available)", "library default". */
-export function productionMode(p: Pick<VoiceProductionView, 'mode' | 'profile' | 'newer'>): string {
+/** "Say What?'s", or "the channel's" when the view does not name it. */
+const channelOwner = (p: Partial<Pick<VoiceProductionView, 'channel'>>) => (p.channel ? `${p.channel.name}'s` : "the channel's");
+
+/** How production's version is chosen: "follows the current version", "pinned to v1 (v2 available)", "Say What?'s voice (…)", "library default". */
+export function productionMode(p: Pick<VoiceProductionView, 'mode' | 'profile' | 'newer'> & Partial<Pick<VoiceProductionView, 'channel'>>): string {
   if (p.mode === 'FOLLOW') return 'follows the current version';
   if (p.mode === 'PIN') return `pinned to v${p.profile?.version ?? '?'}${p.newer ? ` (v${p.newer.version} available)` : ''}`;
+  if (p.mode === 'CHANNEL') return `${channelOwner(p)} voice (follows its current version)`;
   return 'library default';
+}
+
+/** The same in a word or two, for a choice's label: "follows", "pinned", "Say What?'s voice", "library default". */
+export function productionModeWord(p: Pick<VoiceProductionView, 'mode'> & Partial<Pick<VoiceProductionView, 'channel'>>): string {
+  if (p.mode === 'FOLLOW') return 'follows';
+  if (p.mode === 'PIN') return 'pinned';
+  if (p.mode === 'CHANNEL') return `${channelOwner(p)} voice`;
+  return 'library default';
+}
+
+/**
+ * The production choice that is no voice of the project's own, as the form offers it: in a channel, following the
+ * channel's voice (saving it stores no profile of the project's); out of one, the library default.
+ */
+export function noOwnVoiceLabel(channel: VoiceProductionView['channel'], libraryDefault: { name: string; version: number } | null): string {
+  const library = `the library default${libraryDefault ? ` (${libraryDefault.name} v${libraryDefault.version})` : ''}`;
+  if (!channel) return `The library default${library.slice('the library default'.length)}`;
+  if (channel.family) return `Follow ${channel.name}'s voice (${channel.family.name}, its current version)`;
+  if (channel.requireExplicit) return `Follow ${channel.name}'s voice (none set yet: no run until the channel has one)`;
+  return `Follow ${channel.name}'s voice (none set: ${library})`;
 }
 
 /** How a version was made: "saved from voice run 3 of tulip-mania (Acceptance experiment — C expressive)", "an edit of v1". */

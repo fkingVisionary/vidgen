@@ -20,6 +20,7 @@ import type {
   WritingCorpusView,
   WritingExampleDecisionInput,
   WritingExampleView,
+  FactCheckScriptInput,
   ReviseScriptInput,
   RewindInput,
   ScriptCompareView,
@@ -282,6 +283,8 @@ export const api = {
   /** Rewrite chosen sections (or the whole script) of a version from a brief: a new version, every version kept. */
   reviseScript: (id: string, input: ReviseScriptInput) => request<JobView>('POST', `/api/projects/${id}/script/revise`, input),
   refineScript: (id: string, input: RefineScriptInput) => request<JobView>('POST', `/api/projects/${id}/script/refine`, input),
+  /** Fact-check a version again as it stands (the fact checker only): a new version. */
+  factCheckScript: (id: string, input: FactCheckScriptInput) => request<JobView>('POST', `/api/projects/${id}/script/fact-check`, input),
   /** The Human Narration Pass on a version (Writing Engine 2): a new version, the base kept. */
   narrateScript: (id: string, input: NarrateScriptInput) => request<JobView>('POST', `/api/projects/${id}/script/narrate`, input),
   /** A version through the writing engine: its narration pass, diagnostics, change report against its base, semantic layers. */
