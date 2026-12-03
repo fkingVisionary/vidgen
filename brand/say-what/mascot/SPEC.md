@@ -19,30 +19,42 @@ All numbers below are in **master units (u)**: viewBox `0 0 1000 1400`. The char
 | File | Content |
 |---|---|
 | `mascot_front.svg` | Full-body front master. Transparent background. Presenter ("default") face. |
-| `head_neutral.svg`, `head_thinking.svg`, `head_shocked.svg`, `head_excited.svg`, `head_skeptical.svg`, `head_investigating.svg` | Head-only expression assets, viewBox `0 0 600 600`. The head geometry is identical to the master. Only `#face` and the `prop-*` overlays differ. |
-| `master_vs_reference.png` | Five panels, left to right: turnaround front reference (x6); the master with the boards' white sticker halo (presentation only); onion overlay of the master at 55% over the reference with the casing boxes aligned; the master on white; the full-body (3/4) reference. |
-| `expressions_vs_reference.png` | Pairs of (library head, our head) for all six expressions, scaled so the TV casing is the same width in both. |
-| `master_64.png` | The master at 64 px wide. |
-| `heads_64.png` | The master and all six heads at 64 px, enlarged x5 nearest-neighbour, on near-black and on white. Used for the legibility check. |
-| `master_on_dark.png` | The master on `#0B0B0E`, raw (left) and with the boards' sticker halo (right). |
-| `work/build.mjs` | The single source. Every path is hand-written. The script only templates them and mirrors the right-side limbs, baking x → 1000 − x into absolute coordinates. |
-| `work/verify.mjs` | Validation (see §9). |
-| `work/measure.mjs` | Measures proportions from rendered pixels, one layer at a time. |
-| `work/sheets.mjs` | Rebuilds every PNG above. |
-| `work/headcmp.mjs`, `work/overlay.mjs`, `work/present.mjs`, `work/crop.mjs` | Comparison helpers. |
-| `work/rounds/` | Every round's renders and the build snapshots `build_r1` to `build_r5`. |
+| `heads/head_neutral.svg`, `heads/head_thinking.svg`, `heads/head_shocked.svg`, `heads/head_excited.svg`, `heads/head_skeptical.svg`, `heads/head_investigating.svg` | Head-only expression assets, viewBox `0 0 600 600`. The head geometry is identical to the master. Only `#face` and the `prop-*` overlays differ. |
+| `views/mascot_three_quarter.svg`, `views/mascot_side.svg`, `views/mascot_back.svg` | The turnaround views (§12). |
+| `poses/pose_presenting.svg`, `poses/pose_shrug_laugh.svg`, `poses/pose_reading_question.svg`, `poses/pose_investigating.svg`, `poses/pose_shocked.svg` | The poses (§13). |
+| `build/build.mjs` | The single source of the master and the heads. Every path is hand-written. The script only templates them and mirrors the right-side limbs, baking x → 1000 − x into absolute coordinates. |
+| `build/build_views.mjs`, `build/build_poses.mjs` | Build the views and the poses from the master and the heads (§12, §13). |
+| `build/verify.mjs`, `build/verify_views.mjs`, `build/verify_poses.mjs` | Validation (see §9). |
+| `build/measure.mjs` | Measures proportions from rendered pixels, one layer at a time. |
+| `build/review.mjs` | Re-renders the review sheets below. |
+| `build/headcmp.mjs`, `build/overlay.mjs`, `build/present.mjs`, `build/crop.mjs` | Comparison helpers. `build/README.md` lists every script. |
 
-To rebuild, run from `mascot/final/work`:
+**Review sheets** (`../review/`, JPEG):
+
+| Sheet | Content |
+|---|---|
+| `master_vs_reference.jpg` | Five panels, left to right: turnaround front reference (x6); the master with the boards' white sticker halo (presentation only); onion overlay of the master at 55% over the reference with the casing boxes aligned; the master on white; the full-body (3/4) reference. |
+| `expressions_vs_reference.jpg` | Pairs of (library head, our head) for all six expressions, scaled so the TV casing is the same width in both. |
+| `views_vs_reference.jpg` | For the front master and each view: the turnaround figure registered to master units, our file, and an onion overlay of the two. |
+| `poses_vs_reference.jpg` | Each pose beside its pose-library crop. |
+| `brand_vs_reference.jpg` | The logos and icons beside their reference crops. |
+| `overview.jpg` | The whole set, including 64 px renders on near-black and on white. |
+
+`build/review.mjs` also writes three working sheets to a temporary folder: `master_64.png` (the master at 64 px wide), `heads_64.png` (the master and all six heads at 64 px, enlarged x5 nearest-neighbour, on near-black and on white; used for the legibility check) and `master_on_dark.png` (the master on `#0B0B0E`, raw and with the boards' sticker halo).
+
+To rebuild, verify and re-render, run from `mascot/build` (see `build/README.md`):
 
 ```
-node build.mjs && node verify.mjs && node measure.mjs && node sheets.mjs
+node build.mjs && node build_views.mjs && node build_poses.mjs
+node verify.mjs && node verify_views.mjs && node verify_poses.mjs
+node review.mjs
 ```
 
 ---
 
 ## 2. Proportions
 
-Measured from rendered pixels with `work/measure.mjs`. The reference column is attempt A's sub-pixel measurement of the turnaround front, at 9.017 u per reference pixel.
+Measured from rendered pixels with `build/measure.mjs`. The reference column is attempt A's sub-pixel measurement of the turnaround front, at 9.017 u per reference pixel.
 
 | Measure | Master | Turnaround front |
 |---|---|---|
@@ -92,7 +104,7 @@ The casing is a rounded box with slightly pillowed edges.
 
 ### Vents
 
-- Four round-capped slots, 14 u wide, each 30 u long (x 212 → 242), on the side panel only.
+- Four round-capped slots, 14 u wide, each 30 u long (x 212 → 242), on the side panel only. That is the character's **right** side panel, on the viewer's left here. The 3/4 view shows the same panel receding; the side view (the character's left panel) and the back view show no vents (§12).
 - Centres at y ≈ 473, 514, 556 and 598. That spans 0.41 to 0.67 of the casing height, measured from its top.
 - They fan slightly toward the back for perspective: the top slot rises 6 u toward the front and the bottom slot drops 4 u.
 
@@ -176,8 +188,8 @@ In the head files everything scales by 0.64 with the head: the casing contour is
 | White | `#FFFFFF` | Screen, gloves, shoes, glints and gloss |
 | Near-black | `#0B0B0E` | All outlines, facial features, mouth cavity, trousers, backpack, straps, hood opening |
 | Accent red | `#E53935` | Question mark, tongue |
-| **Added: yellow cel-shade** | **`#F2AE00`** | Casing side panel and under-bezel band, antenna-ball crescents, under-hood shadow, hem band, cuffs, sleeve crescents, magnifier rim |
-| **Added: white cel-shade** | **`#D4DEE8`** | Glove crescents, shoe sole bands, magnifier lens |
+| **Added: yellow cel-shade** | **`#F2AE00`** | Casing side panel and under-bezel band, antenna-ball crescents, under-hood shadow, hem band, cuffs, sleeve crescents, magnifier rim; the book covers (reading pose) and the backpack buckle (back view) |
+| **Added: white cel-shade** | **`#D4DEE8`** | Glove crescents, shoe sole bands, magnifier lens; the book's page lines (reading pose), the backpack rim and flap seam (back view) |
 
 **Shading rules.**
 - Each material has at most one darker shade. Red and ink have none.
@@ -212,7 +224,8 @@ head                                                          pivot neck 500 766
   vents             vent-1 … vent-4
   screen            screen-glass, screen-outline
   face              brows, eyes, mouth     <- the swappable expression group
-  [prop-*]          head files only: prop-hand, prop-burst, prop-magnifier
+  [prop-*]          after #face: prop-hand, prop-burst, prop-magnifier in the head files;
+                    prop-burst, prop-spark, prop-question in the poses' #head (§13)
 ```
 
 **Side names** follow the character, not the viewer. `arm-left`, `shoe-left` and `antenna-left` are the character's left, which is the viewer's right.
@@ -220,6 +233,8 @@ head                                                          pivot neck 500 766
 **Mirroring.** The left limbs are mirrored versions of the right ones, baked into absolute coordinates. No negative-scale transforms are used.
 
 **Pivots** are also written as comments inside each group.
+
+The views and poses keep these ids and add their own (§12, §13). In the poses, the hand-held props (`prop-book`, `prop-magnifier`) sit outside `#head`, and the arms may paint over the head.
 
 ### Head placement
 
@@ -259,21 +274,27 @@ The faces are centred on the screen glass at x = 530. The eyes, brows and mouth 
 
 ---
 
-## 9. Validation (`work/verify.mjs`: ALL CHECKS PASS)
+## 9. Validation (`build/verify*.mjs`: ALL CHECKS PASS)
 
 **Structure and content.**
-- Every required layer id is present in all seven files, and there are no duplicate ids.
-- All files declare SVG 1.1, have a viewBox, and are well-formed XML (checked with Python minidom).
+- `verify.mjs`: every required layer id (§7) is present in the master and the six head files, and there are no duplicate ids. `verify_views.mjs` and `verify_poses.mjs` check the views and the poses against their own lists (§12, §13).
+- All files declare SVG 1.1, have a viewBox, and are well-formed XML (checked by `build/lib.mjs`).
 - There are no `<image>` elements, filters, gradients, `<style>` or `<script>` elements, data URIs, or external href or `url()` references.
 
 **Colour.** The only colours used are the 4 tokens and the 2 documented shades.
 
 **Shared head.**
-- The `#head` markup, with `#face`, the `prop-*` groups and the pivot comments removed, is byte-identical in all seven files (2720 characters).
+- The `#head` markup, with `#face`, the `prop-*` groups and the pivot comments removed, is identical apart from indentation in the master, the six head files and the five poses (2720 characters). The stacked logo and the app and profile icons carry it too (`../logo/SPEC_BRAND.md` §2).
 - The shared defs (`casing-shape`, `casing-clip`, `screen-shape`) are identical too.
 - This makes the side panel, vents, antennae and screen identical, not just similar, in the master and every expression head. This answers the judges' "some heads may read flatter" point.
 
 **Framing.** Every head file renders inside its canvas with a margin of at least 10 px.
+
+**Regression test.** `modules/animation/src/brand/say-what-brand.test.ts` runs with the repository's unit tests (`pnpm test`). For every SVG here and in `../logo/` it checks well-formed SVG 1.1, palette tokens only, the required layer ids and the shared geometry above (heads, poses, the views' face and casing, the logos' head and brand face), plus the view and pose rules in §12 and §13. It also compares a small render of each file with its fingerprint in `../fingerprints/`. After an intended change to the art, regenerate the fingerprints from the repository root and commit them with the change:
+
+```
+UPDATE_BRAND_FINGERPRINTS=1 pnpm exec vitest run --project unit modules/animation/src/brand/say-what-brand.test.ts
+```
 
 ---
 
@@ -310,3 +331,98 @@ The faces are centred on the screen glass at x = 530. The eyes, brows and mouth 
 10. **Head-file framing.** The plain heads sit in the upper part of the 600 × 600 canvas, because the space below is reserved for props. The framing is shared so heads can be swapped without re-registering.
 11. **Default versus neutral.** The master wears the turnaround's presenter face (confident brows and an open smile). The library's "neutral" is a separate, mouthless face.
 12. **Reference resolution.** All geometry comes from low-resolution rasters: the front casing is about 73 px wide. Sub-pixel detail is interpretation, not measurement.
+
+---
+
+## 12. Turnaround views (`views/`)
+
+The three views share the master's canvas and landmarks: viewBox `0 0 1000 1400`, soles at y 1360, antenna-ball tops at y 90, casing y 268–766, the same line weights and the same six colours. `build/build_views.mjs` copies the master's geometry by id, either verbatim or through a horizontal map baked into absolute coordinates. Only parts with no front-view counterpart are new path data: the side panels seen square-on, the side-view casing, the shoes in profile and from the heel, and the backpack seen whole. Side names follow the character.
+
+**Face projection.** In the 3/4 and side views, `#face` is the master's `#face`, unchanged, inside a `face-projection` group that scales and shifts it horizontally, clipped to the view's glass (`screen-clip`). The master face centre x = 530 lands on the view's face centre: x′ = s·x + (centre − 530·s). To change the expression, swap `#face` and copy its clip defs, exactly as in the head files (`build/swaptest.mjs` does this for a check).
+
+| View | Screen: the master's `screen-shape` scaled about its centre (x 531) | Face projection | Notes |
+|---|---|---|---|
+| Three-quarter (`mascot_three_quarter.svg`) | x 0.633, centre moved to 628 (centre line x 478–778) | `matrix(0.67 0 0 1 312.9 0)`: centre 530 → 668 | Turned about 50° toward the viewer's right. The face sits 40 u right of the glass centre: it leads the turn, as in the turnaround reference. The casing silhouette is the master's `casing-shape`. |
+| Side (`mascot_side.svg`) | x 0.27, centre moved to 316 (x 252–380) | `matrix(0.5 0 0 1 -12 0)`: centre 530 → 253 | Near-profile facing the viewer's left. The clip keeps the leading eye and part of the mouth on the screen sliver. The casing is drawn for this view, with its full depth. |
+| Back (`mascot_back.svg`) | none | none | Straight from behind. `screen`, `face`, `brows`, `eyes`, `mouth`, `vents` and `question-mark` are kept as empty groups, so every view has the same layers. The casing rear is the master's `casing-shape`; the antennae are the master's with their ids swapped. |
+
+**Vents.** The vents are on the character's right side panel only (§3). The 3/4 view shows the master's four slots at the master heights on that panel as it recedes (x 252–344, 14 u, round caps). The side view shows the plain left panel, and the back view shows no side panel, so their `#vents` groups are empty.
+
+**Backpack.**
+- 3/4 and side: `backpack-bag` only, a flat ink shape behind the body. It sticks out past the figure, so on a near-black background it merges with the background, and any light detail on it would float there. It therefore carries none. The earlier `backpack-seam` (whiteShade, 10 u) and `backpack-pull` (yellowShade with an 8 u ink contour) were removed for this reason, like the master's backpack gloss in r6.
+- Back: the bag sits inside the figure, painted in front of the body. `backpack-rim` and `backpack-flap-seam` are whiteShade lines, 10 u with round caps. `backpack-buckle` is a yellowShade rounded rectangle with a 10 u ink contour.
+
+**Arms.** In the 3/4 and side views the arms hang relaxed and slightly bent. The hands sit about 45 u higher than in the front view, as in the reference.
+
+**Paint order** (back to front, inside `#character`):
+
+| View | Order |
+|---|---|
+| Three-quarter | backpack, arm-left (far arm), legs, shoes, body, backpack-straps, question-mark, arm-right (near arm), head |
+| Side | backpack, arm-right (far arm: an empty group, hidden in profile), legs, shoes, body, backpack-straps, question-mark, arm-left (near arm), head |
+| Back | legs, shoes, body, question-mark (empty), backpack-straps, backpack, arm-left, arm-right, head |
+
+**Required layer ids:** `character`, `head`, `antennae`, `antenna-left`, `antenna-right`, `casing`, `vents`, `screen`, `face`, `brows`, `eyes`, `mouth`, `backpack`, `body`, `torso`, `hood`, `backpack-straps`, `question-mark`, `arm-left`, `arm-right`, `legs`, `shoes`, `shoe-left`, `shoe-right`.
+
+`verify_views.mjs` checks these ids, the palette, that the head paints last and the backpack behind the body (in front of it in the back view), the master face in the 3/4 and side views, and the vent and backpack rules above. It also measures the floor line, the antenna-ball tops and the casing top from renders against the master.
+
+---
+
+## 13. Poses (`poses/`)
+
+There are five poses on the master's canvas: `pose_presenting.svg`, `pose_shrug_laugh.svg`, `pose_reading_question.svg`, `pose_investigating.svg` and `pose_shocked.svg`. `build/build_poses.mjs` builds them from the master and the heads:
+- `backpack`, `legs`, `shoes`, `body`, `backpack-straps` and `question-mark` are the master's groups, verbatim, painted first in the master's order.
+- `#head` is the master's, verbatim. Its `#face` is replaced by the pose's expression face, verbatim from that head file (or the master's default face), and the head props follow `#face`.
+- Only the arms and the props are posed.
+
+**Head tilt.** `#head` is wrapped in `<g id="head-tilt" transform="rotate(t 500 766)">`, a rotation about the neck pivot, with |t| ≤ 6°. Nothing else moves the head.
+
+**Arms.** Each arm is posed by an elbow and a wrist point. `arm-*-sleeve` is one bent sleeve, or two overlapping pieces (`arm-*-upper`, then `arm-*-forearm`) when the elbow bends more than 125°. `arm-*-glove` is a fist, an open hand, a grip or a fist round the magnifier handle.
+
+| Pose | Face | Tilt | Props | Paint order after the locked body groups |
+|---|---|---|---|---|
+| Presenting | default (master) | −3° | `prop-burst` in `#head` | arm-right, head, **arm-left**: the presenting hand paints over the head |
+| Shrug laugh | excited | +2° | none | arm-right, arm-left, head |
+| Reading question | thinking | +3° | `prop-book`; `prop-spark` and `prop-question` in `#head` | prop-book, arm-right, arm-left, head: the hands hold the book in front of it |
+| Investigating | investigating | −2° | `prop-magnifier` in `arm-left`, before its glove | arm-right, head, **arm-left**: the magnifier and its hand paint over the head |
+| Shocked | shocked | −5° | `prop-burst` in `#head` | head, **arm-right**, **arm-left**: both hands press on the casing, over the head |
+
+**Props.** All of them use the palette tokens only.
+
+| Prop | Where | Construction |
+|---|---|---|
+| `prop-hand` | `head_thinking.svg` only | The chin-rest glove (§8). The reading pose uses the thinking face without it. |
+| `prop-burst` | `head_shocked.svg`; `#head` of the presenting and shocked poses, verbatim, so it tilts with the head | Three yellow wedges with a 12 u ink contour at the upper right of the head (§8). |
+| `prop-spark` | `#head` of the reading pose | The burst wedges scaled 0.46, their inner corner (704, 310) moved to (686, 126). Yellow, with the 12 u ink contour kept. |
+| `prop-question` | `#head` of the reading pose | The chest question mark's hook scaled 1.8 and slanted 12°, placed at (846, 168). A red hook stroke of 40 u over a 64 u ink contour (`prop-question-contour`), and a red dot of r 22 over an ink disc of r 34 (`prop-question-dot-contour`). |
+| `prop-magnifier` | `head_investigating.svg` (§8); `arm-left` of the investigating pose | In the pose: lens centre (846, 598), rim r 120 in yellowShade with a 20 u contour, lens r 90 in whiteShade with a 10 u rim, white glints of 16 u and 14 u, and a 36 u ink handle to the fist at (850, 846). |
+| `prop-book` | The reading pose, painted before the arms | An open book seen from outside: scaled 0.95 and turned 4° about (596, 968), then moved 78 u down. It sits below the chest question mark, so the mark's hook stays visible above the pages. |
+
+**The book** (`prop-book`):
+- `book-cover-back` and `book-cover-front`: yellowShade `#F2AE00` with 20 u ink contours. The cover is not red, so it does not compete with the red chest question mark; its contour separates it from the yellow hoodie.
+- `book-pages`: white with a 20 u ink contour. `book-page-lines`: whiteShade `#D4DEE8`, 10 u with round caps.
+- `book-label`: white with a 10 u ink contour. `book-title`: two 10 u ink lines.
+- `book-spine`: a 16 u ink line with round caps.
+
+**Stroke weights of the props and the view details** (master units):
+
+| Weight | Used for |
+|---|---|
+| 64 | `prop-question-contour`, the ink under the hook |
+| 40 | `prop-question-hook`, red |
+| 36 | Magnifier handle |
+| 20 | Book covers and pages; magnifier rim |
+| 16 | `book-spine` |
+| 12 | Burst and spark wedge contours |
+| 10 | Book label, title lines and page lines; magnifier lens rim; the back view's backpack rim, flap seam and buckle contour |
+
+`backpack-pull` (yellowShade with an 8 u ink contour) and `backpack-seam` (10 u) no longer exist (§12).
+
+**Shade tokens on the props and the backpack.**
+- yellowShade `#F2AE00`: the book covers, the magnifier rim, the back view's backpack buckle.
+- whiteShade `#D4DEE8`: the book's page lines, the magnifier lens, the back view's backpack rim and flap seam.
+- As everywhere, each material has at most one shade, and red and ink have none.
+
+**Required layer ids:** the master's (§7) plus `head-tilt`, `arm-left-sleeve` and `arm-right-sleeve`. `arm-left` and `arm-right` are top-level groups of `#character`.
+
+`verify_poses.mjs` checks these ids and the palette. It also checks that the locked groups and `#head` are the master's, that `#face` is the expression's, the tilt limit, that the soles rest at y 1360 and that the art stays inside the canvas.
