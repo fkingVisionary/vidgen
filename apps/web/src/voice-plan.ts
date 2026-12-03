@@ -436,6 +436,7 @@ export function productionRefusal(run: Pick<EffectiveVoiceConfig, 'language' | '
 export function productionMode(p: Pick<VoiceProductionView, 'mode' | 'profile' | 'newer'>): string {
   if (p.mode === 'FOLLOW') return 'follows the current version';
   if (p.mode === 'PIN') return `pinned to v${p.profile?.version ?? '?'}${p.newer ? ` (v${p.newer.version} available)` : ''}`;
+  if (p.mode === 'CHANNEL') return "the channel's voice (follows its current version)";
   return 'library default';
 }
 

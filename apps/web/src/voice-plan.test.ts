@@ -332,6 +332,10 @@ describe('the production profile', () => {
     expect(productionMode({ mode: 'DEFAULT', profile, newer: null })).toBe('library default');
   });
 
+  it("says when it is the channel's voice (the project chose none)", () => {
+    expect(productionMode({ mode: 'CHANNEL', profile, newer: null })).toBe("the channel's voice (follows its current version)");
+  });
+
   it('is refused for a run’s chunks with its reason: a problem, another language or another output format', () => {
     const run = effective();
     expect(productionRefusal(run, { problem: null, effective: effective({ voiceId: 'other' }), profile })).toBeNull();

@@ -131,6 +131,8 @@ interface Resolved {
   production: Production;
   version: ProfileRow;
   config: VoiceRunConfig;
+  /** Why no run may be made with it (a plan's preview only): the channel requires a voice of its own and none is chosen. */
+  blocked: string | null;
 }
 
 /** "Tulip narrator, follows the current version (v1); overrides: stability 0.4", "Tulip narrator, pinned to v1; overrides: none". */
@@ -172,10 +174,14 @@ export class VoiceService {
    * named (a comparison of saved profiles, a plan pinned to a version), else
    * production's. The project's overrides apply to versions of production's
    * family only (an older version a plan pinned included); another saved
-   * profile is heard as saved (EXPLICIT).
+   * profile is heard as saved (EXPLICIT). Production blocked by its channel
+   * (a voice required, none chosen) is refused unless a version is named;
+   * a plan (`preview`) is made with it and reports the block instead.
    */
-  private async resolve(production: Production, profileId: string | undefined, options: VoiceRunOptions | undefined): Promise<Resolved> {
+  private async resolve(production: Production, profileId: string | undefined, options: VoiceRunOptions | undefined, opts: { preview?: boolean } = {}): Promise<Resolved> {
     const voice = this.deps.providers.voice;
+    const blocked = profileId ? null : production.blocked;
+    if (blocked && !opts.preview) throw new ProfileError(blocked);
     let version: ProfileRow;
     if (profileId) {
       const named = await this.db.voiceProfile.findUnique({ where: { id: profileId }, include: { family: true } });
@@ -195,7 +201,7 @@ export class VoiceService {
     const config = newRunConfig({ version, selection: { mode: own ? production.mode : 'EXPLICIT', revision: production.revision }, projectOverrides: own ? production.overrides : {}, runOptions }, voice);
     const rules = performanceRulesProblems(config.effective.performanceRules);
     if (rules.length) throw new ProfileError(`Performance rules (the profile's with the overrides): ${rules.join('; ')}`);
-    return { production, version, config };
+    return { production, version, config, blocked };
   }
 
   /** Production for the project's master language (the library default made or adopted if need be), refused when the plan was made at another revision. */
@@ -221,7 +227,7 @@ export class VoiceService {
     return wrap(async () => {
       const project = await this.project(projectRef);
       const script = await this.approved(project);
-      const { version, config, production } = await this.resolve(await this.production(project, input.selectionRevision, actor), input.profileId, input.options);
+      const { version, config, production, blocked } = await this.resolve(await this.production(project, input.selectionRevision, actor), input.profileId, input.options, { preview: true });
       const { effective } = config;
       const scope = resolveScope(script, input.scope);
       await syncLexicon(this.db, project.id, effective.language, scope.blocks.map((b) => b.text).join('\n'), script.pronunciations);
@@ -240,7 +246,7 @@ export class VoiceService {
         estimate: { ...planned.estimate, needsConfirmation },
         coverage: auditionCoverage(script, scope.blocks, words),
         unresolvedPronunciations: unresolved,
-        blocked: this.blockedReason(input.scope.kind, planned.estimate.characters, unresolved, planned.takes.filter((t) => !t.passed).length),
+        blocked: blocked ?? this.blockedReason(input.scope.kind, planned.estimate.characters, unresolved, planned.takes.filter((t) => !t.passed).length),
         configuration: {
           effective,
           provenance: config.provenance,
@@ -437,7 +443,7 @@ export class VoiceService {
     let production: { version: ProfileRow; overrides: VoiceConfigOverrides } | undefined;
     if (base === 'PRODUCTION') {
       const p = await resolveProduction(this.db, voice, run.languageVersion, { create: true, actor });
-      if (p.problem || !p.version) throw new ConflictError(`The production profile cannot be used: ${p.problem ?? 'there is none'}`);
+      if (p.problem || p.blocked || !p.version) throw new ConflictError(`The production profile cannot be used: ${p.problem ?? p.blocked ?? 'there is none'}`);
       if (input.selectionRevision !== undefined && input.selectionRevision !== p.revision) throw revisionChanged(input.selectionRevision, p.revision);
       const label = `${p.version.name} v${p.version.version}`;
       if (p.version.outputFormat !== config.effective.outputFormat) throw new ConflictError(`The production profile ${label} makes ${p.version.outputFormat} and voice run ${run.number} is ${config.effective.outputFormat}: clips of one run share a format — start a new run with the production profile`);

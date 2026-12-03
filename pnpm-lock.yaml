@@ -350,6 +350,9 @@ importers:
 
   modules/voice:
     dependencies:
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
       '@docengine/core':
         specifier: workspace:*
         version: link:../../packages/core

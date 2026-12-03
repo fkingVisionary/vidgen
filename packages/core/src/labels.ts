@@ -514,6 +514,7 @@ export const SELECTION_MODE_LABELS: Record<SelectionMode, string> = {
   PIN: 'pinned to a version',
   DEFAULT: 'library default',
   EXPLICIT: 'chosen for the run',
+  CHANNEL: "the channel's voice",
 };
 /** What a take was made with. */
 export const TAKE_CONFIG_BASE_LABELS: Record<VoiceTakeConfig['base'], string> = { RUN: "the run's configuration", PRODUCTION: 'the production profile' };

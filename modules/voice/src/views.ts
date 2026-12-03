@@ -326,7 +326,8 @@ async function productionView(db: Database, voice: VoiceProvider, p: Production)
     provenance: config?.provenance ?? {},
     sent: config?.sent ?? {},
     ignored: config?.ignored ?? [],
-    problem: p.problem,
+    // A production blocked by its channel (a voice required, none chosen) cannot be used by a new run: that is its problem.
+    problem: p.problem ?? p.blocked,
     notices: p.notices,
     updatedBy: p.updatedBy,
     updatedAt: p.updatedAt?.toISOString() ?? null,

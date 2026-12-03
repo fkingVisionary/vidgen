@@ -329,8 +329,8 @@ export const VoiceProfileRef = z.object({
 });
 export type VoiceProfileRef = z.infer<typeof VoiceProfileRef>;
 
-/** How a run's profile version was chosen: following the family's current version, pinned to one, the library default, or named by the request. */
-export const SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT', 'EXPLICIT'] as const;
+/** How a run's profile version was chosen: following the family's current version, pinned to one, the library default, or named by the request; CHANNEL: the current version of the channel's voice (the project chose none). */
+export const SELECTION_MODES = ['FOLLOW', 'PIN', 'DEFAULT', 'EXPLICIT', 'CHANNEL'] as const;
 export type SelectionMode = (typeof SELECTION_MODES)[number];
 
 /** What a run was made with, frozen when it was created. */
@@ -338,7 +338,7 @@ export const VoiceRunConfig = z.object({
   /** Read back from a run made before saved profiles (rebuilt from its profile version, strategy and settings). */
   reconstructed: z.boolean(),
   profile: VoiceProfileRef,
-  /** How the version was chosen: the project's choice (FOLLOW, PIN, DEFAULT) at `revision`, or EXPLICIT (named by the request); null when reconstructed. */
+  /** How the version was chosen: the project's choice (FOLLOW, PIN, DEFAULT; CHANNEL: its channel's voice) at `revision`, or EXPLICIT (named by the request); null when reconstructed. */
   selection: z.object({ mode: z.enum(SELECTION_MODES), revision: z.number().int().min(0) }).nullable(),
   projectOverrides: VoiceConfigOverrides,
   runOptions: VoiceConfigOverrides,
