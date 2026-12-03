@@ -166,6 +166,7 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
     revise: { allowed: reviseReason === null, reason: reviseReason },
     refine: { allowed: reviseReason === null, reason: reviseReason },
     narrate: { allowed: reviseReason === null, reason: reviseReason },
+    factCheck: { allowed: reviseReason === null, reason: reviseReason },
     edit: { allowed: editReason === null, reason: editReason },
     approve: { allowed: approveReason === null, reason: approveReason },
     restore: { allowed: restoreReason === null, reason: restoreReason },

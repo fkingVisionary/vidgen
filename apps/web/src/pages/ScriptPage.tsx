@@ -182,6 +182,9 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
     setVoiceNotes('');
     onQueued();
   });
+  const factCheck = useScriptRequest(() => api.factCheckScript(p.id, { baseVersion: s!.version }), onQueued);
+  // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered.
+  const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked') && c.status === 'FAIL');
   const overMaxToggle = (id: string) => (
     <label htmlFor={id} className="mt-2 flex items-start gap-2 text-xs text-stone-600">
       <input id={id} type="checkbox" checked={overMax} onChange={(e) => setOverMax(e.target.checked)} className="mt-0.5" />
@@ -196,7 +199,7 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
   const failed = p.status === 'FAILED' && p.failedFromStatus === 'SCRIPT_DRAFT';
   const failedJob = p.jobs.find((j) => j.type === 'SCRIPT' && j.status === 'FAILED');
   const underReview = v.scripts.find((x) => x.status === 'IN_REVIEW');
-  const error = generate.error ?? revise.error ?? refine.error ?? narrate.error ?? decide.error ?? retry.error;
+  const error = generate.error ?? revise.error ?? refine.error ?? narrate.error ?? factCheck.error ?? decide.error ?? retry.error;
 
   return (
     <section className="space-y-3 rounded-lg border border-stone-200 bg-white p-4">
@@ -264,6 +267,19 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
           )}
           <p className="mt-1 text-xs">Retry continues from the last completed model call: completed calls are reused, not paid again.</p>
         </div>
+      )}
+
+      {s && v.editorial.factCheck.allowed && !running && (
+        <details open={factCheckDue} className="rounded-md border border-amber-200 bg-amber-50/40 p-3 text-sm">
+          <summary className="cursor-pointer font-medium text-amber-900">Fact-check v{s.version} again, as it stands…</summary>
+          <p className="mt-2 text-stone-700">
+            The fact checker reads v{s.version} as it is now — the blocks whose narration changed since its last fact check first, and those it flagged before — and nothing else runs: no writer, no narration pass, no script editor, no performance pass (one model call). Its own fixes are judged like any reviewer's. The result is a new
+            version; v{s.version} is kept. A critical issue stands while the words it was found in are still spoken: change the block's narration first, then fact-check it.
+          </p>
+          <button disabled={factCheck.isPending} onClick={() => factCheck.mutate(undefined)} className={`${button} mt-2 bg-amber-700 text-white hover:bg-amber-600`}>
+            Run the fact check
+          </button>
+        </details>
       )}
 
       {s && v.editorial.narrate.allowed && !running && (
