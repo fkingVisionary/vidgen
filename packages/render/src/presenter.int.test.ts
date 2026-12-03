@@ -100,12 +100,13 @@ const atRest = (mascot = presenterMascotFilesIn('mascot')): RenderPresenterParam
   mouth: { fps: 30, levels: '' },
 });
 
-/** Narration-like loudness: syllables at 4.5 Hz from frame 8, a short and a long pause. */
+/** Narration-like loudness: syllables at 4.5 Hz from frame 8, every third one stressed, a short and a long pause. */
 const speech = (frames: number) =>
   Array.from({ length: frames }, (_, f) => {
     if (f < 8 || (f >= 40 && f < 44) || (f >= 60 && f < 70) || f >= 86) return 0;
     const syllable = Math.max(0, Math.sin((2 * Math.PI * 4.5 * f) / 30));
-    return (0.02 + 0.2 * syllable) ** 2;
+    const stressed = Math.floor((4.5 * f) / 30) % 3 === 0;
+    return (0.02 + (stressed ? 0.3 : 0.2) * syllable) ** 2;
   });
 
 const scene3s = (): RenderPresenterParams => ({

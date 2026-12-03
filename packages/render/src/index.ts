@@ -41,7 +41,7 @@ export {
 } from './loudness.ts';
 export { cameraAt, longestStillMs, poseIndexAt, propAt, STAGE_MOTION, stageMotionOf, type CameraPose, type PropState } from './compositions/stage-motion.ts';
 export { EPISODE_COMPOSITION_ID, msToFrame, sceneOpacity, sceneTimings, specFrames, type SceneTiming } from './compositions/timing.ts';
-export { frameEnergies, MOUTH_RULE, mouthLevels, type LoudnessEnvelope, type MouthRule } from './mouth.ts';
+export { frameEnergies, MOUTH_RULE, mouthLevels, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthRule, type MouthTimings } from './mouth.ts';
 export {
   countFrames,
   frameCountArgs,
