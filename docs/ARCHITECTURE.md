@@ -2795,9 +2795,52 @@ an error naming the project, and the Judge records such a guide (or a
 channel with no guide version at all) as an ESCALATE judgement with the
 reason instead of judging without it.
 
-The other sections (identity, commissioning, narrative, voice, visual,
-brand, production, the remaining thumbnail fields) are read by no stage
-yet; wiring each into its stage from the resolved profile is Stage 2B.
+**Who reads what (Stage 2B).** Every stage reads its section from the
+resolved profile:
+
+- **Research:** `editorial.researchFocusAreas`, `researchLens` (a
+  non-economic lens is not asked for price evidence or a bubble assessment),
+  `narrative.framing`, and a config sized to the production's minutes. The
+  resolved config is recorded in the dossier's provenance. A non-default
+  framing keys the saved progress.
+- **Story:** the framing; pack and selection sizes scale with the minutes
+  (`packSelectionLimits`).
+- **Script:** `narrative.fictionDevices` (Say What? forbids them) and the
+  CURIOSITY_DOCUMENTARY style. INVENTED_INTERIORITY is judged sentence by
+  sentence in the channel's phrasing. Approval re-runs the rules-only gate.
+  A critical fact issue is carried across versions
+  (`content.carriedFactIssues`, read through `factIssuesOf`).
+  `POST /api/projects/:id/script/fact-check` fact-checks the version as it
+  stands.
+- **Voice:** `voice.requireExplicit`. The channel's voice (`CHANNEL`) ranks
+  between the project's choice and the library default.
+- **Ideas:** `editorial.commissioning`: six weighted criteria, strong /
+  review / reject bands on the unrounded score, and hard failures. Each
+  idea stores the guide version that scored it.
+- **Packager:** `publishing.honestTitles`; a "pays off" check of the title
+  and thumbnail against the approved claims; three thumbnail variants
+  (`PUT /api/packages/:id/thumbnail` chooses one).
+- **Budgets:** `production.videoCapUsd` and `animationCapUsd` (`capsFor`).
+  These are bounded above by `STUDIO_MAX_VIDEO_COST_USD` and
+  `ANIMATION_MAX_COST_USD`, so a channel can only lower them.
+- **The Judge:** rubrics follow `visual.presence` (presenter or no figure)
+  and the format. With the autopilot off, every finished render gets the
+  Judge's advice; `POST /api/animation/renders/:id/judge` asks on demand.
+- **Animation:**
+  - `modules/animation/src/stage/visual-policy.ts` turns the visual section
+    into the prompts: descriptor, medium, lighting, shading, presence,
+    period costume and presenter. The presenter is never painted or cast.
+  - `production.imageModel` and `lookThreshold` (4–9 for a new profile).
+  - `visual.render`, the guide's caption preset and `visual.burnInCaptions`.
+  - The brand fonts are bundled in `packages/render/fonts` and loaded with a
+    fail-loud check.
+- **Storyboard:** `visual.visualProfileFamilyId` (the CHANNEL selection mode;
+  checked when a channel is created), `visual.framing`, and archival NEVER
+  at shot level.
+
+`POST /api/channels` creates a channel with its first guide version (a
+duplicate slug is 409). A project can be created in a channel, which binds
+and pins it in the creating transaction.
 
 **Adding a section (or a field).** Define it in `channel-profile.ts` as a
 strict zod object whose every field has a default equal to what the code does

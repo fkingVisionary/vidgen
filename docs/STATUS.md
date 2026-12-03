@@ -1,83 +1,93 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-03, at HEAD `fe2d081`, by the Stage 1 audit of the Say
-What? build mandate.
+Last updated: 2026-12-03, at HEAD `ad93ccd`, after Stages 2A and 2B were merged.
+The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md): the plan.
 - [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md): readiness stage by stage.
 - [KNOWN_ISSUES.md](KNOWN_ISSUES.md): bugs and risks.
 - [DECISIONS.md](DECISIONS.md): decisions.
+- [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md): the anthology episode design (Stage 4).
 
-ARCHITECTURE.md is stale on this branch. An update is in progress on another
-branch.
+ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
+still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-03)
+## Where things stand (2026-12-03, evening UTC)
 
-**Health at `fe2d081`.** The Stage 1 audit ran these by hand; there is no CI
-and no lint.
-- `pnpm typecheck` is clean for 15 packages.
-- 1786 unit tests pass, in 112 files.
-- 276 integration tests pass, in 38 files (local Postgres 16, about 350 s).
-- The dashboard builds, with one warning about a 1.14 MB chunk.
-- The schema has 65 tables, 61 enums and 27 migrations.
+**Health at `ad93ccd`.** Run by hand; there is no CI and no lint.
+- `pnpm typecheck` is clean.
+- 2283 unit tests pass, in 140 files.
+- 376 integration tests pass, in 55 files (local Postgres 16, about 560 s).
+- The dashboard builds, with the usual chunk-size warning.
+- The schema has 65 tables, 61 enums and 32 migrations.
 
-**The real chain, with real providers:**
-- **On the project status machine, the chain is real up to
-  STORYBOARD_APPROVED.** That covers research, story mining, story
-  architecture, script, narration and storyboard, each with its gate.
-  - VISUAL_GENERATION and INFOGRAPHIC are **held**: the server refuses them.
-  - EDIT, RENDER, QA and PUBLISH are **mock** placeholders.
-  - So VISUAL_GENERATING, EDITING, RENDERING, QA and APPROVED are reached
-    only when the AI provider is mock, and those runs produce nothing.
-    PUBLISHED is never reached: APPROVED needs a real PUBLISH job
-    (`packages/core/src/pipeline.ts:156-161`), and the publishing slot is
-    mock-only.
-- **The only real MP4 comes from the ANIMATION_RENDER side job.** It renders
-  an approved storyboard version as a cut-out cartoon with Remotion and
-  FFmpeg. It never moves the project's status.
-- **After a render**, these steps follow. The project stays at
-  STORYBOARD_APPROVED through all of them.
-  1. The Judge's ANIMATION gate. At L0 it only advises. At L1 it acts only
-     with `AUTOPILOT_ENABLED=true`; with the kill switch off, it never runs
-     ([KNOWN_ISSUES](KNOWN_ISSUES.md) KI-03).
-  2. The Packager: run by the autopilot when the Judge passes the render,
-     on request, or at Gate 2 approval if no package exists
-     (`modules/judge/src/autopilot.ts:516`, `publisher.ts:156`).
-  3. **Gate 2** in the Inbox, where a person approves the video.
-  4. The Publisher, which uploads to YouTube and records the upload in
-     `publications`.
-- **Discovery:** the Ideas agent pitches ideas for each channel. A person
-  approves them at Gate 1 (the Inbox), which creates the project and starts
-  research.
+**Stages 2A and 2B are done: every stage reads the channel's profile.**
+A channel's guide is versioned, and a project pins the version it was made
+under (2A). In 2B each stage was wired to it:
+- **Research, story and script.** Focus areas, framing, research lens and
+  sizes come from the profile. The script has a curiosity-documentary style,
+  and fiction devices can be forbidden. A flagged critical fact error now
+  survives revisions until a fact check clears it, and an unavailable fact
+  checker blocks the gate.
+- **Voice.** The channel's own voice ranks before the library default, and a
+  channel can require it before anything is narrated.
+- **Ideas and packaging.** Six commissioning criteria with bands, honest
+  titles, a "pays off" check against approved claims, three thumbnail
+  variants, and per-channel caps under the platform ceilings.
+- **The Judge.** It now advises on every finished render even with the
+  autopilot off. Rubrics follow the channel's stage presence and format.
+- **Visuals.** The look, image model, look bar, render style, captions and
+  storyboard family all come from the profile. The presenter is never
+  painted. Bebas Neue and Montserrat are bundled, with a fail-loud font
+  check.
+
+Each stream was built, reviewed by an agent that had not built it, and
+fixed before merging. The History & Economics prompts are unchanged, and
+golden tests hold them.
+
+**The real chain is otherwise as the Stage 1 audit found it:**
+- On the project status machine, the chain is real up to
+  STORYBOARD_APPROVED.
+- The only real MP4 comes from the ANIMATION_RENDER side job.
+- After a render come the Judge, the Packager, Gate 2 and the Publisher, but
+  the project's status stays at STORYBOARD_APPROVED (KI-13).
+- Discovery: the Ideas agent pitches, and a person approves at Gate 1.
 
 **Defaults that keep it manual:**
-- `AUTOPILOT_ENABLED=false`, so the Judge only advises.
+- `AUTOPILOT_ENABLED=false`.
 - Every channel starts at autonomy L0.
 - L2 and L3 run as L1.
 
-**Ceilings that block long videos:**
-- `STUDIO_MAX_VIDEO_COST_USD`: $15 per video.
-- `ANIMATION_MAX_COST_USD`: $3 per render.
-- Production's `VOICE_MAX_CHARACTERS=12000`.
+**Ceilings.** `STUDIO_MAX_VIDEO_COST_USD` ($15 per video) and
+`ANIMATION_MAX_COST_USD` ($3 per render) are platform ceilings. A channel can
+set lower caps in its profile, never higher ones. Production's
+`VOICE_MAX_CHARACTERS=12000` is unchanged. The pilot needs all three raised
+within the approved budget (PRODUCTION_READINESS).
 
-**Say What?:** no Say What? code, seed or configuration is committed.
-`docs/channels/SAY_WHAT.md` (the channel bible) is the target, not a
-description of the code. Two pieces of work are in progress elsewhere, not merged:
-- Stage 2A, on branch `saywhat/stage2`: versioned channel profile sections,
-  the `@docengine/channel` resolver, and pinning a guide version per project.
-- The vector mascot master (SVG, six expressions, views, poses, logo set) is
-  in `brand/say-what/`, approved by the owner on 2026-12-03 (SW-013).
+**Say What?:**
+- Committed:
+  - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
+    regression tests that fail on any accidental change;
+  - the anthology episode design;
+  - the channel profile as a test fixture (`test/fixtures/say-what-profile.ts`).
+- Not committed yet: the channel itself in the database, which is the
+  Stage 3 seed.
+- Stage 4 is being built in parallel worktrees:
+  - B1 and B2 (FFmpeg primitives and streamed storage) have been built and
+    reviewed, and their fixes are under way;
+  - A1 (the episode schema and contracts) has started;
+  - the presenter's talking mouth shapes are being drawn as new files next
+    to the approved set.
 
 **Not verified live:** nothing built after the storyboard preview of
-2026-10-08 has a live run recorded here. That includes a full-length animated
-render, the Judge, the autopilot, the Ideas agent, the Packager and the
-Publisher (see *NOT YET VERIFIED LIVE* below).
+2026-10-08 has a live run recorded here (see *NOT YET VERIFIED LIVE* below).
 
 **Milestones, newest first** (details in the table below and in `git log`):
 
 | Date | Milestone |
 |---|---|
+| 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
 | 2026-11-30 | The Animation Engine (cut-out cartoon render, cast and music libraries, quality system); the Judge and the L1 autopilot; channel script styles |
 | 2026-10-07 to 10-10 | Storyboard Engine V1, with a live preview of Tulip's opening |

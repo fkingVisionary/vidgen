@@ -1,7 +1,7 @@
 # Implementation plan: Say What? on the platform
 
-Last updated: 2026-12-03 (Stage 2A merged; Stage 2B in progress; the anthology
-design written). First written after the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-03 (Stages 2A and 2B merged at `ad93ccd`; Stage 4 under
+way). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -69,7 +69,28 @@ retrieved.**
 Done when typecheck, unit and integration tests pass on the branch and
 History & Economics output is unchanged.
 
-## Stage 2B: wire the profile into every stage (IN PROGRESS)
+## Stage 2B: wire the profile into every stage (DONE, merged at `ad93ccd`)
+
+Built as planned, in three streams. Each stream was reviewed by an agent
+that had not built it, then fixed, and cross-stream fixes followed the merge.
+The exceptions:
+- **#3:** interpretations are not yet enforced as attributed (KI-75).
+- **#7:** the COMMISSION gate moves to Stage 4 (work packages A1 and A3). The
+  scorer, bands and hard failures are done.
+- **#8:** research is still not a budget-checked step (KI-61).
+
+Done beyond the plan:
+- KI-01 and KI-02: fact issues are carried across versions, and an
+  unavailable fact checker blocks the gate.
+- KI-03 (partly) and KI-05: the Judge advises on every finished render, and
+  can be asked on demand.
+- Three thumbnail variants and a "pays off" check (Stage 3 #6, part).
+- The brand fonts in the image and in Remotion, with a fail-loud check
+  (Stage 3 #3).
+
+New issues the reviews found are in KNOWN_ISSUES (KI-14, KI-15, KI-32,
+KI-33, KI-54–KI-59, KI-97).
+
 
 Three branches, each reviewed independently before merging:
 `saywhat/2b-content` (#1–#4), `saywhat/2b-judge` (#7–#9, #11, and the Judge's
@@ -93,7 +114,7 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (PLANNED; the vector brand set is built and approved)
+## Stage 3: Say What? configuration and brand (PLANNED; the vector brand set is built and approved; #3 done in Stage 2B; the talking mouths for #5 are drawn and await the owner's OK)
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
@@ -104,7 +125,7 @@ Economics snapshots are unchanged, and the tests pass.
 | 5 | A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (DESIGNED, not started)
+## Stage 4: the anthology (IN PROGRESS: B1 and B2 built and in review fixes, A1 started)
 
 The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
 (v2, revised after an adversarial critique; its Appendix A answers each

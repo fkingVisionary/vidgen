@@ -1,13 +1,16 @@
 # Production readiness
 
-Last updated: 2026-12-03, from the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-03, after the Stage 2B merge at `ad93ccd`. The Stage 1
+audit (at `fe2d081`) wrote the first version.
 
 **Can the platform produce a Say What? episode today? No.**
-- No Say What? channel configuration is committed. Stage 2A is IN PROGRESS
-  on a branch.
-- There is no anthology format and no commissioning scorer.
-- The creative policy is hard-coded for the History & Economics cartoon.
-- The approved voice has not been supplied.
+- Every stage now reads a channel's profile (Stages 2A and 2B). The
+  `say-what` channel itself is not in the database yet: that is the Stage 3
+  seed.
+- There is no anthology episode model yet. Stage 4 is being built (A1, B1,
+  B2 and the presenter's mouth shapes are in progress).
+- The voice is chosen (Jarnathan, SW-011), but no channel has it bound until
+  the Stage 3 seed.
 - The real chain on the project status machine ends at
   STORYBOARD_APPROVED. The only real MP4 comes from a side job.
 
@@ -32,7 +35,7 @@ Related: [STATUS.md](STATUS.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.
 | Discover | PARTIAL | Ideas agent: `modules/judge/src/ideas.ts`, `scheduler.ts`. Gate 1 Inbox: `apps/web/src/pages/InboxPage.tsx` | AI: `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `IDEAS_MODEL`. The scheduler needs `AUTOPILOT_ENABLED` and uses `IDEAS_AUTOGENERATE`, `IDEAS_INTERVAL_MINUTES`, `IDEAS_MIN_WAITING`, `WORKER_ENABLED` | No record | The prompt is history-specific (`ideas.ts:66-89`). Ideas come from the model's recall, with no evidence probe or coverage check. Duplicates are checked by title only. No Say What? channel exists |
 | Research | REAL | `modules/research` (`stage.ts:46`); wired at `apps/api/src/container.ts:175-177` | Anthropic + Tavily: `AI_PROVIDER`, `ANTHROPIC_API_KEY`, `RESEARCH_PROVIDER`, `TAVILY_API_KEY` or `TAVILY_ACCESS_MODE=keyless`, `TAVILY_USD_PER_CREDIT`, `RESEARCH_MAX_COST_USD`, `RESEARCH_MAX_SOURCES` | Yes, 2026-10-04: Tulip Mania, 79 claims, gate passed | Framed for economic history (focus areas, price and bubble sections, prompts; KI-43). Thresholds are sized for a 10–15 min film. The cost of a clean run is unmeasured and not budget-checked (KI-61) |
 | Evaluate | PARTIAL | Judge: `modules/judge/src/judge.ts`, `rubrics.ts`, `verdict.ts`. Research quality gate: `modules/research/src/quality.ts`. Story critic: `modules/story/src/mining.ts` | AI: `JUDGE_MODEL` (unset means the creators' model) | No record for the Judge | The rubrics assume a single film (KI-44). There is no episode evaluation, and digests are truncated (KI-71) |
-| Commission | MISSING | Approving an idea at Gate 1 creates a project (`ideas.ts:328-361`). No six-criterion scorer, no bands, no hard failures, no rejection ledger | — | — | `commissioning-model`, `rejection-ledger`, `rights-legal-screen` (Stage 2B and Stage 4) |
+| Commission | PARTIAL | Six weighted criteria with strong / review / reject bands and hard failures, from the channel profile (`modules/judge/src/ideas.ts`, Stage 2B). Approving an idea at Gate 1 creates a project that follows the channel's format. No rejection ledger and no themed episode commissioning yet | — | — | `commissioning-model`, `rejection-ledger`, `rights-legal-screen` (Stage 2B and Stage 4) |
 | Episode assembly (§16, not in the §15 chain) | MISSING | No Episode model | — | — | `anthology-episode-model` (Stage 4) |
 | Script | REAL (single film) | Story mining and architecture: `modules/story`. Script: `modules/script`. Writing Engine 2: `modules/writing`. Wired at `container.ts:178-199` | AI: `STORY_MAX_COST_USD`, `SCRIPT_MAX_COST_USD`, `SCRIPT_MODELS`, `SCRIPT_NARRATION_MODES` | Yes: mining 2026-10-04; script drafts and refinements 2026-10-05 (Tulip v1–v4). No live Writing Engine 2 run is logged in STATUS | No Say What? style. Fiction devices are allowed (KI-74). There is no connective (cold open, intro, transitions, conclusion) script. History framing (KI-43) |
 | QA (script) | PARTIAL | Rules and gate: `modules/script/src/rules.ts`, `quality.ts`. Judge SCRIPT gate (`script.2`) | AI (fact checker, Judge) | Yes: the deterministic gate ran on the 2026-10-05 drafts. The fact checker was skipped on v4 (low API credit) | Edits that change only delivery clear critical fact issues (KI-01). A missing fact check does not block the gate (KI-02) |
@@ -98,35 +101,39 @@ that the variable is unset.
 | `STUDIO_MAX_VIDEO_COST_USD` | 15 (500) | Spend so far plus the next step's estimate, checked only when the autopilot starts a step (research excluded) | `modules/judge/src/budget.ts:5-46` | Unknown | **No.** Planning estimate: $30–55 per 25–36 min episode |
 | Channel-monthly and server-wide caps | — | — | MISSING (`docs/STUDIO_PLAN.md:92`) | — | Nothing bounds total spend (KI-63) |
 
-**Episode budget (owner decision, mandate §2).** These figures are planning
-estimates. No clean research run, full narration or full render has been
-measured. The options:
-- **A:** a $60 cap per episode.
-- **B:** a 3-story pilot first, to measure real costs before committing to
-  the full format.
+**Episode budget (owner decision, SW-012).** The first live episode is a
+3-story pilot, so that real costs are measured before the full format. It is
+expected to cost about A$65, with a cap of about A$95 (US$45 and US$66). The
+system must also make 5-story episodes later. The figures are planning
+estimates: no clean research run, full narration or full render has been
+measured.
+
+A channel can set lower caps in its profile (`production.videoCapUsd`,
+`animationCapUsd`; Stage 2B), never higher ones. The pilot therefore needs
+the environment ceilings raised on Railway, within the approved budget.
 
 ## Go-live checklist for Say What?
 
 Items stay unchecked until done and recorded in STATUS.md.
 
 **Owner inputs**
-- [ ] Approved ElevenLabs voice, bound to the `say-what` channel's voice profile
-- [ ] Episode budget decided (A or B above)
+- [ ] Approved ElevenLabs voice, bound to the `say-what` channel's voice profile. Chosen: Jarnathan (SW-011); bound by the Stage 3 seed
+- [x] Episode budget decided: the 3-story pilot (SW-012)
 - [ ] Separate branding document received and folded into the brand profile
 - [ ] YouTube OAuth client: consent screen in production, redirect URI `<dashboard>/api/oauth/youtube/callback`
-- [ ] Mascot vector master visually approved
+- [x] Mascot vector master visually approved (SW-013)
 
 **Build (IMPLEMENTATION_PLAN.md)**
-- [ ] Stage 2A merged, with typecheck, unit and integration tests run on its branch, and the Dockerfile package lists updated (KI-92)
-- [ ] Stage 2B: every stage reads the channel profile; History & Economics prompt snapshots unchanged
+- [x] Stage 2A merged, with typecheck, unit and integration tests run on its branch, and the Dockerfile package lists updated (KI-92)
+- [x] Stage 2B: every stage reads the channel profile; History & Economics prompt snapshots unchanged (`ad93ccd`)
 - [ ] Stage 3: `say-what` seed, brand registry, fonts in the image, mascot imported, presenter rig, thumbnail profile
 - [ ] Stage 4: Episode model, commissioning, per-story production, connective script, illustrated visuals, segment renders and FFmpeg assembly, independent final QA, SRT/VTT, chapters, package
-- [ ] Bugs fixed before the first unattended run: KI-01, KI-02, KI-03, KI-20, KI-22, KI-29
+- [ ] Bugs fixed before the first unattended run: KI-20, KI-22, KI-29 and the rest of KI-03 (the verdict check at Gate 2). KI-01 and KI-02 are fixed
 
 **Production configuration**
 - [ ] `TOKEN_ENCRYPTION_KEY` set before connecting the channel
 - [ ] `IMAGE_PROVIDER=runware` and `RUNWARE_API_KEY` set
-- [ ] `VOICE_MAX_CHARACTERS`, `ANIMATION_MAX_COST_USD` and the video cap (or the channel's production profile) sized to the budget decision
+- [ ] `VOICE_MAX_CHARACTERS`, `ANIMATION_MAX_COST_USD` and `STUDIO_MAX_VIDEO_COST_USD` raised to fit the pilot. A channel's profile can only lower them
 - [ ] `JUDGE_MODEL` and `ANIMATION_QA_MODEL` set to a model other than the creators' (KI-70)
 - [ ] `AUTOPILOT_ENABLED` decided (false keeps the Judge advisory only)
 - [ ] Renders kept safe from deploys: a separate render worker, or no deploys during a render (KI-23, KI-31)
@@ -141,7 +148,7 @@ Items stay unchecked until done and recorded in STATUS.md.
 - [ ] Monetised use of the PM Music Emporium tracks confirmed, or those tracks excluded
 - [ ] Remotion licence checked against the company size
 - [ ] Image-model output terms recorded
-- [ ] OFL licence files shipped with the fonts
+- [x] OFL licence files shipped with the fonts (`packages/render/fonts`, Stage 2B)
 
 **First upload**
 - [ ] Gate 2 approved by the owner, uploaded as unlisted, checked on YouTube, then published by the owner
