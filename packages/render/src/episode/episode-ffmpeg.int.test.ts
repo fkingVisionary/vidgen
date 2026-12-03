@@ -1,0 +1,259 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { probeVideo } from '../mix.ts';
+import { episodeChapters, episodeCues, toSrt, toVtt } from '../subtitles.ts';
+import { concatFiles, masterLoudness, muxMaster } from './concat.ts';
+import { assessDetections, detectMaster } from './detect.ts';
+import { contactSheets, extractFrames, frameLabel, sampleFrameTimes } from './frames.ts';
+import { countFrames, normaliseSegment, type NormalisedSegment, segmentClock, segmentTimeline, TARGET_STREAM } from './normalise.ts';
+
+/**
+ * Assembly on real ffmpeg with tiny generated clips (320×180, a few seconds):
+ * three testsrc + tone clips encoded by x264 at different levels and
+ * settings are normalised (TS by stream copy, PCM of exactly the picture's
+ * length), joined, mastered to −14 LUFS and muxed; the detector then finds
+ * the 2 s of black inside the middle clip; captions from word timings match
+ * the golden SRT and VTT; and a second run makes the same bytes.
+ */
+
+const ffmpeg = process.env.FFMPEG_PATH ?? 'ffmpeg';
+const ffprobe = process.env.FFPROBE_PATH ?? 'ffprobe';
+/** The target stream at the test clips' size. */
+const SMALL = { ...TARGET_STREAM.video, width: 320, height: 180 };
+
+interface Clip {
+  name: string;
+  segmentKey: string;
+  role: 'INTRO' | 'STORY' | 'CONCLUSION';
+  frames: number;
+  level: string;
+  x264: string;
+  /** The sound (an aevalsrc expression) and its length, shorter or longer than the picture. */
+  tone: string;
+  toneSec: number;
+  /** Frames drawn black, inclusive. */
+  black?: [number, number];
+}
+
+/**
+ * Each part's sound sits near −16 LUFS (a finished segment is near −14), so
+ * the master has about 2 dB to add; the story's 5 ms click then peaks over
+ * the ceiling and has to be caught by the limiter.
+ */
+const CLIPS: Clip[] = [
+  { name: 'intro', segmentKey: 'INTRO', role: 'INTRO', frames: 90, level: '2.1', x264: 'keyint=30', tone: '0.17*sin(2*PI*440*t)', toneSec: 2.95 },
+  // Black from 1.0 s to 3.0 s (frames 30–89).
+  { name: 'story', segmentKey: 'S1', role: 'STORY', frames: 120, level: '3.0', x264: 'keyint=60:ref=1', tone: '0.16*sin(2*PI*550*t)+0.8*between(t,1.5,1.505)*sin(2*PI*2000*t)', toneSec: 4.2, black: [30, 89] },
+  { name: 'outro', segmentKey: 'CONCLUSION', role: 'CONCLUSION', frames: 91, level: '4.0', x264: 'keyint=15:no-deblock=1', tone: '0.18*sin(2*PI*660*t)', toneSec: 3.1 },
+];
+
+/** Narration word timings per clip (from its narration start), and where the narration starts in the clip. */
+const NARRATION: { text: string; offsetMs: number }[] = [
+  { text: 'Tonight, three stories about money that vanished.', offsetMs: 0 },
+  { text: 'In the winter of 1636, one tulip bulb cost more than a house.', offsetMs: 400 },
+  { text: 'Which one was true? Tell us below.', offsetMs: 250 },
+];
+const wordsOf = (text: string) => text.split(' ').map((w, i) => ({ text: w, startMs: i * 240, endMs: i * 240 + 200 }));
+
+let dir = '';
+
+const sha256 = async (file: string) => createHash('sha256').update(await readFile(file)).digest('hex');
+const probeJson = (args: string[]) => JSON.parse(execFileSync(ffprobe, ['-v', 'error', ...args, '-of', 'json'], { encoding: 'utf8' })) as { streams: Record<string, string | number>[] };
+/** Samples in a 16-bit stereo WAV, from its data chunk. */
+const wavSamples = async (file: string) => {
+  const b = await readFile(file);
+  for (let i = 12; i + 8 <= b.length; ) {
+    const size = b.readUInt32LE(i + 4);
+    if (b.toString('ascii', i, i + 4) === 'data') return size / 4;
+    i += 8 + size + (size & 1);
+  }
+  throw new Error(`${file} has no data chunk`);
+};
+
+/** A clip of exactly `frames` frames, its sound running on to its own length. */
+const makeClip = (c: Clip, out: string) => {
+  const black = c.black ? `,drawbox=c=black:t=fill:enable='between(n,${c.black[0]},${c.black[1]})'` : '';
+  execFileSync(ffmpeg, [
+    '-v', 'error', '-y',
+    '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=30:duration=${((c.frames - 0.5) / 30).toFixed(4)}${black}`,
+    '-f', 'lavfi', '-i', `aevalsrc='${c.tone}':s=48000:c=stereo:d=${c.toneSec}`,
+    '-map', '0:v', '-map', '1:a',
+    '-c:v', 'libx264', '-profile:v', 'high', '-level:v', c.level, '-x264-params', c.x264, '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+    out,
+  ]);
+};
+
+interface Assembly {
+  segments: NormalisedSegment[];
+  video: string;
+  audio: string;
+  master: string;
+  mastered: Awaited<ReturnType<typeof masterLoudness>>;
+}
+
+/** §8.2–§8.3 on the clips into `work`: normalise, join, master, mux. */
+const assemble = async (work: string): Promise<Assembly> => {
+  const segments: NormalisedSegment[] = [];
+  for (const c of CLIPS) segments.push(await normaliseSegment(join(dir, `${c.name}.mp4`), work, { name: c.name, target: SMALL }));
+  const video = await concatFiles(
+    segments.map((s) => ({ path: s.ts, durationSec: s.frames / SMALL.fps })),
+    join(work, 'video.txt'),
+    join(work, 'video.ts'),
+  );
+  const audio = await concatFiles(
+    segments.map((s) => ({ path: s.wav })),
+    join(work, 'audio.txt'),
+    join(work, 'audio.wav'),
+  );
+  const mastered = await masterLoudness(audio, join(work, 'master.m4a'));
+  const master = await muxMaster(video, mastered.out, join(work, 'master.mp4'));
+  return { segments, video, audio, master, mastered };
+};
+
+let first: Assembly;
+const timeline = () => segmentTimeline(CLIPS.map((c, i) => ({ segmentKey: c.segmentKey, role: c.role, frames: first.segments[i]!.frames })));
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'docengine-episode-int-'));
+  for (const c of CLIPS) makeClip(c, join(dir, `${c.name}.mp4`));
+  first = await assemble(join(dir, 'work-1'));
+}, 120_000);
+
+afterAll(async () => {
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+describe('episode assembly on ffmpeg', () => {
+  it('stream-copies clips whose encoder headers differ into one TS that decodes cleanly', async () => {
+    expect(first.segments.map((s) => [s.video, s.frames])).toEqual([
+      ['copy', 90],
+      ['copy', 120],
+      ['copy', 91],
+    ]);
+    // The headers really differ: each TS carries its own level.
+    expect(first.segments.map((s) => probeJson(['-select_streams', 'v:0', '-show_entries', 'stream=level', s.ts]).streams[0]!.level)).toEqual([21, 30, 40]);
+    expect(await countFrames(first.video)).toBe(301);
+    // Decoding agrees with the packet count, and nothing in the joined stream is an error.
+    expect(probeJson(['-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames', first.video]).streams[0]!.nb_read_frames).toBe('301');
+    expect(spawnSync(ffmpeg, ['-v', 'error', '-i', first.video, '-f', 'null', '-'], { encoding: 'utf8' }).stderr).toBe('');
+  });
+
+  it('makes the sound sample-exact: every segment frames × 1600 samples, the join their sum', async () => {
+    // The tones were shorter or longer than their pictures; each was padded or cut to it.
+    expect(first.segments.map((s) => s.audioSec)).toEqual([expect.closeTo(2.95, 1), expect.closeTo(4.2, 1), expect.closeTo(3.1, 1)]);
+    for (const s of first.segments) expect(await wavSamples(s.wav)).toBe(s.frames * 1600);
+    expect(await wavSamples(first.audio)).toBe(301 * 1600);
+    expect(segmentClock(first.segments.map((s) => s.frames))).toMatchObject({ offsetsMs: [0, 3000, 7000], totalMs: 10_033 });
+  });
+
+  it('masters the joined sound to −14 LUFS within 0.3 LU, under the true-peak ceiling, and muxes the target stream', async () => {
+    const m = first.mastered;
+    expect(m.ok).toBe(true);
+    expect(m.passes).toBeLessThanOrEqual(2);
+    expect(Math.abs(m.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
+    // About 2 dB went on, which would have taken the click (already over the ceiling) to about +1.5 dBTP.
+    expect(m.gainDb).toBeGreaterThan(1.5);
+    expect(m.input.truePeakDb).toBeGreaterThan(-1);
+    expect(m.loudness.truePeakDb).toBeLessThanOrEqual(-1);
+
+    const probe = await probeVideo(first.master, { width: 320, height: 180, durationMs: 10_033 });
+    expect(probe.check).toEqual({ ok: true, problems: [] });
+    expect(probe).toMatchObject({ videoCodec: 'h264', videoProfile: 'High', pixFmt: 'yuv420p', fps: 30, sar: '1:1', audioCodec: 'aac', sampleRate: 48_000, audioChannels: 2 });
+    // Picture and sound end together (within a frame).
+    expect(Math.abs(probe.videoDurationSec! - probe.audioDurationSec!)).toBeLessThanOrEqual(1 / 30);
+    expect(probeJson(['-select_streams', 'v:0', '-show_entries', 'stream=time_base', first.master]).streams[0]!.time_base).toBe('1/15360');
+  });
+
+  it('the one-pass detector finds the 2 s of black and agrees on the loudness', async () => {
+    const d = await detectMaster(first.master, 10_033);
+    // The story's frames 30–89 are the master's 4.0–6.0 s.
+    expect(d.black).toHaveLength(1);
+    expect(Math.abs(d.black[0]!.startMs - 4000)).toBeLessThanOrEqual(34);
+    expect(Math.abs(d.black[0]!.endMs - 6000)).toBeLessThanOrEqual(34);
+    expect(d.freeze).toEqual([]);
+    expect(d.silence).toEqual([]);
+    expect(Math.abs(d.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
+    const findings = assessDetections(d, timeline());
+    expect(findings.map((f) => [f.check, f.severity, f.segmentKey])).toEqual([['black', 'blocking', 'S1']]);
+  });
+
+  it('captions and chapters run on the segment clock; SRT and VTT match the golden files', async () => {
+    const segs = timeline();
+    const cues = episodeCues(segs.map((s, i) => ({ startMs: s.startMs, durationMs: s.durationMs, narrationOffsetMs: NARRATION[i]!.offsetMs, words: wordsOf(NARRATION[i]!.text) })));
+    await expect(toSrt(cues)).toMatchFileSnapshot('./fixtures/episode.srt');
+    await expect(toVtt(cues)).toMatchFileSnapshot('./fixtures/episode.vtt');
+    // No cue outlasts its segment or the master.
+    expect(Math.max(...cues.map((c) => c.endMs))).toBeLessThanOrEqual(10_033);
+    expect(episodeChapters(segs, { S1: 'The tulip that cost a house' })).toEqual([
+      { startMs: 0, title: 'Introduction', segmentKey: 'INTRO' },
+      { startMs: 3000, title: 'The tulip that cost a house', segmentKey: 'S1' },
+      { startMs: 7000, title: 'Conclusion', segmentKey: 'CONCLUSION' },
+    ]);
+  });
+
+  it('samples frames of the master into a labelled contact sheet; a frame inside the black is black', async () => {
+    const samples = sampleFrameTimes(timeline());
+    expect(samples.map((s) => s.frame)).toEqual([30, 60, 89, 90, 150, 209, 210, 240, 270]);
+    const frames = await extractFrames(first.master, samples, join(dir, 'frames'));
+    const mean = async (file: string) => (await sharp(file).greyscale().stats()).channels[0]!.mean;
+    expect(await mean(frames.find((f) => f.frame === 150)!.file)).toBeLessThan(25);
+    expect(await mean(frames.find((f) => f.frame === 89)!.file)).toBeGreaterThan(60);
+    expect((await sharp(frames[0]!.file).metadata()).width).toBe(640);
+    const [sheet, ...rest] = await contactSheets(frames.map((f) => ({ image: f.file, label: frameLabel(f) })));
+    expect(rest).toEqual([]);
+    expect([sheet!.width, sheet!.height]).toEqual([1920, 1200]);
+    expect(sheet!.labels).toEqual(['INTRO @ 00:01', 'INTRO @ 00:02', 'INTRO @ 00:02', 'S1 @ 00:03', 'S1 @ 00:05', 'S1 @ 00:06', 'CONCLUSION @ 00:07', 'CONCLUSION @ 00:08', 'CONCLUSION @ 00:09']);
+  });
+
+  it('seeks to exactly the frame asked for, on both sides of a join', async () => {
+    // A ramp: every frame a different flat grey (luma 16 + 3n), B-frames and one keyframe.
+    const ramp = join(dir, 'ramp.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', "nullsrc=s=64x36:r=30,geq=lum='16+3*N':cb=128:cr=128", '-frames:v', '60', '-c:v', 'libx264', '-crf', '4', '-pix_fmt', 'yuv420p', ramp]);
+    const samples = sampleFrameTimes([
+      { segmentKey: 'A', role: 'INTRO', startMs: 0, durationMs: 1000 },
+      { segmentKey: 'B', role: 'STORY', startMs: 1000, durationMs: 1000 },
+    ]);
+    expect(samples.map((s) => [s.frame, s.kind])).toEqual([
+      [10, 'third'],
+      [20, 'third'],
+      [29, 'before-join'],
+      [30, 'after-join'],
+      [45, 'interval'],
+    ]);
+    const pixels = async (file: string) => sharp(file).raw().toBuffer();
+    /** Frame n by its index, decoding from the start: the reference. */
+    const picked = async (n: number) => {
+      const file = join(dir, `ramp-pick-${n}.png`);
+      execFileSync(ffmpeg, ['-v', 'error', '-y', '-i', ramp, '-vf', `select=eq(n\\,${n}),scale=640:-2`, '-frames:v', '1', file]);
+      return pixels(file);
+    };
+    const seeked = await extractFrames(ramp, samples, join(dir, 'ramp-frames'));
+    for (const s of seeked) expect((await pixels(s.file)).equals(await picked(s.frame)), `frame ${s.frame}`).toBe(true);
+    // Neighbouring frames differ, so the match is the frame and not its neighbour.
+    expect((await pixels(seeked[3]!.file)).equals(await picked(29))).toBe(false);
+  });
+
+  it('a clip off the target stream is re-encoded to it', async () => {
+    const odd = join(dir, 'odd.mp4');
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=352x198:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=44100:duration=2', '-frames:v', '50', '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-c:a', 'aac', odd]);
+    const s = await normaliseSegment(odd, join(dir, 'work-odd'), { target: SMALL });
+    expect(s.video).toBe('reencode');
+    expect(s.reasons).toEqual(['profile Main, expected High', 'size 352x198, expected 320x180', '25 fps, expected 30']);
+    const ts = probeJson(['-select_streams', 'v:0', '-show_entries', 'stream=profile,width,height,pix_fmt,r_frame_rate,sample_aspect_ratio', s.ts]).streams[0]!;
+    expect(ts).toMatchObject({ profile: 'High', width: 320, height: 180, pix_fmt: 'yuv420p', r_frame_rate: '30/1', sample_aspect_ratio: '1:1' });
+    expect(Math.abs(s.frames - 60)).toBeLessThanOrEqual(1);
+    expect(await wavSamples(s.wav)).toBe(s.frames * 1600);
+  });
+
+  it('a second run from the same inputs makes the same bytes', { timeout: 60_000 }, async () => {
+    const second = await assemble(join(dir, 'work-2'));
+    for (const key of ['video', 'audio', 'master'] as const) expect(await sha256(second[key])).toBe(await sha256(first[key]));
+    expect(await sha256(second.mastered.out)).toBe(await sha256(first.mastered.out));
+  });
+});
