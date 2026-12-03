@@ -323,6 +323,7 @@ export type EnqueueResolution =
 
 /** Can a job of `type` be enqueued while the project is in `status`? */
 export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueResolution {
+  // TODO(A2): take the project kind, so an episode's jobs are allowed on its frame project only (the jobs route refuses them meanwhile).
   if (ARTIFACT_SIDE_JOBS.includes(type)) return { ok: true, enterStatus: null };
   if (status === 'FAILED') {
     return { ok: false, reason: 'Project has FAILED: retry the failed job or rewind the project first' };
