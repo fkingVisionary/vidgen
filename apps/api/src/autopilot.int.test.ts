@@ -199,7 +199,8 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
   });
 
   it('the narration: a chunk that fails voice QA is taken again once, then the Judge passes it; one whose new take fails too is left to the person', { timeout: 120_000 }, async () => {
-    const s = await start();
+    // One take at a time, so the first take asked for is always chunk 1's (two at once race for "first").
+    const s = await start({ VOICE_CONCURRENCY: '1' });
     s.voice.failFirst = 'once';
     const id = await approvedDossier(s);
     await s.c.autopilot.advance(id);
@@ -212,7 +213,7 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect(voice).toEqual([['SEND_BACK', true], ['PASS', false]]);
     expect(await status(id)).toBe('STORYBOARD_APPROVED');
 
-    const t = await start();
+    const t = await start({ VOICE_CONCURRENCY: '1' });
     t.voice.failFirst = 'always';
     await truncate();
     const again = await approvedDossier(t);
