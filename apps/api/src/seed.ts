@@ -1,18 +1,21 @@
 import { existsSync } from 'node:fs';
-import { seedAnimationLibrary } from '@docengine/animation/seed';
+import { seedAnimationLibrary, seedSayWhat, type SayWhatSeedResult } from '@docengine/animation/seed';
 import { pinProjectGuide } from '@docengine/channel';
 import { createDatabase } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { createProviders, type StorageProvider } from '@docengine/providers';
-import { parseEnv, providerSelection, providerSettings } from './env.ts';
+import { parseEnv, providerSelection, providerSettings, type Env } from './env.ts';
 import { seedDemoProject } from './demo.ts';
 import { logEpisodeMediaSelfTest } from './media-selftest.ts';
 
 /**
  * `pnpm db:seed` (dev) / `node apps/api/dist/seed.js` (Railway pre-deploy).
- * Only needs DATABASE_URL. Safe to run on every deploy. Then the episode
- * media self-test on this image's ffmpeg, logged only (it never fails the
- * deploy).
+ * Only needs DATABASE_URL. Safe to run on every deploy. After History &
+ * Economics, the Say What? channel (Stage 3): its brand files need durable
+ * storage, so with MOCK storage it is not seeded (said so); with configured
+ * storage that cannot be used, or a Say What? seed that cannot finish, the
+ * seed fails (nothing of Say What? is half-written). Then the episode media
+ * self-test on this image's ffmpeg, logged only (it never fails the deploy).
  */
 async function main() {
   for (const f of ['.env', '../../.env']) {
@@ -31,7 +34,8 @@ async function main() {
         ? `Seeded demo project "Tulip Mania" (${result.projectId})`
         : `Demo project already exists (${result.projectId}); left unchanged`,
     );
-    const library = await seedAnimationLibrary(db, durableStorage());
+    const storage = seedStorage();
+    const library = await seedAnimationLibrary(db, storage.kind === 'durable' ? storage.storage : undefined);
     console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
     if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
     // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is),
@@ -41,29 +45,49 @@ async function main() {
       const pinned = await pinProjectGuide(db, result.projectId);
       console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
     }
+    if (storage.kind === 'mock') console.log('Storage is MOCK (in memory): the channel "Say What?" is not seeded (its brand files need durable storage)');
+    else if (storage.kind === 'error') throw new Error(`The channel "Say What?" cannot be seeded: ${storage.message}`);
+    else logSayWhat(await seedSayWhat(db, storage.storage, { voice: { model: storage.env.ELEVENLABS_MODEL_ID, outputFormat: storage.env.ELEVENLABS_OUTPUT_FORMAT } }));
   } finally {
     await db.$disconnect();
   }
   await logEpisodeMediaSelfTest();
 }
 
+/** What the seed stores library files with: the configured object storage when it is durable; MOCK (in memory); or why it cannot be had. */
+type SeedStorage = { kind: 'durable'; storage: StorageProvider; env: Env } | { kind: 'mock' } | { kind: 'error'; message: string };
+
 /**
- * The configured object storage, when it is durable (the style anchors are imported into it); undefined with MOCK
- * (in-memory) storage or when the environment cannot be read: the anchors are then left for a later seed.
+ * The configured object storage. History & Economics' style anchors are imported only into durable storage, and left
+ * for a later seed otherwise (said so); Say What? is seeded only with it.
  */
-function durableStorage(): StorageProvider | undefined {
+function seedStorage(): SeedStorage {
   try {
     const env = parseEnv(process.env);
     const storage = createProviders({ ...providerSelection(env), ai: 'mock', research: 'mock', voice: 'mock', image: 'mock', music: 'mock', video: 'mock', render: 'mock', publishing: 'mock' }, { settings: providerSettings(env) }).storage;
     if (storage.info.mock) {
       console.log('Storage is MOCK (in memory): the style anchors are not imported');
-      return undefined;
+      return { kind: 'mock' };
     }
-    return storage;
+    return { kind: 'durable', storage, env };
   } catch (err) {
-    console.log(`Style anchors not imported: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
+    const message = err instanceof Error ? err.message : String(err);
+    console.log(`Style anchors not imported: ${message}`);
+    return { kind: 'error', message };
   }
+}
+
+/** What the Say What? seed did, one line per change, then what it found and left as it is. */
+function logSayWhat(r: SayWhatSeedResult): void {
+  if (r.created) {
+    console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the illustrated-documentary visual profile (${r.visualProfileFamilyId})`);
+  } else {
+    console.log(`Channel "Say What?" already exists (${r.channelId}); its guide versions are left unchanged`);
+    if (r.registered) console.log(`Registered ${r.registered} missing Say What? brand file(s) (${r.uploaded} uploaded)`);
+    if (r.voiceFamilyCreated) console.log(`Made the Say What? voice family and bound it to the channel (${r.voiceFamilyId})`);
+    if (r.presenterImported) console.log('Imported the Say What? presenter from its vector master into the cast library');
+  }
+  for (const note of r.notes) console.log(`  Say What?: ${note}`);
 }
 
 main().catch((err) => {

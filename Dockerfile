@@ -76,6 +76,16 @@ COPY --from=build /app/packages/database/prisma packages/database/prisma
 COPY --from=build /app/packages/database/prisma.config.ts packages/database/
 # The approved style anchors the seed imports into the History & Economics library (Animation Engine Revision 2).
 COPY --from=build /app/modules/animation/assets modules/animation/assets
+# The approved Say What? brand set the seed registers into the channel's library (Stage 3): the mascot's vector master,
+# heads, views, poses and talking mouths, and the logo set, SVG only (the fonts are the renderer's, copied below; the
+# PNG exports, references, review sheets and build scripts stay out of the image).
+COPY --from=build /app/brand/say-what/mascot/mascot_front.svg brand/say-what/mascot/
+COPY --from=build /app/brand/say-what/mascot/heads brand/say-what/mascot/heads
+COPY --from=build /app/brand/say-what/mascot/views brand/say-what/mascot/views
+COPY --from=build /app/brand/say-what/mascot/poses brand/say-what/mascot/poses
+COPY --from=build /app/brand/say-what/mascot/mouths brand/say-what/mascot/mouths
+COPY --from=build /app/brand/say-what/logo/*.svg brand/say-what/logo/
+COPY --from=build /app/brand/say-what/logo/outlined brand/say-what/logo/outlined
 # Remotion bundles the compositions from their TypeScript source at the first render (the API's bundle reaches
 # them through @docengine/render/entry): the render package's and core's sources and their tsconfigs.
 COPY --from=build /app/tsconfig.base.json ./
