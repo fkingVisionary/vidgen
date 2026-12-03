@@ -6,8 +6,10 @@ import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/provider
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { CHECKPOINT_VERSION } from './checkpoint.ts';
 import { DEFAULT_RESEARCH_CONFIG } from './config.ts';
 import { ECONOMICS_DOMAINS, PREFERRED_DOMAINS } from './domains.ts';
+import { PROMPT_VERSION } from './prompts.ts';
 import { createResearchStage } from './stage.ts';
 import { FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from './testing.ts';
 
@@ -38,7 +40,7 @@ function setup() {
   return { ai, research, projects, runner };
 }
 
-async function research(s: ReturnType<typeof setup>, channel: { slug: string; name: string; profile: unknown } | null) {
+async function research(s: ReturnType<typeof setup>, channel: { slug: string; name: string; profile: unknown } | null, before?: (jobId: string) => Promise<void>) {
   const p = await s.projects.createProject(tulipInput, 'test');
   if (channel) {
     const ch = await db.channel.create({ data: { slug: channel.slug, name: channel.name } });
@@ -47,6 +49,7 @@ async function research(s: ReturnType<typeof setup>, channel: { slug: string; na
     await pinProjectGuide(db, p.id);
   }
   const job = await s.projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+  await before?.(job.id);
   await s.runner.drain();
   expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('SUCCEEDED');
   return db.researchDossier.findFirstOrThrow({ where: { projectId: p.id }, include: { claims: true } });
@@ -105,5 +108,21 @@ describe("research and the project's channel", () => {
     expect(content.priceEvidence).toEqual([]);
     expect(content.bubbleAssessment).toEqual({ summary: '', argumentsFor: [], argumentsAgainst: [], claimKeys: [] });
     expect(dossier.claims.length).toBeGreaterThan(0);
+  });
+
+  it("saved progress is resumed only under the framing it was saved under: one planned as History & Economics starts over", async () => {
+    const sayWhat = { slug: 'say-what', name: 'Say What?', profile: SAY_WHAT_PROFILE_V1 };
+    // Saved under the channel's own framing: a retry resumes it.
+    const resumed = setup();
+    resumed.ai.failNextTask = 'research.review';
+    const again = await research(resumed, sayWhat);
+    expect(again.stats).toMatchObject({ resumedSteps: ['plan', 'candidates', 'selection', 'retrieved', 'synthesis'] });
+    expect(resumed.ai.calls['research.plan']).toBe(1);
+    // Saved before research read the channel (no framing on it): its plan was made for History & Economics.
+    const stale = setup();
+    const plan = [{ id: 'Q1', category: 'prices', question: 'What did a bulb cost in February 1637? (planned as History & Economics, test)', rationale: 'test', queries: ['tulip bulb prices 1637'] }];
+    const fresh = await research(stale, { ...sayWhat, slug: 'say-what-2' }, (jobId) => db.job.update({ where: { id: jobId }, data: { checkpoint: json({ version: CHECKPOINT_VERSION, promptVersion: PROMPT_VERSION, plan }) } }).then(() => undefined));
+    expect(fresh.stats).toMatchObject({ resumedSteps: [] });
+    expect(stale.ai.calls['research.plan']).toBe(1);
   });
 });

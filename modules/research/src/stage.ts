@@ -191,6 +191,8 @@ class ResearchRun {
   private readonly keywords: string[];
   /** The kind of film and the research lens, from the channel's profile. */
   private readonly framing: ResearchFraming;
+  /** A key of a framing other than the default's, kept on the checkpoint (none for the default's: its checkpoints stay as they were). */
+  private readonly framingKey: string | undefined;
 
   constructor(
     private readonly ctx: StageContext,
@@ -204,6 +206,7 @@ class ResearchRun {
     this.focusAreas = [...profile.editorial.researchFocusAreas, ...list(meta.researchBrief)].map((text, i) => ({ id: `F${i + 1}`, text }));
     this.keywords = topicKeywords(ctx.project.title, ctx.project.topic);
     this.framing = researchFramingOf(profile);
+    this.framingKey = isDefaultFraming(this.framing) ? undefined : sha256(`${this.framing.framing}\n${this.framing.lens}`).slice(0, 16);
     this.stats.config = { ...structuredClone(cfg), minutes: { ...minutes }, scale: Math.round(Math.min(1, minutes.max / RESEARCH_REFERENCE_MINUTES) * 1000) / 1000, framing: this.framing };
   }
 
@@ -269,14 +272,15 @@ class ResearchRun {
   // ── Saved progress (jobs.checkpoint) ───────────────────────────────────────
   private async loadCheckpoint() {
     const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
-    const { checkpoint, ignored } = readCheckpoint(row?.checkpoint);
+    // A checkpoint saved under another framing (one saved before research read the channel's: planned as History & Economics) starts over.
+    const { checkpoint, ignored } = readCheckpoint(row?.checkpoint, this.framingKey);
     this.cp = checkpoint;
-    if (ignored) this.ctx.logger.warn({ jobId: this.ctx.job.id }, 'saved research progress is from another version; starting over');
+    if (ignored) this.ctx.logger.warn({ jobId: this.ctx.job.id }, 'saved research progress is from another version or framing; starting over');
   }
 
   /** Save a completed step. Later steps are dropped: they were derived from the previous value. */
   private async save<K extends Step>(step: K, value: NonNullable<ResearchCheckpoint[K]>) {
-    const next: ResearchCheckpoint = { version: this.cp.version, promptVersion: this.cp.promptVersion };
+    const next: ResearchCheckpoint = { version: this.cp.version, promptVersion: this.cp.promptVersion, ...(this.cp.framing ? { framing: this.cp.framing } : {}) };
     const index = STEPS.indexOf(step);
     for (const earlier of STEPS.slice(0, index)) if (this.cp[earlier] !== undefined) (next as unknown as Record<string, unknown>)[earlier] = this.cp[earlier];
     next[step] = value;
