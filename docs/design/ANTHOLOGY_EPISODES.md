@@ -863,7 +863,7 @@ The `EPISODE_PITCH {episodeId, mode: 'INITIAL', want: 8}` job is then ensured by
 8. **Bounded top-up.** If step 7 fails, one more call inside the same job asks for `k` more candidates with the missing constraints spelled out. If it still fails, the job succeeds with `Episode.holdReason = 'pitch: not enough distinct candidates'`, and the inbox shows it as a weak pitch the owner can deny. Pitch generation never loops.
 9. **Persist** in one transaction: upsert candidates by `(episode_id, candidate_key)` and write the theme fields. The status becomes `PITCHED`.
 
-**Gate 1.** `POST /api/episodes/:id/decision {decision: 'APPROVE'|'DENY', reason?, strike?: candidateKey[], strikeRetire?: boolean}`. A second decision is a 409.
+**Gate 1.** `POST /api/episodes/:id/decision {decision: 'APPROVE'|'DENY', reason?, strike?: candidateKey[], strikeRetire?: boolean}`. `reason` is required for DENY (at least 10 characters) and optional for APPROVE. A second decision is a 409.
 - **APPROVE**: `PITCHED → COMMISSIONING`. Each struck candidate becomes `REJECTED`, with a ledger row `strike:<episodeId>:<candidateKey>` (`stage PITCH, decidedBy <owner>, resolvable: !strikeRetire, retired: strikeRetire`).
 - **DENY**: `DENIED`. The reason is kept as a lesson for the next pitch prompt, and the frame project is archived.
 

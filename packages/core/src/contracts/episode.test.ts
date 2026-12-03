@@ -96,9 +96,20 @@ describe('Gate 1: the theme', () => {
     expect(EpisodeDecisionInput.parse({ decision: 'DENY', reason: 'Two of these were on the channel last month.' }).decision).toBe('DENY');
   });
 
+  it('denies only with a reason of at least 10 characters: the lesson the next pitch reads', () => {
+    for (const bad of [{ decision: 'DENY' }, { decision: 'DENY', reason: 'Too dark.' }, { decision: 'DENY', reason: '   Too dark.   ' }, { decision: 'DENY', reason: '' }]) {
+      const r = EpisodeDecisionInput.safeParse(bad);
+      expect(r.success, JSON.stringify(bad)).toBe(false);
+      expect(r.error?.issues.map((i) => i.path.join('.'))).toEqual(['reason']);
+    }
+    expect(EpisodeDecisionInput.parse({ decision: 'DENY', reason: '  Too gloomy.  ' })).toEqual({ decision: 'DENY', reason: 'Too gloomy.' });
+    // An approval needs none.
+    expect(EpisodeDecisionInput.safeParse({ decision: 'APPROVE', reason: 'Ok.' }).success).toBe(true);
+  });
+
   it('refuses a strike with a denial, a retirement with nothing struck, a candidate struck twice and a key that is not one', () => {
     for (const bad of [
-      { decision: 'DENY', strike: ['K1'] },
+      { decision: 'DENY', reason: 'Two of these were on the channel last month.', strike: ['K1'] },
       { decision: 'APPROVE', strikeRetire: true },
       { decision: 'APPROVE', strike: ['K1', 'K1'] },
       { decision: 'APPROVE', strike: ['K0'] },

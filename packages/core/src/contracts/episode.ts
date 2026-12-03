@@ -155,7 +155,7 @@ export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
 export const EpisodeDecisionInput = z
   .strictObject({
     decision: z.enum(['APPROVE', 'DENY']),
-    /** A denial's reason is a lesson the next pitch reads. */
+    /** Required to deny (at least 10 characters): a denial's reason is the lesson the next pitch reads. */
     reason: z.string().trim().max(1000).optional(),
     /** Candidates struck at approval: each becomes REJECTED with a ledger row. */
     strike: z.array(CandidateKey).max(20).optional(),
@@ -163,6 +163,7 @@ export const EpisodeDecisionInput = z
     strikeRetire: z.boolean().optional(),
   })
   .superRefine((d, ctx) => {
+    if (d.decision === 'DENY' && (d.reason?.length ?? 0) < 10) ctx.addIssue({ code: 'custom', message: 'a denial needs a reason (at least 10 characters): the next pitch learns from it', path: ['reason'] });
     if (d.decision === 'DENY' && d.strike?.length) ctx.addIssue({ code: 'custom', message: 'candidates are struck when the theme is approved; a denial ends the pitch', path: ['strike'] });
     if (d.strikeRetire && !d.strike?.length) ctx.addIssue({ code: 'custom', message: 'strikeRetire needs the candidates struck', path: ['strikeRetire'] });
     if (d.strike && new Set(d.strike).size !== d.strike.length) ctx.addIssue({ code: 'custom', message: 'a candidate is struck twice', path: ['strike'] });
