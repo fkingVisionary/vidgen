@@ -222,7 +222,8 @@ function IdeasSection({ channelRef }: { channelRef: string }) {
         {batch.data?.status === 'SUCCEEDED' && (
           <p className="text-xs text-stone-600">
             {batch.data.pitched} new idea{batch.data.pitched === 1 ? '' : 's'}
-            {batch.data.duplicates ? ` (${batch.data.duplicates} dropped as repeats of the channel's history)` : ''}.
+            {batch.data.duplicates ? ` (${batch.data.duplicates} dropped as repeats of the channel's history)` : ''}
+            {batch.data.rejected ? `; ${batch.data.rejected} rejected by the channel's commissioning (kept with the reasons)` : ''}.
           </p>
         )}
         {waiting.length > 0 && (

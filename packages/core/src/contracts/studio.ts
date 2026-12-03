@@ -6,7 +6,7 @@ import { z } from 'zod';
  * finished videos waiting to be watched at Gate 2).
  */
 
-export const IDEA_STATUSES = ['PITCHED', 'APPROVED', 'DENIED', 'STARTED', 'EXPIRED'] as const;
+export const IDEA_STATUSES = ['PITCHED', 'APPROVED', 'DENIED', 'STARTED', 'EXPIRED', 'REJECTED'] as const;
 export type IdeaStatus = (typeof IDEA_STATUSES)[number];
 
 /** What the Ideas agent scores, 0–10, and how much each counts. */
@@ -22,6 +22,13 @@ export const IdeaScores = z.object({
   novelty: z.number().min(0).max(10),
 });
 export type IdeaScores = z.infer<typeof IdeaScores>;
+
+/**
+ * The commissioning band of an idea, when its channel sets a bar (strongAt, reviewAt) or a hard failure applies:
+ * STRONG and REVIEW wait for the person (best first); REJECT is kept with its reason, never waiting.
+ */
+export const IDEA_BANDS = ['STRONG', 'REVIEW', 'REJECT'] as const;
+export type IdeaBand = (typeof IDEA_BANDS)[number];
 
 export function ideaScore(s: IdeaScores): number {
   const w = IDEA_SCORE_WEIGHTS;
@@ -58,8 +65,13 @@ export interface IdeaView {
   thumbnail: string | null;
   evidenceNotes: string;
   risks: IdeaRisk[];
-  scores: IdeaScores;
+  /** One score per commissioning criterion of its channel (History & Economics: interest, evidence, fit, novelty). */
+  scores: Record<string, number>;
   score: number;
+  /** Its commissioning band (null: the channel sets no bar and no hard failure applies; a person decides). */
+  band: IdeaBand | null;
+  /** The channel's hard failures flagged for it (any one rejects it). */
+  hardFailures: string[];
   targetMinutesMin: number;
   targetMinutesMax: number;
   decidedBy: string | null;
@@ -76,6 +88,8 @@ export interface IdeaBatchView {
   requested: number;
   pitched: number;
   duplicates: number;
+  /** Ideas the channel's commissioning rejected (kept with their reasons). */
+  rejected?: number;
   requestedBy: string;
   error: string | null;
   createdAt: string;

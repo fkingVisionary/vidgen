@@ -1,9 +1,15 @@
 import {
   GenerateIdeasInput,
+  HISTORY_ECONOMICS_PROFILE,
+  IDEA_BANDS,
   IdeaDecisionInput,
   IdeaRisk,
   IdeaScores,
-  ideaScore,
+  criterionLine,
+  type ChannelProfile,
+  type CommissioningCriterion,
+  type CommissioningProfile,
+  type IdeaBand,
   type IdeaBatchView,
   type IdeaView,
   type InboxVideoView,
@@ -15,6 +21,7 @@ import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/databa
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
+import { channelFramingBlock } from './framing.ts';
 import { toPackageView } from './packaging.ts';
 
 /**
@@ -29,9 +36,19 @@ import { toPackageView } from './packaging.ts';
  * as it is now (its newest guide version, read strictly: a guide that cannot
  * be read fails the batch with the reason). At L1 the Judge then decides
  * every gate up to the finished video.
+ *
+ * The channel's profile frames the agent (its identity and subjects) and
+ * drives the scoring (editorial.commissioning): the model scores each
+ * criterion, code weighs them; with a bar set (strongAt, reviewAt) an idea is
+ * STRONG, REVIEW or REJECT, and one any listed hard failure applies to is
+ * REJECT whatever it scores. A rejected idea is kept with its reason and
+ * never waits for the person. History & Economics sets no bar and no hard
+ * failure: its four criteria, prompts and ideas are what they were.
  */
 
 export const IDEAS_TASK = 'studio.ideas';
+/** Who decided an idea the channel's commissioning rejected. */
+export const COMMISSIONING_ACTOR = 'commissioning';
 export const IDEAS_PROMPT_VERSION = 'studio-ideas-1.0-2026-12-07';
 const IDEAS_MAX_TOKENS = 16_000;
 /** A batch still RUNNING after this long is taken as failed (the process stopped under it). */
@@ -55,6 +72,46 @@ const IdeaOutput = z
 export const IdeasOutput = z.object({ ideas: z.array(IdeaOutput).min(1).max(12) }).strict();
 export type IdeasOutput = z.infer<typeof IdeasOutput>;
 
+/** An idea as a channel's commissioning has it scored: one score per criterion, and the hard failures flagged (by number). */
+export type CommissionedIdea = Omit<IdeasOutput['ideas'][number], 'scores'> & { scores: Record<string, number>; hardFailures?: number[] };
+
+const DEFAULT_CRITERIA_KEYS = Object.keys(IdeaScores.shape);
+
+/**
+ * What the Ideas agent answers for a channel's commissioning: one score per criterion key, and (when the channel
+ * lists hard failures) the numbers of those that apply. The default criteria with no hard failure: IdeasOutput itself.
+ */
+export function ideasOutputFor(c: Pick<CommissioningProfile, 'criteria' | 'hardFailures'>): z.ZodType<{ ideas: CommissionedIdea[] }> {
+  const keys = c.criteria.map((x) => x.key);
+  const defaults = keys.length === DEFAULT_CRITERIA_KEYS.length && DEFAULT_CRITERIA_KEYS.every((k) => keys.includes(k));
+  if (defaults && !c.hardFailures.length) return IdeasOutput;
+  const scores = defaults ? IdeaScores : z.object(Object.fromEntries(keys.map((k) => [k, z.number().min(0).max(10)])));
+  const n = c.hardFailures.length;
+  const idea = IdeaOutput.extend({ scores, ...(n ? { hardFailures: z.array(z.number().int().min(1).max(n)).max(n) } : {}) });
+  return z.object({ ideas: z.array(idea).min(1).max(12) }).strict() as unknown as z.ZodType<{ ideas: CommissionedIdea[] }>;
+}
+
+/** The weighted score of an idea (0–10, two decimals), weighed in code from its criterion scores. */
+export function commissionScore(scores: Readonly<Record<string, number>>, criteria: readonly Pick<CommissioningCriterion, 'key' | 'weight'>[]): number {
+  return Math.round(criteria.reduce((sum, c) => sum + (scores[c.key] ?? 0) * c.weight, 0) * 100) / 100;
+}
+
+/**
+ * The commissioning band: a flagged hard failure rejects the idea whatever it scores; with a bar set, STRONG from
+ * strongAt, REVIEW from reviewAt, REJECT below; no bar and nothing flagged: null (the person decides, as before).
+ */
+export function commissionBand(score: number, flagged: readonly string[], c: Pick<CommissioningProfile, 'strongAt' | 'reviewAt'>): IdeaBand | null {
+  if (flagged.length) return 'REJECT';
+  if (c.strongAt === null || c.reviewAt === null) return null;
+  return score >= c.strongAt ? 'STRONG' : score >= c.reviewAt ? 'REVIEW' : 'REJECT';
+}
+
+/** Why the commissioning rejected an idea (kept as its reason; the next batch learns from it). */
+export function rejectionReason(score: number, flagged: readonly string[], c: Pick<CommissioningProfile, 'reviewAt'>): string {
+  if (flagged.length) return `Rejected by the channel's commissioning: ${flagged.length === 1 ? 'a hard failure applies' : `${flagged.length} hard failures apply`} — ${flagged.join('; ')}`.slice(0, 1000);
+  return `Rejected by the channel's commissioning: it scored ${score.toFixed(2)}, under the review bar of ${c.reviewAt}`;
+}
+
 export interface IdeasDeps {
   db: Database;
   providers: Pick<ProviderSet, 'ai'>;
@@ -66,9 +123,16 @@ export interface IdeasDeps {
   onStarted?: (projectId: string) => void;
 }
 
-export function ideasSystemPrompt(): string {
+/**
+ * The Ideas agent's instructions for a channel: framed by its profile's identity, scored on its commissioning
+ * criteria, told its hard failures. The default profile's: word for word what they were before profiles.
+ */
+export function ideasSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial'> = HISTORY_ECONOMICS_PROFILE): string {
+  const c = profile.editorial.commissioning;
+  const framing = channelFramingBlock(profile);
+  const hard = c.hardFailures;
   return `You are the Ideas agent of one YouTube channel: you pitch the channel's next long videos to its owner, who approves or denies each one.
-
+${framing ? `\n${framing}\n` : ''}
 WHAT MAKES A GOOD IDEA FOR THIS CHANNEL
 - A real story with people who want something, a decision, a turn and a consequence: not a topic ("the history of X") but a story ("how one bad bet on X ruined a city").
 - A hook a viewer feels in the first fifteen seconds: an absurd price, a paradox, a disaster, a question nobody asks.
@@ -82,13 +146,14 @@ LEARN FROM THE OWNER
 - Ideas they approved show what they like: pitch more like those, never the same subject.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare)
-- interest: would this channel's audience click the title and thumbnail, and stay?
-- evidence: is it documented well enough to tell at this length without guessing?
-- fit: does it fit the niche, the script style and the rules?
-- novelty: is it fresh against the channel's history and the obvious takes?
-Flag risks: SENSITIVE_TOPIC, THIN_SOURCES, REAL_PEOPLE (real people who are portrayed), CONTESTED_HISTORY, OVERDONE.
+${c.criteria.map(criterionLine).join('\n')}
+Flag risks: SENSITIVE_TOPIC, THIN_SOURCES, REAL_PEOPLE (real people who are portrayed), CONTESTED_HISTORY, OVERDONE.${
+    hard.length
+      ? `\n\nHARD FAILURES (an idea any of these applies to is rejected whatever it scores: be strict, and list in hardFailures the number of each that applies, none: an empty list)\n${hard.map((h, i) => `${i + 1}. ${h}`).join('\n')}`
+      : ''
+  }
 
-For each idea: a title as it would appear on YouTube (curious and specific, never a lie or a bait it cannot pay off), the hook (the first seconds), the premise (what the video tells, a paragraph), the angle (what makes it this channel's), why now (optional), the thumbnail in words, evidence notes, risks and scores.`;
+For each idea: a title as it would appear on YouTube (curious and specific, never a lie or a bait it cannot pay off), the hook (the first seconds), the premise (what the video tells, a paragraph), the angle (what makes it this channel's), why now (optional), the thumbnail in words, evidence notes, risks and scores${hard.length ? ' (one per criterion, by its key), and hardFailures' : ''}.`;
 }
 
 export interface IdeasPromptInput {
@@ -105,6 +170,7 @@ export function ideasPrompt(a: IdeasPromptInput): string {
   const denied = a.history.filter((h) => h.status === 'DENIED');
   const liked = a.history.filter((h) => h.status === 'APPROVED' || h.status === 'STARTED');
   const open = a.history.filter((h) => h.status === 'PITCHED');
+  const rejected = a.history.filter((h) => h.status === 'REJECTED');
   return [
     `CHANNEL: ${a.channel.name}${a.channel.niche ? ` — ${a.channel.niche}` : ''}`,
     `SCRIPT STYLE: ${a.style.label}: ${a.style.summary}`,
@@ -115,6 +181,7 @@ export function ideasPrompt(a: IdeasPromptInput): string {
     `IDEAS THE OWNER DENIED (never pitch again; learn from the reasons):\n${denied.length ? denied.map((h) => `- ${h.title}${h.reason ? ` — reason: ${h.reason}` : ''}`).join('\n') : '- none yet'}`,
     `IDEAS THE OWNER APPROVED (pitch more like these, never the same subject):\n${liked.length ? liked.map((h) => `- ${h.title}${h.reason ? ` — note: ${h.reason}` : ''}`).join('\n') : '- none yet'}`,
     open.length ? `IDEAS ALREADY WAITING FOR THE OWNER (do not repeat):\n${open.map((h) => `- ${h.title}`).join('\n')}` : null,
+    rejected.length ? `IDEAS THE CHANNEL'S COMMISSIONING REJECTED (never pitch again; learn from the reasons):\n${rejected.map((h) => `- ${h.title}${h.reason ? ` — ${h.reason}` : ''}`).join('\n')}` : null,
     '',
     `Pitch ${a.count} new ideas.`,
   ]
@@ -152,9 +219,13 @@ export function repeats(title: string, known: readonly string[]): string | null 
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
+const StoredScores = z.record(z.string(), z.number());
+const StoredHardFailures = z.array(z.string());
+
 export function toIdeaView(row: ChannelIdea & { channel: { id: string; slug: string; name: string } }): IdeaView {
-  const scores = IdeaScores.safeParse(row.scores);
+  const scores = StoredScores.safeParse(row.scores);
   const risks = z.array(IdeaRisk).safeParse(row.risks);
+  const hardFailures = StoredHardFailures.safeParse(row.hardFailures);
   return {
     id: row.id,
     channel: { id: row.channel.id, slug: row.channel.slug, name: row.channel.name },
@@ -170,6 +241,8 @@ export function toIdeaView(row: ChannelIdea & { channel: { id: string; slug: str
     risks: risks.success ? risks.data : [],
     scores: scores.success ? scores.data : { interest: 0, evidence: 0, fit: 0, novelty: 0 },
     score: row.score,
+    band: (IDEA_BANDS as readonly string[]).includes(row.band ?? '') ? (row.band as IdeaBand) : null,
+    hardFailures: hardFailures.success ? hardFailures.data : [],
     targetMinutesMin: row.targetMinutesMin,
     targetMinutesMax: row.targetMinutesMax,
     decidedBy: row.decidedBy,
@@ -188,6 +261,7 @@ export function toBatchView(row: IdeaBatch): IdeaBatchView {
     requested: row.requested,
     pitched: row.pitched,
     duplicates: row.duplicates,
+    rejected: row.rejected,
     requestedBy: row.requestedBy,
     error: row.error,
     createdAt: row.createdAt.toISOString(),
@@ -241,6 +315,8 @@ export class IdeasService {
       const rules = (config.guide?.content.rules ?? []).filter((r) => r.area === 'writing' || r.area === 'other').map((r) => r.text);
       const history = await db.channelIdea.findMany({ where: { channelId }, orderBy: { createdAt: 'desc' }, take: 200, select: { title: true, status: true, reason: true } });
       const made = (await db.project.findMany({ where: { channelId }, orderBy: { createdAt: 'desc' }, take: 200, select: { title: true } })).map((p) => p.title);
+      const commissioning = config.profile.editorial.commissioning;
+      const schema = ideasOutputFor(commissioning);
       const content = ideasPrompt({ channel: { name: channel.name, niche: channel.niche }, style: { label: style.label, summary: style.summary }, minutes: { min: channel.targetMinutesMin, max: channel.targetMinutesMax }, rules, count, history, made });
       let callId: string | null = null;
       const call = libraryCaller(db, providers as ProviderSet, {});
@@ -250,9 +326,9 @@ export class IdeasService {
         () =>
           providers.ai.generateObject({
             task: IDEAS_TASK,
-            schema: IdeasOutput,
+            schema,
             schemaName: 'ChannelIdeas',
-            system: ideasSystemPrompt(),
+            system: ideasSystemPrompt(config.profile),
             messages: [{ role: 'user', content }],
             effort: 'medium',
             maxTokens: IDEAS_MAX_TOKENS,
@@ -262,7 +338,7 @@ export class IdeasService {
       );
       const known = [...made, ...history.map((h) => h.title)];
       let duplicates = 0;
-      const fresh: IdeasOutput['ideas'] = [];
+      const fresh: CommissionedIdea[] = [];
       for (const idea of r.object.ideas) {
         if (repeats(idea.title, [...known, ...fresh.map((f) => f.title)])) {
           duplicates++;
@@ -270,8 +346,14 @@ export class IdeasService {
         }
         fresh.push(idea);
       }
+      let rejected = 0;
       await db.$transaction(async (tx) => {
         for (const idea of fresh.slice(0, count)) {
+          // Weighed in code; a flagged hard failure (by its number) or a score under the review bar rejects it.
+          const score = commissionScore(idea.scores, commissioning.criteria);
+          const flagged = [...new Set(idea.hardFailures ?? [])].map((n) => commissioning.hardFailures[n - 1]).filter((h): h is string => !!h);
+          const band = commissionBand(score, flagged, commissioning);
+          if (band === 'REJECT') rejected++;
           await tx.channelIdea.create({
             data: {
               channelId,
@@ -285,15 +367,19 @@ export class IdeasService {
               evidenceNotes: idea.evidenceNotes,
               risks: idea.risks as unknown as Prisma.InputJsonValue,
               scores: idea.scores as unknown as Prisma.InputJsonValue,
-              score: ideaScore(idea.scores),
+              score,
+              band,
+              hardFailures: flagged,
               targetMinutesMin: channel.targetMinutesMin,
               targetMinutesMax: channel.targetMinutesMax,
+              ...(band === 'REJECT' ? { status: 'REJECTED' as const, reason: rejectionReason(score, flagged, commissioning), decidedBy: COMMISSIONING_ACTOR, decidedAt: new Date() } : {}),
             },
           });
         }
-        await tx.ideaBatch.update({ where: { id: batchId }, data: { status: 'SUCCEEDED', pitched: Math.min(fresh.length, count), duplicates, providerCallId: callId, finishedAt: new Date() } });
+        const pitched = Math.min(fresh.length, count) - rejected;
+        await tx.ideaBatch.update({ where: { id: batchId }, data: { status: 'SUCCEEDED', pitched, duplicates, rejected, providerCallId: callId, finishedAt: new Date() } });
       });
-      this.logger.info({ channel: channel.slug, batchId, pitched: Math.min(fresh.length, count), duplicates }, 'ideas pitched');
+      this.logger.info({ channel: channel.slug, batchId, pitched: Math.min(fresh.length, count) - rejected, duplicates, rejected }, 'ideas pitched');
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       await db.ideaBatch.update({ where: { id: batchId }, data: { status: 'FAILED', error: message.slice(0, 2000), finishedAt: new Date() } }).catch(() => undefined);

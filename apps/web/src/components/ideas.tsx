@@ -19,7 +19,17 @@ const STATUS_TONE: Record<IdeaView['status'], string> = {
   STARTED: 'bg-emerald-100 text-emerald-800',
   DENIED: 'bg-stone-200 text-stone-700',
   EXPIRED: 'bg-stone-100 text-stone-500',
+  REJECTED: 'bg-red-100 text-red-800',
 };
+const BAND_TONE: Record<NonNullable<IdeaView['band']>, string> = { STRONG: 'bg-emerald-100 text-emerald-800', REVIEW: 'bg-amber-50 text-amber-900', REJECT: 'bg-red-100 text-red-800' };
+const BAND_WORDS: Record<NonNullable<IdeaView['band']>, string> = { STRONG: 'strong candidate', REVIEW: 'worth a review', REJECT: 'rejected' };
+
+/** An idea's scores in words ("Interest 7 · evidence 7 · …"), in the order its channel's criteria were scored. */
+export function scoresText(scores: Readonly<Record<string, number>>): string {
+  return Object.entries(scores)
+    .map(([k, v], n) => `${n === 0 ? k.charAt(0).toUpperCase() + k.slice(1) : k} ${v}`)
+    .join(' · ');
+}
 
 /** Invalidate everything an idea decision changes (the inbox, the idea lists, the projects). */
 export function useIdeaRefresh() {
@@ -44,9 +54,10 @@ export function IdeaCard({ idea: i, showChannel = false }: { idea: IdeaView; sho
           <h3 className="font-semibold break-words text-stone-900">{i.title}</h3>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className={`${pill} bg-stone-900 text-white`} title="Weighted: interest 35%, evidence 25%, fit 25%, novelty 15%">
+          <span className={`${pill} bg-stone-900 text-white`} title="Weighted by the channel's commissioning criteria">
             {i.score.toFixed(1)}/10
           </span>
+          {i.band && i.status === 'PITCHED' && <span className={`${pill} ${BAND_TONE[i.band]}`} data-idea-band={i.band}>{BAND_WORDS[i.band]}</span>}
           <span className={`${pill} ${STATUS_TONE[i.status]}`}>{i.status === 'STARTED' ? 'in production' : i.status.toLowerCase()}</span>
         </div>
       </div>
@@ -75,8 +86,17 @@ export function IdeaCard({ idea: i, showChannel = false }: { idea: IdeaView; sho
         </div>
       </dl>
       <p className="mt-2 text-xs text-stone-500">
-        Interest {s.interest} · evidence {s.evidence} · fit {s.fit} · novelty {s.novelty} · {i.targetMinutesMin}–{i.targetMinutesMax} min
+        {scoresText(s)} · {i.targetMinutesMin}–{i.targetMinutesMax} min
       </p>
+      {i.hardFailures.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-xs text-red-800" data-idea-hard-failures>
+          {i.hardFailures.map((h) => (
+            <li key={h} className="break-words">
+              Hard failure: {h}
+            </li>
+          ))}
+        </ul>
+      )}
       {i.risks.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-1.5">
           {i.risks.map((r) => (

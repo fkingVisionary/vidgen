@@ -12,6 +12,12 @@ import { judgeTask } from './prompts.ts';
  * that gate (consumed in order). Never a paid call.
  */
 
+/** The commissioning criterion keys an Ideas system prompt lists under SCORE HONESTLY. */
+export function criterionKeysIn(system: string): string[] {
+  const block = system.split('SCORE HONESTLY')[1]?.split('\nFlag risks:')[0] ?? '';
+  return [...block.matchAll(/^- ([a-z0-9][a-z0-9-]*): /gm)].map((m) => m[1]!);
+}
+
 /** The criterion ids a Judge prompt lists. */
 export const criteriaIn = (prompt: string) => [...prompt.matchAll(/^- ([a-z0-9][a-z0-9-]*) \(weight /gm)].map((m) => m[1]!);
 
@@ -38,10 +44,15 @@ export class FakeStudioAI extends FakeStoryboardAI {
   /** Make the next Judge call fail (the model could not answer). */
   judgeDown = false;
 
-  /** The Ideas agent's answers, one per batch (the default pitches three distinct ideas). */
-  ideaBatches: { title: string; scores?: Partial<{ interest: number; evidence: number; fit: number; novelty: number }> }[][] = [];
+  /**
+   * The Ideas agent's answers, one per batch (the default pitches three distinct ideas). Scores are per criterion
+   * key of the channel's commissioning (the default's: interest, evidence, fit, novelty); hardFailures by number.
+   */
+  ideaBatches: { title: string; scores?: Partial<Record<string, number>>; hardFailures?: number[] }[][] = [];
   /** Ideas prompts in call order. */
   ideasPrompts: string[] = [];
+  /** The Ideas agent's instructions (system prompts), in call order. */
+  ideasSystems: string[] = [];
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (req.task === IDEAS_TASK) {
@@ -49,6 +60,13 @@ export class FakeStudioAI extends FakeStoryboardAI {
       this.ideasPrompts.push(user);
       this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
       const titles = this.ideaBatches.shift() ?? [{ title: 'The Mississippi Bubble' }, { title: 'The Great Stink of London' }, { title: 'When Holland Banned Coffee' }];
+      // The criteria and hard failures the agent was told (its system prompt): the default four score as they always did.
+      const system = req.system ?? '';
+      this.ideasSystems.push(system);
+      const keys = criterionKeysIn(system);
+      const defaults = keys.length === 4 && ['interest', 'evidence', 'fit', 'novelty'].every((k) => keys.includes(k));
+      const hard = system.includes('\nHARD FAILURES (');
+      const scoresOf = (i: number) => (defaults || !keys.length ? { interest: 7 + (i % 2), evidence: 7, fit: 8, novelty: 6 } : Object.fromEntries(keys.map((k, n) => [k, n === 0 ? 7 + (i % 2) : 7])));
       const ideas = titles.map((t, i) => ({
         title: t.title,
         hook: `A hook for ${t.title} that a viewer feels at once.`,
@@ -58,7 +76,8 @@ export class FakeStudioAI extends FakeStoryboardAI {
         thumbnail: 'A worried merchant and a pile of coins',
         evidenceNotes: 'Well documented in the period records and by modern historians.',
         risks: [],
-        scores: { interest: 7 + (i % 2), evidence: 7, fit: 8, novelty: 6, ...t.scores },
+        scores: { ...scoresOf(i), ...t.scores },
+        ...(hard ? { hardFailures: t.hardFailures ?? [] } : {}),
       }));
       return { object: req.schema.parse({ ideas }), meta: { provider: 'fake-ai', model: 'fake-ideas', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 1500 }] } };
     }
