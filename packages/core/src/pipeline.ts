@@ -4,6 +4,7 @@ import {
   type ApprovalDecision,
   type ApprovalGate,
   type JobType,
+  type ProjectKind,
   type ProjectStatus,
   type Stage,
   type StageState,
@@ -166,6 +167,36 @@ export const STATUS_DEFINITIONS: Record<ProjectStatus, StatusDefinition> = {
 };
 
 /**
+ * An anthology episode's frame project (kind EPISODE_FRAME) hosts the episode's own jobs and its connective script,
+ * which it narrates. It moves only through FRAME_STATUSES: IDEA → SCRIPT_DRAFT → SCRIPT_REVIEW → SCRIPT_APPROVED →
+ * VOICE_GENERATING → VOICE_REVIEW → VOICE_COMPLETE, where it stops (its pictures are the episode's own jobs), and
+ * FAILED. Its IDEA starts the script (FRAME_NEXT; ProjectService.generateFrameScript), never research, and it is never
+ * rewound into research or story. Between those statuses it follows the table above, and it runs only FRAME_JOBS. A
+ * film, and an episode's story (EPISODE_STORY), follow the table as it is.
+ */
+export const FRAME_STATUSES: readonly ProjectStatus[] = ['IDEA', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE', 'FAILED'];
+export const FRAME_NEXT: Readonly<Partial<Record<ProjectStatus, ProjectStatus>>> = { IDEA: 'SCRIPT_DRAFT' };
+/** The jobs a frame project runs (docs/design/ANTHOLOGY_EPISODES.md §1.4): its script, its narration, and the episode's own jobs. */
+export const FRAME_JOBS: readonly JobType[] = ['SCRIPT', 'VOICE', 'EPISODE_PITCH', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA'];
+
+/** Whether a project of the context's kind may be in `status`: a frame only in FRAME_STATUSES, any other project anywhere. */
+function kindAllows(status: ProjectStatus, ctx: TransitionContext): boolean {
+  return ctx.projectKind !== 'EPISODE_FRAME' || FRAME_STATUSES.includes(status);
+}
+
+/** The status a milestone STARTs into: the table's `next`, unless the project is a frame that starts elsewhere or stops. */
+function nextOf(status: ProjectStatus, ctx: TransitionContext): ProjectStatus | undefined {
+  const next = (ctx.projectKind === 'EPISODE_FRAME' ? FRAME_NEXT[status] : undefined) ?? STATUS_DEFINITIONS[status].next;
+  return next && kindAllows(next, ctx) ? next : undefined;
+}
+
+/** Why a project of the context's kind never runs a job of `type`, or null: a frame runs only FRAME_JOBS. */
+export function frameJobRefusal(type: JobType, ctx: TransitionContext = {}): string | null {
+  if (ctx.projectKind !== 'EPISODE_FRAME' || FRAME_JOBS.includes(type)) return null;
+  return `${type} does not run on an episode's frame project: it runs only its script (SCRIPT), its narration (VOICE) and the episode's own jobs`;
+}
+
+/**
  * Side jobs: auxiliary work that may run while the project is in one of the
  * listed statuses without belonging to any phase. They never start, complete
  * or fail a phase — the project's status is the same whether they succeed or
@@ -221,10 +252,11 @@ export function jobPhase(type: JobType): ProjectStatus {
   return phase;
 }
 
-/** The next status on the happy path (start → jobs complete → approve), or null at the end. */
-export function forwardStatus(status: ProjectStatus): ProjectStatus | null {
+/** The next status on the happy path (start → jobs complete → approve), or null at the end (a frame's: VOICE_COMPLETE). */
+export function forwardStatus(status: ProjectStatus, ctx: TransitionContext = {}): ProjectStatus | null {
   const def = STATUS_DEFINITIONS[status];
-  return def.next ?? def.onJobsComplete ?? def.gate?.onApprove ?? null;
+  const forward = nextOf(status, ctx) ?? def.onJobsComplete ?? def.gate?.onApprove ?? null;
+  return forward && kindAllows(forward, ctx) ? forward : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +277,11 @@ export type TransitionKind = (typeof TRANSITION_KINDS)[number];
 export interface TransitionContext {
   /** For FAILED projects: the status the project was in when it failed. */
   failedFrom?: ProjectStatus | null;
+  /**
+   * What the project is. Only an episode's frame project (EPISODE_FRAME) moves differently (FRAME_STATUSES,
+   * FRAME_NEXT, FRAME_JOBS); absent, a FILM and an EPISODE_STORY follow the film table.
+   */
+  projectKind?: ProjectKind;
 }
 
 /**
@@ -257,6 +294,8 @@ export function getTransitionKind(
   ctx: TransitionContext = {},
 ): TransitionKind | null {
   if (from === to) return null;
+  // An episode's frame never moves out of its own statuses.
+  if (!kindAllows(to, ctx)) return null;
 
   if (from === 'FAILED') {
     const failedFrom = ctx.failedFrom;
@@ -270,7 +309,7 @@ export function getTransitionKind(
   if (def.terminal) return null;
 
   if (to === 'FAILED') return def.jobs.length > 0 ? 'FAIL' : null;
-  if (def.next === to) return 'START';
+  if (nextOf(from, ctx) === to) return 'START';
   if (def.onJobsComplete === to) return 'COMPLETE';
   if (def.gate?.onApprove === to) return 'APPROVE';
   if (def.gate?.onReject === to) return 'REJECT';
@@ -321,9 +360,17 @@ export type EnqueueResolution =
   | { ok: true; /** Status to START into before enqueueing, if the job belongs to the next phase. */ enterStatus: ProjectStatus | null }
   | { ok: false; reason: string };
 
-/** Can a job of `type` be enqueued while the project is in `status`? */
-export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueResolution {
-  // TODO(A2): take the project kind, so an episode's jobs are allowed on its frame project only (the jobs route refuses them meanwhile).
+/**
+ * Can a job of `type` be enqueued while the project is in `status`? `ctx.projectKind`: a frame project runs only
+ * FRAME_JOBS, and its IDEA starts its script (FRAME_NEXT).
+ */
+export function resolveEnqueue(status: ProjectStatus, type: JobType, ctx: TransitionContext = {}): EnqueueResolution {
+  const notOnFrame = frameJobRefusal(type, ctx);
+  if (notOnFrame) return { ok: false, reason: notOnFrame };
+  // An artifact side job is allowed by its artifact, whatever the status. An episode's jobs run on its frame project,
+  // where its Director starts them. No other kind refuses them here, so the film table stays as it was: the generic
+  // jobs route (POST /api/projects/:id/jobs) refuses to start one on any project, but POST /api/jobs/:id/retry re-runs
+  // an existing job of any type, these included.
   if (ARTIFACT_SIDE_JOBS.includes(type)) return { ok: true, enterStatus: null };
   if (status === 'FAILED') {
     return { ok: false, reason: 'Project has FAILED: retry the failed job or rewind the project first' };
@@ -334,12 +381,14 @@ export function resolveEnqueue(status: ProjectStatus, type: JobType): EnqueueRes
   }
   const def = STATUS_DEFINITIONS[status];
   if (def.jobs.includes(type)) return { ok: true, enterStatus: null };
-  if (def.next && STATUS_DEFINITIONS[def.next].jobs.includes(type)) {
-    return { ok: true, enterStatus: def.next };
+  const next = nextOf(status, ctx);
+  if (next && STATUS_DEFINITIONS[next].jobs.includes(type)) {
+    return { ok: true, enterStatus: next };
   }
+  const frameStart = ctx.projectKind === 'EPISODE_FRAME' && FRAME_NEXT[status] ? `An episode's frame project starts with its script (${FRAME_NEXT[status]}): ` : '';
   return {
     ok: false,
-    reason: `${type} jobs run in ${jobPhase(type)}; the project is in ${status}`,
+    reason: `${frameStart}${type} jobs run in ${jobPhase(type)}; the project is in ${status}`,
   };
 }
 
@@ -378,19 +427,22 @@ export interface AvailableActions {
 
 export function getAvailableActions(status: ProjectStatus, ctx: TransitionContext = {}): AvailableActions {
   const def = STATUS_DEFINITIONS[status];
+  const next = nextOf(status, ctx);
+  // A frame is offered only the jobs it runs.
+  const runs = (type: JobType) => frameJobRefusal(type, ctx) === null;
   let runnableJobs: JobType[] = [];
   let startsPhase: ProjectStatus | null = null;
   if (status !== 'FAILED') {
     if (def.jobs.length > 0) {
-      runnableJobs = [...def.jobs];
-    } else if (def.next) {
-      runnableJobs = [...STATUS_DEFINITIONS[def.next].jobs];
-      startsPhase = def.next;
+      runnableJobs = def.jobs.filter(runs);
+    } else if (next) {
+      runnableJobs = STATUS_DEFINITIONS[next].jobs.filter(runs);
+      startsPhase = next;
     }
   }
   const rewindTargets = PROJECT_STATUSES.filter(
     (to) => getTransitionKind(status, to, ctx) === 'REWIND',
   );
-  const sideJobs = JOB_TYPES.filter((t) => SIDE_JOBS[t]?.includes(status) ?? false);
+  const sideJobs = JOB_TYPES.filter((t) => (SIDE_JOBS[t]?.includes(status) ?? false) && runs(t));
   return { runnableJobs, sideJobs, startsPhase, gate: def.gate ?? null, rewindTargets };
 }
