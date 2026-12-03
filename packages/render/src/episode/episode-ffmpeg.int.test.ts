@@ -138,12 +138,14 @@ interface Assembly {
   audio: string;
   master: string;
   mastered: Awaited<ReturnType<typeof masterLoudness>>;
+  /** What ffmpeg warned about while joining the pictures and the sounds. */
+  warnings: string[];
 }
 
-/** §8.2–§8.3 on the clips into `work`: normalise, join, master, mux. */
-const assemble = async (work: string): Promise<Assembly> => {
+/** §8.2–§8.3 on the clip files into `work`: normalise, join, master, mux. */
+const assembleFiles = async (files: { path: string; name: string }[], work: string): Promise<Assembly> => {
   const segments: NormalisedSegment[] = [];
-  for (const c of CLIPS) segments.push(await normaliseSegment(join(dir, `${c.name}.mp4`), work, { name: c.name, target: SMALL }));
+  for (const f of files) segments.push(await normaliseSegment(f.path, work, { name: f.name, target: SMALL }));
   const video = await concatFiles(
     segments.map((s) => ({ path: s.ts, durationSec: s.frames / SMALL.fps })),
     join(work, 'video.txt'),
@@ -154,10 +156,11 @@ const assemble = async (work: string): Promise<Assembly> => {
     join(work, 'audio.txt'),
     join(work, 'audio.wav'),
   );
-  const mastered = await masterLoudness(audio, join(work, 'master.m4a'));
-  const master = await muxMaster(video, mastered.out, join(work, 'master.mp4'));
-  return { segments, video, audio, master, mastered };
+  const mastered = await masterLoudness(audio.out, join(work, 'master.m4a'));
+  const master = await muxMaster(video.out, mastered.out, join(work, 'master.mp4'));
+  return { segments, video: video.out, audio: audio.out, master, mastered, warnings: [...video.warnings, ...audio.warnings] };
 };
+const assemble = (work: string) => assembleFiles(CLIPS.map((c) => ({ path: join(dir, `${c.name}.mp4`), name: c.name })), work);
 
 let first: Assembly;
 const timeline = () => segmentTimeline(CLIPS.map((c, i) => ({ segmentKey: c.segmentKey, role: c.role, frames: first.segments[i]!.frames })));
@@ -196,12 +199,50 @@ describe('episode assembly on ffmpeg', () => {
   });
 
   it('joins files named by relative paths, whatever directory the list is written to', async () => {
-    const out = await concatFiles(
+    const { out } = await concatFiles(
       first.segments.map((s) => ({ path: relative(process.cwd(), s.wav) })),
       join(dir, 'lists', 'deep', 'audio.txt'),
       join(dir, 'relative-audio.wav'),
     );
     expect(await wavSamples(out)).toBe(301 * 1600);
+  });
+
+  it('joins with no warning from ffmpeg (no timestamp patched at a join)', () => {
+    expect(first.warnings).toEqual([]);
+  });
+
+  it('keeps every part in step across the joins of §7.7 fades: each flash and its beep land on the same master frame', { timeout: 60_000 }, async () => {
+    // A connective part (6-frame fade in, 8-frame dip to black), a story (400 ms fades) and another connective part,
+    // each with a white flash and a beep at one moment inside it, over a quiet bed.
+    const parts = [
+      { name: 'intro', frames: 75, flash: 30, fades: 'fade=t=in:s=0:n=6,fade=t=out:s=67:n=8' },
+      { name: 'story', frames: 120, flash: 60, fades: 'fade=t=in:st=0:d=0.4,fade=t=out:st=3.6:d=0.4' },
+      { name: 'outro', frames: 75, flash: 45, fades: 'fade=t=in:s=0:n=6,fade=t=out:s=67:n=8' },
+    ];
+    const work = join(dir, 'work-fades');
+    await mkdir(work, { recursive: true });
+    const files = parts.map((p) => {
+      const path = join(work, `${p.name}.mp4`);
+      execFileSync(ffmpeg, [
+        '-v', 'error', '-y',
+        '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=30:duration=${(p.frames / 30).toFixed(4)},${flashAt([p.flash])},${p.fades}`,
+        '-f', 'lavfi', '-i', `aevalsrc='0.02*sin(2*PI*300*t)+${beepAt([p.flash / 30])}':s=48000:c=stereo:d=${(p.frames / 30).toFixed(4)}`,
+        '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', path,
+      ]);
+      return { path, name: p.name };
+    });
+    const a = await assembleFiles(files, work);
+    expect(a.warnings).toEqual([]);
+    expect(a.segments.map((s) => [s.video, s.frames])).toEqual([['copy', 75], ['copy', 120], ['copy', 75]]);
+    // Master frames 30, 75 + 60 and 195 + 45; the beeps on the same frames (to within one), in the joined WAV and in
+    // the encoded master.
+    const expected = [30, 135, 240];
+    expect(flashFrames(a.master)).toEqual(expected);
+    for (const file of [a.audio, a.master]) {
+      const beeps = beepSamples(file);
+      expect(beeps).toHaveLength(3);
+      beeps.forEach((b, i) => expect(Math.abs(b - expected[i]! * 1600)).toBeLessThanOrEqual(1600));
+    }
   });
 
   it('masters the joined sound to −14 LUFS within 0.3 LU, under the true-peak ceiling, and muxes the target stream', async () => {

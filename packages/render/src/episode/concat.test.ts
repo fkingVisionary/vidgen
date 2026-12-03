@@ -47,8 +47,8 @@ describe('concat lists', () => {
     expect(() => concatList([{ path: '/work/a\nfile b.wav' }])).toThrow(/line break/);
   });
 
-  it('joins by stream copy, absolute paths allowed, written bit-exact', () => {
-    expect(concatArgs('video.txt', 'video.ts')).toEqual(['-hide_banner', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'video.txt', '-c', 'copy', '-fflags', '+bitexact', 'video.ts']);
+  it('joins by stream copy, absolute paths allowed, written bit-exact, its warnings printed', () => {
+    expect(concatArgs('video.txt', 'video.ts')).toEqual(['-hide_banner', '-nostats', '-v', 'warning', '-y', '-f', 'concat', '-safe', '0', '-i', 'video.txt', '-c', 'copy', '-fflags', '+bitexact', 'video.ts']);
   });
 });
 

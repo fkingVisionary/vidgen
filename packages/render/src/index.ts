@@ -76,6 +76,7 @@ export {
   nextMasterGain,
   nextMasterPass,
   type ConcatEntry,
+  type ConcatResult,
   type MasterLoudnessOptions,
   type MasterLoudnessResult,
   type MasterPass,

@@ -53,8 +53,13 @@ export const concatList = (entries: readonly ConcatEntry[]): string =>
     '',
   ].join('\n');
 
-/** Join the files of a concat script by stream copy (the output's format follows its extension: .ts, .wav). */
-export const concatArgs = (list: string, out: string) => ['-hide_banner', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-fflags', '+bitexact', out];
+/**
+ * Join the files of a concat script by stream copy (the output's format
+ * follows its extension: .ts, .wav). Warnings are printed: a join whose
+ * timestamps ffmpeg had to patch (non-monotonic DTS, when two segments'
+ * B-frame delays differ) says so.
+ */
+export const concatArgs = (list: string, out: string) => ['-hide_banner', '-nostats', '-v', 'warning', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-fflags', '+bitexact', out];
 
 /** The joined sound at a linear gain through the true-peak limiter (the mix's chain) at the ceiling `truePeak` (dBTP), encoded AAC 192k 48 kHz stereo. */
 export const masterAudioArgs = (o: { input: string; gainDb: number; truePeak: number; out: string }) => {
@@ -96,14 +101,20 @@ export const masterMuxArgs = (video: string, audio: string, out: string) => {
 
 // ── Runners ──────────────────────────────────────────────────────────────────
 
+export interface ConcatResult {
+  out: string;
+  /** ffmpeg's warnings, a line each: empty for a clean join. */
+  warnings: string[];
+}
+
 /** Writes the concat script to `list` and joins the files into `out`. */
-export const concatFiles = async (entries: readonly ConcatEntry[], list: string, out: string, signal?: AbortSignal): Promise<string> => {
+export const concatFiles = async (entries: readonly ConcatEntry[], list: string, out: string, signal?: AbortSignal): Promise<ConcatResult> => {
   if (!entries.length) throw new Error('Nothing to concatenate');
   await mkdir(dirname(resolve(list)), { recursive: true });
   await mkdir(dirname(resolve(out)), { recursive: true });
   await writeFile(list, concatList(entries));
-  await run(ffmpegBin(), concatArgs(list, out), signal);
-  return out;
+  const { stderr } = await run(ffmpegBin(), concatArgs(list, out), signal);
+  return { out, warnings: stderr.split('\n').map((l) => l.trim()).filter(Boolean) };
 };
 
 export interface MasterLoudnessOptions {
