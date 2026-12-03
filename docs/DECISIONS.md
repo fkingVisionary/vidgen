@@ -63,9 +63,9 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
     (`schema.prisma:2417-2450`; `modules/animation/src/channel/service.ts:100-108`).
   - Five places each read the newest guide on their own, so a guide edit
     changes work in progress. One resolver ends that.
-  - The resolver needs its own package. Story, research, script, voice and
-    storyboard are dependencies of `@docengine/animation`
-    (`modules/animation/package.json:17-29`), so they cannot import from it.
+  - The resolver needs its own package. Story, voice and storyboard are
+    dependencies of `@docengine/animation`, and script is a dev dependency
+    (`modules/animation/package.json:16-30`), so they cannot import from it.
   - One JSON column keeps the migration additive.
 - **Alternatives considered:**
   - A table per profile section (more joins, more versions to pin).
@@ -170,7 +170,7 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 - **Alternatives considered:**
   - Image-model generation with reference images (drift).
   - Raster sprite sheets per pose (no lip-flap).
-  - A 3D rig (cost; ruled out by §18).
+  - A 3D rig (cost and complexity; against §18's priorities).
 - **Consequences:**
   - The cast library must be able to import characters, not only generate
     them (gap `canonical-mascot-import`).

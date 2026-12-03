@@ -45,11 +45,12 @@ retrieved.**
   tests pass 1786/1786 (112 files) and integration tests 276/276 (38 files,
   local Postgres 16, about 350 s). The dashboard builds, with one chunk-size
   warning. There is no CI and no lint.
-- This commit adds IMPLEMENTATION_PLAN, DECISIONS, KNOWN_ISSUES and
+- Commit `66ef827` adds IMPLEMENTATION_PLAN, DECISIONS, KNOWN_ISSUES and
   PRODUCTION_READINESS, refreshes STATUS, and fixes README's doc links and
   its MOCK lines. That closes these gaps: `status-md-stale`,
-  `missing-implementation-plan-md`, `missing-decisions-md`,
-  `missing-known-issues-md` and `missing-production-readiness-md`.
+  `status-docs-stale`, `missing-implementation-plan-md`,
+  `missing-decisions-md`, `missing-known-issues-md` and
+  `missing-production-readiness-md`.
 - `architecture-md-stale`: an ARCHITECTURE.md update is IN PROGRESS on
   another branch.
 - The other doc errors (`stale-docs`, `docs-overclaim`, `visual-doc-drift`,
