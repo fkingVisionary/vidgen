@@ -8,8 +8,10 @@ import { describe, expect, it } from 'vitest';
  * Regression test for the canonical Say What? vector set: every SVG in brand/say-what/mascot and
  * brand/say-what/logo. It checks that each file is well-formed SVG 1.1, paints with the palette tokens
  * only, carries its required layer ids, and keeps the shared head geometry the specs require
- * (brand/say-what/mascot/SPEC.md §7, §9, §12, §13; brand/say-what/logo/SPEC_BRAND.md §2, §6). A small
- * render of each file is compared with its stored fingerprint in brand/say-what/fingerprints/.
+ * (brand/say-what/mascot/SPEC.md §7, §9, §12, §13; brand/say-what/logo/SPEC_BRAND.md §2, §6). The talking
+ * mouths in mascot/mouths keep each expression's approved mouth as one of their states
+ * (mascot/mouths/README.md). A small render of each file is compared with its stored fingerprint in
+ * brand/say-what/fingerprints/.
  *
  * After an intended change to the art, regenerate the fingerprints and commit them with the change:
  *   UPDATE_BRAND_FINGERPRINTS=1 pnpm exec vitest run --project unit modules/animation/src/brand/say-what-brand.test.ts
@@ -313,6 +315,71 @@ describe('Say What? brand SVGs: shared head geometry', () => {
       expect(Math.abs(x0 + x1 - 530)).toBeLessThanOrEqual(5); // (x0 + x1) / 2 px = (x0 + x1) units
     },
   );
+});
+
+// ------------------------------------------------------------------------------------------ talking mouths
+
+/**
+ * The speaking expressions (brand/say-what/mascot/mouths/README.md): the approved file each mouth comes
+ * from and the state that is that approved mouth. Neutral is mouthless and never speaks.
+ */
+const SPEAKING: Record<string, { source: string; approved: string }> = {
+  default: { source: MASTER, approved: 'open' },
+  excited: { source: 'mascot/heads/head_excited.svg', approved: 'open' },
+  shocked: { source: 'mascot/heads/head_shocked.svg', approved: 'open' },
+  thinking: { source: 'mascot/heads/head_thinking.svg', approved: 'closed' },
+  investigating: { source: 'mascot/heads/head_investigating.svg', approved: 'closed' },
+  skeptical: { source: 'mascot/heads/head_skeptical.svg', approved: 'closed' },
+};
+const MOUTH_STATES = ['closed', 'half', 'open'];
+const MOUTHS = FILES.filter((f) => f.startsWith('mascot/mouths/'));
+/** The clipPath elements `markup` references, verbatim from `src`. */
+const clipsUsed = (src: string, markup: string): string[] =>
+  [...markup.matchAll(/url\(#([^)]+)\)/g)].map((m) => new RegExp(`<clipPath id="${m[1] ?? ''}">[\\s\\S]*?</clipPath>`).exec(src)?.[0] ?? `missing ${m[1] ?? ''}`);
+
+describe('Say What? talking mouths (mascot/mouths)', () => {
+  it('has the closed, half and open states of each speaking expression, and none for neutral', () => {
+    expect(MOUTHS).toEqual(Object.keys(SPEAKING).flatMap((e) => MOUTH_STATES.map((s) => `mascot/mouths/${e}_${s}.svg`)).sort());
+  });
+
+  it.each(Object.entries(SPEAKING))('%s: the approved state is the approved mouth, byte for byte', (expr, { source, approved }) => {
+    const src = read(source);
+    const mouth = group(group(src, 'face'), 'mouth');
+    const file = read(`mascot/mouths/${expr}_${approved}.svg`);
+    expect(mouth).not.toBe('');
+    expect(group(file, 'mouth')).toBe(mouth);
+    expect(clipsUsed(file, mouth)).toEqual(clipsUsed(src, mouth));
+  });
+
+  it.each(MOUTHS)('%s is one mouth group in master units, ready for #face', (rel) => {
+    const src = read(rel);
+    const [, expr = '', state = ''] = /([a-z]+)_([a-z]+)\.svg$/.exec(rel) ?? [];
+    expect(/<svg\b[^>]*>/.exec(src)?.[0]).toContain('viewBox="282 317 498 393"'); // the screen's outer box
+    expect(ids(src).filter((id) => id === 'mouth')).toHaveLength(1);
+    const mouth = group(src, 'mouth');
+    expect(src.trimEnd().endsWith(`${mouth}\n</svg>`)).toBe(true);
+    expect(mouth).not.toMatch(/\stransform=/);
+    if (SPEAKING[expr]?.approved === state) return; // the approved ids, checked above
+    const clips = ids(src).filter((id) => id.endsWith('-clip'));
+    if (mouth.includes('clip-path=')) {
+      // A new open mouth: an ink cavity, a red tongue clipped to it, a 12 u rim (SPEC §5).
+      const id = `mouth-${expr}-${state}`;
+      expect(ids(mouth)).toEqual(['mouth', `${id}-cavity`, 'tongue', `${id}-rim`]);
+      expect(clips).toEqual([`${id}-clip`]);
+      expect(mouth).toContain(`<g clip-path="url(#${id}-clip)"><path id="tongue" fill="#E53935"`);
+      expect(mouth).toContain(`<path id="${id}-rim" fill="none" stroke="#0B0B0E" stroke-width="12"`);
+    } else {
+      // A new closed mouth: one 16 u ink line with round caps, like the approved line mouths.
+      expect(ids(mouth)).toEqual(['mouth', 'mouth-line']);
+      expect(mouth.startsWith('<g id="mouth" fill="none" stroke="#0B0B0E" stroke-width="16" stroke-linecap="round">')).toBe(true);
+      expect(clips).toEqual([]);
+    }
+  });
+
+  it('gives every clipPath its own id, so a rig can hold all of an expression\'s clips at once', () => {
+    const clipIds = MOUTHS.flatMap((rel) => ids(read(rel)).filter((id) => id.endsWith('-clip')));
+    expect(clipIds.filter((id, i) => clipIds.indexOf(id) !== i)).toEqual([]);
+  });
 });
 
 // ------------------------------------------------------------------------------------------ render fingerprints
