@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { probeVideo } from '../mix.ts';
@@ -150,6 +150,15 @@ describe('episode assembly on ffmpeg', () => {
     for (const s of first.segments) expect(await wavSamples(s.wav)).toBe(s.frames * 1600);
     expect(await wavSamples(first.audio)).toBe(301 * 1600);
     expect(segmentClock(first.segments.map((s) => s.frames))).toMatchObject({ offsetsMs: [0, 3000, 7000], totalMs: 10_033 });
+  });
+
+  it('joins files named by relative paths, whatever directory the list is written to', async () => {
+    const out = await concatFiles(
+      first.segments.map((s) => ({ path: relative(process.cwd(), s.wav) })),
+      join(dir, 'lists', 'deep', 'audio.txt'),
+      join(dir, 'relative-audio.wav'),
+    );
+    expect(await wavSamples(out)).toBe(301 * 1600);
   });
 
   it('masters the joined sound to −14 LUFS within 0.3 LU, under the true-peak ceiling, and muxes the target stream', async () => {

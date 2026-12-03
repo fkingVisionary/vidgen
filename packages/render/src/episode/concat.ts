@@ -23,13 +23,18 @@ export interface ConcatEntry {
 /** A path quoted for a concat script: single quotes, an embedded quote closed, escaped and reopened. */
 const quote = (path: string) => `'${path.replace(/'/g, "'\\''")}'`;
 
-/** The concat demuxer's script for the files, in order (paths as given: absolute ones need `-safe 0`, which concatArgs passes). */
+/**
+ * The concat demuxer's script for the files, in order. Paths are written
+ * absolute (resolved against the working directory): the demuxer would read
+ * a relative one against the script's own directory. Absolute paths need
+ * `-safe 0`, which concatArgs passes.
+ */
 export const concatList = (entries: readonly ConcatEntry[]): string =>
   [
     'ffconcat version 1.0',
     ...entries.flatMap((e) => {
       if (/[\r\n]/.test(e.path)) throw new Error(`A concat path cannot contain a line break: ${JSON.stringify(e.path)}`);
-      return [`file ${quote(e.path)}`, ...(e.durationSec !== undefined ? [`duration ${e.durationSec.toFixed(6)}`] : [])];
+      return [`file ${quote(resolve(e.path))}`, ...(e.durationSec !== undefined ? [`duration ${e.durationSec.toFixed(6)}`] : [])];
     }),
     '',
   ].join('\n');

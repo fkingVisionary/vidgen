@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { limiterChain, muxArgs, renderMixArgs } from '../mix.ts';
 import { concatArgs, concatList, masterAudioArgs, masterMuxArgs } from './concat.ts';
@@ -20,6 +21,12 @@ describe('concat lists', () => {
         "file '/var/tmp/episodes/c1/j1/2.ts'",
         '',
       ].join('\n'),
+    );
+  });
+
+  it('writes every path absolute: the concat demuxer reads a relative one against the list file, not the working directory', () => {
+    expect(concatList([{ path: 'work/0.ts', durationSec: 1 }, { path: './work/../work/1.ts' }])).toBe(
+      ['ffconcat version 1.0', `file '${resolve('work/0.ts')}'`, 'duration 1.000000', `file '${resolve('work/1.ts')}'`, ''].join('\n'),
     );
   });
 
