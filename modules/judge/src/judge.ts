@@ -1,12 +1,13 @@
-import { JudgeOutput, type AutonomyLevel, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
-import { libraryCaller, projectGuide, type EffectiveGuide } from '@docengine/animation';
+import { JudgeOutput, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type Rubric } from '@docengine/core';
+import { libraryCaller } from '@docengine/animation';
+import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
-import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from './budget.ts';
+import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
-import { BASE_RUBRICS, rubricFor } from './rubrics.ts';
+import { baseRubricFor, rubricFor, type StagePresence } from './rubrics.ts';
 import { finalizeJudgement, precheck } from './verdict.ts';
 
 /**
@@ -16,7 +17,10 @@ import { finalizeJudgement, precheck } from './verdict.ts';
  * revision fixes) without a model call. Otherwise one structured call
  * (generateObject, validated by zod) through the provider_calls ledger,
  * whose answer code turns into the recorded verdict. Every judgement is a
- * new row (append-only) and a line on the project's activity log. A channel
+ * new row (append-only) and a line on the project's activity log. The
+ * rubric follows the project's channel configuration (resolveChannelConfig):
+ * its pinned guide version's rules and script style, and its format (a story
+ * of an anthology is judged as a story, not as a single film). A channel
  * guide that cannot be read is a recorded ESCALATE naming why (the work is
  * never judged as if the channel had no guide); so is a channel that has no
  * guide version at all (createChannel always makes v1, so it is a broken
@@ -36,7 +40,7 @@ export interface JudgeOptions {
   level: AutonomyLevel;
   /** The judgement only advises: the kill switch is off, the channel is at L0, or a person asked. */
   advisory: boolean;
-  /** The per-video budget the Judge's own call is checked against (USD). */
+  /** The platform's per-video budget (STUDIO_MAX_VIDEO_COST_USD) the Judge's own call is checked against (USD): the channel's video cap applies when it is lower. */
   capUsd: number;
   /** The artifact under review, when the caller has just loaded it. */
   artifact?: GateArtifact;
@@ -64,17 +68,25 @@ export class Judge {
     this.logger = deps.logger ?? silentLogger;
   }
 
-  /** The rubric a project's gate is judged with now (its channel's guide included; one that cannot be read is an error). */
+  /** The rubric a project's gate is judged with now (its channel's guide and format included; one that cannot be read is an error). */
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
-    return rubricFor(gate, await projectGuide(this.deps.db, projectId));
+    const channel = await this.channelGuide(projectId);
+    if ('problem' in channel) throw new ConflictError(channel.problem);
+    return rubricFor(gate, channel.guide, channel.format, channel.presence);
   }
 
-  /** The project's channel guide (pinned version; null: the project is in no channel), or why it cannot be read (unreadable, or the channel has none). */
-  private async channelGuide(projectId: string): Promise<{ guide: EffectiveGuide | null } | { problem: string }> {
+  /**
+   * The project's channel guide (its pinned version; null: the project is in no channel), format and stage presence,
+   * or why they cannot be read (unreadable, or the channel has no guide version).
+   */
+  private async channelGuide(projectId: string): Promise<{ guide: ResolvedGuide | null; format: ChannelFormat; production: ChannelProfile['production'] | null; presence: StagePresence } | { problem: string; format: ChannelFormat | null }> {
     try {
-      return { guide: await projectGuide(this.deps.db, projectId) };
+      const config = await resolveChannelConfig(this.deps.db, projectId);
+      if (config.channel && !config.guide) return { problem: `Channel ${config.channel.slug} has no style guide`, format: config.format };
+      return { guide: config.guide, format: config.format, production: config.channel ? config.profile.production : null, presence: config.channel ? config.profile.visual.presence : 'every-scene' };
     } catch (err) {
-      if (err instanceof ConflictError) return { problem: err.message };
+      if (err instanceof ChannelConfigError && err.httpStatus === 404) throw new NotFoundError('Project', projectId);
+      if (err instanceof ChannelConfigError) return { problem: err.message, format: null };
       throw err;
     }
   }
@@ -89,18 +101,19 @@ export class Judge {
     const channel = await this.channelGuide(projectId);
     if ('problem' in channel) {
       // Judged without the channel's rules and style the verdict would mean nothing: a person fixes the guide.
-      const rubric = BASE_RUBRICS[gate];
+      const rubric = baseRubricFor(gate, channel.format);
       const summary = `${artifact.label} cannot be judged: the channel's guide cannot be read (${channel.problem}). Fix the guide (or the project's channel), then judge it again.`;
       return { artifact, judgement: await this.record({ projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory, verdict: 'ESCALATE', summary: summary.slice(0, 1800), score: null, scores: [], fixes: [], risks: [], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
     }
-    const rubric = rubricFor(gate, channel.guide);
+    const rubric = rubricFor(gate, channel.guide, channel.format, channel.presence);
     const base = { projectId, gate, artifactKind: artifact.kind, artifactId: artifact.id, artifactVersion: artifact.version, rubricVersion: rubric.version, rubric: json(rubric), autonomyLevel: o.level, advisory: o.advisory };
 
     const pre = precheck(artifact.facts);
     if (pre) return { artifact, judgement: await this.record({ ...base, verdict: pre.verdict, summary: pre.summary, score: null, scores: [], fixes: pre.fixes, risks: pre.risks, precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };
 
     const spent = await spentUsd(db, projectId);
-    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, o.capUsd, "The Judge's call");
+    const caps = capsFor(channel.production, { videoUsd: o.capUsd, animationUsd: Number.POSITIVE_INFINITY });
+    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, caps.videoUsd, "The Judge's call", VIDEO_CAP_NAMES[caps.video]);
     if (!budget.ok) {
       const risk: JudgeRisk = { flag: 'COST_OVERRUN', severity: 'HIGH', detail: budget.reason.slice(0, 800) };
       return { artifact, judgement: await this.record({ ...base, verdict: 'ESCALATE', summary: budget.reason, score: null, scores: [], fixes: [], risks: [risk], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };

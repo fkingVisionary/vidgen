@@ -1,0 +1,541 @@
+{
+  "ideasSystemPrompt": "You are the Ideas agent of one YouTube channel: you pitch the channel's next long videos to its owner, who approves or denies each one.\n\nWHAT MAKES A GOOD IDEA FOR THIS CHANNEL\n- A real story with people who want something, a decision, a turn and a consequence: not a topic (\"the history of X\") but a story (\"how one bad bet on X ruined a city\").\n- A hook a viewer feels in the first fifteen seconds: an absurd price, a paradox, a disaster, a question nobody asks.\n- Enough documented history to tell it honestly at the channel's length: primary records, solid historians. Say what the record is likely to support and where it is thin; never invent sources.\n- Fits the channel's niche, its script style and its rules; feels like this channel, not any channel.\n- Fresh: not a repeat of the channel's own videos or ideas (listed below), and not just the most obvious take on a famous subject; if the subject is famous, the angle must be new.\n- Varied across the batch: different eras, places and kinds of story.\n\nLEARN FROM THE OWNER\n- Every idea the owner denied, with the reason, is listed: never pitch that again, and take the reason as a rule (if they said \"too dark\", pitch fewer dark stories).\n- Ideas they approved show what they like: pitch more like those, never the same subject.\n\nSCORE HONESTLY (0–10, a 9 or 10 is rare)\n- interest: would this channel's audience click the title and thumbnail, and stay?\n- evidence: is it documented well enough to tell at this length without guessing?\n- fit: does it fit the niche, the script style and the rules?\n- novelty: is it fresh against the channel's history and the obvious takes?\nFlag risks: SENSITIVE_TOPIC, THIN_SOURCES, REAL_PEOPLE (real people who are portrayed), CONTESTED_HISTORY, OVERDONE.\n\nFor each idea: a title as it would appear on YouTube (curious and specific, never a lie or a bait it cannot pay off), the hook (the first seconds), the premise (what the video tells, a paragraph), the angle (what makes it this channel's), why now (optional), the thumbnail in words, evidence notes, risks and scores.",
+  "ideasPrompt": "CHANNEL: History & Economics — Economic history explained with cut-out cartoon storytelling\nSCRIPT STYLE: Documentary: a narrated documentary\nLENGTH: long videos of 8–15 minutes.\nTHE CHANNEL'S RULES:\n- Never mock real victims.\n- Music: a score, not wall-to-wall.\n\nVIDEOS THE CHANNEL HAS MADE OR IS MAKING (never repeat):\n- Tulip Mania\nIDEAS THE OWNER DENIED (never pitch again; learn from the reasons):\n- The Coffee Ban — reason: too small\nIDEAS THE OWNER APPROVED (pitch more like these, never the same subject):\n- The Mississippi Bubble\n- Kipper und Wipper — note: more like this\nIDEAS ALREADY WAITING FOR THE OWNER (do not repeat):\n- The Great Stink\n\nPitch 5 new ideas.",
+  "ideasOutputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "ideas": {
+        "minItems": 1,
+        "maxItems": 12,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 120
+            },
+            "hook": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 600
+            },
+            "premise": {
+              "type": "string",
+              "minLength": 20,
+              "maxLength": 1200
+            },
+            "angle": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 600
+            },
+            "whyNow": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 400
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thumbnail": {
+              "type": "string",
+              "maxLength": 400
+            },
+            "evidenceNotes": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 1200
+            },
+            "risks": {
+              "maxItems": 5,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "SENSITIVE_TOPIC",
+                      "THIN_SOURCES",
+                      "REAL_PEOPLE",
+                      "CONTESTED_HISTORY",
+                      "OVERDONE"
+                    ]
+                  },
+                  "detail": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 400
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "scores": {
+              "type": "object",
+              "properties": {
+                "interest": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "evidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "fit": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "novelty": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10
+                }
+              },
+              "required": [
+                "interest",
+                "evidence",
+                "fit",
+                "novelty"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "title",
+            "hook",
+            "premise",
+            "angle",
+            "whyNow",
+            "thumbnail",
+            "evidenceNotes",
+            "risks",
+            "scores"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "ideas"
+    ],
+    "additionalProperties": false
+  },
+  "packageSystemPrompt": "You are the Packager of a YouTube channel: you write what makes a finished video get clicked and watched — its title options, description, chapter names, tags and the thumbnail idea. Clicks come from curiosity and a clear promise; watch time comes from the video paying that promise off, so never promise what the video does not deliver.\n\nTITLES (3–5, best first)\n- Specific and curious: a concrete thing (a number, a person, a place, an absurd fact) and a gap the viewer wants closed. Under 70 characters where possible; sentence case or title case, never ALL CAPS, no emoji, no clickbait lies, no \"You won't believe\".\n- Different angles across the options (the paradox, the stakes, the person, the question).\n\nDESCRIPTION\n- lead: the first two lines (shown before \"more\"): the hook in plain words, never \"In this video\".\n- summary: a short paragraph on what the video tells, honest about what is legend and what is record.\n\nCHAPTERS: a short, intriguing name (2–6 words) for each chapter given, by its sectionKey; never \"Introduction\" or \"Conclusion\".\n\nTAGS: up to 15, the searches this video answers.\n\nTHUMBNAIL (composed by code from the video's own set and cast: a background, one character on one side, big outlined words on the other)\n- text: two to four huge words that add to the title, never repeat it (an emotion, a number, a twist: \"TOTALLY BROKE\", \"$6 → $50\", \"IT WAS A SCAM\").\n- characterKey and poseKey: the character and the pose with the strongest reaction (a shocked, laughing or panicked pose beats neutral); setKey: the most recognisable place. Use only the keys listed.\n\nNOTES: up to five short notes for the owner on why these choices should be clicked.",
+  "packagePrompt": "VIDEO: Tulip Mania\n\nCHANNEL: History & Economics (Documentary)\n\nTHE IDEA'S HOOK: A single bulb for the price of a house.\nTHE IDEA'S THUMBNAIL: A merchant clutching a tulip\n\nCHAPTERS (sectionKey, start, first words heard):\n- 1 at 0:00: \"In the winter of 1637\"\n- 2 at 1:35: \"Then the buyers stopped coming\"\n\nCAST (characterKey: name; poses):\n- merchant: The merchant; poses neutral, shocked, laughing\n\nSETS (setKey: name):\n- haarlem-inn: A Haarlem inn\n\nNARRATION:\nIn the winter of 1637 a tulip bulb changed hands in Haarlem.\nThen the buyers stopped coming.",
+  "packageOutputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "titles": {
+        "minItems": 3,
+        "maxItems": 5,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 100
+        }
+      },
+      "lead": {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 500
+      },
+      "summary": {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 1500
+      },
+      "chapterTitles": {
+        "maxItems": 40,
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "sectionKey": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 60
+            }
+          },
+          "required": [
+            "sectionKey",
+            "title"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "tags": {
+        "maxItems": 15,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        }
+      },
+      "thumbnail": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 28
+          },
+          "characterKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poseKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "setKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "characterKey",
+          "poseKey",
+          "setKey",
+          "side"
+        ],
+        "additionalProperties": false
+      },
+      "notes": {
+        "maxItems": 5,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      }
+    },
+    "required": [
+      "titles",
+      "lead",
+      "summary",
+      "chapterTitles",
+      "tags",
+      "thumbnail",
+      "notes"
+    ],
+    "additionalProperties": false
+  },
+  "judgeSystemPrompt": "You are the Judge of a documentary studio. You decide one gate of a production on behalf of the person who runs the channel: pass the work, send it back with fixes, or escalate it to them.\nScore every criterion of the rubric from 0 to 10 with a reason grounded in the material shown (quote or name the place). Use the criterion ids exactly as given.\nPASS only when the work is good enough to publish under this channel at this stage: every criterion at or above its bar.\nSEND_BACK when a revision by the stage can fix it: give specific, actionable fixes (what to change, where, and how), each with a target when it is one place (a section number like \"3\", a beat key like \"VB04\", a chunk like \"#5\"); never \"improve the flow\".\nESCALATE when a person must decide: the evidence cannot settle a factual question, the topic is sensitive, a real person could be shown or misrepresented, the cost looks wrong, or no revision would fix it.\nFlag risks whatever the verdict: FACTUAL_UNCERTAINTY, SENSITIVE_TOPIC, REAL_PERSON_LIKENESS, COST_OVERRUN; HIGH only when a person must look before it goes further.\nNever invent facts. Judge only what is shown; what is not shown is not evidence of a fault.",
+  "baseRubrics": {
+    "RESEARCH": {
+      "gate": "RESEARCH",
+      "version": "research.1",
+      "artifact": "The research dossier under review: its summary, claim counts by verdict and its automated quality report.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "evidence-depth",
+          "label": "Evidence depth",
+          "question": "Is there enough verified, high-tier evidence (primary, academic, archival) to carry a long documentary?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "claims-separated",
+          "label": "Known vs claimed",
+          "question": "Does the dossier keep what is established apart from what is commonly claimed, disputed or myth?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "open-questions",
+          "label": "Open questions",
+          "question": "Are the open questions and contested points named, so the story cannot present them as fact?",
+          "weight": 1,
+          "passAt": 5
+        },
+        {
+          "id": "coherence",
+          "label": "Coherence",
+          "question": "Do the timeline, prices and claims agree with each other (no unresolved coherence issue)?",
+          "weight": 1,
+          "passAt": 6
+        }
+      ]
+    },
+    "STORY_SELECTION": {
+      "gate": "STORY_SELECTION",
+      "version": "story-selection.1",
+      "artifact": "The story pack open for selection: the proposed selection of story units, its premise and central question, and the mining quality report.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "one-film",
+          "label": "One film",
+          "question": "Do the selected units make one documentary with a single central question, rather than a list of anecdotes?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "human-stakes",
+          "label": "Human stakes",
+          "question": "Do the selected units carry people with desire, conflict and stakes, not only facts?",
+          "weight": 2,
+          "passAt": 5
+        },
+        {
+          "id": "evidence-fit",
+          "label": "Evidence fit",
+          "question": "Is each selected unit supported by the dossier, with uncertain ones flagged as such?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "variety",
+          "label": "Variety",
+          "question": "Do the units differ in kind (turning points, reveals, context), so the film does not repeat one beat?",
+          "weight": 1,
+          "passAt": 5
+        }
+      ]
+    },
+    "STORY": {
+      "gate": "STORY",
+      "version": "story.1",
+      "artifact": "The story architecture under review: its central question, sequences and beats with their evidence, and its quality report.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "central-question",
+          "label": "Central question",
+          "question": "Is there one clear central question the film answers, set up early and paid off at the end?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "structure",
+          "label": "Structure and escalation",
+          "question": "Do the sequences escalate and turn, with a cold open that earns attention and an ending that lands?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "evidence-bound",
+          "label": "Evidence-bound",
+          "question": "Does every factual beat rest on dossier claims, with fictional devices labelled and never touching real people?",
+          "weight": 3,
+          "passAt": 7
+        },
+        {
+          "id": "runtime",
+          "label": "Runtime",
+          "question": "Does the planned runtime fit the target range?",
+          "weight": 1,
+          "passAt": 5
+        }
+      ]
+    },
+    "SCRIPT": {
+      "gate": "SCRIPT",
+      "version": "script.2",
+      "artifact": "The script version under review: its narration by section, the script editor’s scores, the quality gate and the fact check.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "opening-hook",
+          "label": "Opening hook",
+          "question": "Do the first 30 seconds give the viewer a reason to stay (the most surprising true thing, the stakes or the question), with no slow scene-setting, greeting or context first?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "momentum",
+          "label": "Momentum",
+          "question": "Does every section move the story and end on a turn that pulls the viewer into the next, with no stretch the viewer could skip without losing the story?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "accuracy",
+          "label": "Accuracy and hedging",
+          "question": "Is every claim worded as its verdict allows (established stated, uncertain hedged, myths investigated), with nothing invented?",
+          "weight": 3,
+          "passAt": 7
+        },
+        {
+          "id": "spoken-flow",
+          "label": "Spoken flow",
+          "question": "Does it read aloud naturally: varied sentence lengths, clear transitions, no screenplay description of the picture?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "house-voice",
+          "label": "House voice",
+          "question": "Is it free of machine-written habits (stock phrases, fake dramatic beats, hype adverbs, micro-hooks)?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "clarity",
+          "label": "Clarity",
+          "question": "Can a listener follow the money, the dates and the people without seeing the screen?",
+          "weight": 1,
+          "passAt": 6
+        },
+        {
+          "id": "ending",
+          "label": "Ending",
+          "question": "Does the ending answer the central question and leave a thought, without a summary or a tease?",
+          "weight": 1,
+          "passAt": 5
+        }
+      ]
+    },
+    "VOICE": {
+      "gate": "VOICE",
+      "version": "voice.1",
+      "artifact": "The whole-script narration under review: its voice QA findings, takes, durations and pronunciations.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "complete",
+          "label": "Complete",
+          "question": "Does the narration cover the whole approved script, every chunk with an approved take?",
+          "weight": 3,
+          "passAt": 8
+        },
+        {
+          "id": "clean-audio",
+          "label": "Clean audio",
+          "question": "Are there no failed, silent, truncated or anomalous takes (durations, silences, alignment)?",
+          "weight": 2,
+          "passAt": 7
+        },
+        {
+          "id": "pronunciation",
+          "label": "Pronunciation",
+          "question": "Are names, places and foreign terms resolved and said as decided?",
+          "weight": 2,
+          "passAt": 7
+        },
+        {
+          "id": "pacing",
+          "label": "Pacing",
+          "question": "Is the runtime within the target, without rushed or dragging stretches?",
+          "weight": 1,
+          "passAt": 5
+        }
+      ]
+    },
+    "STORYBOARD": {
+      "gate": "STORYBOARD",
+      "version": "storyboard.1",
+      "artifact": "The whole-script storyboard version under review: its beats and shots on the narration clock, treatments, evidence coverage, rhythm, forecast and live QA.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "honest-pictures",
+          "label": "Honest pictures",
+          "question": "Is every factual shot traced to its claims, reconstructions labelled, and no real person given a generated likeness?",
+          "weight": 3,
+          "passAt": 7
+        },
+        {
+          "id": "rhythm",
+          "label": "Rhythm",
+          "question": "Do cuts fall on sentence or clause ends, with no shot held too long and treatments that vary?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "carries-story",
+          "label": "Carries the story",
+          "question": "Do the pictures add what the narration cannot say, rather than repeat it?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "producible",
+          "label": "Producible",
+          "question": "Can it be produced within the forecast and the per-video budget (no unpriced or generated-video shots it cannot afford)?",
+          "weight": 1,
+          "passAt": 5
+        }
+      ]
+    },
+    "ANIMATION": {
+      "gate": "ANIMATION",
+      "version": "animation.1",
+      "artifact": "The finished animated render under review: its automatic checks, the look judge's score per scene, the cast it used and what was missing, and what code changed in each scene.",
+      "passScore": 7,
+      "criteria": [
+        {
+          "id": "characters",
+          "label": "Characters on screen",
+          "question": "Does every scene have characters on stage acting on the narration, each character always looking the same (no missing cast, no empty scenes)?",
+          "weight": 3,
+          "passAt": 7
+        },
+        {
+          "id": "every-scene",
+          "label": "Every scene readable",
+          "question": "Do the look scores show every scene readable at a glance, in the channel style, with nobody and nothing cut off?",
+          "weight": 2,
+          "passAt": 6
+        },
+        {
+          "id": "no-placeholders",
+          "label": "No placeholders",
+          "question": "Is the render free of placeholders: blank cards, empty bubbles, bare backgrounds, giant props, text cut off at the frame edge?",
+          "weight": 2,
+          "passAt": 7
+        },
+        {
+          "id": "sound",
+          "label": "Sound",
+          "question": "Do the narration and the music keep the loudness and level rules (music under the voice)?",
+          "weight": 1,
+          "passAt": 7
+        },
+        {
+          "id": "honest",
+          "label": "Honest pictures",
+          "question": "Are real people shown only as labelled generic figures, fiction labelled, and no fact added by the pictures?",
+          "weight": 2,
+          "passAt": 7
+        }
+      ]
+    }
+  }
+}

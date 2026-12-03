@@ -19,7 +19,8 @@ const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SE
  * autonomy level and where the autopilot stands, the per-video budget, each
  * judgement per gate (verdict, scores with their reasons, fixes, risk
  * flags, cost) and each autopilot action. "Ask the Judge" records an
- * opinion on the gate the project is at; "Run the autopilot now" lets it
+ * opinion on the gate the project is at (or, once a storyboard is approved,
+ * on the newest finished video); "Run the autopilot now" lets it
  * look at the project at once.
  */
 export function JudgePanel({ project }: { project: ProjectDetailView }) {
@@ -30,6 +31,7 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
     void queryClient.invalidateQueries({ queryKey: ['project'] });
   };
   const ask = useMutation({ mutationFn: () => api.askJudge(project.slug), onSettled: refresh });
+  const askRender = useMutation({ mutationFn: () => api.askJudge(project.slug, { gate: 'ANIMATION' }), onSettled: refresh });
   const run = useMutation({ mutationFn: () => api.runAutopilot(project.slug), onSettled: refresh });
   const a = project.autopilot;
   const atGate = project.actions.gate !== null || project.status === 'STORY_SELECTION';
@@ -48,7 +50,17 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
       </p>
       {a.state !== 'OFF' && (
         <p className="mt-1 text-xs text-stone-600" data-autopilot-state={a.state}>
-          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`} Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)} spent.
+          {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`}{' '}
+          {a.budget.capUsd === null ? (
+            <span className="text-amber-800" data-budget-error>
+              Budget: {formatUsd(a.budget.spentUsd)} spent, no cap can be read. {a.budget.capError ?? "The channel's configuration cannot be read: nothing paid starts until it is fixed."}
+            </span>
+          ) : (
+            <>
+              Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
+              {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
+            </>
+          )}
         </p>
       )}
       <div className="mt-3 flex flex-wrap gap-2">
@@ -57,13 +69,18 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
             {ask.isPending ? 'The Judge is reading…' : 'Ask the Judge'}
           </button>
         )}
+        {!atGate && project.status === 'STORYBOARD_APPROVED' && (
+          <button type="button" className={secondary} disabled={askRender.isPending} onClick={() => askRender.mutate()} data-ask-judge-render>
+            {askRender.isPending ? 'The Judge is watching…' : 'Ask the Judge about the finished video'}
+          </button>
+        )}
         {a.state !== 'OFF' && a.enabled && (
           <button type="button" className={secondary} disabled={run.isPending} onClick={() => run.mutate()}>
             Run the autopilot now
           </button>
         )}
       </div>
-      {(ask.error || run.error) && <p className="mt-2 text-xs break-words text-red-700">{plainReason((ask.error ?? run.error)!.message)}</p>}
+      {(ask.error || askRender.error || run.error) && <p className="mt-2 text-xs break-words text-red-700">{plainReason((ask.error ?? askRender.error ?? run.error)!.message)}</p>}
       {panel.isError && <p className="mt-2 text-xs text-red-700">Could not load the Judge panel: {plainReason(panel.error.message)}</p>}
       {panel.data && panel.data.judgements.length === 0 && <p className="mt-3 text-sm text-stone-500">No judgement yet.</p>}
       {panel.data && panel.data.judgements.length > 0 && (

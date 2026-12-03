@@ -178,11 +178,23 @@ describe('a new channel states its creative fields', () => {
   it('a new profile that leaves a creative field out is refused, naming each one, never filled with History & Economics', () => {
     const r = NewChannelProfile.safeParse({ identity: { tagline: 'That Actually Happened.' } });
     expect(r.success).toBe(false);
-    expect(issues(r)).toEqual(PROFILE_FIELDS_WITHOUT_DEFAULT.map(([section, field]) => `${section}.${field}: a new profile states this (it has no default)`));
+    expect(issues(r)).toEqual(PROFILE_FIELDS_WITHOUT_DEFAULT.map((path) => `${path.join('.')}: a new profile states this (it has no default)`));
     const { narrative: _n, ...noNarrative } = SAY_WHAT_PROFILE_V1;
     expect(issues(NewChannelProfile.safeParse(noNarrative))).toEqual(['narrative.framing: a new profile states this (it has no default)', 'narrative.fictionDevices: a new profile states this (it has no default)']);
     // Stated as null where null is allowed is stated.
     expect(NewChannelProfile.safeParse({ ...SAY_WHAT_PROFILE_V1, identity: { ...SAY_WHAT_PROFILE_V1.identity, audience: null } }).success).toBe(true);
+    // Commissioning is stated field by field: an empty one would be History & Economics' criteria; no bands is stated as null.
+    const commissioning = (c: object) => ({ ...SAY_WHAT_PROFILE_V1, editorial: { ...SAY_WHAT_PROFILE_V1.editorial, commissioning: c } });
+    expect(issues(NewChannelProfile.safeParse(commissioning({})))).toEqual(['criteria', 'strongAt', 'reviewAt'].map((f) => `editorial.commissioning.${f}: a new profile states this (it has no default)`));
+    const { strongAt: _s, ...noBar } = SAY_WHAT_PROFILE_V1.editorial!.commissioning!;
+    expect(issues(NewChannelProfile.safeParse(commissioning(noBar)))).toEqual(['editorial.commissioning.strongAt: a new profile states this (it has no default)']);
+    const personDecides = NewChannelProfile.parse(commissioning({ ...SAY_WHAT_PROFILE_V1.editorial!.commissioning, strongAt: null, reviewAt: null }));
+    expect(personDecides.editorial.commissioning).toMatchObject({ strongAt: null, reviewAt: null });
+    expect(personDecides.editorial.commissioning.criteria.map((x) => x.key)).not.toContain('interest');
+    // A blank (as the new-channel template leaves these fields) or the placeholder descriptor is not stated.
+    const descriptor = (d: string) => issues(NewChannelProfile.safeParse({ ...SAY_WHAT_PROFILE_V1, identity: { ...SAY_WHAT_PROFILE_V1.identity, descriptor: d } }));
+    for (const d of ['', '  ', 'describe the new channel here', 'Describe the new channel here ']) expect(descriptor(d)).toEqual(['identity.descriptor: a new profile states this (it has no default)']);
+    expect(issues(NewChannelProfile.safeParse(commissioning({ ...SAY_WHAT_PROFILE_V1.editorial!.commissioning, criteria: '' })))).toEqual(['editorial.commissioning.criteria: a new profile states this (it has no default)']);
     expect(NewChannelProfile.safeParse(null).success).toBe(false);
     // Creating a channel goes through it; reading a stored version does not (the defaults are for versions stored before profiles).
     const { profile: _p, ...stored } = historyEconomicsGuide('2026-12-01T00:00:00.000Z');

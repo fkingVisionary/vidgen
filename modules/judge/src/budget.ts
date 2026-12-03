@@ -1,4 +1,5 @@
-import { microsToUsd, usdToMicros, type JobType, type JudgeGate } from '@docengine/core';
+import { microsToUsd, usdToMicros, type AnimationEstimateView, type ChannelProfile, type JobType, type JudgeGate } from '@docengine/core';
+import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Tx } from '@docengine/database';
 
 /**
@@ -6,10 +7,18 @@ import type { Database, Tx } from '@docengine/database';
  * stages) and the send-back bound. Before the autopilot starts a paid step
  * it adds the step's estimate to what the project has spent so far (the
  * provider_calls ledger) and escalates instead when that would pass the cap.
+ * A channel's profile may set lower caps (per video, per render); the
+ * environment's values stay the platform's ceilings above them.
  */
 
-/** The paid steps the autopilot starts. JUDGE is the Judge's own call. */
-export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE';
+/**
+ * The paid steps the autopilot starts. JUDGE is the Judge's own call; PACKAGE is the Packager's (titles, description,
+ * thumbnails: one call, and a second, the pays-off check, for a channel with honest titles).
+ */
+export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE';
+
+/** The paid steps that run as a project's jobs. */
+export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE'>;
 
 /**
  * What a model-only step typically costs (USD), used when nothing better is
@@ -25,24 +34,110 @@ export const STEP_ESTIMATES_USD: Readonly<Record<PaidStep, number>> = {
   VISUAL_PLAN: 1,
   ANIMATION_RENDER: 1,
   JUDGE: 0.15,
+  PACKAGE: 0.3,
 };
+
+/** The pays-off check's call, the second call of packaging for a channel with honest titles. */
+export const PAY_OFF_CHECK_ESTIMATE_USD = 0.15;
+
+/** What packaging a render costs: its call, and the pays-off check's for a channel with honest titles. */
+export function packagingEstimateUsd(publishing: Pick<ChannelProfile['publishing'], 'honestTitles'>): number {
+  return STEP_ESTIMATES_USD.PACKAGE + (publishing.honestTitles === true ? PAY_OFF_CHECK_ESTIMATE_USD : 0);
+}
 
 /** Default cap per video (STUDIO_MAX_VIDEO_COST_USD). */
 export const DEFAULT_VIDEO_CAP_USD = 15;
+
+type Db = Database | Tx;
+
+/** Where a cap comes from: the channel's profile (production section), or the platform's ceiling (the environment). */
+export type CapSource = 'channel' | 'platform';
+
+/** The platform's ceilings: STUDIO_MAX_VIDEO_COST_USD per video, ANIMATION_MAX_COST_USD per render. */
+export interface PlatformCaps {
+  videoUsd: number;
+  animationUsd: number;
+}
+
+/** The caps a project is held to, and which applied. */
+export interface ProjectCaps {
+  videoUsd: number;
+  video: CapSource;
+  animationUsd: number;
+  animation: CapSource;
+}
+
+/** How a budget refusal names the per-video cap that applied. */
+export const VIDEO_CAP_NAMES: Readonly<Record<CapSource, string>> = { channel: "the channel's video cap", platform: 'STUDIO_MAX_VIDEO_COST_USD' };
+/** How a refusal names the per-render cap that applied. */
+export const ANIMATION_CAP_NAMES: Readonly<Record<CapSource, string>> = { channel: "the channel's cap per render", platform: 'ANIMATION_MAX_COST_USD' };
+
+const bounded = (channel: number | null | undefined, ceiling: number): [number, CapSource] => (channel !== null && channel !== undefined && channel <= ceiling ? [channel, 'channel'] : [ceiling, 'platform']);
+
+/**
+ * The caps of a channel's production section, each bounded above by the platform's ceiling: a channel can
+ * lower its budget, never raise it past the environment's (no cap set: the platform's, as before profiles).
+ */
+export function capsFor(production: Pick<ChannelProfile['production'], 'videoCapUsd' | 'animationCapUsd'> | null | undefined, platform: PlatformCaps): ProjectCaps {
+  const [videoUsd, video] = bounded(production?.videoCapUsd, platform.videoUsd);
+  const [animationUsd, animation] = bounded(production?.animationCapUsd, platform.animationUsd);
+  return { videoUsd, video, animationUsd, animation };
+}
+
+/**
+ * A render estimate under the project's caps: the channel's lower cap per render is the ceiling the form offers,
+ * and an estimate above it is blocked (the platform's ceiling, already in the estimate, is left as it is).
+ */
+export function withRenderCap(estimate: AnimationEstimateView, caps: Pick<ProjectCaps, 'animationUsd' | 'animation'>): AnimationEstimateView {
+  if (caps.animation === 'platform') return estimate;
+  const over = estimate.totalUsd !== null && estimate.totalUsd > caps.animationUsd && estimate.totalUsd <= estimate.ceilingUsd;
+  const blocked = over ? `The estimate ($${estimate.totalUsd!.toFixed(2)}) is above the channel's cap per render ($${caps.animationUsd}, set by its profile)` : null;
+  return { ...estimate, ceilingUsd: caps.animationUsd, blocked: [estimate.blocked, blocked].filter(Boolean).join('; ') || null };
+}
+
+/** A project's caps: its channel's (resolved: the pinned guide's profile) within the platform's; a ChannelConfigError when they cannot be read. */
+export async function projectCaps(db: Db, projectId: string, platform: PlatformCaps): Promise<ProjectCaps> {
+  const config = await resolveChannelConfig(db, projectId);
+  return capsFor(config.channel ? config.profile.production : null, platform);
+}
 
 export type BudgetCheck = { ok: true; spentUsd: number; estimateUsd: number; remainingUsd: number } | { ok: false; spentUsd: number; estimateUsd: number | null; remainingUsd: number; reason: string };
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-/** Spent so far + the step's estimate against the cap, at micro-dollar precision (an estimate that cannot be priced is refused: its spend could not be bounded). */
-export function budgetCheck(spentUsd: number, estimateUsd: number | null, capUsd: number, what = 'the next step'): BudgetCheck {
+/**
+ * Spent so far + the step's estimate against the cap, at micro-dollar precision (an estimate that cannot be
+ * priced is refused: its spend could not be bounded). `capName` names the cap that applied in a refusal.
+ */
+export function budgetCheck(spentUsd: number, estimateUsd: number | null, capUsd: number, what = 'the next step', capName = VIDEO_CAP_NAMES.platform): BudgetCheck {
   const remainingUsd = microsToUsd(Math.max(0, usdToMicros(capUsd) - usdToMicros(spentUsd)));
   if (estimateUsd === null) return { ok: false, spentUsd, estimateUsd, remainingUsd, reason: `${what} cannot be priced: a step whose spend cannot be bounded is not started under the per-video budget` };
   const after = usdToMicros(spentUsd) + usdToMicros(Math.max(0, estimateUsd));
   if (after > usdToMicros(capUsd)) {
-    return { ok: false, spentUsd, estimateUsd, remainingUsd, reason: `${what} (about ${usd(estimateUsd)}) would take this video to ${usd(microsToUsd(after))}, over its budget of ${usd(capUsd)} (STUDIO_MAX_VIDEO_COST_USD; ${usd(spentUsd)} spent so far)` };
+    return { ok: false, spentUsd, estimateUsd, remainingUsd, reason: `${what} (about ${usd(estimateUsd)}) would take this video to ${usd(microsToUsd(after))}, over its budget of ${usd(capUsd)} (${capName}; ${usd(spentUsd)} spent so far)` };
   }
   return { ok: true, spentUsd, estimateUsd, remainingUsd };
+}
+
+/**
+ * The most a render is given (its maxCostUsd): what it may spend (the cap per render, the budget left) in whole
+ * cents rounded down, so a fractional cap is never passed, and never under its estimate (checked to fit already:
+ * an estimate between the rounded cents and the cap is given as it is).
+ */
+export function renderMaxCostUsd(allowedUsd: number, estimateUsd: number): number {
+  const cents = Math.floor(Math.max(0, usdToMicros(allowedUsd)) / 10_000) / 100;
+  return Math.max(cents, microsToUsd(usdToMicros(Math.max(0, estimateUsd))));
+}
+
+/**
+ * Packaging's budget check for a project (Gate 2 packages a render that has no package yet): its estimate (one call,
+ * two with honest titles) against the per-video cap that applies, the channel's when lower, named in a refusal. A
+ * ChannelConfigError when the channel's configuration cannot be read.
+ */
+export async function packagingBudget(db: Db, projectId: string, platformVideoUsd: number): Promise<BudgetCheck> {
+  const config = await resolveChannelConfig(db, projectId);
+  const caps = capsFor(config.channel ? config.profile.production : null, { videoUsd: platformVideoUsd, animationUsd: Number.POSITIVE_INFINITY });
+  return budgetCheck(await spentUsd(db, projectId), packagingEstimateUsd(config.profile.publishing), caps.videoUsd, 'packaging', VIDEO_CAP_NAMES[caps.video]);
 }
 
 /** How many times the autopilot sends one gate's artifact back before it escalates (the narration: new takes once). */
@@ -52,8 +147,6 @@ export const SEND_BACK_LIMITS: Readonly<Record<JudgeGate, number>> = { RESEARCH:
 export function sendBackAllowed(gate: JudgeGate, used: number): boolean {
   return used < SEND_BACK_LIMITS[gate];
 }
-
-type Db = Database | Tx;
 
 /** What the project has spent so far: every ledger row's vendor-reported cost, else its estimate (mock and unpriced rows count as recorded: usually nothing). */
 export async function spentUsd(db: Db, projectId: string): Promise<number> {
@@ -72,7 +165,7 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
 }
 
 /** A model-only step's estimate: the default, or its last run on this project when that cost more. */
-export async function stepEstimateUsd(db: Db, projectId: string, step: Exclude<PaidStep, 'JUDGE'>): Promise<number> {
+export async function stepEstimateUsd(db: Db, projectId: string, step: JobStep): Promise<number> {
   const last = await lastJobSpendUsd(db, projectId, step);
   return Math.max(STEP_ESTIMATES_USD[step], last ?? 0);
 }

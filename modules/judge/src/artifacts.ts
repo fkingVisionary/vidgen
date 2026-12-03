@@ -252,9 +252,9 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   };
 }
 
-async function finishedRender(db: Database, projectId: string): Promise<GateArtifact | null> {
-  // The project's newest finished render, whatever its storyboard's scope (an opening is rendered and judged too).
-  const row = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
+async function finishedRender(db: Database, projectId: string, renderId?: string): Promise<GateArtifact | null> {
+  // The project's newest finished render (or the one named), whatever its storyboard's scope (an opening is rendered and judged too).
+  const row = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED', ...(renderId ? { id: renderId } : {}) }, orderBy: { createdAt: 'desc' } });
   if (!row) return null;
   const board = { id: row.storyboardId, version: row.storyboardVersion };
   const n = await db.animationRender.count({ where: { storyboardId: board.id, createdAt: { lte: row.createdAt } } });
@@ -277,6 +277,11 @@ async function finishedRender(db: Database, projectId: string): Promise<GateArti
     ]),
     facts: { gate: 'ANIMATION', render: facts },
   };
+}
+
+/** A finished render of the project as the ANIMATION gate's artifact (null: no such render, or it has not finished). */
+export function renderArtifact(d: Pick<ArtifactDeps, 'db'>, projectId: string, renderId: string): Promise<GateArtifact | null> {
+  return finishedRender(d.db, projectId, renderId);
 }
 
 /** The artifact under review at a gate, or null. */

@@ -183,8 +183,13 @@ export interface AutopilotStateView {
   stage: string | null;
   /** Why it waits, in a sentence (the Judge's reasons for an escalation). */
   reason: string | null;
-  /** The per-video budget: recorded spend and the cap (STUDIO_MAX_VIDEO_COST_USD). */
-  budget: { spentUsd: number; capUsd: number };
+  /**
+   * The per-video budget: recorded spend and the cap that applies — the channel's (its profile's production
+   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD). When the channel's
+   * configuration cannot be read there is no cap to show (capUsd null) and capError says why: nothing paid
+   * starts until it is fixed.
+   */
+  budget: { spentUsd: number; capUsd: number | null; capSource?: 'channel' | 'platform'; capError?: string };
 }
 
 export interface JudgePanelView {

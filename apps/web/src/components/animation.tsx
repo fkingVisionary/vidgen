@@ -430,8 +430,54 @@ export function RenderDetail({ render: r, channel }: { render: AnimationRenderVi
         </video>
       )}
       {r.report ? <Report report={r.report} /> : r.status === 'SUCCEEDED' && <p className="text-sm text-stone-500">This render has no report.</p>}
+      {r.status === 'SUCCEEDED' && <RenderJudge render={r} />}
       <RenderNotes render={r} channel={channel} />
     </section>
+  );
+}
+
+/** The Judge on a finished render: its newest judgement of this render, and a button to ask it (advice only). */
+function RenderJudge({ render }: { render: AnimationRenderView }) {
+  const queryClient = useQueryClient();
+  const panel = useQuery({ queryKey: ['judge', render.projectId], queryFn: () => api.judgePanel(render.projectId) });
+  const ask = useMutation({
+    mutationFn: () => api.askJudgeAboutRender(render.id),
+    onSuccess: (r) => queryClient.setQueryData(['judge', render.projectId], r.panel),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['judge'] }),
+  });
+  const latest = panel.data?.judgements.find((j) => j.gate === 'ANIMATION' && j.artifactId === render.id) ?? null;
+  return (
+    <div className="space-y-1 rounded-md border border-stone-200 p-3 text-sm" data-render-judge>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-stone-900">The Judge on this render</span>
+        {latest && <span className={`${pill} ${latest.verdict === 'PASS' ? 'bg-emerald-100 text-emerald-800' : latest.verdict === 'SEND_BACK' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'}`}>{latest.verdict === 'SEND_BACK' ? 'send back' : latest.verdict.toLowerCase()}</span>}
+        {latest?.score != null && <span className="text-xs tabular-nums text-stone-600">{latest.score.toFixed(1)}/10</span>}
+        <button type="button" className={secondary} disabled={ask.isPending} onClick={() => ask.mutate()} data-ask-judge-render>
+          {ask.isPending ? 'The Judge is watching…' : latest ? 'Ask the Judge again' : 'Ask the Judge about this render'}
+        </button>
+      </div>
+      {latest ? (
+        <>
+          <p className="break-words text-stone-700">{latest.summary}</p>
+          {latest.fixes.length > 0 && (
+            <ol className="list-decimal space-y-0.5 pl-5 text-xs text-stone-700">
+              {latest.fixes.map((f, i) => (
+                <li key={i} className="break-words">
+                  {f.instruction}
+                  {f.target ? <span className="text-stone-500"> ({f.target})</span> : null}
+                </li>
+              ))}
+            </ol>
+          )}
+          <p className="text-xs text-stone-500">
+            {latest.advisory ? 'Advice: nothing was done on it.' : 'The autopilot acted on it.'} {formatDate(latest.createdAt)} · see the Judge panel on the project page.
+          </p>
+        </>
+      ) : (
+        panel.isSuccess && <p className="text-xs text-stone-500">Not judged yet.</p>
+      )}
+      {ask.error && <p className="text-xs break-words text-red-700">{plainReason(ask.error.message)}</p>}
+    </div>
   );
 }
 

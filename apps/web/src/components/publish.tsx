@@ -2,12 +2,14 @@ import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
+import { initialPrivacy, type Privacy } from '../publish-plan.ts';
 import { useIdeaRefresh } from './ideas.tsx';
 
-/** Gate 2: approve the video for publishing — privacy and, optionally, when it goes public. */
-export function PublishControl({ projectId }: { projectId: string }) {
+/** Gate 2: approve the video for publishing — privacy (the channel's default first; Private when it cannot be read) and, optionally, when it goes public. */
+export function PublishControl({ projectId, defaultPrivacy }: { projectId: string; defaultPrivacy?: Privacy | null }) {
   const refresh = useIdeaRefresh();
-  const [privacy, setPrivacy] = useState<'public' | 'unlisted' | 'private'>('public');
+  const offered = initialPrivacy(defaultPrivacy);
+  const [privacy, setPrivacy] = useState<Privacy>(offered.privacy);
   const [when, setWhen] = useState('');
   const publish = useMutation({ mutationFn: () => api.publish(projectId, { privacy, ...(when ? { publishAt: new Date(when).toISOString() } : {}) }), onSuccess: refresh });
   return (
@@ -30,6 +32,7 @@ export function PublishControl({ projectId }: { projectId: string }) {
           {publish.isPending ? 'Approving…' : when ? 'Approve and schedule' : 'Approve and publish'}
         </button>
       </div>
+      {offered.note && <p className="text-xs break-words text-amber-800">{offered.note}</p>}
       {publish.error && <p className="text-xs break-words text-red-700">{plainReason(publish.error.message)}</p>}
     </div>
   );

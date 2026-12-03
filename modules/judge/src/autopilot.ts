@@ -18,7 +18,8 @@ import { DomainError, EVENT, silentLogger, type Logger, type ProjectService } fr
 import type { StoryboardService } from '@docengine/storyboard';
 import { familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
-import { SEND_BACK_LIMITS, budgetCheck, sendBackAllowed, spentUsd, stepEstimateUsd, type PaidStep } from './budget.ts';
+import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
+import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, packagingEstimateUsd, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { JudgeUnavailableError, type Judge } from './judge.ts';
 
 /**
@@ -42,9 +43,13 @@ import { JudgeUnavailableError, type Judge } from './judge.ts';
  *   exists) or Gate 2 (the finished render; no publishing exists yet).
  *
  * Before every paid step it checks spent-so-far (the ledger) + the step's
- * estimate against the per-video cap, and escalates instead. With the kill
+ * estimate against the per-video cap (the channel's when its profile sets
+ * one, never above STUDIO_MAX_VIDEO_COST_USD), and escalates instead; a
+ * render is given at most the per-render cap (likewise bounded by
+ * ANIMATION_MAX_COST_USD). With the kill
  * switch off (AUTOPILOT_ENABLED=false) the Judge only advises: judgements
- * are recorded and shown, nothing is approved, sent back or started. Every
+ * are recorded and shown (every finished render's included), nothing is
+ * approved, sent back or started. Every
  * action is one log line and one AUTOPILOT_ACTION event.
  */
 
@@ -54,9 +59,9 @@ export const AUTOPILOT_ACTOR = 'autopilot';
 export interface AutopilotConfig {
   /** AUTOPILOT_ENABLED: false, the Judge only advises. */
   enabled: boolean;
-  /** STUDIO_MAX_VIDEO_COST_USD. */
+  /** STUDIO_MAX_VIDEO_COST_USD: the platform's ceiling per video (a channel's profile may set a lower cap). */
   capUsd: number;
-  /** ANIMATION_MAX_COST_USD: the most one render may be given. */
+  /** ANIMATION_MAX_COST_USD: the platform's ceiling per render (a channel's profile may set a lower cap). */
   animationCeilingUsd: number;
 }
 
@@ -93,9 +98,22 @@ export const effectiveLevel = (level: AutonomyLevel): 'L0' | 'L1' => (level === 
 const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD' };
 
 /** The step a send-back pays for. */
-const REVISION_STEP: Readonly<Record<JudgeGate, Exclude<PaidStep, 'JUDGE'> | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
+const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER' };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
+
+/** The trigger a finished render's job settles with. */
+const RENDER_FINISHED = 'ANIMATION_RENDER succeeded';
+
+/**
+ * The activity line written each time the autopilot asks the Judge for its advice on a finished render (written
+ * before the call: the claim that keeps two processes from asking at once), and again when the Judge could not answer.
+ */
+export const RENDER_ADVICE_EVENT = 'JUDGE_RENDER_ADVICE';
+/** At most this many tries for the Judge's advice on one render… */
+export const RENDER_ADVICE_TRIES = 2;
+/** …and never two within this long (a Judge that cannot answer is not paid for again on every nudge). */
+export const RENDER_ADVICE_RETRY_MS = 3_600_000;
 
 /** The fixes as a revision brief ("1. … (section 3)"), at least a sentence and at most `max` characters. */
 export function briefOf(fixes: readonly JudgeFix[], summary: string, max = 5000): string {
@@ -131,6 +149,10 @@ interface Ctx {
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** Why nothing paid starts on a project whose channel configuration cannot be read (a clause: "…, but <reason>"). */
+const unreadableConfig = (problem: string) => `the channel's configuration cannot be read (${problem}): nothing paid starts until the project's channel guide is fixed`;
+const sentence = (clause: string) => clause.charAt(0).toUpperCase() + clause.slice(1);
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 export class Autopilot {
@@ -182,11 +204,11 @@ export class Autopilot {
     for (let i = 0; i < 8; i++) {
       const ctx = await this.context(projectId);
       if (!ctx) return;
-      if (effectiveLevel(ctx.level) === 'L0') {
-        // Every finished render is judged, whatever the level: at L0 as advice the person sees beside the video.
-        if (i === 0 && trigger.startsWith('ANIMATION_RENDER succeeded')) await this.adviseOnRender(ctx);
-        return;
-      }
+      // Every finished render is judged, whatever the level: at L0, and at L1 with the kill switch off, as advice the
+      // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts).
+      const l0 = effectiveLevel(ctx.level) === 'L0';
+      if ((l0 || !this.enabled) && i === 0 && trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
+      if (l0) return;
       if (!(await this.step(ctx, trigger))) return;
     }
   }
@@ -199,7 +221,7 @@ export class Autopilot {
   }
 
   /** One step; true when the project moved and nothing was queued (look again). */
-  private async step(ctx: Ctx, _trigger: string): Promise<boolean> {
+  private async step(ctx: Ctx, trigger: string): Promise<boolean> {
     const { db } = this.deps;
     const { project } = ctx;
     const active = await db.job.findFirst({ where: { projectId: project.id, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } });
@@ -214,7 +236,11 @@ export class Autopilot {
     // then the idea, and the Judge decides the research like every gate after it).
     if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (await this.fromApprovedIdea(project.id)))) return false;
     if (gate) return this.atGate(ctx, gate);
-    if (!this.enabled) return false;
+    if (!this.enabled) {
+      // The kill switch stops every action, never the Judge: a finished render not judged yet is judged as advice.
+      if (project.status === 'STORYBOARD_APPROVED' && !trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
+      return false;
+    }
     try {
       switch (project.status) {
         case 'RESEARCH_COMPLETE':
@@ -390,7 +416,7 @@ export class Autopilot {
 
   // ── Starting the next stage ───────────────────────────────────────────────
 
-  private async start(ctx: Ctx, step: Exclude<PaidStep, 'JUDGE'>, estimateUsd: number | null, go: () => Promise<string>): Promise<false> {
+  private async start(ctx: Ctx, step: JobStep, estimateUsd: number | null, go: () => Promise<string>): Promise<false> {
     await this.budget(ctx, step, estimateUsd, STAGE_NAMES[step]);
     const message = await go();
     await this.record(ctx, 'STARTED', null, null, `${message} (about ${usd(estimateUsd ?? 0)})`, { step });
@@ -432,7 +458,7 @@ export class Autopilot {
 
   /** The animated render of the approved storyboard (once: a finished render is Gate 2, a person's). */
   private async startRender(ctx: Ctx): Promise<false> {
-    const { db, animation, config } = this.deps;
+    const { db, animation } = this.deps;
     const { project } = ctx;
     const approved = await db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
     if (!approved) return false;
@@ -450,10 +476,11 @@ export class Autopilot {
       return false;
     }
     const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the animated render');
-    const maxCostUsd = Math.max(estimate.totalUsd ?? 0, Math.min(config.animationCeilingUsd, check.remainingUsd));
+    const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the animated render');
+    const maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     return this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
-      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR);
-      return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)})`;
+      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
+      return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
     });
   }
 
@@ -462,19 +489,60 @@ export class Autopilot {
     return !!(await this.deps.db.channelIdea.findFirst({ where: { projectId, status: 'STARTED' }, select: { id: true } }));
   }
 
-  /** L0: the Judge's advice on the newest finished render (once per render; a failed call is only logged). */
+  /**
+   * L0, or the kill switch off: the Judge's advice on the newest finished render, once. Never on a render Gate 2 has
+   * decided (approved for publishing, or the project past it); at most RENDER_ADVICE_TRIES tries per render, an hour
+   * apart, each claimed in the database before the call (claimAdvice), so a Judge that cannot answer is recorded and
+   * not asked again on every nudge, and two processes never ask at once.
+   */
   private async adviseOnRender(ctx: Ctx): Promise<void> {
     const { db, judge, config } = this.deps;
-    const artifact = await loadGateArtifact(this.deps, ctx.project.id, 'ANIMATION');
+    const { project } = ctx;
+    const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return;
-    if (await db.judgement.findFirst({ where: { projectId: ctx.project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    if (await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    if (await this.gate2Decided(project, artifact.id)) return;
+    const attempt = await this.claimAdvice(project.id, artifact);
+    if (attempt === null) return;
     try {
-      const r = await judge.judge(ctx.project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
+      const r = await judge.judge(project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
       if (r) await this.record(ctx, 'ADVISED', 'ANIMATION', r.judgement.id, `Judge on ${artifact.label}: ${r.judgement.verdict} — ${short(r.judgement.summary, 600)}`);
     } catch (err) {
       if (!(err instanceof JudgeUnavailableError)) throw err;
-      this.logger.warn({ projectId: ctx.project.id, err: err.message }, 'the Judge could not advise on the render');
+      const next = attempt < RENDER_ADVICE_TRIES ? 'it is asked again in an hour at the earliest' : 'it is not asked again on its own: ask it about the render from the Animation page';
+      await db.projectEvent.create({ data: { projectId: project.id, type: RENDER_ADVICE_EVENT, message: `The Judge could not advise on ${artifact.label} (try ${attempt} of ${RENDER_ADVICE_TRIES}): ${short(err.message)}; ${next}`.slice(0, 2000), data: { renderId: artifact.id, attempt, outcome: 'FAILED' } } });
+      this.logger.warn({ projectId: project.id, renderId: artifact.id, attempt, err: err.message }, 'the Judge could not advise on the render');
     }
+  }
+
+  /** Whether Gate 2 has decided the render: approved for publishing (a publication that has not failed), or the project is past it. */
+  private async gate2Decided(project: Project, renderId: string): Promise<boolean> {
+    if (project.status === 'APPROVED' || project.status === 'PUBLISHED') return true;
+    return !!(await this.deps.db.publication.findFirst({ where: { renderId, status: { not: 'FAILED' } }, select: { id: true } }));
+  }
+
+  /**
+   * Claims the next try for the Judge's advice on a render: its number, or null when it is judged already, was tried
+   * RENDER_ADVICE_TRIES times, was tried within RENDER_ADVICE_RETRY_MS, or another process is claiming it right now.
+   * The claim is an activity line written under a transaction-scoped advisory lock on the render, so it holds across
+   * processes without keeping a connection open during the Judge's call.
+   */
+  private async claimAdvice(projectId: string, artifact: GateArtifact): Promise<number | null> {
+    return this.deps.db.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`judge-render-advice:${artifact.id}`}, 0)) AS locked`;
+      if (!lock?.locked) return null;
+      if (await tx.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return null;
+      const tries = await tx.projectEvent.findMany({
+        where: { projectId, type: RENDER_ADVICE_EVENT, AND: [{ data: { path: ['renderId'], equals: artifact.id } }, { data: { path: ['outcome'], equals: 'ASKED' } }] },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      });
+      if (tries.length >= RENDER_ADVICE_TRIES) return null;
+      if (tries[0] && Date.now() - tries[0].createdAt.getTime() < RENDER_ADVICE_RETRY_MS) return null;
+      const attempt = tries.length + 1;
+      await tx.projectEvent.create({ data: { projectId, type: RENDER_ADVICE_EVENT, message: `The autopilot asked the Judge for its advice on ${artifact.label} (try ${attempt} of ${RENDER_ADVICE_TRIES})`, data: { renderId: artifact.id, attempt, outcome: 'ASKED' } } });
+      return attempt;
+    });
   }
 
   /**
@@ -509,14 +577,16 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'PASS') {
-      // Packaged before it reaches the person: title options, description with chapters, thumbnail.
+      // Packaged before it reaches the person (title options, description with chapters, thumbnail), within the budget.
       let packaged = '';
       if (this.deps.packager) {
         try {
+          await this.budget(ctx, 'PACKAGE', packagingEstimateUsd((await resolveChannelConfig(db, project.id)).profile.publishing), 'packaging');
           await this.deps.packager.package(project.id);
           packaged = ', packaged (titles, description, thumbnail)';
         } catch (err) {
-          packaged = `; packaging failed (${short(err instanceof Error ? err.message : String(err), 200)}): package it from the Inbox`;
+          if (err instanceof BudgetRefused) packaged = `; not packaged: ${err.message}; package it from the Inbox if you choose to spend it`;
+          else packaged = `; packaging failed (${short(err instanceof Error ? err.message : String(err), 200)}): package it from the Inbox`;
         }
       }
       await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}${packaged}: it is ready for you to watch (Gate 2) — ${short(j.summary, 500)}`);
@@ -540,9 +610,16 @@ export class Autopilot {
       await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
       return false;
     }
-    const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again');
-    const maxCostUsd = Math.max(estimate.totalUsd ?? 0, Math.min(config.animationCeilingUsd, check.remainingUsd));
-    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd: Math.round(maxCostUsd * 100) / 100 || 0.01 }, AUTOPILOT_ACTOR, { fixes: byShot });
+    let maxCostUsd: number;
+    try {
+      const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again');
+      const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the render again');
+      maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
+    } catch (err) {
+      if (err instanceof BudgetRefused) return false;
+      throw err;
+    }
+    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
     await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
     return false;
   }
@@ -579,12 +656,40 @@ export class Autopilot {
 
   // ── Budget, bounds and the activity log ───────────────────────────────────
 
-  /** Spent so far + the step's estimate within the cap, or an escalation (COST_OVERRUN) and BudgetRefused. */
+  /**
+   * The project's caps: its channel's within the platform's. A channel configuration that cannot be read is its own
+   * escalation (not a cost overrun) and BudgetRefused: nothing paid starts on a budget nobody can read.
+   */
+  private async caps(ctx: Ctx): Promise<ProjectCaps> {
+    const { db, config } = this.deps;
+    try {
+      return await projectCaps(db, ctx.project.id, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd });
+    } catch (err) {
+      if (!(err instanceof ChannelConfigError)) throw err;
+      const reason = unreadableConfig(err.message);
+      await this.escalate(ctx, null, sentence(reason), `config:${ctx.project.status}:${ctx.project.phaseSeq}`);
+      throw new BudgetRefused(reason);
+    }
+  }
+
+  /** Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused. */
   private async budget(ctx: Ctx, step: PaidStep, estimateUsd: number | null, what: string) {
-    const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, this.deps.config.capUsd, what);
+    const caps = await this.caps(ctx);
+    const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, caps.videoUsd, what, VIDEO_CAP_NAMES[caps.video]);
     if (check.ok) return check;
     await this.escalate(ctx, null, `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}`);
     throw new BudgetRefused(check.reason);
+  }
+
+  /** The most a render may be given (the per-render cap that applied), or an escalation and BudgetRefused when its estimate is above it. */
+  private async renderCeiling(ctx: Ctx, estimateUsd: number | null, what: string): Promise<{ usd: number; source: ProjectCaps['animation'] }> {
+    const caps = await this.caps(ctx);
+    if (estimateUsd !== null && estimateUsd > caps.animationUsd) {
+      const reason = `${what} (about ${usd(estimateUsd)}) is above the cap per render of ${usd(caps.animationUsd)} (${ANIMATION_CAP_NAMES[caps.animation]})`;
+      await this.escalate(ctx, null, `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}`);
+      throw new BudgetRefused(reason);
+    }
+    return { usd: caps.animationUsd, source: caps.animation };
   }
 
   /** Send-backs of this gate since its last approval (the selection's: since the story's). */
@@ -632,7 +737,13 @@ export class Autopilot {
   async state(projectId: string): Promise<AutopilotStateView> {
     const { db, config } = this.deps;
     const ctx = await this.context(projectId);
-    const budget = { spentUsd: await spentUsd(db, projectId), capUsd: config.capUsd };
+    // The cap shown is the one that applies (the channel's when lower); one that cannot be read shows why, and no cap.
+    const caps = await projectCaps(db, projectId, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd }).catch((err: unknown) => {
+      if (err instanceof ChannelConfigError) return err;
+      throw err;
+    });
+    const spent = await spentUsd(db, projectId);
+    const budget: AutopilotStateView['budget'] = caps instanceof ChannelConfigError ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) } : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
     const base = { level: ctx?.level ?? 'L0', enabled: this.enabled, budget } as const;
     if (!ctx || effectiveLevel(ctx.level) === 'L0') return { ...base, state: 'OFF', stage: null, reason: null };
     const { project } = ctx;
@@ -661,7 +772,7 @@ export class Autopilot {
   }
 }
 
-const STAGE_NAMES: Readonly<Record<Exclude<PaidStep, 'JUDGE'>, string>> = {
+const STAGE_NAMES: Readonly<Record<JobStep, string>> = {
   STORY_MINING: 'story mining',
   STORY_ARCHITECTURE: 'the story architecture',
   SCRIPT: 'the script',

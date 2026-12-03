@@ -2,6 +2,7 @@ import {
   ScriptStyleKeySchema,
   AddGuideRuleInput,
   AnimationRenderRequest,
+  CreateChannelInput,
   GUIDE_RULE_AREAS,
   GuideRuleId,
   ImportTrackInput,
@@ -14,6 +15,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  createChannel,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,
@@ -28,6 +30,7 @@ import {
   trackEligible,
 } from '@docengine/animation';
 import { adoptLatestGuide, projectGuideStatus } from '@docengine/channel';
+import { projectCaps, withRenderCap, type ProjectCaps } from '@docengine/judge';
 import type { MusicTrack, ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
@@ -121,19 +124,27 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
 
   // ── Renders ────────────────────────────────────────────────────────────────
 
+  /** The project's caps: its channel's profile within the platform's ceilings (one that cannot be read refuses: a ChannelConfigError). */
+  const capsOf = (projectId: string): Promise<ProjectCaps> => projectCaps(c.db, projectId, { videoUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, animationUsd: c.env.ANIMATION_MAX_COST_USD });
+
   /** What a render of an approved version would cost (default: the newest approved version), and what would refuse it now. */
   app.get('/api/projects/:id/animation/estimate', async (req): Promise<AnimationEstimateView> => {
     const project = await requireProject(req.params);
     const q = EstimateQuery.parse(req.query ?? {});
     const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
     if (!storyboardId) throw new ConflictError('The project has no approved storyboard version to render');
-    return c.animation.estimate(project.id, storyboardId, q.v);
+    // The channel's cap per render, when lower than the platform's, is the ceiling the form offers and the one a render is held to.
+    return withRenderCap(await c.animation.estimate(project.id, storyboardId, q.v), await capsOf(project.id));
   });
 
   /** Render an approved version (confirmed, with the most it may spend): 202 with the render and its job. */
   app.post('/api/projects/:id/animation/renders', async (req, reply) => {
     const project = await requireProject(req.params);
     const input = AnimationRenderRequest.parse(req.body ?? {});
+    const caps = await capsOf(project.id);
+    if (caps.animation === 'channel' && input.maxCostUsd > caps.animationUsd) {
+      throw new ConflictError(`maxCostUsd $${input.maxCostUsd} is above the channel's cap per render ($${caps.animationUsd}; the platform's ceiling is $${c.env.ANIMATION_MAX_COST_USD}, ANIMATION_MAX_COST_USD)`);
+    }
     const actor = actorOf(req);
     const r = await c.animation.render(project.id, input, actor);
     req.log.info({ actor, projectId: project.id, renderId: r.render.id, storyboardId: input.storyboardId, version: input.version, estimateUsd: r.render.estimateUsd, maxCostUsd: input.maxCostUsd }, 'animated render requested');
@@ -211,6 +222,18 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   app.get('/api/channels', async () => {
     const channels = await c.db.channel.findMany({ orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
     return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, targetMinutesMin: ch.targetMinutesMin, targetMinutesMax: ch.targetMinutesMax, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
+  });
+
+  /**
+   * A new channel: its slug, name and niche, and its first guide version — the profile with every creative field
+   * stated (NewChannelProfile: never inherited from History & Economics), validated. 201 with the effective guide.
+   */
+  app.post('/api/channels', async (req, reply) => {
+    const input = CreateChannelInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const created = await createChannel(c.db, input, actor);
+    req.log.info({ actor, channelId: created.channelId, slug: input.slug, guideVersion: created.version }, 'channel created');
+    return reply.code(201).send(created);
   });
 
   /** A channel's effective style guide (its newest version) with its rules. */

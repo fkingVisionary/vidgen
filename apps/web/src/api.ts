@@ -1,4 +1,5 @@
 import type {
+  CreateChannelInput,
   ApprovalInput,
   ContentOpportunityView,
   ContentPackageView,
@@ -386,6 +387,8 @@ export const api = {
   /** Move the project to its channel's newest guide version. */
   adoptChannelGuide: (id: string) => request<ProjectChannelGuideView>('POST', `/api/projects/${encodeURIComponent(id)}/channel-guide/adopt`),
   channels: () => request<ChannelSummaryView[]>('GET', '/api/channels'),
+  /** A new channel: its first guide version, the profile's creative fields all stated (validated by the server). */
+  createChannel: (input: CreateChannelInput) => request<EffectiveGuideView>('POST', '/api/channels', input),
   channelGuide: (ref: string) => request<EffectiveGuideView>('GET', `/api/channels/${encodeURIComponent(ref)}/guide`),
   inbox: () => request<InboxView>('GET', '/api/inbox'),
   connection: (ref: string) => request<ConnectionView>('GET', `/api/channels/${encodeURIComponent(ref)}/connection`),
@@ -394,6 +397,7 @@ export const api = {
   publications: (projectId?: string) => request<PublicationView[]>('GET', `/api/publications${projectId ? `?projectId=${projectId}` : ''}`),
   packageVideo: (projectId: string) => request<VideoPackageView>('POST', `/api/projects/${projectId}/package`, {}),
   chooseTitle: (packageId: string, title: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/title`, { title }),
+  chooseThumbnail: (packageId: string, layout: string) => request<VideoPackageView>('PUT', `/api/packages/${packageId}/thumbnail`, { layout }),
   ideas: (q: { channel?: string; status?: IdeaStatus } = {}) => request<IdeaView[]>('GET', `/api/ideas?${new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()}`),
   generateIdeas: (ref: string, count = 5) => request<IdeaBatchView>('POST', `/api/channels/${encodeURIComponent(ref)}/ideas/generate`, { count }),
   ideaBatch: (id: string) => request<IdeaBatchView>('GET', `/api/idea-batches/${id}`),
@@ -419,6 +423,8 @@ export const api = {
   judgePanel: (id: string) => request<JudgePanelView>('GET', `/api/projects/${encodeURIComponent(id)}/judge`),
   /** The Judge's opinion on the gate the project is at (advice: one paid model call unless the pre-checks decide). */
   askJudge: (id: string, input: AskJudgeInput = {}) => request<{ judgement: JudgementView; panel: JudgePanelView }>('POST', `/api/projects/${encodeURIComponent(id)}/judge`, input),
+  /** The Judge's opinion on one finished render (advice only, whatever the level and the kill switch). */
+  askJudgeAboutRender: (renderId: string) => request<{ judgement: JudgementView; panel: JudgePanelView }>('POST', `/api/animation/renders/${encodeURIComponent(renderId)}/judge`),
   /** Let the autopilot look at the project now. */
   runAutopilot: (id: string) => request<JudgePanelView>('POST', `/api/projects/${encodeURIComponent(id)}/autopilot/run`),
   emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),

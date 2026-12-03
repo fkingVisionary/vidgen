@@ -362,6 +362,13 @@ export const ChannelPublishing = z.strictObject({
   madeForKids: z.boolean().default(false),
   /** The line every description ends with: how the video was made. */
   disclosureLine: Text(500).default('Illustrated and animated with AI-assisted tools; the history is researched from the sources above.'),
+  /**
+   * Honest curiosity: the Packager writes titles by the honest-curiosity rules (specific, a gap built on a verified
+   * surprising fact, front-loaded, no listicle hype, nothing the video does not pay off), and an independent check
+   * reads every title and the thumbnail's words against the approved script: one that fails is flagged with why and
+   * never chosen by default. Absent or false: the packaging of the default profile, unchanged.
+   */
+  honestTitles: z.boolean().optional(),
 });
 export type ChannelPublishing = z.infer<typeof ChannelPublishing>;
 
@@ -425,14 +432,19 @@ export type ChannelProfileInput = z.input<typeof ChannelProfile>;
  * The fields a new channel (or a new profile for a channel) must state: its
  * creative identity has no default, so nothing of History & Economics reaches
  * another channel unless someone writes it there. A field may be stated as
- * null where null is allowed (no audience beyond the niche, for example).
+ * null where null is allowed (no audience beyond the niche, for example; no
+ * commissioning bands, so a person decides every idea). Commissioning is
+ * stated field by field: a stated but empty commissioning would otherwise be
+ * filled with History & Economics' criteria.
  */
 export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
   ['identity', 'descriptor'],
   ['identity', 'audience'],
   ['editorial', 'formats'],
   ['editorial', 'defaultFormat'],
-  ['editorial', 'commissioning'],
+  ['editorial', 'commissioning', 'criteria'],
+  ['editorial', 'commissioning', 'strongAt'],
+  ['editorial', 'commissioning', 'reviewAt'],
   ['editorial', 'researchFocusAreas'],
   ['editorial', 'researchLens'],
   ['narrative', 'framing'],
@@ -449,11 +461,24 @@ export const PROFILE_FIELDS_WITHOUT_DEFAULT = [
   ['thumbnail', 'fontFamily'],
   ['publishing', 'categoryId'],
   ['publishing', 'disclosureLine'],
-] as const satisfies readonly (readonly [keyof typeof PROFILE_SHAPE, string])[];
+] as const satisfies readonly (readonly [keyof typeof PROFILE_SHAPE, string, ...string[]])[];
 
-const stated = (v: unknown, section: string, field: string): boolean => {
-  const s = typeof v === 'object' && v !== null ? (v as Record<string, unknown>)[section] : undefined;
-  return typeof s === 'object' && s !== null && field in s && (s as Record<string, unknown>)[field] !== undefined;
+/** An earlier new-channel template's descriptor: a placeholder, never a channel's own. */
+const PLACEHOLDER_DESCRIPTOR = 'describe the new channel here';
+
+/**
+ * Whether the value at `path` is written (null counts: it is stated as none).
+ * A blank is not (a template leaves these fields blank for the new channel to
+ * write; no field without default may be blank), nor the placeholder.
+ */
+const stated = (v: unknown, path: readonly string[]): boolean => {
+  let at: unknown = v;
+  for (const key of path) {
+    if (typeof at !== 'object' || at === null || Array.isArray(at) || !(key in at)) return false;
+    at = (at as Record<string, unknown>)[key];
+  }
+  if (typeof at === 'string' && (at.trim() === '' || at.trim().toLowerCase() === PLACEHOLDER_DESCRIPTOR)) return false;
+  return at !== undefined;
 };
 
 /**
@@ -465,7 +490,7 @@ export const NewChannelProfile = z
   .unknown()
   .superRefine((v, ctx) => {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) return void ctx.addIssue({ code: 'custom', message: 'a profile is an object' });
-    for (const [section, field] of PROFILE_FIELDS_WITHOUT_DEFAULT) if (!stated(v, section, field)) ctx.addIssue({ code: 'custom', message: 'a new profile states this (it has no default)', path: [section, field] });
+    for (const path of PROFILE_FIELDS_WITHOUT_DEFAULT) if (!stated(v, path)) ctx.addIssue({ code: 'custom', message: 'a new profile states this (it has no default)', path: [...path] });
   })
   .pipe(ChannelProfile) as unknown as z.ZodType<ChannelProfile, ChannelProfileInput>;
 

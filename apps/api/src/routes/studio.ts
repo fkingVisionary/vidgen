@@ -1,4 +1,4 @@
-import { ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
+import { ChooseThumbnailInput, ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
 import { ApprovePublishInput } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
@@ -64,6 +64,15 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
     return c.packager.chooseTitle(id, title);
   });
 
+  /** The thumbnail (by its layout) the person picked at Gate 2: one of the package's variants, a flagged one too. */
+  app.put('/api/packages/:id/thumbnail', async (req) => {
+    const { id } = IdParams.parse(req.params);
+    const { layout } = ChooseThumbnailInput.parse(req.body ?? {});
+    const pkg = await c.packager.chooseThumbnail(id, layout);
+    req.log.info({ actor: actorOf(req), packageId: id, layout }, 'thumbnail chosen');
+    return pkg;
+  });
+
   // ── Publishing ─────────────────────────────────────────────────────────────
 
   /** The channel's publishing account (never its token). */
@@ -99,9 +108,10 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
   /** Gate 2: approve the project's newest finished render for publishing (packaged first if it is not). */
   app.post('/api/projects/:id/publish', async (req, reply) => {
     const { id } = IdParams.parse(req.params);
-    const input = ApprovePublishInput.parse(req.body ?? {});
+    // Validated here; passed as sent, so a privacy not given is the channel's default (not the schema's).
+    ApprovePublishInput.parse(req.body ?? {});
     const actor = actorOf(req);
-    const pub = await c.publisher.approve(id, input, actor);
+    const pub = await c.publisher.approve(id, (req.body ?? {}) as ApprovePublishInput, actor);
     req.log.info({ actor, projectId: id, publicationId: pub.id, privacy: pub.privacy, publishAt: pub.publishAt }, 'approved for publishing');
     return reply.code(201).send(pub);
   });
