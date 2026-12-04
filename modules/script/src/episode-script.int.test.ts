@@ -214,6 +214,47 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(framePrechecks(v1.meta, sectionsOf(v1)).map((f) => [f.kind, f.section, f.ref])).toEqual([['SPOILER', 1, '1.3']]);
   });
 
+  it('keeps the repair part by part: never a part it dropped, though it counts fewer problems in all', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const good = frameWriterOutput(frame.stories);
+    const drafted = structuredClone(good);
+    drafted.parts[0]!.blocks.splice(2, 0, storyBlock('S1', frame.stories[0]!.story.frame.landing));
+    // Two names no cited claim gives, in T1.
+    drafted.parts[2]!.blocks = [
+      framingBlock('Someone stayed when Pieter Graanhout had gone.', 'thinking', 'front'),
+      storyBlock('S2', { infoClass: 'DOCUMENTED', claimKeys: ['C001', 'C002'], text: 'On Saltrock, Anna Visser and the fishermen logged the lighthouse beam turning on time, every night, after the keeper had left the island.' }),
+    ];
+    // The repair fixes the cold open and drops T1: two problems (a missing part, its budget) against the draft's three.
+    const repair = { parts: good.parts.filter((p) => p.key !== 'T1') };
+    const s = setup({ [FRAME_TASKS.write]: drafted, [FRAME_TASKS.repair]: repair, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    const texts = (seq: number) => v1.draft.sections.find((x) => x.sequence === seq)!.blocks.map((b) => b.text);
+    expect(texts(1)).toEqual(good.parts[0]!.blocks.map((b) => b.text));
+    expect(texts(3)).toEqual(drafted.parts[2]!.blocks.map((b) => b.text));
+    expect(v1.row).toMatchObject({ qualityPassed: false, stats: { repaired: true, repairedParts: [1], problemsLeft: 2 } });
+    expect(QualityReport.parse(v1.row.qualityReport).checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.sourcing']);
+  });
+
+  it('a repair that cannot run (a permanent provider error) keeps the paid draft, and the gate reports its problems', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const spoiled = frameWriterOutput(frame.stories);
+    spoiled.parts[0]!.blocks.splice(2, 0, storyBlock('S1', frame.stories[0]!.story.frame.landing));
+    // No repair fixture: the mock provider refuses the call with a permanent error.
+    const s = setup({ [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.repair, EPISODE_SCRIPT_TASKS.factCheck]);
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: false, stats: { repaired: false, repairedParts: [], problemsLeft: 1 } });
+    expect((v1.row.stats as { notes: string[] }).notes).toEqual([expect.stringMatching(/^Repair unavailable: .*No MOCK fixture registered.*\(the writer's draft is kept, with its 1 problem\(s\)\)$/)]);
+    expect(v1.draft.sections[0]!.blocks.map((b) => b.text)).toEqual(spoiled.parts[0]!.blocks.map((b) => b.text));
+    expect(QualityReport.parse(v1.row.qualityReport).checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.spoilers']);
+  });
+
   it("fact-checks the frame against the union of the stories' evidence: a kept edit fixes its issue, an edit that would spoil a payoff is rejected", async () => {
     const frame = await seedEpisodeFrame(db, { stories: 2 });
     const fixtures = frameMockFixtures(frame.stories);

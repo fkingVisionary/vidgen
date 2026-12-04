@@ -47,7 +47,7 @@ import { loadById, saveVersion, toDraft } from './store.ts';
  * the cold open, the introduction, the transitions and the conclusion the channel's presenter speaks around the
  * approved stories — written on the episode's frame project (kind EPISODE_FRAME).
  *
- *   context (code) → writer → checks → at most one repair → fact checker (+ patch) → checks → script vN
+ *   context (code) → writer → checks → at most one repair (kept part by part) → fact checker (+ patch) → checks → script vN
  *
  * Every fact is a claim one of the stories' approved scripts cites, cited across projects with the story key as a
  * prefix ("S2:C014"), so the frame's blocks link to the stories' research claims. Each part is one section, numbered
@@ -1248,7 +1248,34 @@ function reviewCorrected(draft: ScriptDraft, base: ScriptDraft, write: ReadonlyS
 
 const Unavailable = z.object({ unavailable: z.string() });
 const FactStep = z.union([FactCheckOutput, Unavailable]);
-const RepairStep = z.union([EpisodeScriptOutput, z.object({ skipped: z.literal(true) })]);
+const RepairStep = z.union([EpisodeScriptOutput, Unavailable, z.object({ skipped: z.literal(true) })]);
+
+/** A draft and the problems the checks find in the parts a run writes (each with its part; a whole-script problem has none). */
+export interface CheckedDraft {
+  draft: ScriptDraft;
+  problems: readonly FrameFinding[];
+}
+
+/**
+ * The repair, kept part by part (one repair may fix a part and break another): a part the run writes takes the
+ * repair's version only when the repair wrote it (a part it dropped or emptied is never taken) with fewer problems in
+ * it than the writer's version; every other part keeps the writer's. The combined draft is then checked as a whole
+ * (`problemsOf`) and kept only when it has no more problems than the writer's draft; else the writer's draft stands.
+ * `parts` are the sections taken from the repair.
+ */
+export function keepRepair(writer: CheckedDraft, repair: CheckedDraft, write: ReadonlySet<number>, problemsOf: (draft: ScriptDraft) => FrameFinding[]): CheckedDraft & { parts: number[] } {
+  const inPart = (fs: readonly FrameFinding[], seq: number) => fs.filter((f) => f.section === seq).length;
+  const better = (seq: number) => {
+    const r = repair.draft.sections.find((x) => x.sequence === seq);
+    return r !== undefined && r.blocks.length > 0 && inPart(repair.problems, seq) < inPart(writer.problems, seq) ? r : null;
+  };
+  const taken = new Map(writer.draft.sections.flatMap((s) => (write.has(s.sequence) ? [[s.sequence, better(s.sequence)] as const] : [])).filter((e): e is readonly [number, DraftSection] => e[1] !== null));
+  const unchanged = { draft: writer.draft, problems: writer.problems, parts: [] };
+  if (!taken.size) return unchanged;
+  const draft: ScriptDraft = { ...writer.draft, sections: writer.draft.sections.map((s) => taken.get(s.sequence) ?? s) };
+  const problems = problemsOf(draft);
+  return problems.length <= writer.problems.length ? { draft, problems, parts: [...taken.keys()] } : unchanged;
+}
 
 /**
  * Write (or revise) an episode's frame script on its frame project and save it for review (SCRIPT_DRAFT →
@@ -1330,7 +1357,8 @@ class FrameRun {
     });
 
     let draft: ScriptDraft;
-    let repaired = false;
+    let repaired: number[] = [];
+    const notes: string[] = [];
     if (mode === 'FACT_CHECK') {
       // 1–2. No writer and no repair: the version as it stands.
       await this.steps.skip('write');
@@ -1343,23 +1371,32 @@ class FrameRun {
       draft = assemble(sectionsFromOutput(written, c.parts, write));
       const order = c.parts.map((p) => p.key);
       const asked = c.parts.filter((p) => write.has(p.seq));
-      let problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
+      const problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
 
-      // 2. At most one repair, listing the problems.
+      // 2. At most one repair, listing the problems, kept part by part.
       if (problems.length) {
         await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
         await this.ceiling.check();
-        const listed = problems;
         const before = draft;
-        const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, before, listed, brief)));
-        if ('parts' in repair) {
+        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, before, problems, brief))));
+        if ('unavailable' in repair) {
+          // A repair that cannot run (a permanent provider error) costs the paid draft nothing: its problems fail the gate.
+          notes.push(`Repair unavailable: ${repair.unavailable} (the writer's draft is kept, with its ${problems.length} problem(s))`);
+          await ctx.progress(`The repair could not run (${clip(repair.unavailable, 140)}): the writer's draft is kept, and the gate reports its problems`);
+        } else if ('parts' in repair) {
           const next = assemble(sectionsFromOutput(repair, c.parts, write));
           const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
-          if (nextProblems.length <= problems.length) {
-            draft = next;
-            problems = nextProblems;
-            repaired = true;
-          } else await ctx.progress(`The repair left more problems (${nextProblems.length}) than the draft (${problems.length}): the draft is kept`);
+          const whole = (d: ScriptDraft) => [...checkParts(d.sections.filter((x) => write.has(x.sequence) && x.blocks.length).map((x) => x.key), asked, order), ...inWritten(findings(d))];
+          const kept = keepRepair({ draft, problems }, { draft: next, problems: nextProblems }, write, whole);
+          const lost = next.sections.filter((x) => write.has(x.sequence) && !x.blocks.length && before.sections.some((y) => y.sequence === x.sequence && y.blocks.length)).map((x) => x.sequence);
+          draft = kept.draft;
+          repaired = kept.parts.sort((x, y) => x - y);
+          await ctx.progress(
+            repaired.length
+              ? `The repair is kept for section${repaired.length > 1 ? 's' : ''} ${repaired.join(', ')}: ${kept.problems.length} problem(s) left of ${problems.length}${lost.length ? ` (it dropped or emptied section${lost.length > 1 ? 's' : ''} ${lost.join(', ')}: the writer's kept)` : ''}`
+              : `The repair fixed no part (${nextProblems.length} problem(s) against the draft's ${problems.length}${lost.length ? `; it dropped or emptied section${lost.length > 1 ? 's' : ''} ${lost.join(', ')}` : ''}): the draft is kept`,
+            { repaired, problems: kept.problems.length, lost },
+          );
         }
       } else await this.steps.skip('repair');
     }
@@ -1372,7 +1409,6 @@ class FrameRun {
     let factCheck: ScriptContent['factCheck'] = null;
     let reviewChanges: ScriptReviewChange[] = [];
     let keyMap = new Map<string, string | null>();
-    const notes: string[] = [];
     // Fail closed: what the fact check was to cover and could not stays unchecked until a later version's check answers.
     const unchecked = answered ? [] : all.filter((n) => write.has(n) || baseUnchecked.has(n));
     if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}${unchecked.length ? ` (section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked)` : ''}`);
@@ -1476,7 +1512,9 @@ class FrameRun {
           unchecked,
           words,
           durationSec,
-          repaired,
+          repaired: repaired.length > 0,
+          // The parts the repair's version was kept for.
+          repairedParts: repaired,
           models: this.models,
           notes,
           estimatedCostUsd: spend,

@@ -23,6 +23,7 @@ import {
   estimatedPayoffBlockKeys,
   framePrechecks,
   frameReport,
+  keepRepair,
   lowEnd,
   payoffBlockKeys,
   refuseFrameInput,
@@ -356,27 +357,29 @@ describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
   });
 });
 
+/** A frame draft's block and part, as a run assembles them. */
+const block = (key: string, infoClass: ScriptBlockClass, claimKeys: string[], text: string): DraftBlock => ({
+  key,
+  text,
+  generatedText: text,
+  infoClass,
+  beatIds: [],
+  claimKeys,
+  speakerId: null,
+  speechKind: null,
+  fictionalDevice: false,
+  delivery: DEFAULT_DELIVERY,
+  visual: { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: '' },
+  presentation: [],
+  wordCount: spokenWordCount(text),
+  estimatedDurationSec: 1,
+  editedBy: null,
+  editedAt: null,
+  centralQuestion: null,
+});
+const part = (sequence: number, key: string, blocks: DraftBlock[]): DraftSection => ({ sequence, key, title: key, plan: null, reviewStatus: 'PENDING', editorNotes: null, reviewedBy: null, reviewedAt: null, targetDurationSec: 10, blocks, written: true });
+
 describe("the fact checker's patch on a frame", () => {
-  const block = (key: string, infoClass: ScriptBlockClass, claimKeys: string[], text: string): DraftBlock => ({
-    key,
-    text,
-    generatedText: text,
-    infoClass,
-    beatIds: [],
-    claimKeys,
-    speakerId: null,
-    speechKind: null,
-    fictionalDevice: false,
-    delivery: DEFAULT_DELIVERY,
-    visual: { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: '' },
-    presentation: [],
-    wordCount: spokenWordCount(text),
-    estimatedDurationSec: 1,
-    editedBy: null,
-    editedAt: null,
-    centralQuestion: null,
-  });
-  const part = (sequence: number, key: string, blocks: DraftBlock[]): DraftSection => ({ sequence, key, title: key, plan: null, reviewStatus: 'PENDING', editorNotes: null, reviewedBy: null, reviewedAt: null, targetDurationSec: 10, blocks, written: true });
   const draft: ScriptDraft = {
     sections: [
       part(1, 'COLD_OPEN', [block('1.1', 'FRAMING', [], 'Some stories sound made up (test).'), block('1.2', 'DOCUMENTED', ['S1:C003'], 'In Alkmaar, the bulbs sold for 95,000 guilders.')]),
@@ -467,6 +470,65 @@ describe("the fact checker's patch on a frame", () => {
     expect(out.draft.sections[0]!.blocks.map((b) => b.key)).toEqual(['1.1']);
     expect(out.keyMap.get('1.2')).toBe('1.1');
     expect(out.keyMap.get('1.1')).toBeNull();
+  });
+});
+
+describe('the repair, kept part by part (keepRepair)', () => {
+  const rules: FrameRules = {
+    parts: [
+      { seq: 1, key: 'COLD_OPEN', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] },
+      { seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] },
+      { seq: 3, key: 'CONCLUSION', words: { min: 1, max: 60, target: 20 }, ahead: [] },
+    ],
+    resolvable: new Set(['S1:C003', 'S1:C004', 'S1:C005']),
+    payoff: new Set(['S1:C005']),
+    evidence: union,
+  };
+  const write = new Set([1, 2, 3]);
+  /** A draft with its problems, as a run counts them: its parts (missing, repeated) and every check's problems. */
+  const checked = (sections: DraftSection[], keys = sections.filter((s) => s.blocks.length).map((s) => s.key)) => {
+    const draft: ScriptDraft = { sections, pronunciations: [] };
+    return { draft, problems: [...checkParts(keys, rules.parts), ...validateFrame(draft.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), rules).filter((f) => f.severity === 'PROBLEM')] };
+  };
+  const whole = (d: ScriptDraft) => checked(d.sections).problems;
+  const kinds = (fs: readonly { kind: string; section: number | null }[]) => fs.map((f) => `${f.section}:${f.kind}`);
+  // The writer's draft: a spoiler in the cold open, and two names no cited claim gives in the conclusion.
+  const coldOpen = part(1, 'COLD_OPEN', [block('1.1', 'DOCUMENTED', ['S1:C005'], 'In the first week of February 1637 nobody came.')]);
+  const intro = part(2, 'INTRO', [block('2.1', 'FRAMING', [], 'Hello, and welcome (test).')]);
+  const conclusion = part(3, 'CONCLUSION', [block('3.1', 'DOCUMENTED', ['S1:C004'], 'Then Jan Testbroek met Pieter Graanhout.'), block('3.2', 'DOCUMENTED', ['S1:C004'], 'In Alkmaar, Rembrandt kept a tavern.')]);
+  const writer = checked([coldOpen, intro, conclusion]);
+  const fixedOpen = part(1, 'COLD_OPEN', [block('1.1', 'FRAMING', [], 'Some stories sound made up (test).')]);
+
+  it('never takes a part the repair dropped or emptied, though the repair counts fewer problems in all', () => {
+    expect(kinds(writer.problems)).toEqual(['1:SPOILER', '3:UNSOURCED', '3:UNSOURCED']);
+    const emptied = part(3, 'CONCLUSION', []);
+    for (const repair of [checked([fixedOpen, intro, emptied], ['COLD_OPEN', 'INTRO']), checked([fixedOpen, intro, emptied], ['COLD_OPEN', 'INTRO', 'CONCLUSION'])]) {
+      // The repair fixed the cold open and lost the conclusion: 2 problems against the writer's 3.
+      expect(kinds(repair.problems)).toEqual(expect.arrayContaining(['3:WORDS']));
+      expect(repair.problems.length).toBeLessThan(writer.problems.length);
+      const kept = keepRepair(writer, repair, write, whole);
+      expect(kept.parts).toEqual([1]);
+      expect(kept.draft.sections).toEqual([fixedOpen, intro, conclusion]);
+      expect(kinds(kept.problems)).toEqual(['3:UNSOURCED', '3:UNSOURCED']);
+    }
+  });
+
+  it("takes each part's better version: the repair's only with fewer problems in it, else the writer's", () => {
+    const oneName = part(3, 'CONCLUSION', [block('3.1', 'DOCUMENTED', ['S1:C004'], 'Then Jan Testbroek met Pieter Graanhout.'), block('3.2', 'DOCUMENTED', ['S1:C004'], 'In Alkmaar, Jan Testbroek kept a tavern.')]);
+    // The cold open is no better (a spoiler for a spoiler), the introduction changed but no better, the conclusion better.
+    const spoiledAgain = part(1, 'COLD_OPEN', [block('1.1', 'DOCUMENTED', ['S1:C005'], 'Nobody came in the first week of February 1637.')]);
+    const otherIntro = part(2, 'INTRO', [block('2.1', 'FRAMING', [], 'Good evening (test).')]);
+    const kept = keepRepair(writer, checked([spoiledAgain, otherIntro, oneName]), write, whole);
+    expect(kept.parts).toEqual([3]);
+    expect(kept.draft.sections).toEqual([coldOpen, intro, oneName]);
+    expect(kinds(kept.problems)).toEqual(['1:SPOILER', '3:UNSOURCED']);
+    // Only the parts the run writes are taken.
+    expect(keepRepair(writer, checked([fixedOpen, intro, oneName]), new Set([1, 2]), whole).parts).toEqual([1]);
+  });
+
+  it("keeps the writer's draft when the combined draft, checked as a whole, has more problems than the writer's", () => {
+    const worse = () => [...writer.problems, ...writer.problems];
+    expect(keepRepair(writer, checked([fixedOpen, intro, conclusion]), write, worse)).toEqual({ ...writer, parts: [] });
   });
 });
 
