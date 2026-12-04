@@ -1058,7 +1058,7 @@ export class Packager {
 // proposed publishing date (§10.5). A single film's package is made as before (package() above).
 
 export const EPISODE_PACKAGE_TASK = 'studio.package.episode';
-export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.0-2026-12-04';
+export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.1-2026-12-04';
 const EPISODE_PACKAGE_MAX_TOKENS = 6000;
 /** The title options an episode's package asks for (§10.1). */
 export const EPISODE_TITLE_OPTIONS = 5;
@@ -1125,10 +1125,11 @@ export function episodePackageSystemPrompt(profile: Pick<ChannelProfile, 'identi
     EPISODE_PACKAGER_ROLE,
     channelFramingBlock(profile) || null,
     `TITLES (exactly ${EPISODE_TITLE_OPTIONS}, best first). Code checks every title against the episode and drops the ones that fail:
-- claimKeys: the verified claims the title rests on, by their keys exactly as listed (S2:C014). A title that cites none, cites a key not listed, or says a figure or a name that is in none of the claims it cites is dropped.
+- claimKeys: the verified claims the title rests on, by their keys exactly as listed (S2:C014). A title that cites none, cites a key not listed, or says a figure or a name that is in none of the claims it cites is dropped. A figure is read with its unit: $15 million is not $15 billion, and 50% is not 50.
 - Sell the episode by its strongest story or the paradox in its theme, never by counting its stories: never "15 CRAZY STORIES", "5 insane facts", "You won't believe", "shocking" or "mind-blowing".
 - Point at a surprise without giving it away: tease a story's PAYOFF claims, never state them.
-- Specific and front-loaded (a number, a person, a place, a date), under 70 characters where possible; sentence case or title case, never ALL CAPS, no emoji.
+- Specific and front-loaded (a number, a person, a place, a date), under 70 characters where possible; no emoji.
+- Sentence case: a capital on the first word and on names only, never Title Case or ALL CAPS. The check reads every capitalised word as a name, and drops a title that names someone or something the episode never says.
 - Never one of the channel's recent titles; different angles across the options.`,
     `DESCRIPTION
 - lead: the first two lines (shown before "more"): the hook in plain words, never "In this video".
@@ -1154,11 +1155,16 @@ export interface EpisodeClaim {
   said: boolean;
 }
 
-/** What the pays-off check reads: the stories' claims and the names the episode's own words know. */
+/** What the pays-off check reads: the stories' claims, the names the episode's own words know and every word it says. */
 export interface EpisodeEvidence {
   claims: ReadonlyMap<string, EpisodeClaim>;
   /** Names (lower-case word tokens) the episode's claims and scripts write with a capital inside a sentence and never in lower case. */
   names: ReadonlySet<string>;
+  /**
+   * Every word (lower-case word tokens) of the episode's claims and scripts, in any case: a capitalised word of a title
+   * that is not among them is a name the episode never says. Not given: the words of the claims.
+   */
+  words?: ReadonlySet<string>;
 }
 
 /** A story of the cut as packaging reads it. */
@@ -1259,27 +1265,71 @@ function normalized(s: string): string {
 }
 const wordTokensOf = (s: string) => normalized(s).split(/[^a-z0-9]+/).filter(Boolean);
 
-const FIGURE = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
+/** A word without its common endings ("lived", "living" and "lives" are "liv"), so a title may inflect a word the episode says. */
+function stemOf(token: string): string {
+  let s = token;
+  if (s.length > 4 && s.endsWith('ies')) s = `${s.slice(0, -3)}y`;
+  else if (s.length > 5 && s.endsWith('ing')) s = s.slice(0, -3);
+  else if (s.length > 4 && s.endsWith('ed')) s = s.slice(0, -2);
+  else if (s.length > 4 && s.endsWith('es')) s = s.slice(0, -2);
+  else if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  if (s.length > 3 && s.endsWith('e')) s = s.slice(0, -1);
+  if (s.length > 3 && /([b-df-hj-np-tv-z])\1$/.test(s)) s = s.slice(0, -1);
+  return s;
+}
+
+const MAGNITUDES: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, mn: 1e6, billion: 1e9, bn: 1e9, trillion: 1e12 };
+const FIGURE = /([$£€])?\s?(\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:[\s-]?(thousand|million|billion|trillion)\b|(k|mn|bn|m)\b)?(\s?%|\s?(?:per\s?cent|percent)\b)?/gi;
+
+/** A figure as a text says it: its value with its magnitude word multiplied in, whether it is a share, and the word after it. */
+interface Figure {
+  /** As the text writes it ("$15 billion"). */
+  text: string;
+  value: number;
+  percent: boolean;
+  /** It carries a currency sign, a percent sign or a magnitude word: checked however small it is. */
+  unit: boolean;
+  /** The word that follows it ("ships" in "3 ships"): as written, and as its stem; null: none. */
+  next: string | null;
+  noun: string | null;
+}
+
+const figureKey = (f: Pick<Figure, 'value' | 'percent'>) => `${f.value}${f.percent ? '%' : ''}`;
+
 /**
- * The figures in a text, as the story stage's extractFigures reads them: "5,200" and "5.200" are 5200, "1630s" is
- * 1630, and figures below 10 are ignored (small counts are too common to check).
+ * Every figure of a text. "5,200" and "5.200" are 5200 and "1630s" is 1630; a magnitude is part of the figure
+ * ("$15 million" is 15000000, never 15; "40K" is 40000; "m", "mn" and "bn" count after a currency sign only, since
+ * "12m" is also twelve metres), and so is a percent sign ("50%" and "50 per cent" are a share, never the count 50).
+ */
+function figuresOf(text: string): Figure[] {
+  const out: Figure[] = [];
+  for (const m of text.matchAll(FIGURE)) {
+    const [, currency, raw = '', word, short, percent] = m;
+    const n = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    if (!Number.isFinite(n)) continue;
+    const abbreviation = short && (currency || short.toLowerCase() === 'k') ? short.toLowerCase() : null;
+    const magnitude = MAGNITUDES[(word ?? abbreviation ?? '').toLowerCase()] ?? 1;
+    const after = /^[\s-]*([\p{L}][\p{L}\p{M}'’]*)/u.exec(text.slice(m.index + m[0].length))?.[1];
+    out.push({ text: m[0].trim(), value: Number((n * magnitude).toPrecision(12)), percent: !!percent, unit: !!currency || !!percent || magnitude !== 1, next: after ?? null, noun: after ? stemOf(wordTokensOf(after)[0] ?? '') || null : null });
+  }
+  return out;
+}
+
+/**
+ * The figures of a text that the pays-off check holds a title to, each once: every figure of 10 or more, and a
+ * smaller one that carries a currency sign, a percent sign or a magnitude word (a bare small count is too common to
+ * check on its own). A magnitude is multiplied in ("$15 million" is "15000000") and a share ends in "%".
  */
 export function figuresIn(text: string): string[] {
-  const out = new Set<string>();
-  for (const m of text.matchAll(FIGURE)) {
-    const raw = m[0];
-    const n = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
-    if (Number.isFinite(n) && n >= 10) out.add(String(n));
-  }
-  return [...out];
+  return [...new Set(figuresOf(text).filter((f) => f.value >= 10 || f.unit).map(figureKey))];
 }
 
 const NOT_NAMES = new Set(['sir', 'lord', 'lady', 'mr', 'mrs', 'ms', 'dr', 'saint']);
 
 /**
  * The names an episode's words know: tokens written with a capital inside a sentence (a sentence's first word could be
- * anything) and never in lower case anywhere (a word also written in lower case is a common word too). A title in title
- * case or capitals says which of its words are names only through this list.
+ * anything) and never in lower case anywhere (a word also written in lower case is a common word too). Words in
+ * capitals (a thumbnail's) say which of them are names only through this list.
  */
 export function episodeNames(texts: readonly string[]): Set<string> {
   const capital = new Set<string>();
@@ -1296,25 +1346,56 @@ export function episodeNames(texts: readonly string[]): Set<string> {
   return new Set([...capital].filter((t) => t.length >= 3 && !/^\d/.test(t) && !lower.has(t) && !NOT_NAMES.has(t)));
 }
 
-const optionWords = (text: string) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+/** Every word an episode's texts say, in any case (lower-case word tokens). */
+export function episodeVocabulary(texts: readonly string[]): Set<string> {
+  return new Set(texts.flatMap(wordTokensOf));
+}
+
+/**
+ * Words that are never a name, whatever their capital: the articles, conjunctions, prepositions, pronouns, auxiliaries,
+ * question words and the commonest adverbs. Every other capitalised word of a title has to be a word the episode says.
+ */
+const NEVER_NAMES = new Set(
+  `a an the and or but nor so yet for of in on at to from by with without into onto over under after before between through during
+   about against above below up down off out near around across behind beyond along among inside outside toward towards upon within
+   who whom whose which what when where why how that this these those there here
+   i you he she it we they me him her us them my your his its our their mine yours ours theirs myself himself herself itself themselves
+   is are was were be been being am do does did done have has had having will would can could shall should may might must
+   not no never ever only just also too very more most less least much many few some any all each every both either neither none
+   as if then than because while until since though although whether once now still again away back almost nearly`.split(/\s+/),
+);
+
+/** The words of an option that count towards the channel's limit: runs of letters or digits ("HE-STAYED-ALONE" and "IT/WAS/A/SCAM" are three and four words; "5,200" and "IT'S" are one each). */
+const optionWords = (text: string) => (text.replace(/(?<=\p{N})[.,](?=\p{N})/gu, '').replace(/(?<=\p{L})['’](?=\p{L})/gu, '').match(/[\p{L}\p{N}]+/gu) ?? []).length;
 
 /**
  * The deterministic pays-off check (§10.4) of an episode's options against the claims its cut says. An option pays off
  * when (1) it cites at least one claim key; (2) every key resolves to a claim of the cut's stories with verdict
  * ESTABLISHED or PROBABLE; (3) every such claim is cited by a script block of the cut's segments (the stories' narrated
  * scripts and the frame's), so the video says it; and (4) every figure and every name in its words is in the text of
- * the claims it cites. A thumbnail must also fit the channel's word count and one of its layouts. Options repeating an
- * earlier one are dropped too. Everything that fails says why.
+ * the claims it cites.
+ *
+ * A figure is read with its magnitude and its percent sign ("$15 billion" is not "$15 million"); one below 10 is
+ * checked when it carries a currency sign, a percent sign or a magnitude word, and a bare one when the claims cited
+ * count the same thing differently ("9 ships" against "3 ships"). A name is a word the episode writes as one; in a
+ * title also any capitalised word the episode never says at all, in any form (titles are written in sentence case, so
+ * a capital marks a name: a person or a place the episode never mentions is never sold). A thumbnail's words are drawn
+ * in capitals, which say nothing: there only the names the episode knows are checked.
+ *
+ * A thumbnail must also fit the channel's word count and one of its layouts. An option repeating one that paid off is
+ * dropped too (one that repeats a dropped option with the right claims pays off: the repair's natural fix). Everything
+ * that fails says why.
  */
 export function payoffCheck(options: readonly EpisodeOption[], evidence: EpisodeEvidence, rules: { maxWords: number; layouts: readonly string[] }): CheckedEpisodeOption[] {
-  const seen = new Set<string>();
+  const paid = new Set<string>();
+  const vocabulary = evidence.words ?? episodeVocabulary([...evidence.claims.values()].map((c) => c.statement));
+  const stems = new Set([...vocabulary].map(stemOf));
   return options.map((o): CheckedEpisodeOption => {
     const keys = [...new Set(o.claimKeys.map(episodeClaimKey).filter(Boolean))];
     const checked = (paysOff: boolean, reason: string): CheckedEpisodeOption => ({ ...o, claimKeys: keys, paysOff, reason });
     const what = o.kind === 'title' ? 'title' : "thumbnail's words";
     const same = `${o.kind}:${o.kind === 'thumbnail' ? `${o.layout}:` : ''}${normalized(o.text)}`;
-    if (seen.has(same)) return checked(false, `The same ${o.kind === 'title' ? 'title' : 'thumbnail'} as an earlier option`);
-    seen.add(same);
+    if (paid.has(same)) return checked(false, `The same ${o.kind === 'title' ? 'title' : 'thumbnail'} as an earlier option`);
     if (o.kind === 'thumbnail') {
       if (!o.layout || !rules.layouts.includes(o.layout)) return checked(false, `The layout "${o.layout ?? 'none'}" is not one of the channel's (${rules.layouts.join(', ')})`);
       if (optionWords(o.text) > rules.maxWords) return checked(false, `${optionWords(o.text)} words: the channel's thumbnails have at most ${rules.maxWords}`);
@@ -1330,12 +1411,32 @@ export function payoffCheck(options: readonly EpisodeOption[], evidence: Episode
       claims.push(c);
     }
     const source = claims.map((c) => c.statement).join('\n');
-    const figures = new Set(figuresIn(source));
-    const missingFigure = figuresIn(o.text).find((f) => !figures.has(f));
-    if (missingFigure) return checked(false, `It says ${missingFigure}, which is in none of the claims it cites (${keys.join(', ')})`);
+    const cited = `(${keys.join(', ')})`;
+
+    // Figures: each with its magnitude and percent sign; a small bare count against the same thing counted in the claims.
+    const sourceFigures = figuresOf(source);
+    const said = new Set(sourceFigures.map(figureKey));
+    for (const f of figuresOf(o.text)) {
+      if (f.value >= 10 || f.unit) {
+        if (!said.has(figureKey(f))) return checked(false, `It says ${f.text}, which is in none of the claims it cites ${cited}${f.unit ? ': a figure is read with its magnitude (million, billion) and its percent sign' : ''}`);
+        continue;
+      }
+      const counted = f.noun ? sourceFigures.filter((x) => x.noun === f.noun && !x.unit) : [];
+      if (counted.length && !counted.some((x) => x.value === f.value)) return checked(false, `It says ${f.text} ${f.next} where the claims it cites ${cited} say ${counted[0]!.text} ${counted[0]!.next}`);
+    }
+
+    // Names: one the episode knows must be in the claims cited; in a title, a capitalised word the episode never says is a name it never says.
     const sourceWords = new Set(wordTokensOf(source));
     const missingName = wordTokensOf(o.text).find((t) => evidence.names.has(t) && !sourceWords.has(t));
-    if (missingName) return checked(false, `It names "${missingName}", who or which is in none of the claims it cites (${keys.join(', ')})`);
+    if (missingName) return checked(false, `It names "${missingName}", who or which is in none of the claims it cites ${cited}`);
+    if (o.kind === 'title') {
+      for (const [word] of o.text.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu)) {
+        if (!/^\p{Lu}/u.test(word)) continue;
+        const unsaid = wordTokensOf(word).find((t) => t.length >= 3 && !/^\d/.test(t) && !NEVER_NAMES.has(t) && !NOT_NAMES.has(t) && !sourceWords.has(t) && !vocabulary.has(t) && !stems.has(stemOf(t)));
+        if (unsaid) return checked(false, `It names "${unsaid}", which the episode never says: a capitalised word in a title is read as a name (write titles in sentence case)`);
+      }
+    }
+    paid.add(same);
     return checked(true, `It rests on ${keys.join(', ')}, which the episode says`);
   });
 }
@@ -1414,7 +1515,7 @@ const frameMetaOf = (content: unknown) => {
  * What an episode's cut says (§10.4 rule 3), read from its running order: each story segment's narrated script (its
  * render's narration; else the version the frame was written against; else the story's newest approved script), the
  * frame script of the cut's running order, every claim their blocks cite (keyed by story: "S2:C014"), the other
- * claims of the same dossiers (known, not said), and the names their words know.
+ * claims of the same dossiers (known, not said), the names their words know and every word they say.
  */
 export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string; orderVersion: number }, frameProjectId: string): Promise<EpisodeMaterial> {
   const segments = await db.episodeSegment.findMany({
@@ -1432,9 +1533,10 @@ export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string
   const stories: EpisodeStoryMaterial[] = [];
   for (const s of storySegments) {
     const narrated = assemblies.find((a) => a.id === s.animationRender?.voiceAssemblyId)?.scriptId;
-    const written = meta?.stories.find((x) => x.key === s.segmentKey)?.scriptId;
+    const framed = meta?.stories.find((x) => x.key === s.segmentKey);
+    const written = framed?.scriptId;
     const scriptId = narrated ?? written ?? (await db.script.findFirst({ where: { projectId: s.storyProjectId!, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id ?? null;
-    const payoff = meta?.stories.find((x) => x.key === s.segmentKey)?.payoff ?? [];
+    const payoff = framed?.payoff ?? [];
     stories.push({ key: s.segmentKey, projectId: s.storyProjectId!, title: s.storyProject?.title ?? s.segmentKey, assetId: s.assetId ?? s.animationRender?.assetId ?? null, report: s.animationRender?.report ?? null, scriptId, claims: [], payoff: payoff.map((k) => `${s.segmentKey}:${k}`.toUpperCase()) });
   }
 
@@ -1461,8 +1563,10 @@ export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string
   const blocks = scriptIds.length ? await db.scriptBlock.findMany({ where: { scriptId: { in: scriptIds } }, orderBy: { sortOrder: 'asc' }, select: { scriptId: true, blockKey: true, text: true } }) : [];
   const coldOpenSeq = meta?.parts.find((p) => p.key === 'COLD_OPEN')?.seq;
   const coldOpen = frame && coldOpenSeq !== undefined ? blocks.filter((b) => b.scriptId === frame.id && b.blockKey.split('.')[0] === String(coldOpenSeq)).map((b) => b.text).join(' ') : '';
-  const names = episodeNames([...rows.map((r) => r.statement), ...blocks.map((b) => b.text), ...stories.map((s) => s.title)]);
-  return { claims, names, stories, coldOpen, frameScriptId: frame?.id ?? null };
+  // What the episode says: its claims and its scripts' words. Not the stories' titles: a title in Title Case would teach
+  // its common words ("Who", "Knew") as names, and an honest option using one would be dropped.
+  const texts = [...rows.map((r) => r.statement), ...blocks.map((b) => b.text)];
+  return { claims, names: episodeNames(texts), words: episodeVocabulary(texts), stories, coldOpen, frameScriptId: frame?.id ?? null };
 }
 
 // ── Chapters and description (§10.2) ─────────────────────────────────────────

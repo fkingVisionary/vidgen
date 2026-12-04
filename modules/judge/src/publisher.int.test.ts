@@ -13,7 +13,7 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { EPISODE_PACKAGE_TASK, Packager } from './packaging.ts';
+import { EPISODE_PACKAGE_TASK, Packager, loadEpisodeEvidence } from './packaging.ts';
 import { Publisher } from './publisher.ts';
 import { YouTubeClient, seal } from './youtube.ts';
 
@@ -249,7 +249,7 @@ async function gate2Episode(s: Studio, o: { channel?: SayWhatChannel; connected?
       const paysOff = layout !== 'character-side';
       variants.push({ layout, assetId: asset.id, text: paysOff ? '41 DAYS BACKWARDS' : 'KEEPER VANISHED', paysOff, reason: paysOff ? 'It rests on S1:C002, which the episode says' : 'It cites S2:C006, which the episode never says' });
     }
-    await db.videoPackage.create({ data: { projectId: frame.id, renderId: cut.id, episodeCutId: cut.id, titles: ['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?'], description: 'Three true stories (test).', chapters: [], tags: ['true stories'], thumbnails: json(variants), thumbnailAssetId: variants[0]!.assetId, thumbnailText: variants[0]!.text } });
+    await db.videoPackage.create({ data: { projectId: frame.id, renderId: cut.id, episodeCutId: cut.id, titles: ['The town that lived 41 days backwards', 'Who kept the Saltrock light burning?'], description: 'Three true stories (test).', chapters: [], tags: ['true stories'], thumbnails: json(variants), thumbnailAssetId: variants[0]!.assetId, thumbnailText: variants[0]!.text } });
   } else variants = [];
   if (o.connected ?? true) await connect(channel.channelId);
   return { channel, frame, episode, cut, master, variants };
@@ -262,11 +262,11 @@ const APPROVE = { decision: 'APPROVE' } as const;
 /** Five titles (two of them dishonest) and three thumbnails (the last one dishonest) for the Veldmoor, Saltrock and Orlen stories. */
 const PACKAGE_ANSWER = {
   titles: [
-    { text: 'The Town That Lived 41 Days Backwards', claimKeys: ['S1:C002'] },
-    { text: 'The Lighthouse Keeper Who Vanished in 1911', claimKeys: ['S2:C006'] },
-    { text: 'Who Kept the Saltrock Light Burning?', claimKeys: ['S2:C001'] },
-    { text: "Veldmoor's Clock Turned Back for a Hanged Man", claimKeys: ['S1:C004'] },
-    { text: 'The Parrot Who Gave Away the Vault', claimKeys: ['S3:C005'] },
+    { text: 'The town that lived 41 days backwards', claimKeys: ['S1:C002'] },
+    { text: 'The lighthouse keeper who vanished in 1911', claimKeys: ['S2:C006'] },
+    { text: 'Who kept the Saltrock light burning?', claimKeys: ['S2:C001'] },
+    { text: "Veldmoor's clock turned back for a hanged man", claimKeys: ['S1:C004'] },
+    { text: 'The parrot who gave away the vault', claimKeys: ['S3:C005'] },
   ],
   lead: 'Three true stories of things that refused to behave, and of the people who lived with them.',
   summary: 'A clock that ran backwards, a lighthouse that stayed lit, and a parrot that knew too much: every one of them is on the record.',
@@ -336,12 +336,18 @@ describe('an episode from its packaged cut to the platform', () => {
     expect(prompt).not.toContain('S1:C004');
 
     // Titles: the two dishonest ones are dropped, each with why.
-    expect(pkg.titles).toEqual(['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?', 'The Parrot Who Gave Away the Vault']);
+    expect(pkg.titles).toEqual(['The town that lived 41 days backwards', 'Who kept the Saltrock light burning?', 'The parrot who gave away the vault']);
     const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
     expect(row).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, providerCallId: calls[0]!.id });
     const items = (row.payOffCheck as { items: { kind: string; text: string; paysOff: boolean; reason: string }[] }).items;
-    expect(items.find((i) => i.text.includes('Vanished'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S2:C006, which the episode never says') });
-    expect(items.find((i) => i.text.includes('Hanged'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S1:C004, which the research marks MYTH') });
+    expect(items.find((i) => i.text.includes('vanished'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S2:C006, which the episode never says') });
+    expect(items.find((i) => i.text.includes('hanged'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S1:C004, which the research marks MYTH') });
+
+    // What the episode says is its claims and its scripts, not its stories' titles: their Title Case words are no names.
+    const evidence = await loadEpisodeEvidence(db, cut, frame.frameProjectId);
+    expect(frame.stories.map((x) => x.story.title)).toEqual(['The Clock That Ran Backwards', 'The Lighthouse That Stayed Lit', 'The Parrot Who Knew the Combination']);
+    expect(['ran', 'lit', 'knew'].filter((w) => evidence.names.has(w))).toEqual([]);
+    expect(['veldmoor', 'saltrock', 'orlen'].filter((w) => evidence.names.has(w))).toHaveLength(3);
 
     // Thumbnails: one per layout, composed and stored; the dishonest one is kept but never the default.
     const variants = row.thumbnails as { layout: string; assetId: string; text: string; paysOff: boolean; story: string; mascotPose: string | null }[];
@@ -377,7 +383,7 @@ describe('an episode from its packaged cut to the platform', () => {
 
     // ── Gate 2: the owner picks the mascot thumbnail and confirms the proposed date ──
     const view = await s.publisher.approveEpisode(frame.episodeId, { ...APPROVE, thumbnail: 'mascot-reaction', privacy: 'public', publishAt: proposal.publishAt }, 'owner');
-    expect(view).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, title: 'The Town That Lived 41 Days Backwards', privacy: 'public', publishAt: proposal.publishAt, approvedBy: 'owner' });
+    expect(view).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, title: 'The town that lived 41 days backwards', privacy: 'public', publishAt: proposal.publishAt, approvedBy: 'owner' });
     await s.publisher.settled();
 
     const approvals = await db.approval.findMany({ where: { episodeCutId: cut.id } });
@@ -389,7 +395,7 @@ describe('an episode from its packaged cut to the platform', () => {
 
     // The upload: one session with the channel's metadata, then the master streamed in one PUT with its length.
     const [session] = platform.sessions();
-    expect(session!.snippet).toMatchObject({ title: 'The Town That Lived 41 Days Backwards', categoryId: '27', defaultLanguage: 'en', tags: PACKAGE_ANSWER.tags });
+    expect(session!.snippet).toMatchObject({ title: 'The town that lived 41 days backwards', categoryId: '27', defaultLanguage: 'en', tags: PACKAGE_ANSWER.tags });
     expect(session!.status).toMatchObject({ privacyStatus: 'private', publishAt: new Date(proposal.publishAt).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: true });
     const sessionHeaders = platform.requests.find((r) => r.url.includes('uploadType=resumable'))!.init.headers as Record<string, string>;
     expect(sessionHeaders['x-upload-content-length']).toBe(String(master.byteLength));
@@ -432,9 +438,9 @@ describe('an episode from its packaged cut to the platform', () => {
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toContain('The titles promise more than the stories deliver (test).');
     // The repair is told what was dropped and why.
-    expect(prompts[1]).toContain('The Lighthouse Keeper Who Vanished in 1911');
+    expect(prompts[1]).toContain('The lighthouse keeper who vanished in 1911');
     expect(prompts[1]).toContain('S2:C006, which the episode never says');
-    expect(p2.titles).toEqual(['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?', 'The Parrot Who Gave Away the Vault']);
+    expect(p2.titles).toEqual(['The town that lived 41 days backwards', 'Who kept the Saltrock light burning?', 'The parrot who gave away the vault']);
     const r2 = await db.videoPackage.findUniqueOrThrow({ where: { id: p2.id } });
     const calls = await packagerCalls(frame.frameProjectId);
     expect(calls).toHaveLength(2);
@@ -484,7 +490,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     await refused({ publishAt: new Date(Date.now() - 60_000).toISOString() }, /in the past/);
     const pkg = await db.videoPackage.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
     await refused({}, /No thumbnail paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[2]!.assetId } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[0]!.assetId } }));
-    await refused({}, /No title paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: [] } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: ['The Town That Lived 41 Days Backwards'] } }));
+    await refused({}, /No title paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: [] } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: ['The town that lived 41 days backwards'] } }));
     await refused({}, /not packaged/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { episodeCutId: null } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { episodeCutId: e.cut.id } }));
 
     expect(await db.approval.count()).toBe(0);
@@ -513,7 +519,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
     // The platform refused it: FAILED. The decision stands; the cut and the episode stay APPROVED.
     const failed = await db.publication.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
-    expect(failed).toMatchObject({ status: 'FAILED', privacy: 'private', title: 'The Town That Lived 41 Days Backwards', error: expect.stringContaining('refused') });
+    expect(failed).toMatchObject({ status: 'FAILED', privacy: 'private', title: 'The town that lived 41 days backwards', error: expect.stringContaining('refused') });
     expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('APPROVED');
     expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('APPROVED');
 

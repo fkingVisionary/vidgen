@@ -116,6 +116,7 @@ export {
   episodePackagePrompt,
   episodePackageShortfall,
   episodePackageSystemPrompt,
+  episodeVocabulary,
   figuresIn,
   keyArtMoment,
   lastChannelPublishAt,

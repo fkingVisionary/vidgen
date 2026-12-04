@@ -14,6 +14,8 @@ import {
   episodePackagePrompt,
   episodePackageShortfall,
   episodePackageSystemPrompt,
+  episodeVocabulary,
+  figuresIn,
   keyArtMoment,
   payoffCheck,
   proposeSchedule,
@@ -100,7 +102,7 @@ const verdicts = (options: EpisodeOption[]) => payoffCheck(options, evidence, ru
 
 describe("an episode's pays-off check", () => {
   it('drops a title citing a claim the video never says, and keeps one the video says', () => {
-    const [kept, dropped] = payoffCheck([title('How John Law Built a Bank', ['S2:C004']), title('Why John Law Fled France', ['S2:C009'])], evidence, rules);
+    const [kept, dropped] = payoffCheck([title('How John Law built a bank', ['S2:C004']), title('Why John Law fled France', ['S2:C009'])], evidence, rules);
     expect(kept).toMatchObject({ paysOff: true, claimKeys: ['S2:C004'] });
     expect(dropped).toMatchObject({ paysOff: false, claimKeys: ['S2:C009'] });
     expect(dropped!.reason).toMatch(/S2:C009.*never says/);
@@ -108,7 +110,7 @@ describe("an episode's pays-off check", () => {
 
   it('needs a claim key, a story-keyed claim of the cut, and a verdict that can be sold', () => {
     const checked = payoffCheck(
-      [title('The Crash Nobody Saw Coming', []), title('One Bulb, One Fortune', ['C001']), title('One Bulb, One Fortune Again', ['S9:C001']), title('The Bulb a Sailor Ate', ['S1:C007']), title('A Bulb Worth a House', [' s1:c001 '])],
+      [title('The Crash Nobody Saw Coming', []), title('One Bulb, One Fortune', ['C001']), title('One Bulb, One Fortune Again', ['S9:C001']), title('The Bulb a Sailor Ate', ['S1:C007']), title('A bulb worth a house', [' s1:c001 '])],
       evidence,
       rules,
     );
@@ -124,23 +126,88 @@ describe("an episode's pays-off check", () => {
   it("drops words whose figures or names are in none of the claims cited (every key's text counts)", () => {
     expect(
       verdicts([
-        title('A Bulb for 10000 Guilders', ['S1:C001']),
-        title('A Bulb for 20,000 Guilders', ['S1:C001']),
-        title('The Haarlem Panic of 1637', ['S1:C002']),
-        title('The Haarlem Banker', ['S2:C004']),
+        title('A bulb for 10000 guilders', ['S1:C001']),
+        title('A bulb for 20,000 guilders', ['S1:C001']),
+        title('The Haarlem panic of 1637', ['S1:C002']),
+        title('The Haarlem banker', ['S2:C004']),
         title('From Haarlem to John Law', ['S1:C002', 'S2:C004']),
-        title('The Bulb That Broke Everyone', ['S1:C001']),
+        title('The bulb that broke everyone', ['S1:C001']),
       ]),
     ).toEqual([
-      ['A Bulb for 10000 Guilders', true],
-      ['A Bulb for 20,000 Guilders', false],
-      ['The Haarlem Panic of 1637', true],
+      ['A bulb for 10000 guilders', true],
+      ['A bulb for 20,000 guilders', false],
+      ['The Haarlem panic of 1637', true],
       // Haarlem is a name the episode knows, and the bank's claim does not say it.
-      ['The Haarlem Banker', false],
+      ['The Haarlem banker', false],
       ['From Haarlem to John Law', true],
-      // Title case is not a name: "Broke" and "Everyone" are words the episode never writes as names.
-      ['The Bulb That Broke Everyone', true],
+      // In sentence case only names carry a capital: "broke" and "everyone" are words, whatever the episode says.
+      ['The bulb that broke everyone', true],
     ]);
+  });
+
+  // Claims of another episode: a swindle, a storm and a fire, each with figures a title could bend.
+  const swindle: EpisodeEvidence = (() => {
+    const claims = new Map([
+      fact('S1:C001', 'In 1920 Charles Ponzi took in about $15 million from 40,000 investors in Boston.'),
+      fact('S1:C002', 'Ponzi promised a 50 per cent return in 45 days.'),
+      fact('S2:C001', 'The storm sank 3 ships and cost the insurers $2 million.'),
+      fact('S3:C001', 'The warehouse fire cost the city 2 million pounds and killed 6 people.'),
+      fact('S3:C002', 'In February 1637 tulip prices in Haarlem collapsed within a week.'),
+    ]);
+    const said = [...[...claims.values()].map((c) => c.statement), 'The storm came on a Tuesday. He wrote to Boston about the swindle, and the town lost its ships.'];
+    return { claims, names: episodeNames(said), words: episodeVocabulary(said) };
+  })();
+  const bent = (options: EpisodeOption[]) => payoffCheck(options, swindle, rules).map((o) => [o.text, o.paysOff, o.reason]);
+
+  it('drops a title that names someone the episode never says: a capitalised word is read as a name', () => {
+    const checked = bent([
+      title('How Al Capone Lost $15 Million', ['S1:C001']),
+      title("Napoleon's lost fortune and the man who sold it", ['S1:C001']),
+      title('How Isaac Newton lost a fortune in the tulip crash', ['S3:C002']),
+      title('Thousands died in the tulip crash', ['S3:C002']),
+      title('How Charles Ponzi took in $15 million', ['S1:C001']),
+      // A title may inflect a word the episode says ("ships", "lost"), and start with any common word.
+      title('Why the Storm Sank Ships and the Town Lost', ['S2:C001']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([false, false, false, false, true, true]);
+    expect(checked[0]![2]).toMatch(/names "capone", which the episode never says.*sentence case/);
+    expect(checked[1]![2]).toMatch(/names "napoleon", which the episode never says/);
+    expect(checked[2]![2]).toMatch(/names "isaac", which the episode never says/);
+    expect(checked[3]![2]).toMatch(/names "thousands", which the episode never says/);
+    // A thumbnail's words are drawn in capitals, which say nothing: honest words the episode never says stay.
+    expect(payoffCheck([{ kind: 'thumbnail', text: 'IT WAS A SCAM', claimKeys: ['S1:C001'], layout: 'subject-dominant', story: 'S1', mascotPose: null }], swindle, rules)[0]).toMatchObject({ paysOff: true });
+  });
+
+  it('reads a figure with its magnitude and its percent sign, and a small figure when it has a unit or counts what the claims count', () => {
+    const checked = bent([
+      title('The $15 billion swindle', ['S1:C001']),
+      title('The $15 million swindle', ['S1:C001']),
+      title('The $15M swindle and its 40K investors', ['S1:C001']),
+      title('The storm that sank 9 ships', ['S2:C001']),
+      title('The storm that sank 3 ships', ['S2:C001']),
+      title('The $9 million storm', ['S2:C001']),
+      title('The $2 million storm', ['S2:C001']),
+      title('The fire that cost 2 billion pounds', ['S3:C001']),
+      title('The fire that killed 9 people', ['S3:C001']),
+      title('The fire that killed 6 people and cost £2 million', ['S3:C001']),
+      title('A 50% return in 45 days', ['S1:C002']),
+      title('The 50 days of Ponzi', ['S1:C002']),
+      title('A 5% return in 45 days', ['S1:C002']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([false, true, true, false, true, false, true, false, false, true, true, false, false]);
+    expect(checked[0]![2]).toMatch(/says \$15 billion, which is in none of the claims it cites \(S1:C001\): a figure is read with its magnitude/);
+    expect(checked[3]![2]).toMatch(/says 9 ships where the claims it cites \(S2:C001\) say 3 ships/);
+    expect(checked[5]![2]).toMatch(/says \$9 million/);
+    expect(checked[8]![2]).toMatch(/says 9 people where the claims it cites \(S3:C001\) say 6 people/);
+    expect(checked[11]![2]).toMatch(/says 50, which is in none/);
+    expect(figuresIn('$6 → $50, 5,200 dead in the 1630s, 12.5%, 1.5 million, 3 ships')).toEqual(['6', '50', '5200', '1630', '12.5%', '1500000']);
+  });
+
+  it('lets a repair fix a dropped option by citing the right claims; a repeat of one that paid off is dropped', () => {
+    const checked = payoffCheck([title('How John Law built a bank', ['S2:C099']), title('How John Law built a bank', ['S2:C004']), title('How John Law built a bank', ['S2:C004'])], evidence, rules);
+    expect(checked.map((o) => o.paysOff)).toEqual([false, true, false]);
+    expect(checked[0]!.reason).toMatch(/S2:C099, which is no claim of the cut's stories/);
+    expect(checked[2]!.reason).toMatch(/same title as an earlier option/);
   });
 
   it('holds thumbnails to the channel: its layouts, its word count, no repeats', () => {
@@ -151,6 +218,11 @@ describe("an episode's pays-off check", () => {
     expect(checked[2]!.reason).toMatch(/same thumbnail/);
     expect(checked[3]!.reason).toMatch(/layout "character-side" is not one of the channel's/);
     expect(checked[4]!.reason).toMatch(/never says/);
+    // Words are runs of letters or digits: joining them with hyphens, slashes or arrows does not pass the limit.
+    const joined = payoffCheck([thumb('ONE-BULB-ONE-HOUSE-NOW', 'subject-dominant'), thumb('IT/WAS/ALL/A/GIANT/SCAM', 'mascot-reaction'), thumb("IT'S 10,000 GUILDERS NOW", 'character-side')], evidence, rules);
+    expect(joined.map((o) => o.paysOff)).toEqual([false, false, true]);
+    expect(joined[0]!.reason).toMatch(/5 words.*at most 4/);
+    expect(joined[1]!.reason).toMatch(/6 words.*at most 4/);
   });
 
   it('knows names from capitals inside sentences that are never written in lower case', () => {
