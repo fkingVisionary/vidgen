@@ -355,3 +355,185 @@ describe('who the Autopilot acts for', () => {
     expect(s.nudges).toEqual([]);
   });
 });
+
+const pronounced = (ai: FakeStudioAI) => ai.calls[PRONUNCIATION_TASK] ?? 0;
+/** Names of the story's narration waiting to be decided, as the narration plan lists the ones it detects (every one blocks a whole narration). */
+const names = (projectId: string, terms: readonly string[] = ['Veldmoor', 'Anselm Brask']) => db.voicePronunciation.createMany({ data: terms.map((term) => ({ projectId, language: 'en', term, kind: 'NAME', source: 'DETECTED' })) });
+/** The channel's own narrator (Say What? narrates only with a voice chosen for it). */
+async function giveVoice(s: ReturnType<typeof start>, ep: EpisodeFrameFixture): Promise<void> {
+  const narrator = await s.c.voice.createProfileFamily({ name: 'Say What narrator (test)' }, 'editor');
+  await db.channel.update({ where: { id: ep.channel.channelId }, data: { voiceProfileFamilyId: narrator.familyId } });
+}
+const eventsOf = (projectId: string, type: string) => db.projectEvent.findMany({ where: { projectId, type }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+const setStatus = (projectId: string, status: Parameters<typeof db.project.update>[0]['data']['status'], extra: Prisma.ProjectUpdateInput = {}) => db.project.update({ where: { id: projectId }, data: { status, statusChangedAt: new Date(), ...extra } });
+const setEpisode = (episodeId: string, status: Prisma.EpisodeUpdateInput['status']) => db.episode.update({ where: { id: episodeId }, data: { status } });
+
+describe('a member of an episode waits where its episode is not ready for it (planned waits, never escalations)', () => {
+  it("holds a story's approved script until its episode narrates and while it is a standby; then its names are decided in one call and the narration starts", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'SCRIPTING', unnarrated: ['S1', 'S2'] });
+    const story = ep.stories[0]!;
+    await giveVoice(s, ep);
+    await names(story.projectId);
+    await setStatus(story.projectId, 'SCRIPT_APPROVED');
+    const before = await jobs(story.projectId);
+    for (const status of ['COMMISSIONING', 'SCRIPTING', 'ORDERING'] as const) {
+      await setEpisode(ep.episodeId, status);
+      await s.c.autopilot.advance(story.projectId, 'nudge');
+      expect(await s.c.autopilot.state(story.projectId)).toMatchObject({ state: 'WORKING', reason: `Its episode is ${status.toLowerCase()}: stories are narrated once the running order has passed, so nothing starts on it yet.` });
+    }
+    // The running order has passed, and the story is a standby: still held.
+    await setEpisode(ep.episodeId, 'NARRATING');
+    await db.episodeCandidate.updateMany({ where: { projectId: story.projectId }, data: { status: 'STANDBY' } });
+    await s.c.autopilot.advance(story.projectId, 'nudge');
+    expect(await s.c.autopilot.state(story.projectId)).toMatchObject({ state: 'WORKING', reason: expect.stringMatching(/^The story is a standby: /) });
+    expect(await actions(story.projectId)).toEqual([]);
+    expect(await jobs(story.projectId)).toEqual(before);
+    expect(await db.voiceRun.count({ where: { projectId: story.projectId } })).toBe(0);
+    expect(pronounced(s.ai)).toBe(0);
+
+    // Promoted into the episode: the production wiring's own Autopilot decides the names (one call), then narrates.
+    await db.episodeCandidate.updateMany({ where: { projectId: story.projectId }, data: { status: 'ACCEPTED' } });
+    await s.c.autopilot.advance(story.projectId, 'nudge');
+    await s.c.autopilot.settled();
+    expect(pronounced(s.ai)).toBe(1);
+    const acted = await actions(story.projectId);
+    expect(acted.map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+    expect(acted[0]!.message).toMatch(/^Autopilot started the whole-script narration \(voice run 1, /);
+    expect(await db.voiceRun.count({ where: { projectId: story.projectId } })).toBe(1);
+    expect(await eventsOf(story.projectId, PRONUNCIATION_PASS_EVENT)).toHaveLength(1);
+    expect(await db.voicePronunciation.count({ where: { projectId: story.projectId, status: { not: 'APPROVED' } } })).toBe(0);
+    expect(await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATIONS_NEEDED)).toEqual([]);
+  });
+
+  it("leaves the names the pass is not sure of on the episode's one card, with no escalation on the story; the narration starts once the owner has decided them", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'NARRATING', unnarrated: ['S1', 'S2'] });
+    const story = ep.stories[0]!;
+    await giveVoice(s, ep);
+    await names(story.projectId);
+    await setStatus(story.projectId, 'SCRIPT_APPROVED');
+    s.ai.pronunciations.push((names) => ({ terms: names.map((term) => ({ term, method: 'DEFAULT' as const, confidence: 0.5, note: 'Inferred from the spelling (test).' })) }));
+    for (let i = 0; i < 3; i++) await s.autopilot.advance(story.projectId, 'nudge');
+
+    // One call, whatever the nudges; nothing escalated on the story; one card on the frame; the Director told once.
+    expect(pronounced(s.ai)).toBe(1);
+    expect(await actions(story.projectId)).toEqual([]);
+    expect(await db.voiceRun.count({ where: { projectId: story.projectId } })).toBe(0);
+    const card = await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATIONS_NEEDED);
+    expect(card).toHaveLength(1);
+    expect(card[0]!.message).toBe('2 names need your pronunciation: "The Clock That Ran Backwards": Anselm Brask, Veldmoor');
+    expect(s.nudges).toEqual([ep.episodeId]);
+
+    // The owner decides each name through the voice's own route; the next look narrates, with no further call.
+    const pending = await db.voicePronunciation.findMany({ where: { projectId: story.projectId, status: { not: 'APPROVED' } } });
+    expect(pending).toHaveLength(2);
+    for (const p of pending) await s.c.voice.updatePronunciation(p.id, { method: 'DEFAULT', pronunciation: null, status: 'APPROVED' }, 'owner');
+    await s.autopilot.advance(story.projectId, 'nudge');
+    expect(pronounced(s.ai)).toBe(1);
+    expect((await actions(story.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+  });
+
+  it("holds a narrated story until its episode's measured runtime is checked: no storyboard before the episode produces", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'NARRATING' });
+    const story = ep.stories[0]!;
+    await db.approval.create({ data: { projectId: story.projectId, gate: 'VOICE', decision: 'APPROVED', projectStatus: 'VOICE_REVIEW', voiceAssemblyId: story.voiceAssemblyId, decidedBy: 'judge' } });
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(story.projectId, 'nudge');
+    expect(await actions(story.projectId)).toEqual([]);
+    expect(await db.job.count({ where: { projectId: story.projectId, type: 'VISUAL_PLAN' } })).toBe(0);
+    expect(await s.autopilot.state(story.projectId)).toMatchObject({ state: 'WORKING', reason: 'Its episode is narrating: the storyboard waits for the measured runtime, so nothing starts on it yet.' });
+
+    await setEpisode(ep.episodeId, 'PRODUCING');
+    await s.autopilot.advance(story.projectId, 'nudge');
+    const acted = await actions(story.projectId);
+    expect(acted.map((a) => [a.action, a.step])).toEqual([['STARTED', 'VISUAL_PLAN']]);
+    expect(await db.job.count({ where: { projectId: story.projectId, type: 'VISUAL_PLAN', status: 'QUEUED' } })).toBe(1);
+    expect((await s.autopilot.state(story.projectId)).reason).toBeNull();
+  });
+
+  it("starts nothing on a story estimated under the format's floor and tells its Director; a story at the floor goes on", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'NARRATING', unnarrated: ['S1', 'S2'] });
+    const [short, fine] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
+    await giveVoice(s, ep);
+    const format = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE_V1), 'ANTHOLOGY');
+    const floor = runtimeFloorSec(format);
+    expect(floor).toBe(216);
+
+    // An approved script one second under the floor: no names decided, no narration, nothing escalated.
+    await setStatus(short.projectId, 'SCRIPT_APPROVED');
+    await db.script.update({ where: { id: short.scriptId }, data: { estimatedDurationSec: floor - 1 } });
+    await s.autopilot.advance(short.projectId, 'SCRIPT approved');
+    expect(await actions(short.projectId)).toEqual([]);
+    expect(pronounced(s.ai)).toBe(0);
+    expect(await db.voiceRun.count({ where: { projectId: short.projectId } })).toBe(0);
+    expect(s.nudges).toEqual([ep.episodeId]);
+
+    // An approved architecture under the floor: no script is paid for.
+    await setStatus(short.projectId, 'STORY_APPROVED');
+    await db.storyArchitecture.update({ where: { id: short.architectureId }, data: { estimatedDurationSec: 120 } });
+    await s.autopilot.advance(short.projectId, 'STORY approved');
+    expect(await actions(short.projectId)).toEqual([]);
+    expect(await db.job.count({ where: { projectId: short.projectId, type: 'SCRIPT' } })).toBe(0);
+    expect(s.nudges).toEqual([ep.episodeId, ep.episodeId]);
+
+    // At the floor exactly: the story goes on (its names, then its narration).
+    await setStatus(fine.projectId, 'SCRIPT_APPROVED');
+    await db.script.update({ where: { id: fine.scriptId }, data: { estimatedDurationSec: floor } });
+    await s.autopilot.advance(fine.projectId, 'SCRIPT approved');
+    expect((await actions(fine.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+
+    // The episode's settings cannot be read: the floor is never guessed. One escalation (code config), nothing started.
+    await db.episode.update({ where: { id: ep.episodeId }, data: { settings: json({ format: 'unreadable (test)' }) } });
+    await setStatus(short.projectId, 'SCRIPT_APPROVED');
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(short.projectId, 'nudge');
+    const acted = await actions(short.projectId);
+    expect(acted.map((a) => [a.action, a.code])).toEqual([['ESCALATED', 'config']]);
+    expect(acted[0]!.message).toMatch(/^The episode's settings cannot be read, so the story's runtime floor is unknown/);
+    expect(await db.voiceRun.count({ where: { projectId: short.projectId } })).toBe(0);
+  });
+
+  it("leaves a story whose research failed to its Director (a nudge, no escalation); any other failed job is escalated as a film's is", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'COMMISSIONING' });
+    const [one, two] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
+    await db.job.create({ data: { projectId: one.projectId, type: 'RESEARCH', status: 'FAILED', phaseSeq: 1, error: 'The dossier failed its quality checks (test).', completedAt: new Date() } });
+    await setStatus(one.projectId, 'FAILED', { failedFromStatus: 'RESEARCHING' });
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(one.projectId, 'RESEARCH failed');
+    expect(await actions(one.projectId)).toEqual([]);
+    expect(s.nudges).toEqual([ep.episodeId, ep.episodeId]);
+    expect(await s.autopilot.state(one.projectId)).toMatchObject({ state: 'WORKING', reason: "The story's research failed: its episode decides whether it is replaced." });
+
+    const failed = await db.job.create({ data: { projectId: two.projectId, type: 'STORY_MINING', status: 'FAILED', phaseSeq: 1, error: 'boom (test)', completedAt: new Date() } });
+    await setStatus(two.projectId, 'FAILED', { failedFromStatus: 'STORY_MINING' });
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(two.projectId, 'STORY_MINING failed');
+    const acted = await actions(two.projectId);
+    expect(acted.map((a) => [a.action, a.code, a.key])).toEqual([['ESCALATED', 'job-failed', `failed:${failed.id}`]]);
+    expect(acted[0]!.message).toBe('STORY_MINING failed in STORY_MINING: boom (test). Retry it or rewind the project.');
+    expect(s.nudges).toEqual([ep.episodeId, ep.episodeId]);
+  });
+
+  it("stops the frame at its narration: its Director is told, and nothing is planned, rendered or packaged on it", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'PRODUCING', frameStatus: 'VOICE_COMPLETE' });
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(ep.frameProjectId, 'VOICE approved');
+    expect(await actions(ep.frameProjectId)).toEqual([]);
+    expect(await jobs(ep.frameProjectId)).toEqual([]);
+    expect(s.nudges).toEqual([ep.episodeId, ep.episodeId]);
+    // The statuses a frame never works in: nothing happens, nobody is nudged.
+    for (const status of ['RESEARCH_COMPLETE', 'STORY_APPROVED', 'STORYBOARD_APPROVED'] as const) {
+      await setStatus(ep.frameProjectId, status);
+      await s.autopilot.advance(ep.frameProjectId, 'nudge');
+    }
+    expect(await actions(ep.frameProjectId)).toEqual([]);
+    expect(await jobs(ep.frameProjectId)).toEqual([]);
+    expect(s.nudges).toHaveLength(2);
+    // Every member of an episode that is over starts nothing.
+    await setEpisode(ep.episodeId, 'CANCELLED');
+    await setStatus(ep.stories[0]!.projectId, 'RESEARCH_COMPLETE');
+    await s.autopilot.advance(ep.stories[0]!.projectId, 'nudge');
+    expect(await actions(ep.stories[0]!.projectId)).toEqual([]);
+    expect(await s.autopilot.state(ep.stories[0]!.projectId)).toMatchObject({ state: 'WORKING', reason: 'Its episode is cancelled, so nothing starts on it yet.' });
+  });
+});

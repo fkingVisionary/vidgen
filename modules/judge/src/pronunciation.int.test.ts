@@ -50,7 +50,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     const s = setup();
     const ep = await seedEpisodeFrame(db, { stories: 2 });
     const story = ep.stories[0]!;
-    await detect(story.projectId, [['Veldmoor', 'PLACE'], ['Anselm Brask', 'PERSON']]);
+    await detect(story.projectId, [['Veldmoor', 'PLACE'], ['Anselm Brask', 'NAME']]);
     s.ai.pronunciations.push({ terms: [{ term: 'Veldmoor', method: 'ALIAS', pronunciation: 'VELD-moor', confidence: 0.92, note: 'A Dutch-looking place name (test).' }, unsure('Anselm Brask')] });
 
     const r = await s.pass.resolve(story.projectId);
@@ -92,7 +92,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     expect(card[0]!.message).toBe('1 name needs your pronunciation: "The Clock That Ran Backwards": Anselm Brask');
     expect(card[0]!.data).toMatchObject({ key: r.card!.key, episodeId: ep.episodeId, count: 1 });
     expect(card[0]!.data.names).toEqual([
-      { projectId: story.projectId, projectTitle: 'The Clock That Ran Backwards', role: 'STORY', language: 'en', pronunciationId: rows['Anselm Brask']!.id, term: 'Anselm Brask', kind: 'PERSON', hint: null, status: 'PENDING', reason: 'the pass is 60% sure, under the 85% it needs', suggestion: { method: 'DEFAULT', pronunciation: null, confidence: 0.6, note: 'Inferred from the spelling (test).' } },
+      { projectId: story.projectId, projectTitle: 'The Clock That Ran Backwards', role: 'STORY', language: 'en', pronunciationId: rows['Anselm Brask']!.id, term: 'Anselm Brask', kind: 'NAME', hint: null, status: 'PENDING', reason: 'the pass is 60% sure, under the 85% it needs', suggestion: { method: 'DEFAULT', pronunciation: null, confidence: 0.6, note: 'Inferred from the spelling (test).' } },
     ]);
     expect(await eventsOf(story.projectId, EPISODE_PRONUNCIATIONS_NEEDED)).toEqual([]);
 
@@ -107,8 +107,8 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     const s = setup();
     const ep = await seedEpisodeFrame(db, { stories: 2 });
     const [one, two] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
-    await detect(one.projectId, [['Anselm Brask', 'PERSON']]);
-    await detect(two.projectId, [['Maren Holt', 'PERSON'], ['Saltrock', 'PLACE']]);
+    await detect(one.projectId, [['Anselm Brask', 'NAME']]);
+    await detect(two.projectId, [['Maren Holt', 'NAME'], ['Saltrock', 'PLACE']]);
     await detect(ep.frameProjectId, [['Veldmoor', 'PLACE'], ['Saltrock', 'PLACE']]);
 
     s.ai.pronunciations.push({ terms: [unsure('Anselm Brask')] }, (names) => ({ terms: names.map((term) => (term === 'Maren Holt' ? unsure(term, 0.84) : { term, method: 'DEFAULT' as const, confidence: 0.9, note: 'Known (test).' })) }), { terms: [unsure('Veldmoor', 0.3), { term: 'Saltrock', method: 'DEFAULT', confidence: 0.99, note: 'Known (test).' }] });
@@ -154,8 +154,8 @@ describe('the pronunciation pass (scripted model, real database)', () => {
   it('two members asked at the same moment write the card for their joint set once', async () => {
     const s = setup();
     const ep = await seedEpisodeFrame(db, { stories: 2 });
-    await detect(ep.stories[0]!.projectId, [['Anselm Brask', 'PERSON']]);
-    await detect(ep.stories[1]!.projectId, [['Maren Holt', 'PERSON']]);
+    await detect(ep.stories[0]!.projectId, [['Anselm Brask', 'NAME']]);
+    await detect(ep.stories[1]!.projectId, [['Maren Holt', 'NAME']]);
     s.ai.pronunciations.push((names) => ({ terms: names.map((n) => unsure(n)) }), (names) => ({ terms: names.map((n) => unsure(n)) }));
     await Promise.all(ep.stories.map((st) => s.pass.resolve(st.projectId)));
     expect(calls(s.ai)).toBe(2);
@@ -178,7 +178,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     expect(await passes(story.projectId)).toEqual([expect.objectContaining({ outcome: 'LEFT', asked: [], approved: [], left: [{ term: 'Veldmoor', reason: 'a person flagged it', suggestion: null }] })]);
 
     // With a pending name beside it, the call asks about the pending one alone.
-    await detect(story.projectId, [['Anselm Brask', 'PERSON']]);
+    await detect(story.projectId, [['Anselm Brask', 'NAME']]);
     const next = await s.pass.resolve(story.projectId);
     expect(calls(s.ai)).toBe(1);
     expect(namesAsked(s.ai.pronouncePrompts[0]!)).toEqual(['Anselm Brask']);
@@ -190,7 +190,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     const s = setup();
     const ep = await seedEpisodeFrame(db, { stories: 2 });
     const story = ep.stories[0]!;
-    await detect(story.projectId, [['Veldmoor', 'PLACE'], ['Anselm Brask', 'PERSON']]);
+    await detect(story.projectId, [['Veldmoor', 'PLACE'], ['Anselm Brask', 'NAME']]);
 
     s.ai.pronounceDown = true;
     expect(await s.pass.resolve(story.projectId)).toEqual({ approved: [], left: [], called: true, card: null });
@@ -250,7 +250,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     const s = setup();
     const ep = await seedEpisodeFrame(db, { stories: 2 });
     const story = ep.stories[0]!;
-    const many = Array.from({ length: PRONUNCIATION_BATCH + 5 }, (_, i) => [`Name${String(i).padStart(2, '0')}`, 'PERSON'] as const);
+    const many = Array.from({ length: PRONUNCIATION_BATCH + 5 }, (_, i) => [`Name${String(i).padStart(2, '0')}`, 'NAME'] as const);
     await detect(story.projectId, many);
     await db.voicePronunciation.create({ data: { projectId: story.projectId, language: 'nl', term: 'Scheveningen', kind: 'PLACE', source: 'DETECTED' } });
 
@@ -276,7 +276,7 @@ describe('the pronunciation pass (scripted model, real database)', () => {
   it('a project with no episode gets no card (the Autopilot never runs the pass on a single film)', async () => {
     const s = setup();
     const film = await s.projects.createProject(tulipInput, 'test');
-    await detect(film.id, [['Semper Augustus', 'OTHER']]);
+    await detect(film.id, [['Semper Augustus', 'TERM']]);
     s.ai.pronunciations.push({ terms: [unsure('Semper Augustus')] });
     expect(await s.pass.resolve(film.id)).toEqual({ approved: [], left: ['Semper Augustus'], called: true, card: null });
     expect(await db.projectEvent.count({ where: { type: EPISODE_PRONUNCIATIONS_NEEDED } })).toBe(0);

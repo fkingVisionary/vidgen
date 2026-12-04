@@ -96,13 +96,13 @@ describe('what the pass is asked', () => {
       title: 'The Dancing Plague',
       language: 'en',
       terms: [
-        { id: 'p1', term: 'Frau Troffea', kind: 'PERSON', hint: 'frow TROF-ay-uh', sentences: ['In July 1518 Frau Troffea began to dance.'], claims: ['Frau Troffea danced for days in July 1518.'] },
+        { id: 'p1', term: 'Frau Troffea', kind: 'NAME', hint: 'frow TROF-ay-uh', sentences: ['In July 1518 Frau Troffea began to dance.'], claims: ['Frau Troffea danced for days in July 1518.'] },
         { id: 'p2', term: 'Strasbourg', kind: 'PLACE', hint: null, sentences: [], claims: [] },
       ],
     });
     expect(prompt).toContain('NARRATION: "The Dancing Plague" (language: en)');
     expect(prompt).toContain('NAMES (2):');
-    expect(prompt).toContain('1. "Frau Troffea" (person; the script\'s hint: frow TROF-ay-uh)\n   said in: In July 1518 Frau Troffea began to dance.\n   research: Frau Troffea danced for days in July 1518.');
+    expect(prompt).toContain('1. "Frau Troffea" (name; the script\'s hint: frow TROF-ay-uh)\n   said in: In July 1518 Frau Troffea began to dance.\n   research: Frau Troffea danced for days in July 1518.');
     expect(prompt).toContain('2. "Strasbourg" (place)');
     expect(namesAsked(prompt)).toEqual(['Frau Troffea', 'Strasbourg']);
     const system = pronunciationSystemPrompt();
@@ -112,7 +112,7 @@ describe('what the pass is asked', () => {
 });
 
 describe('the keys and the owner card', () => {
-  const name = (projectId: string, term: string, o: Partial<PendingPronunciation> = {}): PendingPronunciation => ({ projectId, projectTitle: 'The Dancing Plague', role: 'STORY', language: 'en', pronunciationId: `${projectId}-${term}`, term, kind: 'PERSON', hint: null, status: 'PENDING', reason: 'the pass is 60% sure, under the 85% it needs', suggestion: null, ...o });
+  const name = (projectId: string, term: string, o: Partial<PendingPronunciation> = {}): PendingPronunciation => ({ projectId, projectTitle: 'The Dancing Plague', role: 'STORY', language: 'en', pronunciationId: `${projectId}-${term}`, term, kind: 'NAME', hint: null, status: 'PENDING', reason: 'the pass is 60% sure, under the 85% it needs', suggestion: null, ...o });
 
   it('keys a batch by its language and names, and a card by its set of names, whatever their order', () => {
     expect(pronunciationBatchKey('en', ['b', 'a', 'a'])).toBe(pronunciationBatchKey('en', ['a', 'b']));
