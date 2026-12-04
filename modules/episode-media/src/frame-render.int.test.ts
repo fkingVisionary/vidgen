@@ -1,17 +1,13 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Prisma } from '@docengine/database';
-import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { probeVideo } from '@docengine/render';
-import { ALL_MOCK, MockAIProvider, createProviders, fileStorage, type ProviderSet } from '@docengine/providers';
-import { createScriptStage } from '@docengine/script';
+import { fileStorage } from '@docengine/providers';
 import { afterEach, describe, expect, it } from 'vitest';
-import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedVoiceProfile, type EpisodeFrameFixture } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { FrameSegmentAssetMeta, createEpisodeFrameRenderStage } from './frame-render.ts';
+import { FrameSegmentAssetMeta } from './frame-render.ts';
 import { CONNECTIVE_TIMING, FRAME_PUBLIC } from './presenter-spec.ts';
-import { TEST_SIZE, fakeRenderer, narrationFrom, registerPresenterBrand, seedFrameNarration, seedStoryRenders, type FakeRenderer, type SeededFrameNarration, type SeededRender } from './testing.ts';
+import { TEST_SIZE, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
 
 /**
  * EPISODE_FRAME_RENDER against a real database and ffmpeg, on mock providers
@@ -19,11 +15,10 @@ import { TEST_SIZE, fakeRenderer, narrationFrom, registerPresenterBrand, seedFra
  * renderer that checks the public files and encodes a test pattern: the
  * frame's script is written by the scripted episode writer and approved, its
  * narration and the stories' member renders are seeded as the voice and
- * animation stages leave them.
+ * animation stages leave them (testing.ts).
  */
 
 const db = useTestDatabase();
-const json = (v: unknown) => v as Prisma.InputJsonValue;
 const CONNECTIVE = ['COLD_OPEN', 'INTRO', 'T1', 'CONCLUSION'];
 
 const dirs: string[] = [];
@@ -31,51 +26,16 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-interface Setup {
-  frame: EpisodeFrameFixture;
-  providers: ProviderSet;
-  narration: SeededFrameNarration;
-  renders: Record<string, SeededRender>;
-  renderer: FakeRenderer;
-  runner: JobRunner;
-  dir: string;
-}
-
 /** A two-story episode whose stories are rendered and whose frame is written, approved and narrated. */
-async function setup(): Promise<Setup> {
+async function setup(): Promise<EpisodeMediaFixture> {
   const dir = await mkdtemp(join(tmpdir(), 'episode-frame-render-'));
   dirs.push(dir);
-  const frame = await seedEpisodeFrame(db, { stories: 2 });
-  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai: new MockAIProvider(frameMockFixtures(frame.stories)) };
-  const projects = new ProjectService({ db });
-  const queue = new PostgresJobQueue(db);
-
-  // The frame's script, written by the scripted writer, then approved.
-  await queueFrameScriptJob(db, frame);
-  await new JobRunner({ db, queue, projects, providers, handlers: { ...createMockStageHandlers(), SCRIPT: createScriptStage() }, retryBaseDelayMs: 0 }).drain();
-  const script = await db.script.findFirstOrThrow({ where: { projectId: frame.frameProjectId, version: 1 } });
-  await db.script.update({ where: { id: script.id }, data: { status: 'APPROVED' } });
-
-  const narration = await seedFrameNarration(db, { frameProjectId: frame.frameProjectId, frameLanguageVersionId: frame.frameLanguageVersionId, scriptId: script.id, voiceProfileId: await seedVoiceProfile(db), dir });
-  const renders = await seedStoryRenders(db, providers.storage, { episodeId: frame.episodeId, orderVersion: frame.orderVersion, stories: frame.stories, dir: join(dir, 'stories') });
-  await registerPresenterBrand(db, providers.storage, frame.channel.channelId);
-
-  const renderer = fakeRenderer();
-  const stage = createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(narration.file), ...TEST_SIZE, render: renderer.render, workDir: dir });
-  const runner = new JobRunner({ db, queue, projects, providers, handlers: { ...createMockStageHandlers(), EPISODE_FRAME_RENDER: stage }, retryBaseDelayMs: 0 });
-  return { frame, providers, narration, renders, renderer, runner, dir };
+  return seedEpisodeMedia(db, { dir });
 }
 
-async function frameRender(s: Setup, input: Record<string, unknown> = {}) {
-  const project = await db.project.findUniqueOrThrow({ where: { id: s.frame.frameProjectId } });
-  const job = await db.job.create({
-    data: { projectId: project.id, languageVersionId: s.frame.frameLanguageVersionId, type: 'EPISODE_FRAME_RENDER', phaseSeq: project.phaseSeq, maxAttempts: 1, input: json({ episodeId: s.frame.episodeId, orderVersion: s.frame.orderVersion, ...input }) },
-  });
-  await s.runner.drain();
-  return db.job.findUniqueOrThrow({ where: { id: job.id } });
-}
+const frameRender = (s: EpisodeMediaFixture, input: Record<string, unknown> = {}) => renderFrame(db, s, input);
 
-const segmentsOf = async (s: Setup) =>
+const segmentsOf = async (s: EpisodeMediaFixture) =>
   Object.fromEntries(
     (await db.episodeSegment.findMany({ where: { episodeId: s.frame.episodeId, orderVersion: s.frame.orderVersion }, orderBy: { position: 'asc' } })).map((x) => [x.segmentKey, x] as const),
   );

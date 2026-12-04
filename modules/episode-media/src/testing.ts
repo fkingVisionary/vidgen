@@ -3,11 +3,14 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { brandRoot } from '@docengine/animation';
 import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES } from '@docengine/channel';
-import { NarrationTimelineEntry, RENDER_LIMITS, type RenderSpec } from '@docengine/core';
+import { NarrationTimelineEntry, RENDER_LIMITS, type EpisodeCutManifest, type JobType, type RenderSpec } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { buildAssetKey, fileStorage, type StorageProvider } from '@docengine/providers';
-import { loadFrameById } from '@docengine/script';
-import type { EpisodeFrameRenderDeps } from './frame-render.ts';
+import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
+import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, fileStorage, type ProviderSet, type StorageProvider } from '@docengine/providers';
+import { createScriptStage, loadFrameById } from '@docengine/script';
+import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedVoiceProfile, type EpisodeFrameFixture } from '../../../test/fixtures/episode-frame.ts';
+import { EPISODE_ASSEMBLER_VERSION, cutManifestHash } from './assemble.ts';
+import { createEpisodeFrameRenderStage, type EpisodeFrameRenderDeps } from './frame-render.ts';
 import { runFfmpeg, secs, sha256 } from './tools.ts';
 
 /**
@@ -50,7 +53,7 @@ export function testVideoArgs(out: string, ms: number, o: { width: number; heigh
     ...audio,
     '-t', t,
     '-map', '0:v:0', ...(audio.length ? ['-map', '1:a:0'] : []),
-    '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-fps_mode', 'cfr', '-video_track_timescale', '15360',
+    '-c:v', 'libx264', '-preset', 'superfast', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', '30', '-fps_mode', 'cfr', '-video_track_timescale', '15360',
     ...(audio.length ? ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-af', 'volume=-12dB'] : ['-an']),
     '-bsf:v', 'h264_metadata=sample_aspect_ratio=1/1',
     '-fflags', '+bitexact', '-movflags', '+faststart',
@@ -125,48 +128,74 @@ export interface StoryForRender {
   languageVersionId: string;
   scriptId: string;
   claimIds: Record<string, string>;
-  voiceAssemblyId: string | null;
-  story: { blocks: readonly { key: string; claimKeys: readonly string[] }[] };
+  blockIds: Record<string, string>;
+  story: { slug: string; blocks: readonly { key: string; claimKeys: readonly string[]; text: string }[] };
 }
 
 export interface SeededRender {
   renderId: string;
   assetId: string;
   storyboardId: string;
+  /** The render's narration (timed to the render). */
+  voiceAssemblyId: string;
   durationMs: number;
   /** The render's scenes on its own clock: one per shot. */
   scenes: { id: string; shotKey: string; startMs: number; endMs: number }[];
+  /** Its narration's words. */
+  words: number;
 }
 
 /**
- * Each story's member render, as ANIMATION_RENDER would leave it: an APPROVED
- * storyboard with one shot per block (SH001…, timed on the story's narration
- * clock and linked to the block's claims), a render whose spec gives each shot
- * `shotMs` on the render's clock, its MP4 (a test pattern with a tone) stored
- * as a VIDEO_CLIP, and the story's segment RENDERED with it.
+ * Each story's member render, as ANIMATION_RENDER would leave it, short: the
+ * story's narration timed to `shotMs` a block (an APPROVED assembly; its words
+ * spread over all but the last 200 ms of each block), an APPROVED storyboard
+ * with one shot per block (SH001…, linked to the block's claims) on that
+ * narration's clock, a render whose spec plays each shot at the same times (a
+ * member render has no title: its narration starts at 0), its MP4 (a test
+ * pattern with a tone) stored as a VIDEO_CLIP, and the story's segment
+ * RENDERED with it.
  */
 export async function seedStoryRenders(
   db: Database,
   storage: StorageProvider,
-  a: { episodeId: string; orderVersion: number; stories: readonly StoryForRender[]; dir: string; shotMs?: number; size?: { width: number; height: number }; blockMs?: number },
+  a: { episodeId: string; orderVersion: number; stories: readonly StoryForRender[]; dir: string; voiceProfileId: string; shotMs?: number; size?: { width: number; height: number } },
 ): Promise<Record<string, SeededRender>> {
   const shotMs = a.shotMs ?? 2_000;
-  const blockMs = a.blockMs ?? 50_000;
   const size = a.size ?? TEST_SIZE;
   const out: Record<string, SeededRender> = {};
   await mkdir(a.dir, { recursive: true });
   for (const [n, s] of a.stories.entries()) {
+    const durationMs = s.story.blocks.length * shotMs;
+    const timeline = s.story.blocks.map((b, i) => {
+      const startMs = i * shotMs;
+      const tokens = b.text.split(/\s+/).filter(Boolean);
+      const step = (shotMs - 200) / tokens.length;
+      return NarrationTimelineEntry.parse({
+        scriptBlock: { id: s.blockIds[b.key]!, key: b.key, sectionKey: `seq-${b.key.split('.')[0]}` },
+        audioChunk: { id: `chunk-render-${s.story.slug}-${b.key}`, index: i, generationId: `generation-render-${s.story.slug}-${b.key}`, generation: 1 },
+        startMs,
+        endMs: startMs + shotMs,
+        durationMs: shotMs,
+        text: b.text,
+        words: tokens.map((word, j) => ({ word, startMs: startMs + Math.round(j * step), endMs: startMs + Math.round((j + 1) * step) })),
+        performance: { pace: 'NORMAL', energy: 'MEDIUM', emotion: 'NEUTRAL' },
+        visualHints: { intent: 'NONE', priority: 'NORMAL', mustShow: [], fictional: false },
+      });
+    });
+    const run = await db.voiceRun.create({ data: { projectId: s.projectId, languageVersionId: s.languageVersionId, scriptId: s.scriptId, profileId: a.voiceProfileId, number: 2, kind: 'FULL', scope: { kind: 'FULL' }, strategy: 'RESTRAINED', settings: {} } });
+    const assembly = await db.voiceAssembly.create({
+      data: { runId: run.id, projectId: s.projectId, scriptId: s.scriptId, profileId: a.voiceProfileId, version: 2, status: 'APPROVED', entries: [], timeline: json(timeline), totalDurationMs: durationMs, complete: true, qa: {} },
+    });
     const scenes = await db.scene.findMany({ where: { scriptId: s.scriptId }, select: { id: true, sequenceNumber: true } });
     const sceneOf = (blockKey: string) => scenes.find((x) => x.sequenceNumber === Number(blockKey.split('.')[0]))!.id;
-    const storyboard = await db.storyboard.create({ data: { projectId: s.projectId, scriptId: s.scriptId, version: 1, status: 'APPROVED', voiceAssemblyId: s.voiceAssemblyId, languageVersionId: s.languageVersionId, shotCount: s.story.blocks.length } });
+    const storyboard = await db.storyboard.create({ data: { projectId: s.projectId, scriptId: s.scriptId, version: 1, status: 'APPROVED', voiceAssemblyId: assembly.id, languageVersionId: s.languageVersionId, shotCount: s.story.blocks.length } });
     const specScenes: SeededRender['scenes'] = [];
     for (const [i, b] of s.story.blocks.entries()) {
       const shotKey = `SH${String(i + 1).padStart(3, '0')}`;
-      const shot = await db.shot.create({ data: { storyboardId: storyboard.id, sceneId: sceneOf(b.key), sortOrder: i, durationSec: blockMs / 1000, shotKey, startMs: i * blockMs, endMs: (i + 1) * blockMs } });
+      const shot = await db.shot.create({ data: { storyboardId: storyboard.id, sceneId: sceneOf(b.key), sortOrder: i, durationSec: shotMs / 1000, shotKey, startMs: i * shotMs, endMs: (i + 1) * shotMs } });
       if (b.claimKeys.length) await db.shotClaim.createMany({ data: b.claimKeys.map((k) => ({ shotId: shot.id, claimId: s.claimIds[k]!, role: 'DEPICTS' as const })) });
       specScenes.push({ id: `scene-${shotKey}`, shotKey, startMs: i * shotMs, endMs: (i + 1) * shotMs });
     }
-    const durationMs = s.story.blocks.length * shotMs;
     const file = join(a.dir, `${s.key}.mp4`);
     await runFfmpeg(testVideoArgs(file, durationMs, { ...size, tone: 330 + 110 * n }));
     const assetId = randomUUID();
@@ -176,13 +205,13 @@ export async function seedStoryRenders(
     await db.mediaAsset.create({ data: { id: assetId, projectId: s.projectId, languageVersionId: s.languageVersionId, kind: 'VIDEO_CLIP', storageKey, mimeType: 'video/mp4', sizeBytes: BigInt(bytes.byteLength), durationMs, width: size.width, height: size.height, checksumSha256: sha256(bytes), provider: 'animation-render', isMock: true } });
     const spec = { version: 1, fps: 30, width: size.width, height: size.height, durationMs, scenes: specScenes.map((x) => ({ ...x, template: 'still' })) };
     const render = await db.animationRender.create({
-      data: { projectId: s.projectId, storyboardId: storyboard.id, storyboardVersion: 1, voiceAssemblyId: s.voiceAssemblyId, status: 'SUCCEEDED', spec: json(spec), report: json({ variant: 'EPISODE_MEMBER', narrationOffsetMs: 0 }), assetId, maxCostUsd: 0, checksPassed: true },
+      data: { projectId: s.projectId, storyboardId: storyboard.id, storyboardVersion: 1, voiceAssemblyId: assembly.id, status: 'SUCCEEDED', spec: json(spec), report: json({ variant: 'EPISODE_MEMBER', narrationOffsetMs: 0 }), assetId, maxCostUsd: 0, checksPassed: true },
     });
     await db.episodeSegment.update({
       where: { episodeId_orderVersion_segmentKey: { episodeId: a.episodeId, orderVersion: a.orderVersion, segmentKey: s.key } },
       data: { animationRenderId: render.id, assetId, durationMs, narrationOffsetMs: 0, inputHash: sha256(`${render.id}:${assetId}`), status: 'RENDERED' },
     });
-    out[s.key] = { renderId: render.id, assetId, storyboardId: storyboard.id, durationMs, scenes: specScenes };
+    out[s.key] = { renderId: render.id, assetId, storyboardId: storyboard.id, voiceAssemblyId: assembly.id, durationMs, scenes: specScenes, words: timeline.reduce((k, e) => k + e.words.length, 0) };
   }
   return out;
 }
@@ -251,3 +280,72 @@ export async function seedFrameNarration(
 
 /** deps.narrationAudio over one file (the frame's narration stand-in). */
 export const narrationFrom = (file: string, mock = true): EpisodeFrameRenderDeps['narrationAudio'] => async () => ({ bytes: new Uint8Array(await readFile(file)), mimeType: 'audio/wav', mock });
+
+// ── A whole episode, ready for its media jobs ────────────────────────────────
+
+const runnerOf = (db: Database, providers: ProviderSet, handlers: Partial<Record<JobType, StageHandler>>) =>
+  new JobRunner({ db, queue: new PostgresJobQueue(db), projects: new ProjectService({ db }), providers, handlers: { ...createMockStageHandlers(), ...handlers }, retryBaseDelayMs: 0 });
+
+export interface EpisodeMediaFixture {
+  frame: EpisodeFrameFixture;
+  providers: ProviderSet;
+  /** The approved frame script. */
+  scriptId: string;
+  narration: SeededFrameNarration;
+  renders: Record<string, SeededRender>;
+  renderer: FakeRenderer;
+  dir: string;
+}
+
+/**
+ * An episode (test/fixtures/episode-frame.ts, `stories` stories) whose frame script is written by the scripted
+ * episode writer and approved, whose frame is narrated, whose stories are rendered (seedStoryRenders) and whose
+ * channel has the presenter's brand files: what EPISODE_FRAME_RENDER needs. Mock providers throughout.
+ */
+export async function seedEpisodeMedia(db: Database, o: { dir: string; stories?: number }): Promise<EpisodeMediaFixture> {
+  const frame = await seedEpisodeFrame(db, { stories: o.stories ?? 2 });
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai: new MockAIProvider(frameMockFixtures(frame.stories)) };
+  await queueFrameScriptJob(db, frame);
+  await runnerOf(db, providers, { SCRIPT: createScriptStage() }).drain();
+  const script = await db.script.findFirstOrThrow({ where: { projectId: frame.frameProjectId, version: 1 } });
+  if (script.status !== 'IN_REVIEW') throw new Error(`The scripted writer's frame script is ${script.status}`);
+  await db.script.update({ where: { id: script.id }, data: { status: 'APPROVED' } });
+  const voiceProfileId = await seedVoiceProfile(db);
+  const narration = await seedFrameNarration(db, { frameProjectId: frame.frameProjectId, frameLanguageVersionId: frame.frameLanguageVersionId, scriptId: script.id, voiceProfileId, dir: o.dir });
+  const renders = await seedStoryRenders(db, providers.storage, { episodeId: frame.episodeId, orderVersion: frame.orderVersion, stories: frame.stories, dir: join(o.dir, 'stories'), voiceProfileId });
+  await registerPresenterBrand(db, providers.storage, frame.channel.channelId);
+  return { frame, providers, scriptId: script.id, narration, renders, renderer: fakeRenderer(), dir: o.dir };
+}
+
+/** A job of the frame project queued as the Director would queue it, run to its end by a runner with `handlers`. */
+export async function runFrameJob(db: Database, f: Pick<EpisodeMediaFixture, 'frame' | 'providers'>, type: JobType, input: Record<string, unknown>, handlers: Partial<Record<JobType, StageHandler>>, o: { maxAttempts?: number } = {}) {
+  const project = await db.project.findUniqueOrThrow({ where: { id: f.frame.frameProjectId } });
+  const job = await db.job.create({ data: { projectId: project.id, languageVersionId: f.frame.frameLanguageVersionId, type, phaseSeq: project.phaseSeq, maxAttempts: o.maxAttempts ?? 1, input: json(input) } });
+  await runnerOf(db, f.providers, handlers).drain();
+  return db.job.findUniqueOrThrow({ where: { id: job.id } });
+}
+
+/** EPISODE_FRAME_RENDER of the fixture's order with its scripted renderer, at the test size. */
+export const renderFrame = (db: Database, f: EpisodeMediaFixture, input: Record<string, unknown> = {}) =>
+  runFrameJob(db, f, 'EPISODE_FRAME_RENDER', { episodeId: f.frame.episodeId, orderVersion: f.frame.orderVersion, ...input }, {
+    EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(f.narration.file), ...TEST_SIZE, render: f.renderer.render, workDir: f.dir }),
+  });
+
+/** The cut the Director makes for an order whose segments are all RENDERED: the next version, ASSEMBLING, its manifest (segments in playback order) and its hash. */
+export async function createCut(db: Database, f: Pick<EpisodeMediaFixture, 'frame'>, o: { reencode?: string[]; assembleJobId?: string | null } = {}) {
+  const segments = await db.episodeSegment.findMany({ where: { episodeId: f.frame.episodeId, orderVersion: f.frame.orderVersion }, orderBy: { position: 'asc' } });
+  const missing = segments.filter((s) => s.status !== 'RENDERED' || !s.assetId || !s.inputHash);
+  if (missing.length) throw new Error(`Not rendered: ${missing.map((s) => s.segmentKey).join(', ')}`);
+  const manifest: EpisodeCutManifest = {
+    assemblerVersion: EPISODE_ASSEMBLER_VERSION,
+    segments: segments.map((s) => ({ key: s.segmentKey, role: s.role, assetId: s.assetId!, inputHash: s.inputHash! })),
+    ...(o.reencode?.length ? { reencode: o.reencode } : {}),
+  };
+  const last = await db.episodeCut.findFirst({ where: { episodeId: f.frame.episodeId }, orderBy: { version: 'desc' }, select: { version: true } });
+  return db.episodeCut.create({
+    data: { episodeId: f.frame.episodeId, version: (last?.version ?? 0) + 1, orderVersion: f.frame.orderVersion, status: 'ASSEMBLING', manifest: json(manifest), manifestHash: cutManifestHash(manifest), assembleJobId: o.assembleJobId ?? null },
+  });
+}
+
+/** The target stream at the test size. */
+export const TEST_TARGET = { codec: 'h264', profile: 'High', width: TEST_SIZE.width, height: TEST_SIZE.height, sar: '1:1', pixFmt: 'yuv420p', fps: 30, timescale: 15_360 } as const;
