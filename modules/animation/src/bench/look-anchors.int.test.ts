@@ -115,6 +115,15 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     const g1 = await benchGuide();
     expect(g1).toEqual({ version: 2, anchors: { character: null, set: one.anchors.set.assetId } });
     expect((await paintedItems('rejected-1')).some((i) => !i.startsWith('anchor:'))).toBe(true);
+    // Its cost is every attempt's (three pictures, three checks) as the cap counted them (each check at its estimate,
+    // or its recorded cost when higher): at least what the ledger recorded for all three, not the last picture's.
+    const rows = await ledgerOf('rejected-1');
+    const own = rows.slice(0, rows.findIndex((c) => c.kind === 'IMAGE' && (c.request as { item: string }).item.startsWith('anchor:set:')));
+    expect(own.map((c) => c.kind)).toEqual(['IMAGE', 'AI', 'IMAGE', 'AI', 'IMAGE', 'AI']);
+    const recorded = own.reduce((n, c) => n + Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0), 0);
+    expect(recorded).toBeGreaterThan(0);
+    expect(one.anchors.character.costUsd).toBeGreaterThanOrEqual(recorded - 1e-9);
+    expect(one.anchors.character.candidate).toMatchObject({ status: 'REJECTED', file: 'anchor-character-not-used.png' });
 
     // The character candidate fails again: it is all that is painted; no new version, the cast reused as it is.
     const two = await bench(providers, { runId: 'rejected-2' });
