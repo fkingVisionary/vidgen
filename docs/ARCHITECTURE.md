@@ -2949,7 +2949,8 @@ scene (`cartoonWithoutGuide`); its characters and places change with each
 story. History & Economics is the same cartoon with a guide in every scene:
 none of the wording or staging below reaches it, and its golden files
 (`modules/animation/src/golden/`) hold its prompts and stagings to the
-byte.
+byte. The one exception is the camera's framing (below), which is the
+shared build's and applies to every channel.
 
 - **It acts.** The choreographer and the art director are told the look's
   devices (`stage/prompts.ts`, `stage/direction.ts`): a pose for what each
@@ -2966,6 +2967,17 @@ byte.
   bare stage, only sprites the run has, the cast graded to its set's light,
   props settled, the prop precheck, actors kept in frame, motion at least
   every `maxStaticHoldMs`.
+- **Nobody is cut off** (every channel: `keepActorsInFrame`,
+  `stage/motion.ts`). At every camera key the window holds each actor
+  whole: its feet, its head (with the lift of a hop and the room of a name
+  label), and its real width, reckoned from the widest pose it takes
+  (`spriteAspect`: a dancing pose is about as wide as tall, a standing
+  figure 0.55). The zoom is held to what fits them, then the window slides
+  sideways and down inside the set; a pop or a thought bubble over the
+  actors stays in it too. An actor whose widest pose would pass the set's
+  edge stands further in. Before, only a standing figure's width was kept,
+  so any push-in about the centre cut the feet (the window's bottom at 0.935
+  for a zoom of 1.15, the feet at 0.95).
 - **A lone object is never pasted in mid-air.** In the simple staging of
   the cartoon without a guide a lone object lands on a surface of the set
   (`landingProp`: the floor line until the set's surfaces are known) at the
@@ -2977,8 +2989,9 @@ byte.
   left out, and both are written in the scene's notes. A prop in a thought
   bubble, one riding a shape and one that leaves the frame are allowed.
 - **Never blank** (`stage/never-blank.ts`: `unshowableShots`,
-  `NeverBlankError`). Before anything is rendered, a render and the look
-  bench list the shots they cannot show. On every channel: a scene with no
+  `NeverBlankError`). Before anything is rendered, and before the sets'
+  surfaces are read (a run that stops pays for no surfaces call), a render
+  and the look bench list the shots they cannot show. On every channel: a scene with no
   set at all, and a MOCK placeholder picture in a real run. Only where the
   anchors are style only (`ownPlaceOnly`: Say What?, whose places are each
   story's own): a shot whose own set could not be had for any reason (it
@@ -3009,6 +3022,61 @@ byte.
   checked again by the next run. A pose, whose first reference is the
   character and whose second is the anchor, is told the second is for
   style only. The anchor set is never a stand-in set for such a channel.
+- **Time of day is a grade.** On this look "night", "dusk", "candlelight"
+  and "dawn" are a colour grade seen at a glance (`tintOf(text, true)`,
+  `cast/prompts.ts`: night multiplies the picture to about 0.4 to 0.7,
+  dusk keeps the red and takes the green and blue down), laid over the
+  scene but under the pops (`set.tint.keepPops`, drawn inside the stage's
+  world at `POP_Z - 1`), which keep their own colours as the captions do.
+  The look judge's scene line names the time of day (`gradedLight`) and
+  its rules say what a grade is. Every other channel keeps the plain tint
+  over the whole stage.
+- **A thought bubble needs a thinker** (`thoughtBubbles`, `stage/plan.ts`).
+  In a scene with nobody on stage a bubble is dropped and what it held
+  stays (a pop alone); with people it trails to just over the head of the
+  one nearest to it. The choreographer is told so.
+- **The honesty label is a tag.** The corner label ("Illustration", a
+  fiction label) is drawn at 36 design px, upright, on a dark rounded tag
+  (`labelStyle: 'tag'`, `SceneLabel` in `packages/render`): about 7 pt on a
+  phone held upright, 16 pt sideways, readable over a bright set. The look
+  judge of a channel that prints words is told the label is required and
+  never an issue (`lookSystemPrompt`, `stage/look.ts`); History &
+  Economics' judge is not (its prompt is frozen), and on a channel that
+  prints no words the judge was already told the corner label is correct.
+- **How a figure is built, and what it holds.** The character and pose
+  prompts say the build (`STICK_BUILD`: a giant round head about as tall as
+  the rest, a small body, arms and legs as thin as sticks), and a pose that
+  whatever is held is gripped in the hand and nothing floats beside the
+  figure (`HELD_IN_HAND`).
+- **The cast QA checks a figure for its build and its drawing defects**
+  (where the anchors are style only: `checksFigures`, `cast/qa.ts`). For a
+  character or a pose the QA answers two more required keys:
+  `matchesProportions` (built like the anchor's figure; null with no
+  anchor) and `drawingDefects` (one pupil in every eye, the right number of
+  eyes, arms, legs, hands and fingers, no doubled or merged features, no
+  stray limbs, no extra head, no broken or melted outline, a held thing
+  touches the hand, no text or watermark; the look's own simplifications
+  are not defects). A defect, or a clear difference of build, is a
+  rejection with its reason, so the next attempt is told what to avoid. The
+  same call carries one more image, `FACE CLOSE-UP` (`faceCloseUp`): the
+  top half of the keyed sprite enlarged on white to 768 px, since an eye is
+  a dozen pixels at the size of the whole figure. Still one QA call a
+  picture.
+- **The look judge names a drawing defect by its cast item**
+  (`judgesCast`, `stage/look.ts`: every channel but History & Economics).
+  Each scene's line lists the cast pictures on screen in each of its two
+  frames, left to right (`castOnScreen`: "pose the-dancer/dancing",
+  "character the-physician", "prop red-shoes"), and the judge answers
+  `castDefects` (item, defect). A defect that maps to an item on screen in
+  that scene (`castDefectsOf`: by its line, its key, or the one key the
+  judge's words contain) is marked on the library item
+  (`CastLibrary.markDefect`: `lookDefects` on its QA record); the item
+  stays approved for the render that showed it. The next call that asks
+  for a marked character, pose or prop draws it again, told the defect, in
+  one bounded round: a picture that passes replaces it, and when none does
+  the approved picture stays and the mark is cleared. What cannot be mapped
+  is never marked: it is a note on the run with the item it most likely
+  belongs to.
 
 ### Look bench
 
@@ -3034,6 +3102,11 @@ from `sayWhatGuide()`). Both use the cartoon look's approved anchor files.
   placement, pops, shapes and notes; the contact sheet and
   `public/cast/...` hold every picture, the poses among them. A failed run
   keeps its files (what the QA rejected is under `rejected/`).
+- **Cast defects.** The result and `scores.json` carry `castDefects`: each
+  drawing defect the judge saw, mapped to its cast item, and whether the
+  item was marked. A later run reuses the approved cast and draws a marked
+  item again, with a note ("drawn again for the drawing defect the look
+  judge saw"); what could not be mapped is in the notes.
 
 - **Anchor candidates.** No longer what a run does: since SW-021 the
   Say What? profile uses the approved anchor files. The candidate flow is
