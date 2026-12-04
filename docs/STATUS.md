@@ -152,8 +152,14 @@ is unmeasured (KI-60).
     no thinker, the honesty tag on labels, and small drawing defects such as
     two pupils in one eye, which the cast check and the look judge catch,
     with the face enlarged, and have painted again automatically (SW-025).
-    Open: KI-187 to KI-189 and KI-195 to KI-199. A third bench run, fresh so
-    the cast is repainted, follows the deploy.
+    Open: KI-187 to KI-189 and KI-195 to KI-199.
+  - **The third live bench run passed** (run `20261204T231729Z-7cadc9`,
+    fresh, $0.10 of a $1 cap): 6, 8, 6, 7 and 6 against the bar of 6, every
+    shot at or above it. The whole cast was painted again; one pose with a
+    drawing defect was rejected and left out. The judge's remaining notes
+    (a floating question mark, loose thought-bubble dots, a weak dusk grade,
+    two figures drawn in more detail than the anchor, a figure hidden by a
+    stage edge) are polish, not failures.
 - **Stage 4, the anthology.** Everything below is behind `EPISODES_ENABLED`,
   tested on mock providers and scripted fakes only. Single films are
   unchanged. Merged:
@@ -223,7 +229,10 @@ is unmeasured (KI-60).
   the flag on. Nothing nudges the Director yet (KI-122).
 - **The narrator on screen** (SW-024, SW-027). The owner wants the presenter
   on screen most of the time. The design is done and its defaults are set
-  (SW-027). PRES-1 (merged) adds the contracts: the channel's narrator
+  (SW-027). PRES-2 (merged at `2053732`) makes the renderer draw him in his
+  corner whenever a render carries a narrator (a render without one is
+  pixel-identical to before), with the captions inset; PRES-3 (the planner)
+  and PRES-4 (the Judge's checks) are building. PRES-1 (merged) adds the contracts: the channel's narrator
   settings, the render spec's narrator block with its windows, and the
   zone, coverage and timing rules, in core (the presenter's render parts
   moved to a leaf module to break an import cycle). Nothing draws him in a
@@ -259,9 +268,12 @@ SW-019). Wave 1 is merged:
   project page's step strip in place of the nine-stage grid; every page
   loaded lazily (KI-95 closed). Money and More are first versions. Open:
   KI-190 to KI-194.
-- Wave 2: S5 (Needs-you on Home) and S11 (media a phone can play: ranged
-  reads, a streaming media route, captions, one player) are building; S11
-  is under review. Then S6 (the story bank and the pitch form), S7 (the
+- Wave 2: S11 (media a phone can play: ranged reads, a streaming media
+  route with HEAD, served captions, one player) is merged at `4b88f28`, with
+  its review's fixes (a Range header that could stall the server; a client
+  that hangs up now stops the storage read). S5 (Needs-you on Home and an
+  Activity feed) is built and reviewed; its fix round is running (Retry
+  must ask before it spends). Then S6 (the story bank and the pitch form), S7 (the
   episode page), S8 (Gate 2 and Published), S9 (stops and holds), S10
   (Money), S12 and S13.
 - The owner found the system overwhelming and asked for one visual path
@@ -282,6 +294,7 @@ anthology episode has run on production.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 (night) | The cartoon look's third live bench run passed (6, 8, 6, 7, 6 against 6). S11 (phone media) and PRES-2 (the renderer draws the narrator) merged at `2053732`. The owner said yes to the journey (SW-028); V1 building |
 | 2026-12-04 (night) | LOOK3 (the cartoon look polished, drawing defects caught and repainted), PRES-1 (the narrator's contracts) and the YouTube client alias merged at `e361283`. A5b1 reviewed. The simple start-to-finish journey designed as phone mockups for the owner |
 | 2026-12-04 (late) | Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the cut-out cartoon look) and dashboard S1 to S4 merged at `3c5adba`. The fold done on production; the owner raised two ceilings. The cartoon look's second live bench run (7, 8, 6, 5, 5; LOOK3 begun). The narrator-on-screen design and its defaults (SW-027) |
 | 2026-12-04 | Stage 4's commissioning core (A3), pitch, guard and Gate 1 (A4) and the look bench merged and deployed at `5686021`. The first live look test (failed the bar; LOOK2 begun). The dashboard and many-channels design, with eight audits |

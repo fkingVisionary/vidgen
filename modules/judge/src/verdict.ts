@@ -1,3 +1,4 @@
+import { AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, type NarratorSpan } from '@docengine/core';
 import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
@@ -60,6 +61,62 @@ export interface RenderFacts {
   /** Scenes the look judge scored under its bar, after the render's own re-staging. */
   lookFailing: { id: string; shotKey: string | null; score: number; issues: string[] }[];
   lookThreshold: number;
+  /**
+   * The narrator on screen (SW-024), when the render carries one (its stored spec's `narrator`: narratorFactsOf);
+   * absent: no narrator, and the 'presenter' pre-check never runs.
+   */
+  narrator?: NarratorFacts;
+}
+
+/** One beat of the narrator's track as the Judge reads it: from when (ms on the video), his face and pose, and the scene it starts in. */
+export interface NarratorReactionFact {
+  fromMs: number;
+  expression: string;
+  pose: string;
+  sceneId: string | null;
+}
+
+/** What the pre-checks and the Judge read of the narrator on screen in a render that carries one (narratorFactsOf). */
+export interface NarratorFacts {
+  /** What the render's report measured of him (report.presenter); null: the report has none, or it cannot be read. */
+  measured: AnimationPresenterReport | null;
+  /** The spec's narrator as drawn: his height, his windows on the video's timeline and his reactions; null: it cannot be read. */
+  drawn: { height: number; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
+  /**
+   * Frames he is on screen with his mouth half or wide open while no narration word is heard within
+   * NARRATOR_MOUTH.slackMs (core's narratorMouthOffFrames): the report's presenter.mouthOffFrames, which the animation
+   * job measures against the narration's word timings; else measured here against the spec's caption words. Null: not
+   * measured (the report has no count, and the spec no word timings: an episode's story has no burned-in captions).
+   */
+  mouthOffFrames: number | null;
+  /** The video's frames per second. */
+  fps: number;
+}
+
+/**
+ * The narrator facts of a render's report and stored spec (pure). The flag is the spec's `narrator`: what the renderer
+ * drew (null: the render carries none, whatever its report says, and is judged as before). His measurements are the
+ * report's `presenter`. His mouth is the report's presenter.mouthOffFrames when it is a count; when it is null or
+ * absent, it is measured here against the spec's caption words if the spec has them (narratorMouthOffFrames), else
+ * not measured.
+ */
+export function narratorFactsOf(report: unknown, spec: unknown): NarratorFacts | null {
+  const s = (spec ?? {}) as { narrator?: unknown; fps?: unknown; scenes?: unknown; captions?: { words?: unknown } | null };
+  if (s.narrator === undefined || s.narrator === null) return null;
+  const fps = typeof s.fps === 'number' && s.fps > 0 ? s.fps : RENDER_LIMITS.fps;
+  const measured = AnimationPresenterReport.safeParse((report as { presenter?: unknown } | null)?.presenter);
+  const n = RenderNarrator.safeParse(s.narrator);
+  const words = RenderCaptionWord.array().safeParse(s.captions?.words);
+  // The scene a beat starts in: the last one started by then (scenes are in time order; a cross-fade's later scene wins).
+  const scenes = (Array.isArray(s.scenes) ? (s.scenes as { id?: unknown; startMs?: unknown }[]) : []).filter((x): x is { id: string; startMs: number } => typeof x?.id === 'string' && typeof x.startMs === 'number');
+  const sceneAt = (ms: number) => scenes.filter((x) => x.startMs <= ms).at(-1)?.id ?? null;
+  const drawn = n.success
+    ? { height: n.data.height, windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })), reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })) }
+    : null;
+  const reported = measured.success ? measured.data.mouthOffFrames : undefined;
+  const mouthOffFrames =
+    typeof reported === 'number' ? reported : n.success && words.success && words.data.length ? narratorMouthOffFrames(decodeMouthLevels(n.data.mouth.levels), n.data.windows, words.data, fps) : null;
+  return { measured: measured.success ? measured.data : null, drawn, mouthOffFrames, fps };
 }
 
 export interface PrecheckResult {
@@ -195,34 +252,92 @@ function framePrecheck(findings: readonly FrameFinding[] | null, f: GateFacts): 
   return findingsPrecheck({ ...f, qualityPassed, failedChecks }, fixes);
 }
 
+/** What a send-back for the narrator asks of the choreographer in every scene ('*'): his corner kept clear (design §4: people stand right of x 0.27). */
+export const NARRATOR_CORNER_FIX = 'stage people, props and words right of x 0.27, keeping the left fifth of the frame below the shoulders free for the narrator';
+
+const pct = (share: number) => `${+(share * 100).toFixed(1)}%`;
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/**
+ * The 'presenter' pre-check of a render that carries the narrator (SW-024): his code-measurable faults, decided
+ * before any paid call. A send-back is a render again with his corner kept clear (the Autopilot's normal path); an
+ * escalation is what no render fixes, for a person:
+ * - his measurements missing (the report has no readable presenter): escalate, there is nothing to decide on;
+ * - on screen for less of the story than the floor it was planned to (report.presenter.min): a send-back when at
+ *   least half his time away is his corner not cleared (zone) or the look judge finding him in the way (look), which
+ *   staging fixes; otherwise escalate, as most of it is shots the storyboard planned to fill the whole frame;
+ * - his corner over a story face, a pop or a label (overlaps above 0): a send-back;
+ * - his mouth open with no narration heard for NARRATOR_MOUTH.faultMs or more: escalate (code timed it, and a new
+ *   render times it the same way);
+ * - a failed 'presenter' check that none of these explains: escalate.
+ */
+function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChecks']): { escalations: string[]; fixes: JudgeFix[]; parts: string[] } {
+  const escalations: string[] = [];
+  const fixes: JudgeFix[] = [];
+  const parts: string[] = [];
+  const m = n.measured;
+  const mouthMs = n.mouthOffFrames === null ? 0 : (n.mouthOffFrames * 1000) / n.fps;
+  const mouth = mouthMs >= NARRATOR_MOUTH.faultMs;
+  const short = m !== null && m.coverage < m.min;
+  if (!m) {
+    escalations.push('The render shows the narrator, but its report does not measure him (how much of the story he was on screen, what he covered): look at it yourself');
+  } else {
+    const corner = m.away.zone + m.away.look;
+    if (short && corner > 0 && 2 * corner >= m.awayMs) {
+      parts.push(`the narrator on screen for ${pct(m.coverage)} of the story (floor ${pct(m.min)})`);
+      fixes.push(fix(`The narrator was on screen for ${pct(m.coverage)} of the story, under its floor of ${pct(m.min)}, mostly because his corner was not clear (away ${secs(m.away.zone)} for people, props or words in it and ${secs(m.away.look)} where the look judge found him in the way): ${NARRATOR_CORNER_FIX}`, '*'));
+    } else if (short) {
+      escalations.push(`The narrator was on screen for only ${pct(m.coverage)} of the story (its floor is ${pct(m.min)}), and most of his time away (${secs(m.awayMs - corner)} of ${secs(m.awayMs)}) is shots the storyboard planned to fill the whole frame, such as maps and documents, which a new render cannot change: decide whether to re-plan the storyboard or accept it`);
+    }
+    if (m.overlaps > 0) {
+      parts.push(`the narrator's corner over a face, a pop or a label in ${m.overlaps} frame(s)`);
+      fixes.push(fix(`The narrator's corner met a story face, a pop or a label in ${m.overlaps} frame(s): ${NARRATOR_CORNER_FIX}`, '*'));
+    }
+  }
+  if (mouth) escalations.push(`The narrator's mouth moves for ${secs(mouthMs)} while no narration is heard, so it is out of time with the voice, and a new render would draw it the same way: look at it yourself`);
+  const check = failedChecks.find((c) => c.name === 'presenter');
+  if (check && m && !short && m.overlaps === 0 && !mouth) escalations.push(`The narrator's automatic check failed (${check.detail.slice(0, 300)}), but his measurements do not say why: look at it yourself`);
+  return { escalations, fixes, parts };
+}
+
 /**
  * A finished render is never passed on as ready with a measured fault: a broken
  * file escalates (no new render fixes a fault code did not see coming); missing
  * cast, empty scenes, scenes under the look bar, bare sets or broken levels send
  * it back for a render again, the fixes given to the choreographer per shot
- * ("*": every scene).
+ * ("*": every scene). A render that carries the narrator is checked on him too
+ * (narratorPrecheck): his faults send it back or escalate it; one without him never
+ * is.
  */
 export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
   if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
   const failed = (name: string) => r.failedChecks.find((c) => c.name === name);
   const probe = failed('probe');
   if (probe) return { verdict: 'ESCALATE', summary: `The video file fails its probe: ${probe.detail}`, fixes: [], risks: [] };
+  const narrator = r.narrator ? narratorPrecheck(r.narrator, r.failedChecks) : null;
   const fixes: JudgeFix[] = [];
   if (r.missingCast.length) fixes.push(fix(`Characters missing from the render (drawn again on the next one): ${list(r.missingCast, 8)}; stage every scene with the cast it has`, '*'));
+  // Every scene's ('*'), ahead of the per-scene fixes so the cap never drops them.
+  if (narrator) fixes.push(...narrator.fixes);
   for (const s of r.emptyScenes) fixes.push(fix(`Nobody is on stage in ${s.id}: stage a character acting on the narration (the guide if the record shows nobody)`, s.shotKey ?? '*'));
   for (const s of r.lookFailing) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
   const sets = failed('sets');
   if (sets) fixes.push(fix(sets.detail, '*'));
   const levels = failed('music-levels');
   if (levels) fixes.push(fix(`The mix breaks the level rule: ${levels.detail}`, '*'));
-  if (!fixes.length) return null;
   const parts = [
     r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
     r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage` : null,
     r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar` : null,
     sets ? 'scenes without a set' : null,
     levels ? 'the music level rule broken' : null,
+    ...(narrator?.parts ?? []),
   ].filter(Boolean);
+  // What no render fixes goes to a person first, with what a render again would also fix (its fixes kept for them).
+  if (narrator?.escalations.length) {
+    return { verdict: 'ESCALATE', summary: `${narrator.escalations.join('. ')}${parts.length ? `. A new render would also fix: ${parts.join(', ')}` : ''}`.slice(0, 1800), fixes: fixes.slice(0, 20), risks: [] };
+  }
+  if (!fixes.length) return null;
   return { verdict: 'SEND_BACK', summary: `The render is not ready for you: ${parts.join(', ')}`, fixes: fixes.slice(0, 20), risks: [] };
 }
 

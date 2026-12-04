@@ -283,7 +283,7 @@ The gap mapping:
 | 11 | A publishing package with a scheduling proposal | `publishing-metadata-and-scheduling-proposals` | `modules/judge/src/publisher.ts:25-32`; `apps/web/src/components/publish.tsx:10-28`; `schema.prisma:2886-2915` |
 | 12 | Long-form Judge: one judgement per section, merged in code, instead of truncated digests; a digest that has to be cut escalates | `long-form-judge-digests`, `judge-digest-truncation-long-form` | `modules/judge/src/artifacts.ts:36,60-63,80,123,136-147,162`, `verdict.ts:170-205` |
 
-## Say What?'s look (IN PROGRESS: LOOK2 and LOOK3 done; third bench run next)
+## Say What?'s look (DONE: the third live bench run passed)
 
 The owner chose the jovial cut-out cartoon of the old channel's test render
 (SW-021), after the first live look test failed on a realistic look.
@@ -292,9 +292,9 @@ The owner chose the jovial cut-out cartoon of the old channel's test render
 |---|---|---|
 | LOOK2 | DONE (`8a25860`) | The cartoon look as Say What?'s guide v2, with its two anchors used for style only (a set is asked for as its own place and checked for it); poses, pops and the insert card; never a blank frame; lone objects that land at their size |
 | LOOK3 | DONE (`fc6b9b3`, live with `e361283`) | The faults of the cartoon look's second live bench run (7, 8, 6, 5 and 5 against a bar of 6): chunky limbs, crops at the frame's edge, the night and dusk tints, a floating drum, a thought bubble with no thinker, and small drawing defects (such as two pupils in one eye) caught and painted again automatically (SW-025) |
-| Third bench run | NEXT, after the deploy (fresh, so the cast is repainted) | Live, on production's look bench, inside its cost cap |
+| Third bench run | DONE: passed, 6, 8, 6, 7 and 6 against 6 (run `20261204T231729Z-7cadc9`, $0.10) | Live, on production's look bench, inside its cost cap |
 
-## The narrator on screen (IN PROGRESS: PRES-1 done; PRES-2 building)
+## The narrator on screen (IN PROGRESS: PRES-1 and PRES-2 done; PRES-3 and PRES-4 building)
 
 The owner wants the presenter on screen most of the time (SW-024). Full-frame
 presenter segments stay as they are; in story scenes he becomes a small
@@ -310,9 +310,9 @@ PRES-5, and PRES-6 last.
 | Package | Status | What it is |
 |---|---|---|
 | PRES-1 | DONE (`6df1db8`) | Core contracts: the profile's narrator setting, the narrator spec, his corner and coverage, the report fields. Nothing draws him yet |
-| PRES-2 | PLANNED | The renderer: the narrator overlay and caption insets |
-| PRES-3 | PLANNED (LOOK3 is merged) | The animation planner: his windows on screen, step-asides, reactions, the stage kept clear of his corner |
-| PRES-4 | PLANNED | The Judge: rubrics and pre-checks that know he is there |
+| PRES-2 | DONE (`2053732`) | The renderer: the narrator overlay and caption insets |
+| PRES-3 | IN PROGRESS | The animation planner: his windows on screen, step-asides, reactions, the stage kept clear of his corner |
+| PRES-4 | IN PROGRESS | The Judge: rubrics and pre-checks that know he is there |
 | PRES-5 | PLANNED | Episode media: the cold open with the corner narrator, QA of his coverage (behind `EPISODES_ENABLED`) |
 | PRES-6 | PLANNED, last | The switch-on: Say What?'s profile and a new guide version; unpublished Say What? stories rendered again (CPU only) |
 
