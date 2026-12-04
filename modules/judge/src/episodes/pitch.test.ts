@@ -182,6 +182,24 @@ describe('the prompts', () => {
     expect(topUp).toMatch(/Pitch 3 more candidate stories for this theme that supply what it lacks, each strong enough to be among the first 3 researched\.$/);
   });
 
+  /** Every prompt a pitch job sends: the writer's instructions, the first pitch, a new theme, its own top-up, a repitch. */
+  const everyPrompt = (b: Omit<PitchPromptInput, 'ask'>): string => {
+    const current = [{ line: 'K1 "The Lake That Exploded" (Lake Nyos disaster, 1986) — 1980s, Cameroon, tragedy; ranked 1' }];
+    const theme = { theme: 'Experiments that went horribly wrong', logline: 'Science, unsupervised.' };
+    const prompts: Record<string, string> = {
+      system: pitchSystemPrompt(profile, profile.editorial.commissioning, format),
+      initial: pitchPrompt({ ...b, ask: { kind: 'INITIAL', count: 8 } }),
+      refusedTheme: pitchPrompt({ ...b, ask: { kind: 'INITIAL', count: 8, refusedTheme: { theme: 'Hoaxes that fooled the world', why: 'repeats a theme the owner denied in the last 90 days ("Hoaxes that fooled the world": too close to last month (test))' } } }),
+      topUp: pitchPrompt({ ...b, ask: { kind: 'TOP_UP', count: 3, ...theme, current, lacks: ['the first 3 stories cover 1 era (at least 3): stories from other eras'], firstStories: 3 } }),
+      repitch: pitchPrompt({ ...b, ask: { kind: 'TOP_UP', count: 4, ...theme, current, lacks: [], firstStories: null } }),
+    };
+    return Object.entries(prompts).map(([name, text]) => `=== ${name} ===\n${text}\n`).join('\n');
+  };
+
+  it('an episode with no brief is pitched with byte for byte the prompts it had before a pitch could carry one', async () => {
+    await expect(everyPrompt(base)).toMatchFileSnapshot('./__snapshots__/pitch-prompts.no-brief.txt');
+  });
+
   it("reads the channel's history from the guard's snapshot", () => {
     const at = (iso: string) => new Date(iso);
     const ledger = (id: string, o: { outcome?: 'REJECTED' | 'ACCEPTED'; resolvable?: boolean; retired?: boolean; reason?: string; at?: string }) => ({
