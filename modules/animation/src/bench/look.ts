@@ -239,6 +239,14 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
       }
     }
   });
+  // Vision checks the cap refused (anchors and cast): the pictures they were for are DRAFT, unchecked.
+  const unchecked = cap.refused().filter((r) => r.slot === 'ai');
+  if (unchecked.length) {
+    const why = unchecked.some((r) => r.usd === null)
+      ? 'a check has no price, so it cannot be kept under the cap'
+      : `OVER_BUDGET: the run's cap of $${max} would be passed (about $${roundUsd(Math.max(...unchecked.map((r) => r.usd ?? 0)))} a check${o.qaModel ? '' : ', estimated at the dearest listed rates while no QA model is set'})`;
+    notes.push(`${unchecked.length} vision check(s) of the anchors and cast were not made, so the pictures they were for are DRAFT: ${why}`);
+  }
   for (const [dir, map] of [['public', files], ['rejected', rejected]] as const) {
     for (const [path, bytes] of map) {
       await mkdir(join(o.outDir, dir, path, '..'), { recursive: true });
@@ -340,14 +348,24 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
  * checked against what the run has spent and reserved (a call without a
  * price is never made: it could not be kept under the cap); after it, the
  * ledger's recorded cost replaces the estimate when it is higher. Every call
- * goes through the provider_calls ledger, tagged with the run's id.
+ * goes through the provider_calls ledger, tagged with the run's id. What it
+ * refused is kept, for the run's notes.
  */
-function runCap(db: Database, providers: ProviderSet, max: number, runId: string | null): { budget: NonNullable<CastLibraryDeps['budget']>; call: CallProvider; spent: () => number } {
+function runCap(
+  db: Database,
+  providers: ProviderSet,
+  max: number,
+  runId: string | null,
+): { budget: NonNullable<CastLibraryDeps['budget']>; call: CallProvider; spent: () => number; refused: () => { slot: 'image' | 'ai'; usd: number | null }[] } {
   let spent = 0;
   const held: Partial<Record<string, number>> = {};
+  const refused: { slot: 'image' | 'ai'; usd: number | null }[] = [];
   const ledger = libraryCaller(db, providers);
   const budget = async (slot: 'image' | 'ai', usd: number | null): Promise<boolean> => {
-    if (usd === null || spent + usd > max + 1e-9) return false;
+    if (usd === null || spent + usd > max + 1e-9) {
+      refused.push({ slot, usd });
+      return false;
+    }
     spent += usd;
     held[slot] = usd;
     return true;
@@ -374,7 +392,7 @@ function runCap(db: Database, providers: ProviderSet, max: number, runId: string
       }
     }
   };
-  return { budget, call, spent: () => spent };
+  return { budget, call, spent: () => spent, refused: () => refused.slice() };
 }
 
 /** The bench channel of a profile: created with the profile's guide, pinned PAUSED at L0, its anchors (approved files) in place. */

@@ -24,10 +24,13 @@ const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-hea
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 
-/** A vision model that passes every picture (never the presenter) and scores every scene 7. */
+/** A vision model that passes every picture (never the presenter) and scores every scene 7 (USD per input and output token). */
 class ScriptedVision implements AIProvider {
-  readonly info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: 1e-7 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: 5e-7 }] };
+  readonly info: AIProvider['info'];
   calls: { task: string; system: string; labels: string[] }[] = [];
+  constructor(input = 1e-7, output = 5e-7) {
+    this.info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: input }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: output }] };
+  }
   async generateText(): Promise<never> {
     throw new ProviderError('fake-vision', 'not used', false);
   }
@@ -193,14 +196,29 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
   });
 
   it('stops spending at the cap: what would pass it is OVER_BUDGET and never called', { timeout: 300_000 }, async () => {
-    const ai = new ScriptedVision();
-    const images = new RecordedImages(0.01);
-    const cap = 0.035;
+    // A picture costs $0.001 and a vision check about $0.01. The candidates and their checks fit; then the cast's
+    // checks do not (its pictures are DRAFT, unchecked), then its pictures do not (OVER_BUDGET), nor the judge.
+    const ai = new ScriptedVision(1e-6, 5e-6);
+    const price = 0.001;
+    const images = new RecordedImages(price);
+    const cap = 0.03;
     const { r } = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap });
-    // The candidates fit; the cast does not.
     expect(r.anchors.character.status).toBe('APPROVED');
-    expect(r.cast.some((c) => c.status === 'OVER_BUDGET')).toBe(true);
-    expect(r.notes.some((n) => n.includes('OVER_BUDGET'))).toBe(true);
+    expect(r.anchors.set.status).toBe('APPROVED');
+    expect(ai.calls.map((c) => c.task)).toEqual(['animation.cast-qa', 'animation.cast-qa']);
+    const statuses = r.cast.map((c) => c.status);
+    const first = statuses.indexOf('OVER_BUDGET');
+    expect(first).toBeGreaterThan(0);
+    expect(statuses.slice(0, first).every((s) => s === 'DRAFT')).toBe(true);
+    expect(images.painted).toHaveLength(2 + first);
+    expect(r.notes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(new RegExp(`^${first} vision check\\(s\\) of the anchors and cast were not made, so the pictures they were for are DRAFT: OVER_BUDGET`)),
+        expect.stringContaining('OVER_BUDGET, not painted'),
+        expect.stringContaining('not judged (over the bench ceiling'),
+      ]),
+    );
+    expect(r.judged).toBe(false);
     expect(r.spentUsd).toBeLessThanOrEqual(cap);
     // No call past the cap: what the ledger recorded, in order, never passes it.
     const calls = await ledgerOf('capped');
@@ -210,10 +228,9 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
       expect(total).toBeLessThanOrEqual(cap + 1e-9);
     }
     expect(calls.filter((c) => c.kind === 'IMAGE')).toHaveLength(images.painted.length);
-    expect(images.painted.length * 0.01).toBeLessThanOrEqual(cap);
+    expect(images.painted.length * price).toBeLessThanOrEqual(cap);
     // Once the cast is refused, nothing more is painted: every item after the first refusal is refused too.
-    const first = r.cast.findIndex((c) => c.status === 'OVER_BUDGET');
-    expect(r.cast.slice(first).every((c) => c.status === 'OVER_BUDGET')).toBe(true);
+    expect(statuses.slice(first).every((s) => s === 'OVER_BUDGET')).toBe(true);
   });
 });
 
