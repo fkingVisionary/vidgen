@@ -174,15 +174,23 @@ export type EpisodeDecisionInput = z.infer<typeof EpisodeDecisionInput>;
 export const EpisodeRejectionTarget = z.union([z.tuple([z.literal('PACKAGE')]), z.tuple([z.literal('EPISODE')]), z.array(SegmentKey).min(1).max(20)]);
 export type EpisodeRejectionTarget = z.infer<typeof EpisodeRejectionTarget>;
 
-/** Gate 2's approval: the chosen title and thumbnail variant, the privacy and the publish time (the proposal confirmed or edited). */
+/**
+ * Gate 2's approval of one cut: the cut the owner saw, the chosen title and thumbnail variant, the privacy and the
+ * publish time (the proposal confirmed or edited).
+ */
 export const EpisodeApproveInput = z.strictObject({
   decision: z.literal('APPROVE'),
+  /** The cut the owner saw and approves. It must be the episode's newest, or the approval is refused (a 409): a cut made meanwhile is never approved unseen. */
+  cutId: z.uuid(),
   title: z.string().trim().min(3).max(100).optional(),
   /** The thumbnail variant's layout (absent: the package's default variant). */
   thumbnail: z.string().trim().min(1).max(60).optional(),
   /** Absent: the channel's default privacy. */
   privacy: z.enum(['public', 'unlisted', 'private']).optional(),
-  /** ISO time it goes public (absent: as soon as it is uploaded). */
+  /**
+   * ISO time it goes public. Absent: it uploads now, and is as its privacy says (public, unlisted or private) as soon
+   * as the upload ends. Gate 2 sends the proposed date, or the owner's, explicitly.
+   */
   publishAt: z.iso.datetime({ offset: true }).optional(),
 });
 export type EpisodeApproveInput = z.infer<typeof EpisodeApproveInput>;

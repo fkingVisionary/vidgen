@@ -178,6 +178,53 @@ describe('the upload body', () => {
     }
   });
 
+  it('never calls a lost, unreadable or id-less answer after the whole file was sent a failure to try again: UNCONFIRMED', async () => {
+    const kindOf = async (location: string, master: { path: string; size: number }) => {
+      const err = await clientTo(location).yt.upload('at', { ...details, file: master }).catch((e: unknown) => e);
+      return err instanceof PublishError ? `${err.kind}: ${err.message}` : `not a PublishError: ${String(err)}`;
+    };
+    const master = await file(256 * 1024);
+    // The platform reads the whole body, then the connection drops before its answer.
+    const dropping = createServer((req) => {
+      req.resume();
+      req.on('end', () => req.socket.destroy());
+    });
+    await new Promise<void>((r) => dropping.listen(0, '127.0.0.1', r));
+    try {
+      expect(await kindOf(`http://127.0.0.1:${(dropping.address() as AddressInfo).port}/session`, master)).toMatch(/^UNCONFIRMED: the whole video was sent, and the platform's answer was lost/);
+    } finally {
+      await new Promise<void>((r) => dropping.close(() => r()));
+    }
+    // A 2xx that names no video, and one that cannot be read.
+    for (const [body, message] of [['{}', /^UNCONFIRMED: .*named no video/], ['<html>ok</html>', /^UNCONFIRMED: .*could not be read/]] as const) {
+      const server = await sessionServer({ status: 200, body });
+      try {
+        expect(await kindOf(server.url, master)).toMatch(message);
+        expect(server.received).toHaveLength(1);
+      } finally {
+        await server.close();
+      }
+    }
+    // The connection drops while the file is still being sent: the platform holds no video, so it is tried again as before.
+    const large = await file(48 * 1024 * 1024);
+    const cutting = createServer((req) => {
+      req.once('data', () => req.socket.destroy());
+    });
+    await new Promise<void>((r) => cutting.listen(0, '127.0.0.1', r));
+    try {
+      expect(await kindOf(`http://127.0.0.1:${(cutting.address() as AddressInfo).port}/session`, large)).toMatch(/^not a PublishError/);
+    } finally {
+      await new Promise<void>((r) => cutting.close(() => r()));
+    }
+  });
+
+  it("leaves a film's bytes upload that ends without a video id as it was: tried again", async () => {
+    const fake = (async (url: string) => (url.includes(RESUMABLE) ? new Response('', { status: 200, headers: { location: 'https://upload.example/session' } }) : new Response('{}'))) as unknown as typeof fetch;
+    const err = await new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake }).upload('at', { ...details, bytes: new Uint8Array([1, 2, 3]) }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PublishError);
+    expect(err).toMatchObject({ kind: 'TRANSIENT', message: 'the upload finished without a video id' });
+  });
+
   it('refuses to follow a redirect with a streamed body', async () => {
     const redirecting = createServer((req, res) => {
       req.resume();

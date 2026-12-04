@@ -123,11 +123,15 @@ describe('Gate 1: the theme', () => {
 });
 
 describe('Gate 2: the finished episode', () => {
-  it('approves with the package as proposed or edited', () => {
-    expect(EpisodeFinalDecisionInput.parse({ decision: 'APPROVE' })).toEqual({ decision: 'APPROVE' });
-    const edited = { decision: 'APPROVE', title: 'Five Stories Nobody Believed', thumbnail: 'mascot-left', privacy: 'unlisted', publishAt: '2027-01-08T18:00:00+11:00' } as const;
+  it('approves the cut the owner saw, with the package as proposed or edited', () => {
+    const cutId = '0197f3a0-7c1e-7d2a-9b3c-4d5e6f708192';
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'APPROVE', cutId })).toEqual({ decision: 'APPROVE', cutId });
+    const edited = { decision: 'APPROVE', cutId, title: 'Five Stories Nobody Believed', thumbnail: 'mascot-left', privacy: 'unlisted', publishAt: '2027-01-08T18:00:00+11:00' } as const;
     expect(EpisodeFinalDecisionInput.parse(edited)).toEqual(edited);
-    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', publishAt: 'next Friday' }).success).toBe(false);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId, publishAt: 'next Friday' }).success).toBe(false);
+    // An approval always names its cut.
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE' }).success).toBe(false);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId: 'the newest' }).success).toBe(false);
   });
 
   it('rejects with a reason and a target: segments (by kind), the package only, or the whole episode', () => {

@@ -1,20 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { EpisodeApproveInput } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ConflictError, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
-import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type StorageProvider } from '@docengine/providers';
+import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, fileStorage, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type StorageProvider } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { EPISODE_PACKAGE_TASK, Packager, loadEpisodeEvidence } from './packaging.ts';
-import { Publisher } from './publisher.ts';
+import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
 import { YouTubeClient, seal } from './youtube.ts';
 
 /**
@@ -33,9 +34,12 @@ const EPISODE_MS = 20 * 60_000;
 
 // ── The fake platform ────────────────────────────────────────────────────────
 
+type RequestKind = 'token' | 'session' | 'put' | 'thumbnail';
+
 interface PlatformRequest {
   url: string;
   method: string;
+  kind: RequestKind;
   init: RequestInit & { duplex?: string };
 }
 
@@ -47,8 +51,20 @@ class FakePlatform {
   readonly requests: PlatformRequest[] = [];
   readonly received: { bytes: number; sha256: string; chunks: number; headers: IncomingHttpHeaders }[] = [];
   readonly thumbnails: { videoId: string; png: Uint8Array }[] = [];
+  /** The refresh token of every access-token request, in order: whose account was asked. */
+  readonly refreshTokens: string[] = [];
   /** The next session POSTs answer 400 (the platform refuses the upload). */
   refuseSessions = 0;
+  /** The next session POSTs answer 403 quotaExceeded (the API's quota: the publication waits six hours). */
+  quotaSessions = 0;
+  /** The next upload PUTs: the whole body is read, then the connection drops before any answer. */
+  dropAnswers = 0;
+  /** The next upload PUTs answer 200 without a video id. */
+  noIdAnswers = 0;
+  /** How long the answer to an upload's PUT takes (a slow upload). */
+  answerDelayMs = 0;
+  /** Called as each request arrives, before it is answered. */
+  onRequest: ((kind: RequestKind) => void | Promise<void>) | null = null;
   private server: Server | null = null;
   private base = '';
 
@@ -64,8 +80,16 @@ class FakePlatform {
       });
       req.on('end', () => {
         this.received.push({ bytes, sha256: hash.digest('hex'), chunks, headers: req.headers });
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ id: `video-${this.received.length}` }));
+        if (this.dropAnswers > 0) {
+          this.dropAnswers--;
+          req.socket.destroy();
+          return;
+        }
+        const answer = this.noIdAnswers > 0 ? (this.noIdAnswers--, '{}') : JSON.stringify({ id: `video-${this.received.length}` });
+        setTimeout(() => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(answer);
+        }, this.answerDelayMs);
       });
     });
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
@@ -78,12 +102,21 @@ class FakePlatform {
 
   readonly fetch: typeof fetch = async (input, init) => {
     const url = String(input);
-    this.requests.push({ url, method: init?.method ?? 'GET', init: (init ?? {}) as PlatformRequest['init'] });
-    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'access-token' });
+    const kind: RequestKind = url === 'https://oauth2.googleapis.com/token' ? 'token' : url.includes('uploadType=resumable') ? 'session' : url.includes('/thumbnails/set') ? 'thumbnail' : 'put';
+    this.requests.push({ url, method: init?.method ?? 'GET', kind, init: (init ?? {}) as PlatformRequest['init'] });
+    await this.onRequest?.(kind);
+    if (kind === 'token') {
+      this.refreshTokens.push(new URLSearchParams(String(init?.body)).get('refresh_token') ?? '');
+      return Response.json({ access_token: 'access-token' });
+    }
     if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable')) {
       if (this.refuseSessions > 0) {
         this.refuseSessions--;
         return new Response(JSON.stringify({ error: { message: 'invalid title (test)' } }), { status: 400 });
+      }
+      if (this.quotaSessions > 0) {
+        this.quotaSessions--;
+        return new Response(JSON.stringify({ error: { errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 });
       }
       return new Response('', { status: 200, headers: { location: `${this.base}/session/${this.requests.length}` } });
     }
@@ -104,18 +137,20 @@ class FakePlatform {
   }
 }
 
-/** Storage that records every whole-object read (`get`): a master must never be read into memory. */
-function watchedStorage(): { storage: StorageProvider; gets: string[] } {
+/** Storage that records every whole-object read (`get`: a master must never be read into memory) and every download to a file (`getToFile`). */
+function watchedStorage(): { storage: StorageProvider; gets: string[]; streamed: string[] } {
   const inner = createProviders(ALL_MOCK).storage;
   const gets: string[] = [];
+  const streamed: string[] = [];
   const storage = new Proxy(inner, {
     get(target, prop) {
       if (prop === 'get') return async (key: string) => (gets.push(key), target.get(key));
+      if (prop === 'getToFile') return async (key: string, path: string) => (streamed.push(key), fileStorage(target).getToFile(key, path));
       const v = Reflect.get(target, prop, target) as unknown;
       return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
     },
   });
-  return { storage, gets };
+  return { storage, gets, streamed };
 }
 
 /** The mock AI with scripted answers per task: queued answers first (one per call), then the fixtures. Records every request. */
@@ -140,13 +175,13 @@ class ScriptedAI extends MockAIProvider {
   }
 }
 
-function studio(o: { ai?: MockAIProvider; platform: FakePlatform }) {
-  const { storage, gets } = watchedStorage();
+function studio(o: { ai?: MockAIProvider; platform: FakePlatform; uploadHeartbeatMs?: number }) {
+  const { storage, gets, streamed } = watchedStorage();
   const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage, ...(o.ai ? { ai: o.ai } : {}) };
   const packager = new Packager({ db, providers });
   const youtube = new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: o.platform.fetch });
-  const publisher = new Publisher({ db, providers, packager, videoCapUsd: 15, key: KEY, youtube });
-  return { providers, storage, gets, packager, publisher };
+  const publisher = new Publisher({ db, providers, packager, videoCapUsd: 15, key: KEY, youtube, ...(o.uploadHeartbeatMs ? { uploadHeartbeatMs: o.uploadHeartbeatMs } : {}) });
+  return { providers, storage, gets, streamed, packager, publisher };
 }
 type Studio = ReturnType<typeof studio>;
 
@@ -172,13 +207,19 @@ function resetPlatform() {
   platform.requests.length = 0;
   platform.received.length = 0;
   platform.thumbnails.length = 0;
+  platform.refreshTokens.length = 0;
   platform.refuseSessions = 0;
+  platform.quotaSessions = 0;
+  platform.dropAnswers = 0;
+  platform.noIdAnswers = 0;
+  platform.answerDelayMs = 0;
+  platform.onRequest = null;
 }
 
 // ── Seeds ────────────────────────────────────────────────────────────────────
 
-async function connect(channelId: string, longUploads: string | null = 'allowed') {
-  await db.channelConnection.create({ data: { channelId, provider: 'youtube', externalChannelId: 'UC-test', externalTitle: 'Say What? (test)', refreshTokenEnc: seal(KEY, 'refresh-token'), scopes: 'upload', longUploads } });
+async function connect(channelId: string, longUploads: string | null = 'allowed', refreshToken = 'refresh-token') {
+  await db.channelConnection.create({ data: { channelId, provider: 'youtube', externalChannelId: 'UC-test', externalTitle: 'Say What? (test)', refreshTokenEnc: seal(KEY, refreshToken), scopes: 'upload', longUploads } });
 }
 
 async function storedAsset(s: Studio, o: { projectId: string; kind: 'RENDER' | 'IMAGE'; bytes: Uint8Array; mimeType: string; durationMs?: number }) {
@@ -249,7 +290,7 @@ async function reorder(frame: EpisodeFrameFixture, orderVersion: number, stories
 const PNG = async (color: string) => sharp({ create: { width: 1280, height: 720, channels: 3, background: color } }).png().toBuffer();
 
 /** A small episode at Gate 2 without stories: the frame project, a READY cut with its FINAL judgement and its package (three variants, the last one dropped by the pays-off check), the channel connected. */
-async function gate2Episode(s: Studio, o: { channel?: SayWhatChannel; connected?: boolean; judged?: 'row' | 'field' | false; packaged?: boolean } = {}) {
+async function gate2Episode(s: Studio, o: { channel?: SayWhatChannel; connected?: boolean; judged?: 'row' | 'field' | false; packaged?: boolean; refreshToken?: string } = {}) {
   const channel = o.channel ?? (await seedSayWhatChannel(db));
   const frame = await db.project.create({ data: { slug: `frame-${uid()}`, title: 'The frame (test)', topic: 'A test episode', kind: 'EPISODE_FRAME', status: 'SCRIPT_DRAFT', channelId: channel.channelId, channelGuideId: channel.guideId, format: 'ANTHOLOGY' } });
   const episode = await db.episode.create({ data: { channelId: channel.channelId, channelGuideId: channel.guideId, frameProjectId: frame.id, status: 'QA', theme: 'Things that refused to behave', themeKey: `t-${uid()}`, storiesTarget: 3, storyCapUsd: 12, episodeCapUsd: 46, orderVersion: 1, createdBy: 'test' } });
@@ -266,11 +307,28 @@ async function gate2Episode(s: Studio, o: { channel?: SayWhatChannel; connected?
     }
     await db.videoPackage.create({ data: { projectId: frame.id, renderId: cut.id, episodeCutId: cut.id, titles: ['The town that lived 41 days backwards', 'Who kept the Saltrock light burning?'], description: 'Three true stories (test).', chapters: [], tags: ['true stories'], thumbnails: json(variants), thumbnailAssetId: variants[0]!.assetId, thumbnailText: variants[0]!.text } });
   } else variants = [];
-  if (o.connected ?? true) await connect(channel.channelId);
+  if (o.connected ?? true) await connect(channel.channelId, 'allowed', o.refreshToken);
   return { channel, frame, episode, cut, master, variants };
 }
 
-const APPROVE = { decision: 'APPROVE' } as const;
+/** Gate 2's approval of a cut: the cut the owner saw, and what they chose. */
+const approval = (cutId: string, chosen: Partial<EpisodeApproveInput> = {}): EpisodeApproveInput => ({ decision: 'APPROVE', cutId, ...chosen });
+
+/**
+ * The episode approved at Gate 2 with its upload held back: the platform's first answer is its quota, so the
+ * publication waits (six hours), with its approval and the record of what was approved. Returns the publication's id.
+ */
+async function approvedAndWaiting(s: Studio, e: { episode: { id: string }; cut: { id: string } }, chosen: Partial<EpisodeApproveInput> = {}) {
+  platform.quotaSessions = 1;
+  const view = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id, chosen), 'owner');
+  await s.publisher.settled();
+  expect(await db.publication.findUniqueOrThrow({ where: { id: view.id } })).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: null });
+  resetPlatform();
+  return view.id;
+}
+
+/** The publication is due again now (as when its wait is over), as it was approved unless `data` changes it. */
+const dueNow = (id: string, data: Prisma.PublicationUncheckedUpdateInput = {}) => db.publication.update({ where: { id }, data: { status: 'WAITING', notBefore: new Date(), error: null, ...data } });
 
 // ── The scripted Packager ────────────────────────────────────────────────────
 
@@ -397,7 +455,7 @@ describe('an episode from its packaged cut to the platform', () => {
     expect(await packagerCalls(frame.frameProjectId)).toHaveLength(1);
 
     // ── Gate 2: the owner picks the mascot thumbnail and confirms the proposed date ──
-    const view = await s.publisher.approveEpisode(frame.episodeId, { ...APPROVE, thumbnail: 'mascot-reaction', privacy: 'public', publishAt: proposal.publishAt }, 'owner');
+    const view = await s.publisher.approveEpisode(frame.episodeId, approval(cut.id, { thumbnail: 'mascot-reaction', privacy: 'public', publishAt: proposal.publishAt }), 'owner');
     expect(view).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, title: 'The town that lived 41 days backwards', privacy: 'public', publishAt: proposal.publishAt, approvedBy: 'owner' });
     await s.publisher.settled();
 
@@ -621,7 +679,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     resetPlatform();
     const s = studio({ platform });
     const e = await gate2Episode(s);
-    const approve = (input: Record<string, unknown> = {}) => s.publisher.approveEpisode(e.episode.id, { ...APPROVE, ...input }, 'owner');
+    const approve = (input: Record<string, unknown> = {}) => s.publisher.approveEpisode(e.episode.id, { ...approval(e.cut.id), ...input }, 'owner');
     const refused = async (input: Record<string, unknown>, message: RegExp, arrange?: () => Promise<unknown>, undo?: () => Promise<unknown>) => {
       await arrange?.();
       const err = await approve(input).catch((x: unknown) => x);
@@ -631,7 +689,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     };
 
     await expect(s.publisher.approveEpisode(e.episode.id, {} as never, 'owner')).rejects.toThrow();
-    await expect(s.publisher.approveEpisode(randomUUID(), APPROVE, 'owner')).rejects.toThrow(/Episode/);
+    await expect(s.publisher.approveEpisode(randomUUID(), approval(e.cut.id), 'owner')).rejects.toThrow(/Episode/);
     await refused({}, /not awaiting approval/, () => db.episode.update({ where: { id: e.episode.id }, data: { status: 'QA' } }), () => db.episode.update({ where: { id: e.episode.id }, data: { status: 'AWAITING_APPROVAL' } }));
     await refused({}, /only a READY cut/, () => db.episodeCut.update({ where: { id: e.cut.id }, data: { status: 'ASSEMBLING' } }), () => db.episodeCut.update({ where: { id: e.cut.id }, data: { status: 'READY' } }));
     await refused({}, /no FINAL judgement/, () => db.judgement.deleteMany({ where: { artifactId: e.cut.id } }), () => db.judgement.create({ data: { projectId: e.frame.id, gate: 'EPISODE_FINAL', artifactKind: 'episode_cut', artifactId: e.cut.id, verdict: 'ESCALATE', summary: 'Too large to judge (test).', rubricVersion: 'test', rubric: {}, autonomyLevel: 'L1', precheck: true } }));
@@ -664,7 +722,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     platform.refuseSessions = 1;
 
     // Two approvals at once: one decision, one publication.
-    const both = await Promise.allSettled([s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner'), s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner')]);
+    const both = await Promise.allSettled([s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner'), s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')]);
     expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toBeInstanceOf(ConflictError);
     await s.publisher.settled();
@@ -676,7 +734,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('APPROVED');
 
     // Approving again publishes it again (with the owner's own title), recording no second decision.
-    const again = await s.publisher.approveEpisode(e.episode.id, { ...APPROVE, title: 'Three Things That Refused to Behave' }, 'owner');
+    const again = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id, { title: 'Three Things That Refused to Behave' }), 'owner');
     await s.publisher.settled();
     expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
     expect(await db.publication.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'PUBLISHED', title: 'Three Things That Refused to Behave', externalVideoId: 'video-1', thumbnailSet: true });
@@ -685,7 +743,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[0]!.assetId)))).toBe(true);
 
     // Published: a further approval is a 409.
-    await expect(s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner')).rejects.toThrow(/already published/);
+    await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(/already published/);
   });
 
   it('the Gate 2 service may record the decision just before: the publication follows it, without a second one', async () => {
@@ -693,7 +751,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     const s = studio({ platform });
     const e = await gate2Episode(s);
     await db.approval.create({ data: { projectId: e.frame.id, gate: 'FINAL_VIDEO', decision: 'APPROVED', notes: 'Approved (test).', decidedBy: 'owner', projectStatus: 'SCRIPT_DRAFT', episodeCutId: e.cut.id } });
-    const view = await s.publisher.approveEpisode(e.episode.id, { ...APPROVE, thumbnail: 'mascot-reaction' }, 'owner');
+    const view = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id, { thumbnail: 'mascot-reaction' }), 'owner');
     await s.publisher.settled();
     expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
     expect(await db.publication.findUniqueOrThrow({ where: { id: view.id } })).toMatchObject({ status: 'PUBLISHED' });
