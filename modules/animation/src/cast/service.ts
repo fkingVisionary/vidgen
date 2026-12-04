@@ -21,10 +21,10 @@ import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
-import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
+import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
 import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
-import { PRESENTER_NEVER_PAINTED, isPresenter, visualPolicy } from '../visual-policy.ts';
+import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
 export const promptStyleOf = (guide: Pick<EffectiveGuide, 'content'>, anchored: boolean): PromptStyle => ({ pack: guide.content.visualStyle, anchored, visual: visualPolicy(guide.content.profile) });
@@ -366,7 +366,10 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
+    // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
+    // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
+    const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     const painted = done.painted;

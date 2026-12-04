@@ -26,7 +26,7 @@ import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd, rejectionReasons } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
-import { visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
@@ -276,9 +276,9 @@ class RenderRun {
       };
       await this.timed('files', async () => {
         await fetchFiles();
-        if (this.anchors.set) {
+        if (this.lastResortSet) {
           await mkdir(dirname(join(pub, ANCHOR_SET_PATH)), { recursive: true });
-          await writeFile(join(pub, ANCHOR_SET_PATH), this.anchors.set.bytes);
+          await writeFile(join(pub, ANCHOR_SET_PATH), this.lastResortSet.bytes);
         }
         for (const [path, a] of inputs.sourced) await this.download(a.storageKey, join(pub, path));
       });
@@ -477,12 +477,12 @@ class RenderRun {
   private async readSurfaces(lib: CastLibrary, cast: CastState): Promise<void> {
     const { ctx, cfg } = this;
     const paths = [...cast.files.keys()].filter((p) => needOfPath(p)?.kind === 'set');
-    if (this.anchors.set) paths.push(ANCHOR_SET_PATH);
+    if (this.lastResortSet) paths.push(ANCHOR_SET_PATH);
     for (const path of paths) {
       if (!this.ambient.has(path)) {
         // The set's own light, measured from its picture (no model call): the cast is graded to it.
         try {
-          const bytes = path === ANCHOR_SET_PATH ? this.anchors.set!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+          const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
           this.ambient.set(path, await ambientOf(bytes));
         } catch (err) {
           ctx.signal.throwIfAborted();
@@ -508,7 +508,7 @@ class RenderRun {
         continue;
       }
       try {
-        const bytes = path === ANCHOR_SET_PATH ? this.anchors.set!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+        const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
         const image = await forVision(bytes, 1024);
         const r = await ctx.callProvider(
           'ai',
@@ -543,8 +543,9 @@ class RenderRun {
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
   private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs) {
     const { ctx, cfg } = this;
-    // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor.
-    const anchorPath = this.anchors.set ? ANCHOR_SET_PATH : null;
+    // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor (where that is one
+    // of the channel's own places: never where the anchors are style only).
+    const anchorPath = this.lastResortSet ? ANCHOR_SET_PATH : null;
     const has = (path: string) => available.has(path) || (anchorPath !== null && path === anchorPath);
     // The channel's render style and caption preset, or no burned-in captions (the guide version the project is pinned to);
     // its motion says how the stage acts (a calm one gets slow camera moves where it holds still too long, never hops).
@@ -569,6 +570,14 @@ class RenderRun {
     }
     reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
     return { planned: [...planned], final, assembled, stills, reports, fallbacks };
+  }
+
+  /**
+   * The set anchor as a scene's last-resort set: only where it is one of the channel's own places (History &
+   * Economics). Where the anchors are style only it is another story's place and never stands in for a set.
+   */
+  private get lastResortSet(): LoadedAnchors['set'] {
+    return this.guideContent && anchorIsStyleOnly(visualPolicy(this.guideContent.profile)) ? null : this.anchors.set;
   }
 
   /** Never blank: the shots this build cannot show (see never-blank.ts). */

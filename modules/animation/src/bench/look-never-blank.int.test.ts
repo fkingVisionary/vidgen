@@ -11,7 +11,7 @@ import { runLookBench, type LookBenchOptions, type LookBenchProgress, type LookB
 /**
  * Never blank, in the look bench (the run the first live test was): the
  * Say What? fixture with a scripted vision model that rejects the physician's
- * study, as the live QA did. In a run that is not a mock (a priced image
+ * study as the style anchor's own place, as the live QA did. In a run that is not a mock (a priced image
  * provider) the set is painted three times, each attempt told why the last
  * one failed, and then the run stops before anything is rendered, naming the
  * shot and the reasons; the next run paints it again, told the stored
@@ -23,6 +23,8 @@ const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-hea
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const STUDY = 'set-a-physician-s-study';
 const WHY = 'the walls are house fronts copied from the reference street';
+/** What the QA's right-place check says in words (the anchors are style only). */
+const WRONG_PLACE = "shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described";
 
 /** A vision model that passes every picture but the physician's study (while `rejectStudy`), and scores every scene 7. */
 class ScriptedVision implements AIProvider {
@@ -39,7 +41,7 @@ class ScriptedVision implements AIProvider {
         ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [] })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [] }
-          : { singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, issues: reject ? [WHY] : [] };
+          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: !reject, issues: reject ? [WHY] : [] };
     return { object: req.schema.parse(object), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 3000 }, { unit: 'OUTPUT_TOKENS', quantity: 100 }] } };
   }
 }
@@ -106,14 +108,14 @@ describe('never blank in the look bench', () => {
     expect(one.r).toBeNull();
     expect(one.error).toBeInstanceOf(NeverBlankError);
     const failure = one.error as NeverBlankError;
-    expect(failure.shots).toEqual([{ id: 'SH004', shotKey: 'SH004', why: `its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (has people in it; ${WHY})` }]);
+    expect(failure.shots).toEqual([{ id: 'SH004', shotKey: 'SH004', why: `its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (${WRONG_PLACE}; ${WHY})` }]);
     expect(failure.message).toMatch(/^1 shot\(s\) cannot be shown, so nothing was rendered \(a blank card, a placeholder or another shot's place never reaches a video\): SH004: its set /);
     // Bounded: three pictures of the study, the second and third told what the one before was rejected for.
     const study = images.prompts.filter((p) => /physician's study/i.test(p));
     expect(study).toHaveLength(3);
     expect(await paintedOf('blank-1', `set:${STUDY}`)).toHaveLength(3);
     expect(study[0]).not.toContain('rejected because');
-    for (const p of study.slice(1)) expect(p).toContain(`The previous attempt was rejected because: has people in it; ${WHY}. Avoid that this time`);
+    for (const p of study.slice(1)) expect(p).toContain(`The previous attempt was rejected because: ${WRONG_PLACE}; ${WHY}. Avoid that this time`);
     // Nothing was rendered: no spec, no video, no frame. What failed is kept for review, never on the stage.
     expect(one.files.some((f) => f === 'silent.mp4' || f === 'spec.json' || f.startsWith('frames/'))).toBe(false);
     expect(one.files).toContain(`rejected/cast/sets/${STUDY}.png`);
@@ -133,7 +135,7 @@ describe('never blank in the look bench', () => {
     expect(two.error).toBeNull();
     expect(images.prompts.slice(before)).toHaveLength(1);
     expect(images.prompts[before]).toMatch(/physician's study/i);
-    expect(images.prompts[before]).toContain(`. Fix: has people in it; ${WHY}`);
+    expect(images.prompts[before]).toContain(`. Fix: ${WRONG_PLACE}; ${WHY}`);
     expect(two.r!.cast.every((c) => c.status === 'APPROVED')).toBe(true);
     expect(two.files).toContain(`public/cast/sets/${STUDY}.png`);
   });
@@ -146,7 +148,7 @@ describe('never blank in the look bench', () => {
     expect(r.mock.image).toBe(true);
     expect(r.judged).toBe(true);
     expect(r.cast.find((c) => c.key === STUDY)).toMatchObject({ status: 'REJECTED', file: `rejected/cast/sets/${STUDY}.png` });
-    expect(r.notes).toContain(`SH004: in a run that is not a mock this shot would fail and nothing would be rendered: its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (has people in it; ${WHY})`);
+    expect(r.notes).toContain(`SH004: in a run that is not a mock this shot would fail and nothing would be rendered: its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (${WRONG_PLACE}; ${WHY})`);
     // No bare stage even here: the scene stands in a set, and the rejected picture is never on it.
     const study = one.spec!.scenes.find((s) => s.id === 'SH004')!;
     expect(study.params.set!.background).toMatch(/^cast\/sets\/set-/);

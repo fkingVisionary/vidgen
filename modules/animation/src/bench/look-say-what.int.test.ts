@@ -45,7 +45,7 @@ class ScriptedVision implements AIProvider {
         ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [] })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] }
-          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, issues: [] };
+          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, issues: [] };
     return { object: req.schema.parse(object), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 3000 }, { unit: 'OUTPUT_TOKENS', quantity: 100 }] } };
   }
 }
@@ -214,8 +214,14 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     for (const id of ['SH001', 'SH003', 'SH004', 'SH005']) expect(scene(id).params.set!.background, id).toMatch(/^cast\/sets\/set-/);
     expect(one.spec.style).toEqual(JSON.parse(JSON.stringify(guide.content.profile.visual.render)));
     expect(one.spec.style.motion ?? 'cartoon').toBe('cartoon');
-    // One surfaces reading per set (and the anchor set), kept on the set.
-    expect(ai.calls.filter((c) => c.task === 'animation.set-surfaces')).toHaveLength(5);
+    // One surfaces reading per set, kept on the set (the anchor's tavern is style only: never a stand-in set, so never read).
+    expect(ai.calls.filter((c) => c.task === 'animation.set-surfaces')).toHaveLength(4);
+    expect(one.files).not.toContain('public/cast/anchor/set.png');
+    // Each set was asked for as its own place, with the anchor as a style swatch, and checked for being that place.
+    const sets = images.painted.filter((p) => p.prompt.startsWith('background scene of ONE place: '));
+    expect(sets).toHaveLength(4);
+    expect(sets.every((p) => p.references === 1 && p.prompt.includes('The reference image is a DIFFERENT place, given ONLY for its drawing style'))).toBe(true);
+    expect(ai.calls.some((c) => c.task === 'animation.cast-qa' && c.system.includes('- rightPlace (SETS ONLY, else null)'))).toBe(true);
     expect((await db.castSet.findFirstOrThrow({ where: { channelId: benchChannel.id, key: 'set-the-empty-chapel-of-a-saint-s' } })).surfaces).toEqual({ floorY: 0.9, surfaces: [{ label: 'a low stone step', y: 0.8, x0: 0.3, x1: 0.7 }] });
 
     // Every paid call went through the ledger, tagged with the run: the sets first, then people, poses and objects.

@@ -23,7 +23,7 @@ import { planScenes } from '../stage/plan.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
-import { visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, visualPolicy } from '../visual-policy.ts';
 import { benchCap, type BenchCap } from './cap.ts';
 import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_FIXTURE, type BenchFixture } from './fixtures.ts';
 
@@ -461,7 +461,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
 
   // The scenes as a render builds them: the sets' own light and surfaces, then the one build a production render uses
   // (a set for every scene, the sprites the run has, props settled on a surface, actors framed, something moving).
-  const setAnchor = (await loadAnchors(db, providers.storage, guide.content.visualStyle.anchors)).set;
+  // The set anchor is a scene's last-resort set only where it is one of the channel's own places (History & Economics);
+  // where the anchors are style only it is another story's place and never stands in.
+  const setAnchor = anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? null : (await loadAnchors(db, providers.storage, guide.content.visualStyle.anchors)).set;
   const anchorPath = setAnchor ? ANCHOR_SET_PATH : null;
   if (setAnchor) {
     await mkdir(join(o.outDir, 'public', ANCHOR_SET_PATH, '..'), { recursive: true });

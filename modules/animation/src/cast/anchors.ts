@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ChannelStyleAnchors } from '@docengine/core';
 import type { Database, MediaAsset, Tx } from '@docengine/database';
 import { sniffImage, type StorageProvider } from '@docengine/providers';
+import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 
 /**
@@ -51,6 +52,26 @@ export async function loadAnchors(db: Db, storage: StorageProvider, anchors: Cha
     }
   }
   return out;
+}
+
+/** The side of a style swatch, px. */
+export const STYLE_SWATCH_SIZE = 768;
+
+/**
+ * A set anchor as a style swatch: its central square, reduced. A set painted
+ * on a channel whose anchors are style only gets this as its reference, not
+ * the whole anchor: passed whole, at the shape of the picture being painted,
+ * an image model treats the anchor as the picture to rework (every place came
+ * out as the anchor's street). A square detail still shows the line, the
+ * colouring and the level of detail, and is no longer a layout to keep.
+ */
+export async function styleSwatch(bytes: Uint8Array): Promise<Uint8Array> {
+  const meta = await sharp(bytes).metadata();
+  const side = Math.min(meta.width ?? 0, meta.height ?? 0);
+  if (!side) return bytes;
+  const left = Math.floor(((meta.width ?? side) - side) / 2);
+  const top = Math.floor(((meta.height ?? side) - side) / 2);
+  return new Uint8Array(await sharp(bytes).extract({ left, top, width: side, height: side }).resize({ width: STYLE_SWATCH_SIZE, height: STYLE_SWATCH_SIZE, fit: 'inside', withoutEnlargement: true }).png().toBuffer());
 }
 
 /** The anchor a sprite (character, pose, prop) is drawn and judged against; the one a set is (its own, else the character's). */

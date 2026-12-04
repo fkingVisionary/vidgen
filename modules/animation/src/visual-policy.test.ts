@@ -107,12 +107,14 @@ describe('dramatic light and cel shading', () => {
       expect(x.prompt).not.toMatch(/\bat night\b|\bmoonlit\b|\bdimly lit\b|candlelight/);
     }
     expect(c.prompt.startsWith('in exactly the same drawing style as the reference image: premium illustrated documentary')).toBe(true);
-    expect(prop.prompt).toMatch(/^a single inanimate object drawn as an illustrated prop, matching the line and colours of the reference image/);
+    expect(prop.prompt).toMatch(/^a single inanimate object drawn as an illustrated prop, matching the line and the way of colouring of the reference image \(the reference is another picture, given only for its drawing style: draw nothing that is in it\)/);
   });
 
   it('paints a set in its own light, with atmosphere, depth and perspective', () => {
     const s = setPrompt(style, 'a still canal at night between brick houses, moonlit');
-    expect(s.prompt).toContain('background scene: a still canal at night between brick houses, moonlit, an illustrated environment with dramatic lighting, atmosphere, depth and perspective, cel-shaded, wide shot');
+    // The place first (this profile's anchors are style only: see cast/prompts.test.ts), then its light, atmosphere and depth.
+    expect(s.prompt.startsWith('background scene of ONE place: a still canal at night between brick houses, moonlit. Draw this place and only this place')).toBe(true);
+    expect(s.prompt).toContain('an illustrated environment with dramatic lighting, atmosphere, depth and perspective, cel-shaded, wide shot');
     expect(s.negativePrompt).not.toContain('dark night scene');
     expect(s.negativePrompt.split(', ')).toEqual(expect.arrayContaining(['people', 'characters', 'text']));
   });
@@ -281,7 +283,12 @@ describe("the channel's presenter", () => {
     expect(qa).toContain('- resemblesPresenter: true when the picture shows the channel\'s presenter, "The Say What? presenter" (a retro television set for a head');
     expect(qa).toContain('the presenter is never generated, so true fails the picture.');
     expect(qaSystemPrompt(he)).not.toContain('resemblesPresenter');
-    expect(qaVisionSchema(illustrated)).toBe(CastQaVisionWithPresenter);
+    // With the presenter check (and, its anchors being style only, the right-place check of a set).
+    const asked = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] };
+    expect(CastQaVisionWithPresenter.safeParse({ ...asked, resemblesPresenter: false }).success).toBe(true);
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, resemblesPresenter: false, rightPlace: null }).success).toBe(true);
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, rightPlace: null }).success).toBe(false);
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, resemblesPresenter: false }).success).toBe(false);
     expect(qaVisionSchema(he)).toBe(CastQaVision);
     const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: null, issues: [] };
     for (const kind of ['character', 'pose', 'prop', 'set'] as const) {
