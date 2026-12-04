@@ -14,7 +14,7 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { EPISODE_PACKAGE_TASK, Packager, loadEpisodeEvidence } from './packaging.ts';
+import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, loadEpisodeEvidence } from './packaging.ts';
 import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
 import { YouTubeClient, seal } from './youtube.ts';
 
@@ -454,7 +454,22 @@ describe('an episode from its packaged cut to the platform', () => {
     expect((await s.packager.packageEpisode(frame.episodeId, cut.id)).id).toBe(pkg.id);
     expect(await packagerCalls(frame.frameProjectId)).toHaveLength(1);
 
+    // The package as Gate 2 shows it: the cut it is of, no shortfall, and the date proposed as of the reading (the
+    // stored one ages: read ten days later, the proposal is ten days later).
+    const shown = await s.packager.forEpisodeCut(cut.id);
+    expect(shown).toMatchObject({ id: pkg.id, episodeCutId: cut.id, shortfall: null, titles: pkg.titles });
+    expect(new Date(shown!.scheduleProposal!.publishAt).getUTCHours()).toBe(17);
+    expect(Math.abs(new Date(shown!.scheduleProposal!.publishAt).getTime() - new Date(proposal.publishAt).getTime())).toBeLessThanOrEqual(24 * 3_600_000);
+    const later = await s.packager.forEpisodeCut(cut.id, new Date(Date.now() + 10 * 24 * 3_600_000));
+    expect(new Date(later!.scheduleProposal!.publishAt).getTime()).toBeGreaterThanOrEqual(Date.now() + 12 * 24 * 3_600_000 - 60_000);
+    expect(new Date(later!.scheduleProposal!.publishAt).getUTCHours()).toBe(17);
+    expect(await s.packager.forEpisodeCut(randomUUID())).toBeNull();
+
     // ── Gate 2: the owner picks the mascot thumbnail and confirms the proposed date ──
+    const masterKey = (await db.mediaAsset.findUniqueOrThrow({ where: { id: cut.assetId! } })).storageKey;
+    // Whether the master was already downloaded when each access token was asked for.
+    const downloadedAtToken: boolean[] = [];
+    platform.onRequest = (kind) => void (kind === 'token' && downloadedAtToken.push(s.streamed.includes(masterKey)));
     const view = await s.publisher.approveEpisode(frame.episodeId, approval(cut.id, { thumbnail: 'mascot-reaction', privacy: 'public', publishAt: proposal.publishAt }), 'owner');
     expect(view).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, title: 'The town that lived 41 days backwards', privacy: 'public', publishAt: proposal.publishAt, approvedBy: 'owner' });
     await s.publisher.settled();
@@ -480,20 +495,40 @@ describe('an episode from its packaged cut to the platform', () => {
     expect(platform.received[0]!.headers['content-length']).toBe(String(master.byteLength));
     expect(platform.received[0]!.chunks).toBeGreaterThan(1);
     // The master was never read whole into memory.
-    const masterKey = (await db.mediaAsset.findUniqueOrThrow({ where: { id: cut.assetId! } })).storageKey;
     expect(s.gets).not.toContain(masterKey);
     // The chosen thumbnail was set.
     expect(platform.thumbnails).toHaveLength(1);
     expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, variants[1]!.assetId)))).toBe(true);
+    // The access token is asked for when it is used: after the master's download (which can take long), and again for
+    // the thumbnail (an upload can outlast a token).
+    expect(platform.requests.map((r) => r.kind)).toEqual(['token', 'session', 'put', 'token', 'thumbnail']);
+    expect(downloadedAtToken).toEqual([true, true]);
 
     const publication = await db.publication.findFirstOrThrow({ where: { episodeCutId: cut.id } });
     expect(publication).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', thumbnailSet: true, error: null, packageId: pkg.id });
+    // What Gate 2 approved is on record with the publication, and the approval says it in words.
+    expect(await approvedEpisodePublication(db, publication)).toEqual({
+      publicationId: publication.id,
+      episodeCutId: cut.id,
+      packageId: pkg.id,
+      title: 'The town that lived 41 days backwards',
+      thumbnail: { layout: 'mascot-reaction', assetId: variants[1]!.assetId, text: '41 DAYS BACKWARDS' },
+      description: row.description,
+      tags: PACKAGE_ANSWER.tags,
+      privacy: 'public',
+      publishAt: new Date(proposal.publishAt).toISOString(),
+      approvedBy: 'owner',
+    });
+    expect(approvals[0]!.notes).toBe(`Approved for publishing: "The town that lived 41 days backwards", the mascot-reaction thumbnail, public, public at ${new Date(proposal.publishAt).toISOString()}`);
   });
 
   it('repairs a package once when too few options pay off, and asks again after a PACKAGE send-back; else an earlier cut’s options are re-checked and reused', async () => {
     resetPlatform();
     const frame = await seedEpisodeFrame(db, { stories: 3 });
-    const thin = { ...PACKAGE_ANSWER, titles: [PACKAGE_ANSWER.titles[0]!, PACKAGE_ANSWER.titles[1]!, PACKAGE_ANSWER.titles[3]!] };
+    // The first answer: one honest title, two dishonest ones, and an honest one that cites a key that is no claim.
+    const miskeyed = { text: PACKAGE_ANSWER.titles[2]!.text, claimKeys: ['S2:C099'] };
+    const thin = { ...PACKAGE_ANSWER, titles: [PACKAGE_ANSWER.titles[0]!, PACKAGE_ANSWER.titles[1]!, PACKAGE_ANSWER.titles[3]!, miskeyed] };
+    // The repair repeats the miskeyed title with the claim it rests on, and adds one.
     const repair = { ...PACKAGE_ANSWER, titles: [PACKAGE_ANSWER.titles[2]!, PACKAGE_ANSWER.titles[4]!], thumbnails: [{ layout: 'character-side', text: 'THE PARROT REPEATED', claimKeys: ['S3:C002'], story: 'S3', mascotPose: 'presenting' }] };
     const ai = new ScriptedAI(frameMockFixtures(frame.stories), { [EPISODE_PACKAGE_TASK]: [thin, repair] });
     const s = studio({ ai, platform });
@@ -513,8 +548,16 @@ describe('an episode from its packaged cut to the platform', () => {
     // The repair is told what was dropped and why.
     expect(prompts[1]).toContain('The lighthouse keeper who vanished in 1911');
     expect(prompts[1]).toContain('S2:C006, which the episode never says');
+    expect(prompts[1]).toContain('S2:C099, which is no claim of the cut');
+    // The repair may correct an option's claim keys: the title dropped for its key pays off with the right one.
     expect(p2.titles).toEqual(['The town that lived 41 days backwards', 'Who kept the Saltrock light burning?', 'The parrot who gave away the vault']);
     const r2 = await db.videoPackage.findUniqueOrThrow({ where: { id: p2.id } });
+    expect((r2.payOffCheck as { items: { text: string; paysOff: boolean; claimKeys: string[]; round: number }[] }).items.filter((i) => i.text === miskeyed.text).map((i) => [i.paysOff, i.claimKeys, i.round])).toEqual([
+      [true, ['S2:C001'], 2],
+      [false, ['S2:C099'], 1],
+    ]);
+    expect(p2.defaultTitle).toBe('The town that lived 41 days backwards');
+    // One repair at most: two calls in all.
     const calls = await packagerCalls(frame.frameProjectId);
     expect(calls).toHaveLength(2);
     expect((r2.payOffCheck as { episode: { repairCallId: string; shortfall: unknown } }).episode).toMatchObject({ repairCallId: calls[1]!.id, shortfall: null });
@@ -671,6 +714,40 @@ describe('one package per cut, paid for once', () => {
     // The thumbnails this run composed are removed with it.
     expect(await db.mediaAsset.count({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: v2.id } } })).toBe(0);
     expect(await db.mediaAsset.count({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: v1.id } } })).toBeGreaterThan(0);
+
+    // Two processes at the same moment, nothing held open and no caller's lease: one pays, once. The other is refused
+    // (the first's call is its claim on the cut, also once answered, until its package is stored).
+    ai.onCall = null;
+    const nextCut = async (version: number, before: string) => {
+      await db.episodeCut.update({ where: { id: before }, data: { status: 'REJECTED', rejectedBy: 'judge', rejectionReason: 'The titles are flat (test).', rejectionTarget: ['PACKAGE'] } });
+      return readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version });
+    };
+    const v3 = await nextCut(3, v2.id);
+    const paidBefore = (await packagerCalls(frame.frameProjectId)).length;
+    const runs = await Promise.allSettled([s.packager.packageEpisode(frame.episodeId, v3.id), other.packager.packageEpisode(frame.episodeId, v3.id)]);
+    const packaged = runs.flatMap((r) => (r.status === 'fulfilled' ? [r.value.id] : []));
+    const refusals = runs.flatMap((r) => (r.status === 'rejected' ? [r.reason as Error] : []));
+    expect(packaged.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(packaged).size).toBe(1);
+    for (const r of refusals) {
+      expect(r).toBeInstanceOf(ConflictError);
+      expect(r.message).toMatch(/Cut v3 is being packaged by another run/);
+    }
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(paidBefore + 1);
+    expect(await db.videoPackage.count({ where: { episodeCutId: v3.id } })).toBe(1);
+    expect((await other.packager.packageEpisode(frame.episodeId, v3.id)).id).toBe(packaged[0]);
+    expect((await s.packager.packageEpisode(frame.episodeId, v3.id)).id).toBe(packaged[0]);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(paidBefore + 1);
+
+    // A run that paid and then stopped (its call answered, no package stored) holds the cut for the lease, no longer.
+    const v4 = await nextCut(4, v3.id);
+    const dead = await db.providerCall.create({ data: { projectId: frame.frameProjectId, kind: 'AI', provider: 'mock', operation: 'generateObject', isMock: true, status: 'SUCCEEDED', request: { task: EPISODE_PACKAGE_TASK, episodeCutId: v4.id, round: 1 } } });
+    await expect(s.packager.packageEpisode(frame.episodeId, v4.id)).rejects.toThrow(/Cut v4 is being packaged by another run.*or after .* if that run stopped/);
+    expect(await db.videoPackage.count({ where: { episodeCutId: v4.id } })).toBe(0);
+    await db.providerCall.update({ where: { id: dead.id }, data: { startedAt: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS - 1000) } });
+    const p4 = await s.packager.packageEpisode(frame.episodeId, v4.id);
+    expect(await db.videoPackage.count({ where: { episodeCutId: v4.id } })).toBe(1);
+    expect((await db.videoPackage.findUniqueOrThrow({ where: { id: p4.id } })).providerCallId).not.toBe(dead.id);
   });
 });
 

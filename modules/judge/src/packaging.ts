@@ -864,11 +864,13 @@ export class Packager {
    * presenter only from the channel's approved vector files; the chapters and the description from the cut; a proposed
    * publishing date.
    *
-   * One package per cut, paid for once: the cut's package is returned as it is; a second request while this Packager
-   * packages the cut joins that run; while another process's call for the cut is in flight (its ledger row RUNNING and
-   * younger than EPISODE_PACKAGING_LEASE_MS) the request is refused (a 409: ask again later); and the package is stored
-   * under a lock on the cut with a second look, so two runs that both got through still leave one package, which both
-   * return.
+   * One package per cut, paid for once, whoever asks and however often (no caller's lease is relied on): the cut's
+   * package is returned as it is; a second request while this Packager packages the cut joins that run; and across
+   * processes a run claims the cut before its first call. The claim is the call's own ledger row, looked for and
+   * written under a lock on the cut's row: a run that finds another run's call for the cut, in flight or answered
+   * within EPISODE_PACKAGING_LEASE_MS, with no package stored yet, pays nothing and is refused (a 409: ask again once
+   * the package is stored). The package is stored under the same lock with a second look, so runs that pay nothing (an
+   * earlier cut's options carried) or outlast the lease still leave one package, which all of them return.
    */
   packageEpisode(episodeId: string, cutId: string): Promise<VideoPackageView> {
     const key = `${episodeId}:${cutId}`;
@@ -895,20 +897,13 @@ export class Packager {
     const rules = { maxWords: profile.thumbnail.maxWords, layouts };
     const call = libraryCaller(db, providers as ProviderSet, { projectId: frameProjectId });
     const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
-    let paid = false;
+    let claimed = false;
     const ask = async (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) => {
-      // Before this run's first call: another process paying for this cut's package right now is never paid for twice.
-      if (!paid) await this.refuseWhilePaid(cut, frameProjectId);
-      paid = true;
-      return this.askEpisodePackager(call, cut.id, round, profile, {
-        theme: episode.theme,
-        logline: episode.logline,
-        channel: episode.channel.name,
-        stories: material.stories,
-        coldOpen: material.coldOpen,
-        recentTitles,
-        ...extra,
-      });
+      const input = { theme: episode.theme, logline: episode.logline, channel: episode.channel.name, stories: material.stories, coldOpen: material.coldOpen, recentTitles, ...extra };
+      if (claimed) return this.askEpisodePackager(call, cut.id, round, profile, input);
+      // This run's first call claims the cut: nothing is paid for a package another run is paying for.
+      claimed = true;
+      return this.claimAndAsk(cut, frameProjectId, (onStarted) => this.askEpisodePackager(call, cut.id, round, profile, input, onStarted));
     };
 
     // The options: an earlier cut's package's, unless the package was sent back or the stories changed since; else the Packager's.
@@ -916,26 +911,37 @@ export class Packager {
     let basis: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; callId: string | null; reusedFrom: string | null };
     // Options of the earlier package that rest on claims this cut's stories no longer have: dropped, never re-checked by their old keys.
     const lost = earlier.reuse?.lost ?? [];
-    if (earlier.reuse) basis = { lead: earlier.reuse.lead, summary: earlier.reuse.summary, tags: earlier.reuse.tags, notes: earlier.reuse.notes, options: earlier.reuse.options, reusedFrom: earlier.reuse.reusedFrom, callId: null };
-    else {
-      const r = await ask(1, { fixes: earlier.fixes });
-      basis = { lead: r.out.lead, summary: r.out.summary, tags: r.out.tags, notes: r.out.notes, options: optionsOf(r.out, 1), callId: r.callId, reusedFrom: null };
-    }
-    let checked = payoffCheck(basis.options, material, rules);
+    let checked: CheckedEpisodeOption[];
     let repairCallId: string | null = null;
-    const notes = [...basis.notes];
-    const first = offered(checked, layouts);
-    let short = shortOf(first.titles.length, first.thumbs.filter((t) => t.paysOff).length);
-    if (short) {
-      // One repair call: the drops with why; what passes is added to what passed before.
-      try {
-        const r = await ask(2, { fixes: earlier.fixes, dropped: [...checked.filter((o) => !o.paysOff), ...lost].map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
-        repairCallId = r.callId;
-        checked = payoffCheck([...checked.map(({ paysOff: _p, reason: _r, ...o }) => o), ...optionsOf(r.out, 2)], material, rules);
-      } catch (err) {
-        this.logger.warn({ episodeId, cutId, err: errText(err) }, 'the repair call could not run');
-        notes.push(`The repair call could not run (${errText(err)})`);
+    let short: string | null;
+    const notes: string[] = [];
+    try {
+      if (earlier.reuse) basis = { lead: earlier.reuse.lead, summary: earlier.reuse.summary, tags: earlier.reuse.tags, notes: earlier.reuse.notes, options: earlier.reuse.options, reusedFrom: earlier.reuse.reusedFrom, callId: null };
+      else {
+        const r = await ask(1, { fixes: earlier.fixes });
+        basis = { lead: r.out.lead, summary: r.out.summary, tags: r.out.tags, notes: r.out.notes, options: optionsOf(r.out, 1), callId: r.callId, reusedFrom: null };
       }
+      notes.push(...basis.notes);
+      checked = payoffCheck(basis.options, material, rules);
+      const first = offered(checked, layouts);
+      short = shortOf(first.titles.length, first.thumbs.filter((t) => t.paysOff).length);
+      if (short) {
+        // One repair call, never more: the drops with why; what passes is added to what passed before, and an option
+        // dropped for the claims it cited pays off when the repair repeats it with the right ones.
+        try {
+          const r = await ask(2, { fixes: earlier.fixes, dropped: [...checked.filter((o) => !o.paysOff), ...lost].map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
+          repairCallId = r.callId;
+          checked = payoffCheck([...checked.map(({ paysOff: _p, reason: _r, ...o }) => o), ...optionsOf(r.out, 2)], material, rules);
+        } catch (err) {
+          if (err instanceof PackagedMeanwhile || err instanceof ConflictError) throw err;
+          this.logger.warn({ episodeId, cutId, err: errText(err) }, 'the repair call could not run');
+          notes.push(`The repair call could not run (${errText(err)})`);
+        }
+      }
+    } catch (err) {
+      // Another run stored the cut's package before this run paid anything: that package is the cut's.
+      if (err instanceof PackagedMeanwhile) return toPackageView(err.row);
+      throw err;
     }
     const { titles, thumbs } = offered(checked, layouts);
     short = shortOf(titles.length, thumbs.filter((t) => t.paysOff).length);
@@ -1041,25 +1047,52 @@ export class Packager {
     return toPackageView(row);
   }
 
-  /** Refuses (a 409) while another run's call to the Packager for this cut is in flight: its ledger row RUNNING and younger than the lease. */
-  private async refuseWhilePaid(cut: { id: string; version: number }, frameProjectId: string): Promise<void> {
-    const paying = await this.deps.db.providerCall.findFirst({
-      where: { projectId: frameProjectId, status: { in: ['PENDING', 'RUNNING'] }, startedAt: { gte: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS) }, AND: [{ request: { path: ['task'], equals: EPISODE_PACKAGE_TASK } }, { request: { path: ['episodeCutId'], equals: cut.id } }] },
-      orderBy: { startedAt: 'desc' },
-      select: { startedAt: true },
+  /**
+   * A run's first call to the Packager for a cut, as its claim on the cut (one payer per cut, across processes). Under a
+   * lock on the cut's row: a package stored meanwhile ends the run with it (PackagedMeanwhile); another run's call for
+   * the cut, in flight or answered within the lease, refuses this one (a 409); else the call is started, and the lock
+   * is held until its ledger row exists, so the next run to take the lock finds it. A call that failed claims nothing.
+   */
+  private async claimAndAsk<T>(cut: { id: string; version: number }, frameProjectId: string, start: (onStarted: () => void) => Promise<T>): Promise<T> {
+    let answer: Promise<T> | null = null;
+    const claim = this.deps.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${cut.id}::uuid FOR UPDATE`;
+      const stored = await tx.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' } });
+      if (stored) throw new PackagedMeanwhile(stored);
+      const paying = await tx.providerCall.findFirst({
+        where: { projectId: frameProjectId, status: { in: ['PENDING', 'RUNNING', 'SUCCEEDED'] }, startedAt: { gte: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS) }, AND: [{ request: { path: ['task'], equals: EPISODE_PACKAGE_TASK } }, { request: { path: ['episodeCutId'], equals: cut.id } }] },
+        orderBy: { startedAt: 'desc' },
+        select: { startedAt: true },
+      });
+      if (paying) {
+        const until = new Date(paying.startedAt.getTime() + EPISODE_PACKAGING_LEASE_MS).toISOString();
+        throw new ConflictError(`Cut v${cut.version} is being packaged by another run (its call to the Packager started ${Math.max(0, Math.round((Date.now() - paying.startedAt.getTime()) / 1000))} s ago): ask again once its package is stored, or after ${until} if that run stopped`);
+      }
+      const started = new Promise<void>((resolve) => {
+        answer = start(resolve);
+      });
+      // The lock is released once the call's ledger row exists (or the call ended before it could be written).
+      await Promise.race([started, answer!.then(() => undefined, () => undefined)]);
     });
-    if (paying) throw new ConflictError(`Cut v${cut.version} is being packaged by another run (its call to the Packager started ${Math.max(0, Math.round((Date.now() - paying.startedAt.getTime()) / 1000))} s ago): ask again once its package is stored`);
+    try {
+      await claim;
+    } catch (err) {
+      // Refused before any call. Once the call was started its answer is this run's, whatever became of the lock.
+      if (!answer) throw err;
+    }
+    return answer!;
   }
 
-  /** The Packager's call for an episode (through the ledger). */
-  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, input: EpisodePackagePromptInput): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
+  /** The Packager's call for an episode (through the ledger). `onStarted` is called once the call's ledger row exists, before the model is asked. */
+  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, input: EpisodePackagePromptInput, onStarted?: () => void): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
     const { providers } = this.deps;
     let callId: string | null = null;
     const r = await call(
       'ai',
       'generateObject',
-      () =>
-        providers.ai.generateObject({
+      () => {
+        onStarted?.();
+        return providers.ai.generateObject({
           task: EPISODE_PACKAGE_TASK,
           schema: EpisodePackageOutput,
           schemaName: 'EpisodePackage',
@@ -1068,7 +1101,8 @@ export class Packager {
           effort: 'medium',
           maxTokens: EPISODE_PACKAGE_MAX_TOKENS,
           ...(this.deps.model ? { model: this.deps.model } : {}),
-        }),
+        });
+      },
       { request: { task: EPISODE_PACKAGE_TASK, renderId: cutId, episodeCutId: cutId, round, promptVersion: EPISODE_PACKAGE_PROMPT_VERSION }, summarize: (x) => ({ titles: x.object.titles.length, thumbnails: x.object.thumbnails.length }), onRecorded: (id) => (callId = id) },
     );
     return { out: r.object, callId };
@@ -1177,10 +1211,18 @@ export const EPISODE_TITLE_OPTIONS = 5;
 /** Fewer titles than this, or no thumbnail, left after the pays-off check: one repair call, then the FINAL pre-check sends the package back (§9.4). */
 export const EPISODE_MIN_TITLES = 2;
 /**
- * How long a call to the Packager for a cut keeps another process from paying for the same package (a call answers
- * well within it; a row left RUNNING by a crash stops counting after it).
+ * How long a run's first call to the Packager for a cut keeps another run from paying for the same package: from the
+ * call's start until the package is stored (a run ends well within it: the call, a repair call, the thumbnails). A run
+ * that stopped after paying stops counting after it.
  */
 export const EPISODE_PACKAGING_LEASE_MS = 10 * 60_000;
+
+/** Another run stored the cut's package before this run paid for one: that package is the cut's. */
+class PackagedMeanwhile extends Error {
+  constructor(readonly row: VideoPackage) {
+    super('the cut was packaged by another run meanwhile');
+  }
+}
 /** The research verdicts a title or a thumbnail may sell (SW-005, §10.4 rule 2). */
 export const PAYS_OFF_VERDICTS: readonly string[] = ['ESTABLISHED', 'PROBABLE'];
 /** A story's key art is never taken from its last fifth, where it pays off (the share the frame script's spoiler rule uses). */
