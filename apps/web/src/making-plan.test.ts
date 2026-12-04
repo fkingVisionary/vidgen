@@ -1,6 +1,7 @@
 import { PRODUCTION_PHASES, PRODUCTION_STEPS, PROGRESS_WORDS, STEP_PHASE, type HealthView, type ProductionProgress, type ProductionsBoardView, type WaitingOn } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
+  CHUNK_RELOAD_WINDOW_MS,
   activeTab,
   actionLink,
   cardAction,
@@ -10,6 +11,9 @@ import {
   filterCounts,
   groupByChannel,
   healthTone,
+  isChunkLoadError,
+  shouldReloadForChunk,
+  showNextStep,
   leftWords,
   matchesFilter,
   moneyGroups,
@@ -99,11 +103,16 @@ describe('the health dot', () => {
     expect(healthTone(undefined, true)).toBe('red');
     expect(healthTone({ ...ok, status: 'degraded', database: 'error' }, false)).toBe('red');
   });
-  it('is amber while asking, when a provider check failed, or with no worker', () => {
+  it('is red from the health body itself when the database is down (the route answers 503 with it)', () => {
+    expect(healthTone({ ...ok, status: 'degraded', database: 'error' }, true)).toBe('red');
+  });
+  it('is amber while asking, or when a provider check failed', () => {
     expect(healthTone(undefined, false)).toBe('amber');
     expect(healthTone({ ...ok, storage: 'error' }, false)).toBe('amber');
     expect(healthTone({ ...ok, voice: 'error' }, false)).toBe('amber');
-    expect(healthTone({ ...ok, worker: 'disabled' }, false)).toBe('amber');
+  });
+  it('stays green when the worker runs as its own service (the API reports "disabled" and cannot tell)', () => {
+    expect(healthTone({ ...ok, worker: 'disabled' }, false)).toBe('green');
   });
 });
 
@@ -165,6 +174,16 @@ describe('channels', () => {
       ['say-what', ['a', 'd']],
       ['', ['c']],
     ]);
+  });
+  it('can order the groups by their most urgent card instead of by name', () => {
+    const ordered = orderForBoard([
+      card('done', { who: 'NOBODY', code: 'PUBLISHED', finished: true, channel: { id: 'c0', slug: 'aardvark', name: 'Aardvark', autonomyLevel: 'L0' } }),
+      card('failed', { who: 'FAILURE', code: 'JOB_FAILED', channel: { id: 'c9', slug: 'zebra', name: 'Zebra', autonomyLevel: 'L0' } }),
+      card('owner', { who: 'OWNER', channel: { id: 'c5', slug: 'middle', name: 'Middle', autonomyLevel: 'L0' } }),
+    ]);
+    const chans = [ch('aardvark', 'Aardvark'), ch('middle', 'Middle'), ch('zebra', 'Zebra')];
+    expect(groupByChannel(chans, ordered).map((g) => g.key)).toEqual(['aardvark', 'middle', 'zebra']);
+    expect(groupByChannel(chans, ordered, true).map((g) => g.key)).toEqual(['middle', 'zebra', 'aardvark']);
   });
   it('makes one chip per channel with productions', () => {
     expect(channelChips(board(items, channels))).toEqual([
@@ -262,6 +281,9 @@ describe('steps', () => {
     expect(stepHref(p, { step: 'RENDER', status: 'TODO' })).toBeNull();
     expect(stepHref(p, { step: 'GATE_1', status: 'DONE' })).toBeNull();
     expect(stepHref(p, { step: 'PUBLISH', status: 'ACTIVE' })).toBeNull();
+    // A page the project does not have yet (a film that never had a story stage) is not linked.
+    expect(stepHref(p, { step: 'SCRIPT', status: 'DONE' }, (page) => page !== '/story')).toBeNull();
+    expect(stepHref(p, { step: 'NARRATE', status: 'WAITING' }, (page) => page !== '/story')).toBe('/projects/tulip/voice');
   });
   it('reads an episode\'s nested count from its steps; a film has none', () => {
     expect(nestedCount(card('film'))).toBeNull();
@@ -285,5 +307,42 @@ describe('the card\'s one button', () => {
     expect(cardAction(card('a', { action: { key: 'START', label: 'Start', href: '/projects/a', post: null } }))).toEqual({ label: 'Start', to: '/projects/a' });
     expect(cardAction(card('a', { who: 'NOBODY', code: 'PUBLISHED', action: { key: 'OPEN', label: 'Open', href: '/projects/a', post: null } }))).toBeNull();
     expect(cardAction(card('a', { action: { key: 'NUDGE', label: 'Nudge', href: '/projects/a', post: '/api/x' } }))).toEqual({ label: 'Nudge', to: '/projects/a#judge' });
+  });
+});
+
+describe('one truth on the project page', () => {
+  const voice = (to: string) => ({ action: { to } });
+  const narrate = card('t', { step: 'NARRATE', who: 'OWNER', code: 'NO_NARRATION', action: { key: 'NARRATE', label: 'Narrate the script', href: '/projects/t/voice', post: null } });
+  it('shows the next-step card when it opens the same step deeper than the strip does', () => {
+    expect(showNextStep(voice('/projects/t/voice?tab=generate&scope=full'), narrate)).toBe(true);
+    expect(showNextStep(voice('/projects/t/voice?run=3#takes'), narrate)).toBe(true);
+  });
+  it('hides it when it repeats the strip, names another step, or the Judge panel', () => {
+    expect(showNextStep(voice('/projects/t/voice'), narrate)).toBe(false);
+    expect(showNextStep(voice('/projects/t/storyboard#plan'), narrate)).toBe(false);
+    expect(showNextStep(voice('/projects/t#judge'), card('t', { step: 'NARRATE', who: 'BUDGET', code: 'BUDGET_STOP' }))).toBe(false);
+  });
+  it('hides it while the machine has the film, or the channel is paused', () => {
+    expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'WORKER', code: 'RUNNING' }))).toBe(false);
+    expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'OWNER', code: 'CHANNEL_PAUSED' }))).toBe(false);
+    expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'PUBLISH', who: 'FAILURE', code: 'UPLOAD_FAILED' }))).toBe(false);
+  });
+  it('shows it as before when the strip could not load, and never when there is no next step', () => {
+    expect(showNextStep(voice('/projects/t#judge'), undefined)).toBe(true);
+    expect(showNextStep(null, narrate)).toBe(false);
+  });
+});
+
+describe('a page whose code cannot load', () => {
+  it('recognises a failed lazy import', () => {
+    expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: http://x/assets/MoneyPage-abc.js'))).toBe(true);
+    expect(isChunkLoadError(new TypeError('Importing a module script failed.'))).toBe(true);
+    expect(isChunkLoadError(new Error('Cannot read properties of undefined'))).toBe(false);
+  });
+  it('reloads once, then not again inside the window', () => {
+    expect(shouldReloadForChunk(null, NOW)).toBe(true);
+    expect(shouldReloadForChunk(String(NOW - 5_000), NOW)).toBe(false);
+    expect(shouldReloadForChunk(String(NOW - CHUNK_RELOAD_WINDOW_MS - 1), NOW)).toBe(true);
+    expect(shouldReloadForChunk('garbage', NOW)).toBe(true);
   });
 });

@@ -1,18 +1,28 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode, lazy, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { Layout } from './components/Layout.tsx';
 import './index.css';
 
-/** Each page is its own chunk, loaded the first time it is opened (the shell shows a quiet "Loading…" meanwhile). */
+/**
+ * Each page is its own chunk, loaded the first time it is opened (the shell keeps the old page and shows a thin line
+ * meanwhile). A chunk that cannot be fetched (a deploy replaced it) fails into the shell's error boundary, which
+ * reloads once.
+ */
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
 
-const InboxPage = page(() => import('./pages/InboxPage.tsx'), 'InboxPage');
-const MakingPage = page(() => import('./pages/MakingPage.tsx'), 'MakingPage');
-const MoneyPage = page(() => import('./pages/MoneyPage.tsx'), 'MoneyPage');
-const MorePage = page(() => import('./pages/MorePage.tsx'), 'MorePage');
-const SystemPage = page(() => import('./pages/MorePage.tsx'), 'SystemPage');
+const loadInbox = () => import('./pages/InboxPage.tsx');
+const loadMaking = () => import('./pages/MakingPage.tsx');
+const loadMoney = () => import('./pages/MoneyPage.tsx');
+const loadMore = () => import('./pages/MorePage.tsx');
+const loadChannels = () => import('./pages/ChannelsPage.tsx');
+
+const InboxPage = page(loadInbox, 'InboxPage');
+const MakingPage = page(loadMaking, 'MakingPage');
+const MoneyPage = page(loadMoney, 'MoneyPage');
+const MorePage = page(loadMore, 'MorePage');
+const SystemPage = page(loadMore, 'SystemPage');
 const ProjectsPage = page(() => import('./pages/ProjectsPage.tsx'), 'ProjectsPage');
 const ProjectPage = page(() => import('./pages/ProjectPage.tsx'), 'ProjectPage');
 const ResearchPage = page(() => import('./pages/ResearchPage.tsx'), 'ResearchPage');
@@ -21,11 +31,24 @@ const ScriptPage = page(() => import('./pages/ScriptPage.tsx'), 'ScriptPage');
 const VoicePage = page(() => import('./pages/VoicePage.tsx'), 'VoicePage');
 const StoryboardPage = page(() => import('./pages/StoryboardPage.tsx'), 'StoryboardPage');
 const AnimationPage = page(() => import('./pages/AnimationPage.tsx'), 'AnimationPage');
-const ChannelsPage = page(() => import('./pages/ChannelsPage.tsx'), 'ChannelsPage');
+const ChannelsPage = page(loadChannels, 'ChannelsPage');
 const ChannelPage = page(() => import('./pages/ChannelPage.tsx'), 'ChannelPage');
 const WritingPage = page(() => import('./pages/WritingPage.tsx'), 'WritingPage');
 const VoiceProfilesPage = page(() => import('./pages/VoiceProfilesPage.tsx'), 'VoiceProfilesPage');
 const VisualProfilesPage = page(() => import('./pages/VisualProfilesPage.tsx'), 'VisualProfilesPage');
+
+/** Once the first page is up, fetch the five tabs' code while the browser is idle, so a tap on a tab is quick. */
+function preloadTabs() {
+  for (const load of [loadInbox, loadMaking, loadChannels, loadMoney, loadMore]) load().catch(() => undefined);
+}
+if ('requestIdleCallback' in window) window.requestIdleCallback(preloadTabs, { timeout: 5_000 });
+else setTimeout(preloadTabs, 2_000);
+
+/** The old Inbox address opens Home, keeping any query and part (#…) of the link. */
+function ToHome() {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: '/', search, hash }} replace />;
+}
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
@@ -37,7 +60,7 @@ createRoot(document.getElementById('root')!).render(
           <Routes>
             {/* Home: what needs you. Today the inbox as it was; the Needs-you queue replaces it later. */}
             <Route path="/" element={<InboxPage />} />
-            <Route path="/inbox" element={<Navigate to="/" replace />} />
+            <Route path="/inbox" element={<ToHome />} />
             <Route path="/making" element={<MakingPage />} />
             <Route path="/money" element={<MoneyPage />} />
             <Route path="/more" element={<MorePage />} />

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
-import { api } from '../api.ts';
+import { HEALTH_KEY, fetchHealth } from '../components/Layout.tsx';
 import { HEALTH_TONE_WORDS, healthTone, providerSlots } from '../making-plan.ts';
 
 const row = 'flex min-h-12 items-center justify-between gap-3 px-4 py-2 hover:bg-stone-50';
@@ -62,14 +62,14 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-const STATE_TONE: Record<string, string> = { ok: 'text-emerald-700', embedded: 'text-emerald-700', error: 'text-red-700', degraded: 'text-red-700', disabled: 'text-amber-800', mock: 'text-amber-800' };
+const STATE_TONE: Record<string, string> = { ok: 'text-emerald-700', embedded: 'text-emerald-700', error: 'text-red-700', degraded: 'text-red-700', disabled: 'text-stone-700', mock: 'text-amber-800' };
 
 /**
  * More > System: what GET /api/health says, in full. The header's dot opens it. Mock is said per provider slot,
  * exactly as the API reports each one.
  */
 export function SystemPage() {
-  const health = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 30_000 });
+  const health = useQuery({ queryKey: HEALTH_KEY, queryFn: fetchHealth, refetchInterval: 30_000 });
   const h = health.data;
   const tone = healthTone(h, health.isError);
   const slots = h ? providerSlots(h) : [];
@@ -87,8 +87,8 @@ export function SystemPage() {
         </p>
       </div>
 
-      {health.isPending && <p className="text-sm text-stone-500">Asking the studio how it is…</p>}
-      {health.isError && <p className="text-sm break-words text-red-700">The studio did not answer: {health.error.message}</p>}
+      {health.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {health.isError && <p className="text-sm break-words text-red-700">The server did not answer: {health.error.message}</p>}
 
       {h && (
         <>
@@ -102,7 +102,9 @@ export function SystemPage() {
                 <span className={STATE_TONE[h.database]}>{h.database}</span>
               </Fact>
               <Fact label="Worker">
-                <span className={STATE_TONE[h.worker]}>{h.worker}</span>
+                {/* "disabled" means this process does not run jobs; a worker running as its own service is not visible here. */}
+                <span className={STATE_TONE[h.worker]}>{h.worker === 'embedded' ? 'runs inside the API' : 'not checked here'}</span>
+                {h.worker !== 'embedded' && <span className="block text-xs text-stone-500">The API does not run jobs itself; a worker service, if there is one, is not visible from it.</span>}
               </Fact>
               <Fact label="Storage">
                 <span className={STATE_TONE[h.storage]}>{h.storage}</span>

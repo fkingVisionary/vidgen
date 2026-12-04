@@ -53,21 +53,24 @@ export type HealthTone = 'green' | 'amber' | 'red';
 
 /**
  * Red: the API cannot be reached or its database is down. Amber: still asking, or a provider check failed at
- * start-up, or the worker is off. Green otherwise. A mock provider slot is not a fault (it is said per slot on More >
- * System), so it never colours the dot.
+ * start-up. Green otherwise.
+ *
+ * Neither a mock provider slot (said per slot on More > System) nor the worker colours the dot. The health route says
+ * only whether a worker runs inside the API ("embedded") or not ("disabled"); a worker deployed as its own service
+ * reads "disabled" for good, so that answer cannot tell a separate worker from none (System says "not checked here").
  */
 export function healthTone(h: HealthView | undefined, unreachable: boolean): HealthTone {
+  if (h && (h.status !== 'ok' || h.database !== 'ok')) return 'red';
   if (unreachable) return 'red';
   if (!h) return 'amber';
-  if (h.status !== 'ok' || h.database !== 'ok') return 'red';
-  if (h.storage === 'error' || h.voice === 'error' || h.worker !== 'embedded') return 'amber';
+  if (h.storage === 'error' || h.voice === 'error') return 'amber';
   return 'green';
 }
 
 export const HEALTH_TONE_WORDS: Record<HealthTone, string> = {
   green: 'Everything is up',
   amber: 'Something needs a look',
-  red: 'The studio cannot be reached',
+  red: 'The server cannot be reached',
 };
 
 /** Each provider slot, mock or real, in the order the API lists them. */
@@ -154,10 +157,12 @@ export interface ChannelGroup<T> {
 }
 
 /**
- * The items grouped by channel, channels in the board's order (by name, no channel last), each group's items in the
- * order given. A channel the board names but none of these items belongs to is left out.
+ * The items grouped by channel, each group's items in the order given. A channel the board names but none of these
+ * items belongs to is left out. The groups come in the board's channel order (by name, no channel last), or with
+ * `byItems`, in the order of each group's first item: given the board's order, the channel with the most urgent card
+ * comes first, so grouping never puts a finished film above another channel's failure.
  */
-export function groupByChannel<T extends Pick<ProductionProgress, 'channel'>>(channels: readonly BoardChannelView[], items: readonly T[]): ChannelGroup<T>[] {
+export function groupByChannel<T extends Pick<ProductionProgress, 'channel'>>(channels: readonly BoardChannelView[], items: readonly T[], byItems = false): ChannelGroup<T>[] {
   const groups = new Map<string, ChannelGroup<T>>();
   for (const c of channels) groups.set(c.channel?.slug ?? '', { key: c.channel?.slug ?? '', channel: c.channel, items: [] });
   for (const p of items) {
@@ -169,7 +174,10 @@ export function groupByChannel<T extends Pick<ProductionProgress, 'channel'>>(ch
     }
     g.items.push(p);
   }
-  return [...groups.values()].filter((g) => g.items.length > 0);
+  const filled = [...groups.values()].filter((g) => g.items.length > 0);
+  if (!byItems) return filled;
+  const first = (g: ChannelGroup<T>) => items.indexOf(g.items[0]!);
+  return filled.sort((a, b) => first(a) - first(b));
 }
 
 /** The channel chips: one per channel that has productions. Shown only when there are two or more. */
@@ -337,11 +345,14 @@ const STEP_PAGE: Readonly<Record<ProductionStep, string | null>> = {
   PUBLISH: null,
 };
 
-export function stepHref(p: Pick<ProductionProgress, 'href'>, step: Pick<StepProgress, 'step' | 'status'>): string | null {
+export function stepHref(p: Pick<ProductionProgress, 'href'>, step: Pick<StepProgress, 'step' | 'status'>, hasPage: (page: string) => boolean = () => true): string | null {
   const page = STEP_PAGE[step.step];
-  if (page === null || step.status === 'TODO') return null;
+  if (page === null || step.status === 'TODO' || !hasPage(page)) return null;
   return `${p.href}${page}`;
 }
+
+/** The page of the project a step is worked on ("/voice"), or null. */
+export const stepPageOf = (step: ProductionStep): string | null => STEP_PAGE[step];
 
 /** Where on the page each decision is made (the anchors the stage pages already carry: next-step.ts ANCHORS). */
 const ACTION_ANCHOR: Readonly<Partial<Record<string, string>>> = {
@@ -373,6 +384,42 @@ export function cardAction(p: Pick<ProductionProgress, 'waitingOn' | 'href'>): {
   const a = actionLink(p);
   const passive = p.waitingOn.action?.key === 'WATCH' || p.waitingOn.action?.key === 'OPEN';
   return a && !(passive && a.to === p.href) ? a : null;
+}
+
+/**
+ * One truth on the project page: the strip's answer leads. The older next-step card (next-step.ts) is shown under it
+ * only when it is about the same step the strip is waiting on the owner for, on that step's own page, and its button
+ * goes somewhere the strip's does not (the narration's takes, the storyboard's plan, the render form with its price).
+ * Hidden while the machine has the film, when it names another step or the Judge panel, and when it would repeat the
+ * strip's link. With no strip (it could not load) the card is shown as before.
+ */
+export function showNextStep(next: { action: { to: string } } | null, p: Pick<ProductionProgress, 'href' | 'step' | 'waitingOn'> | undefined): boolean {
+  if (!next) return false;
+  if (!p) return true;
+  if (!needsOwner(p) || p.waitingOn.code === 'CHANNEL_PAUSED') return false;
+  const page = STEP_PAGE[p.step];
+  if (page === null) return false;
+  const target = next.action.to.split(/[?#]/)[0];
+  if (target !== `${p.href}${page}`) return false;
+  return actionLink(p)?.to !== next.action.to;
+}
+
+// ── A page that cannot load ────────────────────────────────────────────────
+
+/** A lazy page's code that could not be fetched: after a deploy, the old file names are gone. */
+export function isChunkLoadError(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return /dynamically imported module|Importing a module script failed|error loading dynamically imported module|Failed to fetch module|ChunkLoadError|Unable to preload CSS/i.test(text);
+}
+
+export const CHUNK_RELOAD_KEY = 'shell:chunk-reload-at';
+/** A reload this recent already tried: do not try again (no loop). */
+export const CHUNK_RELOAD_WINDOW_MS = 60_000;
+
+/** Whether to reload the page once to fetch the new build's files, given when the last such reload was (ms, or null). */
+export function shouldReloadForChunk(lastReloadAt: string | null, nowMs: number): boolean {
+  const last = lastReloadAt === null ? Number.NaN : Number(lastReloadAt);
+  return Number.isNaN(last) || nowMs - last > CHUNK_RELOAD_WINDOW_MS || nowMs < last;
 }
 
 /** An episode's nested count ("2 of 3 stories"), read from the step that carries one. Films have none. */

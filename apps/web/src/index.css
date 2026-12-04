@@ -1,1 +1,6 @@
 @import 'tailwindcss';
+
+/* Keeps a part of a page scrolled to (#judge) clear of the sticky header. */
+html {
+  scroll-padding-top: calc(3rem + env(safe-area-inset-top) + 0.5rem);
+}

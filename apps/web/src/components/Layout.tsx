@@ -1,18 +1,104 @@
+import type { HealthView } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
-import { Suspense, useEffect, type ReactNode } from 'react';
-import { Link, NavLink, useLocation, useNavigationType } from 'react-router';
-import { api } from '../api.ts';
-import { HEALTH_TONE_WORDS, TABS, activeTab, healthTone, type TabKey } from '../making-plan.ts';
+import { Component, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Link, useLocation, useNavigationType } from 'react-router';
+import { ApiError, api } from '../api.ts';
+import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
 import { PRODUCT_NAME } from '../product.ts';
 
-/** Opens each newly visited page at the top; Back and Forward keep the browser's own scroll restoration. */
+/**
+ * GET /api/health, keeping its answer when the database is down: the route then answers 503 with the same body, and
+ * that body (database: error) is what the dot and System must show, not "could not be reached".
+ */
+/** The shell's own key: the pages' ['health'] queries throw on a 503, this one keeps the body. */
+export const HEALTH_KEY = ['health', 'shell'] as const;
+
+export async function fetchHealth(): Promise<HealthView> {
+  try {
+    return await api.health();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 503 && err.body && typeof err.body === 'object' && 'database' in err.body) return err.body as HealthView;
+    throw err;
+  }
+}
+
+/**
+ * Opens each newly visited page at the top; Back and Forward keep the browser's own scroll restoration. A link to a
+ * part of a page (#judge) is left to that page, which scrolls there once its data has loaded (useAnchor).
+ */
 function ScrollToTop() {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const navigationType = useNavigationType();
   useEffect(() => {
-    if (navigationType !== 'POP') window.scrollTo(0, 0);
-  }, [pathname, navigationType]);
+    if (navigationType !== 'POP' && !hash) window.scrollTo(0, 0);
+  }, [pathname, hash, navigationType]);
   return null;
+}
+
+/** Reloads the page once to fetch a new build's files (sessionStorage stops a loop); false when it already tried. */
+export function reloadOnceForNewBuild(): boolean {
+  try {
+    if (!shouldReloadForChunk(sessionStorage.getItem(CHUNK_RELOAD_KEY), Date.now())) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
+/**
+ * A page that throws, or whose code cannot be fetched, fails inside the shell: the header and the tabs stay, and the
+ * page's place says so in one sentence with a Reload button. Code that cannot be fetched is usually a deploy that
+ * replaced it: the page reloads itself once first. Keyed on the path, so another page starts clean.
+ */
+class PageErrorBoundary extends Component<{ children: ReactNode }, { error: unknown; reloading: boolean }> {
+  override state: { error: unknown; reloading: boolean } = { error: null, reloading: false };
+  static getDerivedStateFromError(error: unknown) {
+    return { error };
+  }
+  override componentDidCatch(error: unknown, info: ErrorInfo) {
+    if (isChunkLoadError(error) && reloadOnceForNewBuild()) this.setState({ reloading: true });
+    else console.error('A page failed', error, info.componentStack);
+  }
+  override render() {
+    if (this.state.error === null) return this.props.children;
+    if (this.state.reloading) return <PageLoading />;
+    return (
+      <div className="space-y-3 py-8 text-center" role="alert" data-page-error>
+        <p className="text-sm text-stone-700">{isChunkLoadError(this.state.error) ? 'This page could not be loaded.' : 'This page could not be shown.'}</p>
+        <button type="button" onClick={() => window.location.reload()} className="inline-flex min-h-11 items-center rounded-md bg-stone-900 px-4 text-sm font-medium text-white hover:bg-stone-700">
+          Reload
+        </button>
+      </div>
+    );
+  }
+}
+
+/**
+ * The path the browser is going to while the router still shows the old page (it renders the next page in a
+ * transition, so a page whose code is still loading keeps the old one on screen). The URL changes at once; this reads
+ * it after every click and Back or Forward, and clears when the new page is shown.
+ */
+function usePendingPath(shownPath: string): string | null {
+  const [pending, setPending] = useState<string | null>(null);
+  const shown = useRef(shownPath);
+  shown.current = shownPath;
+  useEffect(() => setPending(null), [shownPath]);
+  useEffect(() => {
+    const check = () => {
+      const now = window.location.pathname;
+      setPending(now !== shown.current ? now : null);
+    };
+    const onClick = () => window.setTimeout(check, 0);
+    document.addEventListener('click', onClick);
+    window.addEventListener('popstate', onClick);
+    return () => {
+      document.removeEventListener('click', onClick);
+      window.removeEventListener('popstate', onClick);
+    };
+  }, []);
+  return pending;
 }
 
 /** Simple line icons, 24 px, drawn in the text colour. */
@@ -59,7 +145,7 @@ const DOT: Record<ReturnType<typeof healthTone>, string> = { green: 'bg-emerald-
 /** The quiet stand-in while a page's code loads. */
 export function PageLoading() {
   return (
-    <p className="py-8 text-center text-sm text-stone-400" aria-live="polite">
+    <p className="py-8 text-center text-sm text-stone-500" aria-live="polite">
       Loading…
     </p>
   );
@@ -71,8 +157,10 @@ export function PageLoading() {
  */
 export function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const current = activeTab(pathname);
-  const health = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 30_000 });
+  const pending = usePendingPath(pathname);
+  // A tapped tab is the active one at once, while its page's code is still loading.
+  const current = activeTab(pending ?? pathname);
+  const health = useQuery({ queryKey: HEALTH_KEY, queryFn: fetchHealth, refetchInterval: 30_000 });
   const tone = healthTone(health.data, health.isError);
   // The Home badge is the inbox's count, as the old Inbox link had it: ideas waiting, and finished videos the Judge did
   // not send back. It counts what Home shows; the board's own "needs you" count is on the Making page.
@@ -84,6 +172,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen">
       <ScrollToTop />
+      {pending !== null && <div className="fixed inset-x-0 top-[calc(3rem+env(safe-area-inset-top))] z-40 h-0.5 animate-pulse bg-sky-600" role="progressbar" aria-label="Loading the page" data-pending />}
       <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="flex h-12 items-center justify-between pr-1 pl-4 md:pl-5">
           <Link to="/" className="text-base font-semibold tracking-tight text-stone-900">
@@ -101,15 +190,20 @@ export function Layout({ children }: { children: ReactNode }) {
         <ul className="space-y-1">
           {tabs.map((t) => (
             <li key={t.key}>
-              <NavLink
+              <Link
                 to={t.to}
                 aria-current={t.active ? 'page' : undefined}
                 className={`flex min-h-11 items-center gap-3 rounded-md px-3 text-sm font-medium ${t.active ? 'bg-stone-900 text-white' : 'text-stone-700 hover:bg-stone-100'}`}
               >
                 <TabIcon tab={t.key} />
                 <span className="flex-1">{t.label}</span>
-                {t.badge !== null && <span className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${t.active ? 'bg-white text-stone-900' : 'bg-red-600 text-white'}`}>{t.badge}</span>}
-              </NavLink>
+                {t.badge !== null && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${t.active ? 'bg-white text-stone-900' : 'bg-red-600 text-white'}`}>
+                    <span aria-hidden="true">{t.badge}</span>
+                    <span className="sr-only">, {t.badge} waiting</span>
+                  </span>
+                )}
+              </Link>
             </li>
           ))}
         </ul>
@@ -117,7 +211,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
       <div className="md:pl-48">
         <main className="mx-auto max-w-6xl px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-6 md:pb-8">
-          <Suspense fallback={<PageLoading />}>{children}</Suspense>
+          <PageErrorBoundary key={pathname}>
+            <Suspense fallback={<PageLoading />}>{children}</Suspense>
+          </PageErrorBoundary>
         </main>
       </div>
 
@@ -126,7 +222,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <ul className="grid grid-cols-5">
           {tabs.map((t) => (
             <li key={t.key}>
-              <NavLink
+              <Link
                 to={t.to}
                 aria-current={t.active ? 'page' : undefined}
                 className={`relative flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${t.active ? 'text-stone-900' : 'text-stone-500'}`}
@@ -135,13 +231,14 @@ export function Layout({ children }: { children: ReactNode }) {
                 <span className="relative">
                   <TabIcon tab={t.key} />
                   {t.badge !== null && (
-                    <span className="absolute -top-1.5 left-4 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] leading-4 text-white tabular-nums" aria-label={`${t.badge} waiting`}>
-                      {t.badge}
+                    <span className="absolute -top-1.5 left-4 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] leading-4 text-white tabular-nums">
+                      <span aria-hidden="true">{t.badge}</span>
+                      <span className="sr-only">, {t.badge} waiting</span>
                     </span>
                   )}
                 </span>
                 <span>{t.label}</span>
-              </NavLink>
+              </Link>
             </li>
           ))}
         </ul>

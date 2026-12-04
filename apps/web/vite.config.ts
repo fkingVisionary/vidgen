@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -17,7 +17,7 @@ function productName(): Plugin {
     name: 'product-name',
     configResolved(config) {
       publicDir = config.publicDir;
-      outDir = join(config.root, config.build.outDir);
+      outDir = resolve(config.root, config.build.outDir);
     },
     transformIndexHtml: fill,
     configureServer(server) {
@@ -28,6 +28,7 @@ function productName(): Plugin {
     },
     writeBundle() {
       const file = join(outDir, 'manifest.webmanifest');
+      if (!existsSync(file)) return;
       writeFileSync(file, fill(readFileSync(file, 'utf8')));
     },
   };
