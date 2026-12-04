@@ -2829,9 +2829,14 @@ resolved profile:
   and the format. With the autopilot off, every finished render gets the
   Judge's advice; `POST /api/animation/renders/:id/judge` asks on demand.
 - **Animation:**
-  - `modules/animation/src/stage/visual-policy.ts` turns the visual section
+  - `modules/animation/src/visual-policy.ts` turns the visual section
     into the prompts: descriptor, medium, lighting, shading, presence,
     period costume and presenter. The presenter is never painted or cast.
+    Its predicates say which rules a channel gets: `flatLook`,
+    `dramaticLight`, `guideInEveryScene`, `cutOutExamples` (History &
+    Economics' own frozen wording), `cartoonWithoutGuide` (the flat cartoon
+    with no guide in every scene: Say What?) and `anchorIsStyleOnly` (see
+    "Say What?'s look" below).
   - `production.imageModel` and `lookThreshold` (4–9 for a new profile).
   - `visual.render`, the guide's caption preset and `visual.burnInCaptions`.
   - The brand fonts are bundled in `packages/render/fonts` and loaded with a
@@ -2850,7 +2855,7 @@ code: `modules/channel/src/channels/say-what.ts` states the decisions of
 files, and `say-what.test.ts` fails when the two disagree. The deploy seed
 runs `seedSayWhat` (`modules/animation/src/channel/say-what-seed.ts`) after
 History & Economics. It uploads the brand files under content-addressed keys
-first, then in one transaction ensures the illustrated-documentary visual
+first, then in one transaction ensures the cut-out cartoon visual
 profile, creates the channel at guide v1 and L0 (its profile names the brand
 files and that family), registers the files, makes and binds the channel's
 own voice profile family, and imports the presenter from the vector master.
@@ -2867,12 +2872,30 @@ the presenter), under the channel's lock, so two deploys at once fill it in
 once. It reads only the files it needs then, and treats storage as
 best-effort: a file missing from the image, or storage that cannot be
 checked or written, is noted and left for the next deploy, and a file is
-registered only once it is stored. It never writes a guide version,
-changes the profile or the autonomy level, rebinds a voice a person
+registered only once it is stored. It never writes a guide version but
+the look's (below), changes the autonomy level, rebinds a voice a person
 unbound, or takes the presenter's key from a painted row, and it notes what
 it left, every reference of the profile that does not hold included
 (`profileReferenceProblems`). A deploy fails on it only for a defect of the
 code, never for an outside service or a person's later edit.
+
+**The look's guide version (SW-021, 2026-12-04).** After either path the
+seed gives the channel the cut-out cartoon look and the look's approved
+style anchors once, as one new guide version whose note starts with
+`SAY_WHAT_LOOK_NOTE`. A channel the seed has just made has the cartoon look
+in version 1 already, so version 2 only adds the anchors (they need the
+channel's library to exist). A channel seeded before the decision (version
+1 has `SAY_WHAT_FIRST_LOOK` and no anchors) gets version 2 with the visual
+medium, light and shading, the style pack's wording and banned looks, the
+storyboard's visual family, short words allowed on the picture
+(`SAY_WHAT_PACING`) and the anchors. Version 1 is never edited: whatever is
+pinned to it keeps it. The anchors are the cartoon look's approved drawings
+(`CARTOON_ANCHOR_FILES`, `channel/anchor-files.ts`), imported into the
+channel's own library by checksum. A channel that already has a marked
+version, one whose look is neither the first look nor the cartoon look (a
+person's), and one a person made are left alone. Storage that cannot take
+the anchors, or an anchor file missing from the image, is noted and left
+for the next deploy.
 
 **The brand asset registry.** A brand file is a library media asset of its
 channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
@@ -2919,18 +2942,91 @@ later does not change versions already written. A stage reads the section
 only from `resolveChannelConfig(...).profile`, never from the guide row or
 the newest version.
 
+### Say What?'s look in the animation engine
+
+Say What? is the cut-out cartoon in flat even light with no guide in every
+scene (`cartoonWithoutGuide`); its characters and places change with each
+story. History & Economics is the same cartoon with a guide in every scene:
+none of the wording or staging below reaches it, and its golden files
+(`modules/animation/src/golden/`) hold its prompts and stagings to the
+byte.
+
+- **It acts.** The choreographer and the art director are told the look's
+  devices (`stage/prompts.ts`, `stage/direction.ts`): a pose for what each
+  person does, pops, a thought bubble, the scale for a comparison, and the
+  insert card. A shot the choreographer did not stage still acts: the
+  simple staging gives each person the pose its action asks for
+  (`actionPose`, painted by the pose painter).
+- **The insert card.** A shot about one object and nobody is the one scene
+  without a set: the object large and centred on a sunburst
+  (`INSERT_CARD`, `insertProp`, `isInsertCard` in `stage/rules.ts`), with a
+  pop naming it. `withSets` and `settleProps` leave it as it is.
+- **One build for a render and the bench.** `buildScenes`
+  (`stage/build.ts`) is the one way planned scenes become rendered ones: no
+  bare stage, only sprites the run has, the cast graded to its set's light,
+  props settled, the prop precheck, actors kept in frame, motion at least
+  every `maxStaticHoldMs`.
+- **A lone object is never pasted in mid-air.** In the simple staging of
+  the cartoon without a guide a lone object lands on a surface of the set
+  (`landingProp`: the floor line until the set's surfaces are known) at the
+  art director's size against a person (`plannedPropHeight`), or it is the
+  insert card. The precheck (`propIssues`, `groundProps` in
+  `stage/surfaces.ts`) runs in `buildScenes` after settling: a prop larger
+  than `MAX_PROP_HEIGHT` is brought down to it and set down (sizes are
+  checked only on this look), a prop that still hangs over the place is
+  left out, and both are written in the scene's notes. A prop in a thought
+  bubble, one riding a shape and one that leaves the frame are allowed.
+- **Never blank.** A set the asset QA rejects is painted again with the
+  QA's reasons (`CastLibrary.ensureSetAgain`: up to three pictures in a
+  run, and the next run starts from the stored reasons). When it still
+  fails, every shot staged in it is unshowable (`stage/never-blank.ts`:
+  `unshowableShots`, `NeverBlankError`), as is a scene with no set at all
+  and a MOCK placeholder picture in a real run. A run whose image provider
+  is not a mock then stops before anything is rendered, naming each shot
+  and the reasons: the render job fails without a retry, the look bench
+  throws. This holds for every channel. A mock run carries on and notes
+  what would have failed. A set missing for another reason (the cost
+  ceiling, a provider failure) still borrows the nearest scene's set.
+- **The anchor gives style, not content** (`anchorIsStyleOnly`: a channel
+  whose places and people change with each story). A set is asked for as
+  ONE place, described first, with the reference named as a different
+  place given only for its drawing style (`cast/prompts.ts`); characters
+  and props are told the same about the reference. The set painter gets a
+  square swatch cut from the middle of the anchor (`styleSwatch`,
+  `cast/anchors.ts`) as its only reference, not the whole anchor at the
+  set's own shape. The asset QA answers `rightPlace` for a set and rejects
+  one that shows the reference's place (`cast/qa.ts`). The anchor set is
+  never a stand-in set for such a channel.
+
 ### Look bench
 
 `runLookBench` (`modules/animation/src/bench/look.ts`) draws a fixed
 five-shot, 20-second story in a channel's look and asks the look judge for a
 score per scene. It runs on a bench channel of its own, never the real one.
 Two profiles (`LOOK_BENCH`, fixtures in `bench/fixtures.ts`):
-`history-economics` (Tulip Mania, Haarlem 1637, on `look-bench`, with the
-channel's approved anchor files) and `say-what` (the Dancing Plague,
-Strasbourg 1518, on `look-bench-say-what`, from `sayWhatGuide()`).
+`history-economics` (Tulip Mania, Haarlem 1637, on `look-bench`) and
+`say-what` (the Dancing Plague, Strasbourg 1518, on `look-bench-say-what`,
+from `sayWhatGuide()`). Both use the cartoon look's approved anchor files.
 
-- **Anchor candidates.** Say What? has no approved style anchor yet, so its
-  bench paints two candidates before the cast
+- **Say What? is directed.** Its fixture carries a fixed direction
+  (`SAY_WHAT_BENCH_DIRECTION`: poses, pops, a thought bubble, the insert
+  card, a prop resting in a set), planned through the same checks as a
+  choreographer's answer, so a run paints the poses and devices a real
+  video would, costs no direction call and is comparable between runs. It
+  does not exercise the choreographer's own choices. There is no staging
+  option.
+- **Built as a render.** The scenes go through `buildScenes` with the
+  channel's own render look, and the never-blank check runs before
+  rendering. `staging.json` records, per shot, its source, set (or
+  "insert card"), actors with their poses, props with size, place and
+  placement, pops, shapes and notes; the contact sheet and
+  `public/cast/...` hold every picture, the poses among them. A failed run
+  keeps its files (what the QA rejected is under `rejected/`).
+
+- **Anchor candidates.** No longer what a run does: since SW-021 the
+  Say What? profile uses the approved anchor files. The candidate flow is
+  kept behind `anchorSource: 'candidates'` (its integration test uses it).
+  With it, the bench paints two candidates before the cast
   (`CastLibrary.paintAnchorCandidate`: one full-body invented period figure
   on white, one illustrated street). Only a candidate its vision check
   APPROVED is imported (`importStyleAnchor`) and set (`setStyleAnchors`) on
