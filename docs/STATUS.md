@@ -105,16 +105,20 @@ within the approved budget (PRODUCTION_READINESS).
 - Under way: A3 (commissioning), A4 (the themed pitch and Gate 1), and B4's
   review fixes (the episode script writer; its review found that an
   unavailable fact checker let a frame pass, which it now must not).
-- B5, built on `saywhat/4-b5-episode-media` and awaiting review: the
-  member render variant (no title card, a first-shot fade, no burned-in
-  captions; films unchanged) and `modules/episode-media`, with three stages
-  for the frame project: `EPISODE_FRAME_RENDER` (the cold open, intro,
-  transitions and conclusion, each re-rendered only when its inputs change),
+- B5, built and reviewed on `saywhat/4-b5-episode-media`, its review fixes
+  made, awaiting merge: the member render variant (no title card, a
+  first-shot fade, no burned-in captions; films unchanged) and
+  `modules/episode-media`, with three stages for the frame project:
+  `EPISODE_FRAME_RENDER` (the cold open, intro, transitions and conclusion,
+  each re-rendered only when its inputs change; presenter sets are painted
+  under a dollar ceiling per job and the frame project's cap),
   `EPISODE_ASSEMBLE` (one cut's master, SRT and VTT captions and chapters,
-  streamed through storage, with one conditional final write) and
-  `EPISODE_QA` (the §9.1 checks, then the frame review on `QA_MODEL`; a
-  review that does not answer blocks). Not wired into the API yet (A7);
-  tested on mocks and scripted fakes only.
+  streamed through storage, with one conditional final write; a job that
+  fails for good sets its cut FAILED) and `EPISODE_QA` (the §9.1 checks,
+  then the frame review on `QA_MODEL`, each call priced first and held to a
+  dollar ceiling and a frame cap; a review that does not answer, or cannot
+  be priced, blocks). Not wired into the API yet (A7); tested on mocks and
+  scripted fakes only.
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
