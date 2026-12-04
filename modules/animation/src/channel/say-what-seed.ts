@@ -8,8 +8,14 @@ import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,
   SAY_WHAT_CHANNEL,
+  SAY_WHAT_FIRST_LOOK,
+  SAY_WHAT_LOOK,
+  SAY_WHAT_LOOK_DECISION,
+  SAY_WHAT_PACING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
+  SAY_WHAT_STYLE_PACK,
+  SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
   brandRole,
   channelBrandAssets,
@@ -19,14 +25,16 @@ import {
   type BrandFile,
   type RegisteredBrandAsset,
 } from '@docengine/channel';
-import { DEFAULT_VOICE_PROFILE_CONFIG, type EffectiveVoiceConfig } from '@docengine/core';
+import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
-import { ConflictError } from '@docengine/pipeline';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { ELEVENLABS_SETTINGS, normalizeVoiceSettings, type ProviderInfo, type StorageProvider } from '@docengine/providers';
 import { ensureVisualPreset } from '@docengine/storyboard';
 import { createProfileFamilyIn } from '@docengine/voice';
+import { importStyleAnchor } from '../cast/anchors.ts';
 import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type PresenterImport } from '../cast/import.ts';
-import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems } from './service.ts';
+import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
+import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems, reviseGuide } from './service.ts';
 
 /**
  * The Say What? seed (Stage 3; every deploy runs it, after History &
@@ -35,7 +43,7 @@ import { checkProfileReferences, createChannel, getEffectiveGuide, profileRefere
  * registry, its own voice and its presenter.
  *
  * Channel absent: it is created with guide version 1 (the canonical guide and
- * profile, naming its stored brand assets and the illustrated look's visual
+ * profile, naming its stored brand assets and the cartoon look's visual
  * profile family) and autonomy L0; every brand file is registered as a library
  * asset of the channel (VECTOR or FONT, with its provenance), the channel's own
  * voice profile family (v1) is made and bound (SW-011), and the presenter's cast
@@ -49,8 +57,8 @@ import { checkProfileReferences, createChannel, getEffectiveGuide, profileRefere
  *
  * Channel present (by its slug; or, when a person changed the slug, the one
  * channel that holds the brand set's registered files; never a second
- * Say What?): no new guide version, no profile change, the autonomy level and the
- * voice binding left as a person set them. Only what is missing is filled in,
+ * Say What?): no profile change, the autonomy level and the voice binding left
+ * as a person set them, and no new guide version but the look's (below). Only what is missing is filled in,
  * under the channel's lock: a brand file not registered yet (read from the image
  * only then; one missing from it is noted), the stored copy of a registered file
  * that storage lost (the same file under the same key; the row is left as it is),
@@ -61,11 +69,32 @@ import { checkProfileReferences, createChannel, getEffectiveGuide, profileRefere
  * deploy, and a file is registered only once it is stored. What does not hold
  * (a person's edit, a file of the image that differs) is noted, never fixed and
  * never a failure: a deploy fails only on a defect of the code.
+ *
+ * The look (the owner's decision of 2026-12-04, SW-021), after either path:
+ * the channel gets the cut-out cartoon look and the look's approved style
+ * anchors ONCE, as one new guide version, when its newest version still has
+ * what the seed gave it. That is a channel seeded before the decision (its
+ * version 1 has the first look, SAY_WHAT_FIRST_LOOK, and no anchors: the new
+ * version changes the visual medium, light and shading, the style pack's
+ * wording and banned looks, the storyboard's visual family, and lets short
+ * words be drawn on the picture) and a channel this seed has just made (its
+ * version 1 has the cartoon look already: the new version only adds the
+ * anchors, which need the channel's library to exist). Version 1 is never
+ * edited: whatever is pinned to it keeps it. The anchors are imported into
+ * the channel's own library by checksum (the cartoon look's approved
+ * drawings, CARTOON_ANCHOR_FILES). It is done once: the version it makes is
+ * marked (its note names the decision), and a channel that has one is left
+ * as a person has it since, as is a channel whose look is neither the first
+ * look nor the cartoon look (a person's), and a channel a person made (its
+ * version 1 is not the seed's). Storage that cannot take the
+ * anchors, or an anchor file missing from the image, is noted and left for
+ * the next deploy.
  */
 
 export const SAY_WHAT_SEED_ACTOR = 'seed';
-/** The storyboard library's preset the channel's look resolves to (KI-54). */
-export const SAY_WHAT_VISUAL_PRESET = 'illustrated-documentary';
+export { SAY_WHAT_VISUAL_PRESET };
+/** What the note of the guide version that gave the channel its decided look starts with: the mark that it was done (once). */
+export const SAY_WHAT_LOOK_NOTE = `look ${SAY_WHAT_LOOK_DECISION.decision}`;
 /** The registry's storage folder for the brand set's files. */
 const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
 
@@ -92,10 +121,21 @@ export interface SayWhatSeeded {
   voiceFamilyId: string | null;
   voiceFamilyCreated: boolean;
   presenterImported: boolean;
-  /** The visual profile family the channel's profile names (the illustrated preset's when the seed created the channel). */
+  /** The visual profile family the channel's profile names (the cartoon preset's when the seed created the channel or gave it the look). */
   visualProfileFamilyId: string | null;
+  /** The guide version this run made to give the channel its decided look (SW-021) and the look's anchors; null: none (done before, a person's look, or left for the next deploy: see the notes). */
+  look: SayWhatLookChange | null;
   /** What was found and left as it is (a person's change, storage that could not be used, a file missing from the image). */
   notes: string[];
+}
+
+/** The one guide version the seed makes for the look. */
+export interface SayWhatLookChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The look itself changed (a channel seeded with the first look); false: only the anchors were added (a channel just made). */
+  lookChanged: boolean;
+  anchors: { character: string; set: string };
 }
 
 /** Nothing of Say What? was written this deploy, and why (the next deploy tries again). */
@@ -331,18 +371,20 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
   const root = opts.root ?? brandRoot();
   for (let attempt = 0; ; attempt++) {
     const found = await findSayWhat(db);
-    if (found.kind === 'channel') return complete(db, storage, opts, root, found);
+    if (found.kind === 'channel') return withLook(db, storage, await complete(db, storage, opts, root, found));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
     for (const file of SAY_WHAT_BRAND_FILES) files.push(await readBrandFile(root, file));
+    let created: SayWhatSeedResult;
     try {
-      return await create(db, storage, opts, files);
+      created = await create(db, storage, opts, files);
     } catch (err) {
       // Created at the same time by another deploy (the slug is taken now): fill theirs in instead.
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
+    return withLook(db, storage, created);
   }
 }
 
@@ -364,11 +406,11 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
     // What setChannelProfile would check, with nothing left pending: the brand assets, the look, the presenter.
     const pending = await checkProfileReferences(tx, channel, guide.content.profile);
     if (pending.length) throw new ConflictError(`The Say What? seed would leave the profile incomplete: ${pending.join('; ')}`);
-    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, notes: [] };
+    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, look: null, notes: [] };
   }, TX);
 }
 
-/** The channel present: only what is missing, never a new guide version, the profile, the autonomy level or a person's voice choice. */
+/** The channel present: only what is missing, never the profile, the autonomy level or a person's voice choice (the look's one version is withLook's). */
 async function complete(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions, root: string, found: { id: string; slug: string; notes: string[] }): Promise<SayWhatSeeded> {
   const notes = [...found.notes];
   const before = await channelBrandAssets(db, found.id);
@@ -455,6 +497,128 @@ async function complete(db: Database, storage: StorageProvider, opts: SeedSayWha
     // The profile is a person's: whatever it names that does not hold is reported (all of it), never fixed here.
     const problems = await profileReferenceProblems(tx, channel, profile);
     notes.push(...problems.pending.map((p) => `Pending: ${p}`), ...problems.refused.map((e) => `The profile's reference does not hold: ${e.message}`));
-    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, notes };
+    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, look: null, notes };
   }, TX);
+}
+
+// ── The look (SW-021) ────────────────────────────────────────────────────────
+
+type Content = ChannelStyleGuideContent;
+
+/** The look the seed first gave the channel (before SW-021), untouched: its medium, light, shading and the style pack's wording. */
+const hasFirstLook = (c: Content): boolean => {
+  const v = c.profile.visual;
+  const first = SAY_WHAT_FIRST_LOOK;
+  return v.medium === first.visual.medium && v.lighting === first.visual.lighting && v.shading === first.visual.shading && c.visualStyle.promptFragment === first.stylePack.promptFragment;
+};
+
+/** The decided look: the cartoon's medium, light, shading and wording. */
+const hasCartoonLook = (c: Content): boolean => {
+  const v = c.profile.visual;
+  return v.medium === SAY_WHAT_LOOK.visual.medium && v.lighting === SAY_WHAT_LOOK.visual.lighting && v.shading === SAY_WHAT_LOOK.visual.shading && c.visualStyle.promptFragment === SAY_WHAT_STYLE_PACK.promptFragment;
+};
+
+const anchored = (c: Content): boolean => !!c.visualStyle.anchors.character && !!c.visualStyle.anchors.set;
+
+/** What the look step would do to a guide version: give it the look (and the anchors), only add the anchors, or nothing (and why, when that is worth a note). */
+function lookPlan(c: Content): { kind: 'look' | 'anchors' } | { kind: 'none'; note: string | null } {
+  if (hasFirstLook(c)) return { kind: 'look' };
+  if (hasCartoonLook(c)) return anchored(c) ? { kind: 'none', note: null } : { kind: 'anchors' };
+  return { kind: 'none', note: `The channel's look is a person's (neither the look the seed first gave it nor the cartoon look decided on ${SAY_WHAT_LOOK_DECISION.date}, ${SAY_WHAT_LOOK_DECISION.decision}): left as it is` };
+}
+
+/** An approved anchor drawing in the channel's library (imported once, by checksum), its stored copy in place. */
+async function anchorAsset(db: Database | Tx, storage: StorageProvider, channelId: string, role: 'character' | 'set'): Promise<string> {
+  const bytes = new Uint8Array(await readFile(CARTOON_ANCHOR_FILES[role]));
+  const asset = await importStyleAnchor(db, storage, channelId, bytes, role);
+  // An anchor imported by an earlier run whose stored copy is gone is stored again under its key.
+  const have = await storage.head(asset.storageKey);
+  if (!have || have.size !== bytes.byteLength) await storage.put(asset.storageKey, bytes, { contentType: asset.mimeType, metadata: { library: channelId } });
+  return asset.id;
+}
+
+/**
+ * The look's one guide version (see the module's comment): decided on the
+ * channel's newest version, and decided again under the channel's lock, so
+ * two deploys at once make it once. Never a failure of the deploy: what
+ * cannot be done now is noted and left for the next one.
+ */
+async function withLook(db: Database, storage: StorageProvider, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const done = (look: SayWhatLookChange | null, visualProfileFamilyId = seeded.visualProfileFamilyId): SayWhatSeeded => ({ ...seeded, look, visualProfileFamilyId, notes });
+  const channelId = seeded.channelId;
+  const before = await getEffectiveGuide(db, channelId);
+  const plan = lookPlan(before.content);
+  if (plan.kind === 'none') {
+    if (plan.note) notes.push(plan.note);
+    return done(null);
+  }
+  // Only a channel the seed made (its version 1 is the seed's): a channel a person made keeps its guide as they wrote it.
+  const first = await db.channelStyleGuide.findFirst({ where: { channelId, version: 1 }, select: { createdBy: true } });
+  if (first?.createdBy !== SAY_WHAT_SEED_ACTOR) {
+    if (plan.kind === 'look') notes.push(`The channel was made by a person, not by the seed: its look (${SAY_WHAT_LOOK_DECISION.decision}) is theirs to set, and is left as it is`);
+    return done(null);
+  }
+  // Once: the version that gave the channel its look is marked, and whatever a person made of it since is theirs.
+  const marked = await db.channelStyleGuide.findFirst({ where: { channelId, createdBy: SAY_WHAT_SEED_ACTOR, note: { startsWith: SAY_WHAT_LOOK_NOTE } }, orderBy: { version: 'asc' }, select: { version: true } });
+  if (marked) {
+    notes.push(`The seed gave the channel its look in guide v${marked.version} (${SAY_WHAT_LOOK_DECISION.decision}); its newest version (v${before.version}) differs, a person's change: left as it is`);
+    return done(null);
+  }
+  let anchors: { character: string; set: string };
+  try {
+    // Under the channel's lock, so two deploys at once import each drawing once.
+    anchors = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      return { character: await anchorAsset(tx, storage, channelId, 'character'), set: await anchorAsset(tx, storage, channelId, 'set') };
+    }, TX);
+  } catch (err) {
+    notes.push(`The cartoon look's style anchors could not be read or stored (${errText(err)}): the channel's look (${SAY_WHAT_LOOK_DECISION.decision}) is left for the next deploy`);
+    return done(null);
+  }
+  // The storyboard's visual family follows the look when it is still the one the seed gave (the first look's preset).
+  const cartoon = await ensureVisualPreset(db, SAY_WHAT_VISUAL_PRESET, SAY_WHAT_SEED_ACTOR);
+  const firstFamily = (await db.visualProfile.findFirst({ where: { origin: { path: ['preset'], equals: SAY_WHAT_FIRST_LOOK.visualPreset } }, orderBy: { createdAt: 'asc' }, select: { familyId: true } }))?.familyId ?? null;
+  let lookChanged = false;
+  let keptFamily = false;
+  const revise = () =>
+    reviseGuide(
+    db,
+    channelId,
+    (content) => {
+      const now = lookPlan(content);
+      if (now.kind === 'none') return null;
+      lookChanged = now.kind === 'look';
+      const kept = content.visualStyle.anchors;
+      const style = { ...content.visualStyle, anchors: { character: kept.character ?? anchors.character, set: kept.set ?? anchors.set } };
+      if (now.kind === 'anchors') return { content: { ...content, visualStyle: style }, note: `${SAY_WHAT_LOOK_NOTE}: the cartoon look's approved style anchors set (the channel was made with the look)` };
+      const family = content.profile.visual.visualProfileFamilyId;
+      keptFamily = family !== null && family !== firstFamily && family !== cartoon.id;
+      return {
+        content: {
+          ...content,
+          visualStyle: { ...style, name: SAY_WHAT_STYLE_PACK.name, promptFragment: SAY_WHAT_STYLE_PACK.promptFragment, bannedLooks: [...SAY_WHAT_STYLE_PACK.bannedLooks] },
+          // Short words on the picture (pops, banners) come with the look, unless a person set the rule since.
+          pacing: content.pacing.onScreenText === SAY_WHAT_FIRST_LOOK.onScreenText ? { ...content.pacing, onScreenText: SAY_WHAT_PACING.onScreenText } : content.pacing,
+          profile: { ...content.profile, visual: { ...content.profile.visual, ...SAY_WHAT_LOOK.visual, visualProfileFamilyId: keptFamily ? family : cartoon.id } },
+        },
+        note: `${SAY_WHAT_LOOK_NOTE}: the cut-out cartoon look and its approved style anchors (the owner's decision of ${SAY_WHAT_LOOK_DECISION.date}); the earlier versions keep the first look for whatever is pinned to them`,
+      };
+    },
+    SAY_WHAT_SEED_ACTOR,
+  );
+  let guide: Awaited<ReturnType<typeof revise>>;
+  try {
+    guide = await revise();
+  } catch (err) {
+    // What a person changed (an archived visual profile, an anchor taken out of the library) is noted, never a failed deploy.
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The channel's look (${SAY_WHAT_LOOK_DECISION.decision}) could not be set: ${err.message}`);
+    return done(null);
+  }
+  if (!guide) return done(null);
+  if (keptFamily) notes.push("The profile names a visual profile family a person chose (not the first look's): kept, though the look changed");
+  const set = guide.content.visualStyle.anchors;
+  return done({ version: guide.version, lookChanged, anchors: { character: set.character!, set: set.set! } }, guide.content.profile.visual.visualProfileFamilyId);
 }

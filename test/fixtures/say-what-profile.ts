@@ -29,3 +29,14 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
   brand: { ...canonical.brand, colors: canonical.brand!.colors!.filter((c) => PRIMARY_TOKENS.includes(c.token)) },
   production: { videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null },
 };
+
+/**
+ * A channel drawn in dramatic light with cel shading on a presenter-only
+ * stage: the look Say What? was first configured with (dropped by the owner's
+ * decision SW-021; the channel is a cut-out cartoon now). The engine still
+ * supports that visual policy, and its tests run on this profile.
+ */
+export const DRAMATIC_LOOK_PROFILE_V1: ChannelProfileInput = {
+  ...SAY_WHAT_PROFILE_V1,
+  visual: { ...SAY_WHAT_PROFILE_V1.visual, medium: 'fully illustrated graphic-novel documentary', lighting: 'dramatic', shading: 'cel' },
+};

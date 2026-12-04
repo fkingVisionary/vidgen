@@ -1,4 +1,5 @@
 import {
+  CARTOON_STYLE_PACK,
   DEFAULT_CAPTION_STYLE,
   DEFAULT_PACING_RULES,
   PRESENTER_HEAD_EXPRESSIONS,
@@ -8,19 +9,24 @@ import {
   type ChannelStylePack,
   type CreateChannelInput,
   type MusicTone,
+  type PacingRules,
   type PerformanceStrategy,
 } from '@docengine/core';
 import { brandAssetKey, brandRole } from '../brand-roles.ts';
 
 /**
  * The Say What? channel as its bible decides it (docs/channels/SAY_WHAT.md
- * v1, with DECISIONS SW-001…SW-014): the one canonical configuration the
- * seed writes into the database (seedSayWhat, @docengine/animation/seed) and
- * the test fixture is derived from. When the bible and this file disagree,
- * fix one of them (a unit test holds the decided numbers to the bible).
+ * v1, with DECISIONS SW-001…SW-014 and the look of SW-021): the one canonical
+ * configuration the seed writes into the database (seedSayWhat,
+ * @docengine/animation/seed) and the test fixture is derived from. When the
+ * bible and this file disagree, fix one of them (a unit test holds the
+ * decided numbers to the bible).
  *
  * The seed writes it once, as the channel's guide version 1; after that the
- * channel's versions are a person's, and this file never changes them.
+ * channel's versions are a person's, and this file never changes them. The
+ * one exception is the look the owner decided on 2026-12-04 (SW-021): a
+ * channel seeded with the first look (SAY_WHAT_FIRST_LOOK) gets it once, as a
+ * new guide version (its version 1 stays as it is).
  */
 
 export const SAY_WHAT_CHANNEL = {
@@ -164,6 +170,20 @@ export const SAY_WHAT_VOICE = {
   notes: 'Version 1 from the channel bible (SAY_WHAT.md §6): the owner\'s chosen voice; the expressive strategy, the house performance words (curious, excited on reveals, somber and deliberate on tragedies) and the provider\'s default settings. No auditions in ordinary production.',
 } as const;
 
+// ── The look (§7, SW-021) ────────────────────────────────────────────────────
+
+/** The owner's decision of the channel's look: the cut-out cartoon, the hand of the reference film (SW-021). */
+export const SAY_WHAT_LOOK_DECISION = { decision: 'SW-021', date: '2026-12-04' } as const;
+
+/** The storyboard library's preset the channel's look resolves to (CHANNEL_VISUAL_PRESETS; KI-54). */
+export const SAY_WHAT_VISUAL_PRESET = 'cut-out-cartoon';
+
+/**
+ * The cut-out cartoon look as the profile's visual section states it: the medium the prompts name, flat even light and
+ * no shading (the cartoon look's own values: the ones a channel that states nothing reads).
+ */
+export const SAY_WHAT_LOOK = { visual: { medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none' } } as const;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -171,7 +191,7 @@ export const SAY_WHAT_EPISODE_CAP_USD = 110;
 /** The cap of one story's production (one project of the episode). */
 export const SAY_WHAT_VIDEO_CAP_USD = 16;
 
-/** What the seed fills in once it has made them: each brand file's media asset (by registry role) and the illustrated look's visual profile family. */
+/** What the seed fills in once it has made them: each brand file's media asset (by registry role) and the cartoon look's visual profile family. */
 export interface SayWhatIds {
   assets?: ReadonlyMap<string, string>;
   visualProfileFamilyId?: string | null;
@@ -242,10 +262,9 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
     narrative: { framing: 'illustrated true-story documentary', fictionDevices: 'forbidden' },
     voice: { requireExplicit: true, delivery: SAY_WHAT_DELIVERY },
     visual: {
-      medium: 'fully illustrated graphic-novel documentary',
+      // The cut-out cartoon look (SW-021): flat colours in flat even light, no shading; time of day is a tint over the stage.
+      ...SAY_WHAT_LOOK.visual,
       framing: 'illustrated true-story documentary',
-      lighting: 'dramatic',
-      shading: 'cel',
       presence: 'presenter-only',
       periodCostume: true,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
@@ -265,7 +284,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
         { token: 'white', hex: '#FFFFFF' },
         { token: 'near-black', hex: '#0B0B0E' },
         { token: 'accent-red', hex: '#E53935' },
-        // Cel shading only (approved with the brand set, SW-013).
+        // The mascot's own cel shades (approved with the brand set, SW-013): the vector master's, never the story cast's.
         { token: 'yellow-cel-shade', hex: '#F2AE00' },
         { token: 'white-cel-shade', hex: '#D4DEE8' },
       ],
@@ -309,25 +328,51 @@ export const SAY_WHAT_PROFILE: ChannelProfileInput = deepFreeze(sayWhatProfile()
 
 // ── The guide ────────────────────────────────────────────────────────────────
 
-/** The illustrated look (§7, `say-what/illustrated`), described, never imitated by name. */
+/**
+ * The cut-out cartoon look (§7, `say-what/cartoon`; the owner's decision of 2026-12-04, SW-021): the cartoon look's own
+ * wording, word for word (CARTOON_STYLE_PACK: the hand the approved anchor drawings are in), and its banned looks with
+ * the channel's own. Its anchors are the cartoon look's approved drawings, set by the seed once they are stored.
+ */
 export const SAY_WHAT_STYLE_PACK: ChannelStylePack = {
-  name: 'Say What? illustrated',
-  promptFragment:
-    'premium illustrated documentary, graphic-novel-inspired cartoon environments, fully illustrated people, places and objects, bold controlled black outlines, rich cel shading, dramatic lighting and perspective, depth and atmosphere, cinematic colour, one consistent illustrated language',
-  bannedLooks: ['flat vector clipart', 'photorealistic background', 'photograph', 'cartoon character pasted on a photo'],
+  name: 'Say What? cartoon',
+  promptFragment: CARTOON_STYLE_PACK.promptFragment,
+  bannedLooks: [...CARTOON_STYLE_PACK.bannedLooks, 'photorealistic background', 'photograph', 'cartoon character pasted on a photo'],
   anchors: { character: null, set: null },
 };
+
+/**
+ * The pacing of the cartoon look (SW-021): the stage draws short words on the picture (the pops "?", "!!", "z z z", a
+ * date, a banner such as "THE LEGEND SAYS…", a name over an insert card), as the look's reference film does. The
+ * captions still carry the narration.
+ */
+export const SAY_WHAT_PACING: PacingRules = { ...DEFAULT_PACING_RULES, onScreenText: 'words' };
+
+/**
+ * The look the seed first gave the channel (its guide version 1 before SW-021): the realistic "graphic novel" look
+ * that failed the live look test. Kept only so the seed can tell a channel that still has it (and give it the cartoon
+ * look, once, as a new version) from one whose look a person changed.
+ */
+export const SAY_WHAT_FIRST_LOOK = {
+  visual: { medium: 'fully illustrated graphic-novel documentary', lighting: 'dramatic', shading: 'cel' },
+  stylePack: {
+    name: 'Say What? illustrated',
+    promptFragment:
+      'premium illustrated documentary, graphic-novel-inspired cartoon environments, fully illustrated people, places and objects, bold controlled black outlines, rich cel shading, dramatic lighting and perspective, depth and atmosphere, cinematic colour, one consistent illustrated language',
+  },
+  visualPreset: 'illustrated-documentary',
+  onScreenText: 'none',
+} as const;
 
 /** A score that earns its place under curious, dramatic storytelling; never comic novelty (it would mock, §1). */
 const SAY_WHAT_TONES: MusicTone[] = ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'];
 
-/** The guide version the channel is created with (its version 1): the illustrated look, the curiosity documentary style and the profile. */
+/** The guide version the channel is created with (its version 1): the cartoon look, the curiosity documentary style and the profile. */
 export function sayWhatGuide(profile: ChannelProfileInput = SAY_WHAT_PROFILE): CreateChannelInput['guide'] {
   return {
     visualStyle: SAY_WHAT_STYLE_PACK,
     captionStyle: DEFAULT_CAPTION_STYLE,
     musicTone: { allowedTones: SAY_WHAT_TONES, bannedTones: ['novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false },
-    pacing: DEFAULT_PACING_RULES,
+    pacing: SAY_WHAT_PACING,
     scriptStyle: 'CURIOSITY_DOCUMENTARY',
     rules: [],
     profile,

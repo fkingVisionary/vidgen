@@ -7,7 +7,7 @@ import { aiCallUsd, estimateRender, expectedNeeds, unpricedImageModel } from './
 import type { RenderInputs } from './inputs.ts';
 import { narrationArgs, withinCeiling } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
-import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
+import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { checkCastPlan, derivedCastPlan } from './direction.ts';
 import { DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
@@ -490,8 +490,8 @@ describe('the choreography schema', () => {
  * never painted from a prompt nor cast in a story scene.
  */
 describe('the staging under another visual policy', () => {
-  const sayWhat = { ...guide, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
-  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: sayWhat, ...o });
+  const illustrated = { ...guide, profile: ChannelProfile.parse(DRAMATIC_LOOK_PROFILE_V1) };
+  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: illustrated, ...o });
 
   it('puts nobody on stage in place of the guide when presence is not every-scene', () => {
     const r = staged(stageFromChoreography(scene({ actors: [] }), shot(), sw(), checkNewCast(empty, sw(), [])));
@@ -518,7 +518,7 @@ describe('the staging under another visual policy', () => {
     expect(chor.params.set.tint).toBeUndefined();
     // History & Economics tints it.
     expect(simpleStaging(night, ctx()).params.set.tint).toBeDefined();
-    const v = visualPolicy(sayWhat.profile);
+    const v = visualPolicy(illustrated.profile);
     const day = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal' }, lighting: 'flat daylight' }) }), null, v);
     const atNight = setNeedOf(shot({ spec: spec({ environment: { subjectKey: null, description: 'A quiet canal at night' }, lighting: 'Moonlight on the water.' }) }), null, v);
     expect(atNight.key).not.toBe(day.key);
@@ -542,7 +542,7 @@ describe('the staging under another visual policy', () => {
     expect(r.params.actors.map((a) => a.poses[0]!.sprite)).toEqual([spritePath.base('pieter-graanhout')]);
     expect(r.notes.join('\n')).toMatch(/presenter removed/);
     // The art director's plan never lists it either.
-    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(sayWhat.profile) });
+    const plan = checkCastPlan({ period: 'today', characters: [{ ...presenter, reuse: false }], props: [], sets: [], notes: [] }, { shots: [shot()], subjects: [], cast, visual: visualPolicy(illustrated.profile) });
     expect(plan.characters).toEqual([]);
     expect(plan.notes.join('\n')).toContain(PRESENTER_NEVER_PAINTED);
   });
@@ -555,9 +555,9 @@ describe('the staging under another visual policy', () => {
  * any channel (whatever its presence).
  */
 describe("the channel's presenter in the story scenes, by any name", () => {
-  const sayWhat = { ...guide, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
-  const v = visualPolicy(sayWhat.profile);
-  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: sayWhat, ...o });
+  const illustrated = { ...guide, profile: ChannelProfile.parse(DRAMATIC_LOOK_PROFILE_V1) };
+  const v = visualPolicy(illustrated.profile);
+  const sw = (o: Partial<PlanContext> = {}) => ctx({ guide: illustrated, ...o });
   const none: CastIndex = { characters: [], props: [], sets: [] };
   // A storyboard that made the presenter a subject: once by the key's words, once by its name.
   const HOST = subject('CS09', { name: 'Say What presenter', kind: 'CHARACTER' });
@@ -566,7 +566,7 @@ describe("the channel's presenter in the story scenes, by any name", () => {
   const plain = shot({ subjects: [{ subjectKey: 'CS01', detail: detail() }] });
   const subjects = [PIETER, CATS, HOST, NAMED];
   const PRESENTER_KEYS = /say-what|presenter|mascot/;
-  const inputs = (shots: ShotInput[], c: CastIndex = none): RenderInputs => ({ shots, subjects, words, cast: c, guide: { channelId: 'channel', channelSlug: 'say-what', guideId: 'guide', version: 1, content: sayWhat }, storyboard: null, sourced: new Map(), notes: [] }) as unknown as RenderInputs;
+  const inputs = (shots: ShotInput[], c: CastIndex = none): RenderInputs => ({ shots, subjects, words, cast: c, guide: { channelId: 'channel', channelSlug: 'say-what', guideId: 'guide', version: 1, content: illustrated }, storyboard: null, sourced: new Map(), notes: [] }) as unknown as RenderInputs;
   const libraryPresenter = { key: 'say-what-presenter', name: 'The Say What? presenter', description: 'the mascot, from its master', basis: 'FICTION' as const, nameLabel: false, poses: ['neutral'] };
   const withPresenter: CastIndex = { ...cast, characters: [libraryPresenter, ...cast.characters] };
 
@@ -619,7 +619,7 @@ describe("the channel's presenter in the story scenes, by any name", () => {
   });
 
   it('never stages it, whatever the presence, and never makes it the guide; the render never shows the AI its library drawing', () => {
-    const everyScene = { ...guide, profile: ChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, presence: 'every-scene' } }) };
+    const everyScene = { ...guide, profile: ChannelProfile.parse({ ...DRAMATIC_LOOK_PROFILE_V1, visual: { ...DRAMATIC_LOOK_PROFILE_V1.visual, presence: 'every-scene' } }) };
     const es = (o: Partial<PlanContext> = {}) => ctx({ guide: everyScene, ...o });
     const renamed = { ...libraryPresenter, key: 'host-of-the-show' };
     const lib: CastIndex = { ...cast, characters: [libraryPresenter, renamed, ...cast.characters] };

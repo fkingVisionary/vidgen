@@ -112,20 +112,32 @@ potential, transitions, ending, runtime and audience appeal.
   measured and respectful on tragedies.
 - No voice auditions during ordinary production.
 
-## 7. Visual style profile — `say-what/illustrated`
+## 7. Visual style profile — `say-what/cartoon`
 
-A **fully illustrated visual universe: premium illustrated documentary /
-graphic-novel-inspired cartoon environments.**
+A **jovial cut-out cartoon: simple 2D cartoon figures with giant round heads,
+acting each story out on a flat-coloured stage.** The owner decided the look
+on 2026-12-04 (DECISIONS SW-021), from a reference film in this hand: it
+matches the mascot and the narrator. The first look (a realistic
+"graphic-novel" look with dramatic light and cel shading) failed its live
+look test and is dropped.
 
-- Fully illustrated environments, people and objects; bold controlled
-  outlines; rich cel shading; dramatic lighting and perspective; depth and
-  atmosphere; cinematic colour; one consistent illustrated language.
-- Not flat vector clipart, not photorealistic AI backgrounds, never a cartoon
-  mascot pasted on a photo.
+- Simple 2D cartoon; giant round heads; stick-thin arms and legs; dot eyes;
+  flat colours; no shading; wobbly black outline. Flat even light: time of
+  day is a colour wash over the stage, never painted.
+- Characters and settings change with every story: the people, costumes,
+  places and objects of the time and place where it happened, always in this
+  one hand (the channel's style anchors: a figure and a set drawn in it).
+- Lively, never a stiff line-up: each person does one clear thing with an
+  expression; pops ("?", "!!", "z z z"), thought bubbles, a scale for a
+  comparison, maps with labels, banners, stamped documents, a sunburst insert
+  card for a lone object, title cards.
+- Not photoreal, not an oil painting, not a 3D render, not photorealistic AI
+  backgrounds, never a cartoon mascot pasted on a photo.
 - Direction (not compositions to copy): abandoned towns, lost ships, missing
   expeditions, ancient machinery, mysterious trains, underground laboratories.
 - The mascot is drawn only from its canonical vector master — never
-  re-generated from a text prompt.
+  re-generated from a text prompt. It is the presenter: it has its own
+  segments, and the story scenes have their own cast.
 
 ### The mascot (locked traits)
 
@@ -145,8 +157,8 @@ investigating.
 | White | `#FFFFFF` |
 | Near-black | `#0B0B0E` |
 | Accent red | `#E53935` |
-| Yellow shade (cel shading only) | `#F2AE00` |
-| White shade (cel shading only) | `#D4DEE8` |
+| Yellow shade (the mascot's cel shade only) | `#F2AE00` |
+| White shade (the mascot's cel shade only) | `#D4DEE8` |
 | Titles, thumbnails | Bebas Neue (SIL OFL 1.1) |
 | Headlines | Montserrat ExtraBold (SIL OFL 1.1) |
 | Support text | Montserrat Regular / Medium (SIL OFL 1.1) |

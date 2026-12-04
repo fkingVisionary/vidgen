@@ -26,7 +26,7 @@ const history = visualPreset('cinematic-history')!.config;
 describe('the illustrated documentary preset', () => {
   it('is a channel preset beside the five, never one of the library presets made at its first use', () => {
     expect(VISUAL_PROFILE_PRESETS.map((p) => p.key)).toEqual(['cinematic-history', 'corporate-investigative', 'dark-true-crime', 'clean-business-explainer', 'retro-documentary']);
-    expect(CHANNEL_VISUAL_PRESETS.map((p) => p.key)).toEqual(['illustrated-documentary']);
+    expect(CHANNEL_VISUAL_PRESETS.map((p) => p.key)).toEqual(['illustrated-documentary', 'cut-out-cartoon']);
     expect(illustrated.name).toBe('Illustrated Documentary');
     expect(visualPreset('no-such-preset')).toBeUndefined();
     expect(Object.isFrozen(illustrated.config.colour)).toBe(true);
@@ -46,6 +46,28 @@ describe('the illustrated documentary preset', () => {
     expect(beats).toContain('- Realism illustrated; camera stylised (Graphic-novel framing');
     expect(beats).toContain('- Archival material: never; graphics: balanced');
     expect(beats).toContain('- Notes: Fully illustrated: places, people and objects drawn');
+  });
+});
+
+describe('the cut-out cartoon preset (the look of Say What?, SW-021)', () => {
+  const cartoon = visualPreset('cut-out-cartoon')!;
+
+  it('is a flat cartoon stage that never uses archival material or generated video, and draws people too', () => {
+    const c = VisualStyleProfileConfig.parse(cartoon.config);
+    expect(cartoon.name).toBe('Cut-out Cartoon');
+    expect(c).toMatchObject({ realism: 'ILLUSTRATED', archival: 'NEVER', filmGrain: 'NONE', graphics: 'RICH', cameraLanguage: { style: 'MINIMAL' }, providerPreferences: {}, generation: { preferStillMotion: true, maxGeneratedVideoShare: 0 } });
+    const words = JSON.stringify(cartoon).toLowerCase();
+    for (const w of ['giant round heads', 'stick-thin limbs', 'dot eyes', 'flat colours', 'no shading', 'wobbly black outline', 'flat even light', 'an expression (a pose)', 'insert card', 'scale', 'labelled map', 'banner', 'stamped paper', 'people are drawn too', 'never a generated likeness', 'never archival material']) expect(words).toContain(w);
+    // Nothing of the first look's wording.
+    for (const w of ['graphic-novel', 'cel shading', 'dramatic light', 'rim light', 'atmosphere', 'cinematic colour']) expect(words).not.toContain(w);
+    expect(Object.isFrozen(cartoon.config.colour)).toBe(true);
+  });
+
+  it('tells the planning calls its look: a flat stage, archival never', () => {
+    const beats = beatsSystemPrompt(cartoon.config);
+    expect(beats).toContain('- Realism illustrated; camera minimal (A flat stage seen straight on');
+    expect(beats).toContain('- Archival material: never; graphics: rich');
+    expect(beats).toContain('- Notes: A cut-out cartoon: giant round heads');
   });
 });
 
