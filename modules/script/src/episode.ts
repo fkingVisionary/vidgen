@@ -268,8 +268,12 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
         ]);
         if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
       }
-      const first = firstWordName(sentence, known, names, dossier);
-      const unknown = unique([...(first ? [first] : []), ...unknownProperNouns(sentence, known)]);
+      // A sentence's first word is firstWordName's to read (the shared check would read it as a name before any
+      // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
+      const words = rawWords(sentence);
+      const inside = unknownProperNouns(sentence, known).filter((w) => w !== words[0] || words.indexOf(w, 1) > 0);
+      const first = firstWordName(sentence, known, names, dossier, b.infoClass !== 'FRAMING');
+      const unknown = unique([...(first ? [first] : []), ...inside]);
       if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
     }
     return out;
@@ -451,20 +455,33 @@ const actsLikePerson = (verb: string | undefined): boolean => {
 };
 
 /**
- * A sentence's first word when it is a name, for the sourcing check (the shared check reads a first word as a name
- * only before a present-tense person verb, since sentences start with capitals anyway): a word the dossiers know as a
- * name, or one that acts like a person (a person's verb follows it, in any tense: "Rembrandt bought") and is no word of
- * the dossiers, no plural and no -ing form. Calendar words, pronouns and the known words are never names (the shared
- * check decides that, reading the word as it reads one inside a sentence), nor is a number word.
+ * Common nouns that open a sentence as its subject, a person's verb or not ("Greed won.", "Word got out.", "Money
+ * talks.", "History made fools of them."): never read as names.
  */
-function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }): string | null {
+const COMMON_SUBJECTS = new Set(
+  'greed luck fortune fate destiny chance nature word news rumour rumor gossip trouble history money wealth poverty reason sense logic time night day dawn dusk morning evening winter summer spring autumn weather silence darkness light fear hope panic chaos madness envy pride ambition curiosity temptation love hate anger shame guilt grief sorrow joy hunger famine plague disease death life war peace disaster tragedy fame glory victory defeat revenge justice truth reality law power faith science progress demand business trade everything nothing something mankind humanity society'.split(
+    ' ',
+  ),
+);
+
+/**
+ * A sentence's first word when it is a name, for the sourcing check (sentences start with capitals anyway): a word the
+ * dossiers know as a name, in any block; or, in a block that states facts (DOCUMENTED, UNCERTAIN), one that acts like a
+ * person — a person's verb follows it, in any tense ("Rembrandt bought", "Rembrandt walks in") — and is no common noun,
+ * no word of the dossiers, no plural and no -ing form. A presenter's line may open on "Greed won." or "Luck ran out."
+ * Calendar words, pronouns and the known words are never names (the shared check decides that, reading the word as it
+ * reads one inside a sentence), nor is a number word.
+ */
+function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }, statesFacts: boolean): string | null {
   const words = rawWords(sentence);
   const first = words[0];
   const lower = first ? wordTokens(first)[0] : undefined;
   if (!first || !lower || !/^\p{Lu}/u.test(first) || isNumberWord(lower)) return null;
   if (!unknownProperNouns(`and ${sentence}`, known).includes(first)) return null;
   if (names.has(lower)) return first;
-  return actsLikePerson(words[1]?.toLowerCase()) && !dossier.has(lower) && !/(?:s|ing)$/.test(lower) ? first : null;
+  if (!statesFacts || COMMON_SUBJECTS.has(lower) || dossier.has(lower) || /(?:s|ing)$/.test(lower)) return null;
+  // A person's verb in any tense; the shared check's reading of a first word (a present-tense person verb) included.
+  return actsLikePerson(words[1]?.toLowerCase()) || unknownProperNouns(sentence, known).includes(first) ? first : null;
 }
 
 /**

@@ -158,6 +158,22 @@ describe('the frame checks', () => {
     }
   });
 
+  it("a sentence's first word: a name the dossiers know, in any block; a person's verb makes one only where facts are stated, and never of a common noun", () => {
+    const found = (b: FrameCheckBlock) => checkSourcing(section('CONCLUSION', 5, [b]), union).map((f) => f.detail.replace(/^Section 5 \(CONCLUSION\), block 5\.1: /, ''));
+    // Sound presenter lines, whatever verb follows the noun (S1:C002 gives no name, number or date).
+    for (const line of ['Greed won.', 'Luck ran out.', 'Fortune smiled on nobody.', 'Nature took its course.', 'Word got out.', 'Trouble began with a flower.', 'History made fools of them.', 'Money talks.', 'Reason left the room.']) {
+      expect(found(framing(line)), line).toEqual([]);
+      expect(found(doc(line, ['S1:C002'])), line).toEqual([]);
+    }
+    // A real unsourced name still fails where facts are stated, in any tense, and a name the dossiers know (S1:C004's
+    // innkeeper) fails in a presenter's line too.
+    expect(found(doc('Rembrandt bought a bulb in a tavern.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.")']);
+    expect(found(unc('Rembrandt walks into a tavern, reportedly.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt walks into a tavern, reportedly.")']);
+    expect(found(framing('Testbroek kept a tavern.'))).toEqual(['the name "Testbroek" is in no claim the block cites ("Testbroek kept a tavern.")']);
+    // Inside a sentence, a capitalised word is a name in any block.
+    expect(found(framing('Then Pieter Graanhout won.'))).toEqual(['the names "Pieter", "Graanhout" are in no claim the block cites ("Then Pieter Graanhout won.")']);
+  });
+
   it('numbers as they are said: digits of any size, spelled-out numbers, but not a lone "one", an ordinal or a fraction', () => {
     const values = (text: string) => spokenNumbers(text).map((n) => [n.text, n.value]);
     expect(values('7 taverns, 5,500 guilders and 5.500 more')).toEqual([['7', 7], ['5,500', 5500], ['5.500', 5500]]);
