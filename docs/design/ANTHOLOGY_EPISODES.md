@@ -884,7 +884,7 @@ The criteria, weights, thresholds and hard failures come from the snapshotted `C
 **Artifact digest** (`loadGateArtifact(…, 'COMMISSION')`, within `DIGEST_MAX_CHARS`, 24k):
 - the dossier summary, and the key claims with verdicts and source tiers;
 - the dossier's automated quality report;
-- the candidate's title, hook, angle and pitch estimate, labelled "the pitch writer's estimate: do not copy";
+- the candidate's title, hook, premise and angle (and its subject, era, region and tone). Never the pitch writer's estimate, its evidence notes or a resurfaced candidate's case for new evidence: the Judge sees the work and the evidence, never the creators' reasoning or self-scores (§1.1). The pitch estimate stays in `episode_candidates.pitch_scores`, and `PITCH_CALIBRATION` (§3.3) is computed by code from it;
 - the probe counts;
 - the channel's catalogue titles, for originality;
 - a runtime model computed by code: key claims × `DURATION_MODEL.perEventSec` plus hook, reveal and ending (`DURATION_MODEL`, `story.ts:165`), against the format's `minutesEach`. It is shown as a fact.

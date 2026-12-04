@@ -370,15 +370,6 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
 /** A claim's verdicts as the Judge reads them, strongest first. */
 const VERDICT_ORDER = ['ESTABLISHED', 'PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'];
 
-const PitchScores = z.record(z.string(), z.number());
-
-/** The pitch estimate per criterion, in the commissioning's order (a key it does not have after them). */
-function pitchLine(scores: Record<string, number>, profile: Pick<CommissioningProfile, 'criteria'> | null): string {
-  const order = profile?.criteria.map((c) => c.key) ?? [];
-  const keys = [...order.filter((k) => k in scores), ...Object.keys(scores).filter((k) => !order.includes(k)).sort()];
-  return keys.map((k) => `${k} ${scores[k]}`).join(', ') || '(no scores)';
-}
-
 /**
  * The more-research rounds a story's commission has had since its research was last approved, judging dossier version
  * `version`: the more of the Autopilot's COMMISSION send-backs (as it counts them) and the earlier dossier versions a
@@ -437,9 +428,9 @@ export interface CommissionLoad {
 /**
  * A researched story candidate under review (kind EPISODE_STORY, its newest dossier IN_REVIEW; a re-run: the named
  * version): the dossier summary, its key claims with their verdicts and source tiers, the quality report, the candidate
- * as pitched (its pitch estimate labelled so the Judge does not copy it), the probe counts, the channel's catalogue
- * titles for originality, and the runtime model by code. The facts carry what code decides with. The Judge loads the
- * default itself; a re-run is passed to it (JudgeOptions.artifact).
+ * as pitched (its title, hook, premise and angle: never the pitch writer's self-scores or reasoning, §1.1), the probe
+ * counts, the channel's catalogue titles for originality, and the runtime model by code. The facts carry what code
+ * decides with. The Judge loads the default itself; a re-run is passed to it (JudgeOptions.artifact).
  */
 export async function loadCommission(db: Database, projectId: string, load: CommissionLoad = {}): Promise<GateArtifact | null> {
   const project = await db.project.findUnique({
@@ -449,7 +440,8 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
       channelId: true,
       metadata: true,
       episode: { select: { settings: true, channelGuide: { select: { version: true } } } },
-      episodeCandidate: { select: { id: true, candidateKey: true, storyKey: true, title: true, subjectKey: true, hook: true, premise: true, angle: true, evidenceNotes: true, subject: true, era: true, region: true, tone: true, newEvidence: true, pitchScores: true, pitchScore: true, probe: true } },
+      // Never the pitch writer's self-scores or reasoning (its estimate, evidence notes, new-evidence case): the Judge sees the work and the evidence (§1.1).
+      episodeCandidate: { select: { id: true, candidateKey: true, storyKey: true, title: true, subjectKey: true, hook: true, premise: true, angle: true, subject: true, era: true, region: true, tone: true, probe: true } },
     },
   });
   if (!project || project.kind !== 'EPISODE_STORY') return null;
@@ -486,7 +478,6 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
   const runtime = commissionRuntime(key.length, 'problem' in applies ? null : applies.minutes);
   const catalogue = project.channelId ? await db.catalogueStory.findMany({ where: { channelId: project.channelId, qaStatus: { not: 'WITHDRAWN' } }, orderBy: { approvedAt: 'desc' }, select: { title: true, storyKey: true } }) : [];
   const c = project.episodeCandidate;
-  const pitch = c ? PitchScores.safeParse(c.pitchScores) : null;
   const probe = c ? PitchProbe.safeParse(c.probe) : null;
   const brief = ((project.metadata as { editorialBrief?: unknown } | null)?.editorialBrief ?? []) as unknown;
   const briefs = Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : [];
@@ -513,12 +504,8 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
       section(
         'The candidate as pitched',
         c
-          ? [`${c.candidateKey} "${c.title}" (${c.subjectKey}) · ${c.subject} · ${c.era} · ${c.region} · ${c.tone}`, `Hook: ${excerpt(c.hook, 500)}`, `Premise: ${excerpt(c.premise, 800)}`, `Angle: ${excerpt(c.angle, 500)}`, `Evidence notes: ${excerpt(c.evidenceNotes, 500)}`, ...(c.newEvidence ? [`New since an earlier rejection: ${excerpt(c.newEvidence, 500)}`] : [])].join('\n')
+          ? [`${c.candidateKey} "${c.title}" (${c.subjectKey}) · ${c.subject} · ${c.era} · ${c.region} · ${c.tone}`, `Hook: ${excerpt(c.hook, 500)}`, `Premise: ${excerpt(c.premise, 800)}`, `Angle: ${excerpt(c.angle, 500)}`].join('\n')
           : '(no candidate row: judge the dossier alone)',
-      ),
-      section(
-        "The pitch writer's estimate: do not copy",
-        c ? `${pitch?.success ? pitchLine(pitch.data, 'problem' in applies ? null : applies.profile) : '(not readable)'}; weighted ${c.pitchScore}. Made from recall and two searches, before any research: score the dossier, not this.` : '(none)',
       ),
       section('Discovery probe', probe?.success ? `${probe.data.searches} searches, ${probe.data.results} results, ${probe.data.preferredHits} on the research's preferred domains, ${probe.data.coverageHits} existing videos on the story` : '(none recorded)'),
       section('Dossier summary', d.summary ?? '(none)'),

@@ -298,7 +298,8 @@ describe('the COMMISSION prompt', () => {
     expect(prompt).toContain('# The story\n## Dossier summary\nIt happened.');
     expect(prompt).not.toMatch(/\bbar\b|8\.5|7\.5|STRONG|REVIEW|\bPASS\b|SEND_BACK|ESCALATE|REJECT/);
     expect(commissionSystemPrompt()).toMatch(/You give no verdict: code decides/);
-    expect(commissionSystemPrompt()).toMatch(/never copy the estimate/);
+    // The Judge never sees the creators' self-scores or reasoning (§1.1), so nothing tells it about them.
+    expect(commissionSystemPrompt()).not.toMatch(/estimate|pitch writer/);
     expect(COMMISSION_PROMPT_VERSION).toBe('commission.1');
     expect(judgeTask('COMMISSION')).toBe('judge.commission');
   });

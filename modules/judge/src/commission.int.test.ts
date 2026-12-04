@@ -144,15 +144,21 @@ async function setup() {
 describe('the COMMISSION gate', () => {
   it("commissions a strong story: the digest, the prompt, code's PASS, and the decision on the judgement's event", async () => {
     const s = await setup();
+    // A resurfaced candidate's case for itself: the pitch writer's reasoning, like its evidence notes and self-scores.
+    await db.episodeCandidate.update({ where: { id: s.candidate.id }, data: { newEvidence: 'A newly digitised war diary settles the count.' } });
     const ai = new FakeStudioAI();
     const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
     expect(r.judgement).toMatchObject({ gate: 'COMMISSION', verdict: 'PASS', score: 9, precheck: false, artifactKind: 'research_dossier', artifactId: s.dossier.id, artifactVersion: 1, rubricVersion: 'commission.1+guide.1' });
     expect(r.artifact.label).toBe('the commission of "The Great Emu War" (research dossier v1)');
 
-    // What the Judge is shown: the pitch labelled not to copy, the probe, the key claims with their source tiers,
-    // the catalogue (not what was withdrawn), the runtime model and the profile's hard failures by number.
+    // What the Judge is shown: the candidate as pitched (never the pitch writer's self-scores or reasoning, §1.1),
+    // the probe, the key claims with their source tiers, the catalogue (not what was withdrawn), the runtime model and
+    // the profile's hard failures by number.
     const prompt = ai.judgePrompts.COMMISSION![0]!;
-    expect(prompt).toContain("## The pitch writer's estimate: do not copy\ncuriosity 8, narrative-depth 7, evidence 6, visual-potential 9, originality 5, runtime 7; weighted 7.05.");
+    expect(prompt).toContain(
+      '## The candidate as pitched\nK1 "The Great Emu War" (Great Emu War, 1932) · history · 1930s · Australia · ABSURD\nHook: An army went to war with birds, and the birds won.\nPremise: In 1932 soldiers with machine guns were sent against twenty thousand emus in Western Australia.\nAngle: What the official reports admit about who won.\n\n## Discovery probe',
+    );
+    for (const withheld of ['estimate', 'weighted', '7.05', 'curiosity 8', 'Evidence notes', 'Parliamentary debates and newspaper reports of the time', 'war diary']) expect(prompt).not.toContain(withheld);
     expect(prompt).toContain('2 searches, 17 results, 3 on the research');
     expect(prompt).toContain('## Key claims (2 of 3; by verdict: ESTABLISHED 2, DISPUTED 1)\n- C001 [ESTABLISHED · HIGH] (EVENT) Soldiers with two machine guns');
     expect(prompt).toContain('· S2 tier 4, S1 tier 1 contradicts');
