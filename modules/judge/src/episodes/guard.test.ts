@@ -182,23 +182,40 @@ describe('the theme guard', () => {
   const NOW = new Date('2026-12-04T00:00:00Z');
   const theme = (o: Partial<ThemeEntry>): ThemeEntry => ({ episodeId: 'ep-1', theme: 'Experiments That Went Horribly Wrong', themeKey: 'experiments-went-horribly-wrong', status: 'COMMISSIONING', reason: null, decidedAt: null, createdAt: new Date('2026-11-01T00:00:00Z'), ...o });
   const snapshot = (...themes: ThemeEntry[]): Pick<GuardSnapshot, 'themes'> => ({ themes });
-  const key = themeKeyOf('experiments that went horribly wrong');
+  const same = 'experiments that went horribly wrong';
+  const denied = (daysAgo: number) => theme({ status: 'DENIED', reason: 'Too grim for a launch', decidedAt: new Date(NOW.getTime() - daysAgo * 86_400_000) });
 
   it("refuses an open episode's theme", () => {
-    expect(themeGuard(snapshot(theme({ status: 'PITCHED' })), key, NOW)).toMatchObject({ why: 'OPEN', episodeId: 'ep-1' });
-    expect(themeGuard(snapshot(theme({ status: 'PRODUCING' })), key, NOW)).toMatchObject({ why: 'OPEN' });
+    expect(themeKeyOf(same)).toBe('experiments-went-horribly-wrong');
+    expect(themeGuard(snapshot(theme({ status: 'PITCHED' })), same, NOW)).toMatchObject({ why: 'OPEN', episodeId: 'ep-1', matchedBy: 'KEY' });
+    expect(themeGuard(snapshot(theme({ status: 'PRODUCING' })), same, NOW)).toMatchObject({ why: 'OPEN' });
   });
 
   it('refuses a theme the owner denied in the last 90 days, with the reason, and allows it after', () => {
-    const denied = (daysAgo: number) => theme({ status: 'DENIED', reason: 'Too grim for a launch', decidedAt: new Date(NOW.getTime() - daysAgo * 86_400_000) });
-    expect(themeGuard(snapshot(denied(10)), key, NOW)).toEqual({ why: 'DENIED', episodeId: 'ep-1', theme: 'Experiments That Went Horribly Wrong', reason: 'Too grim for a launch' });
-    expect(themeGuard(snapshot(denied(89)), key, NOW)).not.toBeNull();
-    expect(themeGuard(snapshot(denied(91)), key, NOW)).toBeNull();
+    expect(themeGuard(snapshot(denied(10)), same, NOW)).toEqual({ why: 'DENIED', episodeId: 'ep-1', theme: 'Experiments That Went Horribly Wrong', reason: 'Too grim for a launch', matchedBy: 'KEY' });
+    expect(themeGuard(snapshot(denied(89)), same, NOW)).not.toBeNull();
+    expect(themeGuard(snapshot(denied(91)), same, NOW)).toBeNull();
+  });
+
+  it('refuses an open or recently denied theme reworded by a word; a theme that only shares a word with it is another', () => {
+    const reworded = 'Experiments That Went Terribly Wrong';
+    expect(themeKeyOf(reworded)).not.toBe(themeKeyOf(same));
+    expect(themeGuard(snapshot(theme({ status: 'COMMISSIONING' })), reworded, NOW)).toEqual({ why: 'OPEN', episodeId: 'ep-1', theme: 'Experiments That Went Horribly Wrong', reason: null, matchedBy: 'WORDS' });
+    expect(themeGuard(snapshot(denied(10)), reworded, NOW)).toEqual({ why: 'DENIED', episodeId: 'ep-1', theme: 'Experiments That Went Horribly Wrong', reason: 'Too grim for a launch', matchedBy: 'WORDS' });
+    expect(themeGuard(snapshot(denied(91)), reworded, NOW)).toBeNull();
+    // Distinct themes pass: one shared word ("went"), or none.
+    expect(themeGuard(snapshot(theme({ status: 'COMMISSIONING' }), denied(10)), 'Inventions That Went Nowhere', NOW)).toBeNull();
+    expect(themeGuard(snapshot(theme({ status: 'COMMISSIONING' })), 'Ships That Vanished', NOW)).toBeNull();
+    // The same key wins over a reworded one when both are there.
+    const two = snapshot(theme({ episodeId: 'ep-2', theme: 'Experiments That Went Badly Wrong', themeKey: 'experiments-went-badly-wrong' }), theme({ status: 'PITCHED' }));
+    expect(themeGuard(two, same, NOW)).toMatchObject({ episodeId: 'ep-1', matchedBy: 'KEY' });
   });
 
   it('allows a theme whose episode is over, and any other theme', () => {
-    for (const status of ['PUBLISHED', 'CANCELLED', 'REJECTED'] as const) expect(themeGuard(snapshot(theme({ status })), key, NOW)).toBeNull();
-    expect(themeGuard(snapshot(theme({})), themeKeyOf('Ships That Vanished'), NOW)).toBeNull();
+    for (const status of ['PUBLISHED', 'CANCELLED', 'REJECTED'] as const) expect(themeGuard(snapshot(theme({ status })), same, NOW)).toBeNull();
+    expect(themeGuard(snapshot(theme({})), 'Ships That Vanished', NOW)).toBeNull();
     expect(themeGuard(snapshot(theme({ themeKey: '' })), '', NOW)).toBeNull();
+    // An episode still being pitched has no theme yet: nothing repeats it.
+    expect(themeGuard(snapshot(theme({ status: 'PITCHING', theme: '', themeKey: '' })), same, NOW)).toBeNull();
   });
 });

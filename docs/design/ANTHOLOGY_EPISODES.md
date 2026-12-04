@@ -985,7 +985,7 @@ The gap between the two (`commission_score − pitch_score` per criterion) is re
    - Open in another episode → drop.
 4. Every drop is returned in the job result (`guardDrops`). The Director writes an audit row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, the drop's reason, `resolvable` and `retired` copied from the prior row) only for `RETIRED`, `REJECTED` and `NO_NEW_EVIDENCE` drops (`GUARD_LEDGER_RULES`). `CATALOGUE` and `OPEN_EPISODE` drops get no row: the DROPPED candidate and the job result are their record. The guard never reads a guard row back (step 1).
 
-Themes have their own guard. A `themeKey` equal to an open episode's, or to one denied in the last 90 days, is rejected inside the pitch job, which asks for another theme in its one allowed top-up.
+Themes have their own guard (`themeGuard(snapshot, theme, now)`). A theme whose `themeKey` equals an open episode's, or one denied in the last 90 days, is rejected inside the pitch job, and so is one that rewords such a theme (`repeats()` on the theme's words: "Experiments that went terribly wrong" repeats "Experiments that went horribly wrong"; a theme that shares only a word with it is another). The job asks for another theme in its one allowed top-up.
 
 ### 3.5 The rights and legal screen
 

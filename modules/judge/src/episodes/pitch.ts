@@ -488,13 +488,13 @@ class PitchRun {
     const now = this.now;
     let pitch = await this.call<PitchOutput>(0, 'INITIAL', criteria, system, pitchPrompt({ ...base, ask: { kind: 'INITIAL', count } }));
     let topUp: EpisodePitchResult['topUp'] = null;
-    let themeProblem = themeGuard(snapshot, themeKeyOf(pitch.theme), now);
+    let themeProblem = themeGuard(snapshot, pitch.theme, now);
     if (themeProblem) {
       const why = themeWhy(themeProblem);
       topUp = { why: 'THEME', want: count, problems: [why] };
       await ctx.progress(`Pitch: the theme "${pitch.theme}" ${why}; one more call asks for another`, { episodeId: episode.id });
       pitch = await this.call<PitchOutput>(1, 'INITIAL', criteria, system, pitchPrompt({ ...base, ask: { kind: 'INITIAL', count, refusedTheme: { theme: pitch.theme, why } } }));
-      themeProblem = themeGuard(snapshot, themeKeyOf(pitch.theme), now);
+      themeProblem = themeGuard(snapshot, pitch.theme, now);
     }
     const { keyed, duplicates } = keyStories(pitch.candidates, 1, []);
     let assessed = await this.assess(keyed, snapshot, criteria, preferred, episode.id);

@@ -116,8 +116,9 @@ describe('loadGuardSnapshot', () => {
     expect(verdicts[3]!.drop).toMatchObject({ matchedStoryKey: 'great-emu-war-1932', matchedBy: 'TITLE', matched: 'The Emu War', priorDecisionId: null, resolvable: true, retired: false });
 
     // The theme guard on it: an open episode's theme, not a published one's.
-    expect(themeGuard(snap, 'wars-nobody-won', new Date())).toMatchObject({ why: 'OPEN', episodeId: open.id });
-    expect(themeGuard(snap, 'strange-skies', new Date())).toBeNull();
+    expect(themeGuard(snap, 'Wars nobody won', new Date())).toMatchObject({ why: 'OPEN', episodeId: open.id, matchedBy: 'KEY' });
+    expect(themeGuard(snap, 'Wars that nobody ever won', new Date())).toMatchObject({ why: 'OPEN', episodeId: open.id, matchedBy: 'WORDS' });
+    expect(themeGuard(snap, 'Strange skies', new Date())).toBeNull();
 
     // Every ledger row of the channel counts, the pitched episode's own strikes included.
     await decide('lake-nyos-disaster-1986', { retired: true, resolvable: false, at: '2026-12-01T00:00:00Z' });

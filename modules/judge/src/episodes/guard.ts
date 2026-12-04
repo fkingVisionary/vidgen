@@ -463,17 +463,32 @@ export function confirmNewEvidence(verdict: GuardVerdict, results: readonly { ur
 export interface ThemeProblem {
   why: 'OPEN' | 'DENIED';
   episodeId: string;
+  /** The open or denied episode's theme. */
   theme: string;
   reason: string | null;
+  /** KEY: the same theme key; WORDS: the theme reworded (repeats(): most of the content words shared). */
+  matchedBy: 'KEY' | 'WORDS';
 }
 
-/** The theme guard (§3.4): a theme key equal to an open episode's, or to one denied in the last THEME_DENIAL_DAYS days. */
-export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, themeKey: string, now: Date): ThemeProblem | null {
-  if (!themeKey) return null;
-  for (const t of snapshot.themes) {
-    if (t.themeKey !== themeKey) continue;
-    if (!CLOSED_EPISODE_STATUSES.includes(t.status)) return { why: 'OPEN', episodeId: t.episodeId, theme: t.theme, reason: null };
-    if (t.status === 'DENIED' && (t.decidedAt ?? t.createdAt).getTime() > now.getTime() - THEME_DENIAL_DAYS * DAY_MS) return { why: 'DENIED', episodeId: t.episodeId, theme: t.theme, reason: t.reason };
-  }
-  return null;
+/**
+ * The theme guard (§3.4): a theme an open episode has, or one the owner denied in the last THEME_DENIAL_DAYS days, by
+ * its key or reworded (repeats() on the theme's words: "…went terribly wrong" repeats "…went horribly wrong"). A
+ * theme that shares a word or two with one of them, no more, is a different theme.
+ */
+export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, theme: string, now: Date): ThemeProblem | null {
+  const key = themeKeyOf(theme);
+  if (!key) return null;
+  const blocks = (t: ThemeEntry): ThemeProblem['why'] | null => {
+    if (!CLOSED_EPISODE_STATUSES.includes(t.status)) return 'OPEN';
+    return t.status === 'DENIED' && (t.decidedAt ?? t.createdAt).getTime() > now.getTime() - THEME_DENIAL_DAYS * DAY_MS ? 'DENIED' : null;
+  };
+  // An episode still being pitched has no theme yet.
+  const live = snapshot.themes.flatMap((t) => {
+    const why = t.themeKey ? blocks(t) : null;
+    return why ? [{ t, why }] : [];
+  });
+  const byKey = live.find(({ t }) => t.themeKey === key);
+  const hit = byKey ?? live.find(({ t }) => repeats(theme, [t.theme]) !== null);
+  if (!hit) return null;
+  return { why: hit.why, episodeId: hit.t.episodeId, theme: hit.t.theme, reason: hit.why === 'DENIED' ? hit.t.reason : null, matchedBy: byKey ? 'KEY' : 'WORDS' };
 }
