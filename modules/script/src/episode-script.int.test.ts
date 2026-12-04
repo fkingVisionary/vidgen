@@ -1,5 +1,6 @@
 import { QualityReport, ScriptContent } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, MockAIProvider, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
@@ -498,5 +499,43 @@ describe('episode script writer (mock AI, real database)', () => {
 
     expect(s.ai.requests).toEqual([]);
     expect(await db.script.count()).toBe(frame.stories.length);
+  });
+
+  it('refuses, before any call, a revision it cannot make: an unknown section, a fact check that names sections, a refinement or a narration pass, a base written for another order, an order of one story, invalid settings', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const s = setup(frameMockFixtures(frame.stories));
+    expect((await runJob(s, frame)).status).toBe('SUCCEEDED');
+    const calls = s.ai.requests.length;
+    const refused = async (f: Parameters<typeof queueFrameScriptJob>[1], o: Parameters<typeof queueFrameScriptJob>[2], error: string) => {
+      const job = await runJob(s, f, o);
+      expect(job, error).toMatchObject({ status: 'FAILED', attempts: 1 });
+      expect(job.error).toContain(error);
+    };
+    const order = { episodeId: frame.episodeId, orderVersion: 1 };
+
+    await refused(frame, { revise: { baseVersion: 1, sections: [9] } }, 'Section 9 is not part of the frame (sections 1–4)');
+    await refused(frame, { input: { episodeFrame: order, revise: { baseVersion: 1, sections: [2], factCheck: true } } }, 'A fact check works on the whole script as it stands: it rewrites nothing');
+    for (const flag of ['refine', 'narration']) await refused(frame, { input: { episodeFrame: order, revise: { baseVersion: 1, sections: [], [flag]: true } } }, 'a refinement or a narration pass is not made for it');
+
+    // Running order v2 (the same parts): v1 was written for v1.
+    const segments = await db.episodeSegment.findMany({ where: { episodeId: frame.episodeId, orderVersion: 1 }, orderBy: { position: 'asc' } });
+    await db.episodeSegment.createMany({ data: segments.map(({ id: _id, createdAt: _c, updatedAt: _u, ...rest }) => ({ ...rest, orderVersion: 2, plannedSec: rest.plannedSec as Prisma.InputJsonValue })) });
+    await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion: 2 } });
+    await refused({ ...frame, orderVersion: 2 }, { revise: { baseVersion: 1, sections: [3] } }, 'Script v1 was written for running order v1: write a new frame for v2');
+
+    // Running order v3 tells one story.
+    const one = segments.filter((x) => !['S2', 'T1'].includes(x.segmentKey));
+    await db.episodeSegment.createMany({ data: one.map(({ id: _id, createdAt: _c, updatedAt: _u, ...rest }, position) => ({ ...rest, position, orderVersion: 3, plannedSec: rest.plannedSec as Prisma.InputJsonValue })) });
+    await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion: 3 } });
+    await refused({ ...frame, orderVersion: 3 }, {}, 'Running order v3 has 1 story: an episode bridges at least two');
+
+    // Settings that do not parse are refused, by field, not replaced by defaults.
+    await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion: 2 } });
+    const settings = (await db.episode.findUniqueOrThrow({ where: { id: frame.episodeId } })).settings as Record<string, unknown>;
+    await db.episode.update({ where: { id: frame.episodeId }, data: { settings: { ...settings, runtimeMinutes: { min: 'ten', max: 12 } } } });
+    await refused({ ...frame, orderVersion: 2 }, {}, `Episode ${frame.episodeId} has invalid settings (episode.settings.runtimeMinutes.min: `);
+
+    expect(s.ai.requests).toHaveLength(calls);
+    expect(await db.script.count({ where: { projectId: frame.frameProjectId } })).toBe(1);
   });
 });

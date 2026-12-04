@@ -10,10 +10,8 @@ import {
   TRANSITION_MS,
   blockDurationSec,
   fmtClock,
-  scaledRuntimeWindow,
   spokenWordCount,
   withScriptStyle,
-  type ChannelFormat,
   type ClaimVerdict,
   type EpisodeFrameRef,
   type EpisodeScriptJobInput,
@@ -728,6 +726,12 @@ function roleOf(role: string): PartRole | 'STORY' {
   throw new NonRetryableError(`A running order segment has an unknown role ${role}`);
 }
 
+/** A schema's failures, each named by its field ("episode.settings.runtimeMinutes.min: …"), the first three of them. */
+function fieldIssues(root: string, error: z.ZodError): string {
+  const named = error.issues.slice(0, 3).map((i) => `${[root, ...i.path.map(String)].join('.')}: ${i.message}`);
+  return `${named.join('; ')}${error.issues.length > 3 ? `; and ${error.issues.length - 3} more` : ''}`;
+}
+
 /** Build the writer's context from the episode, its running order and the stories' approved scripts, dossiers and narration. */
 export async function buildFrameContext(db: Database, frameProjectId: string, ref: EpisodeFrameRef): Promise<EpisodeFrameContext> {
   const episode = await db.episode.findUnique({ where: { id: ref.episodeId }, include: { channel: { select: { name: true } } } });
@@ -738,11 +742,12 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
   if (!segments.length) throw new NonRetryableError(`Running order v${ref.orderVersion} of episode ${episode.id} has no segments`);
 
   const config = await resolveChannelConfig(db, frameProjectId);
+  // The format and the runtime window the episode was pitched with (snapshotted in its settings): never a default.
   const settings = EpisodeSettings.safeParse(episode.settings);
-  const format: ChannelFormat = settings.success ? settings.data.format : config.format;
+  if (!settings.success) throw new NonRetryableError(`Episode ${episode.id} has invalid settings (${fieldIssues('episode.settings', settings.error)}): they are snapshotted when the episode is pitched, and its frame is written to them`);
+  const { format, runtimeMinutes: windowMinutes } = settings.data;
   const storyCount = segments.filter((s) => s.role === 'STORY').length;
   if (storyCount < 2) throw new NonRetryableError(`Running order v${ref.orderVersion} has ${storyCount} stor${storyCount === 1 ? 'y' : 'ies'}: an episode bridges at least two`);
-  const windowMinutes = settings.success ? settings.data.runtimeMinutes : format.stories ? scaledRuntimeWindow(format, episode.storiesTarget) : format.totalMinutes;
 
   const stories: FrameStory[] = [];
   for (const seg of segments.filter((s) => s.role === 'STORY')) {
@@ -1449,7 +1454,7 @@ class FrameRun {
     const blocks = allBlocks(draft);
     const words = blocks.reduce((n, b) => n + b.wordCount, 0);
     const durationSec = round1(blocks.reduce((n, b) => n + b.estimatedDurationSec, 0));
-    const meta: EpisodeScriptMeta = {
+    const record: EpisodeScriptMeta = {
       episodeId: c.episode.id,
       orderVersion: c.episode.orderVersion,
       parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
@@ -1457,6 +1462,10 @@ class FrameRun {
       ownWords,
       unchecked,
     };
+    // What the gate and the later stages read the version by: validated before it is saved.
+    const parsedMeta = EpisodeScriptMeta.safeParse(record);
+    if (!parsedMeta.success) throw new NonRetryableError(`The frame script's episode record does not validate (${fieldIssues('content.episode', parsedMeta.error)})`);
+    const meta = parsedMeta.data;
     const content: ScriptContent = {
       engineVersion: 1,
       architecture: null,
