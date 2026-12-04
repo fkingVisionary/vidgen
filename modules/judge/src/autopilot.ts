@@ -110,14 +110,14 @@ export interface AutopilotDeps {
   /** Packages a render the Judge passed (titles, description, thumbnail) before the person sees it. */
   packager?: { package(projectId: string): Promise<unknown> };
   /**
-   * The pronunciation pass (§6.6), run before an episode member's narration when names block it. Not wired: a member's
+   * The pronunciation pass (§6.6), run before an episode member's narration when names block it. Without it a member's
    * blocked narration escalates per project, as a single film's does.
    */
   pronunciations?: { resolve(projectId: string, opts?: PronunciationPassOptions): Promise<PronunciationPassResult> };
   /**
    * Tells the episode's Director to look at its episode now (the same shape as EpisodeService's onDecided): after a
    * COMMISSION decision, a story whose research failed or whose runtime is under the floor, a story segment that is
-   * ready, the frame narrated. Never awaited: the Director's advance may itself nudge this autopilot. Not wired: the
+   * ready, the frame narrated. Never awaited: the Director's advance may itself nudge this autopilot. Without it the
    * Director's sweep sees the same rows a minute later.
    */
   nudgeEpisode?: (episodeId: string) => void | Promise<void>;
@@ -1318,12 +1318,17 @@ export class Autopilot {
   }
 
   /**
-   * An escalation that names no judgement, written once for the same situation (`key`): not again while any ESCALATED
-   * action since the project entered its status has the key (§1.8), whatever was recorded after it.
+   * An escalation that names no judgement, written once for the same situation (`key`): not again right after itself
+   * (the autopilot's last action has the key, as it always was), and not again while any ESCALATED action since the
+   * project came to its status has the key (§1.8), whatever was recorded after it.
    */
   private async escalate(ctx: Ctx, gate: JudgeGate | null, code: EscalationCode, message: string, key: string): Promise<void> {
-    const seen = await this.deps.db.projectEvent.findFirst({
-      where: { projectId: ctx.project.id, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: ctx.project.statusChangedAt }, AND: [{ data: { path: ['action'], equals: 'ESCALATED' } }, { data: { path: ['key'], equals: key } }] },
+    const { db } = this.deps;
+    const where = { projectId: ctx.project.id, type: EVENT.AUTOPILOT_ACTION };
+    const last = await db.projectEvent.findFirst({ where, orderBy: { createdAt: 'desc' }, select: { data: true } });
+    if ((last?.data as { key?: string } | null)?.key === key) return;
+    const seen = await db.projectEvent.findFirst({
+      where: { ...where, createdAt: { gte: ctx.project.statusChangedAt }, AND: [{ data: { path: ['action'], equals: 'ESCALATED' } }, { data: { path: ['key'], equals: key } }] },
       select: { id: true },
     });
     if (seen) return;
