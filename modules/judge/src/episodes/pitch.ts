@@ -40,7 +40,9 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
  * episode's own, without the variety check. Every paid step is saved on the job (jobs.checkpoint): a retry pays for
  * no call or search again, and the result is saved with the pitch itself, so a job that ran is answered from it.
  *
- * The guard's drops are in the job's result: the Director writes their ledger rows (`guard:<episodeId>:<key>`).
+ * The guard's drops are in the job's result. The Director writes an audit row (`guard:<episodeId>:<key>`) for those
+ * whose rule is in GUARD_LEDGER_RULES (retired, rejected, no new evidence), never for a story made or open in another
+ * episode; the guard never reads those rows back.
  */
 
 export const EPISODE_PITCH_TASK = 'episode.pitch';
@@ -75,7 +77,10 @@ export interface EpisodePitchStageDeps {
 
 // ── The result (the Director reads it) ──────────────────────────────────────
 
-/** A story the guard dropped: the Director writes its ledger row from this (PITCH / REJECTED, decided by code). */
+/**
+ * A story the guard dropped. For a rule in GUARD_LEDGER_RULES the Director writes its audit row from this (PITCH /
+ * REJECTED, decided by code); a CATALOGUE or OPEN_EPISODE drop gets no row.
+ */
 export const PitchGuardDrop = z.object({
   key: z.string(),
   storyKey: z.string(),

@@ -5,7 +5,7 @@ import type { EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
-import { loadGuardSnapshot, resurfacingGuard, themeGuard } from './guard.ts';
+import { GUARD_LEDGER_RULES, loadGuardSnapshot, resurfacingGuard, themeGuard } from './guard.ts';
 import { EpisodeService } from './service.ts';
 import { pitchScores } from './testing.ts';
 
@@ -127,5 +127,46 @@ describe('loadGuardSnapshot', () => {
     const all = await loadGuardSnapshot(db, ch.channelId);
     expect(all.themes.map((t) => t.episodeId)).toEqual([pitching.id, published.id, open.id]);
     expect(all.stories.find((s) => s.storyKey === 'lake-nyos-disaster-1986')!.openIn).toMatchObject({ episodeId: pitching.id, candidateKey: 'K1' });
+  });
+
+  it("never reads the guard's own rows back: one neither hides the sources of the rejection it repeats nor spreads a retirement", async () => {
+    const ch = await anthology('say-what', 'Say What?');
+    const projects = new ProjectService({ db });
+    const episodes = new EpisodeService({ db, projects, videoCeilingUsd: 15 });
+    const film = await projects.createProject(tulipInput, 'test');
+    const nasa = await db.source.create({ data: { projectId: film.id, sourceType: 'REPUTABLE_SECONDARY', title: 'The Tunguska Impact Revisited', url: 'https://www.nasa-history.org/tunguska-revisited', citation: 'A history (test).' } });
+    const earlier = await episodes.pitch('say-what', 'owner');
+    const row = (decisionKey: string, storyKey: string, o: { resolvable: boolean; retired?: boolean; sourceIds?: string[]; at: string; by?: string }) =>
+      db.commissioningDecision.create({
+        data: { decisionKey, channelId: ch.channelId, episodeId: decisionKey.startsWith('guard:') ? earlier.id : null, storyKey, stage: decisionKey.startsWith('guard:') ? 'PITCH' : 'RESEARCH', outcome: 'REJECTED', reason: `${decisionKey} (test)`, resolvable: o.resolvable, retired: o.retired ?? false, guideVersion: 1, decidedBy: o.by ?? 'judge', evidence: { claimKeys: [], sourceIds: o.sourceIds ?? [] }, createdAt: new Date(o.at) },
+      });
+
+    // 1. A rejection that rested on a source; then the guard's row for a pitch that named only that source again.
+    const rejection = await row('commission:judgement-1', 'tunguska-event-1908', { resolvable: true, sourceIds: [nasa.id], at: '2026-11-01T00:00:00Z' });
+    await row(`guard:${earlier.id}:K1`, 'tunguska-event-1908', { resolvable: true, at: '2026-11-20T00:00:00Z', by: 'code' });
+    // 2. A retired story, titled like another one; the guard's row for that other story, the retirement copied.
+    const retired = await row('retire:decision-9', 'centralia-mine-fire-1962', { resolvable: false, retired: true, at: '2026-10-01T00:00:00Z', by: 'owner' });
+    await db.episode.update({ where: { id: earlier.id }, data: { status: 'CANCELLED' } });
+    await candidate(earlier.id, 'K2', 'centralia-mine-fire-1962', 'The Sky That Burned', 'REJECTED');
+    await row(`guard:${earlier.id}:K3`, 'carrington-event-1859', { resolvable: false, retired: true, at: '2026-11-20T00:00:00Z', by: 'code' });
+    expect(GUARD_LEDGER_RULES).toEqual(['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE']);
+
+    const snap = await loadGuardSnapshot(db, ch.channelId);
+    // The rejection still decides its story, with its source; the other story has no decision of its own.
+    expect(snap.stories.find((x) => x.storyKey === 'tunguska-event-1908')!.ledger).toMatchObject({ id: rejection.id, evidence: { sources: [{ url: 'https://www.nasa-history.org/tunguska-revisited' }] } });
+    expect(snap.stories.find((x) => x.storyKey === 'carrington-event-1859')).toBeUndefined();
+    expect(snap.stories.find((x) => x.storyKey === 'centralia-mine-fire-1962')!.ledger!.id).toBe(retired.id);
+
+    const [again, solar, titled] = resurfacingGuard(snap, [
+      // The same source again (as another URL form): not new, so nothing to search for.
+      { key: 'K1', storyKey: 'tunguska-event-1908', title: 'The Sky That Exploded', subjectKey: 'Tunguska event, 1908', newEvidence: 'See http://nasa-history.org/tunguska-revisited/' },
+      // The other story under a title of its own: free.
+      { key: 'K2', storyKey: 'carrington-event-1859', title: 'The Solar Storm of 1859', subjectKey: 'Carrington Event, 1859', newEvidence: null },
+      // Under the retired story's title it is still matched to that story, by its own decision.
+      { key: 'K3', storyKey: 'carrington-event-1859', title: 'When the Sky Burned', subjectKey: 'Carrington Event, 1859', newEvidence: null },
+    ]);
+    expect(again).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', priorDecisionId: rejection.id }, verify: [] });
+    expect(solar!.drop).toBeNull();
+    expect(titled!.drop).toMatchObject({ rule: 'RETIRED', matchedStoryKey: 'centralia-mine-fire-1962', matchedBy: 'TITLE', priorDecisionId: retired.id });
   });
 });

@@ -116,13 +116,18 @@ function stringsIn(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
+/** The rows the guard's own drops leave start so (DECISION_KEYS.guard): audit records, never a story's deciding row. */
+const GUARD_ROW_PREFIX = 'guard:';
+
 /**
  * The channel as the guard reads it, apart from `episodeId` (the episode being pitched: its own candidates are its
- * pitch, not prior stories). Every ledger row of the channel counts, this episode's included.
+ * pitch, not prior stories). Every decision of the channel counts, this episode's included, except the guard's own
+ * rows: a guard row repeats the decision it enforced, and read back it would hide that decision's sources (the same
+ * source would then be new) or spread a retirement matched by title to another story.
  */
 export async function loadGuardSnapshot(db: Database | Tx, channelId: string, opts: { episodeId?: string } = {}): Promise<GuardSnapshot> {
   const rows = await db.commissioningDecision.findMany({
-    where: { channelId },
+    where: { channelId, NOT: { decisionKey: { startsWith: GUARD_ROW_PREFIX } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, decisionKey: true, storyKey: true, stage: true, outcome: true, resolvable: true, retired: true, reason: true, evidence: true, createdAt: true },
   });
@@ -209,6 +214,11 @@ export interface GuardCandidate {
  */
 export const GUARD_RULES = ['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE', 'CATALOGUE', 'OPEN_EPISODE'] as const;
 export type GuardRule = (typeof GUARD_RULES)[number];
+/**
+ * The drops the Director records in the ledger (`guard:<episodeId>:<candidateKey>`, an audit row the guard never reads
+ * back). A story made, or open in another episode, gets none: its DROPPED candidate and the job's result record it.
+ */
+export const GUARD_LEDGER_RULES: readonly GuardRule[] = ['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE'];
 
 /** A story the guard dropped, with what the Director writes in the ledger for it (§2.7: `guard:<episodeId>:<candidateKey>`). */
 export interface GuardDrop {

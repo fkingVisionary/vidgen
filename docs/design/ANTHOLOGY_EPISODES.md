@@ -969,9 +969,9 @@ The gap between the two (`commission_score − pitch_score` per criterion) is re
 
 ### 3.4 The resurfacing guard
 
-`resurfacingGuard(channelId, candidates)` in `modules/judge/src/episodes/guard.ts` is pure over a ledger snapshot:
+`resurfacingGuard(snapshot, candidates, now)` in `modules/judge/src/episodes/guard.ts` is pure over a snapshot that `loadGuardSnapshot(db, channelId, {episodeId})` reads once per pitch (built in A4):
 
-1. Load the newest ledger row per `story_key` for the channel, the catalogue's `story_key`s and titles, and the open episodes' candidate keys and titles.
+1. Load the newest ledger row per `story_key` for the channel, leaving out the guard's own rows (`guard:`): they are an audit record only, and read back they would hide the sources of the decision they repeat or spread a retirement matched by title to another story. Load also the catalogue's `story_key`s and titles, and the open episodes' candidate keys and titles.
 2. A candidate **matches** a prior story when its `storyKey` is equal, or when the existing `repeats()` (`ideas.ts:140`) finds the prior title or subject in `title + ' ' + subjectKey`. `repeats()` is the overlap coefficient over `ideaWords()` (`:127`), at `DUPLICATE_OVERLAP` 0.5 (`:40`), with at least two shared content words. That is the same rule single-film ideas use, so the two systems agree on what a repeat is.
 3. Decide per match:
    - Retired → drop.
@@ -983,7 +983,7 @@ The gap between the two (`commission_score − pitch_score` per criterion) is re
      - Otherwise drop.
    - In the catalogue (already made) → drop unless the pitch marks its `angle` as new **and** the Judge later scores originality ≥ 7. Below that, the profile's hard failure "duplicates existing work without a meaningful new angle" rejects it at COMMISSION.
    - Open in another episode → drop.
-4. Every drop is returned in the job result and becomes a ledger row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, reason "resurfaced without new evidence (ledger <id>)", `resolvable` and `retired` copied from the prior row).
+4. Every drop is returned in the job result (`guardDrops`). The Director writes an audit row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, the drop's reason, `resolvable` and `retired` copied from the prior row) only for `RETIRED`, `REJECTED` and `NO_NEW_EVIDENCE` drops (`GUARD_LEDGER_RULES`). `CATALOGUE` and `OPEN_EPISODE` drops get no row: the DROPPED candidate and the job result are their record. The guard never reads a guard row back (step 1).
 
 Themes have their own guard. A `themeKey` equal to an open episode's, or to one denied in the last 90 days, is rejected inside the pitch job, which asks for another theme in its one allowed top-up.
 

@@ -100,6 +100,7 @@ export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView,
 export { ANTHOLOGY_IDEA_REFUSAL } from './ideas.ts';
 export {
   CLOSED_EPISODE_STATUSES,
+  GUARD_LEDGER_RULES,
   GUARD_RULES,
   LIVE_CANDIDATE_STATUSES,
   STORY_KEY_MAX,
