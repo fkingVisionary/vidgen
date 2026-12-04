@@ -315,7 +315,7 @@ export interface CommissionFacts {
   problem: string | null;
   /** The guide version whose profile applies (the ledger's guideVersion). */
   guideVersion: number | null;
-  /** More-research rounds the candidate has had: the Autopilot's COMMISSION send-backs on its project. */
+  /** More-research rounds the candidate has had since its research was last approved: its COMMISSION send-backs that ran (the Autopilot's events, or the earlier dossier versions a judgement that acted sent back). */
   moreResearchUsed: number;
   /** The digest's source labels and the source each names. */
   sources: Record<string, string>;

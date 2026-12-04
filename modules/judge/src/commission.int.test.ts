@@ -100,35 +100,45 @@ async function setup() {
     },
   });
   const job = await db.job.create({ data: { projectId: story.id, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 1 } });
-  const dossier = await db.researchDossier.create({
-    data: {
-      projectId: story.id,
-      version: 1,
-      status: 'IN_REVIEW',
-      summary: 'In November 1932 a small army unit was sent against emus; the birds scattered and the operation was withdrawn.',
-      content: json({ timeline: ['1932-11-02 first operation', '1932-11-13 second operation'] }),
-      qualityReport: json({ passed: true, checks: [{ id: 'claims', status: 'PASS', label: 'Claims', detail: '14 claims' }], coherenceIssues: [] }),
-      qualityPassed: true,
-      stats: json({ config: { maxCostUsd: 18.67, minutes: { min: 4, max: 7 } } }),
-      jobId: job.id,
-    },
-  });
   const source = (n: number, sourceType: 'PRIMARY' | 'GENERAL_WEB', title: string) =>
     db.source.create({ data: { projectId: story.id, sourceType, title, url: `https://example.org/${n}`, normalizedUrl: `example.org/${n}`, domain: 'example.org', publishedDate: '1932', citation: title } });
   const hansard = await source(1, 'PRIMARY', 'Parliamentary debates, 1932');
   const blog = await source(2, 'GENERAL_WEB', 'Ten wars you never heard of');
-  const claim = (claimKey: string, importance: 'KEY' | 'SUPPORTING', verdict: 'ESTABLISHED' | 'DISPUTED', statement: string, cites: { sourceId: string; stance?: 'SUPPORTS' | 'CONTRADICTS' }[], sortOrder: number) =>
-    db.researchClaim.create({ data: { dossierId: dossier.id, claimKey, importance, statement, claimType: 'EVENT', verdict, confidence: verdict === 'ESTABLISHED' ? 'HIGH' : 'LOW', sortOrder, citations: { create: cites.map((c) => ({ sourceId: c.sourceId, stance: c.stance ?? 'SUPPORTS' })) } } });
-  await claim('C001', 'KEY', 'ESTABLISHED', 'Soldiers with two machine guns were sent against the emus in November 1932.', [{ sourceId: hansard.id }], 1);
-  await claim('C002', 'KEY', 'DISPUTED', 'Nearly a thousand emus were killed in the first operation.', [{ sourceId: blog.id }, { sourceId: hansard.id, stance: 'CONTRADICTS' }], 2);
-  await claim('C003', 'SUPPORTING', 'ESTABLISHED', 'The operation was withdrawn after a week.', [{ sourceId: hansard.id }], 3);
+  /** A research round's dossier (version `version`), with its claims citing the story's sources. */
+  const research = async (version: number, status: 'IN_REVIEW' | 'APPROVED' = 'IN_REVIEW') => {
+    const dossier = await db.researchDossier.create({
+      data: {
+        projectId: story.id,
+        version,
+        status,
+        summary: 'In November 1932 a small army unit was sent against emus; the birds scattered and the operation was withdrawn.',
+        content: json({ timeline: ['1932-11-02 first operation', '1932-11-13 second operation'] }),
+        qualityReport: json({ passed: true, checks: [{ id: 'claims', status: 'PASS', label: 'Claims', detail: '14 claims' }], coherenceIssues: [] }),
+        qualityPassed: true,
+        stats: json({ config: { maxCostUsd: 18.67, minutes: { min: 4, max: 7 } } }),
+        jobId: job.id,
+      },
+    });
+    const claim = (claimKey: string, importance: 'KEY' | 'SUPPORTING', verdict: 'ESTABLISHED' | 'DISPUTED', statement: string, cites: { sourceId: string; stance?: 'SUPPORTS' | 'CONTRADICTS' }[], sortOrder: number) =>
+      db.researchClaim.create({ data: { dossierId: dossier.id, claimKey, importance, statement, claimType: 'EVENT', verdict, confidence: verdict === 'ESTABLISHED' ? 'HIGH' : 'LOW', sortOrder, citations: { create: cites.map((c) => ({ sourceId: c.sourceId, stance: c.stance ?? 'SUPPORTS' })) } } });
+    await claim('C001', 'KEY', 'ESTABLISHED', 'Soldiers with two machine guns were sent against the emus in November 1932.', [{ sourceId: hansard.id }], 1);
+    await claim('C002', 'KEY', 'DISPUTED', 'Nearly a thousand emus were killed in the first operation.', [{ sourceId: blog.id }, { sourceId: hansard.id, stance: 'CONTRADICTS' }], 2);
+    await claim('C003', 'SUPPORTING', 'ESTABLISHED', 'The operation was withdrawn after a week.', [{ sourceId: hansard.id }], 3);
+    return dossier;
+  };
+  const dossier = await research(1);
   const catalogued = (title: string, qaStatus: string) =>
     db.catalogueStory.create({
       data: { channelId: channel.id, projectId: crypto.randomUUID(), storyKey: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), title, subject: 'history', era: '1510s', region: 'Strasbourg', tone: 'MYSTERY', dossierId: crypto.randomUUID(), storyId: crypto.randomUUID(), scriptId: crypto.randomUUID(), voiceAssemblyId: crypto.randomUUID(), storyboardId: crypto.randomUUID(), animationRenderId: crypto.randomUUID(), durationMs: 300_000, qaStatus, originalEpisodeId: crypto.randomUUID(), commissionScore: 8.9 },
     });
   await catalogued('The Dancing Plague of 1518', 'EPISODE_QA_PASSED');
   await catalogued('A Story Taken Down', 'WITHDRAWN');
-  return { channel, guide: g, episode, story, candidate, job, dossier };
+  /** The further round a send-back starts, run to its new dossier: the judged version rejected, the next one in review. */
+  const furtherRound = async (from: { id: string; version: number }) => {
+    await db.researchDossier.update({ where: { id: from.id }, data: { status: 'REJECTED' } });
+    return research(from.version + 1);
+  };
+  return { channel, guide: g, episode, story, candidate, job, dossier, research, furtherRound };
 }
 
 describe('the COMMISSION gate', () => {
@@ -198,6 +208,41 @@ describe('the COMMISSION gate', () => {
     expect(second.judgement).toMatchObject({ verdict: 'REJECT', fixes: [] });
     expect(await commissionRecordFor(db, second.judgement.id)).toMatchObject({ outcome: 'RESERVE', band: 'REVIEW', brief: null, moreResearchUsed: 1 });
     expect(ai.judgePrompts.COMMISSION![1]).toContain(`## Briefs this research was given\n- ${BRIEF}`);
+  });
+
+  it("counts the round from the judgement that sent it back when the Autopilot's event was never written (a crash)", async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    const judge = new Judge(deps(ai));
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const first = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(first.judgement).toMatchObject({ verdict: 'SEND_BACK', artifactVersion: 1 });
+
+    // Judged again before any further round ran (the same dossier): no round is used yet.
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const again = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(await commissionRecordFor(db, again.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', moreResearchUsed: 0 });
+
+    // The Autopilot started the further round and stopped before its SENT_BACK event: the round's dossier exists.
+    const v2 = await s.furtherRound(s.dossier);
+    expect(await db.projectEvent.count({ where: { projectId: s.story.id, type: EVENT.AUTOPILOT_ACTION } })).toBe(0);
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const second = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(second.judgement).toMatchObject({ verdict: 'REJECT', artifactId: v2.id, artifactVersion: 2 });
+    expect(await commissionRecordFor(db, second.judgement.id)).toMatchObject({ outcome: 'RESERVE', moreResearchUsed: 1 });
+  });
+
+  it('never counts an advisory send-back as a round (nothing acted on it)', async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    const judge = new Judge(deps(ai));
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const advice = (await judge.judge(s.story.id, 'COMMISSION', { ...options, level: 'L0', advisory: true }))!;
+    expect(advice.judgement).toMatchObject({ verdict: 'SEND_BACK', advisory: true });
+    await s.furtherRound(s.dossier);
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const acted = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(await commissionRecordFor(db, acted.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', moreResearchUsed: 0 });
   });
 
   it('rejects a story whose rights cannot be resolved, whatever it scores', async () => {

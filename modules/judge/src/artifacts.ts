@@ -379,17 +379,23 @@ function pitchLine(scores: Record<string, number>, profile: Pick<CommissioningPr
   return keys.map((k) => `${k} ${scores[k]}`).join(', ') || '(no scores)';
 }
 
-/** The send-backs a story's commission has had since its research was last approved: its more-research rounds (as the Autopilot counts its COMMISSION send-backs). */
-async function moreResearchRounds(db: Database, projectId: string): Promise<number> {
+/**
+ * The more-research rounds a story's commission has had since its research was last approved, judging dossier version
+ * `version`: the more of the Autopilot's COMMISSION send-backs (as it counts them) and the earlier dossier versions a
+ * COMMISSION judgement that acted sent back. The judgement is written before the send-back's side effects and the
+ * Autopilot's event after them, so a crash in between still counts the round once its new dossier exists; a
+ * send-back on this version has not run yet, and an advisory one never runs.
+ */
+async function moreResearchRounds(db: Database, projectId: string, version: number): Promise<number> {
   const last = await db.approval.findFirst({ where: { projectId, gate: 'RESEARCH', decision: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
-  return db.projectEvent.count({
-    where: {
-      projectId,
-      type: EVENT.AUTOPILOT_ACTION,
-      ...(last ? { createdAt: { gt: last.createdAt } } : {}),
-      AND: [{ data: { path: ['action'], equals: 'SENT_BACK' } }, { data: { path: ['gate'], equals: 'COMMISSION' } }],
-    },
-  });
+  const since = last ? { createdAt: { gt: last.createdAt } } : {};
+  const [events, sentBack] = await Promise.all([
+    db.projectEvent.count({
+      where: { projectId, type: EVENT.AUTOPILOT_ACTION, ...since, AND: [{ data: { path: ['action'], equals: 'SENT_BACK' } }, { data: { path: ['gate'], equals: 'COMMISSION' } }] },
+    }),
+    db.judgement.findMany({ where: { projectId, gate: 'COMMISSION', verdict: 'SEND_BACK', advisory: false, artifactVersion: { lt: version }, ...since }, distinct: ['artifactId'], select: { artifactId: true } }),
+  ]);
+  return Math.max(events, sentBack.length);
 }
 
 /**
@@ -475,7 +481,7 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
     profile: 'problem' in applies ? null : applies.profile,
     problem: 'problem' in applies ? applies.problem : null,
     guideVersion: 'problem' in applies ? null : applies.guideVersion,
-    moreResearchUsed: await moreResearchRounds(db, projectId),
+    moreResearchUsed: await moreResearchRounds(db, projectId, d.version),
     sources,
     runtime,
     jobId: d.jobId,
