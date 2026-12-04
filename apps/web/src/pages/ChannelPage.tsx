@@ -69,7 +69,7 @@ export function ChannelPage() {
       <BrandSection channelRef={ref} />
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}
-      {archived ? <KeptIdeasSection channelRef={ref} /> : <IdeasSection channelRef={ref} />}
+      {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSoonSection name={name} format={anthologyOf(guide.data)!} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} frozen={archived} />
@@ -179,6 +179,33 @@ function ConnectionSection({ channelRef }: { channelRef: string }) {
             </a>
           </>
         )}
+      </div>
+    </Section>
+  );
+}
+
+type AnthologyFormat = { stories: { min: number; max: number } | null; totalMinutes: { min: number; max: number } };
+
+/** The channel's anthology format when its first (default) format is one: its videos are episodes of several stories. */
+function anthologyOf(guide: EffectiveGuideView): AnthologyFormat | null {
+  const first = guide.content.profile?.editorial?.formats?.[0];
+  return first?.key === 'ANTHOLOGY' ? (first as AnthologyFormat) : null;
+}
+
+/**
+ * An anthology channel makes episodes, not single films, so the single-film Ideas agent is not offered here: its ideas
+ * would each become a one-story video. Episodes are started from New video (journey V3), which is being built.
+ */
+function EpisodesSoonSection({ name, format }: { name: string; format: AnthologyFormat }) {
+  const stories = format.stories ? `${format.stories.min}–${format.stories.max} true stories` : 'several true stories';
+  return (
+    <Section title="Episodes">
+      <div className="space-y-2 text-sm text-stone-700">
+        <p>
+          {name} makes episodes: {stories}, {format.totalMinutes.min}–{format.totalMinutes.max} minutes in all.
+        </p>
+        <p>You will start one from the New video button: choose how many stories and how long, then type the topic or the exact stories you want. That button is being built now.</p>
+        <p className="text-xs text-stone-500">The ideas button for single videos is not shown here, because each of its ideas would become a one-story video.</p>
       </div>
     </Section>
   );
