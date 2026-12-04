@@ -22,6 +22,7 @@ import {
   uploadMeta,
   type UploadForm,
 } from '../animation-plan.ts';
+import { BrandSection } from '../components/brand.tsx';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
@@ -55,6 +56,7 @@ export function ChannelPage() {
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
+      <BrandSection channelRef={ref} />
       {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
       <ConnectionSection channelRef={ref} />
       <IdeasSection channelRef={ref} />

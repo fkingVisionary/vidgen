@@ -429,4 +429,7 @@ export const api = {
   runAutopilot: (id: string) => request<JudgePanelView>('POST', `/api/projects/${encodeURIComponent(id)}/autopilot/run`),
   emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),
   importEmporium: () => request<EmporiumProgress>('POST', '/api/music/emporium/import'),
+  // ── The brand board ──────────────────────────────────────────────────────
+  /** A channel's brand set, read-only: its files by group with their approval, its colours, fonts and tagline. */
+  channelBrand: (ref: string) => request<import('@docengine/core').ChannelBrandView>('GET', `/api/channels/${encodeURIComponent(ref)}/brand`),
 };
