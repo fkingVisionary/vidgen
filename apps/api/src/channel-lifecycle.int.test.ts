@@ -1,6 +1,7 @@
 import { HIDDEN_ARCHIVED_HEADER, HIDDEN_INTERNAL_HEADER, HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type ChannelView, type IdeaView, type InboxView } from '@docengine/core';
 import { seedAnimationLibrary, setChannelStatus, setProjectChannel } from '@docengine/animation';
 import { FakeStudioAI } from '@docengine/judge/testing';
+import { ConflictError } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -273,6 +274,181 @@ describe('a paused channel', () => {
     await nudgeAfterJob(db, s.c.autopilot)(settled);
     await s.c.autopilot.settled();
     expect(await db.judgement.findMany({ where: { projectId: done.id } })).toEqual([expect.objectContaining({ gate: 'ANIMATION', advisory: true, artifactId: done.renderId })]);
+  });
+});
+
+describe("the Autopilot's look after a person's decision", () => {
+  it('is skipped on a held film (a paused channel, an archived film) and uses up no attempt at advice; an open film gets it', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    const looked: string[] = [];
+    const advance = s.c.autopilot.advance.bind(s.c.autopilot);
+    s.c.autopilot.advance = (id, trigger) => {
+      looked.push(`${id} ${trigger}`);
+      return advance(id, trigger);
+    };
+    const atResearchGate = async (title: string) => {
+      const id = await film(s, channelId, title);
+      await s.c.projects.enqueueJob(id, { type: 'RESEARCH' }, 'test');
+      await s.c.runner.drain();
+      return id;
+    };
+    const decide = (id: string, decision: string) => s.call('POST', `/api/projects/${id}/approvals`, { gate: 'RESEARCH', decision, notes: 'a note' });
+    const open = await atResearchGate('An open film');
+    const held = await atResearchGate('A film of a paused channel');
+    const shelved = await atResearchGate('An archived film');
+
+    expect((await decide(open, 'FLAGGED')).statusCode).toBe(201);
+    expect(looked).toContain(`${open} approval`);
+
+    // A rejection is taken on a paused channel, and nothing looks at the film after it.
+    expect((await setStatus(s, H, { status: 'PAUSED' })).statusCode).toBe(200);
+    expect((await decide(held, 'REJECTED')).statusCode).toBe(201);
+    expect((await setStatus(s, H, { status: 'ACTIVE' })).statusCode).toBe(200);
+    // The same on an archived film of an active channel.
+    await s.c.projects.archiveProject(shelved, { reason: 'shelved' }, 'owner');
+    expect((await decide(shelved, 'FLAGGED')).statusCode).toBe(201);
+    await s.c.autopilot.settled();
+    expect(looked.filter((l) => l.startsWith(held) || l.startsWith(shelved)).filter((l) => l.endsWith('approval'))).toEqual([]);
+
+    // The storyboard gate's decision: an archived film with a finished render, in a channel above L0. Before, the look
+    // claimed one of the render's two attempts at advice and the Judge then refused. (The decision itself is scripted
+    // here: the fixture's storyboard is a bare row, so the route's reply is not what is asserted.)
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    const done = await finishedFilm(s, channelId);
+    s.c.storyboards.decide = (async () => ({ viaGate: true, storyboardId: done.boardId })) as never;
+    const asked = () => db.projectEvent.count({ where: { projectId: done.id, data: { path: ['outcome'], equals: 'ASKED' } } });
+    await s.c.projects.archiveProject(done.id, { reason: 'shelved' }, 'owner');
+    await s.call('POST', `/api/storyboards/${done.boardId}/decision`, { decision: 'REJECTED', note: 'again', expectedVersion: 1 });
+    await s.c.autopilot.settled();
+    expect(looked.filter((l) => l.startsWith(done.id))).toEqual([]);
+    expect(await asked()).toBe(0);
+    // Brought back, the same decision is followed by the look, and the advice is asked for.
+    await s.c.projects.unarchiveProject(done.id, {}, 'owner');
+    await s.call('POST', `/api/storyboards/${done.boardId}/decision`, { decision: 'REJECTED', note: 'again', expectedVersion: 1 });
+    await s.c.autopilot.settled();
+    expect(looked.filter((l) => l.startsWith(done.id))).toEqual([`${done.id} approval`]);
+    expect(await asked()).toBe(1);
+  });
+});
+
+describe('a pause that lands while an idea is being approved, or a batch of ideas is being started', () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Starts a pause through the API and tells whether it has been answered yet. */
+  function pauseNow(s: Studio) {
+    const state = { answered: false };
+    const reply = setStatus(s, H, { status: 'PAUSED' }).then((res) => {
+      state.answered = true;
+      return res;
+    });
+    return { state, reply };
+  }
+  const ideaRow = (id: string) => db.channelIdea.findUniqueOrThrow({ where: { id }, select: { status: true, projectId: true, decidedBy: true } });
+
+  it('waits for the approval: the idea is started with its project and its research, never left half done', async () => {
+    const s = await start();
+    await seedAnimationLibrary(db);
+    const [first, second] = await pitched(s);
+    const approve = (id: string) => s.call('POST', `/api/ideas/${id}/decision`, { decision: 'APPROVE' });
+
+    // The pause arrives once the approval has checked the channel and is creating the project.
+    const createProject = s.c.projects.createProject.bind(s.c.projects);
+    let pause = null as ReturnType<typeof pauseNow> | null;
+    let answeredMidway = null as boolean | null;
+    s.c.projects.createProject = async (...args) => {
+      pause = pauseNow(s);
+      await wait(250);
+      answeredMidway = pause.state.answered;
+      return createProject(...args);
+    };
+    const res = await approve(first!.id);
+    s.c.projects.createProject = createProject;
+    expect(answeredMidway).toBe(false);
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await pause!.reply).statusCode).toBe(200);
+    const started = await ideaRow(first!.id);
+    expect(started).toMatchObject({ status: 'STARTED', projectId: expect.any(String) });
+    expect(await db.job.findMany({ where: { projectId: started.projectId! }, select: { type: true, status: true } })).toEqual([{ type: 'RESEARCH', status: 'QUEUED' }]);
+    expect(await db.project.count()).toBe(1);
+
+    // The same when it arrives after the project is in the channel, as the research is being queued.
+    expect((await setStatus(s, H, { status: 'ACTIVE' })).statusCode).toBe(200);
+    const enqueueJob = s.c.projects.enqueueJob.bind(s.c.projects);
+    s.c.projects.enqueueJob = async (...args) => {
+      pause = pauseNow(s);
+      await wait(250);
+      answeredMidway = pause.state.answered;
+      return enqueueJob(...args);
+    };
+    const again = await approve(second!.id);
+    s.c.projects.enqueueJob = enqueueJob;
+    expect(answeredMidway).toBe(false);
+    expect(again.statusCode, again.body).toBe(200);
+    expect((await pause!.reply).statusCode).toBe(200);
+    const next = await ideaRow(second!.id);
+    expect(next).toMatchObject({ status: 'STARTED', projectId: expect.any(String) });
+    expect(await db.job.findMany({ where: { projectId: next.projectId! }, select: { type: true, status: true } })).toEqual([{ type: 'RESEARCH', status: 'QUEUED' }]);
+  });
+
+  it('leaves an idea undecided, with no project, when its approval is refused part-way', async () => {
+    const s = await start();
+    await seedAnimationLibrary(db);
+    const [idea] = await pitched(s);
+    const sentence = paused(WORK);
+    const enqueueJob = s.c.projects.enqueueJob.bind(s.c.projects);
+    // The research is refused (as a hold would refuse it) after the project was created and put in the channel.
+    s.c.projects.enqueueJob = async () => {
+      throw new ConflictError(sentence);
+    };
+    refused(await s.call('POST', `/api/ideas/${idea!.id}/decision`, { decision: 'APPROVE' }), sentence);
+    s.c.projects.enqueueJob = enqueueJob;
+    expect(await ideaRow(idea!.id)).toEqual({ status: 'PITCHED', projectId: null, decidedBy: null });
+    expect(await db.project.count()).toBe(0);
+    expect(await db.job.count()).toBe(0);
+
+    // A channel paused before the approval: the same, and once it is resumed the idea is approved as usual.
+    expect((await setStatus(s, H, { status: 'PAUSED' })).statusCode).toBe(200);
+    refused(await s.call('POST', `/api/ideas/${idea!.id}/decision`, { decision: 'APPROVE' }), paused('approve this idea (you can still deny it)'));
+    expect(await ideaRow(idea!.id)).toEqual({ status: 'PITCHED', projectId: null, decidedBy: null });
+    expect(await db.project.count()).toBe(0);
+    expect((await setStatus(s, H, { status: 'ACTIVE' })).statusCode).toBe(200);
+    expect((await s.call('POST', `/api/ideas/${idea!.id}/decision`, { decision: 'APPROVE' })).json<IdeaView>()).toMatchObject({ status: 'STARTED' });
+  });
+
+  it('waits for a batch of ideas that is being started; a channel already paused starts none', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    // A batch left running by a process that stopped: starting a new one first marks it failed, and that write is
+    // held here (another transaction has the row), so the new batch stands between its check and its own row.
+    const stale = await db.ideaBatch.create({ data: { channelId, requested: 3, requestedBy: 'test', status: 'RUNNING', createdAt: new Date(Date.now() - 60 * 60_000) } });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const hasLock = new Promise<void>((resolve) => (locked = resolve));
+    const holder = db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM idea_batches WHERE id = ${stale.id}::uuid FOR UPDATE`;
+        locked();
+        await held;
+      },
+      { timeout: 20_000 },
+    );
+    await hasLock;
+    const generate = s.call('POST', `/api/channels/${H}/ideas/generate`, { count: 3 });
+    await wait(300);
+    const pause = pauseNow(s);
+    await wait(300);
+    const answeredMidway = pause.state.answered;
+    release();
+    await holder;
+    expect(answeredMidway).toBe(false);
+    expect((await generate).statusCode).toBe(202);
+    expect((await pause.reply).statusCode).toBe(200);
+    await s.c.ideas.settled();
+    // The batch was started while the channel was active (it finishes); paused, the channel starts no other.
+    expect(await db.ideaBatch.count({ where: { channelId, id: { not: stale.id } } })).toBe(1);
+    refused(await s.call('POST', `/api/channels/${H}/ideas/generate`, { count: 3 }), paused('ask for new ideas'));
+    expect(await db.ideaBatch.count({ where: { channelId, id: { not: stale.id } } })).toBe(1);
   });
 });
 

@@ -361,8 +361,12 @@ export class ProjectService {
     if (episode.format !== pin.format.key) throw new ConflictError(`Episode ${episode.id} is ${episode.format === 'ANTHOLOGY' ? 'an anthology' : `a ${episode.format}`}: a story is made in its episode's format`);
   }
 
-  async enqueueJob(projectId: string, input: EnqueueJobInput, actor: Actor): Promise<Job> {
-    const job = await this.db.$transaction(async (tx) => {
+  /**
+   * Queues a job of the project's next phase. With `within`, the job is queued in the caller's transaction (it commits
+   * or rolls back with the caller's writes) and the queue is not told: the caller calls `jobQueued` once it committed.
+   */
+  async enqueueJob(projectId: string, input: EnqueueJobInput, actor: Actor, within?: Tx): Promise<Job> {
+    const enqueue = async (tx: Tx) => {
       let project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, input.type);
       const resolution = resolveEnqueue(project.status, input.type, transitionContext(project));
@@ -374,9 +378,16 @@ export class ProjectService {
         project = await this.transition(tx, project, resolution.enterStatus, actor, `Started by enqueueing ${input.type}`);
       }
       return this.insertJob(tx, project, input.type, languageVersionId, (input.input ?? {}) as Prisma.InputJsonValue, actor);
-    });
+    };
+    if (within) return enqueue(within);
+    const job = await this.db.$transaction(enqueue);
     await this.onJobQueued?.(job);
     return job;
+  }
+
+  /** Tells the queue about a job that was queued in a caller's transaction, once that transaction has committed. */
+  async jobQueued(job: Job): Promise<void> {
+    await this.onJobQueued?.(job);
   }
 
   /** Re-run a FAILED or CANCELLED job as a new job (the old row is kept as history). */

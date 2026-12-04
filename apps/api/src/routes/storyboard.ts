@@ -14,7 +14,7 @@ import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
-import type { AppContainer } from '../container.ts';
+import { nudgeAfterDecision, type AppContainer } from '../container.ts';
 import { toJobView } from '../views.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
@@ -106,10 +106,10 @@ export async function storyboardRoutes(app: FastifyInstance, c: AppContainer): P
     const { id } = IdParams.parse(req.params);
     const input = StoryboardDecisionInput.parse(req.body ?? {});
     const r = await c.storyboards.decide(id, input, actorOf(req));
-    // At the STORYBOARD gate the decision is a gate decision: a project at L1 moves on from it.
+    // At the STORYBOARD gate the decision is a gate decision: a project at L1 moves on from it. Not a held one.
     if (r.viaGate) {
       const row = await c.db.storyboard.findUniqueOrThrow({ where: { id: r.storyboardId }, select: { projectId: true } });
-      void c.autopilot.advance(row.projectId, 'approval');
+      await nudgeAfterDecision(c.db, c.autopilot, req.log)(row.projectId, 'approval');
     }
     return viewOf(r.storyboardId);
   });

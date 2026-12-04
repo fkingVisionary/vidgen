@@ -3,7 +3,7 @@ import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
-import { VISUAL_GENERATION_HELD, visualGenerationHeld, type AppContainer } from '../container.ts';
+import { VISUAL_GENERATION_HELD, nudgeAfterDecision, visualGenerationHeld, type AppContainer } from '../container.ts';
 import { loadResearchView } from '../research-views.ts';
 import { architecturePreflight } from '../story-views.ts';
 import { findProject, listProjects, loadProjectDetail, toJobView } from '../views.ts';
@@ -81,8 +81,8 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/approvals', async (req, reply) => {
     const project = await requireProject(req.params);
     await c.projects.recordApproval(project.id, ApprovalInput.parse(req.body ?? {}), actorOf(req));
-    // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it.
-    void c.autopilot.advance(project.id, 'approval');
+    // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it. Not a held one.
+    await nudgeAfterDecision(c.db, c.autopilot, req.log)(project.id, 'approval');
     return reply.code(201).send(await detail(project.id));
   });
 
