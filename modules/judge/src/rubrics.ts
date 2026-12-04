@@ -1,4 +1,5 @@
-import { HISTORY_ECONOMICS_PROFILE, Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type GuideRuleArea, type JudgeGate, type MinuteRange, type RubricCriterion } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type CommissioningProfile, type GuideRuleArea, type JudgeGate, type MinuteRange, type ProjectKind, type RubricCriterion } from '@docengine/core';
+import { commissionRubric } from './commissioning.ts';
 
 /**
  * The Judge's rubrics, one per gate: data, versioned (a change of a
@@ -100,15 +101,9 @@ export const BASE_RUBRICS: Readonly<Record<JudgeGate, Rubric>> = {
     ],
   },
   // The anthology episode's gates (docs/design/ANTHOLOGY_EPISODES.md §3.2, §5.3, §9.4). A story is commissioned on
-  // its channel's own criteria and bands (its profile's commissioning section, with floors, built by the commissioning
-  // core): this base is the default profile's criteria, used only where no channel profile applies.
-  COMMISSION: {
-    gate: 'COMMISSION',
-    version: 'commission.1',
-    artifact: 'The researched story candidate under review: its dossier summary, key claims and quality report, the pitch, the probe counts, the channel catalogue and the runtime model.',
-    passScore: 7,
-    criteria: HISTORY_ECONOMICS_PROFILE.editorial.commissioning.criteria.map((x) => c(x.key, x.label, x.guidance, x.weight, 6)),
-  },
+  // its channel's own criteria and bands (its profile's commissioning section, with floors: commissionRubric): this
+  // base is the default profile's, used only where no channel profile applies.
+  COMMISSION: commissionRubric(HISTORY_ECONOMICS_PROFILE.editorial.commissioning, null),
   EPISODE: {
     gate: 'EPISODE',
     version: 'episode.1',
@@ -234,11 +229,21 @@ const STAGED_STYLE_QUESTIONS: Readonly<Record<Exclude<StagePresence, 'every-scen
 };
 
 /**
+ * The SCRIPT rubric of an anthology episode's frame (§7.4: the cold open, the introduction, the transitions and the
+ * conclusion): the episode script writer's EPISODE_SCRIPT_RUBRIC (modules/script/src/episode-rubric.ts), which is not
+ * on this base yet. Wired at merge; until then a frame's SCRIPT gate never reaches the model (its pre-checks escalate
+ * it: verdict.ts, frameFindings).
+ */
+export const FRAME_SCRIPT_RUBRIC: Rubric | null = null;
+
+/**
  * The base rubric of a gate for a production's format and its channel's stage: an anthology's story is judged as a
  * story, everything else as a single film; a stage with only the presenter, or no recurring figure, is judged on who
- * is on screen (stagePresenceRubrics) rather than on characters in every scene.
+ * is on screen (stagePresenceRubrics) rather than on characters in every scene. An episode's frame (kind
+ * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC).
  */
-export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene'): Rubric {
+export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM'): Rubric {
+  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME' && FRAME_SCRIPT_RUBRIC) return FRAME_SCRIPT_RUBRIC;
   const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
   const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence)[gate] : undefined;
   return story ?? staged ?? BASE_RUBRICS[gate];
@@ -258,20 +263,43 @@ const GATE_AREAS: Readonly<Record<JudgeGate, readonly GuideRuleArea[]>> = {
   EPISODE_FINAL: ['visual', 'pacing', 'captions', 'music', 'writing', 'other'],
 };
 
+/** The commissioning a COMMISSION rubric is built from: a profile and the guide version it is from (null: the defaults). */
+export interface CommissioningSource {
+  profile: Pick<CommissioningProfile, 'criteria' | 'reviewAt'>;
+  guideVersion: number | null;
+}
+
+export interface RubricOptions {
+  /** The project's kind: an episode's frame has a SCRIPT rubric of its own (FILM when not given). */
+  kind?: ProjectKind;
+  /**
+   * COMMISSION: the commissioning that applies (an episode's snapshot of its guide's profile); else the guide's own
+   * profile, else the defaults (BASE_RUBRICS.COMMISSION).
+   */
+  commissioning?: CommissioningSource | null;
+}
+
 /**
  * The rubric a gate is judged with: its base rubric for the production's
  * format and the channel's stage (baseRubricFor: a single film's, or a story's
  * of an anthology; who is on screen), plus one criterion per rule of the
  * channel's guide in an area the gate governs (weight 1, pass at 6). The
- * version names the guide version too ("script.1+guide.3").
+ * version names the guide version too ("script.1+guide.3"). COMMISSION is
+ * judged on the channel's commissioning criteria alone (commissionRubric:
+ * code decides on them, so no rule is added): "commission.1+guide.3".
  */
 export function rubricFor(
   gate: JudgeGate,
-  guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string } } | null,
+  guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string; profile?: { editorial: { commissioning: CommissioningSource['profile'] } } } } | null,
   format: Pick<ChannelFormat, 'key' | 'stories'> | null = null,
   presence: StagePresence = 'every-scene',
+  opts: RubricOptions = {},
 ): Rubric {
-  const base = baseRubricFor(gate, format, presence);
+  if (gate === 'COMMISSION') {
+    const own = opts.commissioning ?? (guide?.content.profile ? { profile: guide.content.profile.editorial.commissioning, guideVersion: guide.version } : null);
+    return own ? commissionRubric(own.profile, own.guideVersion) : BASE_RUBRICS.COMMISSION;
+  }
+  const base = baseRubricFor(gate, format, presence, opts.kind);
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));
