@@ -212,7 +212,8 @@ function FilmConfirm({ project: p, action, onClose }: { project: ProjectDetailVi
  */
 export function FilmHoldBanner({ project: p }: { project: ProjectDetailView }) {
   const [open, setOpen] = useState(false);
-  if (p.archivedAt) {
+  // Only a film is archived and brought back here: an episode's project is held by its episode, and says so on its own pages.
+  if (p.kind === 'FILM' && p.archivedAt) {
     const event = p.events.find((e) => e.type === 'PROJECT_ARCHIVED');
     return (
       <section className="mt-3 space-y-3 rounded-lg border border-stone-300 bg-stone-100 p-4 text-stone-900" role="status" data-film-archived>

@@ -40,6 +40,8 @@ export function ProjectPage() {
   if (project.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (project.isError) return <p className="text-sm text-red-700">Could not load project: {project.error.message}</p>;
   const p = project.data;
+  // An archived film starts nothing: its next step and its action buttons leave the page until it is brought back.
+  const archivedFilm = p.kind === 'FILM' && !!p.archivedAt;
 
   return (
     <div className="space-y-6">
@@ -55,7 +57,7 @@ export function ProjectPage() {
         {p.workingTitle && <p className="text-stone-600 italic">{p.workingTitle}</p>}
         <ProjectNav project={p} />
         <FilmHoldBanner project={p} />
-        {!p.archivedAt && <NextStepCard project={p} />}
+        {!archivedFilm && <NextStepCard project={p} />}
         <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
           <Meta label="Topic">{p.topic}</Meta>
           <Meta label="Category">{p.category ?? '—'}</Meta>
@@ -86,7 +88,7 @@ export function ProjectPage() {
       {/* min-w-0: without it a grid column grows to its widest content (the jobs table) and the page overflows on phones. */}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
-          {!p.archivedAt && <NextActions project={p} />}
+          {!archivedFilm && <NextActions project={p} />}
           <JudgePanel project={p} />
           <JobsTable project={p} />
           <ArchiveFilmAction project={p} />
