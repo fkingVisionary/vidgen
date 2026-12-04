@@ -1,23 +1,31 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { StrictMode } from 'react';
+import { StrictMode, lazy, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router';
 import { Layout } from './components/Layout.tsx';
-import { AnimationPage } from './pages/AnimationPage.tsx';
-import { ChannelPage } from './pages/ChannelPage.tsx';
-import { ChannelsPage } from './pages/ChannelsPage.tsx';
-import { InboxPage } from './pages/InboxPage.tsx';
 import './index.css';
-import { ProjectPage } from './pages/ProjectPage.tsx';
-import { ProjectsPage } from './pages/ProjectsPage.tsx';
-import { ResearchPage } from './pages/ResearchPage.tsx';
-import { ScriptPage } from './pages/ScriptPage.tsx';
-import { StoryboardPage } from './pages/StoryboardPage.tsx';
-import { StoryPage } from './pages/StoryPage.tsx';
-import { VisualProfilesPage } from './pages/VisualProfilesPage.tsx';
-import { VoicePage } from './pages/VoicePage.tsx';
-import { VoiceProfilesPage } from './pages/VoiceProfilesPage.tsx';
-import { WritingPage } from './pages/WritingPage.tsx';
+
+/** Each page is its own chunk, loaded the first time it is opened (the shell shows a quiet "Loading…" meanwhile). */
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+
+const InboxPage = page(() => import('./pages/InboxPage.tsx'), 'InboxPage');
+const MakingPage = page(() => import('./pages/MakingPage.tsx'), 'MakingPage');
+const MoneyPage = page(() => import('./pages/MoneyPage.tsx'), 'MoneyPage');
+const MorePage = page(() => import('./pages/MorePage.tsx'), 'MorePage');
+const SystemPage = page(() => import('./pages/MorePage.tsx'), 'SystemPage');
+const ProjectsPage = page(() => import('./pages/ProjectsPage.tsx'), 'ProjectsPage');
+const ProjectPage = page(() => import('./pages/ProjectPage.tsx'), 'ProjectPage');
+const ResearchPage = page(() => import('./pages/ResearchPage.tsx'), 'ResearchPage');
+const StoryPage = page(() => import('./pages/StoryPage.tsx'), 'StoryPage');
+const ScriptPage = page(() => import('./pages/ScriptPage.tsx'), 'ScriptPage');
+const VoicePage = page(() => import('./pages/VoicePage.tsx'), 'VoicePage');
+const StoryboardPage = page(() => import('./pages/StoryboardPage.tsx'), 'StoryboardPage');
+const AnimationPage = page(() => import('./pages/AnimationPage.tsx'), 'AnimationPage');
+const ChannelsPage = page(() => import('./pages/ChannelsPage.tsx'), 'ChannelsPage');
+const ChannelPage = page(() => import('./pages/ChannelPage.tsx'), 'ChannelPage');
+const WritingPage = page(() => import('./pages/WritingPage.tsx'), 'WritingPage');
+const VoiceProfilesPage = page(() => import('./pages/VoiceProfilesPage.tsx'), 'VoiceProfilesPage');
+const VisualProfilesPage = page(() => import('./pages/VisualProfilesPage.tsx'), 'VisualProfilesPage');
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
@@ -27,7 +35,14 @@ createRoot(document.getElementById('root')!).render(
       <BrowserRouter>
         <Layout>
           <Routes>
-            <Route path="/" element={<ProjectsPage />} />
+            {/* Home: what needs you. Today the inbox as it was; the Needs-you queue replaces it later. */}
+            <Route path="/" element={<InboxPage />} />
+            <Route path="/inbox" element={<Navigate to="/" replace />} />
+            <Route path="/making" element={<MakingPage />} />
+            <Route path="/money" element={<MoneyPage />} />
+            <Route path="/more" element={<MorePage />} />
+            <Route path="/more/system" element={<SystemPage />} />
+            <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:id" element={<ProjectPage />} />
             <Route path="/projects/:id/research" element={<ResearchPage />} />
             <Route path="/projects/:id/story" element={<StoryPage />} />
@@ -35,7 +50,6 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/projects/:id/voice" element={<VoicePage />} />
             <Route path="/projects/:id/storyboard" element={<StoryboardPage />} />
             <Route path="/projects/:id/animation" element={<AnimationPage />} />
-            <Route path="/inbox" element={<InboxPage />} />
             <Route path="/channels" element={<ChannelsPage />} />
             <Route path="/channels/:ref" element={<ChannelPage />} />
             <Route path="/writing" element={<WritingPage />} />

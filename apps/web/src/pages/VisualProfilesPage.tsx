@@ -58,7 +58,7 @@ export function VisualProfilesPage() {
             ← Visual profiles
           </Link>
         ) : (
-          <Link to="/" className="text-sm text-stone-500 hover:underline">
+          <Link to="/projects" className="text-sm text-stone-500 hover:underline">
             ← Projects
           </Link>
         )}
