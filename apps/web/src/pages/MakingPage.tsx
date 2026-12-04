@@ -32,7 +32,7 @@ export function MakingPage() {
   const inChannel = useMemo(() => (d ? orderForBoard(d.items.filter((p) => channel === null || channelKey(p) === channel)) : []), [d, channel]);
   const counts = filterCounts(inChannel);
   const shown = inChannel.filter((p) => matchesFilter(p, filter));
-  const groups = d ? groupByChannel(d.channels, shown) : [];
+  const groups = d ? groupByChannel(d.channels, shown, true) : [];
 
   return (
     <div className="space-y-4">
@@ -57,24 +57,23 @@ export function MakingPage() {
               {chips.map((c) => (
                 <button key={c.key} type="button" className={channel === c.key ? chipOn : chipOff} aria-pressed={channel === c.key} onClick={() => set('channel', c.key)}>
                   {c.name}
-                  <span className="text-xs opacity-70 tabular-nums">{c.count}</span>
+                  <span className={`text-xs tabular-nums ${channel === c.key ? 'text-stone-300' : 'text-stone-600'}`}>{c.count}</span>
                 </button>
               ))}
             </div>
           )}
 
-          <div className="grid grid-cols-4 gap-1 rounded-lg bg-stone-100 p-1" role="tablist" aria-label="Show">
+          <div className="grid grid-cols-4 gap-1 rounded-lg bg-stone-100 p-1" role="group" aria-label="Show">
             {BOARD_FILTERS.map((f) => (
               <button
                 key={f.key}
                 type="button"
-                role="tab"
-                aria-selected={filter === f.key}
+                aria-pressed={filter === f.key}
                 onClick={() => set('filter', f.key satisfies BoardFilter)}
                 className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 text-xs leading-tight font-medium sm:flex-row sm:gap-1.5 sm:text-sm ${filter === f.key ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'}`}
               >
                 <span className="truncate">{f.label}</span>
-                <span className={`tabular-nums ${f.key === 'needs-you' && counts[f.key] > 0 ? 'font-semibold text-amber-800' : 'opacity-70'}`}>{counts[f.key]}</span>
+                <span className={`tabular-nums ${f.key === 'needs-you' && counts[f.key] > 0 ? 'font-semibold text-amber-800' : 'text-stone-600'}`}>{counts[f.key]}</span>
               </button>
             ))}
           </div>
@@ -83,9 +82,9 @@ export function MakingPage() {
 
           {groups.map((g) => (
             <section key={g.key} className="space-y-2" data-channel={g.key || 'none'}>
-              <h2 className="flex items-baseline gap-2 text-lg font-semibold">
+              <h2 className="flex flex-wrap items-center gap-x-2 text-lg font-semibold">
                 {g.channel ? (
-                  <Link to={`/channels/${g.channel.slug}`} className="hover:underline">
+                  <Link to={`/channels/${g.channel.slug}`} className="inline-flex min-h-11 items-center hover:underline">
                     {g.channel.name}
                   </Link>
                 ) : (

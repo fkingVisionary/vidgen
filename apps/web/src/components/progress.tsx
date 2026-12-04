@@ -240,42 +240,69 @@ function NestedProductions({ items, now }: { items: ProductionProgress[]; now: n
 
 // ── The step strip (project page) ──────────────────────────────────────────
 
-function StepRow({ p, index }: { p: ProductionProgress; index: number }) {
+/** Whether one of the project's pages ("/voice") exists yet; the project page knows which of its pages exist. */
+export type HasStepPage = (page: string) => boolean;
+
+/**
+ * One step: its mark, its name and its state word. In a list (the narrow layout) the state word sits at the right
+ * end; in a column (the wide layout) it sits under the name, and a long name wraps instead of running into it.
+ */
+function StepRow({ p, index, hasPage, stacked = false }: { p: ProductionProgress; index: number; hasPage?: HasStepPage; stacked?: boolean }) {
   const s = p.steps[index]!;
   const state = shownState(s, p);
-  const href = stepHref(p, s);
-  const body = (
+  const href = stepHref(p, s, hasPage);
+  const name = <span className={`break-words ${s.step === p.step ? 'font-semibold text-stone-900' : 'text-stone-800'}`}>{PROGRESS_WORDS.steps[s.step]}</span>;
+  const word = <span className={`text-xs ${SHOWN_TONE[state]}`}>{PROGRESS_WORDS.stepStates[state]}</span>;
+  const mark = (
+    <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${SHOWN_MARK[state]}`} aria-hidden="true">
+      {SHOWN_GLYPH[state]}
+    </span>
+  );
+  const body = stacked ? (
     <>
-      <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${SHOWN_MARK[state]}`} aria-hidden="true">
-        {SHOWN_GLYPH[state]}
+      <span className="mt-0.5 self-start">{mark}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        {name}
+        <span className="flex flex-wrap items-center gap-1">
+          {word}
+          {s.mock && <MockLabel />}
+        </span>
       </span>
-      <span className={`min-w-0 flex-1 ${s.step === p.step ? 'font-semibold text-stone-900' : 'text-stone-800'}`}>{PROGRESS_WORDS.steps[s.step]}</span>
+    </>
+  ) : (
+    <>
+      {mark}
+      <span className="min-w-0 flex-1">{name}</span>
       {s.mock && <MockLabel />}
-      <span className={`shrink-0 text-xs ${SHOWN_TONE[state]}`}>{PROGRESS_WORDS.stepStates[state]}</span>
+      <span className="shrink-0">{word}</span>
     </>
   );
+  const row = `flex min-h-11 gap-2 text-sm ${stacked ? 'items-start py-1.5' : 'items-center'}`;
   return (
     <li data-step={s.step} data-state={state}>
       {href ? (
-        <Link to={href} className="-mx-2 flex min-h-11 items-center gap-2 rounded-md px-2 text-sm hover:bg-stone-50">
+        <Link to={href} className={`-mx-2 rounded-md px-2 hover:bg-stone-50 ${row}`}>
           {body}
-          <span className="text-stone-400" aria-hidden="true">
-            ›
-          </span>
+          {!stacked && (
+            <span className="text-stone-400" aria-hidden="true">
+              ›
+            </span>
+          )}
         </Link>
       ) : (
-        <div className="flex min-h-11 items-center gap-2 text-sm">{body}</div>
+        <div className={row}>{body}</div>
       )}
     </li>
   );
 }
 
 /**
- * The sixteen entries in five phases. On a phone: the five phases as buttons, the current one open; tap one to see its
- * steps. From 640 px wide: every phase open, side by side. Under it: the waiting-on sentence with its one action, the
- * time in this step, the work left as a range and the spend against the cap.
+ * The sixteen entries in five phases. Up to 1280 px wide (a phone, a phone on its side, a tablet): the five phases as
+ * buttons, the current one open; tap one to see its steps. From 1280 px: every phase open, side by side, each step's
+ * state under its name. Under it: the waiting-on sentence with its one action, the time in this step, the work left as
+ * a range and the spend against the cap.
  */
-export function StepStrip({ p, now }: { p: ProductionProgress; now: number }) {
+export function StepStrip({ p, now, hasPage }: { p: ProductionProgress; now: number; hasPage?: HasStepPage }) {
   const [open, setOpen] = useState<ProductionPhase>(p.phase);
   // Follow the production into its next phase, unless the owner is looking at another one.
   const [followed, setFollowed] = useState<ProductionPhase>(p.phase);
@@ -286,60 +313,61 @@ export function StepStrip({ p, now }: { p: ProductionProgress; now: number }) {
   const indexes = (phase: ProductionPhase) => PRODUCTION_STEPS.map((step, i) => [step, i] as const).filter(([step]) => p.steps.find((s) => s.step === step)?.phase === phase).map(([, i]) => i);
   const current = p.steps.find((s) => s.step === p.step);
   const inStep = sinceWords(current?.startedAt ?? p.timing.statusSince, now);
+  // The waiting line already says how long; say it once.
+  const showInStep = inStep !== null && inStep !== sinceWords(p.waitingOn.since, now);
   const left = leftWords(p.timing.left);
   const running = isRunning(p) && p.activity && p.activity.text !== p.waitingOn.reason ? p.activity.text : null;
 
   return (
     <section className="space-y-3 rounded-lg border border-stone-200 bg-white p-4" aria-label="Progress" data-step-strip>
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-stone-900">
+        <h2 className="min-w-0 text-sm font-semibold break-words text-stone-900">
           {PROGRESS_WORDS.phases[p.phase]} · {PROGRESS_WORDS.steps[p.step]}
         </h2>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {p.flags.mock && <MockLabel />}
           <span className="text-sm font-semibold tabular-nums">{p.percent}%</span>
         </div>
       </div>
 
-      {/* Phone: the five phases as buttons. */}
-      <div className="grid grid-cols-5 gap-1 sm:hidden" role="tablist" aria-label="Phases">
-        {PRODUCTION_PHASES.map((phase) => {
-          const x = p.phases.find((y) => y.phase === phase)!;
-          const selected = open === phase;
-          return (
-            <button
-              key={phase}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => setOpen(phase)}
-              className={`flex min-h-11 min-w-0 flex-col items-stretch justify-center gap-1 rounded-md px-1 text-[11px] font-medium ${selected ? 'bg-stone-900 text-white' : 'bg-stone-50 text-stone-700'}`}
-            >
-              <span className="truncate text-center">{PROGRESS_WORDS.phases[phase]}</span>
-              <span className={`block rounded-full ${STATUS_FILL[x.status]} ${phase === p.phase ? 'h-2' : 'h-1'}`} />
-            </button>
-          );
-        })}
+      {/* Up to 1280 px: the five phases as buttons, one open. */}
+      <div className="xl:hidden">
+        <div className="grid grid-cols-5 gap-1" role="group" aria-label="Phases">
+          {PRODUCTION_PHASES.map((phase) => {
+            const x = p.phases.find((y) => y.phase === phase)!;
+            const selected = open === phase;
+            return (
+              <button
+                key={phase}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setOpen(phase)}
+                className={`flex min-h-11 min-w-0 flex-col items-stretch justify-center gap-1 rounded-md px-1 text-[11px] font-medium sm:text-xs ${selected ? 'bg-stone-900 text-white' : 'bg-stone-50 text-stone-700'}`}
+              >
+                <span className="truncate text-center">{PROGRESS_WORDS.phases[phase]}</span>
+                <span className={`block rounded-full ${STATUS_FILL[x.status]} ${phase === p.phase ? 'h-2' : 'h-1'}`} />
+              </button>
+            );
+          })}
+        </div>
+        <ul className="mt-2" aria-label={`${PROGRESS_WORDS.phases[open]} steps`}>
+          {indexes(open).map((i) => (
+            <StepRow key={i} p={p} index={i} hasPage={hasPage} />
+          ))}
+        </ul>
       </div>
-      <ul className="sm:hidden" role="tabpanel" aria-label={PROGRESS_WORDS.phases[open]}>
-        {indexes(open).map((i) => (
-          <StepRow key={i} p={p} index={i} />
-        ))}
-      </ul>
 
-      {/* Wider: every phase open, side by side. */}
-      <div className="hidden gap-4 sm:grid sm:grid-cols-5">
+      {/* From 1280 px: every phase open, side by side. */}
+      <div className="hidden gap-4 xl:grid xl:grid-cols-5">
         {PRODUCTION_PHASES.map((phase) => {
           const x = p.phases.find((y) => y.phase === phase)!;
           return (
             <div key={phase} className="min-w-0">
-              <div className="mb-1 flex items-center justify-between gap-1">
-                <h3 className={`text-xs font-semibold tracking-wide uppercase ${phase === p.phase ? 'text-stone-900' : 'text-stone-500'}`}>{PROGRESS_WORDS.phases[phase]}</h3>
-              </div>
+              <h3 className={`mb-1 text-xs font-semibold tracking-wide uppercase ${phase === p.phase ? 'text-stone-900' : 'text-stone-500'}`}>{PROGRESS_WORDS.phases[phase]}</h3>
               <span className={`mb-1 block rounded-full ${STATUS_FILL[x.status]} ${phase === p.phase ? 'h-2' : 'h-1'}`} />
               <ul>
                 {indexes(phase).map((i) => (
-                  <StepRow key={i} p={p} index={i} />
+                  <StepRow key={i} p={p} index={i} hasPage={hasPage} stacked />
                 ))}
               </ul>
             </div>
@@ -353,7 +381,7 @@ export function StepStrip({ p, now }: { p: ProductionProgress; now: number }) {
         {p.waitingOn.detail && <p className="text-xs break-words text-stone-600">{p.waitingOn.detail}</p>}
         <ActionButton p={p} />
         <div className="space-y-1 text-xs text-stone-600">
-          {inStep && <p className="tabular-nums">In this step {inStep}</p>}
+          {showInStep && <p className="tabular-nums">In this step {inStep}</p>}
           {left && <p>{left}</p>}
           <SpendText cost={p.cost} />
         </div>

@@ -7,24 +7,25 @@ import {
   fmtClock,
   isLanguageCode,
   type ApprovalDecision,
+  type ProductionProgress,
   type JobType,
   type ProjectDetailView,
   type ProjectStatus,
 } from '@docengine/core';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
-import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
-import { ProjectNav } from '../components/ProjectNav.tsx';
+import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
+import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
 import { StepStrip, useServerNow } from '../components/progress.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
-import { pollInterval } from '../making-plan.ts';
+import { pollInterval, showNextStep } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
@@ -36,6 +37,11 @@ export function ProjectPage() {
     // Poll quickly while work is in flight so status changes appear without a reload.
     refetchInterval: (q) => (q.state.data?.jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING') ? 1_500 : 10_000),
   });
+
+  const progress = useQuery({ queryKey: ['progress', id], queryFn: () => api.projectProgress(id), refetchInterval: (q) => pollInterval(q.state.data ? [q.state.data] : undefined, 2_000, 30_000) });
+  // A link to a part of this page (#judge) scrolls there once the page and its strip have loaded, so nothing above it
+  // moves it afterwards.
+  useAnchor(project.isSuccess && !progress.isPending);
 
   if (project.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (project.isError) return <p className="text-sm text-red-700">Could not load project: {project.error.message}</p>;
@@ -53,8 +59,7 @@ export function ProjectPage() {
         </div>
         {p.workingTitle && <p className="text-stone-600 italic">{p.workingTitle}</p>}
         <ProjectNav project={p} />
-        <ProjectProgress id={id} />
-        <NextStepCard project={p} />
+        <ProjectProgress project={p} progress={progress} />
         <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
           <Meta label="Topic">{p.topic}</Meta>
           <Meta label="Category">{p.category ?? '—'}</Meta>
@@ -591,15 +596,35 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
  * The step strip (GET /api/projects/:id/progress): the sixteen entries in five phases, who has it and since when, the
  * one action, the work left and the spend against the cap. Polled every 2 s while the machine is on it, every 30 s
  * otherwise, and not while the tab is hidden. It replaces the nine-stage grid.
+ *
+ * One truth: the strip's waiting-on answer and its action lead. The older next-step card shows under it only where it
+ * names the step the strip is waiting on and offers an action the strip's own link does not (showNextStep).
  */
-function ProjectProgress({ id }: { id: string }) {
-  const progress = useQuery({ queryKey: ['progress', id], queryFn: () => api.projectProgress(id), refetchInterval: (q) => pollInterval(q.state.data ? [q.state.data] : undefined, 2_000, 30_000) });
+function ProjectProgress({ project, progress }: { project: ProjectDetailView; progress: UseQueryResult<ProductionProgress> }) {
   const now = useServerNow();
+  const next = useNextStep(project);
+  const pages: Readonly<Record<string, boolean>> = {
+    '/research': project.research !== null,
+    '/story': hasStoryPage(project),
+    '/script': hasScriptPage(project),
+    '/voice': hasVoicePage(project),
+    '/storyboard': hasStoryboardPage(project),
+  };
+  const hasPage = (page: string) => pages[page] ?? true;
   if (progress.isPending) return <p className="mt-3 text-sm text-stone-500">Loading where this stands…</p>;
-  if (progress.isError) return <p className="mt-3 text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>;
+  if (progress.isError)
+    return (
+      <>
+        <p className="mt-3 text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>
+        <NextStepCard project={project} />
+      </>
+    );
   return (
-    <div className="mt-3">
-      <StepStrip p={progress.data} now={now} />
-    </div>
+    <>
+      <div className="mt-3">
+        <StepStrip p={progress.data} now={now} hasPage={hasPage} />
+      </div>
+      {showNextStep(next, progress.data) && <NextStepCard project={project} />}
+    </>
   );
 }
