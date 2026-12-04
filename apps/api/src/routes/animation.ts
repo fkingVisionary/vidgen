@@ -29,11 +29,11 @@ import {
   setProjectChannel,
   trackEligible,
 } from '@docengine/animation';
-import { adoptLatestGuide, projectGuideStatus } from '@docengine/channel';
+import { adoptLatestGuide, isBrandRegistryAsset, projectGuideStatus } from '@docengine/channel';
 import { projectCaps, withRenderCap, type ProjectCaps } from '@docengine/judge';
 import type { MusicTrack, ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
@@ -53,6 +53,31 @@ const UploadQuery = z.object({ meta: z.string().min(2).max(20_000) });
 
 /** Media the dashboard plays or shows same-origin: renders, cast sprites and sets, music. */
 const SERVED_KINDS = new Set(['VIDEO_CLIP', 'IMAGE', 'MUSIC', 'RENDER']);
+
+/**
+ * The two kinds a channel's brand files are stored as, and the one type each is served with. They are served only for
+ * a registered brand file (isBrandRegistryAsset: the mascot's vector set, the logos, the brand fonts, which come from
+ * the image at seed time); any other vector or font asset stays a 404, as does one stored with another type.
+ */
+const SVG_TYPE = 'image/svg+xml';
+const FONT_TYPES = new Set(['font/ttf', 'font/otf', 'font/woff', 'font/woff2']);
+const brandFileType = (asset: { kind: string; mimeType: string; channelId: string | null; projectId: string | null; metadata: unknown }): string | null => {
+  const type = asset.mimeType.split(';')[0]!.trim().toLowerCase();
+  const allowed = asset.kind === 'VECTOR' ? type === SVG_TYPE : asset.kind === 'FONT' ? FONT_TYPES.has(type) : false;
+  return allowed && isBrandRegistryAsset(asset) ? type : null;
+};
+/**
+ * The media route's one rule: the content type an asset is served with, or null when the route refuses it. The route
+ * answers by it and the brand board lists by it (routes/brand.ts), so the board names no file this route refuses.
+ */
+export const servedMediaType = (asset: { kind: string; mimeType: string; channelId: string | null; projectId: string | null; metadata: unknown }): string | null =>
+  SERVED_KINDS.has(asset.kind) ? asset.mimeType : brandFileType(asset);
+/**
+ * What an SVG is served with, in place of the dashboard's policy: opened on its own it is a document, and this lets it
+ * load nothing, run nothing (the sandbox) and keep only its own inline styles. In a picture element a browser runs no
+ * script either way.
+ */
+const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 const trackView = (t: MusicTrack, eligible: boolean | null) => ({
   id: t.id,
@@ -387,17 +412,26 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
 
   // ── Media ──────────────────────────────────────────────────────────────────
 
-  /** A render's MP4, a cast sprite or set, or a library track, with byte ranges. */
-  app.get('/api/media/:id', async (req, reply) => {
+  /**
+   * After the app's own header hook, which sets the dashboard's policy on every response: an SVG from this route
+   * carries the locked-down policy instead (whichever branch below served it), and is never sniffed as anything else.
+   */
+  const lockDownSvg = async (_req: FastifyRequest, reply: FastifyReply) => {
+    if (String(reply.getHeader('content-type') ?? '').toLowerCase().startsWith(SVG_TYPE)) reply.header('content-security-policy', SVG_CSP).header('x-content-type-options', 'nosniff');
+  };
+
+  /** A render's MP4, a cast sprite or set, a library track, or a registered brand file (a vector or a font), with byte ranges. */
+  app.get('/api/media/:id', { onSend: lockDownSvg }, async (req, reply) => {
     const { id } = IdParams.parse(req.params);
     const asset = await c.db.mediaAsset.findUnique({ where: { id } });
-    if (!asset || !SERVED_KINDS.has(asset.kind)) throw new NotFoundError('Media', id);
+    const type = asset ? servedMediaType(asset) : null;
+    if (!asset || type === null) throw new NotFoundError('Media', id);
     let bytes: Uint8Array;
     try {
       bytes = await c.providers.storage.get(asset.storageKey);
     } catch (err) {
       throw new ConflictError(`The file is not in storage (${err instanceof Error ? err.message : String(err)})${c.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
     }
-    return sendRanged(req, reply, bytes, asset.mimeType, { mock: asset.isMock });
+    return sendRanged(req, reply, bytes, type, { mock: asset.isMock });
   });
 }
