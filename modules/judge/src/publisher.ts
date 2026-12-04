@@ -190,7 +190,13 @@ export class Publisher {
     if (pkg.thumbnails.length && !pkg.thumbnailUrl) throw new ConflictError(pkg.payOffCheck?.status === 'FAILED' ? 'The pays-off check could not run, so no thumbnail is used by default: choose one' : "The thumbnail's words failed the pays-off check: choose a thumbnail anyway, or package again");
     const publishAt = input.publishAt ? new Date(input.publishAt) : null;
     if (publishAt && publishAt.getTime() < Date.now() + 60_000) throw new ConflictError('The publish time is in the past');
-    const row = await db.publication.create({ data: { projectId, channelId: project.channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
+    // Asked again with the write, under the project's row lock (the lock an archive takes): an archive or a pause that
+    // landed while the video was being packaged refuses here, and one that comes after sees this publication.
+    const channelId = project.channelId;
+    const row = await db.$transaction(async (tx) => {
+      await assertProjectOpen(tx, projectId, 'PUBLISH', { lock: true });
+      return tx.publication.create({ data: { projectId, channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
+    });
     this.logger.info({ projectId, publicationId: row.id, publishAt, privacy }, 'video approved for publishing');
     void this.tick();
     return toPublicationView(row);
@@ -234,8 +240,8 @@ export class Publisher {
     this.busy = (async () => {
       try {
         for (let i = 0; i < 5; i++) {
-          // An upload not started yet waits while its channel is paused (one in progress finishes); it goes out once the channel is active again.
-          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, channel: { status: 'ACTIVE' }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
+          // An upload not started yet waits while its channel is paused or its film is archived (one in progress finishes); it goes out once the channel is active again and the film is brought back.
+          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, channel: { status: 'ACTIVE' }, project: { archivedAt: null }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
           if (!due) break;
           await this.upload(due);
         }

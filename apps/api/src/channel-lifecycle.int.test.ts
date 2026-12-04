@@ -242,6 +242,20 @@ describe('a paused channel', () => {
     await s.c.publisher.tick();
     await s.c.publisher.settled();
     expect((await db.publication.findUniqueOrThrow({ where: { id: publication.id } })).attempts).toBe(1);
+
+    // The same for an archived film of an active channel (a row that is in the table however it got there): its upload waits.
+    const other = await finishedFilm(s, channelId, 'An archived film');
+    const held = await db.publication.create({ data: { projectId: other.id, channelId, renderId: other.renderId, title: 'The Bubble', approvedBy: 'owner', notBefore: new Date(Date.now() - 1000) } });
+    await db.project.update({ where: { id: other.id }, data: { archivedAt: new Date() } });
+    for (let i = 0; i < 2; i++) {
+      await s.c.publisher.tick();
+      await s.c.publisher.settled();
+    }
+    expect(await db.publication.findUniqueOrThrow({ where: { id: held.id } })).toMatchObject({ status: 'SCHEDULED', attempts: 0 });
+    await db.project.update({ where: { id: other.id }, data: { archivedAt: null } });
+    await s.c.publisher.tick();
+    await s.c.publisher.settled();
+    expect((await db.publication.findUniqueOrThrow({ where: { id: held.id } })).attempts).toBe(1);
   });
 
   it("gets no Judge's advice on its own when a render that was running finishes; an active channel does", async () => {

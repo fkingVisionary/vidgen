@@ -1,5 +1,5 @@
 import { HIDDEN_ARCHIVED_HEADER, HISTORY_ECONOMICS_CHANNEL, type InboxView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
-import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { seedAnimationLibrary, setChannelStatus, setProjectChannel } from '@docengine/animation';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
@@ -169,6 +169,51 @@ describe('an archived film', () => {
     expect((await s.call('POST', `/api/animation/renders/${film.renderId}/judge`)).statusCode).toBe(201);
     expect((await s.call('POST', `/api/projects/${film.id}/package`)).statusCode).toBe(201);
     expect((await s.call('POST', `/api/projects/${film.id}/publish`, {})).statusCode).toBe(201);
+  });
+
+  it('gets no publication through an archive, or a pause, that lands while its video is being approved for publishing', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    const film = await finishedFilm(s, channelId, 'Tulip Mania');
+    await db.channelConnection.create({ data: { channelId, provider: 'youtube', externalChannelId: 'UC1', externalTitle: 'History', refreshTokenEnc: 'sealed', scopes: 'upload' } });
+    expect((await s.call('POST', `/api/projects/${film.id}/package`)).statusCode).toBe(201);
+
+    // The approval has passed its first question and is reading the package (where a paid packaging call would take
+    // seconds) when the owner's change commits.
+    const forRender = s.c.packager.forRender.bind(s.c.packager);
+    const during = (change: () => Promise<unknown>) => {
+      let landed = false;
+      s.c.packager.forRender = async (renderId) => {
+        if (!landed) {
+          landed = true;
+          await change();
+        }
+        return forRender(renderId);
+      };
+      return () => landed;
+    };
+
+    let landed = during(() => s.c.projects.archiveProject(film.id, { reason: 'folded' }, 'owner'));
+    refused(await s.call('POST', `/api/projects/${film.id}/publish`, {}), '"Tulip Mania" is archived: bring it back to publish it.');
+    expect(landed()).toBe(true);
+    expect((await db.project.findUniqueOrThrow({ where: { id: film.id } })).archivedAt).not.toBeNull();
+    expect(await db.publication.count()).toBe(0);
+    await s.c.publisher.tick();
+    await s.c.publisher.settled();
+    expect(await db.publication.count()).toBe(0);
+
+    // The same when the channel is paused in that instant.
+    await s.c.projects.unarchiveProject(film.id, {}, 'owner');
+    landed = during(() => setChannelStatus(db, H, { status: 'PAUSED' }, 'owner'));
+    refused(await s.call('POST', `/api/projects/${film.id}/publish`, {}), 'History & Economics is paused: resume it to publish its videos.');
+    expect(landed()).toBe(true);
+    expect(await db.publication.count()).toBe(0);
+
+    // Nothing in the way: approved, and an archive that comes after it is refused (a video of it waits to upload).
+    await setChannelStatus(db, H, { status: 'ACTIVE' }, 'owner');
+    s.c.packager.forRender = forRender;
+    expect((await s.call('POST', `/api/projects/${film.id}/publish`, {})).statusCode).toBe(201);
+    expect(await db.publication.count()).toBe(1);
   });
 
   it('is left alone by the Autopilot of an L1 channel: nothing is judged, nothing is spent', async () => {

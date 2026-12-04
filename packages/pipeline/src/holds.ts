@@ -59,11 +59,16 @@ export async function assertProjectAllows(db: Db, project: HeldProject, action: 
 /**
  * The same, for a paid path that does not take the project's change lock (a package, the Judge's opinion asked by a
  * tap, a video approved for publishing): the project by id. One that does not exist is left to the caller's own 404.
+ *
+ * With `lock` (inside a transaction that then writes what the hold forbids) the project's row is locked for update
+ * first, which is the lock an archive of the film takes, and its channel is read under the key-share lock: an archive
+ * or a pause that was in flight is seen, and one that comes after waits and then sees what this transaction wrote.
  */
-export async function assertProjectOpen(db: Db, projectId: string, action: FilmHeldAction): Promise<void> {
+export async function assertProjectOpen(db: Db, projectId: string, action: FilmHeldAction, opts: { lock?: boolean } = {}): Promise<void> {
   if (!UUID.test(projectId)) return;
+  if (opts.lock) await db.$queryRaw`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
   const project = await db.project.findUnique({ where: { id: projectId }, select: { title: true, kind: true, archivedAt: true, channelId: true } });
-  if (project) await assertProjectAllows(db, project, action);
+  if (project) await assertProjectAllows(db, project, action, opts);
 }
 
 /**
