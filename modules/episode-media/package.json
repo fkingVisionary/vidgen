@@ -1,0 +1,24 @@
+{
+  "name": "@docengine/episode-media",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An anthology episode's media: the connective segments the presenter speaks (EPISODE_FRAME_RENDER: the presenter on its backdrops, the cold open cut from the stories' renders), the joined master with its sidecar captions and chapters (EPISODE_ASSEMBLE), and the independent final QA (EPISODE_QA: the deterministic checks and the vision review).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@docengine/animation": "workspace:*",
+    "@docengine/channel": "workspace:*",
+    "@docengine/core": "workspace:*",
+    "@docengine/database": "workspace:*",
+    "@docengine/pipeline": "workspace:*",
+    "@docengine/providers": "workspace:*",
+    "@docengine/render": "workspace:*",
+    "@docengine/script": "workspace:*",
+    "zod": "catalog:"
+  }
+}

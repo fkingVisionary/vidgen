@@ -222,6 +222,36 @@ importers:
         specifier: workspace:*
         version: link:../../packages/database
 
+  modules/episode-media:
+    dependencies:
+      '@docengine/animation':
+        specifier: workspace:*
+        version: link:../animation
+      '@docengine/channel':
+        specifier: workspace:*
+        version: link:../channel
+      '@docengine/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@docengine/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@docengine/pipeline':
+        specifier: workspace:*
+        version: link:../../packages/pipeline
+      '@docengine/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@docengine/render':
+        specifier: workspace:*
+        version: link:../../packages/render
+      '@docengine/script':
+        specifier: workspace:*
+        version: link:../script
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.5
+
   modules/judge:
     dependencies:
       '@docengine/animation':
