@@ -828,7 +828,7 @@ A compilation will be an `Episode` with `format = 'COMPILATION'` (a new `FORMAT_
 
 - `IdeasScheduler.tick()` (`modules/judge/src/scheduler.ts:43`) today generates single-film ideas for every ACTIVE channel above L0 (`:46`). It **skips idea generation** for such a channel, and calls `EpisodeService.ensurePitched(channelId)` instead when `AUTOPILOT_ENABLED` and `EPISODES_ENABLED` are both on.
 - `IdeasService.decide()` (`ideas.ts:326`) refuses to make a project for such a channel (409, "this channel makes anthology episodes"). An idea created before the guide changed cannot leak in.
-- `pinProjectGuide()` (`modules/channel/src/resolve.ts:133`) refuses to pin a `FILM` project when the resolved format is `ANTHOLOGY` (409). Only the Director creates ANTHOLOGY projects, and it sets `kind` and `format` at insert.
+- `pinProjectGuide()` (`modules/channel/src/resolve.ts:133`) refuses to pin a `FILM` project when the resolved format is `ANTHOLOGY` (409), and `adoptLatestGuide()` refuses to move one onto a version that would make it so (a film already on the newest version is left as it is). Both take `PinOptions.refuseAnthologyFilm`, which the app sets from `EPISODES_ENABLED`. Only the Director creates ANTHOLOGY projects, and it sets `kind` and `format` at insert.
 
 The e2e test (§12.4) asserts that the anthology channel receives no `ChannelIdea` rows.
 

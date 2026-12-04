@@ -1,5 +1,5 @@
-import { createChannel, setProjectChannel } from '@docengine/animation';
-import { SAY_WHAT_PROFILE, anthologyFilmRefusal, pinProjectGuide, sayWhatGuide } from '@docengine/channel';
+import { addGuideRule, createChannel, setProjectChannel } from '@docengine/animation';
+import { CHANNEL_GUIDE_EVENTS, SAY_WHAT_PROFILE, adoptLatestGuide, anthologyFilmRefusal, pinProjectGuide, sayWhatGuide } from '@docengine/channel';
 import { historyEconomicsGuide } from '@docengine/core';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
@@ -11,8 +11,8 @@ import { EpisodeService } from './service.ts';
 /**
  * Channel isolation (docs/design/ANTHOLOGY_EPISODES.md §3.1): with anthology episodes on, a channel whose guide makes
  * them makes nothing else. An idea of it is not approved into a film of its own (it can still be denied), and a
- * single film is not newly pinned to its guide; an episode's frame is, and a film already pinned keeps its pin. With
- * episodes off (the default), both are as before.
+ * single film is not newly pinned to its guide nor moved onto a newer version of it; an episode's frame is, and a film
+ * already pinned keeps its pin. With episodes off (the default), all are as before.
  */
 
 const db = useTestDatabase();
@@ -76,5 +76,40 @@ describe('anthology channel isolation', () => {
     const episode = await new EpisodeService({ db, projects, videoCeilingUsd: 15 }).pitch('say-what', 'owner');
     await db.project.update({ where: { id: episode.frameProjectId }, data: { channelGuideId: null } });
     expect(await pinProjectGuide(db, episode.frameProjectId, refuse)).toEqual({ id: ch.sayWhat.guideId, version: 1 });
+  });
+
+  it('refuses, when asked, to adopt an anthology guide into a single film; a frame adopts it, and a film already on the newest is left as it is', async () => {
+    const ch = await channels();
+    const projects = new ProjectService({ db });
+    const refuse = { refuseAnthologyFilm: true };
+    const adoptions = (projectId: string) => db.projectEvent.count({ where: { projectId, type: CHANNEL_GUIDE_EVENTS.ADOPTED } });
+
+    // A film put in the channel before pinning (it reads the newest version): adopting would fix it as an anthology.
+    const unpinned = await projects.createProject(tulipInput, 'owner');
+    await db.project.update({ where: { id: unpinned.id }, data: { channelId: ch.sayWhat.channelId } });
+    await expect(adoptLatestGuide(db, unpinned.id, 'owner', refuse)).rejects.toMatchObject({ httpStatus: 409, message: anthologyFilmRefusal('Say What?', unpinned.slug, 1) });
+    expect(await db.project.findUniqueOrThrow({ where: { id: unpinned.id } })).toMatchObject({ channelGuideId: null, format: null });
+    expect(await adoptions(unpinned.id)).toBe(0);
+
+    // A film pinned to v1 before episodes were on: it stays on v1, but it is not moved on to v2 as an anthology.
+    const pinned = await projects.createProject({ ...tulipInput, title: 'Tulip Mania Again' }, 'owner');
+    expect(await setProjectChannel(db, pinned.id, 'say-what')).toEqual({ id: ch.sayWhat.guideId, version: 1 });
+    expect(await adoptLatestGuide(db, pinned.id, 'owner', refuse)).toMatchObject({ changed: false });
+    const v2 = (await addGuideRule(db, 'say-what', { area: 'visual', text: 'Every cold open starts on a close-up.' }, 'test')).guide;
+    expect(v2.version).toBe(2);
+    await expect(adoptLatestGuide(db, pinned.id, 'owner', refuse)).rejects.toMatchObject({ httpStatus: 409, message: anthologyFilmRefusal('Say What?', pinned.slug, 2) });
+    expect(await db.project.findUniqueOrThrow({ where: { id: pinned.id } })).toMatchObject({ channelGuideId: ch.sayWhat.guideId, format: 'ANTHOLOGY' });
+    expect(await adoptions(pinned.id)).toBe(0);
+
+    // An episode's frame adopts it; so does a film in a single-film channel; not asked (episodes off), as before.
+    const episode = await new EpisodeService({ db, projects, videoCeilingUsd: 15 }).pitch('say-what', 'owner');
+    await db.project.update({ where: { id: episode.frameProjectId }, data: { channelGuideId: ch.sayWhat.guideId } });
+    expect(await adoptLatestGuide(db, episode.frameProjectId, 'owner', refuse)).toMatchObject({ guide: { version: 2 }, changed: true });
+    const film = await projects.createProject({ ...tulipInput, title: 'The Mississippi Bubble' }, 'owner');
+    await setProjectChannel(db, film.id, 'history-economics', refuse);
+    await addGuideRule(db, 'history-economics', { area: 'visual', text: 'Every crowd has a dog in it.' }, 'test');
+    expect(await adoptLatestGuide(db, film.id, 'owner', refuse)).toMatchObject({ guide: { version: 2 }, changed: true });
+    expect(await adoptLatestGuide(db, pinned.id, 'owner')).toMatchObject({ previous: { version: 1 }, guide: { version: 2 }, changed: true });
+    expect(await adoptions(pinned.id)).toBe(1);
   });
 });

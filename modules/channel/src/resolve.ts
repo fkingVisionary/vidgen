@@ -209,14 +209,17 @@ export interface AdoptedGuide {
  * must be readable and have it, so a newer version with another default
  * format never changes what the project is. The move is a project event
  * naming who made it. The work already made keeps the version it records;
- * what is made from now on reads the new one.
+ * what is made from now on reads the new one. With `refuseAnthologyFilm`, as
+ * pinProjectGuide: a single film the move would pin in the anthology format
+ * is refused (409), and nothing changes; a film already pinned to the newest
+ * version is left as it is.
  */
-export async function adoptLatestGuide(db: Db, projectId: string, actor: string): Promise<AdoptedGuide> {
+export async function adoptLatestGuide(db: Db, projectId: string, actor: string, opts: PinOptions = {}): Promise<AdoptedGuide> {
   return inTx(db, async (tx) => {
     // The project's row lock: a binding or another adoption of the same project waits for this one.
     const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM projects WHERE id = ${projectId}::uuid FOR UPDATE`;
     if (!locked.length) throw notFound('Project', projectId);
-    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, format: true, targetMinutesExplicit: true, channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
+    const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, kind: true, format: true, targetMinutesExplicit: true, channelGuideId: true, channel: { select: { id: true, slug: true, name: true } } } });
     if (!project.channel) throw new ChannelConfigError(`Project ${project.slug} is in no channel: it has no guide to adopt`);
     const newest = await newestGuide(tx, project.channel.id);
     if (!newest) throw new ChannelConfigError(`Channel ${project.channel.slug} has no style guide`);
@@ -228,6 +231,7 @@ export async function adoptLatestGuide(db: Db, projectId: string, actor: string)
     // The format the project is made in now: its own, else the default of the version it reads.
     const format = project.format ?? formatOf(guideContent(current).profile, null).key;
     const adopted = formatFor(guideContent(newest).profile, format, `Project ${project.slug} cannot adopt ${project.channel.name}'s guide v${newest.version}`);
+    if (opts.refuseAnthologyFilm && project.kind === 'FILM' && adopted.key === 'ANTHOLOGY') throw new ChannelConfigError(anthologyFilmRefusal(project.channel.name, project.slug, newest.version));
     await tx.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format, ...followedTarget(project, adopted) } });
     await tx.projectEvent.create({
       data: {
