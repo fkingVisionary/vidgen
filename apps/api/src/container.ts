@@ -144,6 +144,19 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
   return { done, current: () => result };
 }
 
+/**
+ * What the job runner calls once a job has settled. A settled job is where a project at L1 moves on: the autopilot
+ * looks at it then. Not at a held project (an archived film, or a film of a channel that is paused or archived): the
+ * job that was running finished and its result is kept, and nothing follows on its own, the Judge's advice on a
+ * finished render included.
+ */
+export const nudgeAfterJob =
+  (db: Database, autopilot: Pick<Autopilot, 'advance'>) =>
+  async (job: { projectId: string; type: string; status: string }): Promise<void> => {
+    if (await projectHold(db, job.projectId, 'JUDGE')) return;
+    await autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`);
+  };
+
 export function createContainer(
   env: Env,
   logger: Logger,
@@ -221,13 +234,7 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    // A settled job is where a project at L1 moves on: the autopilot looks at it then. Not at a held project (an
-    // archived film, or a film of a channel that is paused or archived): the job that was running finished and its
-    // result is kept, and nothing follows on its own, the Judge's advice on a finished render included.
-    onJobSettled: async (job) => {
-      if (await projectHold(db, job.projectId, 'JUDGE')) return;
-      await autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`);
-    },
+    onJobSettled: nudgeAfterJob(db, autopilot),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);
