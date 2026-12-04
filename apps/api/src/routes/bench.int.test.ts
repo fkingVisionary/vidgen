@@ -310,6 +310,27 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect((await settled(stuck.app, next.json<{ runId: string }>().runId)).status).toBe('DONE');
   });
 
+  it('refuses a run while a production render is running (409), and starts one once it is not', async () => {
+    const { app, runner } = await start();
+    const project = await db.project.create({ data: { slug: 'a-render', title: 'A render', topic: 'A topic' } });
+    const job = await db.job.create({ data: { projectId: project.id, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 0, lockedAt: new Date(), lockedBy: 'worker-1' } });
+    const refused = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({ error: 'RENDER_RUNNING', message: expect.stringContaining(`A production render is running (job ${job.id})`) });
+    expect(runner.calls).toHaveLength(0);
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, runs: [] });
+
+    // A render whose worker died (no heartbeat within the lock timeout) is not running; nor is a finished one.
+    await db.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 60 * 60_000) } });
+    const started = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } });
+    expect(started.statusCode).toBe(202);
+    expect((await settled(app, started.json<{ runId: string }>().runId)).status).toBe('DONE');
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', lockedAt: null } });
+    const after = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } });
+    expect(after.statusCode).toBe(202);
+    expect((await settled(app, after.json<{ runId: string }>().runId)).status).toBe('DONE');
+  });
+
   it('is behind the dashboard auth like every /api route', async () => {
     const { app, runner } = await start({ DASHBOARD_PASSWORD: PASSWORD });
     expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).statusCode).toBe(401);

@@ -16,8 +16,9 @@ import { sendRanged } from '../media.ts';
  * run inside the API process, where the providers are, triggered over the
  * authenticated API with a hard cap, its outputs read back through the same
  * API. It uses the container's providers and the ANIMATION_RENDER settings
- * (ANIMATION_QA_MODEL, ANIMATION_LOOK_THRESHOLD, ANIMATION_RENDER_CONCURRENCY,
- * the render's browser and frame size).
+ * (ANIMATION_QA_MODEL, ANIMATION_LOOK_THRESHOLD, the render's browser and
+ * frame size), but renders with two browser tabs, and never while a
+ * production render is running (409): it does not compete with one.
  *
  *   POST /api/animation/look-bench                  { profile, maxCostUsd?, fresh? } → 202 { runId, … }
  *   GET  /api/animation/look-bench                  the recent runs
@@ -42,6 +43,8 @@ export const LOOK_BENCH_MAX_COST_USD = 5;
 export const LOOK_BENCH_DEFAULT_COST_USD = 1;
 /** How long a server that is stopping waits for the run it interrupts to write its record. */
 const STOP_WAIT_MS = 15_000;
+/** The bench renders with this many browser tabs (not ANIMATION_RENDER_CONCURRENCY): it leaves the machine to production. */
+const LOOK_BENCH_RENDER_TABS = 2;
 /** How long a stopped run has to stop before it is abandoned (recorded INTERRUPTED, the bench free again). */
 const ABANDON_AFTER_MS = 60_000;
 /** Why a run was stopped: its INTERRUPTED record's error. */
@@ -146,7 +149,7 @@ const benchRunner =
       height: DEFAULT_ANIMATION_RENDER_CONFIG.height,
       threshold: c.env.ANIMATION_LOOK_THRESHOLD,
       ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}),
-      ...(c.env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: c.env.ANIMATION_RENDER_CONCURRENCY } : {}),
+      concurrency: LOOK_BENCH_RENDER_TABS,
       mockAiHint: '',
     });
 
@@ -323,7 +326,14 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     await Promise.race([run.done, new Promise((res) => setTimeout(res, STOP_WAIT_MS).unref())]);
   });
 
-  /** Start a run: 202 at once, the run in the background (409 while one is running). */
+  /** A production render running now (its worker heart-beating within the lock timeout), if any. */
+  const productionRender = () =>
+    c.db.job.findFirst({
+      where: { type: 'ANIMATION_RENDER', status: 'RUNNING', OR: [{ lockedAt: null }, { lockedAt: { gte: new Date(Date.now() - c.env.JOB_LOCK_TIMEOUT_MS) } }] },
+      select: { id: true },
+    });
+
+  /** Start a run: 202 at once, the run in the background (409 while one is running, or while a production render is). */
   app.post('/api/animation/look-bench', async (req, reply) => {
     const body = StartBody.parse(req.body ?? {});
     if (active) throw new ConflictError(`A look bench run is already running (${active.runId}): one at a time`);
@@ -332,6 +342,18 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     // Taken before anything is awaited: a second request at the same moment gets the 409.
     const run: ActiveRun = { runId, controller, stopped: null, timer: null, done: null };
     active = run;
+    // The bench never competes with a production render for the machine: it waits until none is running.
+    let render: { id: string } | null;
+    try {
+      render = await productionRender();
+    } catch (err) {
+      active = null;
+      throw err;
+    }
+    if (render) {
+      active = null;
+      throw new DomainError(`A production render is running (job ${render.id}): the look bench does not compete with it; start it again once the render is done`, 409, 'RENDER_RUNNING');
+    }
     const mock = { image: c.providers.image.info.mock, ai: c.providers.ai.info.mock, storage: storage.info.mock };
     const record: LookBenchRecord = {
       runId,
