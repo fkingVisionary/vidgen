@@ -9,6 +9,7 @@ import {
   type RenderCaptions,
   type RenderScene,
   type RenderStylePack,
+  type AnimationRenderVariant,
   type RenderTemplate,
   type ScenePurpose,
 } from '@docengine/core';
@@ -22,6 +23,12 @@ import type { ShotInput, StageWord } from './types.ts';
  * from the pinned assembly's words (bold by default; none when switched off),
  * the narration as the audio the timeline is cut to, in the channel's render
  * style (the cut-out cartoon style by default). The spec is the edit manifest.
+ *
+ * An anthology episode's story is the member variant (§6.5 of the anthology
+ * design): no title card (its first shot fades in from black over
+ * TRANSITION_MS and the narration starts with it), the last shot fading out
+ * as a film's does, and no burned-in captions (the episode's captions are
+ * sidecar files). A film's spec is unchanged.
  */
 
 export const TITLE_CARD_MS = 3000;
@@ -100,6 +107,9 @@ export function renderLookOf(guide: Pick<ChannelStyleGuideContent, 'profile' | '
   return { style, captions: guide.profile.visual.burnInCaptions === false ? null : own ? guide.captionStyle.preset : 'bold' };
 }
 
+/** The variant a project's render is built as: an anthology episode's story is a member segment (§6.5); anything else a film. */
+export const renderVariantOf = (projectKind: string): AnimationRenderVariant => (projectKind === 'EPISODE_STORY' ? 'EPISODE_MEMBER' : 'FILM');
+
 export function assembleSpec(a: {
   scenes: readonly SpecScene[];
   shots: readonly Pick<ShotInput, 'key' | 'sectionKey' | 'beatFunctions' | 'spec'>[];
@@ -107,33 +117,43 @@ export function assembleSpec(a: {
   title: { text: string; subtitle: string | null };
   width: number;
   height: number;
+  /** The title card's length (default TITLE_CARD_MS); 0: no title scene, and the first shot fades in from black instead of cutting in. */
   titleMs?: number;
   /** The channel's render style (default: the cut-out cartoon style). */
   style?: RenderStylePack;
   /** The burned-in captions' style (default: bold); null: no burned-in captions. */
   captions?: SpecCaptions;
+  /** FILM (default) or EPISODE_MEMBER: a member has no title card and no burned-in captions, whatever `titleMs` and `captions` say. */
+  variant?: AnimationRenderVariant;
 }): AssembledSpec {
   if (!a.scenes.length) throw new Error('A render needs at least one scene');
-  const titleMs = a.titleMs ?? TITLE_CARD_MS;
+  const member = a.variant === 'EPISODE_MEMBER';
+  const titleMs = member ? 0 : (a.titleMs ?? TITLE_CARD_MS);
+  const captions = member ? null : a.captions;
   const origin = a.scenes[0]!.startMs;
   const offsetMs = titleMs - origin;
   const lastWordEnd = a.words.length ? Math.max(...a.words.map((w) => w.endMs)) + offsetMs : 0;
-  const scenes: RenderScene[] = [
-    {
-      id: 'title',
-      shotKey: null,
-      startMs: 0,
-      endMs: titleMs,
-      transitionIn: 'fade',
-      transitionOut: 'cut',
-      template: 'motion',
-      params: { kind: 'title', text: a.title.text.slice(0, 160), ...(a.title.subtitle ? { subtitle: a.title.subtitle.slice(0, 160) } : {}) },
-    } as RenderScene,
-  ];
+  const scenes: RenderScene[] =
+    titleMs > 0
+      ? [
+          {
+            id: 'title',
+            shotKey: null,
+            startMs: 0,
+            endMs: titleMs,
+            transitionIn: 'fade',
+            transitionOut: 'cut',
+            template: 'motion',
+            params: { kind: 'title', text: a.title.text.slice(0, 160), ...(a.title.subtitle ? { subtitle: a.title.subtitle.slice(0, 160) } : {}) },
+          } as RenderScene,
+        ]
+      : [];
   a.scenes.forEach((s, i) => {
     const last = i === a.scenes.length - 1;
     const endMs = last ? Math.max(s.endMs + offsetMs, lastWordEnd) : s.endMs + offsetMs;
-    scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn: 'cut', transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
+    // Without a title card the first shot fades in from black (over the spec's transitionMs).
+    const transitionIn = i === 0 && titleMs === 0 ? 'fade' : 'cut';
+    scenes.push({ id: s.id, shotKey: s.shotKey, startMs: s.startMs + offsetMs, endMs, transitionIn, transitionOut: last ? 'fade' : 'cut', template: s.template, params: s.params } as RenderScene);
   });
   const durationMs = scenes[scenes.length - 1]!.endMs;
   const words: RenderCaptionWord[] = a.words
@@ -149,7 +169,7 @@ export function assembleSpec(a: {
     transitionMs: TRANSITION_MS,
     style: a.style ?? CARTOON_RENDER_STYLE,
     scenes,
-    ...(a.captions === null ? {} : { captions: { words, style: a.captions ?? 'bold' } }),
+    ...(captions === null ? {} : { captions: { words, style: captions ?? 'bold' } }),
     audio: { narration: NARRATION_FILE },
   });
   const shotOf = new Map(a.shots.map((s) => [s.key, s]));

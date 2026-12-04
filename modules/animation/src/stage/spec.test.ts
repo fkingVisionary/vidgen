@@ -1,7 +1,7 @@
 import { CARTOON_RENDER_STYLE, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
-import { assembleSpec, renderLookOf, type SpecScene } from './spec.ts';
+import { assembleSpec, renderLookOf, renderVariantOf, TITLE_CARD_MS, TRANSITION_MS, type SpecScene } from './spec.ts';
 import type { StageWord } from './types.ts';
 
 /** The render spec's look: the channel's render style and caption preset, captions its profile can leave out of the picture. */
@@ -64,5 +64,61 @@ describe('the render look of a guide version', () => {
     expect(off.spec.scenes).toEqual(on.spec.scenes);
     expect(off.timelineWords).toEqual(on.timelineWords);
     expect(assembleSpec({ ...base, captions: null }).spec.captions).toBeUndefined();
+  });
+});
+
+/** An anthology episode's story is rendered as a member segment (§6.5): no title card, a first-shot fade, no captions. */
+describe('the episode-member variant', () => {
+  const two: SpecScene[] = [
+    { id: 'SH001', shotKey: 'SH001', startMs: 1000, endMs: 2600, template: 'motion', params: { kind: 'kinetic', text: 'Say what?' } },
+    { id: 'SH002', shotKey: 'SH002', startMs: 2600, endMs: 4200, template: 'motion', params: { kind: 'kinetic', text: 'Really.' } },
+  ];
+  const member = (extra: Partial<Parameters<typeof assembleSpec>[0]> = {}) => assembleSpec({ ...base, scenes: two, ...renderLookOf(sayWhat), ...extra, variant: 'EPISODE_MEMBER' });
+
+  it('is chosen for an episode story only', () => {
+    expect(renderVariantOf('EPISODE_STORY')).toBe('EPISODE_MEMBER');
+    expect(renderVariantOf('FILM')).toBe('FILM');
+    expect(renderVariantOf('EPISODE_FRAME')).toBe('FILM');
+  });
+
+  it('has no title scene: its first shot starts at 0 and fades in from black, its last fades out', () => {
+    const { spec } = member();
+    expect(spec.scenes.map((x) => x.id)).toEqual(['SH001', 'SH002']);
+    expect(spec.scenes.some((x) => x.template === 'motion' && (x.params as { kind?: string }).kind === 'title')).toBe(false);
+    expect(spec.scenes[0]).toMatchObject({ startMs: 0, endMs: 1600, transitionIn: 'fade', transitionOut: 'cut' });
+    expect(spec.scenes[1]).toMatchObject({ startMs: 1600, endMs: 3200, transitionIn: 'cut', transitionOut: 'fade' });
+    expect(spec.transitionMs).toBe(TRANSITION_MS);
+    expect(spec.durationMs).toBe(3200);
+    // The film's first shot cuts in after its title card.
+    const film = assembleSpec({ ...base, scenes: two, ...renderLookOf(sayWhat) }).spec;
+    expect(film.scenes[0]).toMatchObject({ id: 'title', startMs: 0, endMs: TITLE_CARD_MS, transitionIn: 'fade' });
+    expect(film.scenes[1]).toMatchObject({ id: 'SH001', startMs: TITLE_CARD_MS, transitionIn: 'cut' });
+  });
+
+  it('burns no captions into the picture, whatever the channel profile says (the episode has sidecar captions)', () => {
+    expect(renderLookOf(sayWhat).captions).toBe('subtitle');
+    expect(member().spec.captions).toBeUndefined();
+    expect(member({ captions: 'bold' }).spec.captions).toBeUndefined();
+    // The words still give the mixer its speech gaps, on the member's clock.
+    expect(member().timelineWords).toEqual([
+      { startMs: 0, endMs: 400 },
+      { startMs: 400, endMs: 900 },
+    ]);
+  });
+
+  it("reports the offset of the narration's clock in the video, whatever titleMs says", () => {
+    expect(member().offsetMs).toBe(-1000);
+    expect(member({ titleMs: 5000 }).offsetMs).toBe(-1000);
+    const fromZero = assembleSpec({ ...base, scenes: two.map((x) => ({ ...x, startMs: x.startMs - 1000, endMs: x.endMs - 1000 })), words: words.map((w) => ({ ...w, startMs: w.startMs - 1000, endMs: w.endMs - 1000 })), variant: 'EPISODE_MEMBER' });
+    expect(fromZero.offsetMs).toBe(0);
+    expect(fromZero.spec.scenes[0]).toMatchObject({ startMs: 0, transitionIn: 'fade' });
+  });
+
+  it('leaves a film spec byte-identical: FILM is the default, and the title card is the same', () => {
+    const film = assembleSpec({ ...base, scenes: two });
+    expect(JSON.stringify(assembleSpec({ ...base, scenes: two, variant: 'FILM' }))).toBe(JSON.stringify(film));
+    expect(film.offsetMs).toBe(TITLE_CARD_MS - 1000);
+    expect(film.spec.captions?.style).toBe('bold');
+    expect(film.cueScenes[0]).toMatchObject({ id: 'title', purpose: 'title' });
   });
 });

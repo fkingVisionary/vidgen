@@ -54,7 +54,7 @@ import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutp
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { NARRATION_FILE, assembleSpec, renderLookOf, type SpecScene } from './spec.ts';
+import { NARRATION_FILE, assembleSpec, renderLookOf, renderVariantOf, type SpecScene } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 
 /**
@@ -439,6 +439,8 @@ class RenderRun {
         castReview,
         look,
         guide: { id: inputs.guide.guideId, version: inputs.guide.version },
+        // A member segment says where its narration starts (the Director's segment row and the episode's captions read it).
+        ...(renderVariantOf(ctx.project.kind) === 'EPISODE_MEMBER' ? { variant: 'EPISODE_MEMBER' as const, narrationOffsetMs: assembled.offsetMs } : {}),
       };
       await ctx.db.$transaction(async (tx) => {
         await tx.animationRender.update({
@@ -589,13 +591,15 @@ class RenderRun {
       height: cfg.height,
       titleMs: cfg.titleMs,
       ...look,
+      // An anthology episode's story is a member segment (§6.5): no title card, no burned-in captions.
+      variant: renderVariantOf(ctx.project.kind),
     });
     for (const r of reports) {
       const sc = assembled.spec.scenes.find((y) => y.id === r.id)!;
       r.startMs = sc.startMs;
       r.endMs = sc.endMs;
     }
-    reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
+    if (assembled.spec.scenes[0]!.id === 'title') reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
     return { planned: [...planned], assembled, stills, reports, fallbacks };
   }
 
