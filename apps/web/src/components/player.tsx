@@ -13,8 +13,8 @@ export interface VideoCaptions {
  * The dashboard's video player for a finished video, on a phone as on a desk. The file comes from the same-origin
  * media route, which streams byte ranges: the player fetches the header first (preload="metadata"), starts after the
  * first bytes and seeks by asking for the bytes at the new time, so a long master is never downloaded whole before
- * it plays (iOS Safari plays nothing from a server without ranges). playsInline keeps an iPhone from going full
- * screen on play. The caption track, when there is one, is on from the start.
+ * it plays (some phone browsers play nothing from a server without ranges). playsInline keeps a phone from going
+ * full screen on play. The caption track, when there is one, is on from the start.
  */
 export function VideoPlayer({ src, captions, ...rest }: { src: string; captions?: VideoCaptions | null } & Omit<ComponentProps<'video'>, 'src' | 'controls' | 'playsInline' | 'preload' | 'children'>) {
   return (

@@ -22,17 +22,24 @@ export const mediaUrl = (assetId: string) => `/api/media/${assetId}`;
  */
 export type RangeAsk = { kind: 'whole' } | { kind: 'range'; start: number; end: number } | { kind: 'unsatisfiable' };
 
-const RANGE_SET = /^bytes\s*=\s*((?:\d*\s*-\s*\d*)(?:\s*,\s*\d*\s*-\s*\d*)*)$/i;
-const RANGE_SPEC = /^(\d*)\s*-\s*(\d*)$/;
+/** A Range header longer than this is ignored (answered whole): no player sends one, and parsing stays cheap. */
+export const RANGE_HEADER_MAX = 1024;
+const RANGE_UNIT = /^bytes[ \t]*=/i;
+// Digits and blanks are disjoint and the dash is fixed, so this cannot backtrack.
+const RANGE_SPEC = /^(\d*)[ \t]*-[ \t]*(\d*)$/;
 
 export function parseRange(header: string | undefined, size: number): RangeAsk {
-  if (header === undefined) return { kind: 'whole' };
-  const set = RANGE_SET.exec(header.trim());
-  if (!set) return { kind: 'whole' };
-  const specs = set[1]!.split(',').map((s) => RANGE_SPEC.exec(s.trim())!);
-  // "bytes=-" (neither end) is no range spec at all.
-  if (specs.some((m) => !m[1] && !m[2])) return { kind: 'whole' };
-  for (const [, first, last] of specs) {
+  if (header === undefined || header.length > RANGE_HEADER_MAX) return { kind: 'whole' };
+  const unit = RANGE_UNIT.exec(header.trim());
+  if (!unit) return { kind: 'whole' };
+  // The set is split on its commas and each spec matched alone (no pattern runs over the whole set). Empty list
+  // elements ("0-1,,2-3", a trailing comma) are ignored, as RFC 9110 §5.6.1 asks.
+  const parts = header.trim().slice(unit[0].length).split(',').map((p) => p.trim()).filter((p) => p !== '');
+  const specs = parts.map((p) => RANGE_SPEC.exec(p));
+  // No spec, one that is not a range spec, or "bytes=-" (neither end): not a byte-range set at all.
+  if (specs.length === 0 || specs.some((m) => !m || (!m[1] && !m[2]))) return { kind: 'whole' };
+  for (const m of specs) {
+    const [, first, last] = m!;
     // Positions beyond the safe integers cannot be satisfied by any object stored here (and would lose precision).
     const a = first ? Number(first) : null;
     const b = last ? Number(last) : null;
@@ -87,6 +94,10 @@ export async function sendStored(
   mimeType: string,
   o: MediaOptions & { missing: (err: unknown) => Error },
 ) {
+  // A client that hangs up before the bytes flow stops the work: the ranged read is aborted, or never sent.
+  const gone = new AbortController();
+  const onClose = () => { if (!reply.raw.writableFinished) gone.abort(); };
+  reply.raw.once('close', onClose);
   let size: number;
   try {
     const head = await storage.head(key);
@@ -95,17 +106,25 @@ export async function sendStored(
   } catch (err) {
     throw o.missing(err);
   }
+  if (gone.signal.aborted) return reply;
   const ask = parseRange(req.headers.range, size);
-  if (ask.kind === 'unsatisfiable') return mediaHeaders(reply, mimeType, o).code(416).header('content-range', `bytes */${size}`).send();
+  if (ask.kind === 'unsatisfiable') return mediaHeaders(reply, mimeType, o).code(416).header('content-range', `bytes */${size}`).header('content-length', '0').send();
   const [start, end] = ask.kind === 'range' ? [ask.start, ask.end] : [0, size - 1];
   // An empty object has no byte to read; a HEAD reads none.
   let body: Readable | undefined;
   if (req.method !== 'HEAD' && size > 0) {
     try {
-      ({ body } = await storage.getRange(key, start, end));
+      ({ body } = await storage.getRange(key, start, end, { signal: gone.signal }));
     } catch (err) {
+      if (gone.signal.aborted) return reply;
       throw o.missing(err);
     }
+    if (gone.signal.aborted) {
+      body.destroy();
+      return reply;
+    }
+    // Fastify logs nothing for a stream that fails mid-body (request logging is off): say so here.
+    body.on('error', (err) => { if (!gone.signal.aborted) req.log.warn({ err, key, start, end }, 'a stored media read failed mid-stream'); });
   }
   mediaHeaders(reply, mimeType, o).header('content-length', String(end - start + 1));
   if (ask.kind === 'range') reply.code(206).header('content-range', `bytes ${start}-${end}/${size}`);
