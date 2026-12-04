@@ -84,6 +84,12 @@ export function commissionRubric(profile: Pick<CommissioningProfile, 'criteria' 
 /** The hard failure every rights failure is recorded as (the sixth of Say What?'s list, whatever a profile lists). */
 export const RIGHTS_HARD_FAILURE = 'Rights or policy issues cannot be resolved';
 
+/**
+ * Whether a profile's hard failure is the rights failure. A profile lists its hard failures as plain text (no key or
+ * flag: CommissioningProfile.hardFailures), so it is known by its words: a profile that words it otherwise has it read
+ * as any other hard failure the Judge flags (still REJECTED, resolvable as the Judge says). The rights screen's own
+ * failures never depend on this (rightsHardFailures): only a flag the Judge raises from the list with a clear screen.
+ */
 const sameFailure = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
