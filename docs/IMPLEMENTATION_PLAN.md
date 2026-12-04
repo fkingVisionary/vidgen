@@ -1,7 +1,7 @@
 # Implementation plan: Say What? on the platform
 
-Last updated: 2026-12-04 (Stages 2A and 2B merged at `ad93ccd`; Stage 3 merged at `2a7ba31` and seeded on
-Railway; Stage 4's A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way). First written after the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-04, at `3c5adba` (Stage 4's A1 to A4, A4b, A5a, A6 and B1 to B6, LOOK2 and dashboard
+S1 to S4 merged; A5b1, LOOK3 and PRES-1 building). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -77,23 +77,22 @@ The exceptions:
 - **#3:** interpretations are not yet enforced as attributed (KI-75).
 - **#7:** the COMMISSION gate moves to Stage 4 (work packages A1 and A3). The
   scorer, bands and hard failures are done.
-  - A3 built the gate (branch `saywhat/4-a3-commission`): the Judge scores a
+  - A3 built the gate (merged): the Judge scores a
     researched story on its episode's commissioning and fills the rights
     screen, with no verdict; code decides with integer floors, fatal levels
     and hard failures (`decideCommission`), and writes REJECT only there.
-    The Autopilot (A6) and the Director (A5) act on it.
-  - A6 built the Autopilot's side (branch `saywhat/4-a6-autopilot`): it acts
+    The Autopilot (A6) and the Director (A5b) act on it.
+  - A6 built the Autopilot's side (merged at `4c8c910`): it acts
     on the commission record's outcome, never its band or the model's words;
     ACCEPTED approves the story's research as the Judge, MORE_RESEARCH is the
     one further round (the decision's brief joins the project's editorial
     brief), RESERVE and REJECTED archive the project once.
 - **#8:** research is still not a budget-checked step (KI-61).
   - A3 made RESEARCH a budget-checked `PaidStep` with an estimate
-    (`researchEstimateUsd`) for A6's COMMISSION send-back; nothing calls it
-    yet, and the estimate is unmeasured (KI-102).
+    (`researchEstimateUsd`). The estimate is unmeasured (KI-102).
   - A6 calls it: a COMMISSION send-back's further research round is checked
     against the story's cap in its episode (plus its grants) before anything
-    is changed.
+    is changed. A film's research is still not checked (KI-61).
 
 Done beyond the plan:
 - KI-01 and KI-02: fact issues are carried across versions, and an
@@ -166,8 +165,9 @@ Built as planned, with these notes:
   (`modules/judge/src/packaging-say-what.test.ts`). No Packager change.
 - The voice (SW-011): Say What?'s own voice profile family, version 1, bound
   through `Channel.voiceProfileFamilyId`; History & Economics' voice and the
-  library default are unchanged. The look: the illustrated-documentary visual
-  profile, named in the profile (KI-54).
+  library default are unchanged. The look: at guide v1, the
+  illustrated-documentary visual profile, named in the profile (KI-54);
+  since LOOK2, the cut-out cartoon as guide v2 (SW-021).
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
@@ -178,7 +178,7 @@ Built as planned, with these notes:
 | 5 | **DONE in Stage 4 B3 (merged `36a6a6c`).** A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. Built: the rig (nods, antenna sway, breathing, face swaps with a cross-fade, the mouth track, pose dissolves), the presenter and clip templates, the lower third and the logo sting, with golden-still tests. The talking mouths it uses are approved (SW-014, 2026-12-03): skeptical closes to a short flat line; at rest every face is its canonical file, tested at 1080p; the mouth talks with restraint and follows the narration's word and character timings when it has them (`packages/render/src/mouth.ts`). | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (IN PROGRESS: A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way)
+## Stage 4: the anthology (IN PROGRESS: A1 to A4, A4b, A5a, A6 and B1 to B6 merged; A5b1 building; A5b2, A5b3, A7 and J planned)
 
 The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
 (v2, revised after an adversarial critique; its Appendix A answers each
@@ -186,39 +186,72 @@ point). It is built as the work packages in its §12.1: A1–A7 (the control
 plane: schema, the frame path, commissioning, pitch, the EpisodeDirector, the
 Autopilot, the API) and B1–B6 (the media plane: FFmpeg, streamed storage, the
 presenter rig, the episode script, assembly and QA, packaging), then the
-end-to-end test J. A1–A4 and B1–B4 can run alongside Stage 2B; A5, A6 and B5
-wait for Stage 2B and the Stage 3 seed.
+end-to-end test J. Everything stays behind `EPISODES_ENABLED` (default
+false; off on production), and single films are unchanged.
 
-B5 (built on `saywhat/4-b5-episode-media`, awaiting merge) is the media
-side of items 7–10: the member variant, the connective segments
-(`EPISODE_FRAME_RENDER`), the assembly with chapters and SRT/VTT files
-(`EPISODE_ASSEMBLE`) and the final QA job (`EPISODE_QA`), in
-`modules/episode-media`. Uploading the captions, Gate 2's reject, the
-Director's orchestration and the container wiring are A's and B6's.
+Where each package stands:
+
+| Package | Status | What it is |
+|---|---|---|
+| A1, A2, A3, A4 | DONE | Schema and contracts; the frame project path; the commissioning core; the themed pitch, the guard and Gate 1 |
+| A4b | DONE (`2704fd4`) | The guard hardened (SW-018), the owner's brief on a pitch (SW-017), stories put first at Gate 1 (SW-023) |
+| A5a | DONE (`26fc79e`) | The Director's foundations: running order, runtime rules, episode budget, cost report |
+| A5b1 | IN PROGRESS | The EpisodeDirector's skeleton: its lease and sweep, one job per step, commissioning by rank under the budget, the decision ledger, replacements, holds and resume; it drives an episode from Gate 1 to ORDERING |
+| A5b2 | PLANNED | Ordering, narrating, producing: the running order and its judgement, the runtime checkpoints, the narration release, the story and frame lanes, the frame render |
+| A5b3 | PLANNED | Assembling, QA, awaiting Gate 2: cuts, QA re-runs, packaging, the final verdict, Gate 2's reject path, the cost report frozen at publication |
+| A6 | DONE (`4c8c910`) | The Autopilot's episode rules |
+| A7 | PLANNED | The episode routes, inbox cards (Gate 1, Gate 2, pronunciations) and the container wiring |
+| B1, B2, B3, B4 | DONE | FFmpeg primitives, streamed storage, the presenter rig, the episode script writer |
+| B5 | DONE (`fcca74d`) | Episode media: the member variant, the connective segments, assembly, QA |
+| B6 | DONE (`7df8f45`) | Episode packaging and publishing behind Gate 2 |
+| J | PLANNED | The end-to-end test, on mock providers |
+| The pilot | PLANNED, after J | Three stories under "fixes that backfired" (SW-017): the Hanoi rat bounty (1902), Diocletian's price edict (301 AD), the Kipper- und Wipperzeit (1620s) |
 
 The design changes three items below: captions are sidecar SRT/VTT files only
 (nothing burned in, no caption upload for now, #9); the final Judge reads the
 connective script and per-story summaries rather than every transcript (#12);
 and the story renders inside an episode are a member variant with no title
-card and no captions (#7).
+card and no captions (#7). SW-021 changes #6: Say What?'s look is the
+cut-out cartoon, not lit, illustrated cut-outs (see *Say What?'s look*,
+below).
 
 A4 builds #2's themed pitch and resurfacing guard (`modules/judge/src/episodes/`):
 the `EPISODE_PITCH` job, the theme guard, Gate 1's service methods (`pitch`,
-`ensurePitched`, `decide` with strikes) and channel isolation, all behind
-`EPISODES_ENABLED`. Single-film ideas keep their title check (KI-77).
-B6 (built on `saywhat/4-b6-packaging`, to merge) covers #10 and #11 for
-episodes: `Packager.packageEpisode` (chapters from the cut, a transition
-folded into the next story; the package with a proposed date) and
-`Publisher.approveEpisode` with the streamed upload of the master. Stage 5
-#5's chunked, resumable upload is still to do (KI-110): until then an
-interrupted episode upload, or one that gets no video id after the whole
-master was sent, is failed for the owner, never resumed or sent twice by
-itself, and the cut is approved again only with the owner's word that the
-channel holds no copy (`checkedNoCopy`). Asking the platform for that
-instead of the owner belongs to the same item. `withdrawEpisodePublication`
-is the service check the Gate 2 rejection (A5) calls. A column for what
-Gate 2 approved (KI-113) and the same handling for a film's upload
-(KI-114) belong to the same stage.
+`ensurePitched`, `decide` with strikes) and channel isolation. Single-film
+ideas keep their title check (KI-77). A4b hardened the guard: an owner's
+strike is the owner's to lift, and only a new, dated source about the story
+lifts a rejection (KI-140 to KI-149 are its limits). The owner's brief
+(10–2000 characters) names stories to consider first and changes no rule.
+At Gate 1 the owner may name the stories to tell first
+(`EpisodeDecisionInput.first`).
+
+A5a builds the Director's pure rules (design §5, §11.2) in
+`modules/judge/src/episodes/`: `running-order.ts` (opener, closer, pairs kept
+apart, eras spread; the reading of a Judge's proposed order), `runtime.ts`
+(the estimated and measured checks, TIGHTEN, DROP, ESCALATE, the runtime
+floor), `budget.ts` (the committed-cost budget, grants, REOPEN, the $6 frame
+reserve) and `costs.ts` (the cost report, frozen once an episode is
+published). The Autopilot reads its grants and runtime floor from them; the
+Director (A5b) is their main caller.
+
+B5 is the media side of items 7–10: the member variant, the connective
+segments (`EPISODE_FRAME_RENDER`), the assembly with chapters and SRT/VTT
+files (`EPISODE_ASSEMBLE`) and the final QA job (`EPISODE_QA`), in
+`modules/episode-media`. Uploading the captions, Gate 2's reject, the
+Director's orchestration and the container wiring are A5b's and A7's.
+
+B6 covers #10 and #11 for episodes: `Packager.packageEpisode` (chapters
+from the cut, a transition folded into the next story; the package with a
+proposed date) and `Publisher.approveEpisode` with the streamed upload of
+the master (SW-022). Stage 5 #5's chunked, resumable upload is still to do
+(KI-110): until then an interrupted episode upload, or one that gets no
+video id after the whole master was sent, is failed for the owner, never
+resumed or sent twice by itself, and the cut is approved again only with
+the owner's word that the channel holds no copy (`checkedNoCopy`). Asking
+the platform for that instead of the owner belongs to the same item.
+`withdrawEpisodePublication` is the service check the Gate 2 rejection
+(A5b3) calls. A column for what Gate 2 approved (KI-113) and the same
+handling for a film's upload (KI-114) belong to the same stage.
 
 A6 builds the Autopilot's episode rules (`modules/judge/src/autopilot.ts`,
 design §6.4): the project lease, `gateOf` and `APPROVAL_GATE_OF`, the
@@ -228,8 +261,10 @@ story segment, escalation codes and the stronger escalation dedupe; the
 pronunciation pass (`modules/judge/src/pronunciation.ts`, §6.6); and the
 story-script lint and prompt paragraph (`modules/script/src/rules.ts`,
 `prompts.ts`, §6.3). A single film's actions are frozen in
-`apps/api/src/__snapshots__/autopilot-film/`. Its fix round (after the
-review) is in; KI-120 is fixed. Open: KI-121 to KI-129.
+`apps/api/src/__snapshots__/autopilot-film/`. KI-120 is fixed. Open: KI-121
+to KI-129. After the merge, `3c5adba` fixed a race: a rewind between the
+Autopilot's look and its start raised a false "could not start"; the
+Autopilot now reads the status again and escalates nothing if it moved.
 
 The gap mapping:
 
@@ -247,6 +282,58 @@ The gap mapping:
 | 10 | Chapters per story, from segment offsets | `anthology-segment-assembly` (chapters) | `modules/judge/src/packaging.ts:106-118`; `modules/animation/src/stage/job.ts:429` |
 | 11 | A publishing package with a scheduling proposal | `publishing-metadata-and-scheduling-proposals` | `modules/judge/src/publisher.ts:25-32`; `apps/web/src/components/publish.tsx:10-28`; `schema.prisma:2886-2915` |
 | 12 | Long-form Judge: one judgement per section, merged in code, instead of truncated digests; a digest that has to be cut escalates | `long-form-judge-digests`, `judge-digest-truncation-long-form` | `modules/judge/src/artifacts.ts:36,60-63,80,123,136-147,162`, `verdict.ts:170-205` |
+
+## Say What?'s look (IN PROGRESS: LOOK2 done; LOOK3 building)
+
+The owner chose the jovial cut-out cartoon of the old channel's test render
+(SW-021), after the first live look test failed on a realistic look.
+
+| Package | Status | What it is |
+|---|---|---|
+| LOOK2 | DONE (`8a25860`) | The cartoon look as Say What?'s guide v2, with its two anchors used for style only (a set is asked for as its own place and checked for it); poses, pops and the insert card; never a blank frame; lone objects that land at their size |
+| LOOK3 | IN PROGRESS | The faults of the cartoon look's second live bench run (7, 8, 6, 5 and 5 against a bar of 6): chunky limbs, crops at the frame's edge, the night and dusk tints, a floating drum, a thought bubble with no thinker, and small drawing defects (such as two pupils in one eye) caught and painted again automatically (SW-025) |
+| Third bench run | PLANNED, after LOOK3 | Live, on production's look bench, inside its cost cap |
+
+## The narrator on screen (IN PROGRESS: PRES-1 building)
+
+The owner wants the presenter on screen most of the time (SW-024). Full-frame
+presenter segments stay as they are; in story scenes he becomes a small
+cut-out narrator in a corner, talking with the narration and reacting with
+the approved faces. It is code and approved vectors only, with no paid call.
+It stays off until a channel's profile turns it on, so other channels do not
+change. The defaults for the design's nine questions are SW-027. Today he is
+on screen 0% of a single film and about 8% of an anthology episode.
+
+Order: PRES-1, then PRES-2 and PRES-4 side by side, PRES-3 (after LOOK3),
+PRES-5, and PRES-6 last.
+
+| Package | Status | What it is |
+|---|---|---|
+| PRES-1 | IN PROGRESS | Core contracts: the profile's narrator setting, the narrator spec, his corner and coverage, the report fields. Nothing draws him yet |
+| PRES-2 | PLANNED | The renderer: the narrator overlay and caption insets |
+| PRES-3 | PLANNED, after LOOK3 | The animation planner: his windows on screen, step-asides, reactions, the stage kept clear of his corner |
+| PRES-4 | PLANNED | The Judge: rubrics and pre-checks that know he is there |
+| PRES-5 | PLANNED | Episode media: the cold open with the corner narrator, QA of his coverage (behind `EPISODES_ENABLED`) |
+| PRES-6 | PLANNED, last | The switch-on: Say What?'s profile and a new guide version; unpublished Say What? stories rendered again (CPU only) |
+
+## The studio dashboard (IN PROGRESS: wave 1 done)
+
+The design is [design/STUDIO_DASHBOARD_AND_CHANNELS.md](design/STUDIO_DASHBOARD_AND_CHANNELS.md)
+(SW-019); its §9 lists the work packages.
+
+| Package | Status | What it is |
+|---|---|---|
+| S1 | DONE (`991c427`) | Say What?'s brand on the channel page |
+| S2 | DONE (`eda1ecf`) | Channel lifecycle: pause, archive, fold into, bring back; archive a film |
+| S3 | DONE (`49a0eec`) | The progress model and its three routes |
+| S4 | DONE (`47538f2`) | The phone shell: five tabs, the Making board, the step strip (KI-95 closed) |
+| S5 | PLANNED | Needs-you: the queue and the activity feed |
+| S6 | PLANNED | The story bank and the pitch form with the owner's brief; lift a strike |
+| S7 | PLANNED | The episode page (shares files with A7) |
+| S8 | PLANNED | Gate 2 and the Published view |
+| S9 | PLANNED | Stops and holds: studio stop, production hold, cancel |
+| S10 | PLANNED | Money: spend by channel and day, limits, grants |
+| S11 to S13 | PLANNED | Media a phone can play; the fold as a recorded flow (it was done by hand on production, SW-026); the channel-isolation test (Stage 6) |
 
 ## Stage 5: reliability (PLANNED)
 
@@ -282,9 +369,10 @@ channel or in pinned productions.
 | Input | Blocks | Notes |
 |---|---|---|
 | ~~The approved ElevenLabs voice~~ | — | **Supplied 2026-12-03:** Jarnathan (`c6SfcYrb2t09NHXiT80T`). The Stage 3 seed binds it through Say What?'s own voice profile family (SW-011) |
-| The episode budget | Any live episode; the per-video cap ($15) is below one story's estimate | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD) |
+| ~~The episode budget~~ | — | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD). **Ceilings raised 2026-12-04** with the owner's approval: `STUDIO_MAX_VIDEO_COST_USD` 16 (Say What?'s $16 story cap now applies) and `ANIMATION_MAX_COST_USD` 5 on production; `VOICE_MAX_CHARACTERS` unchanged at 12000 |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
-| The YouTube OAuth client | Publishing | The consent screen must be in production; redirect URI `<dashboard>/api/oauth/youtube/callback`; the YouTube channel must be verified to upload videos longer than 15 minutes |
+| The YouTube OAuth client | Publishing | The owner will add `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` as Railway variables later, with the redirect URI `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`. The consent screen must be in production |
+| YouTube channel verification | Uploads longer than 15 minutes, which a full Say What? episode is | The owner will verify the channel later. Nothing is published without the owner at Gate 2 |
 | ~~Visual approval of the mascot master~~ | — | **Approved 2026-12-03** with every listed approximation (SW-013) |
 
 ## Audit gaps not yet placed (outside M1's critical path)
