@@ -203,13 +203,14 @@ describe('the resurfacing guard', () => {
 
     it("the story's best-known pages, which a search for it always returns, do not bring it back (the reviewer's four cases)", () => {
       // A story rejected in 2025 on two sources; what a search for it shows today, as a search gives it: no dates.
+      const excerpt = 'The Tunguska event of 1908 flattened the forest for miles around.';
       const decided = new Date('2025-11-01T00:00:00Z');
       const britannica = { url: 'https://www.britannica.com/event/Tunguska-event', title: 'Tunguska event | Britannica' };
       const nasa = { url: 'https://www.nasa.gov/tunguska-revisited', title: 'The Tunguska Impact Revisited' };
       const find: SearchHit[] = [
         { url: 'https://en.wikipedia.org/wiki/Tunguska_event', title: 'Tunguska event - Wikipedia' },
         britannica,
-        { url: 'https://www.smithsonianmag.com/science-nature/what-blew-up-over-tunguska', title: 'What Blew Up Over Tunguska? | Smithsonian' },
+        { url: 'https://www.smithsonianmag.com/science-nature/what-blew-up-over-tunguska', title: 'What Blew Up Over Tunguska? | Smithsonian', snippet: excerpt },
       ];
       const tunguska = (l: Partial<LedgerEntry>) => [prior({ storyKey: 'tunguska-event-1908', texts: ['The Sky That Burned', 'Tunguska event, 1908'], ledger: ledger({ id: 'ledger-t', resolvable: true, createdAt: decided, ...l }) })];
       const unsourced = tunguska({});
@@ -255,7 +256,12 @@ describe('the resurfacing guard', () => {
       expect(confirmNewEvidence(more, [{ url: 'https://news.example.org/seismic', title: 'Tunguska event: the seismic records', publishedDate: '2026-06-30' }])).toMatchObject({ drop: null, admittedOver: [{ priorDecisionId: 'ledger-t' }] });
       // The rejection's own page under another address, or reworded, is no citation at all.
       expect(pitched('See https://britannica.com/event/Tunguska-event/', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-t)' }, verify: [] });
-      expect(pitched('The paper "NASA revisits the Tunguska impact"', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE' }, verify: [] });
+      expect(pitched('The paper "The Tunguska impact, revisited by NASA"', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE' }, verify: [] });
+      // Reworded past what the two titles share beyond the story's name (one word, "impact"), it is a citation: one
+      // the rejection's own page, re-dated, does not show, and a search that finds nothing else leaves dropped.
+      const reworded = pitched('The paper "NASA revisits the Tunguska impact"', sourced);
+      expect(reworded.verify).toMatchObject([{ titles: ['NASA revisits the Tunguska impact'] }]);
+      expect(confirmNewEvidence(reworded, [{ ...nasa, snippet: excerpt, publishedDate: '2026-06-30' }]).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced: the new evidence it names could not be found (ledger ledger-t)' });
     });
 
     it("a source of the story's own research is not new: cited, it names nothing; shown by a search under another name, it is one the channel has", () => {
@@ -350,10 +356,19 @@ describe('the resurfacing guard', () => {
         // A page about the story, by its title, its excerpt or its address, shows the same citation as new.
         const about: SearchHit[] = [
           { url: 'https://example.org/a', title: 'New study of the Philadelphia Experiment', publishedDate: after },
-          { url: 'https://example.org/b', title: 'New study released', snippet: 'Navy logs on the so-called invisible destroyer.', publishedDate: after },
+          { url: 'https://example.org/b', title: 'New study released', snippet: 'Navy logs on the so-called invisible ship.', publishedDate: after },
           { url: 'https://example.org/philadelphia-experiment/new-study', title: 'New study', publishedDate: after },
         ];
         for (const page of about) expect(confirmNewEvidence(v, [coffee, page]), page.url).toMatchObject({ drop: null, admittedOver: [{ source: 'new study', found: { url: page.url, publishedDate: after } }] });
+        // One of the story's words is not the story: "ship" or "experiment" alone is on a page about anything.
+        for (const page of [
+          { url: 'https://example.org/c', title: 'New study released', snippet: 'Navy logs on the so-called invisible destroyer.', publishedDate: after },
+          { url: 'https://example.org/d', title: 'New study: a ship of the line', publishedDate: after },
+          { url: 'https://example.org/experiment/new-study', title: 'New study', publishedDate: after },
+        ]) {
+          expect(citationIn(v.verify[0]!, [page]), page.url).toEqual({ status: 'UNRELATED', source: 'new study', url: page.url });
+          expect(confirmNewEvidence(v, [page]).drop, page.url).toMatchObject({ reason: expect.stringContaining('says nothing of the story') });
+        }
       });
 
       it("a source of the story's research is the same source at another address, its title with a site's name after it (M2)", () => {
@@ -372,6 +387,17 @@ describe('the resurfacing guard', () => {
           const copy = { url, title, snippet, publishedDate: after };
           expect(citationIn(v.verify[0]!, [copy]), url).toEqual({ status: 'KNOWN', source: url, url });
           expect(confirmNewEvidence(v, [copy]), url).toMatchObject({ drop: known, admittedOver: [] });
+        }
+        // A stored source whose title holds one of the story's words ("ship"), and a stored encyclopedia page mirrored
+        // on a host that is on no list: each the same page by what its title says beyond the story's name.
+        const more = told({ evidence: { sourceIds: [], sources: [{ url: 'https://www.navy-records.org/logbook/', title: 'The Ship Logbook of 1943' }] }, dossierSources: [...dossier, { url: 'https://en.wikipedia.org/wiki/Philadelphia_Experiment', title: 'Philadelphia Experiment - Wikipedia' }] });
+        for (const [url, title] of [
+          ['https://records.example.org/navy/logbook-1943', 'The Ship Logbook of 1943 | Navy Records'],
+          ['https://www.wikizero.org/wiki/en/Philadelphia_Experiment', 'Philadelphia Experiment - Wikipedia'],
+        ] as const) {
+          const v = pitched(`See ${url}`, more);
+          expect(citationIn(v.verify[0]!, [{ url, title, publishedDate: '2026-11-20' }]), url).toEqual({ status: 'KNOWN', source: url, url });
+          expect(confirmNewEvidence(v, [{ url, title, publishedDate: '2026-11-20' }]), url).toMatchObject({ drop: known, admittedOver: [] });
         }
         // A page with another title at a new address is not one of them, and a result with no title is known by none.
         for (const title of ['Deck log of the Eldridge released', '']) {
@@ -427,6 +453,107 @@ describe('the resurfacing guard', () => {
         // Found by the address it was cited at.
         const v = pitched('See https://archive.example.org/wiki/Philadelphia_Experiment_(log).');
         expect(confirmNewEvidence(v, [{ url: 'https://archive.example.org/wiki/Philadelphia_Experiment_(log)', title: 'The log', publishedDate: after }]).drop).toBeNull();
+      });
+    });
+
+    describe('what the re-check of that review found', () => {
+      const after = '2026-09-30';
+      /** A story rejected on 2026-06-01 (ledger-r), pitched again under its name and a title, with what its research holds. */
+      const story = (storyKey: string, title: string, subjectKey: string, dossierSources: { url: string; title: string }[] = []) => {
+        const stories = [prior({ storyKey, texts: [title, subjectKey], ledger: { ...rejected, evidence: { sourceIds: [], sources: [] }, dossierSources } })];
+        return (newEvidence: string) => guard(stories, candidate({ subjectKey, title, newEvidence }))[0]!;
+      };
+      // What research on a story holds, as it always does: pages titled with the story's name.
+      const research = [
+        { url: 'https://www.history.navy.mil/research/library/online-reading-room/title-list-alphabetically/p/philadelphia-experiment.html', title: 'Philadelphia Experiment' },
+        { url: 'https://www.livescience.com/philadelphia-experiment', title: 'The Philadelphia Experiment: fact or fiction? | Live Science' },
+        { url: 'https://archive.org/details/philadelphiaexperiment', title: 'The Philadelphia Experiment: Project Invisibility' },
+      ];
+      const ship = (dossier: { url: string; title: string }[]) => story('philadelphia-experiment-1943', 'The Invisible Ship', 'Philadelphia Experiment, 1943', dossier);
+      const fresh = 'https://www.navytimes.com/news/2026/09/14/navy-releases-eldridge-deck-logs/';
+      const known = 'resurfaced: the source it names is one the channel already has on the story (ledger ledger-r)';
+
+      it("a new article that names the story is not the stored page that is titled with the story's name", () => {
+        const article = { url: fresh, title: 'Navy releases Philadelphia Experiment deck logs', snippet: 'The Navy on Monday released the deck logs of USS Eldridge.', publishedDate: '2026-09-14' };
+        const found = { url: fresh, publishedDate: '2026-09-14' };
+        // Cited by its address, the research holding three pages that name the story (A1) or the one titled as it is named (A7).
+        for (const [label, dossier, page] of [
+          ['A1', research, article],
+          ['A7', [research[0]!], { url: fresh, title: article.title, publishedDate: '2026-09-14' }],
+        ] as const) {
+          const v = ship([...dossier])(`See ${fresh}`);
+          expect(v.verify, label).toMatchObject([{ urls: [fresh] }]);
+          expect(citationIn(v.verify[0]!, [page]), label).toMatchObject({ status: 'NEW', url: fresh });
+          expect(confirmNewEvidence(v, [page]), label).toMatchObject({ drop: null, admittedOver: [{ over: 'NEW_EVIDENCE', priorDecisionId: 'ledger-r', source: fresh, found }] });
+        }
+        // Its title does not name the story, its excerpt does (A2): admitted as before.
+        const a2 = { url: fresh, title: 'Navy releases Eldridge deck logs', snippet: 'Long tied to the Philadelphia Experiment legend, the destroyer escort ...', publishedDate: '2026-09-14' };
+        expect(confirmNewEvidence(ship(research)(`See ${fresh}`), [a2])).toMatchObject({ drop: null, admittedOver: [{ source: fresh, found }] });
+        // Cited by its title (A4): a citation, searched for, and admitted on the page that carries it.
+        const a4 = ship(research)('See "Navy releases Philadelphia Experiment deck logs" (Navy Times, September 2026).');
+        expect(a4.verify).toMatchObject([{ urls: [], titles: ['Navy releases Philadelphia Experiment deck logs'] }]);
+        expect(confirmNewEvidence(a4, [{ ...article, snippet: 'x' }])).toMatchObject({ drop: null, admittedOver: [{ source: 'Navy releases Philadelphia Experiment deck logs', found }] });
+        // Another title that names the story and says something of its own, against the same research.
+        const nyos = story('lake-nyos-disaster-1986', 'The Lake That Killed', 'Lake Nyos disaster, 1986', [
+          { url: 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster', title: 'Lake Nyos disaster - Wikipedia' },
+          { url: 'https://www.britannica.com/event/Lake-Nyos-disaster', title: 'Lake Nyos disaster | Britannica' },
+          { url: 'https://www.bbc.co.uk/news/lake-nyos-30', title: 'The Lake Nyos Disaster, 30 years on' },
+        ]);
+        const soil = { url: 'https://www.nature-news.example.org/2026/nyos-soil', title: 'New soil samples reopen the Lake Nyos disaster inquiry', publishedDate: after };
+        expect(confirmNewEvidence(nyos(`See ${soil.url}`), [soil])).toMatchObject({ drop: null, admittedOver: [{ source: soil.url }] });
+        expect(nyos('The paper "New soil samples reopen the Lake Nyos disaster inquiry"').verify).toHaveLength(1);
+      });
+
+      it("the research's own pages are still the channel's, at another address or cited by title, by what they say beyond the story's name", () => {
+        // Shown at another address, re-dated since the decision, with a site's name after the title or without the story's.
+        for (const [url, title] of [
+          ['https://m.livescience.com/philadelphia-experiment', 'The Philadelphia Experiment: fact or fiction?'],
+          ['https://www.livescience.com/amp/philadelphia-experiment', 'Fact or fiction? The Philadelphia Experiment | Live Science'],
+          ['https://web.archive.org/web/2026/https://archive.org/details/philadelphiaexperiment', 'The Philadelphia Experiment: Project Invisibility : Free Download : Internet Archive'],
+        ] as const) {
+          const v = ship(research)(`See ${url}`);
+          expect(citationIn(v.verify[0]!, [{ url, title, publishedDate: after }]), url).toEqual({ status: 'KNOWN', source: url, url });
+          expect(confirmNewEvidence(v, [{ url, title, publishedDate: after }]).drop, url).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: known });
+        }
+        // Cited by its title, as titled or reworded: no citation, and nothing is searched for.
+        for (const text of ['The book "The Philadelphia Experiment: Project Invisibility"', 'See "Project Invisibility: the Philadelphia Experiment, revised edition"', 'Read "Fact or fiction: the Philadelphia Experiment"']) {
+          expect(ship(research)(text), text).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-r)' }, verify: [] });
+        }
+        // A stored title that is only the story's name identifies no page: one shared word beyond it is not the page either.
+        const fiction = { url: 'https://www.newsite.example.org/2026/eldridge', title: 'Philadelphia Experiment sailor breaks his silence', publishedDate: after };
+        expect(confirmNewEvidence(ship(research)(`See ${fiction.url}`), [fiction]).drop).toBeNull();
+      });
+
+      it("a page that shares one common word with the story's name is not about the story: two of its words, or its one", () => {
+        const unrelated = (v: GuardVerdict, page: SearchHit) => {
+          expect(citationIn(v.verify[0]!, [page]), page.url).toMatchObject({ status: 'UNRELATED', url: page.url });
+          const confirmed = confirmNewEvidence(v, [page]);
+          expect(confirmed.drop, page.url).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced: the page a search shows for the source it names says nothing of the story, so it is no evidence for it (ledger ledger-r)' });
+          expect(confirmed.admittedOver, page.url).toEqual([]);
+        };
+        // "new study" for the Great Molasses Flood: a page that shares "great", and one whose address holds "wave" (a word of the pitch's own title).
+        const flood = story('great-molasses-flood-1919', 'The Molasses Wave', 'Great Molasses Flood, 1919');
+        const study = flood('A "new study" came out.');
+        expect(study.verify).toMatchObject([{ titles: ['new study'], storyWords: ['molasse', 'wave', 'great', 'flood'] }]);
+        unrelated(study, { url: 'https://example.org/coffee', title: 'A great new study finds coffee is good for you', publishedDate: after });
+        unrelated(study, { url: 'https://example.org/heat-wave/coffee', title: 'New study finds coffee is good for you', publishedDate: after });
+        // "official report" for the Lake Nyos disaster: the report on another disaster, and a cited page on another lake.
+        const nyos = story('lake-nyos-disaster-1986', 'The Lake That Killed', 'Lake Nyos disaster, 1986');
+        unrelated(nyos('See the "official report".'), { url: 'https://example.org/rail', title: 'Official report on the Santiago rail disaster', publishedDate: after });
+        unrelated(nyos('See https://example.org/lake-tahoe-clarity-2026'), { url: 'https://example.org/lake-tahoe-clarity-2026', title: 'Clarity report 2026', publishedDate: after });
+        // The honest pages still show the same citations: two of the story's words, in the title, the excerpt or the address.
+        for (const page of [
+          { url: 'https://example.org/a', title: 'New study of the Great Molasses Flood', publishedDate: after },
+          { url: 'https://example.org/b', title: 'A new study, a century on', snippet: 'What the molasses flood of 1919 did to Boston.', publishedDate: after },
+          { url: 'https://example.org/boston/molasses-flood/new-study', title: 'New study', publishedDate: after },
+        ]) expect(confirmNewEvidence(study, [page]), page.url).toMatchObject({ drop: null, admittedOver: [{ source: 'new study', found: { url: page.url } }] });
+        expect(confirmNewEvidence(nyos('See the "official report".'), [{ url: 'https://example.org/nyos', title: 'Lake Nyos: the official report, reissued', publishedDate: after }]).drop).toBeNull();
+        // A story whose name is one word is shown by that word (or one of its title's): there is no second to ask for.
+        const darvaza = story('darvaza', 'The Door to Hell', 'Darvaza');
+        const survey = darvaza('See the "crater survey".');
+        expect(survey.verify).toMatchObject([{ storyKey: 'darvaza', storyWords: ['door', 'hell', 'darvaza'] }]);
+        expect(confirmNewEvidence(survey, [{ url: 'https://example.org/s', title: 'Darvaza: the crater survey', publishedDate: after }]).drop).toBeNull();
+        unrelated(survey, { url: 'https://example.org/t', title: 'Crater survey of the Moon', publishedDate: after });
       });
     });
 

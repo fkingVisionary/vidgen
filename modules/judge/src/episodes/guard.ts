@@ -311,7 +311,7 @@ export interface EvidenceCheck {
   titles: string[];
   /**
    * The content words of the story's name and titles (storyWordsOf): a search result shows a source for the story only
-   * when its title, its address or its excerpt carries one of them.
+   * when its title, its address or its excerpt carries two of them (one, where the story's name is a single word).
    */
   storyWords: string[];
   /**
@@ -398,10 +398,25 @@ export function storyWordsOf(names: readonly string[]): string[] {
   return [...new Set(names.flatMap((n) => [...ideaWords(n)]))].filter((w) => !isDateWord(w));
 }
 
-/** Whether a title (normalised) is one of the known titles, as titled or reworded: equal, one inside the other, or repeats(). */
-function titleKnown(title: string, known: readonly string[]): boolean {
-  if (!title) return false;
-  return known.some((k) => k === title || k.includes(title) || title.includes(k)) || repeats(title, known) !== null;
+/**
+ * Whether a title is one of the known titles, as titled, with a site's name after it, or reworded. The two are
+ * compared by what each says beyond the story's own words (`storyWords`), because every page about the story names
+ * it: a new article that names the story is not the stored page that is titled with the story's name. A title that
+ * says nothing beyond the story's name identifies no page (its address decides). Known when one remainder holds every
+ * word of the other, or they share two words or more and repeats() finds one in the other.
+ */
+function titleKnown(title: string, known: readonly string[], storyWords: readonly string[]): boolean {
+  const story = new Set(storyWords);
+  const beyond = (t: string) => [...ideaWords(t)].filter((w) => !story.has(w));
+  const said = beyond(title);
+  if (!said.length) return false;
+  return known.some((k) => {
+    const stored = beyond(k);
+    if (!stored.length) return false;
+    const [short, long] = stored.length <= said.length ? [stored, new Set(said)] : [said, new Set(stored)];
+    const held = short.filter((w) => long.has(w)).length;
+    return held === short.length || (held >= 2 && repeats(said.join(' '), [stored.join(' ')]) !== null);
+  });
 }
 
 /** What a pitch's new evidence names that the channel does not have on the story (§3.4): sources only. A date names no source. */
@@ -459,7 +474,7 @@ export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEnt
     const own = [...ideaWords(m[1]!)].filter((w) => !ownWords.has(w) && !isDateWord(w));
     if (own.length < 2) continue;
     // One of the known sources, as it was titled or reworded ("Tunguska Impact Revisited, NASA").
-    if (titleKnown(normalizedTitle(m[1]!), known.titles)) continue;
+    if (titleKnown(m[1]!, known.titles, [...ownWords])) continue;
     if (!out.titles.includes(m[1]!.trim())) out.titles.push(m[1]!.trim());
   }
   return out;
@@ -603,26 +618,32 @@ function urlWords(url: string): string {
   }
 }
 
-/** Whether a search result is about the story: its title, its address or its excerpt carries one of the story's words. */
-function aboutStory(r: SearchHit, storyWords: readonly string[]): boolean {
+/**
+ * Whether a search result is about the story: its title, its address or its excerpt carries two of the story's words,
+ * or one where the story's name (its key) is a single word. One shared word of a longer name is a common word as often
+ * as not ("great", "disaster", "wave"): a page on another disaster is not about this one.
+ */
+function aboutStory(r: SearchHit, check: Pick<EvidenceCheck, 'storyKey' | 'storyWords'>): boolean {
   const carried = ideaWords(`${r.title} ${r.snippet ?? ''} ${urlWords(r.url)}`);
-  return storyWords.some((w) => carried.has(w));
+  const needed = storyWordsOf([check.storyKey]).length >= 2 ? 2 : 1;
+  return check.storyWords.filter((w) => carried.has(w)).length >= needed;
 }
 
 /**
  * What the search results show of a check's cited sources (§3.4), at `now` (the job's clock). A source lifts a
  * rejection only when a result shows it (a URL by its canonical form, a title by its words) and that result
- * - is none of the known sources: not by its URL, and not by its title compared the way a cited title is (as titled,
- *   with a site's name after it, or reworded: the same page at another address is the same source);
+ * - is none of the known sources: not by its URL, and not by its title compared the way a cited title is (titleKnown:
+ *   as titled, with a site's name after it, or reworded, the story's own words aside: the same page at another
+ *   address is the same source, and a new page that names the story is not);
  * - is no living reference page (LIVING_REFERENCE_HOSTS);
- * - is about the story: a page that shares a date or two common words with the citation, and nothing with the story,
- *   is no source for it;
+ * - is about the story (two of its words, or one where its name is one word): a page that shares a date or two
+ *   common words with the citation, and one common word or nothing with the story, is no source for it;
  * - carries a date of publication after the decision, on the calendar and not after `now`. A result with no such
  *   date, or one on or before the decision, shows nothing new: the story's best-known pages, which a search for the
  *   story always returns, are as old as the story.
  * The first NEW result wins (a cited URL before a cited title); else what the first result that shows a citation says.
  */
-export function citationIn(check: Pick<EvidenceCheck, 'urls' | 'titles' | 'decidedAt' | 'known' | 'storyWords'>, results: readonly SearchHit[], now: Date): Citation {
+export function citationIn(check: Pick<EvidenceCheck, 'storyKey' | 'urls' | 'titles' | 'decidedAt' | 'known' | 'storyWords'>, results: readonly SearchHit[], now: Date): Citation {
   const knownUrls = new Set(check.known.urls);
   const cited: { source: string; shows: (r: SearchHit) => boolean }[] = [
     ...check.urls.map((u) => ({ source: u, shows: (r: SearchHit) => urlKey(r.url) === urlKey(u) })),
@@ -633,9 +654,9 @@ export function citationIn(check: Pick<EvidenceCheck, 'urls' | 'titles' | 'decid
     for (const r of results) {
       if (!c.shows(r)) continue;
       const at = publishedAt(r.publishedDate);
-      if (knownUrls.has(urlKey(r.url)) || titleKnown(normalizedTitle(r.title), check.known.titles)) other ??= { status: 'KNOWN', source: c.source, url: r.url };
+      if (knownUrls.has(urlKey(r.url)) || titleKnown(r.title, check.known.titles, check.storyWords)) other ??= { status: 'KNOWN', source: c.source, url: r.url };
       else if (isLivingReference(r.url)) other ??= { status: 'REFERENCE', source: c.source, url: r.url };
-      else if (!aboutStory(r, check.storyWords)) other ??= { status: 'UNRELATED', source: c.source, url: r.url };
+      else if (!aboutStory(r, check)) other ??= { status: 'UNRELATED', source: c.source, url: r.url };
       else if (at === null) other ??= { status: 'UNDATED', source: c.source, url: r.url };
       else if (at.getTime() > now.getTime()) other ??= { status: 'FUTURE', source: c.source, url: r.url, publishedAt: at };
       else if (at.getTime() <= check.decidedAt.getTime()) other ??= { status: 'OLD', source: c.source, url: r.url, publishedAt: at };

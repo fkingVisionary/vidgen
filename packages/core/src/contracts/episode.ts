@@ -142,27 +142,31 @@ export function scaledEpisodeCapUsd(episodeCapUsd: number | null | undefined, fo
 
 /** Every character that ends a line, as a brief may carry them: CRLF, CR, VT, FF, NEL (U+0085), LS (U+2028), PS (U+2029). */
 const LINE_TERMINATORS = /\r\n|[\r\u000b\u000c\u0085\u2028\u2029]/g;
-/** A control character that ends no line (LF is kept: every line terminator has become one by then). */
-const OTHER_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+/** A control character that ends no line (LF is kept: every line terminator has become one by then, and a tab a space). */
+const OTHER_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+/** Half of a surrogate pair on its own: text that is not well formed, which the store cannot hold. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 /** A character a reader sees: not a space or a separator, not a control or a format character (a zero-width space). */
 const VISIBLE = /[^\p{Z}\p{C}]/u;
 
 /**
  * The owner's brief on a pitch, in the owner's words: the stories to consider first. The pitch writer reads it as
  * data, each of its lines marked as the owner's: it changes which stories are pitched, never a rule they are held to.
- * As stored: every line terminator is a line feed (so no line of it can reach the writer unmarked), it is trimmed,
- * and it is 10 to 2000 characters long. Refused: any other control character (a NUL cannot be stored at all) and a
- * brief with nothing a reader can see.
+ * As stored: every line terminator is a line feed (so no line of it can reach the writer unmarked), a tab is a space
+ * (pasted text holds them), it is trimmed, and it is 10 to 2000 characters long. Refused: any other control character
+ * and text that is not well formed (a NUL or a lone surrogate cannot be stored at all), and a brief with nothing a
+ * reader can see.
  */
 const PitchBrief = z
   .string()
-  .overwrite((brief) => brief.replace(LINE_TERMINATORS, '\n'))
+  .overwrite((brief) => brief.replace(LINE_TERMINATORS, '\n').replace(/\t/g, ' '))
   .trim()
   .min(10)
   .max(2000)
   .superRefine((brief, ctx) => {
     const control = OTHER_CONTROL.exec(brief);
     if (control) ctx.addIssue({ code: 'custom', message: `a brief is plain text: it holds a control character (U+${control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})` });
+    if (LONE_SURROGATE.test(brief)) ctx.addIssue({ code: 'custom', message: 'a brief is plain text: it holds half of a character (a lone surrogate)' });
     if (!VISIBLE.test(brief)) ctx.addIssue({ code: 'custom', message: 'a brief names stories: this one has no visible character' });
   });
 

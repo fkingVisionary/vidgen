@@ -150,12 +150,14 @@ describe('EpisodeService.pitch', () => {
     await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
     const before = { episodes: await db.episode.count(), projects: await db.project.count() };
     for (const bad of ['Too short', '   ', 'x'.repeat(2001), 42 as unknown as string]) await expect(s.pitch('say-what', 'owner', { brief: bad })).rejects.toThrow();
-    // A brief the store cannot hold (a NUL) or nobody can see is refused by the contract, as a validation error the
-    // routes answer with 400: never an error from the database.
-    for (const bad of [`Pitch the rat${String.fromCharCode(0)} bounty of 1902 first`, String.fromCharCode(0x200b).repeat(10)]) await expect(s.pitch('say-what', 'owner', { brief: bad })).rejects.toBeInstanceOf(ZodError);
+    // A brief the store cannot hold (a NUL, half of a surrogate pair) or nobody can see is refused by the contract, as a
+    // validation error the routes answer with 400: never an error from the database.
+    for (const bad of [`Pitch the rat${String.fromCharCode(0)} bounty of 1902 first`, `Pitch the rat ${String.fromCharCode(0xd800)} bounty of 1902 first`, String.fromCharCode(0x200b).repeat(10)]) {
+      await expect(s.pitch('say-what', 'owner', { brief: bad }), JSON.stringify(bad)).rejects.toBeInstanceOf(ZodError);
+    }
     expect({ episodes: await db.episode.count(), projects: await db.project.count() }).toEqual(before);
-    // Lines ended any other way are stored as lines.
-    const lined = await s.pitch('say-what', 'owner', { brief: `Pitch the rat bounty of 1902.${String.fromCharCode(0x2028)}Then the price edict.\rAnd the coin clippers.` });
+    // Lines ended any other way are stored as lines, and a tab as a space.
+    const lined = await s.pitch('say-what', 'owner', { brief: `Pitch the rat bounty of 1902.${String.fromCharCode(0x2028)}Then the\tprice edict.\rAnd the coin clippers.` });
     expect(lined.brief).toBe('Pitch the rat bounty of 1902.\nThen the price edict.\nAnd the coin clippers.');
     expect(((await db.episode.findUniqueOrThrow({ where: { id: lined.id } })).settings as { brief?: unknown }).brief).toBe(lined.brief);
     await db.episode.update({ where: { id: lined.id }, data: { status: 'CANCELLED' } });
