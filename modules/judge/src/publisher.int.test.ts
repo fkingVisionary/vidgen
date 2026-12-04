@@ -220,15 +220,27 @@ async function writeFrame(frame: EpisodeFrameFixture, ai: MockAIProvider) {
 }
 
 /** The assembled cut (READY, its master stored) with its FINAL judgement; the episode awaits Gate 2. */
-async function readyCut(s: Studio, o: { episodeId: string; frameProjectId: string; master: Uint8Array; version?: number; chapters?: unknown[]; judged?: 'row' | 'field' | false }) {
+async function readyCut(s: Studio, o: { episodeId: string; frameProjectId: string; master: Uint8Array; version?: number; orderVersion?: number; chapters?: unknown[]; judged?: 'row' | 'field' | false }) {
   const asset = await storedAsset(s, { projectId: o.frameProjectId, kind: 'RENDER', bytes: o.master, mimeType: 'video/mp4', durationMs: EPISODE_MS });
-  const cut = await db.episodeCut.create({ data: { episodeId: o.episodeId, version: o.version ?? 1, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, assetId: asset.id, chapters: json(o.chapters ?? []), durationMs: EPISODE_MS } });
+  const cut = await db.episodeCut.create({ data: { episodeId: o.episodeId, version: o.version ?? 1, orderVersion: o.orderVersion ?? 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, assetId: asset.id, chapters: json(o.chapters ?? []), durationMs: EPISODE_MS } });
   if (o.judged !== false) {
     const judgement = await db.judgement.create({ data: { projectId: o.frameProjectId, gate: 'EPISODE_FINAL', artifactKind: 'episode_cut', artifactId: cut.id, verdict: 'PASS', summary: 'The episode keeps its promises (test).', rubricVersion: 'test', rubric: {}, autonomyLevel: 'L1' } });
     if (o.judged === 'field') await db.episodeCut.update({ where: { id: cut.id }, data: { finalJudgementId: judgement.id } });
   }
   await db.episode.update({ where: { id: o.episodeId }, data: { status: 'AWAITING_APPROVAL' } });
   return cut;
+}
+
+/** A new running order of the episode: the given stories of order 1 (by their keys there), in this order, between the same connective parts. */
+async function reorder(frame: EpisodeFrameFixture, orderVersion: number, stories: readonly string[]) {
+  const first = await db.episodeSegment.findMany({ where: { episodeId: frame.episodeId, orderVersion: 1 } });
+  const from = (key: string) => first.find((x) => x.segmentKey === key)!;
+  const order = ['COLD_OPEN', 'INTRO', ...stories.flatMap((key, i) => (i === 0 ? [{ key: 'S1', from: key }] : [`T${i}`, { key: `S${i + 1}`, from: key }])), 'CONCLUSION'].map((x) => (typeof x === 'string' ? { key: x, from: x } : x));
+  for (const [position, x] of order.entries()) {
+    const seg = from(x.from);
+    await db.episodeSegment.create({ data: { episodeId: frame.episodeId, orderVersion, position, role: seg.role, segmentKey: x.key, storyProjectId: seg.storyProjectId, candidateId: seg.candidateId, plannedSec: json(seg.plannedSec) } });
+  }
+  await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion } });
 }
 
 const PNG = async (color: string) => sharp({ create: { width: 1280, height: 720, channels: 3, background: color } }).png().toBuffer();
@@ -461,6 +473,90 @@ describe('an episode from its packaged cut to the platform', () => {
     const r3 = await db.videoPackage.findUniqueOrThrow({ where: { id: p3.id } });
     expect((r3.payOffCheck as { episode: { reusedFrom: string } }).episode.reusedFrom).toBe(p2.id);
     expect(r3).toMatchObject({ episodeCutId: v3.id, providerCallId: null });
+  });
+});
+
+describe("an earlier cut's package under another running order", () => {
+  it('is never read by its keys: other stories are packaged afresh, the same stories in another order are found again by their claims', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    // Cut v1 (the clock, the lighthouse, the parrot) is sold by the lighthouse: S2.
+    const first = {
+      ...PACKAGE_ANSWER,
+      titles: [
+        { text: 'The light that nobody was there to keep', claimKeys: ['S2:C002'] },
+        { text: 'The beam that turned on time with nobody home', claimKeys: ['S2:C002'] },
+        { text: 'The town that lived 41 days backwards', claimKeys: ['S1:C002'] },
+      ],
+      thumbnails: [{ layout: 'subject-dominant', text: 'NOBODY WAS HOME', claimKeys: ['S2:C002'], story: 'S2', mascotPose: null }],
+    };
+    // Cut v2 (the clock, the parrot): the Packager's answer for those two stories.
+    const second = {
+      ...PACKAGE_ANSWER,
+      titles: [
+        { text: 'The town that lived 41 days backwards', claimKeys: ['S1:C002'] },
+        { text: 'The parrot who gave away the vault', claimKeys: ['S2:C005'] },
+        { text: 'The bank that kept a parrot called Admiral', claimKeys: ['S2:C001'] },
+      ],
+      summary: 'A clock that ran backwards and a parrot that knew too much: both are on the record.',
+      thumbnails: [{ layout: 'subject-dominant', text: 'THE PARROT REPEATED', claimKeys: ['S2:C002'], story: 'S2', mascotPose: null }],
+    };
+    const ai = new ScriptedAI(frameMockFixtures(frame.stories), { [EPISODE_PACKAGE_TASK]: [first, second] });
+    const s = studio({ ai, platform });
+    await writeFrame(frame, ai);
+    const cutOf = (version: number) => readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version, orderVersion: version });
+    const optionsOf = async (packageId: string) => {
+      const row = await db.videoPackage.findUniqueOrThrow({ where: { id: packageId } });
+      return { row, ...(row.payOffCheck as unknown as { items: { kind: string; text: string; paysOff: boolean; reason: string; claimKeys: string[]; story: string | null; claimRefs: { key: string; claimId: string; storyProjectId: string }[] }[]; episode: { reusedFrom: string | null; orderVersion: number; stories: { key: string; projectId: string }[] } }) };
+    };
+    const [clock, lighthouse, parrot] = frame.stories;
+
+    const v1 = await cutOf(1);
+    const p1 = await s.packager.packageEpisode(frame.episodeId, v1.id);
+    expect(p1.titles).toEqual(first.titles.map((t) => t.text));
+    const o1 = await optionsOf(p1.id);
+    expect(o1.episode).toMatchObject({ orderVersion: 1, stories: [{ key: 'S1', projectId: clock!.projectId }, { key: 'S2', projectId: lighthouse!.projectId }, { key: 'S3', projectId: parrot!.projectId }] });
+    expect(o1.items[0]!.claimRefs).toEqual([{ key: 'S2:C002', claimId: lighthouse!.claimIds.C002, storyProjectId: lighthouse!.projectId }]);
+
+    // The lighthouse is dropped: in running order v2, S2 is the parrot. S2:C002 is now a claim of the parrot's, verified
+    // and said, so v1's lighthouse titles would pass a check by their keys. They are not carried: a new call.
+    await db.episodeCut.update({ where: { id: v1.id }, data: { status: 'REJECTED', rejectedBy: 'owner', rejectionReason: 'The lighthouse story does not hold up (test).', rejectionTarget: ['S2'] } });
+    await reorder(frame, 2, ['S1', 'S3']);
+    const v2 = await cutOf(2);
+    const p2 = await s.packager.packageEpisode(frame.episodeId, v2.id);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(2);
+    expect(ai.prompts(EPISODE_PACKAGE_TASK)[1]).toContain('- S2: The Parrot Who Knew the Combination');
+    expect(ai.prompts(EPISODE_PACKAGE_TASK)[1]).not.toContain('Lighthouse');
+    expect(p2.titles).toEqual(second.titles.map((t) => t.text));
+    const o2 = await optionsOf(p2.id);
+    expect(o2.episode).toMatchObject({ reusedFrom: null, orderVersion: 2 });
+    expect(o2.items.map((i) => i.text).filter((t) => /light|beam|nobody/i.test(t))).toEqual([]);
+    expect(o2.row.description).not.toContain('lighthouse');
+    expect((o2.row.thumbnails as { text: string; story: string; paysOff: boolean }[]).map((v) => [v.text, v.story, v.paysOff])).toEqual([['THE PARROT REPEATED', 'S2', true]]);
+
+    // Running order v3 tells the same two stories the other way round (the parrot S1, the clock S2): v2's options are
+    // carried with no call, each under this cut's keys for the claims it rested on. One option rests on a claim that is
+    // gone (as after new research): it is lost, never checked against what its old key means now.
+    const admiral = o2.items.findIndex((i) => i.text.includes('Admiral'));
+    const tampered = o2.items.map((i, n) => (n === admiral ? { ...i, claimRefs: [{ ...i.claimRefs[0]!, claimId: randomUUID() }] } : i));
+    await db.videoPackage.update({ where: { id: p2.id }, data: { payOffCheck: json({ ...(o2.row.payOffCheck as object), items: tampered }) } });
+    await db.episodeCut.update({ where: { id: v2.id }, data: { status: 'REJECTED', rejectedBy: 'owner', rejectionReason: 'The parrot should open the episode (test).', rejectionTarget: ['S1'] } });
+    await reorder(frame, 3, ['S3', 'S1']);
+    const v3 = await cutOf(3);
+    const p3 = await s.packager.packageEpisode(frame.episodeId, v3.id);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(2);
+    expect(p3.titles).toEqual(['The town that lived 41 days backwards', 'The parrot who gave away the vault']);
+    const o3 = await optionsOf(p3.id);
+    expect(o3.episode).toMatchObject({ reusedFrom: p2.id, orderVersion: 3, stories: [{ key: 'S1', projectId: parrot!.projectId }, { key: 'S2', projectId: clock!.projectId }] });
+    expect(o3.items.map((i) => [i.kind, i.text, i.paysOff, i.claimKeys, i.story])).toEqual([
+      ['title', 'The town that lived 41 days backwards', true, ['S2:C002'], null],
+      ['title', 'The parrot who gave away the vault', true, ['S1:C005'], null],
+      ['thumbnail', 'THE PARROT REPEATED', true, ['S1:C002'], 'S1'],
+      ['title', 'The bank that kept a parrot called Admiral', false, [], null],
+    ]);
+    expect(o3.items[0]!.claimRefs).toEqual([{ key: 'S2:C002', claimId: clock!.claimIds.C002, storyProjectId: clock!.projectId }]);
+    expect(o3.items[3]!.reason).toMatch(/rested on S2:C001 of cut v2, and S2:C001 is no claim of this cut's stories/);
+    expect((o3.row.thumbnails as { text: string; story: string; paysOff: boolean }[]).map((v) => [v.text, v.story, v.paysOff])).toEqual([['THE PARROT REPEATED', 'S1', true]]);
   });
 });
 

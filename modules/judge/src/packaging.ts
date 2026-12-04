@@ -817,7 +817,8 @@ export class Packager {
 
   /**
    * Packages a READY cut of an anthology episode (ANTHOLOGY_EPISODES §10), on the episode's frame project: the options
-   * from one model call (or copied from an earlier cut's package when the package was not sent back, §9.5: no call),
+   * from one model call (or carried from an earlier cut's package when the package was not sent back and the cut tells
+   * the same stories, §9.5: no call; each option is found again by the claims it rested on, never by its keys),
    * every option checked by code against the claims the cut says and the failures dropped (§10.4), one repair call when
    * fewer than two titles or no thumbnail are left; the thumbnails composed from frames of the stories' own video, the
    * presenter only from the channel's approved vector files; the chapters and the description from the cut; a proposed
@@ -850,10 +851,12 @@ export class Packager {
         ...extra,
       });
 
-    // The options: an earlier cut's package's, unless the package was sent back since; else the Packager's.
-    const earlier = await this.earlierEpisodePackage(cut);
+    // The options: an earlier cut's package's, unless the package was sent back or the stories changed since; else the Packager's.
+    const earlier = await this.earlierEpisodePackage(cut, material);
     let basis: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; callId: string | null; reusedFrom: string | null };
-    if (earlier.reuse) basis = { ...earlier.reuse, callId: null };
+    // Options of the earlier package that rest on claims this cut's stories no longer have: dropped, never re-checked by their old keys.
+    const lost = earlier.reuse?.lost ?? [];
+    if (earlier.reuse) basis = { lead: earlier.reuse.lead, summary: earlier.reuse.summary, tags: earlier.reuse.tags, notes: earlier.reuse.notes, options: earlier.reuse.options, reusedFrom: earlier.reuse.reusedFrom, callId: null };
     else {
       const r = await ask(1, { fixes: earlier.fixes });
       basis = { lead: r.out.lead, summary: r.out.summary, tags: r.out.tags, notes: r.out.notes, options: optionsOf(r.out, 1), callId: r.callId, reusedFrom: null };
@@ -866,7 +869,7 @@ export class Packager {
     if (short) {
       // One repair call: the drops with why; what passes is added to what passed before.
       try {
-        const r = await ask(2, { fixes: earlier.fixes, dropped: checked.filter((o) => !o.paysOff).map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
+        const r = await ask(2, { fixes: earlier.fixes, dropped: [...checked.filter((o) => !o.paysOff), ...lost].map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
         repairCallId = r.callId;
         checked = payoffCheck([...checked.map(({ paysOff: _p, reason: _r, ...o }) => o), ...optionsOf(r.out, 2)], material, rules);
       } catch (err) {
@@ -932,7 +935,7 @@ export class Packager {
     const scheduleProposal = proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, episode.channelId) }, new Date());
 
     // What was offered: the titles that pay off first (in their order), then everything dropped, each with its claim keys.
-    const items = [...titles, ...checked.filter((o) => !titles.includes(o))].map(storedOption);
+    const items = [...[...titles, ...checked.filter((o) => !titles.includes(o))].map((o) => storedOption(o, material.claims)), ...lost.map((o) => storedOption(o, new Map()))];
     const used = variants.find((v) => v.paysOff === true) ?? null;
     const row = await db.videoPackage.create({
       data: {
@@ -947,13 +950,20 @@ export class Packager {
         thumbnailAssetId: used?.assetId ?? null,
         thumbnails: variants as unknown as Prisma.InputJsonValue,
         skippedLayouts: skipped,
-        payOffCheck: { status: 'RAN', items, error: null, providerCallId: basis.callId, episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short } } as unknown as Prisma.InputJsonValue,
+        payOffCheck: {
+          status: 'RAN',
+          items,
+          error: null,
+          providerCallId: basis.callId,
+          // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
+          episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
+        } as unknown as Prisma.InputJsonValue,
         notes: notes.slice(0, 12),
         scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
         providerCallId: basis.callId ?? repairCallId,
       },
     });
-    this.logger.info({ episodeId, cutId, packageId: row.id, titles: titles.length, thumbnails: variants.length, dropped: checked.filter((o) => !o.paysOff).length, reused: !!basis.reusedFrom, repaired: !!repairCallId, short }, 'episode packaged');
+    this.logger.info({ episodeId, cutId, packageId: row.id, titles: titles.length, thumbnails: variants.length, dropped: checked.filter((o) => !o.paysOff).length + lost.length, reused: !!basis.reusedFrom, repaired: !!repairCallId, short }, 'episode packaged');
     return toPackageView(row);
   }
 
@@ -982,31 +992,49 @@ export class Packager {
 
   /**
    * The package an earlier cut of the episode can lend this one (§9.5): the newest earlier cut's, unless a cut since was
-   * sent back with a PACKAGE target (then a new call, told why). Its options that paid off are re-checked against this
-   * cut; its lead, summary, tags and notes are kept.
+   * sent back with a PACKAGE target (then a new call, told why), or this cut tells other stories than that package was
+   * made for (a story dropped, added or replaced: its lead and summary tell of the old ones, so a new call).
+   *
+   * A claim key is positional ("S2:C002" is a claim of the second story of one running order), so nothing is carried by
+   * its key: each option that paid off is found again by the claims it rested on (the research claims' own rows) and
+   * given this cut's keys for them, its thumbnail the story's place in this cut. An option resting on a claim this cut's
+   * stories do not have is lost: dropped with why, never checked against whatever its old key means now. The carried
+   * options are checked against this cut like any others; the lead, the summary, the tags and the notes are kept.
    */
-  private async earlierEpisodePackage(cut: { id: string; episodeId: string; version: number }): Promise<{ reuse: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; reusedFrom: string } | null; fixes: string | null }> {
+  private async earlierEpisodePackage(
+    cut: { id: string; episodeId: string; version: number },
+    material: Pick<EpisodeMaterial, 'claims' | 'stories'>,
+  ): Promise<{ reuse: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; lost: CheckedEpisodeOption[]; reusedFrom: string } | null; fixes: string | null }> {
     const { db } = this.deps;
-    const earlier = await db.episodeCut.findMany({ where: { episodeId: cut.episodeId, version: { lt: cut.version } }, orderBy: { version: 'desc' }, select: { id: true, rejectionTarget: true, rejectionReason: true } });
+    const earlier = await db.episodeCut.findMany({ where: { episodeId: cut.episodeId, version: { lt: cut.version } }, orderBy: { version: 'desc' }, select: { id: true, version: true, rejectionTarget: true, rejectionReason: true } });
     for (const c of earlier) {
       if (c.rejectionTarget.includes('PACKAGE')) return { reuse: null, fixes: c.rejectionReason ?? 'The package was sent back' };
       const pkg = await db.videoPackage.findFirst({ where: { episodeCutId: c.id }, orderBy: { createdAt: 'desc' } });
       if (!pkg) continue;
       const basis = recordOf(recordOf(pkg.payOffCheck).episode);
-      const options = episodePackageOptions(pkg.payOffCheck).filter((o) => o.paysOff);
-      if (typeof basis.lead !== 'string' || typeof basis.summary !== 'string' || !options.length) return { reuse: null, fixes: null };
+      const paid = episodePackageOptions(pkg.payOffCheck).filter((o) => o.paysOff);
+      if (typeof basis.lead !== 'string' || typeof basis.summary !== 'string' || !paid.length) return { reuse: null, fixes: null };
+      // The stories that package was made for (key and project), against this cut's: the same stories, in any order.
+      const before = (Array.isArray(basis.stories) ? basis.stories : []).map(recordOf).flatMap((x) => (typeof x.key === 'string' && typeof x.projectId === 'string' ? [{ key: x.key, projectId: x.projectId }] : []));
+      const keyNow = new Map(material.stories.map((x) => [x.projectId, x.key]));
+      if (!before.length || before.length !== keyNow.size || before.some((x) => !keyNow.has(x.projectId))) return { reuse: null, fixes: null };
+      const claimNow = new Map([...material.claims.values()].flatMap((x) => (x.id ? [[x.id, x.key] as const] : [])));
+      const options: EpisodeOption[] = [];
+      const lost: CheckedEpisodeOption[] = [];
+      for (const o of paid) {
+        const base = { kind: o.kind, text: o.text, round: 0, ...(o.kind === 'thumbnail' ? { layout: o.layout ?? undefined, mascotPose: o.mascotPose } : {}) };
+        const keys = o.claimKeys.map((k) => claimNow.get(o.claimRefs.find((r) => r.key === k)?.claimId ?? '') ?? null);
+        const story = o.kind === 'thumbnail' ? keyNow.get(before.find((x) => x.key === o.story)?.projectId ?? '') : undefined;
+        const gone = o.claimKeys.filter((_, i) => keys[i] === null);
+        if (gone.length || (o.kind === 'thumbnail' && !story)) {
+          lost.push({ ...base, claimKeys: [], ...(story ? { story } : {}), paysOff: false, reason: `It rested on ${o.claimKeys.join(', ')} of cut v${c.version}, and ${gone.length ? `${gone.join(', ')} is no claim of this cut's stories` : 'its story is not in this cut'}` });
+          continue;
+        }
+        options.push({ ...base, claimKeys: keys as string[], ...(story ? { story } : {}) });
+      }
+      if (!options.length) return { reuse: null, fixes: null };
       const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-      return {
-        reuse: {
-          lead: basis.lead,
-          summary: basis.summary,
-          tags: strings(pkg.tags),
-          notes: strings(pkg.notes),
-          options: options.map((o) => ({ kind: o.kind, text: o.text, claimKeys: o.claimKeys, round: 0, ...(o.kind === 'thumbnail' ? { layout: o.layout ?? undefined, story: o.story ?? undefined, mascotPose: o.mascotPose } : {}) })),
-          reusedFrom: pkg.id,
-        },
-        fixes: null,
-      };
+      return { reuse: { lead: basis.lead, summary: basis.summary, tags: strings(pkg.tags), notes: strings(pkg.notes), options, lost, reusedFrom: pkg.id }, fixes: null };
     }
     return { reuse: null, fixes: null };
   }
@@ -1153,6 +1181,12 @@ export interface EpisodeClaim {
   verdict: string;
   /** Cited by a script block of the cut's segments (a story's narrated script or the frame's): the episode says it. */
   said: boolean;
+  /**
+   * The research claim's row and its story's project (set when read from the database). A key is positional ("S2" is
+   * the second story of one running order), so an option carried to another cut is found again by these, never by its key.
+   */
+  id?: string;
+  storyProjectId?: string;
 }
 
 /** What the pays-off check reads: the stories' claims, the names the episode's own words know and every word it says. */
@@ -1477,6 +1511,11 @@ export interface StoredEpisodeOption {
   story: string | null;
   mascotPose: PresenterPoseFile | null;
   round: number;
+  /**
+   * What each claim key was when the package was made: the research claim's row and its story's project. Keys are
+   * positional, so a later cut finds an option's claims again by these (empty for a key that resolved to no claim).
+   */
+  claimRefs: { key: string; claimId: string; storyProjectId: string }[];
 }
 
 /** Every option an episode's package was offered, with its claim keys and verdict (for the FINAL digest: titles, thumbnail texts and layouts, their claim keys and the drops). */
@@ -1496,12 +1535,27 @@ export function episodePackageOptions(payOffCheck: unknown): StoredEpisodeOption
         story: typeof i.story === 'string' ? i.story : null,
         mascotPose: (PRESENTER_POSE_FILES as readonly unknown[]).includes(i.mascotPose) ? (i.mascotPose as PresenterPoseFile) : null,
         round: typeof i.round === 'number' ? i.round : 1,
+        claimRefs: (Array.isArray(i.claimRefs) ? i.claimRefs : []).map(recordOf).flatMap((r) => (typeof r.key === 'string' && typeof r.claimId === 'string' && typeof r.storyProjectId === 'string' ? [{ key: r.key, claimId: r.claimId, storyProjectId: r.storyProjectId }] : [])),
       },
     ];
   });
 }
 
-const storedOption = (o: CheckedEpisodeOption): StoredEpisodeOption => ({ kind: o.kind, text: o.text, paysOff: o.paysOff, reason: o.reason, claimKeys: o.claimKeys, layout: o.layout ?? null, story: o.story ?? null, mascotPose: o.mascotPose ?? null, round: o.round ?? 1 });
+const storedOption = (o: CheckedEpisodeOption, claims: ReadonlyMap<string, EpisodeClaim>): StoredEpisodeOption => ({
+  kind: o.kind,
+  text: o.text,
+  paysOff: o.paysOff,
+  reason: o.reason,
+  claimKeys: o.claimKeys,
+  layout: o.layout ?? null,
+  story: o.story ?? null,
+  mascotPose: o.mascotPose ?? null,
+  round: o.round ?? 1,
+  claimRefs: o.claimKeys.flatMap((key) => {
+    const c = claims.get(key);
+    return c?.id && c.storyProjectId ? [{ key, claimId: c.id, storyProjectId: c.storyProjectId }] : [];
+  }),
+});
 
 // ── The evidence ─────────────────────────────────────────────────────────────
 
@@ -1533,7 +1587,8 @@ export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string
   const stories: EpisodeStoryMaterial[] = [];
   for (const s of storySegments) {
     const narrated = assemblies.find((a) => a.id === s.animationRender?.voiceAssemblyId)?.scriptId;
-    const framed = meta?.stories.find((x) => x.key === s.segmentKey);
+    // The frame's record of the story, by its project: its key there is its place in the frame's own running order.
+    const framed = meta?.stories.find((x) => x.projectId === s.storyProjectId);
     const written = framed?.scriptId;
     const scriptId = narrated ?? written ?? (await db.script.findFirst({ where: { projectId: s.storyProjectId!, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id ?? null;
     const payoff = framed?.payoff ?? [];
@@ -1556,7 +1611,7 @@ export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string
     const seen = claims.get(key);
     // Two dossier versions with the same key: the one the episode says.
     if (seen?.said && !said.has(r.id)) continue;
-    claims.set(key, { key, statement: r.statement, verdict: r.verdict, said: said.has(r.id) });
+    claims.set(key, { key, statement: r.statement, verdict: r.verdict, said: said.has(r.id), id: r.id, storyProjectId: r.dossier.projectId });
   }
   for (const s of stories) s.claims = [...claims.values()].filter((c) => c.said && PAYS_OFF_VERDICTS.includes(c.verdict) && c.key.startsWith(`${s.key}:`));
 
