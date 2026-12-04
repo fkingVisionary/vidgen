@@ -148,7 +148,9 @@ export function longestStory<S extends RuntimeStory>(stories: readonly S[]): S {
  * | above max                   | TIGHTEN the longest (ESCALATE when it cannot)  | DROP the weakest      |
  *
  * TIGHTEN is given only when the longest story can lose the excess and stay at or above the format's story minimum
- * (tightenToSec, `floorHit` false); otherwise the check is ESCALATE, which is no adjustment. An episode pitched with the format's stories.max is at its story limit from the start: it has no "one story
+ * (tightenToSec, `floorHit` false); otherwise the check is ESCALATE, which is no adjustment.
+ *
+ * An episode pitched with the format's stories.max is at its story limit from the start: it has no "one story
  * more" column, below min is ESCALATE, and in the band it is IN_WINDOW, because a standby could never be promoted.
  * With the runtime adjustments used up, an adjustment (ADD_STORY, PROMOTE_STANDBY, TIGHTEN, DROP) is ESCALATE, and no
  * standby is commissioned, for the same reason: the band is IN_WINDOW. A standby is commissioned while one adjustment
@@ -179,7 +181,7 @@ export function estimateAction(ctx: RuntimeContext, stories: readonly RuntimeSto
  * | below min at the story limit          | ESCALATE                                 |
  * | above max with one story more         | DROP the weakest                         |
  * | above max with the pitched count      | TIGHTEN the longest                      |
- * | the same, and the longest cannot lose the excess above the story minimum | ESCALATE |
+ * | the same, the cut below the minimum   | ESCALATE (the longest cannot lose the excess above the story minimum) |
  *
  * The story limit is one story more than pitched, and never more than the format's stories.max (§5.6's "fewer than
  * stories.max stories" with §5.7's "adds one story"; for a five-story Say What? episode the two are the same, six).

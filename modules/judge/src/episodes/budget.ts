@@ -128,12 +128,17 @@ export type Commitment =
   | { kind: 'GRANT'; estimateUsd: number }
   /**
    * A fix grant (§9.5) to a finished story, which opens it again: what the story may spend once open, its unspent
-   * cap included. `grantsUsd` is what the story holds before this grant. The grant event and the story's segment
-   * leaving RENDERED are one transaction (see the head of this file).
+   * cap included. `grantsUsd` is what the story holds before this grant (0 when it holds none); it is required,
+   * because a REOPEN priced without the story's earlier grants under-counts by their sum. The grant event and the
+   * story's segment leaving RENDERED are one transaction (see the head of this file).
    */
-  | { kind: 'REOPEN'; storyCapUsd: number; spentUsd: number; grantsUsd?: number; estimateUsd: number };
+  | { kind: 'REOPEN'; storyCapUsd: number; spentUsd: number; grantsUsd: number; estimateUsd: number };
 
-/** The amount a commitment adds to the committed cost (USD): the `x` to ask canCommit for. */
+/**
+ * The amount a commitment adds to the committed cost (USD): the `x` to ask canCommit for. Every amount it is given
+ * must be a non-negative number, or it is a RangeError that names the field: a REOPEN without its `grantsUsd` is
+ * "grantsUsd must be a non-negative amount, not undefined".
+ */
 export function commitmentUsd(c: Commitment): number {
   switch (c.kind) {
     case 'COMMISSION':
@@ -144,7 +149,7 @@ export function commitmentUsd(c: Commitment): number {
       return nonNegative(c.estimateUsd, 'estimateUsd');
     case 'REOPEN':
       return microsToUsd(
-        Math.max(0, usdToMicros(nonNegative(c.storyCapUsd, 'storyCapUsd')) + usdToMicros(nonNegative(c.grantsUsd ?? 0, 'grantsUsd')) + usdToMicros(nonNegative(c.estimateUsd, 'estimateUsd')) - usdToMicros(nonNegative(c.spentUsd, 'spentUsd'))),
+        Math.max(0, usdToMicros(nonNegative(c.storyCapUsd, 'storyCapUsd')) + usdToMicros(nonNegative(c.grantsUsd, 'grantsUsd')) + usdToMicros(nonNegative(c.estimateUsd, 'estimateUsd')) - usdToMicros(nonNegative(c.spentUsd, 'spentUsd'))),
       );
   }
 }
@@ -183,13 +188,13 @@ export async function grantsFor(db: Db, episodeId: string): Promise<Map<string, 
   return grantsOnFrame(db, episode.frameProjectId);
 }
 
-/** The episode's members, their caps and headroom, and its committed cost. */
+/** The episode's members, their caps and headroom, and its committed cost. `episodeId` in the answer is the row's own id. */
 export async function episodeBudget(db: Db, episodeId: string): Promise<EpisodeBudget> {
-  const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true, storyCapUsd: true, episodeCapUsd: true, orderVersion: true } });
+  const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { id: true, frameProjectId: true, storyCapUsd: true, episodeCapUsd: true, orderVersion: true } });
   if (!episode) throw new NotFoundError('Episode', episodeId);
   // One query at a time: `db` may be an interactive transaction.
-  const projects = await db.project.findMany({ where: { OR: [{ id: episode.frameProjectId }, { episodeId, kind: 'EPISODE_STORY' }] }, select: { id: true, archivedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
-  const segments = await db.episodeSegment.findMany({ where: { episodeId, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: { not: null } }, select: { storyProjectId: true, status: true } });
+  const projects = await db.project.findMany({ where: { OR: [{ id: episode.frameProjectId }, { episodeId: episode.id, kind: 'EPISODE_STORY' }] }, select: { id: true, archivedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  const segments = await db.episodeSegment.findMany({ where: { episodeId: episode.id, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: { not: null } }, select: { storyProjectId: true, status: true } });
   const grants = await grantsOnFrame(db, episode.frameProjectId);
   const segmentOf = new Map(segments.map((s) => [s.storyProjectId!, s.status]));
   const storyCapMicros = usdToMicros(Number(episode.storyCapUsd));
@@ -218,7 +223,7 @@ export async function episodeBudget(db: Db, episodeId: string): Promise<EpisodeB
   const committedUsd = microsToUsd(members.reduce((n, m) => n + usdToMicros(m.spentUsd) + usdToMicros(m.headroomUsd), 0));
   const episodeCapUsd = microsToUsd(usdToMicros(Number(episode.episodeCapUsd)));
   return {
-    episodeId,
+    episodeId: episode.id,
     episodeCapUsd,
     storyCapUsd: microsToUsd(storyCapMicros),
     members,

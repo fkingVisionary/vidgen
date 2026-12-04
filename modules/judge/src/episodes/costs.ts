@@ -41,17 +41,21 @@ export const judgeStage = (gate: JudgeGate): string => judgeTask(gate);
 /** The label of the frame's lines. */
 export const FRAME_LABEL = 'Frame';
 
-/** The episode's cost report, as of now (frozenAt null). */
+/**
+ * The episode's cost report, as of now (frozenAt null). Its `episodeId` is the episode row's own id, however the id
+ * was written by the caller (a uuid in capitals finds the same row).
+ */
 export async function episodeCostReport(db: Db, episodeId: string): Promise<EpisodeCostReport> {
   const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { id: true, frameProjectId: true, storiesTarget: true, settings: true } });
   if (!episode) throw new NotFoundError('Episode', episodeId);
+  const id = episode.id;
   const settings = readSettings(episode.settings);
   const frame = episode.frameProjectId;
 
   const groups = await db.$queryRaw<GroupRow[]>`
     WITH members AS (
       SELECT p.id FROM projects p
-      WHERE p.id = ${frame}::uuid OR (p.episode_id = ${episodeId}::uuid AND p.kind = 'EPISODE_STORY')
+      WHERE p.id = ${frame}::uuid OR (p.episode_id = ${id}::uuid AND p.kind = 'EPISODE_STORY')
     )
     SELECT pc.project_id::text AS project_id,
            jg.gate::text AS gate,
@@ -76,7 +80,7 @@ export async function episodeCostReport(db: Db, episodeId: string): Promise<Epis
     GROUP BY 1, 2, 3, 4, 5`;
 
   const projects = await db.project.findMany({
-    where: { OR: [{ id: frame }, { episodeId, kind: 'EPISODE_STORY' }] },
+    where: { OR: [{ id: frame }, { episodeId: id, kind: 'EPISODE_STORY' }] },
     select: { id: true, title: true, episodeCandidate: { select: { candidateKey: true, title: true } } },
   });
   const projectOf = new Map(projects.map((p) => [p.id, p]));
@@ -124,17 +128,17 @@ export async function episodeCostReport(db: Db, episodeId: string): Promise<Epis
   const jobs = await db.$queryRaw<{ type: string; jobs: number; ms: string }[]>`
     SELECT j.type::text AS type, COUNT(*)::int AS jobs, ROUND(SUM(EXTRACT(EPOCH FROM (j.completed_at - j.started_at)) * 1000))::text AS ms
     FROM jobs j
-    WHERE (j.project_id = ${frame}::uuid OR j.project_id IN (SELECT p.id FROM projects p WHERE p.episode_id = ${episodeId}::uuid AND p.kind = 'EPISODE_STORY'))
+    WHERE (j.project_id = ${frame}::uuid OR j.project_id IN (SELECT p.id FROM projects p WHERE p.episode_id = ${id}::uuid AND p.kind = 'EPISODE_STORY'))
       AND j.started_at IS NOT NULL AND j.completed_at IS NOT NULL
     GROUP BY 1`;
   const productionTime = jobs.map((j) => ({ stage: j.type, jobs: j.jobs, seconds: Number(j.ms) / 1000 })).sort((a, b) => compareStages(a.stage, b.stage));
 
-  const budget = await episodeBudget(db, episodeId);
+  const budget = await episodeBudget(db, id);
   const sum = (f: (l: EpisodeCostLine) => number) => microsToUsd(costLines.reduce((n, l) => n + usdToMicros(f(l)), 0));
   const expectedTotal = estimates ? microsToUsd(episode.storiesTarget * sumMicros(Object.values(estimates.perStory)) + sumMicros(Object.values(estimates.perEpisode))) : null;
 
   return {
-    episodeId,
+    episodeId: id,
     pilot: settings.pilot,
     storiesTarget: episode.storiesTarget,
     lines: costLines,
@@ -159,7 +163,8 @@ export async function episodeCostReport(db: Db, episodeId: string): Promise<Epis
  * The report frozen into episodes.settings.finalCost, keeping every other settings key, and returned. The Director
  * calls it when the episode is published, and only a PUBLISHED episode is frozen: a freeze is for good, and one made
  * earlier would leave out what the episode spends afterwards. Idempotent: once frozen, the stored report is returned
- * unchanged; of two calls at once, one freezes and both return that one report. It fails with:
+ * unchanged; of two calls at once, one freezes and both return that one report. The report and every message name
+ * the episode row's own id, so an id passed in capitals freezes, and finds, the same report. It fails with:
  *   - NotFoundError: there is no such episode;
  *   - ConflictError "The cost report of episode <id> is frozen when the episode is published: it is <STATUS>";
  *   - Error "settings.finalCost of episode <id> holds the cost report of episode <other id>": a stored report that
@@ -169,39 +174,42 @@ export async function episodeCostReport(db: Db, episodeId: string): Promise<Epis
  *   - whatever episodeCostReport fails with (an unreadable budget grant, see budget.ts).
  */
 export async function freezeCostReport(db: Db, episodeId: string): Promise<EpisodeCostReport> {
-  const before = await db.episode.findUnique({ where: { id: episodeId }, select: { status: true, settings: true } });
+  const before = await db.episode.findUnique({ where: { id: episodeId }, select: { id: true, status: true, settings: true } });
   if (!before) throw new NotFoundError('Episode', episodeId);
-  const frozen = frozenCostReport(before.settings, episodeId);
+  // The row's own id from here on: the stored report names it, whatever case the caller wrote the id in.
+  const id = before.id;
+  const frozen = frozenCostReport(before.settings, id);
   if (frozen) return frozen;
-  if (before.status !== 'PUBLISHED') throw notPublished(episodeId, before.status);
-  const report = await episodeCostReport(db, episodeId);
+  if (before.status !== 'PUBLISHED') throw notPublished(id, before.status);
+  const report = await episodeCostReport(db, id);
   const final: EpisodeCostReport = { ...report, frozenAt: new Date().toISOString() };
   // One statement decides who freezes: it writes only while the episode is published and holds no report yet.
   const written = await db.$queryRaw<{ id: string }[]>`
     UPDATE episodes
     SET settings = jsonb_set(settings, '{finalCost}', ${JSON.stringify(final)}::jsonb, true), updated_at = now()
-    WHERE id = ${episodeId}::uuid AND status = 'PUBLISHED' AND jsonb_typeof(settings) = 'object' AND jsonb_typeof(settings->'finalCost') IS DISTINCT FROM 'object'
+    WHERE id = ${id}::uuid AND status = 'PUBLISHED' AND jsonb_typeof(settings) = 'object' AND jsonb_typeof(settings->'finalCost') IS DISTINCT FROM 'object'
     RETURNING id::text AS id`;
   if (written.length) return final;
   // Nothing was written: another call froze the report first (return that one), or the episode changed under this call.
-  const after = await db.episode.findUnique({ where: { id: episodeId }, select: { status: true, settings: true } });
-  if (!after) throw new NotFoundError('Episode', episodeId);
-  const stored = frozenCostReport(after.settings, episodeId);
+  const after = await db.episode.findUnique({ where: { id }, select: { status: true, settings: true } });
+  if (!after) throw new NotFoundError('Episode', id);
+  const stored = frozenCostReport(after.settings, id);
   if (stored) return stored;
-  if (after.status !== 'PUBLISHED') throw notPublished(episodeId, after.status);
-  throw new Error(`The cost report of episode ${episodeId} could not be frozen: its settings are not an object, or settings.finalCost holds something that is not a cost report`);
+  if (after.status !== 'PUBLISHED') throw notPublished(id, after.status);
+  throw new Error(`The cost report of episode ${id} could not be frozen: its settings are not an object, or settings.finalCost holds something that is not a cost report`);
 }
 
 /**
  * The report frozen in an episode's settings (settings.finalCost), or null when it has not been frozen. A stored
  * report that names another episode is never taken as this one's; it is an error: "settings.finalCost of episode
- * <id> holds the cost report of episode <other id>".
+ * <id> holds the cost report of episode <other id>". The stored report names the episode row's own id, so pass that
+ * (freezeCostReport does); two spellings of one uuid that differ only in case are the same episode.
  */
 export function frozenCostReport(settings: unknown, episodeId: string): EpisodeCostReport | null {
   if (!isObject(settings)) return null;
   const report = settings.finalCost;
   if (!isObject(report) || typeof report.episodeId !== 'string' || typeof report.frozenAt !== 'string' || !Array.isArray(report.lines)) return null;
-  if (report.episodeId !== episodeId) throw new Error(`settings.finalCost of episode ${episodeId} holds the cost report of episode ${report.episodeId}`);
+  if (report.episodeId.toLowerCase() !== episodeId.toLowerCase()) throw new Error(`settings.finalCost of episode ${episodeId} holds the cost report of episode ${report.episodeId}`);
   return report as unknown as EpisodeCostReport;
 }
 

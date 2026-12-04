@@ -253,6 +253,46 @@ describe('episodeCostReport (§11.4)', () => {
       expect((await settingsOf()).finalCost).toEqual(theirs);
     });
 
+    it.each([
+      ['the stored id, then the id in capitals', (id: string): [string, string] => [id, id.toUpperCase()]],
+      ['the id in capitals, then the stored id', (id: string): [string, string] => [id.toUpperCase(), id]],
+    ] as const)('freezes and finds one report however the id is written: %s', async (_, ids) => {
+      const upper = ep.episodeId.toUpperCase();
+      expect(upper).not.toBe(ep.episodeId);
+      const [first, second] = ids(ep.episodeId);
+
+      // The live report, the budget and a refusal name the episode row's own id.
+      const live = await episodeCostReport(db, upper);
+      expect(live.episodeId).toBe(ep.episodeId);
+      expect({ ...live, generatedAt: null }).toEqual({ ...(await episodeCostReport(db, ep.episodeId)), generatedAt: null });
+      expect((await episodeBudget(db, upper)).episodeId).toBe(ep.episodeId);
+      await setStatus('APPROVED');
+      await expect(freezeCostReport(db, upper)).rejects.toThrow(`The cost report of episode ${ep.episodeId} is frozen when the episode is published: it is APPROVED`);
+
+      await setStatus('PUBLISHED');
+      const frozen = await freezeCostReport(db, first);
+      expect(frozen.episodeId).toBe(ep.episodeId);
+      expect(frozen.totals.actualUsd).toBe(5.5);
+      // The other spelling finds that report: it neither throws "holds the cost report of episode …" nor freezes again.
+      await seedCall(db, { projectId: k2.projectId, task: 'studio.package', actualUsd: 0.3 });
+      expect(await freezeCostReport(db, second)).toEqual(frozen);
+      expect(await freezeCostReport(db, first)).toEqual(frozen);
+      const stored = await settingsOf();
+      expect(stored.finalCost).toEqual(frozen);
+      expect(frozenCostReport(stored, upper)).toEqual(frozen);
+      expect(frozenCostReport(stored, ep.episodeId)).toEqual(frozen);
+    });
+
+    it('takes a stored report that names the episode in capitals as this episode’s', async () => {
+      // A report frozen before the report carried the row's own id: one uuid, two spellings.
+      await setStatus('PUBLISHED');
+      const old = { ...(await episodeCostReport(db, ep.episodeId)), episodeId: ep.episodeId.toUpperCase(), frozenAt: at(0).toISOString() };
+      const mine = await settingsOf();
+      await db.episode.update({ where: { id: ep.episodeId }, data: { settings: { ...mine, finalCost: JSON.parse(JSON.stringify(old)) as object } } });
+      expect(await freezeCostReport(db, ep.episodeId)).toEqual(old);
+      expect((await settingsOf()).finalCost).toEqual(old);
+    });
+
     it('refuses to freeze over something that is not a cost report', async () => {
       await setStatus('PUBLISHED');
       const mine = await settingsOf();

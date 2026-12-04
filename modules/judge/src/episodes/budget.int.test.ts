@@ -2,7 +2,7 @@ import { NotFoundError } from '@docengine/pipeline';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedSayWhatChannel } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
-import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, FRAME_RESERVE_USD, canCommit, commitmentUsd, committedUsd, episodeBudget, grantCommitment, grantsFor, isOpen } from './budget.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, FRAME_RESERVE_USD, canCommit, commitmentUsd, committedUsd, episodeBudget, grantCommitment, grantsFor, isOpen, type Commitment } from './budget.ts';
 import { seedCall, seedEpisode, seedGrant, seedStory, type SeedChannel, type SeededEpisode } from './cost-fixtures.ts';
 
 const db = useTestDatabase();
@@ -308,14 +308,26 @@ describe('commitmentUsd and isOpen', () => {
   it('prices a fix grant by what it goes to: an open member its estimate, a finished story its re-opening', () => {
     expect(commitmentUsd({ kind: 'GRANT', estimateUsd: 2.75 })).toBe(2.75);
     expect(commitmentUsd({ kind: 'GRANT', estimateUsd: 0 })).toBe(0);
-    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, estimateUsd: 2.75 })).toBe(6.35);
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 0, estimateUsd: 2.75 })).toBe(6.35);
     expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 2.75, estimateUsd: 2.75 })).toBe(9.1);
     expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 20, grantsUsd: 1, estimateUsd: 2.75 })).toBe(0);
     // In micro-dollars: 16.1 + 0.2 + 0.1 − 12.3 is 4.1, not 4.1000000000000005.
     expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16.1, spentUsd: 12.3, grantsUsd: 0.2, estimateUsd: 0.1 })).toBe(4.1);
     expect(() => commitmentUsd({ kind: 'GRANT', estimateUsd: -1 })).toThrow(RangeError);
-    expect(() => commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, estimateUsd: Number.NaN })).toThrow(RangeError);
+    expect(() => commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 0, estimateUsd: Number.NaN })).toThrow(RangeError);
     expect(() => commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: -1, estimateUsd: 2 })).toThrow(RangeError);
+  });
+
+  it('needs the grants a finished story already holds to price its re-opening', () => {
+    // A story with 3.95 of earlier grants: left out, the re-opening would be priced 3.35 instead of 7.30.
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 15.4, grantsUsd: 3.95, estimateUsd: 2.75 })).toBe(7.3);
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 15.4, grantsUsd: 0, estimateUsd: 2.75 })).toBe(3.35);
+    // @ts-expect-error grantsUsd is required on a REOPEN
+    const without: Commitment = { kind: 'REOPEN', storyCapUsd: 16, spentUsd: 15.4, estimateUsd: 2.75 };
+    expect(() => commitmentUsd(without)).toThrow(RangeError);
+    expect(() => commitmentUsd(without)).toThrow('grantsUsd must be a non-negative amount, not undefined');
+    // A re-activation may still leave them out: a reserve was never granted anything unless the caller says so.
+    expect(commitmentUsd({ kind: 'REACTIVATE', storyCapUsd: 16, spentUsd: 15.4 })).toBe(0.6);
   });
 
   it('picks the kind of a fix grant from the budget as it stands', () => {
