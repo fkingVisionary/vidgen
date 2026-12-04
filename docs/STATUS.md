@@ -123,6 +123,19 @@ within the approved budget (PRODUCTION_READINESS).
     `approveEpisode` is the episode's Gate 2, and the upload loop refuses
     any episode publication without it. The master is streamed from disk,
     never held in memory. Films are unchanged.
+    After the independent review: a cut has one package, paid for once.
+    The approval names the cut the owner saw (`EpisodeApproveInput.cutId`,
+    required) and records exactly what was approved; the upload sends that,
+    and only while the decision still stands on that one cut, on the
+    episode's channel. An upload that is interrupted, or whose answer is
+    lost, is failed for the owner with a warning to look for a copy, and
+    is never sent twice by itself (KI-110).
+    For A5 and A7: Gate 2's APPROVE goes through `approveEpisode` with the
+    cut id; the Gate 2 card reads `Packager.forEpisodeCut` (the package
+    with the date proposed as of the reading) and always sends
+    `publishAt`, since without one the episode uploads at once. A Gate 2
+    rejection must lock the cut's row before it writes its decision, and
+    withdrawing an approval must first fail the cut's open publication.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
     image generation from the pilot budget).

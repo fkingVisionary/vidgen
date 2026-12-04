@@ -440,7 +440,8 @@ export class Publisher {
     if (this.busy) return this.busy;
     this.busy = (async () => {
       try {
-        await this.releaseInterrupted();
+        // An interrupted upload is released first; a failure to look for one never stops what is due.
+        await this.releaseInterrupted().catch((err: unknown) => this.logger.error({ err: err instanceof Error ? err.message : String(err) }, 'the interrupted uploads could not be looked for'));
         for (let i = 0; i < 5; i++) {
           const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
           if (!due) break;

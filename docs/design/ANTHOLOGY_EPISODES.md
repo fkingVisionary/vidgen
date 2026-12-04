@@ -1747,6 +1747,10 @@ Output:
 - `thumbnails: 3 × {layout ∈ profile.thumbnail.layouts, text ≤ 4 words, claimKeys, story: Sk, mascotPose}`;
 - `tags`.
 
+**One package per cut, paid for once** (review of B6). A cut that has a package gets it back. A run's first call is its claim on the cut: it is looked for and written under a lock on the cut's row, so a second run (another process, the Director or a route) that finds a call for the cut in flight, or answered within `EPISODE_PACKAGING_LEASE_MS` (10 minutes) with no package stored yet, pays nothing and gets a 409. The package is stored under the same lock with a second look. No caller's lease is relied on.
+
+**Carrying an earlier cut's options** (§9.5, when `PACKAGE` was not targeted). A claim key is positional (`S2:C002` is a claim of the second story of one running order), so nothing is carried by its key. The package records which story project each `Sk` was and, for every option, the research claim rows it rested on. A cut that tells other stories than the earlier package was made for gets a new call. The same stories in another order: each option is found again by its claim rows and given this cut's keys, then checked like any other. An option that rested on a claim this cut's stories do not have is recorded as dropped.
+
 ### 10.2 Description and chapters
 
 The description is built by `composeDescription()` (`packaging.ts:122`): the lead, the summary, the chapters from `episode_cuts.chapters` (one per story, plus cold open, intro and conclusion; §8.4), sources per story (the dossiers' cited sources, grouped under each story title), music credits from the segments' render reports, and `publishing.disclosureLine`.
@@ -1766,26 +1770,47 @@ Text is set in Bebas Neue `#FFD700` with a `#0B0B0E` stroke and a `#E53935` acce
 1. Every title and thumbnail must carry at least one claim key.
 2. Each key must resolve to a claim with verdict ESTABLISHED or PROBABLE.
 3. That claim must be cited by a script block **in this cut's segments** (`script_block_claims` across the stories and the frame), so the video says it.
-4. Each figure or name in the text must occur in the claim's text (`extractFigures`).
+4. Each figure or name in the text must occur in the claim's text (`extractFigures`). A figure is read with its magnitude word and its percent sign (`$15 billion` is not `$15 million`, and `50%` is not `50`); a figure under 10 is checked when it carries a currency sign, a percent sign or a magnitude word, and a bare one when the cited claims count the same thing differently. In a title, any capitalised word that the episode never says in any form is a name it never says (titles are written in sentence case); a thumbnail's words are all capitals, so only names the episode itself spells are checked there (KI-111).
 
-Options that fail are dropped. Each is recorded in the existing `video_packages.pay_off_check` (`{status, items: [{kind: 'title'|'thumbnail', text, paysOff, reason}], error}`) as an item with `paysOff: false` and its reason, and a failing thumbnail variant carries the same verdict in `thumbnails[].paysOff`. If fewer than 2 titles or no thumbnail survive, one repair call is made. If that still fails, the FINAL pre-check sends the package back (§9.4). The surviving options are judged once, with the cut, by `EPISODE_FINAL` (criterion `pays-off`).
+A thumbnail's word limit counts runs of letters or digits, so words joined by hyphens or slashes do not pass it.
+
+Options that fail are dropped. Each is recorded in the existing `video_packages.pay_off_check` (`{status, items: [{kind: 'title'|'thumbnail', text, paysOff, reason}], error}`) as an item with `paysOff: false` and its reason, and a failing thumbnail variant carries the same verdict in `thumbnails[].paysOff`. If fewer than 2 titles or no thumbnail survive, one repair call is made, and never a second. The repair may correct an option's claim keys: an option dropped for the claims it cited pays off when the repair repeats it with the right ones (only a repeat of an option that already paid off is dropped as a repeat). If that still fails, the FINAL pre-check sends the package back (§9.4). The surviving options are judged once, with the cut, by `EPISODE_FINAL` (criterion `pays-off`).
 
 ### 10.5 Scheduling proposal
 
 `proposeSchedule(channel, now)` is deterministic. It picks the earliest day that is at least 48 h ahead and at least 72 h after the channel's last SCHEDULED or PUBLISHED publication, at 17:00 UTC. The profile has no timezone or slot settings, and this design adds none. The result is stored in `video_packages.schedule_proposal = {publishAt, rule}`, and the owner confirms or edits it at Gate 2.
 
+The stored proposal ages (it can be in the past by Gate 2), so the Gate 2 card reads `Packager.forEpisodeCut(cutId)`: the package's view with `episodeCutId`, `shortfall` and `scheduleProposal` worked out again at the reading. The card always sends `publishAt`. An approval without one is not "the proposal confirmed": the episode **uploads now** and is as its privacy says as soon as the upload ends, and the approval's note and record say so.
+
 ### 10.6 Publishing: `Publisher.approveEpisode(episodeId, input, actor)` (`modules/judge/src/publisher.ts`)
 
 It follows `approve()` (`:154`), with these differences:
-- It reads the cut (`READY`, with an asset and a FINAL Judgement) instead of the newest AnimationRender.
+- The input names the cut the owner saw (`EpisodeApproveInput.cutId`, required). It must be the episode's newest cut, or the approval is a 409: a cut made while the Gate 2 card was open is never approved unseen.
+- It reads the cut (`READY`, with an asset and a FINAL Judgement) instead of the newest AnimationRender. A cut with no duration on record counts as over 15 minutes.
 - The 15-minute rule (`LONG_UPLOAD_MS`, `:20`) requires `conn.longUploads === 'allowed'`, as today. An episode is always over 15 minutes.
 - It creates `Publication {projectId: frame, renderId: cut.id, episodeCutId, packageId, title, privacy, publishAt}` with the chosen title and thumbnail variant. The upload metadata (category, language, made-for-kids, disclosure) comes from the profile (2B #9).
+- In the same transaction it records exactly what was approved for that publication: the package, the title, the thumbnail variant, the description, the tags, the privacy and the time. The record is a `ProjectEvent` on the frame project (`EPISODE_PUBLICATION_APPROVED`, its data naming the publication), because `publications` has no column for it and B6 adds no migration (KI-113). The upload sends this record, never the package as it is later; the package's own routes also refuse a thumbnail the pays-off check dropped, and any change once the cut is `APPROVED`.
 - It moves the cut to `APPROVED` and the episode to `APPROVED`, and calls `tick()`.
+
+**The guard at the upload** (Gate 2 is absolute). Publishing is the owner's decision on exactly one cut. Before any request to the platform, `upload()` refuses an episode's publication (it ends `FAILED`) unless all of this holds:
+- the cut is the episode's, on its frame project, `APPROVED`, and its newest `FINAL_VIDEO` decision is `APPROVED`;
+- the episode is still `APPROVED` and its frame project is not archived;
+- the cut is the episode's newest;
+- the publication's channel is the episode's channel;
+- Gate 2's record for the publication exists, and the publication still names the same cut, package, title, privacy and time;
+- no other publication of the cut is `UPLOADING` or `PUBLISHED`, or holds a platform video id.
+
+A film's publication is refused when its render belongs to another project. Withdrawing an approval (A5) must therefore fail the cut's open publication first, or the guard fails it at the next attempt.
 
 `upload()` (`:218`) today loads the whole file with `storage.get` and sends it in one PUT of bytes (`youtube.ts:102`). That is fine for a 5-minute film, but not for a 1–2 GB master. For an `episodeCutId` it:
 - fetches the master with `getToFile` (§8.5) to a temp file;
-- calls `YouTubeClient.upload` with a **streamed body**. `UploadRequest` gains `file?: {path, size}` as an alternative to `bytes`, and the existing resumable session's single PUT sends `fs.createReadStream(path)` with `content-length` and `duplex: 'half'`. The protocol is unchanged: one session and one PUT, and a failure retries the whole upload later, as today.
-- sets the chosen thumbnail variant (`setThumbnail`, as today).
+- calls `YouTubeClient.upload` with a **streamed body**. `UploadRequest` gains `file?: {path, size}` as an alternative to `bytes`, and the existing resumable session's single PUT sends `fs.createReadStream(path)` with `content-length` and `duplex: 'half'`. The protocol is unchanged: one session and one PUT, and a failure while the master is being sent retries the whole upload later, as today.
+- sets the approved thumbnail variant (`setThumbnail`, as today). The access token is fetched after the download and again for the thumbnail, since an upload can outlast a token.
+
+**An interrupted or unanswered upload** never blocks the owner and is never sent twice by itself:
+- A running episode upload gives a sign of life every minute (its publication's `updated_at`, and its temporary directory's time). A publication left `UPLOADING` with none for `UPLOAD_STALE_MS` (30 minutes) was interrupted by a crash or a deploy. The loop, or the next approval, marks it `FAILED` with a message that says so and that the platform should be checked for a copy before approving again. Approving again then publishes it, with no second decision recorded. If the video's id is already on record, nothing is in doubt: the loop finishes it (the thumbnail) and sends no video again.
+- Once the whole master has been sent, a lost answer, an unreadable one, or a 2xx without a video id is `UNCONFIRMED`: the publication is `FAILED` at once with the same warning, and is not retried.
+- Temporary copies left by interrupted uploads are removed at start.
 
 Chunked resumable uploads and caption upload (`captions.insert`) are not built here; they stay in plan Stage 5 (#5, #9). The SRT and VTT files are on the episode page for the owner to add by hand if wanted. The Director derives `PUBLISHED` from the Publication. The single-film path is unchanged.
 

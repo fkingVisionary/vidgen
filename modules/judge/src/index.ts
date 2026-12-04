@@ -138,4 +138,7 @@ export {
   type ScheduleProposal,
   type StoredEpisodeOption,
 } from './packaging.ts';
-export type { UploadDetails, UploadFile, UploadRequest } from './youtube.ts';
+export type { PublishErrorKind, UploadDetails, UploadFile, UploadRequest } from './youtube.ts';
+// B6: what Gate 2 approved for an episode's publication (the upload sends exactly that), and the bound after which an
+// upload with no sign of life counts as interrupted.
+export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';

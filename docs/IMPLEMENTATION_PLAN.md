@@ -183,7 +183,11 @@ B6 (built on `saywhat/4-b6-packaging`, to merge) covers #10 and #11 for
 episodes: `Packager.packageEpisode` (chapters from the cut, a transition
 folded into the next story; the package with a proposed date) and
 `Publisher.approveEpisode` with the streamed upload of the master. Stage 5
-#5's chunked, resumable upload is still to do (KI-110).
+#5's chunked, resumable upload is still to do (KI-110): until then an
+interrupted or unanswered episode upload is failed for the owner, never
+resumed or sent twice by itself. A column for what Gate 2 approved
+(KI-113) and the same handling for a film's lost answer (KI-114) belong
+to the same stage.
 
 The gap mapping:
 
