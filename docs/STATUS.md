@@ -112,8 +112,10 @@ within the approved budget (PRODUCTION_READINESS).
   - A4: the themed pitch (`EPISODE_PITCH`: a theme and 6–8 candidate
     stories, the resurfacing guard, an existence probe per story, at most
     one top-up), the theme guard, Gate 1 as service methods, and channel
-    isolation, all behind `EPISODES_ENABLED`. Nothing enqueues the pitch
-    until A5's Director does; no route or inbox card yet (A7).
+    isolation, all behind `EPISODES_ENABLED`. A rejected story comes back
+    only on a source a search finds, and a reworded theme is refused like
+    the same one. Nothing enqueues the pitch until A5's Director does; no
+    route or inbox card yet (A7).
 - Under way:
   - A3 (commissioning): built; its independent review is next.
   - A4 (the themed pitch and Gate 1).
