@@ -31,7 +31,7 @@ const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 /** A vision model that passes every picture (never the presenter) and scores every scene 7 (USD per input and output token). */
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'];
-  calls: { task: string; system: string; labels: string[] }[] = [];
+  calls: { task: string; system: string; user: string; labels: string[] }[] = [];
   constructor(input = 1e-7, output = 5e-7) {
     this.info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: input }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: output }] };
   }
@@ -39,8 +39,8 @@ class ScriptedVision implements AIProvider {
     throw new ProviderError('fake-vision', 'not used', false);
   }
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
-    this.calls.push({ task: req.task, system: req.system ?? '', labels: req.messages.flatMap((m) => (m.images ?? []).map((i) => i.label ?? '')) });
     const user = req.messages.map((m) => m.content).join('\n');
+    this.calls.push({ task: req.task, system: req.system ?? '', user, labels: req.messages.flatMap((m) => (m.images ?? []).map((i) => i.label ?? '')) });
     const object =
       req.task === 'animation.look-judge'
         ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [] })) }
@@ -176,6 +176,15 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(judge).toHaveLength(2);
     expect(judge.every((c) => c.labels[0] === 'STYLE ANCHOR' && c.system.includes('The STYLE ANCHOR image is the approved look'))).toBe(true);
     expect(judge.every((c) => c.system.includes('sunburst insert card'))).toBe(true);
+    // The judge is told what is the channel's own doing: the honesty label is required, and which scenes are graded for a time of day.
+    expect(judge.every((c) => c.system.includes('- THE CORNER LABEL: ') && c.system.includes('It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark'))).toBe(true);
+    expect(judge.every((c) => c.system.includes('- TIME OF DAY: '))).toBe(true);
+    const briefs = judge.flatMap((c) => c.user.split('\n')).filter((l) => /^- SH\d+/.test(l));
+    expect(briefs.map((l) => [l.slice(2, 7), / \| time of day: (\w+) \(a colour grade over the scene\)/.exec(l)?.[1] ?? null])).toEqual([['SH001', null], ['SH002', null], ['SH003', 'night'], ['SH004', null], ['SH005', 'dusk']]);
+    // A figure's QA is shown its face enlarged; a set's and an object's are not.
+    const qa = ai.calls.filter((c) => c.task === 'animation.cast-qa');
+    expect(qa.filter((c) => c.labels.includes('FACE CLOSE-UP'))).toHaveLength(keys('character').length + keys('pose').length);
+    expect(qa.every((c) => c.labels.includes('FACE CLOSE-UP') === /^ITEM: a (character|pose) /.test(c.user))).toBe(true);
 
     // ── The files: the anchors, every cast picture (the poses among them), the sheet, the staging, the video ──
     expect(one.files).toEqual(expect.arrayContaining(['anchor-character.png', 'anchor-set.png', 'contact-sheet.png', 'silent.mp4', 'spec.json', 'staging.json', 'scores.json']));
@@ -203,9 +212,10 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(staged('SH001').pops).toEqual(['STRASBOURG, 1518', '!!']);
     // The clog is shown large on its card, never over a street.
     expect(staged('SH002')).toMatchObject({ actors: [], props: [{ prop: 'lost-wooden-clog', height: 0.44, x: 0.5, y: 0.44, placement: 'rests' }], pops: ['THE LEGEND SAYS…', '15 A DAY?', '?'] });
-    // The shoes rest on the step the set has (their bottom on its top edge), under a thought bubble.
-    expect(staged('SH003')).toMatchObject({ actors: [], props: [{ prop: 'pair-of-small-red-shoes', height: 0.11, x: 0.5, y: 0.745, placement: 'rests' }], pops: ['?'], shapes: ['bubble'] });
-    expect(staged('SH004')).toMatchObject({ actors: [{ character: 'the-physician', poses: ['holding-paper', 'shrugging'] }], props: [], pops: ['HOT BLOOD?', '!!'] });
+    // The shoes rest on the step the set has (their bottom on its top edge), under a "?" (nobody is there to think: no bubble).
+    expect(staged('SH003')).toMatchObject({ actors: [], props: [{ prop: 'pair-of-small-red-shoes', height: 0.11, x: 0.5, y: 0.745, placement: 'rests' }], pops: ['?'], shapes: [] });
+    // The one thought bubble is the physician's, with his diagnosis in it.
+    expect(staged('SH004')).toMatchObject({ actors: [{ character: 'the-physician', poses: ['holding-paper', 'shrugging'] }], props: [], pops: ['HOT BLOOD?', '!!'], shapes: ['bubble'] });
     expect(staged('SH005')).toMatchObject({ actors: [{ character: 'the-town-musician', poses: ['playing-fiddle', 'wiping-brow'] }, { character: 'the-seamstress', poses: ['dancing', 'exhausted'] }], pops: ['STILL DANCING!'] });
     // The prop precheck ran in the build and caught nothing: no object hangs over a place, none is larger than a prop can be.
     expect([...r.notes, ...r.staging!.flatMap((s) => s.notes)].filter((n) => /left out: it would hang|made smaller and set down/.test(n))).toEqual([]);
