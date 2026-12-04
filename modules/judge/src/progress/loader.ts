@@ -58,14 +58,22 @@ export interface SnapshotFilter {
   internal?: boolean;
   /** Each film's status history (the detail view's step times). */
   history?: boolean;
-  /** The most films read, newest first. Default 500. */
+  /** The most films read, newest first. Default BOARD_MAX_FILMS. */
   max?: number;
 }
+
+/** The most films a board covers: the newest 500 the filter matches. Its counts are of these. */
+export const BOARD_MAX_FILMS = 500;
 
 /** A film's snapshot, with what the board groups it by. */
 export interface LoadedProduction {
   snapshot: FilmSnapshot;
   channelId: string | null;
+  /**
+   * The database's clock when the rows were read. Job times (claimed, heartbeat, due) are written with the database's
+   * `now()`, so every age on a card is counted from this clock and not from the API server's.
+   */
+  readAt: string;
 }
 
 /** What each unit of a film usually costs: the Autopilot's step estimates (the expected total of a card). */
@@ -119,6 +127,7 @@ interface ProjectRow {
   created_at: Date;
   status_changed_at: Date;
   archived_at: Date | null;
+  db_now: Date;
   format: string | null;
   channel_id: string | null;
   channel_slug: string | null;
@@ -152,6 +161,10 @@ interface JobRow {
   locked_at: Date | null;
   started_at: Date | null;
   completed_at: Date | null;
+  /** An ANIMATION_RENDER job's render (its input's renderId). */
+  render_id: string | null;
+  /** Queued and running jobs only: the job's channel is not active, so the queue does not claim it. */
+  held?: boolean | null;
 }
 
 interface RenderRow {
@@ -159,6 +172,8 @@ interface RenderRow {
   project_id: string;
   storyboard_id: string;
   storyboard_version: number;
+  /** Its storyboard's scope: FULL (the whole film) or PARTIAL (a preview). */
+  scope: string;
   status: string;
   job_id: string | null;
   job_status: string | null;
@@ -195,6 +210,7 @@ function toJob(r: JobRow): SnapshotJob {
     startedAt: iso(r.started_at),
     completedAt: iso(r.completed_at),
     note: null,
+    ...(r.render_id ? { renderId: r.render_id } : {}),
   };
 }
 
@@ -222,10 +238,12 @@ type GuideCaps = { channelId: string; videoCapUsd: number | null; formats: reado
 /** A guide version is never edited (an edit is a new version), so what its profile says about caps is read once. */
 const guideCaps = new Map<string, GuideCaps>();
 const GUIDE_CACHE_MAX = 500;
+let guideCacheMax = GUIDE_CACHE_MAX;
 
-/** Forget the guide versions read so far (tests: a count of queries starts from a known state). */
-export function resetProgressCaches(): void {
+/** Forget the guide versions read so far (tests: a count of queries starts from a known state; a small cache). */
+export function resetProgressCaches(options: { guideCacheMax?: number } = {}): void {
   guideCaps.clear();
+  guideCacheMax = options.guideCacheMax ?? GUIDE_CACHE_MAX;
 }
 
 const DEFAULT_FORMATS: readonly string[] = HISTORY_ECONOMICS_PROFILE.editorial.formats.map((f) => f.key);
@@ -273,7 +291,8 @@ function capOf(p: ProjectRow, platformVideoUsd: number): FilmSnapshot['cap'] {
 
 // ── The loader ───────────────────────────────────────────────────────────────
 
-const JOB_COLUMNS = Prisma.sql`j.id, j.project_id, j.type::text AS type, j.status::text AS status, j.phase_seq, j.attempts, j.max_attempts, j.is_mock, left(j.error, 600) AS error, j.created_at, j.run_after, j.locked_at, j.started_at, j.completed_at`;
+const JOB_COLUMNS = Prisma.sql`j.id, j.project_id, j.type::text AS type, j.status::text AS status, j.phase_seq, j.attempts, j.max_attempts, j.is_mock, left(j.error, 600) AS error, j.created_at, j.run_after, j.locked_at, j.started_at, j.completed_at,
+  CASE WHEN j.type = 'ANIMATION_RENDER' THEN j.input ->> 'renderId' END AS render_id`;
 
 /** The most jobs ahead of a queued one that a snapshot lists (a card says "behind 12 jobs"; it never names them). */
 const MAX_AHEAD = 50;
@@ -299,7 +318,7 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
   //    approved script is narrated whole, and its approved whole-film storyboard.
   const projects = await db.$queryRaw<ProjectRow[]>`
     SELECT p.id, p.slug, p.title, p.status::text AS status, p.failed_from_status::text AS failed_from_status, p.phase_seq,
-           p.created_at, p.status_changed_at, p.archived_at, p.format,
+           p.created_at, p.status_changed_at, p.archived_at, now() AS db_now, p.format,
            c.id AS channel_id, c.slug AS channel_slug, c.name AS channel_name, c.autonomy_level::text AS channel_level, c.status::text AS channel_status,
            p.channel_guide_id, pg.channel_id AS pinned_guide_channel_id, ng.id AS newest_guide_id,
            i.status::text AS idea_status, i.created_at AS idea_created_at, i.decided_at AS idea_decided_at,
@@ -315,13 +334,18 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
       LEFT JOIN LATERAL (SELECT s.id, s.version FROM storyboards s WHERE s.project_id = p.id AND s.scope = 'FULL' AND s.status = 'APPROVED' ORDER BY s.version DESC LIMIT 1) sb ON true
      WHERE p.kind = 'FILM' AND ${where}
      ORDER BY p.created_at DESC, p.id
-     LIMIT ${Math.max(1, Math.min(filter.max ?? 500, 2000))}`;
+     LIMIT ${Math.max(1, Math.min(filter.max ?? BOARD_MAX_FILMS, 2000))}`;
   if (projects.length === 0) return [];
   const ids = uuids(projects.map((p) => p.id));
 
-  // 2. Every queued and running job, anywhere: this film's own, and the queue it waits in.
+  // 2. Every queued and running job, anywhere: this film's own, and the queue it waits in. A job whose channel is not
+  //    active is held: the owner paused the channel, and the queue does not claim its jobs.
   const activeRows = await db.$queryRaw<JobRow[]>`
-    SELECT ${JOB_COLUMNS} FROM jobs j WHERE j.status IN ('QUEUED', 'RUNNING') ORDER BY j.run_after, j.created_at LIMIT 5000`;
+    SELECT ${JOB_COLUMNS}, (c.id IS NOT NULL AND c.status::text <> 'ACTIVE') AS held
+      FROM jobs j
+      JOIN projects p ON p.id = j.project_id
+      LEFT JOIN channels c ON c.id = p.channel_id
+     WHERE j.status IN ('QUEUED', 'RUNNING') ORDER BY j.run_after, j.created_at LIMIT 5000`;
 
   // 3. The newest job of each type of each film (the failed one of a failed film, mock work).
   const latestRows = await db.$queryRaw<JobRow[]>`
@@ -363,17 +387,17 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
       FROM provider_calls WHERE project_id IN (${ids})
      GROUP BY project_id`;
 
-  // 8. The newest render of each storyboard of each film, with how many there are, the Judge's newest verdict on it
-  //    and its package.
+  // 8. The newest render of each storyboard of each film, with how many there are, whether the storyboard is of the
+  //    whole film or a preview, the Judge's newest verdict on it and its package.
   const renders = await db.$queryRaw<RenderRow[]>`
-    SELECT r.id, r.project_id, r.storyboard_id, r.storyboard_version, r.status, r.job_id, j.status::text AS job_status,
+    SELECT r.id, r.project_id, r.storyboard_id, r.storyboard_version, r.scope, r.status, r.job_id, j.status::text AS job_status,
            left(COALESCE(r.error, j.error), 600) AS error, r.created_at, r.started_at, r.finished_at, r.renders,
            d.verdict, d.advisory, d.summary, d.created_at AS judged_at, k.created_at AS packaged_at
       FROM (
-        SELECT a.id, a.project_id, a.storyboard_id, a.storyboard_version, a.status::text AS status, a.job_id, a.error, a.created_at, a.started_at, a.finished_at,
+        SELECT a.id, a.project_id, a.storyboard_id, a.storyboard_version, sb.scope::text AS scope, a.status::text AS status, a.job_id, a.error, a.created_at, a.started_at, a.finished_at,
                row_number() OVER (PARTITION BY a.project_id, a.storyboard_id ORDER BY a.created_at DESC, a.id DESC) AS rn,
                (count(*) OVER (PARTITION BY a.project_id, a.storyboard_id))::int AS renders
-          FROM animation_renders a WHERE a.project_id IN (${ids})
+          FROM animation_renders a JOIN storyboards sb ON sb.id = a.storyboard_id WHERE a.project_id IN (${ids})
       ) r
       LEFT JOIN jobs j ON j.id = r.job_id
       LEFT JOIN LATERAL (SELECT x.verdict::text AS verdict, x.advisory, left(x.summary, 600) AS summary, x.created_at FROM judgements x
@@ -389,12 +413,14 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
      ORDER BY project_id, (status = 'FAILED'), created_at DESC`;
 
   // A guide version not read before (one statement for all of them, once per version).
-  const unread = [...new Set(projects.map((p) => (p.channel_guide_id && p.pinned_guide_channel_id === p.channel_id ? p.channel_guide_id : p.newest_guide_id)).filter((id): id is string => id !== null && !guideCaps.has(id)))];
+  const needed = new Set(projects.map((p) => (p.channel_guide_id && p.pinned_guide_channel_id === p.channel_id ? p.channel_guide_id : p.newest_guide_id)).filter((id): id is string => id !== null));
+  const unread = [...needed].filter((id) => !guideCaps.has(id));
   if (unread.length) {
     const rows = await db.$queryRaw<(GuideRow & { id: string; channel_id: string })[]>`
       SELECT id, channel_id, version, visual_style AS "visualStyle", caption_style AS "captionStyle", music_tone AS "musicTone", pacing, rules, script_style AS "scriptStyle", profile
         FROM channel_style_guides WHERE id IN (${uuids(unread)})`;
-    if (guideCaps.size + rows.length > GUIDE_CACHE_MAX) guideCaps.clear();
+    // Make room by forgetting versions this request does not read: one it reads is never dropped under it.
+    if (guideCaps.size + rows.length > guideCacheMax) for (const id of [...guideCaps.keys()]) if (!needed.has(id)) guideCaps.delete(id);
     for (const row of rows) guideCaps.set(row.id, readGuideCaps(row));
   }
 
@@ -424,7 +450,7 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
       const fraction = typeof data.progress === 'number' && Number.isFinite(data.progress) ? Math.min(1, Math.max(0, data.progress)) : null;
       job.note = { message: note.message, at: note.created_at.toISOString(), step: text(data.step), fraction };
     }
-    return { projectId: row.project_id, job };
+    return { projectId: row.project_id, job, held: row.held === true };
   });
   const running = active.filter((a) => a.job.status === 'RUNNING').length;
   const activeOf = new Map<string, SnapshotJob[]>();
@@ -444,13 +470,15 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
   return projects.map((p): LoadedProduction => {
     const mine = activeOf.get(p.id) ?? [];
     // The queue as the runner claims it: by the time a job is due, then by its age. Everything running, and everything
-    // queued that is due before this film's first queued job, is ahead of it.
+    // queued that is due before this film's first queued job, is ahead of it. A queued job of a paused channel is ahead
+    // of nothing: it is not claimed until its channel is active again.
     const queued = mine.find((j) => j.status === 'QUEUED');
     const ahead: FilmSnapshot['queue']['ahead'] = [];
     if (queued) {
       let before = true;
       for (const a of active) {
         if (a.job.id === queued.id) before = false;
+        else if (a.job.status === 'QUEUED' && a.held) continue;
         else if (ahead.length < MAX_AHEAD && (a.job.status === 'RUNNING' || before)) ahead.push({ type: a.job.type, status: a.job.status === 'RUNNING' ? 'RUNNING' : 'QUEUED', startedAt: a.job.startedAt });
       }
     }
@@ -464,7 +492,9 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
     const used = new Map((sendBacksOf.get(p.id) ?? []).map((s) => [s.gate, s.used]));
     const mineRenders = rendersOf.get(p.id) ?? [];
     const whole = p.storyboard_id ? (mineRenders.find((r) => r.storyboard_id === p.storyboard_id) ?? null) : null;
-    const others = mineRenders.filter((r) => r !== whole).sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    // Previews: renders of storyboards of part of the script. A render of an older whole-film storyboard is neither the
+    // film's render nor a preview, and is shown as neither.
+    const previews = mineRenders.filter((r) => r.scope !== 'FULL').sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
     const pub = publicationOf.get(p.id);
     const publication: SnapshotPublication | null = pub
       ? { id: pub.id, renderId: pub.render_id, status: pub.status, publishAt: iso(pub.publish_at), notBefore: iso(pub.not_before), error: pub.error, createdAt: pub.created_at.toISOString(), updatedAt: pub.updated_at.toISOString(), uploadedAt: iso(pub.uploaded_at) }
@@ -494,15 +524,14 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
       narration: { runs: p.voice_runs ?? 0, whole: p.voice_whole === true },
       storyboard: p.storyboard_id && p.storyboard_version !== null ? { id: p.storyboard_id, version: p.storyboard_version } : null,
       render: whole ? toRender(whole) : null,
-      renderCount: whole?.renders ?? 0,
-      preview: others.length ? { renders: others.reduce((n, r) => n + r.renders, 0), newest: toRender(others[0]!) } : null,
+      preview: previews.length ? { renders: previews.reduce((n, r) => n + r.renders, 0), newest: toRender(previews[0]!) } : null,
       publication,
       spend: { spentUsd: money?.total ? microsToUsd(usdToMicros(Number(money.total))) : 0, includesEstimates: money?.estimated === true, unpricedCalls: money?.unpriced ?? 0 },
       cap: capOf(p, platformVideoUsd),
       mock: latest.some((j) => j.isMock),
       ...(filter.history ? { history: (historyOf.get(p.id) ?? []).flatMap((h) => toChange(h.data, h.created_at)) } : {}),
     };
-    return { snapshot, channelId: p.channel_id };
+    return { snapshot, channelId: p.channel_id, readAt: p.db_now.toISOString() };
   });
 }
 
@@ -529,9 +558,13 @@ export interface ProgressDeps {
     /** JOB_LOCK_TIMEOUT_MS. */
     lockTimeoutMs: number;
   };
-  /** Expected machine time per unit for a film of this channel (measured where it can be); absent: the seeds. */
+  /**
+   * Expected machine time per unit for a film of this channel (measured where it can be); absent: the seeds. When it
+   * fails, the seeds are used and `warn` is told: a statistic that cannot be read never takes the board down.
+   */
   durations?: (channelId: string | null) => Promise<UnitDurations> | UnitDurations;
-  /** The clock (tests). */
+  warn?: (message: string, err: unknown) => void;
+  /** The clock (tests). Absent: the database's, read with the rows. */
   now?: () => Date;
 }
 
@@ -543,13 +576,21 @@ export interface BoardQuery {
   view?: BoardView;
   archived?: boolean;
   internal?: boolean;
-  /** The most items returned (the counts are of everything). Default 50. */
+  /** The most items returned (the counts are of every film the board covers: the newest BOARD_MAX_FILMS). Default 50. */
   limit?: number;
 }
 
 async function contextFor(deps: ProgressDeps, now: Date, channelIds: readonly (string | null)[]): Promise<(channelId: string | null, detail: boolean) => ProgressContext> {
   const durations = new Map<string | null, UnitDurations>();
-  if (deps.durations) for (const id of new Set(channelIds)) durations.set(id, await deps.durations(id));
+  if (deps.durations) {
+    try {
+      for (const id of new Set(channelIds)) durations.set(id, await deps.durations(id));
+    } catch (err) {
+      // The seeds for every film of this answer: one card measured and the next seeded would not compare.
+      durations.clear();
+      deps.warn?.('The measured durations could not be read: the progress estimates use the seeds', err);
+    }
+  }
   return (channelId, detail) => {
     const measured = durations.get(channelId);
     return {
@@ -565,13 +606,22 @@ async function contextFor(deps: ProgressDeps, now: Date, channelIds: readonly (s
 }
 
 /**
+ * The clock every age on a card is counted from: the database's, read with the films (the same clock the job times
+ * are written with). With nothing read there is nothing to age, and the server's own will do.
+ */
+function clock(deps: ProgressDeps, loaded: readonly LoadedProduction[]): Date {
+  return deps.now?.() ?? (loaded[0] ? new Date(loaded[0].readAt) : new Date());
+}
+
+/**
  * The board: every film with its progress, in the board's order (stuck, needs you, working, finished), with the counts
- * of all of them and the same per channel. `view` narrows the items, never the counts.
+ * of all of them and the same per channel. `view` narrows the items, never the counts. "All of them" is the newest
+ * BOARD_MAX_FILMS films the query covers.
  */
 export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {}): Promise<ProductionsBoardView> {
-  const now = deps.now?.() ?? new Date();
   const view = query.view ?? 'all';
-  const loaded = await loadProductionSnapshots(deps.db, { ...(query.channel ? { channel: query.channel } : {}), archived: query.archived === true, internal: query.internal === true }, deps.config.videoCapUsd);
+  const loaded = await loadProductionSnapshots(deps.db, { ...(query.channel ? { channel: query.channel } : {}), archived: query.archived === true, internal: query.internal === true, max: BOARD_MAX_FILMS }, deps.config.videoCapUsd);
+  const now = clock(deps, loaded);
   const context = await contextFor(deps, now, loaded.map((l) => l.channelId));
   const all = loaded.map((l) => ({ channel: l.snapshot.channel, card: deriveProgress(l.snapshot, context(l.channelId, false)) })).sort((a, b) => compareForBoard(a.card, b.card));
   const shown = (card: ProductionProgress) => view === 'all' || (view === 'finished' ? card.waitingOn.who === 'NOBODY' : view === 'needs-me' ? needsOwner(card) : card.waitingOn.who !== 'NOBODY');
@@ -594,9 +644,9 @@ export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {
 
 /** One film's progress, with each step's start and end (the detail view). Null: no such film (an episode's story or frame is not one). */
 export async function productionProgress(deps: ProgressDeps, projectId: string): Promise<ProductionProgress | null> {
-  const now = deps.now?.() ?? new Date();
   const [loaded] = await loadProductionSnapshots(deps.db, { projectIds: [projectId], history: true }, deps.config.videoCapUsd);
   if (!loaded) return null;
+  const now = clock(deps, [loaded]);
   const context = await contextFor(deps, now, [loaded.channelId]);
   return deriveProgress(loaded.snapshot, context(loaded.channelId, true));
 }

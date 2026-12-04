@@ -157,7 +157,12 @@ describe('GET /api/productions', () => {
 
     expect((await s.board(`?channel=${HISTORY_ECONOMICS_CHANNEL.slug}`)).items.map((x) => x.id)).toEqual([inChannel.id]);
     expect((await s.board(`?channel=${channelId}`)).items.map((x) => x.id)).toEqual([inChannel.id]);
-    expect((await s.board('?channel=no-such-channel')).items).toEqual([]);
+    // A channel that does not exist is not an empty board that reads "nothing needs you": it is 404.
+    for (const ref of ['no-such-channel', 'histroy-economics', crypto.randomUUID()]) {
+      const missing = await s.app.inject({ method: 'GET', url: `/api/productions?channel=${ref}` });
+      expect(missing.statusCode, ref).toBe(404);
+      expect(missing.json(), ref).toMatchObject({ error: 'NOT_FOUND' });
+    }
     expect((await s.board('?view=finished')).items).toEqual([]);
     expect((await s.board('?view=finished')).counts.total).toBe(2);
     expect((await s.board('?view=needs-me&limit=1')).items).toHaveLength(1);
@@ -182,10 +187,90 @@ describe('GET /api/productions', () => {
     // Nothing started for ten minutes: it says so, with the nudge.
     await db.project.update({ where: { id: p.id }, data: { statusChangedAt: new Date(Date.now() - 10 * 60_000) } });
     expect(await s.progress(p.id)).toMatchObject({
-      waitingOn: { who: 'STALLED', code: 'IDLE', reason: 'Nothing is running and nothing is waiting for you', action: { key: 'NUDGE', label: 'Nudge', post: `/api/projects/${p.id}/autopilot/run` } },
+      waitingOn: { who: 'STALLED', code: 'IDLE', reason: 'Nothing is running. Nudge the Autopilot to carry on.', action: { key: 'NUDGE', label: 'Nudge', post: `/api/projects/${p.id}/autopilot/run` } },
       health: 'STUCK',
     });
     expect((await s.board()).counts).toEqual({ total: 1, needsYou: 1, stuck: 1, working: 0, finished: 0 });
+  });
+
+  it('at L1 with the Autopilot on, a rejected gate and a rewind leave the step with the owner: "start it again", never "the Autopilot is starting it"', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'true' });
+    const { channelId } = await seedAnimationLibrary(db);
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    const p = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    await setProjectChannel(db, p.id, channelId);
+    await s.post(`/api/projects/${p.id}/jobs`, { type: 'RESEARCH' });
+    await s.c.runner.drain();
+    expect((await s.progress(p.id)).waitingOn).toMatchObject({ who: 'OWNER', code: 'GATE_RESEARCH' });
+
+    // The owner rejects the research: the project goes back to RESEARCHING, and nothing is queued.
+    expect((await s.post(`/api/projects/${p.id}/approvals`, { gate: 'RESEARCH', decision: 'REJECTED', notes: 'Too thin' })).statusCode).toBe(201);
+    const active = () => db.job.count({ where: { projectId: p.id, status: { in: ['QUEUED', 'RUNNING'] } } });
+    expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).status).toBe('RESEARCHING');
+    expect(await active()).toBe(0);
+    const restart = { who: 'OWNER', code: 'RESTART', reason: 'Nothing is running. Start this step again: Research', action: { key: 'START', label: 'Start it again', href: `/projects/${p.slug}/research`, post: null } };
+    expect(await s.progress(p.id)).toMatchObject({ step: 'RESEARCH', waitingOn: restart, health: 'ATTENTION' });
+    expect((await s.board()).counts).toEqual({ total: 1, needsYou: 1, stuck: 0, working: 0, finished: 0 });
+    // Ten minutes on it reads the same, and the nudge it used to offer starts nothing.
+    await db.project.update({ where: { id: p.id }, data: { statusChangedAt: new Date(Date.now() - 10 * 60_000) } });
+    expect((await s.progress(p.id)).waitingOn).toMatchObject(restart);
+    expect((await s.post(`/api/projects/${p.id}/autopilot/run`)).statusCode).toBe(200);
+    expect(await active()).toBe(0);
+    expect((await s.progress(p.id)).waitingOn).toMatchObject(restart);
+    expect((await s.board('?view=needs-me')).items.map((x) => x.id)).toEqual([p.id]);
+
+    // The owner starts it again: now it is in the queue.
+    await s.post(`/api/projects/${p.id}/jobs`, { type: 'RESEARCH' });
+    expect((await s.progress(p.id)).waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT' });
+    await s.c.runner.drain();
+    expect((await s.post(`/api/projects/${p.id}/approvals`, { gate: 'RESEARCH', decision: 'APPROVED' })).statusCode).toBe(201);
+
+    // A rewind to a working status queues nothing either.
+    await db.job.updateMany({ where: { projectId: p.id, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'CANCELLED', completedAt: new Date() } });
+    const rewound = await s.post(`/api/projects/${p.id}/rewind`, { to: 'RESEARCHING', reason: 'Start over from the research' });
+    expect(rewound.statusCode, rewound.body.slice(0, 300)).toBe(200);
+    expect(await active()).toBe(0);
+    expect((await s.progress(p.id)).waitingOn).toMatchObject(restart);
+  });
+
+  it('a failed render retried from the Jobs table is working, not failed: no "Render again" while the retry waits', async () => {
+    const s = await start();
+    const p = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    // A film whose storyboard is approved and whose whole-film render failed for good, as the rows stand then.
+    await db.project.update({ where: { id: p.id }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date(Date.now() - 3_600_000) } });
+    const script = await db.script.create({ data: { projectId: p.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: p.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    const renderId = crypto.randomUUID();
+    const failed = await db.job.create({
+      data: { projectId: p.id, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq: 0, attempts: 3, error: 'ffmpeg exited with code 1', input: { renderId, storyboardId: board.id, version: 1, maxCostUsd: 3 }, startedAt: new Date(Date.now() - 1_800_000), completedAt: new Date(Date.now() - 1_200_000) },
+    });
+    await db.animationRender.create({ data: { id: renderId, projectId: p.id, storyboardId: board.id, storyboardVersion: 1, status: 'FAILED', maxCostUsd: 3, jobId: failed.id, error: 'ffmpeg exited with code 1', finishedAt: new Date(Date.now() - 1_200_000) } });
+
+    expect(await s.progress(p.id)).toMatchObject({ step: 'RENDER', waitingOn: { who: 'FAILURE', code: 'RENDER_FAILED', reason: 'The render failed', detail: 'ffmpeg exited with code 1', action: { key: 'RENDER_AGAIN' } }, health: 'STUCK' });
+    expect((await s.board()).counts).toMatchObject({ needsYou: 1, stuck: 1 });
+
+    // The Retry button of the Jobs table: a new job with the old one's input. No worker runs here, so it waits.
+    const retry = await s.post(`/api/jobs/${failed.id}/retry`);
+    expect(retry.statusCode, retry.body.slice(0, 300)).toBe(202);
+    const queued = await db.job.findMany({ where: { projectId: p.id, status: 'QUEUED' } });
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.id).not.toBe(failed.id);
+    // The render's row has not moved: it still says FAILED and names the failed job.
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: renderId } })).toMatchObject({ status: 'FAILED', jobId: failed.id });
+
+    const card = await s.progress(p.id);
+    expect(card.waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } });
+    expect(card.activity).toMatchObject({ text: 'Next in the queue', jobType: 'ANIMATION_RENDER' });
+    expect(card.health).toBe('OK');
+    expect(card.step).toBe('GENERATE_VISUALS');
+    expect((await s.board()).counts).toEqual({ total: 1, needsYou: 0, stuck: 0, working: 1, finished: 0 });
+
+    // A cancelled render job, retried: the same, never "ready for the next step".
+    await db.job.updateMany({ where: { projectId: p.id, status: 'QUEUED' }, data: { status: 'CANCELLED', completedAt: new Date() } });
+    await db.animationRender.update({ where: { id: renderId }, data: { status: 'QUEUED', jobId: queued[0]!.id, error: null, finishedAt: null } });
+    expect((await s.progress(p.id)).waitingOn).toMatchObject({ who: 'OWNER', code: 'START' });
+    expect((await s.post(`/api/jobs/${queued[0]!.id}/retry`)).statusCode).toBe(202);
+    expect((await s.progress(p.id)).waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT' });
   });
 
   it('refuses a query it does not know', async () => {

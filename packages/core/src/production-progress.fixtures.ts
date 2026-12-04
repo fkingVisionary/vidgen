@@ -119,7 +119,6 @@ export function film(status: ProjectStatus, o: FilmOptions = {}): FilmSnapshot {
     narration: { runs: 0, whole: false },
     storyboard: null,
     render: null,
-    renderCount: 0,
     preview: null,
     publication: null,
     spend: { spentUsd: 0, includesEstimates: false, unpricedCalls: 0 },
@@ -131,8 +130,7 @@ export function film(status: ProjectStatus, o: FilmOptions = {}): FilmSnapshot {
 
 /** A film whose storyboard is approved (the back half is read from its render): the common base of the artifact fixtures. */
 export function approvedFilm(o: FilmOptions = {}): FilmSnapshot {
-  const r = o.render ?? null;
-  return film('STORYBOARD_APPROVED', { since: 80, narration: { runs: 2, whole: true }, storyboard: { id: 'storyboard-2', version: 2 }, renderCount: r ? 1 : 0, spend: { spentUsd: 9.4, includesEstimates: false, unpricedCalls: 0 }, ...o });
+  return film('STORYBOARD_APPROVED', { since: 80, narration: { runs: 2, whole: true }, storyboard: { id: 'storyboard-2', version: 2 }, spend: { spentUsd: 9.4, includesEstimates: false, unpricedCalls: 0 }, ...o });
 }
 
 const renderJob = (step: string, fraction: number | null, minutes: number, message: string): SnapshotJob =>
@@ -364,6 +362,82 @@ scenarios['a working status with no job at L0'] = {
   snapshot: film('SCRIPT_DRAFT', { level: 'L0', latest: [job('SCRIPT', 'CANCELLED')] }),
   expect: { step: 'SCRIPT', who: 'OWNER', health: 'ATTENTION', code: 'RESTART' },
 };
+// A working status with nothing queued or running is the owner's to start again at every level: the Autopilot starts
+// the step after a milestone, and never a working phase again (a rejected gate and a rewind both enqueue nothing).
+for (const level of ['L0', 'L1', 'L2'] as const) {
+  scenarios[`the owner rejected the research at ${level}: research is theirs to start again`] = {
+    snapshot: film('RESEARCHING', { level, since: 1, latest: [job('RESEARCH', 'SUCCEEDED')] }),
+    expect: { step: 'RESEARCH', who: 'OWNER', health: 'ATTENTION', code: 'RESTART', percent: 0 },
+  };
+  scenarios[`rewound to SCRIPT_DRAFT at ${level}, ten minutes ago: the script is theirs to start again`] = {
+    snapshot: film('SCRIPT_DRAFT', { level, since: 10, latest: [job('SCRIPT', 'SUCCEEDED'), job('RESEARCH', 'SUCCEEDED')] }),
+    expect: { step: 'SCRIPT', who: 'OWNER', health: 'ATTENTION', code: 'RESTART' },
+  };
+}
+scenarios['a working status with no job at L1, the Autopilot off'] = {
+  snapshot: film('VISUAL_PLANNING', { level: 'L1', since: 10, narration: { runs: 1, whole: true } }),
+  ctx: { autopilotEnabled: false },
+  expect: { step: 'PLAN_VISUALS', who: 'OWNER', health: 'ATTENTION', code: 'RESTART' },
+};
+
+// A failed or cancelled render the owner retried: the retry is a new job that names the render (the render's row keeps
+// the old job until a worker claims the new one). The film is working, not failed.
+const retryOf = (status: 'QUEUED' | 'RUNNING', over: Partial<SnapshotJob> = {}) => job('ANIMATION_RENDER', status, { id: 'job-retry', renderId: 'render-1', createdAt: ago(0.3), runAfter: ago(0.3), startedAt: status === 'RUNNING' ? ago(0.2) : null, ...over });
+scenarios['render failed, then retried: the retry is next in the queue'] = {
+  snapshot: approvedFilm({ render: render('FAILED'), active: [retryOf('QUEUED')] }),
+  expect: { step: 'GENERATE_VISUALS', who: 'QUEUE', health: 'OK', code: 'QUEUED_NEXT', percent: 59 }, // 5,300 / 8,960: the failed render is still no work done
+};
+scenarios['render failed, then retried: the retry runs'] = {
+  snapshot: approvedFilm({ render: render('FAILED'), active: [retryOf('RUNNING')] }),
+  expect: { step: 'GENERATE_VISUALS', who: 'WORKER', health: 'OK', code: 'RUNNING' },
+};
+scenarios['render cancelled, then retried: the retry is next in the queue'] = {
+  snapshot: approvedFilm({ level: 'L0', render: render('QUEUED', { jobStatus: 'CANCELLED' }), active: [retryOf('QUEUED')] }),
+  expect: { step: 'GENERATE_VISUALS', who: 'QUEUE', health: 'OK', code: 'QUEUED_NEXT' },
+};
+scenarios['render failed and escalated, then retried: the retry wins'] = {
+  snapshot: approvedFilm({ render: render('FAILED', { finishedAt: ago(6) }), active: [retryOf('QUEUED')], lastAction: escalation({ gate: 'ANIMATION', key: 'render-failed:render-1', message: 'The render failed: ffmpeg exited with code 1' }) }),
+  expect: { step: 'GENERATE_VISUALS', who: 'QUEUE', health: 'OK', code: 'QUEUED_NEXT' },
+};
+scenarios['render failed while a preview renders: still failed'] = {
+  snapshot: approvedFilm({ render: render('FAILED'), active: [job('ANIMATION_RENDER', 'RUNNING', { id: 'job-preview', renderId: 'render-preview' })] }),
+  expect: { step: 'RENDER', who: 'FAILURE', health: 'STUCK', code: 'RENDER_FAILED' },
+};
+
+// A channel that is not active: the owner paused it, so its films wait for that and for nothing else.
+scenarios['paused channel: a queued job is held, and no worker is missing'] = {
+  snapshot: film('RESEARCHING', { channelStatus: 'PAUSED', active: [job('RESEARCH', 'QUEUED', { createdAt: ago(6), runAfter: ago(6) })], queue: { ahead: [], running: 0 } }),
+  expect: { step: 'RESEARCH', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED', percent: 0 },
+};
+scenarios['paused channel: a job just queued is not "next in the queue"'] = {
+  snapshot: film('SCRIPT_DRAFT', { channelStatus: 'PAUSED', active: [job('SCRIPT', 'QUEUED', { createdAt: ago(0.2), runAfter: ago(0.2) })] }),
+  expect: { step: 'SCRIPT', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },
+};
+scenarios['paused channel: at a gate of the owner'] = {
+  snapshot: film('SCRIPT_REVIEW', { level: 'L0', channelStatus: 'PAUSED' }),
+  expect: { step: 'SCRIPT_QA', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED', percent: 41 },
+};
+scenarios['paused channel: at a milestone the Autopilot would start'] = {
+  snapshot: film('SCRIPT_APPROVED', { level: 'L1', since: 30, channelStatus: 'PAUSED' }),
+  expect: { step: 'NARRATE', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },
+};
+scenarios['paused channel: a failed film'] = {
+  snapshot: film('FAILED', { failedFrom: 'RESEARCHING', channelStatus: 'PAUSED', latest: [job('RESEARCH', 'FAILED', { attempts: 3, error: 'The research provider answered 503 three times' })] }),
+  expect: { step: 'RESEARCH', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },
+};
+scenarios['paused channel: a job that is running runs on'] = {
+  snapshot: film('RESEARCHING', { channelStatus: 'PAUSED', active: [job('RESEARCH', 'RUNNING')] }),
+  expect: { step: 'RESEARCH', who: 'WORKER', health: 'OK', code: 'RUNNING' },
+};
+scenarios['paused channel: a published film is published'] = {
+  snapshot: approvedFilm({ channelStatus: 'PAUSED', render: render('SUCCEEDED', { judgement: verdict('PASS'), packagedAt: ago(8) }), publication: publication('PUBLISHED') }),
+  expect: { step: 'PUBLISH', who: 'NOBODY', health: 'OK', code: 'PUBLISHED', percent: 100 },
+};
+scenarios['archived channel: its film says so'] = {
+  snapshot: film('STORY_REVIEW', { level: 'L1', since: 30, channelStatus: 'ARCHIVED' }),
+  expect: { step: 'SCRIPT', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },
+};
+
 scenarios['the kill switch is off at a gate'] = {
   snapshot: film('SCRIPT_REVIEW', { level: 'L1' }),
   ctx: { autopilotEnabled: false },

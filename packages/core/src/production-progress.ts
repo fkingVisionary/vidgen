@@ -305,6 +305,7 @@ export const WAITING_CODES = [
   'RENDER_BLOCKED',
   'HELD',
   'ESCALATED',
+  'CHANNEL_PAUSED',
   // WORKER
   'RUNNING',
   'SLOW',
@@ -410,7 +411,7 @@ export const PROGRESS_WORDS = {
   reasons: {
     PUBLISHED: 'Published',
     ARCHIVED: 'Archived',
-    JOB_FAILED: '{step} failed after {attempts} tries',
+    JOB_FAILED: '{step} failed{after}',
     RENDER_FAILED: 'The render failed',
     UPLOAD_FAILED: 'The upload failed',
     BUDGET_STOP: 'Stopped at the budget cap',
@@ -445,6 +446,7 @@ export const PROGRESS_WORDS = {
     RENDER_BLOCKED: 'The render cannot start',
     HELD: 'On hold',
     ESCALATED: 'This needs you',
+    CHANNEL_PAUSED: '{channel} is {state}',
     RUNNING: 'Working on: {step}',
     SLOW: 'Taking longer than usual (usually about {usual})',
     WORKER_SILENT: 'The worker has gone quiet. The job is retried on its own',
@@ -452,7 +454,7 @@ export const PROGRESS_WORDS = {
     QUEUED_NEXT: 'Next in the queue',
     QUEUED_BEHIND_ONE: 'Queued behind 1 job',
     QUEUED_BEHIND: 'Queued behind {ahead} jobs',
-    RETRY: 'It failed once. Try {attempt} of {max} is waiting',
+    RETRY: 'It failed. Try {attempt} of {max} is waiting',
     UPLOAD_QUEUED: 'Waiting to upload',
     JUDGING: 'The Judge is reviewing {thing}',
     STARTING: 'Starting: {step}',
@@ -460,7 +462,7 @@ export const PROGRESS_WORDS = {
     EPISODE_HOLD: 'Waiting for the other stories',
     GOES_PUBLIC: 'Uploaded. It goes public at the set time',
     UPLOAD_WAITING: 'The platform asked us to wait. It is tried again later',
-    IDLE: 'Nothing is running and nothing is waiting for you',
+    IDLE: 'Nothing is running. Nudge the Autopilot to carry on.',
     NO_WORKER: 'No worker is taking jobs',
     WORKER_GONE: 'The worker stopped and the job was not picked up again',
     UPLOAD_STUCK: 'The upload has not moved',
@@ -484,6 +486,8 @@ export const PROGRESS_WORDS = {
     OPEN_CHANNEL: 'Open the channel',
     NUDGE: 'Nudge',
   } satisfies Record<ProgressActionKey, string>,
+  /** The Start button of a step that ran before and has to be started again (RESTART). */
+  startAgain: 'Start it again',
 } as const;
 
 function say(code: WaitingCode, vars: Readonly<Record<string, string | number>> = {}): string {
@@ -604,6 +608,11 @@ export interface SnapshotJob {
   completedAt: string | null;
   /** The newest progress note of a running job. */
   note?: { message: string; at: string; step: string | null; fraction: number | null } | null;
+  /**
+   * The render an ANIMATION_RENDER job makes (its input's renderId). A retried render job is a new job that names the
+   * same render, while the render's own row keeps the old job until a worker claims the new one.
+   */
+  renderId?: string | null;
 }
 
 /** An Autopilot action from the activity log. */
@@ -704,9 +713,7 @@ export interface FilmSnapshot {
   storyboard: { id: string; version: number } | null;
   /** Its newest render. */
   render: SnapshotRender | null;
-  /** How many times it was rendered. */
-  renderCount: number;
-  /** Renders of anything else (a preview of part of the script, an older storyboard): they finish no step. */
+  /** Renders of previews (storyboards of part of the script), all of them, and the newest: they finish no step. */
   preview: { renders: number; newest: SnapshotRender | null } | null;
   /** The newest publication that has not failed, else the newest. */
   publication: SnapshotPublication | null;
@@ -835,7 +842,7 @@ export interface ProductionProgress {
     unpricedCalls: number;
   };
   rework: { gate: JudgeGate | 'REPLACEMENTS' | 'REPITCHES'; used: number; limit: number }[];
-  /** Renders that finish no step (a preview of part of the script): shown, never counted. */
+  /** Renders of previews (storyboards of part of the script), which finish no step: shown, never counted. */
   preview: { renders: number; status: string | null; finishedAt: string | null; judge: JudgeVerdict | null; packaged: boolean } | null;
   flags: { mock: boolean; autopilotOff: boolean; archived: boolean; channelPaused: boolean };
   /** A member project's episode (not produced for a film). */
@@ -888,10 +895,15 @@ function renderFraction(job: SnapshotJob, nowMs: number, expectedSec: number): n
 
 type RenderState = 'NONE' | 'ACTIVE' | 'FAILED' | 'DONE';
 
-/** A render as it stands: a queued or running one whose job failed has failed; one whose job was cancelled was never made. */
-function renderState(r: SnapshotRender | null): RenderState {
+/**
+ * A render as it stands: a queued or running one whose job failed has failed; one whose job was cancelled was never
+ * made. Whatever its row says, a render with a queued or running job of its own (`retried`: the owner retried the
+ * failed or cancelled job, and no worker has claimed the new one yet) is being made.
+ */
+function renderState(r: SnapshotRender | null, retried = false): RenderState {
   if (!r) return 'NONE';
   if (r.status === 'SUCCEEDED') return 'DONE';
+  if (retried) return 'ACTIVE';
   if (r.status === 'FAILED') return 'FAILED';
   if (r.jobStatus === 'FAILED') return 'FAILED';
   if (r.jobStatus === 'CANCELLED') return 'NONE';
@@ -996,15 +1008,18 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
 
   // ── Facts of the back half ──
   const render = track === 'ARTIFACTS' ? s.render : null;
-  const rState = renderState(render);
-  const renderJob = render?.jobId ? (s.jobs.active.find((j) => j.id === render.jobId) ?? null) : null;
+  // The render's job: the one its row names, or one that names it (a retry, until a worker claims it and the row follows).
+  const ofRender = (j: SnapshotJob) => j.type === 'ANIMATION_RENDER' && render !== null && (j.id === render.jobId || (j.renderId != null && j.renderId === render.id));
+  const renderJobs = s.jobs.active.filter(ofRender);
+  const renderJob = renderJobs.find((j) => j.status === 'RUNNING') ?? renderJobs[0] ?? null;
+  const rState = renderState(render, renderJob !== null);
   const pub = s.publication;
   const pubLive = pub !== null && pub.status !== 'FAILED';
   const publishedAt = pub?.status === 'PUBLISHED' ? Math.max(ms(pub.uploadedAt) ?? ms(pub.updatedAt) ?? 0, ms(pub.publishAt) ?? 0) : null;
   const finished = (publishedAt !== null && publishedAt <= now) || (track === 'STATUS' && effective === 'PUBLISHED' && !failed);
 
   // ── The main line's job: what the production is doing, if anything ──
-  const isMain = (j: SnapshotJob) => !SIDE_ACTIVITY.includes(j.type) && (j.type !== 'ANIMATION_RENDER' || (render !== null && j.id === render.jobId));
+  const isMain = (j: SnapshotJob) => !SIDE_ACTIVITY.includes(j.type) && (j.type !== 'ANIMATION_RENDER' || ofRender(j));
   const byAge = (a: SnapshotJob, b: SnapshotJob) => (ms(a.createdAt) ?? 0) - (ms(b.createdAt) ?? 0);
   const mainJobs = s.jobs.active.filter(isMain).sort(byAge);
   const mainJob = mainJobs.find((j) => j.status === 'RUNNING') ?? mainJobs[0] ?? null;
@@ -1131,7 +1146,8 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
     if (failed) {
       const job = s.jobs.latest.filter((j) => j.status === 'FAILED').sort((a, b) => (ms(b.completedAt) ?? 0) - (ms(a.completedAt) ?? 0))[0] ?? null;
       const step = job ? stepOfJob(job) : statusStep;
-      return { who: 'FAILURE', code: 'JOB_FAILED', vars: { step: PROGRESS_WORDS.steps[step], attempts: job?.attempts ?? 0 }, detail: firstLine(job?.error), since, action: 'RETRY', step, health: 'STUCK' };
+      const tries = job?.attempts ?? 0;
+      return { who: 'FAILURE', code: 'JOB_FAILED', vars: { step: PROGRESS_WORDS.steps[step], after: tries === 1 ? ' after 1 try' : tries > 1 ? ` after ${tries} tries` : '' }, detail: firstLine(job?.error), since, action: 'RETRY', step, health: 'STUCK' };
     }
 
     // 3. A job of the main line is queued or running.
@@ -1193,15 +1209,24 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
     const def = STATUS_DEFINITIONS[project.status];
     // A person starts the research of a film made by hand; an approved idea's research is started with its approval.
     if (def.next) return startAnswer(statusStep, project.status === 'IDEA');
-    // A working phase with nothing queued or running (its job was cancelled, or a gate sent it back).
-    if (level === 'L0' || !ctx.autopilotEnabled) return { who: 'OWNER', code: 'RESTART', vars: { step: PROGRESS_WORDS.steps[statusStep] }, since, action: 'START', step: statusStep };
-    const last = s.lastAction?.at ?? since;
-    if (stale(last)) return { who: 'STALLED', code: 'IDLE', since: last, action: 'OPEN', step: statusStep, health: 'STUCK' };
-    return { who: 'AUTOPILOT', code: 'STARTING', vars: { step: PROGRESS_WORDS.steps[statusStep] }, since: last, action: null, step: statusStep };
+    // A working phase with nothing queued or running: the owner rejected its gate, rewound to it, or cancelled its job,
+    // and none of those starts a job. At every level it is the owner's to start again: the Autopilot starts the step
+    // after a milestone (above), and never a working phase a second time.
+    return { who: 'OWNER', code: 'RESTART', vars: { step: PROGRESS_WORDS.steps[statusStep] }, since, action: 'START', step: statusStep };
   })();
 
   // Nothing of the main line is moving, but a side job is: say so instead of "stalled".
-  const answer: Waiting = waiting.who === 'STALLED' && waiting.code === 'IDLE' && sideJob ? { ...jobAnswer(sideJob, waiting.step), step: waiting.step } : waiting;
+  const moving: Waiting = waiting.who === 'STALLED' && waiting.code === 'IDLE' && sideJob ? { ...jobAnswer(sideJob, waiting.step), step: waiting.step } : waiting;
+
+  // A channel the owner paused (or archived) holds its films: nothing of theirs is claimed from the queue, so "next in
+  // the queue", "no worker" and every call for the owner would be untrue or beside the point. Three things stay as
+  // they are: what is finished, what was approved at Gate 2 (the publication's own answer), and a job that is running
+  // now (it was claimed before the pause and runs to its end).
+  const channelPaused = s.channel !== null && s.channel.status !== 'ACTIVE';
+  const held = channelPaused && moving.who !== 'NOBODY' && moving.who !== 'WORKER' && !(pub !== null && pubLive);
+  const answer: Waiting = held
+    ? { who: 'OWNER', code: 'CHANNEL_PAUSED', vars: { channel: s.channel!.name, state: s.channel!.status === 'ARCHIVED' ? 'archived' : 'paused' }, since: moving.since, action: 'OPEN_CHANNEL', step: moving.step, health: 'OK' }
+    : moving;
 
   // ── The percentage ──
   const total = PROGRESS_UNITS.reduce((sum, u) => sum + weight[u], 0);
@@ -1259,7 +1284,10 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
   let activity: ProductionProgress['activity'] = null;
   if (shown && !finished) {
     const jobStep = isMain(shown) ? stepOfJob(shown) : statusStep;
-    const text = shown.status === 'RUNNING' ? (firstLine(shown.note?.message) ?? say('RUNNING', { step: PROGRESS_WORDS.steps[jobStep] })) : say(answer.who === 'QUEUE' ? answer.code : 'QUEUED_NEXT', answer.vars);
+    // A queued job says what the answer about it says (next, behind others, a retry, no worker, the channel paused):
+    // the card never reads "next in the queue" beside "no worker is taking jobs".
+    const waits = held ? answer : jobAnswer(shown, jobStep);
+    const text = shown.status === 'RUNNING' ? (firstLine(shown.note?.message) ?? say('RUNNING', { step: PROGRESS_WORDS.steps[jobStep] })) : say(waits.code, waits.vars);
     activity = {
       text,
       since: shown.status === 'RUNNING' ? (shown.startedAt ?? shown.createdAt) : shown.createdAt,
@@ -1322,7 +1350,7 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
   const action = ((): ProgressAction | null => {
     const key = answer.action;
     if (!key) return null;
-    const label = PROGRESS_WORDS.actions[key];
+    const label = key === 'START' && answer.code === 'RESTART' ? PROGRESS_WORDS.startAgain : PROGRESS_WORDS.actions[key];
     const page = (suffix: string) => ({ key, label, href: `${base}${suffix}`, post: null });
     switch (key) {
       case 'REVIEW_RESEARCH':
@@ -1392,7 +1420,7 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
     },
     rework: s.sendBacks.filter((x) => x.used > 0).map((x) => ({ gate: x.gate, used: x.used, limit: x.limit })),
     preview: p && p.renders > 0 ? { renders: p.renders, status: p.newest ? (renderState(p.newest) === 'FAILED' ? 'FAILED' : p.newest.status) : null, finishedAt: p.newest?.finishedAt ?? null, judge: p.newest?.judgement?.verdict ?? null, packaged: !!p.newest?.packagedAt } : null,
-    flags: { mock: s.mock, autopilotOff: level === 'L1' && !ctx.autopilotEnabled, archived: project.archivedAt !== null, channelPaused: s.channel !== null && s.channel.status !== 'ACTIVE' },
+    flags: { mock: s.mock, autopilotOff: level === 'L1' && !ctx.autopilotEnabled, archived: project.archivedAt !== null, channelPaused },
   };
 }
 
@@ -1458,8 +1486,12 @@ export const BOARD_GROUPS = ['STUCK', 'NEEDS_YOU', 'WORKING', 'FINISHED'] as con
 /** Where a card sits on the board: stuck first, then what needs the owner, then what is moving, then what is finished. */
 export type BoardGroup = (typeof BOARD_GROUPS)[number];
 
-/** Whether the production waits for something only the owner can do (a decision, a start, a retry, a nudge). */
+/**
+ * Whether the production waits for something only the owner can do (a decision, a start, a retry, a nudge). A film
+ * held by a paused channel does not: the owner paused it on purpose, and it waits with what waits.
+ */
 export function needsOwner(p: Pick<ProductionProgress, 'waitingOn'>): boolean {
+  if (p.waitingOn.code === 'CHANNEL_PAUSED') return false;
   return p.waitingOn.who === 'OWNER' || p.waitingOn.who === 'BUDGET' || p.waitingOn.who === 'FAILURE' || p.waitingOn.who === 'STALLED';
 }
 
@@ -1513,10 +1545,16 @@ export interface BoardChannelView {
 
 /** GET /api/productions. */
 export interface ProductionsBoardView {
-  /** The server's clock when the board was computed: the browser ticks its clocks from it. */
+  /**
+   * The clock the board was computed against: the database's, the one job times are written with. The browser ticks
+   * its clocks from it, never from its own.
+   */
   serverNow: string;
   view: 'all' | 'active' | 'needs-me' | 'finished';
-  /** Of every production the board covers, before `view` narrows the items. */
+  /**
+   * Of every production the board covers, before `view` and `limit` narrow the items. The board covers the newest
+   * 500 films its query matches; a studio with more has older films in neither the items nor these counts.
+   */
   counts: BoardCounts;
   /** The items grouped by channel: channels by name, productions in no channel last. */
   channels: BoardChannelView[];

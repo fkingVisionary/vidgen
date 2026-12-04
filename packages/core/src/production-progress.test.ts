@@ -168,7 +168,8 @@ describe('deriveProgress: one fixture per case', () => {
     expect(Date.parse(p.waitingOn.since)).toBeLessThanOrEqual(Date.parse(NOW));
     // At most one action; the owner always has one when it is the owner's turn.
     if (p.waitingOn.action) {
-      expect(p.waitingOn.action.label).toBe(PROGRESS_WORDS.actions[p.waitingOn.action.key]);
+      expect(p.waitingOn.action.label).toBe(p.waitingOn.code === 'RESTART' && p.waitingOn.action.key === 'START' ? PROGRESS_WORDS.startAgain : PROGRESS_WORDS.actions[p.waitingOn.action.key]);
+      expect(p.waitingOn.action.label.length).toBeLessThanOrEqual(22);
       expect(p.waitingOn.action.href.startsWith('/')).toBe(true);
     }
     if (needsOwner(p)) expect(p.waitingOn.action).not.toBeNull();
@@ -296,7 +297,7 @@ describe('the percentage', () => {
     expect(after.step).toBe('SCRIPT');
     // A new render after the Judge sent the first one back: the render is no longer done.
     const judged = derive(approvedFilm({ render: render('SUCCEEDED', { judgement: verdict('SEND_BACK', 3) }) }));
-    const again = derive(approvedFilm({ render: render('RUNNING', { id: 'render-2', startedAt: ago(1) }), renderCount: 2, active: [job('ANIMATION_RENDER', 'RUNNING', { startedAt: ago(1) })], sendBacks: [{ gate: 'ANIMATION', used: 1, limit: 1 }] }));
+    const again = derive(approvedFilm({ render: render('RUNNING', { id: 'render-2', startedAt: ago(1) }), active: [job('ANIMATION_RENDER', 'RUNNING', { startedAt: ago(1) })], sendBacks: [{ gate: 'ANIMATION', used: 1, limit: 1 }] }));
     expect(again.percent).toBeLessThan(judged.percent);
     expect(again.waitingOn.who).toBe('WORKER');
   });
@@ -328,7 +329,7 @@ describe('who it is waiting on', () => {
     const one = derive(film('RESEARCHING', { active: [job('RESEARCH', 'QUEUED', { createdAt: ago(0.5), runAfter: ago(0.5) })], queue: { ahead: [{ type: 'SCRIPT', status: 'RUNNING', startedAt: ago(2) }], running: 1 } }));
     expect(one.waitingOn.reason).toBe('Queued behind 1 job');
     const retry = derive(SCENARIOS['failed once, retrying']!.snapshot);
-    expect(retry.waitingOn).toMatchObject({ who: 'QUEUE', reason: 'It failed once. Try 2 of 3 is waiting', detail: 'The model timed out', until: later(0.7) });
+    expect(retry.waitingOn).toMatchObject({ who: 'QUEUE', reason: 'It failed. Try 2 of 3 is waiting', detail: 'The model timed out', until: later(0.7) });
     expect(retry.activity).toMatchObject({ attempt: 2, maxAttempts: 3 });
   });
 
@@ -378,18 +379,125 @@ describe('who it is waiting on', () => {
     const open = approvedFilm({ render: render('FAILED', { finishedAt: ago(6) }), lastAction: escalation({ gate: 'ANIMATION', key: 'render-failed:render-1', message: 'The render failed' }) });
     expect(derive(open).waitingOn.who).toBe('FAILURE');
     // The owner rendered it again: the old escalation is history.
-    const again = approvedFilm({ render: render('SUCCEEDED', { id: 'render-2', createdAt: ago(3), startedAt: ago(3), finishedAt: ago(1) }), renderCount: 2, lastAction: open.lastAction });
+    const again = approvedFilm({ render: render('SUCCEEDED', { id: 'render-2', createdAt: ago(3), startedAt: ago(3), finishedAt: ago(1) }), lastAction: open.lastAction });
     expect(derive(again).waitingOn).toMatchObject({ who: 'JUDGE', code: 'JUDGING' });
   });
 
   it('is stalled, not "working", once nothing happens: who moves with time only where time is the fact', () => {
     const snapshot = film('SCRIPT_APPROVED', { level: 'L1', since: 1 });
     expect(derive(snapshot).waitingOn.who).toBe('AUTOPILOT');
-    expect(derive(snapshot, { now: later(5) }).waitingOn).toMatchObject({ who: 'STALLED', reason: 'Nothing is running and nothing is waiting for you' });
+    expect(derive(snapshot, { now: later(5) }).waitingOn).toMatchObject({ who: 'STALLED', reason: 'Nothing is running. Nudge the Autopilot to carry on.', action: { key: 'NUDGE' } });
     expect(derive(snapshot, { now: later(5) }).health).toBe('STUCK');
     // A side job running beside a stalled main line is said, not hidden.
     const side = film('VOICE_COMPLETE', { level: 'L1', since: 30, active: [job('STORYBOARD_PREVIEW', 'RUNNING')] });
     expect(derive(side).waitingOn.who).toBe('WORKER');
+  });
+
+  it('gives a working step with no job back to the owner at every level, with one button', () => {
+    const working: ProjectStatus[] = ['RESEARCHING', 'STORY_MINING', 'STORY_ARCHITECTING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING'];
+    for (const status of working) {
+      for (const level of ['L0', 'L1', 'L2', null] as const) {
+        for (const autopilotEnabled of [true, false]) {
+          // Just now, ten minutes on, ten hours on: the answer is the same, and it is never "the Autopilot is starting it".
+          for (const since of [0.5, 10, 600]) {
+            const p = derive(film(status, { level, since, narration: { runs: 1, whole: true } }), { autopilotEnabled });
+            const label = `${status} at ${level}, Autopilot ${autopilotEnabled ? 'on' : 'off'}, ${since} min`;
+            expect(p.waitingOn, label).toMatchObject({ who: 'OWNER', code: 'RESTART', since: ago(since), action: { key: 'START', label: 'Start it again', post: null } });
+            expect(p.health, label).toBe('ATTENTION');
+            expect(needsOwner(p), label).toBe(true);
+            expect(boardGroup(p), label).toBe('NEEDS_YOU');
+          }
+        }
+      }
+    }
+    const rejected = derive(SCENARIOS['the owner rejected the research at L1: research is theirs to start again']!.snapshot);
+    expect(rejected.waitingOn).toMatchObject({ reason: 'Nothing is running. Start this step again: Research', action: { href: '/projects/the-great-emu-war/research' } });
+    const rewound = derive(SCENARIOS['rewound to SCRIPT_DRAFT at L2, ten minutes ago: the script is theirs to start again']!.snapshot);
+    expect(rewound.waitingOn).toMatchObject({ reason: 'Nothing is running. Start this step again: Script', action: { href: '/projects/the-great-emu-war/script' } });
+    // "Starting", "nothing is running" and the nudge are for the step after a milestone, where the Autopilot does act.
+    for (const name of names) {
+      const { snapshot, ctx } = SCENARIOS[name]!;
+      const p = derive(snapshot, ctx);
+      if (p.waitingOn.code === 'IDLE') expect(p.waitingOn.action?.key, name).toBe('NUDGE');
+      if (p.waitingOn.code === 'STARTING' || p.waitingOn.code === 'AUTOPILOT_OFF_START') expect(STATUS_DEFINITIONS[snapshot.project.status].next ?? (snapshot.project.status === 'STORYBOARD_APPROVED' ? 'the render' : null), name).toBeTruthy();
+    }
+  });
+
+  it('reads a failed or cancelled render that was retried as working, and never offers to render it again', () => {
+    const queued = derive(SCENARIOS['render failed, then retried: the retry is next in the queue']!.snapshot);
+    expect(queued.waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } });
+    expect(queued.activity).toMatchObject({ text: 'Next in the queue', jobType: 'ANIMATION_RENDER', attempt: 1 });
+    expect(queued.health).toBe('OK');
+    expect(needsOwner(queued)).toBe(false);
+    expect(boardCounts([queued])).toEqual({ total: 1, needsYou: 0, stuck: 0, working: 1, finished: 0 });
+    // The render row still names the failed job: the retry is found by the render it names.
+    expect(SCENARIOS['render failed, then retried: the retry is next in the queue']!.snapshot.render).toMatchObject({ status: 'FAILED', jobId: 'job-animation_render', jobStatus: 'FAILED' });
+
+    const running = derive(SCENARIOS['render failed, then retried: the retry runs']!.snapshot);
+    expect(running.waitingOn).toMatchObject({ who: 'WORKER', reason: 'Working on: Generate visuals' });
+    expect(running.steps.find((x) => x.step === 'GENERATE_VISUALS')?.status).toBe('ACTIVE');
+
+    for (const name of ['render cancelled, then retried: the retry is next in the queue', 'render failed and escalated, then retried: the retry wins']) {
+      const p = derive(SCENARIOS[name]!.snapshot);
+      expect(p.waitingOn.code, name).toBe('QUEUED_NEXT');
+      expect(p.waitingOn.action?.key, name).toBe('WATCH');
+    }
+    // No retry, or a job of another render (a preview's): it is failed, and "Render again" is the way on.
+    expect(derive(SCENARIOS['render failed while a preview renders: still failed']!.snapshot).waitingOn.action?.key).toBe('RENDER_AGAIN');
+    // A job that names no render (written before jobs did) is the render's when the render row names it.
+    const named = approvedFilm({ render: render('QUEUED', { jobId: 'job-animation_render' }), active: [job('ANIMATION_RENDER', 'QUEUED', { createdAt: ago(0.2), runAfter: ago(0.2) })] });
+    expect(derive(named).waitingOn.code).toBe('QUEUED_NEXT');
+  });
+
+  it('says a paused channel holds its films, and counts them as neither needing the owner nor stuck', () => {
+    const held = derive(SCENARIOS['paused channel: a queued job is held, and no worker is missing']!.snapshot);
+    expect(held.waitingOn).toMatchObject({ who: 'OWNER', code: 'CHANNEL_PAUSED', reason: 'Odd History is paused', detail: null, since: ago(6), action: { key: 'OPEN_CHANNEL', label: 'Open the channel', href: '/channels/odd-history', post: null } });
+    expect(held.activity?.text).toBe('Odd History is paused');
+    expect(held.flags.channelPaused).toBe(true);
+    expect(derive(SCENARIOS['paused channel: a job just queued is not "next in the queue"']!.snapshot).activity?.text).toBe('Odd History is paused');
+    expect(derive(SCENARIOS['archived channel: its film says so']!.snapshot).waitingOn.reason).toBe('Odd History is archived');
+
+    const paused = names.filter((name) => name.startsWith('paused channel') || name.startsWith('archived channel')).map((name) => ({ name, p: derive(SCENARIOS[name]!.snapshot, SCENARIOS[name]!.ctx) }));
+    expect(paused.length).toBeGreaterThanOrEqual(8);
+    for (const { name, p } of paused) {
+      expect(p.waitingOn.code, name).not.toBe('NO_WORKER');
+      expect(p.waitingOn.code, name).not.toBe('QUEUED_NEXT');
+      expect(p.health, name).not.toBe('STUCK');
+      if (p.waitingOn.code !== 'CHANNEL_PAUSED') continue;
+      expect(needsOwner(p), name).toBe(false);
+      expect(boardGroup(p), name).toBe('WORKING');
+      expect(boardCounts([p]), name).toEqual({ total: 1, needsYou: 0, stuck: 0, working: 1, finished: 0 });
+    }
+    // It sorts with what waits, after everything that needs the owner.
+    const gate = { ...derive(SCENARIOS["SCRIPT_REVIEW at L0: the owner's gate"]!.snapshot), id: 'gate' };
+    expect([{ ...held, id: 'held' }, gate].sort(compareForBoard).map((c) => c.id)).toEqual(['gate', 'held']);
+    // The same film in an active channel is what it was.
+    expect(derive(film('SCRIPT_REVIEW', { level: 'L0' })).waitingOn.code).toBe('GATE_SCRIPT');
+  });
+
+  it('never says two things about one job: what is happening agrees with who has it', () => {
+    const none = derive(SCENARIOS['no worker at all']!.snapshot);
+    expect(none.waitingOn.reason).toBe('No worker is taking jobs');
+    expect(none.activity?.text).toBe('No worker is taking jobs');
+    const retry = derive(SCENARIOS['failed once, retrying']!.snapshot);
+    expect(retry.activity?.text).toBe(retry.waitingOn.reason);
+    for (const name of names) {
+      const { snapshot, ctx } = SCENARIOS[name]!;
+      const p = derive(snapshot, ctx);
+      const main = snapshot.jobs.active.length === 1 && snapshot.jobs.active[0]!.status === 'QUEUED' && p.activity?.jobType === snapshot.jobs.active[0]!.type;
+      if (main && (p.waitingOn.who === 'QUEUE' || p.waitingOn.who === 'STALLED' || p.waitingOn.code === 'CHANNEL_PAUSED')) expect(p.activity?.text, name).toBe(p.waitingOn.reason);
+    }
+  });
+
+  it('counts the tries as they are: "try 3 of 3", "after 1 try"', () => {
+    const queued = (attempts: number) => derive(film('SCRIPT_DRAFT', { active: [job('SCRIPT', 'QUEUED', { attempts, error: 'The model timed out', runAfter: later(1) })] })).waitingOn.reason;
+    expect(queued(1)).toBe('It failed. Try 2 of 3 is waiting');
+    expect(queued(2)).toBe('It failed. Try 3 of 3 is waiting');
+    const failed = (attempts: number) => derive(film('FAILED', { failedFrom: 'RESEARCHING', latest: [job('RESEARCH', 'FAILED', { attempts, error: 'No' })] })).waitingOn.reason;
+    expect(failed(1)).toBe('Research failed after 1 try');
+    expect(failed(3)).toBe('Research failed after 3 tries');
+    // The failed job is not among the rows read: no count is claimed.
+    expect(derive(film('FAILED', { failedFrom: 'RESEARCHING' })).waitingOn.reason).toBe('Research failed');
   });
 
   it('treats an uploaded video as scheduled until its time, then as published', () => {

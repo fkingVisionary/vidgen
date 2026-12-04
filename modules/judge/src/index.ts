@@ -81,6 +81,7 @@ export {
 } from './autopilot.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export {
+  BOARD_MAX_FILMS,
   BOARD_VIEWS,
   PROGRESS_CYCLE_GATE,
   PROGRESS_UNIT_COSTS_USD,

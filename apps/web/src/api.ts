@@ -97,9 +97,11 @@ import type {
   IdeaView,
   InboxView,
   VideoPackageView,
+  ProductionProgress,
+  ProductionsBoardView,
+  ProgressDurationsView,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
-import type { ProductionProgress, ProductionsBoardView, ProgressDurationsView } from '@docengine/core';
 
 /** A channel's publishing account (GET /api/channels/:ref/connection). */
 export interface ConnectionView {

@@ -11,7 +11,7 @@ const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const Flag = z.enum(['true', 'false']).optional();
 
 const BoardQuery = z.object({
-  /** Only this channel's films (its slug or id). */
+  /** Only this channel's films (its slug or id). A channel that does not exist is 404, never an empty board. */
   channel: z.string().trim().min(1).max(100).optional(),
   view: z.enum(BOARD_VIEWS).default('all'),
   /** Include archived films. */
@@ -36,6 +36,7 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
     db: c.db,
     config: { videoCapUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, autopilotEnabled: c.env.AUTOPILOT_ENABLED, workerConcurrency: c.env.WORKER_CONCURRENCY, lockTimeoutMs: c.env.JOB_LOCK_TIMEOUT_MS },
     ...(durations ? { durations: (channelId: string | null) => durations.unitsFor(channelId) } : {}),
+    warn: (message, err) => c.logger.warn({ err }, message),
   };
 }
 
@@ -50,13 +51,16 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
  *   it, marked MEASURED (from how many real runs, of which channel or of every film) or SEED, and every measured row.
  */
 export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
-  // One measured table for the process, kept ten minutes: the board, the card and the durations route share it.
-  const durations = new ProgressDurations(c.db);
+  // One measured table for the process, kept ten minutes: the board, the card and the durations route share it. When
+  // it cannot be measured the board and the card use the seeds (said once in the log); only the durations route fails.
+  const durations = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
   const deps = progressDeps(c, durations);
 
   app.get('/api/productions', async (req): Promise<ProductionsBoardView> => {
     const q = BoardQuery.parse(req.query ?? {});
-    return productionsBoard(deps, { ...(q.channel ? { channel: q.channel } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+    // A misspelt channel is not "nothing needs you": it is no such channel (404, as the durations route answers).
+    const channel = q.channel ? await findChannel(c.db, q.channel) : null;
+    return productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
   });
 
   app.get('/api/projects/:id/progress', async (req): Promise<ProductionProgress> => {

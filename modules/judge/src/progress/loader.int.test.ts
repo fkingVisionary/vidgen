@@ -2,7 +2,7 @@ import { HISTORY_ECONOMICS_PROFILE, PRODUCTION_STEPS, deriveProgress, historyEco
 import type { Prisma } from '@docengine/database';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
-import { PROGRESS_UNIT_COSTS_USD, loadProductionSnapshots, productionProgress, productionsBoard, resetProgressCaches, type ProgressDb, type ProgressDeps } from './loader.ts';
+import { BOARD_MAX_FILMS, PROGRESS_UNIT_COSTS_USD, loadProductionSnapshots, productionProgress, productionsBoard, resetProgressCaches, type ProgressDb, type ProgressDeps } from './loader.ts';
 
 /**
  * The progress loader on a real database: the rows it reads become the snapshots the pure model derives from, in a
@@ -456,7 +456,6 @@ describe("production's shape (the audit's §1.3)", () => {
       narration: { runs: 4, whole: false },
       storyboard: null,
       render: null,
-      renderCount: 0,
       preview: { renders: 11, newest: { status: 'SUCCEEDED', judgement: { verdict: 'SEND_BACK', advisory: true }, packagedAt: ago(2970).toISOString() } },
       publication: null,
       spend: { spentUsd: 7.22, includesEstimates: true, unpricedCalls: 2 },
@@ -483,3 +482,170 @@ describe("production's shape (the audit's §1.3)", () => {
     await expect(`${JSON.stringify(board, null, 2)}\n`).toMatchFileSnapshot('./__snapshots__/production-shape.board.json');
   });
 });
+
+describe('a render that was retried', () => {
+  it("reads the retry as the render's job by the render it names, while the render's row still names the failed one", async () => {
+    const auto = await channel('odd-history', 'L1');
+    const f = await film('STORYBOARD_APPROVED', { channel: auto, title: 'The Dancing Plague', since: 200 });
+    const board = await storyboard(f.id, 'FULL', 2);
+    await voiceRun(f.id, 'FULL', 1);
+    const failedJob = await db.job.create({ data: { projectId: f.id, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq: 3, attempts: 3, error: 'ffmpeg exited with code 1', createdAt: ago(60), startedAt: ago(59), completedAt: ago(40) } });
+    const r = await render(board, 'FAILED', { created: 60, finished: 40, jobId: failedJob.id, error: 'ffmpeg exited with code 1' });
+    await db.job.update({ where: { id: failedJob.id }, data: { input: json({ renderId: r.id, storyboardId: board.id, version: 2 }) } });
+
+    const before = (await productionsBoard(deps())).items[0]!;
+    expect(before.waitingOn).toMatchObject({ who: 'FAILURE', code: 'RENDER_FAILED', action: { key: 'RENDER_AGAIN' } });
+
+    // What the retry route makes: a new job with the old one's input. The render's row is untouched until it is claimed.
+    const retry = await db.job.create({ data: { projectId: f.id, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 3, attempts: 0, input: json({ renderId: r.id, storyboardId: board.id, version: 2 }), createdAt: ago(0.2), runAfter: ago(0.2) } });
+    const [loaded] = await loadProductionSnapshots(db, {}, 15);
+    expect(loaded!.snapshot.render).toMatchObject({ id: r.id, status: 'FAILED', jobId: failedJob.id, jobStatus: 'FAILED' });
+    expect(loaded!.snapshot.jobs.active).toMatchObject([{ id: retry.id, type: 'ANIMATION_RENDER', status: 'QUEUED', renderId: r.id }]);
+
+    const after = await productionsBoard(deps());
+    expect(after.items[0]!.waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } });
+    expect(after.items[0]!.activity?.text).toBe('Next in the queue');
+    expect(after.counts).toEqual({ total: 1, needsYou: 0, stuck: 0, working: 1, finished: 0 });
+    // Only a render job names a render: nothing else carries the field.
+    await job(f.id, 'RESEARCH', 'SUCCEEDED', { started: 900 });
+    const [again] = await loadProductionSnapshots(db, {}, 15);
+    expect(again!.snapshot.jobs.latest.find((j) => j.type === 'RESEARCH')).not.toHaveProperty('renderId');
+  });
+});
+
+describe('a paused channel', () => {
+  it('holds its films, counts them as neither needing the owner nor stuck, and its queued jobs are ahead of nobody', async () => {
+    const live = await channel('odd-history', 'L1');
+    const paused = await channel('money-stories', 'L1', { status: 'PAUSED' });
+    // Queued first, in the paused channel: the queue does not claim it.
+    const heldFilm = await film('RESEARCHING', { channel: paused, title: 'The Tulip Crash', since: 30 });
+    await job(heldFilm.id, 'RESEARCH', 'QUEUED', { created: 30 });
+    const gate = await film('SCRIPT_REVIEW', { channel: paused, title: 'The London Beer Flood', since: 400 });
+    // Queued after it, in an active channel, with a worker busy elsewhere.
+    const next = await film('RESEARCHING', { channel: live, title: 'The Cadaver Synod', since: 3 });
+    await job(next.id, 'RESEARCH', 'QUEUED', { created: 3 });
+    const busy = await film('SCRIPT_DRAFT', { channel: live, title: 'The Great Emu War', since: 9 });
+    await job(busy.id, 'SCRIPT', 'RUNNING', { started: 8 });
+
+    const loaded = await loadProductionSnapshots(db, {}, 15);
+    const snap = (id: string) => loaded.find((l) => l.snapshot.project.id === id)!.snapshot;
+    // Behind the running script only: the held research, though due first, is not in the way.
+    expect(snap(next.id).queue).toEqual({ ahead: [{ type: 'SCRIPT', status: 'RUNNING', startedAt: ago(8).toISOString() }], running: 1 });
+
+    const board = await productionsBoard(deps({ workerConcurrency: 2 }));
+    const held = card(board.items, 'The Tulip Crash');
+    expect(held.waitingOn).toMatchObject({ who: 'OWNER', code: 'CHANNEL_PAUSED', reason: 'Money Stories is paused', action: { key: 'OPEN_CHANNEL', href: '/channels/money-stories', post: null } });
+    expect(held.activity?.text).toBe('Money Stories is paused');
+    expect(held.health).toBe('OK');
+    expect(held.flags.channelPaused).toBe(true);
+    expect(card(board.items, 'The London Beer Flood').waitingOn).toMatchObject({ who: 'OWNER', code: 'CHANNEL_PAUSED' });
+    expect(card(board.items, 'The Cadaver Synod').waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_BEHIND_ONE' });
+    expect(board.counts).toEqual({ total: 4, needsYou: 0, stuck: 0, working: 4, finished: 0 });
+    expect(board.channels.find((g) => g.channel?.slug === 'money-stories')?.counts).toEqual({ total: 2, needsYou: 0, stuck: 0, working: 2, finished: 0 });
+    // "Needs me" does not list them; they are active, not finished.
+    expect((await productionsBoard(deps(), { view: 'needs-me' })).items).toEqual([]);
+    expect((await productionsBoard(deps(), { view: 'active' })).items).toHaveLength(4);
+    // Long after, with no worker anywhere: still paused, never "no worker is taking jobs".
+    await db.job.deleteMany({ where: { projectId: busy.id } });
+    const later = await productionsBoard({ ...deps(), now: () => new Date(NOW.getTime() + 3_600_000) });
+    expect(card(later.items, 'The Tulip Crash').waitingOn.code).toBe('CHANNEL_PAUSED');
+    expect(card(later.items, 'The Cadaver Synod').waitingOn.code).toBe('NO_WORKER');
+    void gate;
+  });
+});
+
+describe('the clock, the previews and the caches', () => {
+  it("counts every age from the database's clock, the one job times are written with", async () => {
+    await film('IDEA', { title: 'The Molasses Flood' });
+    await db.$transaction(async (tx) => {
+      // Inside a transaction the database's now() stands still: an answer computed from it carries exactly that time.
+      const t = (await tx.$queryRaw<{ t: Date }[]>`SELECT now() AS t`)[0]!.t;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const unclocked: ProgressDeps = { db: tx, config: CONFIG };
+      const board = await productionsBoard(unclocked);
+      expect(board.serverNow).toBe(t.toISOString());
+      const [loaded] = await loadProductionSnapshots(tx, {}, 15);
+      expect(loaded!.readAt).toBe(t.toISOString());
+      // A clock handed in (tests) still wins.
+      expect((await productionsBoard({ ...unclocked, now: () => NOW })).serverNow).toBe(NOW.toISOString());
+    });
+    // With nothing to read there is nothing to age: the answer still carries a time.
+    await db.project.deleteMany({});
+    expect(Number.isNaN(Date.parse((await productionsBoard({ db, config: CONFIG })).serverNow))).toBe(false);
+  });
+
+  it('counts as previews only the renders of storyboards of part of the script', async () => {
+    const auto = await channel('odd-history', 'L0');
+    const f = await film('STORYBOARD_APPROVED', { channel: auto, title: 'The Dancing Plague', since: 200 });
+    // An older whole-film storyboard, rendered twice: neither the film's render nor a preview.
+    const old = await storyboard(f.id, 'FULL', 1);
+    await render(old, 'SUCCEEDED', { created: 900, finished: 880 });
+    await render(old, 'FAILED', { created: 800, finished: 790 });
+    // Two previews, three renders between them.
+    const p1 = await storyboard(f.id, 'PARTIAL', 2);
+    await render(p1, 'SUCCEEDED', { created: 700, finished: 690 });
+    const p2 = await storyboard(f.id, 'PARTIAL', 3);
+    await render(p2, 'FAILED', { created: 600, finished: 595 });
+    await render(p2, 'SUCCEEDED', { created: 500, finished: 490, verdict: 'PASS', advisory: true });
+    // The approved whole-film storyboard, rendered once.
+    const whole = await storyboard(f.id, 'FULL', 4);
+    const r = await render(whole, 'SUCCEEDED', { created: 100, finished: 84 });
+
+    const [loaded] = await loadProductionSnapshots(db, {}, 15);
+    expect(loaded!.snapshot.render?.id).toBe(r.id);
+    expect(loaded!.snapshot.preview).toMatchObject({ renders: 3, newest: { status: 'SUCCEEDED', storyboardVersion: 3, judgement: { verdict: 'PASS' } } });
+    expect(loaded!.snapshot).not.toHaveProperty('renderCount');
+    const [item] = (await productionsBoard(deps())).items;
+    expect(item!.preview).toMatchObject({ renders: 3, status: 'SUCCEEDED', judge: 'PASS' });
+
+    // No preview at all: the older whole-film renders are not shown as one.
+    await db.animationRender.deleteMany({ where: { storyboardId: { in: [p1.id, p2.id] } } });
+    expect((await productionsBoard(deps())).items[0]!.preview).toBeNull();
+  });
+
+  it('never drops from the guide cache a version the answer still needs', async () => {
+    const a = await channel('alpha', 'L0', { videoCapUsd: 5 });
+    const b = await channel('beta', 'L0', { videoCapUsd: 7 });
+    await film('IDEA', { channel: a, title: 'Film A' });
+    await film('IDEA', { channel: b, title: 'Film B' });
+    resetProgressCaches({ guideCacheMax: 1 });
+    // Alpha's guide is read and kept; then an answer needs both with room for one.
+    expect((await productionsBoard(deps(), { channel: 'alpha' })).items[0]!.cost).toMatchObject({ capUsd: 5, capError: null });
+    for (let i = 0; i < 3; i++) {
+      const both = (await productionsBoard(deps())).items;
+      expect(card(both, 'Film A').cost).toMatchObject({ capUsd: 5, capSource: 'channel', capError: null });
+      expect(card(both, 'Film B').cost).toMatchObject({ capUsd: 7, capSource: 'channel', capError: null });
+    }
+    // Room is made by forgetting what an answer does not read: beta's alone still reads right.
+    expect((await productionsBoard(deps(), { channel: 'beta' })).items[0]!.cost).toMatchObject({ capUsd: 7, capError: null });
+    expect((await productionsBoard(deps(), { channel: 'alpha' })).items[0]!.cost).toMatchObject({ capUsd: 5, capError: null });
+  });
+
+  it('answers with the seeds when the measured durations cannot be read, and says so once an answer', async () => {
+    const auto = await channel('odd-history', 'L1');
+    const f = await film('RESEARCHING', { channel: auto, title: 'The Cadaver Synod', since: 3 });
+    await job(f.id, 'RESEARCH', 'RUNNING', { started: 2 });
+    await film('IDEA', { title: 'The Molasses Flood' });
+    const warned: string[] = [];
+    const failing: ProgressDeps = {
+      ...deps(),
+      durations: () => {
+        throw new Error('relation "jobs" is locked');
+      },
+      warn: (message, err) => warned.push(`${message} (${(err as Error).message})`),
+    };
+    const board = await productionsBoard(failing);
+    expect(board.items).toHaveLength(2);
+    expect(board.items.map((c) => c.timing.left?.basis)).toEqual(['SEEDED', 'SEEDED']);
+    expect(board.items).toEqual((await productionsBoard(deps())).items);
+    expect(warned).toEqual(['The measured durations could not be read: the progress estimates use the seeds (relation "jobs" is locked)']);
+    const one = await productionProgress(failing, f.id);
+    expect(one?.waitingOn).toMatchObject({ who: 'WORKER', code: 'RUNNING' });
+    expect(warned).toHaveLength(2);
+  });
+
+  it('covers the newest 500 films, and says so', () => {
+    expect(BOARD_MAX_FILMS).toBe(500);
+  });
+});
+
