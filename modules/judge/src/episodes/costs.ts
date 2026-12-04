@@ -1,6 +1,6 @@
 import { EpisodeSettings, JOB_TYPES, JUDGE_GATES, microsToUsd, usdToMicros, type EpisodeCostLine, type EpisodeCostReport, type JudgeGate } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
-import { NotFoundError } from '@docengine/pipeline';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { judgeTask } from '../prompts.ts';
 import { episodeBudget } from './budget.ts';
 import { compareCandidateKeys } from './running-order.ts';
@@ -22,7 +22,8 @@ import { compareCandidateKeys } from './running-order.ts';
  * estimated_cost_usd of the calls with no actual cost) and `unpricedCalls` (cost_basis UNPRICED). actual + estimated
  * is what spentUsd() counts, so the report's totals equal the ledger's. `expectedUsd` is settings.estimates.perStory
  * [stage] on a story line and .perEpisode[stage] on the frame's; null when settings carry no estimates or none for
- * that stage. The total expectation is storiesTarget × Σ perStory + Σ perEpisode.
+ * that stage. The total expectation is storiesTarget × Σ perStory + Σ perEpisode, where storiesTarget is the column
+ * episodes.stories_target: the stories the episode tells now, which the Director raises when it adds one (§5.2).
  *
  * Thinking tokens are the vendor's own figures in a call's response.reported whose name mentions "thinking"; null
  * when no call of the group reported any. The expectation is §4.2's +2k / +4k / +8k tokens a call at effort low /
@@ -155,34 +156,52 @@ export async function episodeCostReport(db: Db, episodeId: string): Promise<Epis
 }
 
 /**
- * The report frozen into episodes.settings.finalCost, keeping every other settings key, and returned. Idempotent: once
- * frozen, the stored report is returned unchanged (a concurrent second freeze returns the first one's). The Director
- * calls it when the episode is published.
+ * The report frozen into episodes.settings.finalCost, keeping every other settings key, and returned. The Director
+ * calls it when the episode is published, and only a PUBLISHED episode is frozen: a freeze is for good, and one made
+ * earlier would leave out what the episode spends afterwards. Idempotent: once frozen, the stored report is returned
+ * unchanged; of two calls at once, one freezes and both return that one report. It fails with:
+ *   - NotFoundError: there is no such episode;
+ *   - ConflictError "The cost report of episode <id> is frozen when the episode is published: it is <STATUS>";
+ *   - Error "settings.finalCost of episode <id> holds the cost report of episode <other id>": a stored report that
+ *     names another episode is never taken as this one's, and is not overwritten;
+ *   - Error "The cost report of episode <id> could not be frozen: …": its settings are not an object, or
+ *     settings.finalCost holds an object that is not a cost report;
+ *   - whatever episodeCostReport fails with (an unreadable budget grant, see budget.ts).
  */
 export async function freezeCostReport(db: Db, episodeId: string): Promise<EpisodeCostReport> {
-  const before = await db.episode.findUnique({ where: { id: episodeId }, select: { settings: true } });
+  const before = await db.episode.findUnique({ where: { id: episodeId }, select: { status: true, settings: true } });
   if (!before) throw new NotFoundError('Episode', episodeId);
-  const frozen = frozenCostReport(before.settings);
+  const frozen = frozenCostReport(before.settings, episodeId);
   if (frozen) return frozen;
+  if (before.status !== 'PUBLISHED') throw notPublished(episodeId, before.status);
   const report = await episodeCostReport(db, episodeId);
   const final: EpisodeCostReport = { ...report, frozenAt: new Date().toISOString() };
+  // One statement decides who freezes: it writes only while the episode is published and holds no report yet.
   const written = await db.$queryRaw<{ id: string }[]>`
     UPDATE episodes
     SET settings = jsonb_set(settings, '{finalCost}', ${JSON.stringify(final)}::jsonb, true), updated_at = now()
-    WHERE id = ${episodeId}::uuid AND jsonb_typeof(settings) = 'object' AND jsonb_typeof(settings->'finalCost') IS DISTINCT FROM 'object'
+    WHERE id = ${episodeId}::uuid AND status = 'PUBLISHED' AND jsonb_typeof(settings) = 'object' AND jsonb_typeof(settings->'finalCost') IS DISTINCT FROM 'object'
     RETURNING id::text AS id`;
   if (written.length) return final;
-  const after = await db.episode.findUnique({ where: { id: episodeId }, select: { settings: true } });
-  const stored = after ? frozenCostReport(after.settings) : null;
-  if (!stored) throw new Error(`The cost report of episode ${episodeId} could not be frozen: its settings are not an object, or settings.finalCost holds something that is not a cost report`);
-  return stored;
+  // Nothing was written: another call froze the report first (return that one), or the episode changed under this call.
+  const after = await db.episode.findUnique({ where: { id: episodeId }, select: { status: true, settings: true } });
+  if (!after) throw new NotFoundError('Episode', episodeId);
+  const stored = frozenCostReport(after.settings, episodeId);
+  if (stored) return stored;
+  if (after.status !== 'PUBLISHED') throw notPublished(episodeId, after.status);
+  throw new Error(`The cost report of episode ${episodeId} could not be frozen: its settings are not an object, or settings.finalCost holds something that is not a cost report`);
 }
 
-/** The report frozen in an episode's settings (settings.finalCost), or null when it has not been frozen. */
-export function frozenCostReport(settings: unknown): EpisodeCostReport | null {
+/**
+ * The report frozen in an episode's settings (settings.finalCost), or null when it has not been frozen. A stored
+ * report that names another episode is never taken as this one's; it is an error: "settings.finalCost of episode
+ * <id> holds the cost report of episode <other id>".
+ */
+export function frozenCostReport(settings: unknown, episodeId: string): EpisodeCostReport | null {
   if (!isObject(settings)) return null;
   const report = settings.finalCost;
   if (!isObject(report) || typeof report.episodeId !== 'string' || typeof report.frozenAt !== 'string' || !Array.isArray(report.lines)) return null;
+  if (report.episodeId !== episodeId) throw new Error(`settings.finalCost of episode ${episodeId} holds the cost report of episode ${report.episodeId}`);
   return report as unknown as EpisodeCostReport;
 }
 
@@ -211,6 +230,8 @@ interface Group {
   unpriced: number;
   thinking: number | null;
 }
+
+const notPublished = (episodeId: string, status: string) => new ConflictError(`The cost report of episode ${episodeId} is frozen when the episode is published: it is ${status}`);
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const sumMicros = (values: readonly number[]) => values.reduce((n, v) => n + usdToMicros(v), 0);

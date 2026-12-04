@@ -1,4 +1,5 @@
-import { NotFoundError } from '@docengine/pipeline';
+import type { EpisodeCostReport, EpisodeStatus } from '@docengine/core';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedSayWhatChannel } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
@@ -159,27 +160,107 @@ describe('episodeCostReport (§11.4)', () => {
     ]);
   });
 
-  it('freezes once, keeping the other settings keys, and returns the frozen report after that', async () => {
-    const before = (await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).settings as Record<string, unknown>;
-    expect(frozenCostReport(before)).toBeNull();
+  describe('freezeCostReport', () => {
+    const settingsOf = async (episodeId = ep.episodeId) => (await db.episode.findUniqueOrThrow({ where: { id: episodeId } })).settings as Record<string, unknown>;
+    const setStatus = (status: EpisodeStatus) => db.episode.update({ where: { id: ep.episodeId }, data: { status } });
 
-    const frozen = await freezeCostReport(db, ep.episodeId);
-    expect(frozen.frozenAt).toEqual(expect.any(String));
-    expect(frozen.totals.actualUsd).toBe(5.5);
-    const after = (await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).settings as Record<string, unknown>;
-    const { finalCost, ...rest } = after;
-    expect(rest).toEqual(before);
-    expect(rest.note).toBe('keep me');
-    expect(finalCost).toEqual(frozen);
-    expect(frozenCostReport(after)).toEqual(frozen);
+    it('freezes once, keeping the other settings keys, and returns the frozen report after that', async () => {
+      await setStatus('PUBLISHED');
+      const before = await settingsOf();
+      expect(frozenCostReport(before, ep.episodeId)).toBeNull();
 
-    // More spend after publication changes the live report, never the frozen one.
-    await seedCall(db, { projectId: k2.projectId, task: 'studio.package', actualUsd: 0.3 });
-    expect(await freezeCostReport(db, ep.episodeId)).toEqual(frozen);
-    expect(((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).settings as Record<string, unknown>).finalCost).toEqual(frozen);
-    const live = await episodeCostReport(db, ep.episodeId);
-    expect(live.frozenAt).toBeNull();
-    expect(live.totals.actualUsd).toBe(5.8);
+      const frozen = await freezeCostReport(db, ep.episodeId);
+      expect(frozen.frozenAt).toEqual(expect.any(String));
+      expect(frozen.totals.actualUsd).toBe(5.5);
+      const after = await settingsOf();
+      const { finalCost, ...rest } = after;
+      expect(rest).toEqual(before);
+      expect(rest.note).toBe('keep me');
+      expect(finalCost).toEqual(frozen);
+      expect(frozenCostReport(after, ep.episodeId)).toEqual(frozen);
+
+      // More spend after publication changes the live report, never the frozen one.
+      await seedCall(db, { projectId: k2.projectId, task: 'studio.package', actualUsd: 0.3 });
+      expect(await freezeCostReport(db, ep.episodeId)).toEqual(frozen);
+      expect((await settingsOf()).finalCost).toEqual(frozen);
+      const live = await episodeCostReport(db, ep.episodeId);
+      expect(live.frozenAt).toBeNull();
+      expect(live.totals.actualUsd).toBe(5.8);
+    });
+
+    it.each(['COMMISSIONING', 'AWAITING_APPROVAL', 'APPROVED', 'REJECTED'] as const)('freezes only a published episode, not one that is %s', async (status) => {
+      await setStatus(status);
+      const before = await settingsOf();
+      const refusal = freezeCostReport(db, ep.episodeId);
+      await expect(refusal).rejects.toBeInstanceOf(ConflictError);
+      await expect(refusal).rejects.toThrow(`The cost report of episode ${ep.episodeId} is frozen when the episode is published: it is ${status}`);
+      expect(await settingsOf()).toEqual(before);
+      // The live report is there at any status; the freeze waits for publication.
+      expect((await episodeCostReport(db, ep.episodeId)).totals.actualUsd).toBe(5.5);
+      await setStatus('PUBLISHED');
+      expect((await freezeCostReport(db, ep.episodeId)).totals.actualUsd).toBe(5.5);
+    });
+
+    it('freezes one report when two calls come at once, and both return it', async () => {
+      await setStatus('PUBLISHED');
+      const [a, b] = await Promise.all([freezeCostReport(db, ep.episodeId), freezeCostReport(db, ep.episodeId)]);
+      const stored = (await settingsOf()).finalCost;
+      expect(a).toEqual(stored);
+      expect(b).toEqual(stored);
+      expect(a.frozenAt).toEqual(expect.any(String));
+      // And more at once, after it is frozen and before: still the one report.
+      const more = await Promise.all([1, 2, 3, 4].map(() => freezeCostReport(db, ep.episodeId)));
+      for (const report of more) expect(report).toEqual(stored);
+      expect((await settingsOf()).finalCost).toEqual(stored);
+    });
+
+    it('returns the report another call froze in the meantime, and overwrites nothing', async () => {
+      await setStatus('PUBLISHED');
+      let winner: EpisodeCostReport | undefined;
+      // A client whose guarded UPDATE runs only after another call froze the report. This call read the episode
+      // unfrozen and computed its own report (5.50 spent); the other one froze a later one (5.80).
+      const late = new Proxy(db, {
+        get(target, property) {
+          if (property !== '$queryRaw') return Reflect.get(target, property);
+          return (strings: TemplateStringsArray, ...values: unknown[]) => {
+            if (winner || !strings.join('').includes('UPDATE episodes')) return target.$queryRaw(strings, ...values);
+            return (async () => {
+              await seedCall(db, { projectId: k2.projectId, task: 'studio.package', actualUsd: 0.3 });
+              winner = await freezeCostReport(db, ep.episodeId);
+              return target.$queryRaw(strings, ...values);
+            })();
+          };
+        },
+      });
+      const loser = await freezeCostReport(late, ep.episodeId);
+      expect(winner?.totals.actualUsd).toBe(5.8);
+      expect(loser).toEqual(winner);
+      expect((await settingsOf()).finalCost).toEqual(winner);
+    });
+
+    it('does not take another episode’s report for its own, nor overwrite it', async () => {
+      await setStatus('PUBLISHED');
+      const other = await seedEpisode(db, channel);
+      await db.episode.update({ where: { id: other.episodeId }, data: { status: 'PUBLISHED' } });
+      const theirs = await freezeCostReport(db, other.episodeId);
+      const mine = await settingsOf();
+      await db.episode.update({ where: { id: ep.episodeId }, data: { settings: { ...mine, finalCost: JSON.parse(JSON.stringify(theirs)) as object } } });
+
+      const message = `settings.finalCost of episode ${ep.episodeId} holds the cost report of episode ${other.episodeId}`;
+      expect(() => frozenCostReport({ finalCost: theirs }, ep.episodeId)).toThrow(message);
+      expect(frozenCostReport({ finalCost: theirs }, other.episodeId)).toEqual(theirs);
+      await expect(freezeCostReport(db, ep.episodeId)).rejects.toThrow(message);
+      expect((await settingsOf()).finalCost).toEqual(theirs);
+    });
+
+    it('refuses to freeze over something that is not a cost report', async () => {
+      await setStatus('PUBLISHED');
+      const mine = await settingsOf();
+      await db.episode.update({ where: { id: ep.episodeId }, data: { settings: { ...mine, finalCost: { total: 12 } } } });
+      expect(frozenCostReport(await settingsOf(), ep.episodeId)).toBeNull();
+      await expect(freezeCostReport(db, ep.episodeId)).rejects.toThrow(`The cost report of episode ${ep.episodeId} could not be frozen`);
+      expect((await settingsOf()).finalCost).toEqual({ total: 12 });
+    });
   });
 
   it('refuses an episode that does not exist', async () => {
