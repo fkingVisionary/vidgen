@@ -489,6 +489,56 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 
 ---
 
+## SW-019: The dashboard is phone first, with one progress model, and a channel is data
+
+Date: 2026-12-04. Decided by: the technical lead, on the owner's request of
+the same day (fold the channels, show how far along each video is, run
+production from the dashboard, show the brand, run several channels with
+different styles at once).
+
+- The design is [design/STUDIO_DASHBOARD_AND_CHANNELS.md](design/STUDIO_DASHBOARD_AND_CHANNELS.md),
+  from eight audits kept beside it.
+- Five tabs: Home (what needs me), Making (where everything is), Channels,
+  Money, More.
+- "Where is it and who has it" is one pure function in core, read by every
+  page: sixteen entries in five phases and exactly one "waiting on" answer.
+- A paused or archived channel is enforced by the server on every route
+  that starts or spends. The dashboard never hides a button in place of a
+  server check.
+- Pausing or archiving a channel sets its autonomy to L0; bringing it back
+  returns it at L0, and the owner raises the level on purpose.
+- The fold of the old channel archives in place and banks its ideas.
+  Nothing is deleted, and each step has an undo.
+- The approved brand identity is read-only in the dashboard.
+- Dashboard limits only tighten below the deployment's ceilings.
+  Credentials stay in deployment configuration.
+- Whatever makes one channel differ from another (voice, look, staging,
+  writing, format, presenter, budget, cadence) is stored on the channel.
+
+## SW-020: Staging is chosen per channel; Say What? is to be painted panels
+
+Date: 2026-12-04. Decided by: the technical lead, from the first live look
+test. The owner still decides the style anchors (SW-016).
+
+- The first live look test failed the bar (STATUS; KNOWN_ISSUES KI-97 and
+  KI-103 to KI-107). The drawing style was right. The staging was not: base
+  drawings pasted over a backdrop cannot give "dramatic lighting and
+  perspective, depth and atmosphere", which is the look the owner approved
+  in the channel's guide.
+- So how a shot is staged becomes channel data with two modes: the cut-out
+  stage (today's, and the default, so the old channel is unchanged), and
+  the painted panel (one painted illustration per shot, with the cast's
+  drawings as references so people stay the same, checked by the vision QA
+  and repainted on failure).
+- Say What?'s profile is switched to painted panels only after the bench
+  has run both modes live and the panels score above the bar.
+- This changes no approved identity: the logo, the mascot, the palette, the
+  tagline, the fonts and the white-screen presenter design are untouched,
+  and the presenter is still never painted.
+- Cost: a panel is one image call and one check per shot. At the price the
+  first run paid (about $0.002 an image), a ten-minute video's panels cost
+  well under a dollar, repaints included.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

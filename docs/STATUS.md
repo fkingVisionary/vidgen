@@ -1,7 +1,8 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04, at HEAD `14ff851`, after Stages 2A, 2B and 3 and Stage 4's A1, A2, B1, B2, B3 and B4
-were merged, and the Say What? channel was seeded on Railway.
+Last updated: 2026-12-04 (19:30 UTC), at HEAD `5686021` for code, after Stages 2A, 2B and 3, Stage 4's A1 to A4
+and B1 to B4 and the look bench were merged, the Say What? channel was seeded on Railway, and the first live look
+test was run.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -10,20 +11,21 @@ Related docs:
 - [KNOWN_ISSUES.md](KNOWN_ISSUES.md): bugs and risks.
 - [DECISIONS.md](DECISIONS.md): decisions.
 - [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md): the anthology episode design (Stage 4).
+- [design/STUDIO_DASHBOARD_AND_CHANNELS.md](design/STUDIO_DASHBOARD_AND_CHANNELS.md): the dashboard and
+  many-channels design, with its eight audits.
 
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-04, early UTC)
+## Where things stand (2026-12-04, 19:30 UTC)
 
-**Health at `14ff851`** (the B4 merge). Run by hand; there is no CI and no lint.
+**Health at `5686021`** (the look bench merge and its review fix). Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
-- 2617 unit tests pass, in 156 files.
-- 466 integration tests pass, in 62 files, with one skipped (the
+- 2727 unit tests pass, in 161 files (4 skipped).
+- 548 integration tests pass, in 72 files, with one skipped (the
   large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
-  about 595 s.
+  about 12 minutes on the shared 4-CPU machine.
 - The dashboard builds, with the usual chunk-size warning.
-- The schema has 71 tables, 69 enums and 34 migrations.
 
 **Stages 2A and 2B are done: every stage reads the channel's profile.**
 A channel's guide is versioned, and a project pins the version it was made
@@ -133,25 +135,45 @@ within the approved budget (PRODUCTION_READINESS).
     refuses to start while a production render runs. The first Say What?
     run is started by hand with a $3 cap; a clean run is expected to cost
     about $0.80.
-- Under way (2026-12-04, 08:40 UTC):
+- **The first live look test failed the bar** (2026-12-04, run
+  `20261204T185906Z-4a758d`, $0.05 of the $3 cap; scores 4, 2, 2, 1 and 6
+  against a pass mark of 6). The drawing style is right (bold outlines, cel
+  shading, one language across people, places and objects). The staging is
+  not (KNOWN_ISSUES KI-103 to KI-107): people are base drawings standing in
+  a row over a backdrop; every place copies the anchor street; a set the
+  cast QA rejected left one shot as a blank card; hero props float, larger
+  than life; faces pick up red blotches. The bench uses the real planner
+  and cast library, so a real video would look the same. Package LOOK2 is
+  fixing the causes (a painted-panel staging mode chosen per channel, the
+  anchor as style only, never a blank frame), and the bench is then run
+  again in both modes. The anchors are not approved (SW-016 is the
+  owner's, after that run).
+- Under way (2026-12-04, 19:30 UTC). A usage limit stopped every builder
+  overnight; each was resumed from its commits:
   - A4b: the guard's second hardening round (SW-018: an owner's strike is
     the owner's to lift; only a new, dated source lifts a rejection) and
     the owner's brief on a pitch (SW-017). Building.
   - A5a (the Director's foundations: the running order, the runtime
-    rules, the committed-cost budget and the cost report): built, in
-    independent review.
-  - A6 (the Autopilot's episode rules: holds, the COMMISSION gate's
-    actions, the frame path, the project lease, the pronunciation pass):
-    building.
-  - B5 (episode media: the member variant, the presenter segments with the
-    timed talking mouths, the cold open, assembly and final QA): built, in
-    independent review.
-  - B6 (episode packaging and publishing: titles, thumbnails with the
-    vector mascot, the "pays off" check, the schedule, the streamed upload
-    behind Gate 2): built, in independent review.
+    rules, the committed-cost budget and the cost report): built and
+    reviewed (15 findings); the fix round is running.
+  - B6 (episode packaging and publishing): built and reviewed (22
+    findings, one a must-fix: a reused package could keep the titles of a
+    story no longer in the cut); the fix round is running.
+  - B5 (episode media): built and reviewed (25 findings, three must-fix,
+    two of them paid calls with no ceiling); its fix round is next.
+  - A6 (the Autopilot's episode rules): part built; resumes next.
+  - A5b (the Director itself): to be planned again, then built in two
+    packages once A4b, A5a and A6 are merged.
+  - LOOK2 (above). Building.
+  - The dashboard (design/STUDIO_DASHBOARD_AND_CHANNELS.md), wave 1:
+    S1, the brand board (the owner cannot see the brand files today), and
+    S2, channel lifecycle (pause, archive, bring back, internal channels
+    hidden, archive a film), are building. S3 (one progress model and the
+    productions API) and S4 (the phone shell and the Making board) follow.
 - "History & Economics" was Say What?'s placeholder name (SW-015). Its
-  channel is paused at L0 on production and will be folded into Say What?.
-  Its five pitched ideas become pilot story candidates.
+  channel is at L0 on production and will be folded into Say What? once S2
+  is deployed: archived in place, nothing deleted, with an undo. Its five
+  pitched ideas go to Say What?'s story bank.
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
@@ -165,6 +187,7 @@ the streamed storage probe, which run on production at every deploy.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 | Stage 4's commissioning core (A3), pitch, guard and Gate 1 (A4) and the look bench merged and deployed at `5686021`. The first live look test (failed the bar; LOOK2 begun). The dashboard and many-channels design, with eight audits |
 | 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up). Stage 4's episode script writer (B4), merged and deployed at `14ff851` |
 | 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
