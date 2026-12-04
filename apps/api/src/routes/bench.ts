@@ -207,8 +207,12 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     return out;
   };
 
-  /** One run, in the background: the bench, the upload, the final record; the temp dir removed. */
-  const execute = async (record: LookBenchRecord, controller: AbortController): Promise<void> => {
+  /**
+   * One run, in the background: the bench, the upload, the temp dir removed, then the final record — the last
+   * thing it does, so a client that reads DONE, FAILED or INTERRUPTED finds the temp dir gone and may start the
+   * next run (`release` frees the one-at-a-time slot as soon as the record is stored).
+   */
+  const execute = async (record: LookBenchRecord, controller: AbortController, release: () => void): Promise<void> => {
     const t0 = Date.now();
     let outDir: string | null = null;
     let result: LookBenchResult | null = null;
@@ -252,12 +256,13 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
       error: error === null ? null : message(error),
       files,
     };
+    if (outDir) await rm(outDir, { recursive: true, force: true }).catch(() => undefined);
     try {
       await writeRecord(final);
     } catch (err) {
       c.logger.error({ err, runId: record.runId }, 'look bench: the final run record could not be stored');
     }
-    if (outDir) await rm(outDir, { recursive: true, force: true }).catch(() => undefined);
+    release();
     c.logger.info({ runId: record.runId, status: final.status, spentUsd: final.spentUsd, ledgerUsd: ledger?.usd ?? null, judged: final.judged, ok: final.ok, error: final.error }, 'look bench finished');
   };
 
@@ -311,9 +316,10 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
       throw new DomainError(`The run's record could not be stored, so nothing was started: ${message(err)}`, 503, 'STORAGE_UNAVAILABLE');
     }
     req.log.info({ runId, profile: body.profile, maxCostUsd: body.maxCostUsd, fresh: body.fresh, actor: record.startedBy, mock }, 'look bench started');
-    run.done = execute(record, controller).finally(() => {
+    const release = () => {
       if (active === run) active = null;
-    });
+    };
+    run.done = execute(record, controller, release).finally(release);
     return reply.code(202).send({ runId, profile: body.profile, maxCostUsd: body.maxCostUsd, fresh: body.fresh, startedAt: record.startedAt, url: `/api/animation/look-bench/${runId}` });
   });
 
