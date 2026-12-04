@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DEFAULT_MASTER_LANGUAGE, LANGUAGE_CODES } from '../languages.ts';
+import { NARRATOR_LIMITS } from './narrator.ts';
 import { RenderStylePack } from './render-spec.ts';
 import { IDEA_SCORE_WEIGHTS } from './studio.ts';
 
@@ -274,7 +275,7 @@ export const ChannelNarrator = z
     /** Below this the render's 'presenter' check fails. */
     minCoverage: z.number().min(0).max(0.95),
     /** Figure height, a fraction of the frame's height. */
-    height: z.number().min(0.3).max(0.5),
+    height: z.number().min(NARRATOR_LIMITS.height.min).max(NARRATOR_LIMITS.height.max),
     /** Longest run away (ms); optional step-asides give way to it. */
     maxAwayMs: z.number().int().min(4000).max(60000),
   })

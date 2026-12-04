@@ -1,0 +1,191 @@
+// narrator.ts first: it and render-spec.ts read each other's values lazily, so either loads first (render-spec.test.ts loads the other way round).
+import {
+  NARRATOR_AWAY_REASONS,
+  NARRATOR_LAYOUT,
+  NARRATOR_LIMITS,
+  NARRATOR_OPTIONAL_AWAY,
+  NARRATOR_REACTIONS,
+  NARRATOR_REQUIRED_AWAY,
+  NARRATOR_REST_FACE,
+  NARRATOR_TIMING,
+  narratorCoverage,
+  narratorCutMs,
+  narratorTally,
+  narratorTimeIssues,
+  narratorWindowIssues,
+  narratorZone,
+  RenderNarrator,
+} from './narrator.ts';
+import { describe, expect, it } from 'vitest';
+import { encodeMouthLevels, PRESENTER_EXPRESSIONS, PRESENTER_POSES, presenterMascotFilesIn, RENDER_LIMITS } from './render-spec.ts';
+
+const issues = (input: unknown) => {
+  const r = RenderNarrator.safeParse(input);
+  return r.success ? [] : r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+};
+
+const win = (fromMs: number, toMs: number, extra: Record<string, unknown> = {}) => ({ fromMs, toMs, halo: false, enter: 'slide', exit: 'slide', ...extra });
+
+const narrator = (over: Record<string, unknown> = {}) => ({
+  files: presenterMascotFilesIn('mascot'),
+  height: 0.42,
+  windows: [win(0, 4000, { enter: 'cut' }), win(6000, 12_000, { halo: true, exit: 'cut' })],
+  track: [
+    { fromMs: 0, expression: 'default', pose: 'presenting' },
+    { fromMs: 2000, expression: 'default', pose: 'front' },
+    { fromMs: 6000, expression: 'shocked', pose: 'shocked' },
+  ],
+  mouth: { levels: encodeMouthLevels([3, 3, 0, 1, 2, 1, 0, 3]) },
+  ...over,
+});
+
+describe('the corner (narratorZone)', () => {
+  it("at 0.42 of a 16:9 frame: the figure x 0.020–0.157, y 0.545–0.965; reserved x 0–0.177, y 0.525–1", () => {
+    const { figure, reserved } = narratorZone(0.42);
+    expect(figure.x0).toBeCloseTo(0.02, 9);
+    expect(figure.x1).toBeCloseTo(0.02 + (0.42 * 740) / 1280 / (16 / 9), 9);
+    expect(figure.x1).toBeCloseTo(0.157, 3);
+    expect(figure.y0).toBeCloseTo(0.545, 9);
+    expect(figure.y1).toBeCloseTo(0.965, 9);
+    expect(reserved.x0).toBe(0);
+    expect(reserved.x1).toBeCloseTo(0.177, 3);
+    expect(reserved.y0).toBeCloseTo(0.525, 9);
+    expect(reserved.y1).toBe(1);
+    // The figure's width is h × 740/1280 × 9/16 of the frame: 0.137.
+    expect(figure.x1 - figure.x0).toBeCloseTo(0.137, 3);
+    // In pixels the box has the rig's FIGURE_BOX shape (740 × 1280), at any frame size of the aspect.
+    expect(((figure.x1 - figure.x0) * 1920) / ((figure.y1 - figure.y0) * 1080)).toBeCloseTo(740 / 1280, 9);
+    // A story figure of 0.58 (the rules' half width: height × 0.55 / (16/9) / 2) stands clear with its centre at x ≥ 0.27.
+    expect(reserved.x1 + (0.58 * 0.55) / (16 / 9) / 2).toBeCloseTo(0.27, 2);
+  });
+
+  it('scales with the height, keeps the left edge and the soles, and follows the aspect', () => {
+    for (const h of [NARRATOR_LIMITS.height.min, 0.35, 0.5]) {
+      const z = narratorZone(h);
+      expect(z.figure.y1 - z.figure.y0).toBeCloseTo(h, 9);
+      expect(z.figure.x0).toBe(NARRATOR_LAYOUT.left);
+      expect(z.figure.y1).toBe(NARRATOR_LAYOUT.soles);
+      expect(z.reserved.x1 - z.figure.x1).toBeCloseTo(NARRATOR_LAYOUT.margin, 9);
+      expect(z.figure.y0 - z.reserved.y0).toBeCloseTo(NARRATOR_LAYOUT.margin, 9);
+    }
+    // Portrait: the same figure is 16/9 ÷ 9/16 wider as a share of the (narrow) frame.
+    expect(narratorZone(0.42, 9 / 16).figure.x1 - NARRATOR_LAYOUT.left).toBeCloseTo((0.42 * 740) / 1280 / (9 / 16), 9);
+    for (const [h, a] of [[0, 16 / 9], [-0.4, 16 / 9], [1, 16 / 9], [Number.NaN, 16 / 9], [0.42, 0], [0.42, Number.POSITIVE_INFINITY]] as const) {
+      expect(() => narratorZone(h, a), `${h} ${a}`).toThrow(RangeError);
+    }
+  });
+});
+
+describe('limits and rules', () => {
+  it('bound the spec: 2 h of mouth frames, 500 windows, 2000 beats, an 8-frame slide, a 0.3–0.5 figure', () => {
+    expect(NARRATOR_LIMITS).toEqual({ maxFrames: 216_000, maxBeats: 2000, maxWindows: 500, slideFrames: 8, height: { min: 0.3, max: 0.5 } });
+    expect(NARRATOR_LIMITS.maxFrames).toBe(2 * 60 * 60 * RENDER_LIMITS.fps);
+    // Kept out of the presenter template's limits, which the frame-look digest reads.
+    expect(RENDER_LIMITS.presenter).toEqual({ maxBeats: 200, maxMouthFrames: 18_000, minLowerThirdMs: 1000, darken: { min: 0, max: 0.6 }, blurPx: { min: 0, max: 12 }, scale: { min: 0.5, max: 1 } });
+    expect(NARRATOR_LAYOUT).toEqual({ figureAspect: 740 / 1280, left: 0.02, soles: 0.965, margin: 0.02, faceShare: 0.22 });
+    expect(NARRATOR_TIMING).toEqual({ minWindowMs: 3000, minAwayMs: 2000, coverageSlack: 0.05, reactionGapMs: 6000, poseChangesPerShot: 1, crossingMs: 600 });
+  });
+
+  it('name the step-asides: required ones first, then the optional ones in rank order', () => {
+    expect(NARRATOR_REQUIRED_AWAY).toEqual(['template', 'zone', 'look']);
+    expect(NARRATOR_OPTIONAL_AWAY).toEqual(['climax', 'wide', 'insert']);
+    expect(NARRATOR_AWAY_REASONS).toEqual([...NARRATOR_REQUIRED_AWAY, ...NARRATOR_OPTIONAL_AWAY]);
+  });
+
+  it('react by the table, in its order, with approved faces and poses only and never the mouthless neutral face', () => {
+    expect(Object.keys(NARRATOR_REACTIONS)).toEqual(['climaxReturn', 'turn', 'uncertain', 'legend', 'investigation', 'excited', 'tense', 'somber', 'handover', 'rest']);
+    expect(NARRATOR_REACTIONS.climaxReturn).toEqual({ expression: 'shocked', pose: 'shocked', holdMs: 2500 });
+    expect(NARRATOR_REACTIONS.uncertain).toEqual({ expression: 'skeptical', pose: 'reading_question', holdMs: 3000 });
+    expect(NARRATOR_REACTIONS.legend).toEqual({ expression: 'skeptical', pose: 'shrug_laugh', holdMs: 2000 });
+    expect(NARRATOR_REACTIONS.somber).toEqual({ expression: 'thinking', pose: 'front', holdMs: 'shot' });
+    expect(NARRATOR_REACTIONS.handover).toEqual({ expression: 'rest', pose: 'presenting', holdMs: 2000 });
+    for (const r of Object.values(NARRATOR_REACTIONS)) {
+      expect(r.expression).not.toBe('neutral');
+      expect(r.expression === 'rest' || (PRESENTER_EXPRESSIONS as readonly string[]).includes(r.expression)).toBe(true);
+      expect(PRESENTER_POSES).toContain(r.pose);
+    }
+    expect(NARRATOR_REST_FACE).toEqual({ usual: 'default', somber: 'thinking', somberShare: 0.5 });
+  });
+});
+
+describe('coverage (narratorTally, narratorCoverage)', () => {
+  it('no windows: away for the whole video', () => {
+    expect(narratorTally([], 10_000)).toEqual({ coverage: 0, onMs: 0, awayMs: 10_000, longestAwayMs: 10_000, away: [{ fromMs: 0, toMs: 10_000 }] });
+    expect(narratorCoverage([], 10_000)).toBe(0);
+  });
+
+  it('counts the windows, and the runs away before, between and after them', () => {
+    const t = narratorTally([win(1000, 4000), win(6000, 9500)], 10_000);
+    expect(t).toEqual({ coverage: 0.65, onMs: 6500, awayMs: 3500, longestAwayMs: 2000, away: [{ fromMs: 0, toMs: 1000 }, { fromMs: 4000, toMs: 6000 }, { fromMs: 9500, toMs: 10_000 }] });
+    expect(narratorCoverage([win(1000, 4000), win(6000, 9500)], 10_000)).toBe(0.65);
+    // The whole video; two windows that touch leave no run away between them.
+    expect(narratorTally([win(0, 10_000)], 10_000)).toMatchObject({ coverage: 1, awayMs: 0, longestAwayMs: 0, away: [] });
+    expect(narratorTally([win(0, 4000), win(4000, 10_000)], 10_000)).toMatchObject({ coverage: 1, away: [] });
+  });
+
+  it('counts windows past the end only up to it', () => {
+    expect(narratorTally([win(2000, 12_000)], 10_000)).toEqual({ coverage: 0.8, onMs: 8000, awayMs: 2000, longestAwayMs: 2000, away: [{ fromMs: 0, toMs: 2000 }] });
+    expect(narratorTally([win(0, 5000), win(11_000, 12_000)], 10_000)).toMatchObject({ onMs: 5000, away: [{ fromMs: 5000, toMs: 10_000 }] });
+  });
+
+  it('rejects overlapping, out-of-order and empty windows, and a video of no length', () => {
+    expect(() => narratorCoverage([win(0, 5000), win(4000, 8000)], 10_000)).toThrow(/1\.fromMs: Narrator windows overlap or are out of order/);
+    expect(() => narratorCoverage([win(6000, 8000), win(0, 2000)], 10_000)).toThrow(/overlap or are out of order/);
+    expect(() => narratorCoverage([win(3000, 3000)], 10_000)).toThrow(/0\.toMs: A narrator window ends before it starts/);
+    expect(() => narratorCoverage([win(0, 1000)], 0)).toThrow(RangeError);
+    expect(() => narratorCoverage([], Number.NaN)).toThrow(RangeError);
+    expect(narratorWindowIssues([win(0, 5000), win(4000, 3000)])).toEqual([
+      { path: [1, 'toMs'], message: 'A narrator window ends before it starts' },
+      { path: [1, 'fromMs'], message: 'Narrator windows overlap or are out of order' },
+    ]);
+  });
+
+  it('switches at the cut point: the middle of a cross-fade, or the edge two scenes share', () => {
+    expect(narratorCutMs({ endMs: 5200 }, { startMs: 4800 })).toBe(5000);
+    expect(narratorCutMs({ endMs: 5000 }, { startMs: 5000 })).toBe(5000);
+    expect(narratorCutMs({ endMs: 5001 }, { startMs: 4800 })).toBe(4901);
+  });
+});
+
+describe('the spec narrator (RenderNarrator)', () => {
+  it('accepts the vector set, the windows, a track from the video start and the mouth levels; none of its windows is required', () => {
+    expect(issues(narrator())).toEqual([]);
+    const parsed = RenderNarrator.parse(narrator());
+    expect(parsed.windows[1]).toEqual({ fromMs: 6000, toMs: 12_000, halo: true, enter: 'slide', exit: 'cut' });
+    expect(JSON.stringify(RenderNarrator.parse(JSON.parse(JSON.stringify(parsed))))).toBe(JSON.stringify(parsed));
+    expect(issues(narrator({ windows: [] }))).toEqual([]);
+  });
+
+  it('checks the windows, the track, the mouth levels, the height and the files', () => {
+    expect(issues(narrator({ windows: [win(0, 5000), win(4000, 8000)] }))).toEqual(['windows.1.fromMs: Narrator windows overlap or are out of order']);
+    expect(issues(narrator({ windows: [win(2000, 1000)] }))).toEqual(['windows.0.toMs: A narrator window ends before it starts']);
+    expect(issues(narrator({ windows: [win(0, 1000, { enter: 'fade' })] })).length).toBe(1);
+    expect(issues(narrator({ windows: [win(0, 1000.5)] })).length).toBe(1);
+    expect(issues(narrator({ track: [{ fromMs: 3000, expression: 'default', pose: 'front' }, { fromMs: 1000, expression: 'excited', pose: 'presenting' }] }))).toEqual(['track: Beats are out of time order']);
+    expect(issues(narrator({ track: [] })).length).toBe(1);
+    expect(issues(narrator({ track: [{ fromMs: 0, expression: 'grumpy', pose: 'front' }] })).length).toBe(1);
+    expect(issues(narrator({ mouth: { levels: 'not base64!' } }))).toEqual(['mouth.levels: mouth levels are not standard padded base64']);
+    expect(issues(narrator({ mouth: { levels: encodeMouthLevels([0, 1, 4]) } }))).toEqual(['mouth.levels: Frame 2 has mouth level 4 (0 closed, 1 half, 2 open, 3 rest)']);
+    for (const height of [0.29, 0.51]) expect(issues(narrator({ height })).length, String(height)).toBe(1);
+    const { thinking: _, ...heads } = presenterMascotFilesIn('mascot').heads;
+    expect(issues(narrator({ files: { ...presenterMascotFilesIn('mascot'), heads } })).length).toBeGreaterThan(0);
+    expect(issues(narrator({ files: { ...presenterMascotFilesIn('mascot'), master: '/etc/mascot.svg' } })).length).toBe(1);
+  });
+
+  it('holds at most 2 h of mouth frames, 500 windows and 2000 beats', () => {
+    const frames = (n: number) => encodeMouthLevels(new Uint8Array(n).fill(3));
+    expect(issues(narrator({ mouth: { levels: frames(NARRATOR_LIMITS.maxFrames) } }))).toEqual([]);
+    expect(issues(narrator({ mouth: { levels: frames(NARRATOR_LIMITS.maxFrames + 3) } })).length).toBe(1);
+    const windows = (n: number) => Array.from({ length: n }, (_, i) => win(i * 10_000, i * 10_000 + 5000));
+    expect(issues(narrator({ windows: windows(NARRATOR_LIMITS.maxWindows) }))).toEqual([]);
+    expect(issues(narrator({ windows: windows(NARRATOR_LIMITS.maxWindows + 1) })).length).toBe(1);
+    const track = (n: number) => Array.from({ length: n }, (_, i) => ({ fromMs: i * 1000, expression: 'default', pose: 'front' }));
+    expect(issues(narrator({ track: track(NARRATOR_LIMITS.maxBeats) }))).toEqual([]);
+    expect(issues(narrator({ track: track(NARRATOR_LIMITS.maxBeats + 1) })).length).toBe(1);
+  });
+
+  it("leaves the video's length to the spec: narratorTimeIssues names each window that ends after it", () => {
+    expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 12_000)).toEqual([]);
+    expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 10_000)).toEqual([{ path: ['windows', 1, 'toMs'], message: "12000 ms is after the video's end (10000 ms)" }]);
+  });
+});
