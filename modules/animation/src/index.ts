@@ -12,6 +12,8 @@ export { libraryCaller, type CallProvider } from './ledger.ts';
 export { GuideRuleConflictError, guideContent, ruleIdFor, tonesAllowed, trackEligible, withRule } from './channel/guide.ts';
 export {
   addGuideRule,
+  checkProfileReferences,
+  profileReferenceProblems,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,
@@ -24,11 +26,14 @@ export {
   projectGuide,
   setProjectChannel,
   type EffectiveGuide,
+  type ProfileReferenceProblems,
   type ProfileSet,
 } from './channel/service.ts';
 export { seedAnimationLibrary } from './channel/seed.ts';
+export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeeded, type SayWhatSeedResult, type SayWhatSkipped, type SeedSayWhatOptions } from './channel/say-what-seed.ts';
 export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCorePose, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './cast/prompts.ts';
 export { CastLibrary, cropToFrame, type CastLibraryDeps, type Ensured } from './cast/service.ts';
+export { CAST_IMPORT_SELECT, PAINTED_ROW_FREES_KEY, PRESENTER_CAST_ROLE, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type CastImportProbe, type PresenterImport } from './cast/import.ts';
 export { AudioMeasureError, measureAudio, parseLoudnorm, type AudioMeasurement } from './music/measure.ts';
 export { MAX_TRACK_BYTES, TrackImportError, eligibleTracks, importTrack, tagTrack, type MusicLibraryDeps, type TrackSource } from './music/library.ts';
 export { EMPORIUM_ARTIST, EMPORIUM_LICENCE, EMPORIUM_PAGE, EMPORIUM_TRACKS, emporiumAttribution, emporiumImport, listedMs, type EmporiumAlbum, type EmporiumTrack } from './music/emporium.ts';
