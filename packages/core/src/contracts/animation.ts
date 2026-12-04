@@ -166,6 +166,12 @@ export const AnimationPresenterReport = z.object({
   away: z.record(z.enum(NARRATOR_AWAY_REASONS), ReportMs),
   /** Frames where his reserved corner meets a story face (the top NARRATOR_LAYOUT.faceShare of an actor's screen box), a pop or a label: must be 0. */
   overlaps: z.number().int().min(0),
+  /**
+   * Frames he is drawn with his mouth half or wide open while no narration word is heard within NARRATOR_MOUTH.slackMs
+   * (narratorMouthOffFrames), measured by the animation job against the narration's word timings. Null: not measured;
+   * absent on every report written before it.
+   */
+  mouthOffFrames: z.number().int().min(0).nullable().optional(),
 });
 export type AnimationPresenterReport = z.infer<typeof AnimationPresenterReport>;
 

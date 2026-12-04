@@ -3,6 +3,7 @@ import {
   NARRATOR_AWAY_REASONS,
   NARRATOR_LAYOUT,
   NARRATOR_LIMITS,
+  NARRATOR_MOUTH,
   NARRATOR_OPTIONAL_AWAY,
   NARRATOR_REACTIONS,
   NARRATOR_REQUIRED_AWAY,
@@ -10,6 +11,7 @@ import {
   NARRATOR_TIMING,
   narratorCoverage,
   narratorCutMs,
+  narratorMouthOffFrames,
   narratorTally,
   narratorTimeIssues,
   narratorWindowIssues,
@@ -18,7 +20,7 @@ import {
 } from './narrator.ts';
 import { describe, expect, it } from 'vitest';
 import { AnimationPresenterReport, AnimationRenderReport } from './animation.ts';
-import { encodeMouthLevels, PRESENTER_EXPRESSIONS, PRESENTER_POSES, presenterMascotFilesIn, RENDER_LIMITS } from './render-spec.ts';
+import { encodeMouthLevels, MOUTH_LEVEL, PRESENTER_EXPRESSIONS, PRESENTER_POSES, presenterMascotFilesIn, RENDER_LIMITS } from './render-spec.ts';
 
 const issues = (input: unknown) => {
   const r = RenderNarrator.safeParse(input);
@@ -260,5 +262,46 @@ describe("the render report's narrator fields", () => {
       expect(AnimationRenderReport.safeParse({ ...stored, publicFiles: [{ path, storageKey: 'k' }] }).success, path).toBe(false);
     }
     expect(AnimationRenderReport.safeParse({ ...stored, publicFiles: [{ path: 'a.png', storageKey: '' }] }).success).toBe(false);
+  });
+
+  it('the mouth count is optional: a presenter written before it reads back byte-identical, without it', () => {
+    // `presenter` above is a presenter as PRES-1 wrote it, with no mouthOffFrames.
+    const before = AnimationRenderReport.parse(JSON.parse(JSON.stringify({ ...stored, presenter, publicFiles })));
+    expect(JSON.stringify(before)).toBe(JSON.stringify({ ...stored, presenter, publicFiles }));
+    expect(before.presenter).not.toHaveProperty('mouthOffFrames');
+    // Measured (a whole count of frames, 0 included) or not measured (null), both round-trip.
+    for (const mouthOffFrames of [0, 12, null]) {
+      const parsed = AnimationRenderReport.parse({ ...stored, presenter: { ...presenter, mouthOffFrames } });
+      expect(parsed.presenter?.mouthOffFrames).toBe(mouthOffFrames);
+      expect(JSON.stringify(AnimationRenderReport.parse(JSON.parse(JSON.stringify(parsed))))).toBe(JSON.stringify(parsed));
+    }
+    for (const mouthOffFrames of [-1, 1.5, '3']) expect(AnimationPresenterReport.safeParse({ ...presenter, mouthOffFrames }).success, String(mouthOffFrames)).toBe(false);
+  });
+});
+
+describe('his mouth against the narration (narratorMouthOffFrames)', () => {
+  const { half: HALF, open: OPEN, closed: CLOSED, rest: REST } = MOUTH_LEVEL;
+  /** 3 s at 30 fps: the mouth open throughout. */
+  const levels = Array.from({ length: 90 }, () => OPEN);
+  const fps = 30;
+  const words = [{ startMs: 0, endMs: 1000 }];
+
+  it('has its two thresholds', () => {
+    expect(NARRATOR_MOUTH).toEqual({ slackMs: 300, faultMs: 500 });
+  });
+
+  it('counts only open or half-open frames he is drawn in, beyond the slack round every word', () => {
+    // Frame 39 (1300 ms) is within the slack after the word; frame 40 (1333 ms) is not.
+    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(50);
+    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 1334 }], words, fps)).toBe(0);
+    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 1367 }], words, fps)).toBe(1);
+    // Away (no window) he is not drawn: nothing counts.
+    expect(narratorMouthOffFrames(levels, [], words, fps)).toBe(0);
+    // Closed (between words) and rest (silence) are not a moving mouth.
+    expect(narratorMouthOffFrames([...Array<number>(45).fill(HALF), ...Array<number>(20).fill(CLOSED), ...Array<number>(25).fill(REST)], [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(5);
+    // The slack before a word too: a word at 2000 ms is heard from 1700 ms (frame 51).
+    expect(narratorMouthOffFrames(levels, [{ fromMs: 1500, toMs: 2000 }], [{ startMs: 2000, endMs: 2500 }], fps)).toBe(6);
+    // Levels shorter than the window: frames past their end are rest.
+    expect(narratorMouthOffFrames(levels.slice(0, 45), [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(5);
   });
 });

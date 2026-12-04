@@ -1,7 +1,8 @@
-import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, encodeMouthLevels, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
+import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
-import { NARRATOR_CORNER_FIX, NARRATOR_MOUTH, narratorFactsOf, narratorMouthOffFrames, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
+import * as verdict from './verdict.ts';
+import { NARRATOR_CORNER_FIX, narratorFactsOf, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
 
 /**
  * The render's 'presenter' pre-check (SW-024, PRES design §5): the narrator's code-measurable faults are decided by
@@ -9,7 +10,7 @@ import { NARRATOR_CORNER_FIX, NARRATOR_MOUTH, narratorFactsOf, narratorMouthOffF
  * where none does; a render that carries no narrator never trips it.
  */
 
-const { half: HALF, open: OPEN, closed: CLOSED, rest: REST } = MOUTH_LEVEL;
+const OPEN = MOUTH_LEVEL.open;
 
 /** Time away by reason, every reason listed (ms). */
 const awayBy = (o: Partial<Record<NarratorAwayReason, number>>) => Object.fromEntries(NARRATOR_AWAY_REASONS.map((k) => [k, o[k] ?? 0])) as Record<NarratorAwayReason, number>;
@@ -227,20 +228,32 @@ describe('the narrator facts of a render (narratorFactsOf)', () => {
     expect(broken).toMatchObject({ measured: report.presenter, drawn: null, mouthOffFrames: null });
   });
 
-  it('counts only open or half-open frames he is drawn in, beyond the slack round every word', () => {
-    const fps = 30;
+  it("his mouth: the report's count wins over the spec's words; null or absent, the words are measured as before", () => {
+    const { captions: _captions, ...noCaptions } = spec;
+    // The animation job's count (members included: no captions in the spec) is read as it is, 0 too.
+    expect(narratorFactsOf({ presenter: { ...report.presenter, mouthOffFrames: 7 } }, spec)?.mouthOffFrames).toBe(7);
+    expect(narratorFactsOf({ presenter: { ...report.presenter, mouthOffFrames: 7 } }, noCaptions)?.mouthOffFrames).toBe(7);
+    expect(narratorFactsOf({ presenter: { ...report.presenter, mouthOffFrames: 0 } }, spec)?.mouthOffFrames).toBe(0);
+    // Not measured by the job (null) or a report written before the count (absent): the spec's words, as before.
+    expect(narratorFactsOf({ presenter: { ...report.presenter, mouthOffFrames: null } }, spec)?.mouthOffFrames).toBe(20);
+    expect(report.presenter).not.toHaveProperty('mouthOffFrames');
+    expect(narratorFactsOf(report, spec)?.mouthOffFrames).toBe(20);
+    // Neither: not measured.
+    expect(narratorFactsOf({ presenter: { ...report.presenter, mouthOffFrames: null } }, noCaptions)?.mouthOffFrames).toBeNull();
+    expect(narratorFactsOf(report, noCaptions)?.mouthOffFrames).toBeNull();
+    // A count in a report that cannot be read is not taken (the measurements are missing: the render escalates on them).
+    expect(narratorFactsOf({ presenter: { ...report.presenter, coverage: 2, mouthOffFrames: 3 } }, spec)).toMatchObject({ measured: null, mouthOffFrames: 20 });
+    // The pre-check reads whichever it is: the job's count of 15 frames escalates a member's render the words could not measure.
+    const member = narratorFactsOf({ presenter: { ...measured(0.8, { template: 20_000 }), mouthOffFrames: 15 } }, noCaptions)!;
+    expect(renderPrecheck(render(member))).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/^The narrator's mouth moves for 0\.5 s while no narration is heard/) });
+    expect(renderPrecheck(render({ ...member, mouthOffFrames: 14 }))).toBeNull();
+  });
+
+  it('measures the words with the shared core function and its thresholds (no copy in the judge)', () => {
     const words = [{ startMs: 0, endMs: 1000 }];
-    // Frame 39 (1300 ms) is within the slack after the word; frame 40 (1333 ms) is not.
-    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(50);
-    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 1334 }], words, fps)).toBe(0);
-    expect(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 1367 }], words, fps)).toBe(1);
-    // Away (no window) he is not drawn: nothing counts.
-    expect(narratorMouthOffFrames(levels, [], words, fps)).toBe(0);
-    // Closed (between words) and rest (silence) are not a moving mouth.
-    expect(narratorMouthOffFrames([...Array(45).fill(HALF), ...Array(20).fill(CLOSED), ...Array(25).fill(REST)], [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(5);
-    // The slack before a word too: a word at 2000 ms is heard from 1700 ms (frame 51).
-    expect(narratorMouthOffFrames(levels, [{ fromMs: 1500, toMs: 2000 }], [{ startMs: 2000, endMs: 2500 }], fps)).toBe(6);
-    // Levels shorter than the window: frames past their end are rest.
-    expect(narratorMouthOffFrames(levels.slice(0, 45), [{ fromMs: 0, toMs: 3000 }], words, fps)).toBe(5);
+    expect(narratorFactsOf(report, spec)?.mouthOffFrames).toBe(narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: 2000 }], words, 30));
+    expect(NARRATOR_MOUTH).toEqual({ slackMs: 300, faultMs: 500 });
+    expect(Object.keys(verdict)).not.toContain('narratorMouthOffFrames');
+    expect(Object.keys(verdict)).not.toContain('NARRATOR_MOUTH');
   });
 });

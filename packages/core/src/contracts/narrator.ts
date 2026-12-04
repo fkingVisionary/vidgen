@@ -68,6 +68,17 @@ export const NARRATOR_TIMING = {
 } as const;
 
 /**
+ * His mouth against the narration (narratorMouthOffFrames): the animation job measures it against the narration's word
+ * timings into the render report's presenter.mouthOffFrames, and the Judge escalates a render past faultMs.
+ */
+export const NARRATOR_MOUTH = {
+  /** An open mouth this close to a heard word (ms, either side) is speech: the mouth forms before a word, settles after it and holds each shape a few frames. */
+  slackMs: 300,
+  /** An open mouth with no word heard for this long in all (ms) or longer is a fault; less is alignment noise or a breath. */
+  faultMs: 500,
+} as const;
+
+/**
  * Required step-asides (always honoured): template (a scene whose template is
  * not stage: map, document, chart, timeline, motion, painted or clip; they
  * carry words or need the whole frame), zone (a stage scene whose corner
@@ -291,3 +302,23 @@ export const narratorTally = (windows: readonly NarratorSpan[], durationMs: numb
 
 /** The share of a video of durationMs he is on screen (0..1); see narratorTally. */
 export const narratorCoverage = (windows: readonly NarratorSpan[], durationMs: number): number => narratorTally(windows, durationMs).coverage;
+
+/**
+ * The frames inside the windows (he is drawn) whose mouth level is half or open while no word of the narration is
+ * heard within NARRATOR_MOUTH.slackMs. Levels count from the video's frame 0; windows and words are ms on the video's
+ * timeline; a frame is in a window from the frame at its fromMs up to the one at its toMs (as the renderer rounds).
+ */
+export function narratorMouthOffFrames(levels: ArrayLike<number>, windows: readonly NarratorSpan[], words: readonly { startMs: number; endMs: number }[], fps: number): number {
+  const frame = (ms: number) => Math.round((ms * fps) / 1000);
+  const heard = new Uint8Array(levels.length);
+  for (const w of words) {
+    heard.fill(1, Math.max(0, Math.ceil(((w.startMs - NARRATOR_MOUTH.slackMs) * fps) / 1000)), Math.min(levels.length, Math.floor(((w.endMs + NARRATOR_MOUTH.slackMs) * fps) / 1000) + 1));
+  }
+  let off = 0;
+  for (const w of windows) {
+    for (let f = Math.max(0, frame(w.fromMs)); f < Math.min(levels.length, frame(w.toMs)); f++) {
+      if ((levels[f] === MOUTH_LEVEL.half || levels[f] === MOUTH_LEVEL.open) && !heard[f]) off++;
+    }
+  }
+  return off;
+}

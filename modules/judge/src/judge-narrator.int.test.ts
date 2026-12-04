@@ -132,7 +132,7 @@ describe('the ANIMATION review of a render that carries the narrator', () => {
         "- On screen 75% of the story (the channel's target 75%, floor 60%): 15.0 s on, 5.0 s away; the longest run away 5.0 s",
         '- Away by reason: template (shots that need the whole frame: maps, documents, charts, timelines) 5.0 s; zone (his corner could not be cleared) 0.0 s; look (the look judge found him in the way) 0.0 s; climax (the climax played full frame) 0.0 s; wide (wide establishing shots) 0.0 s; insert (inserts) 0.0 s',
         '- Frames his corner met a story face, a pop or a label: 0',
-        '- His mouth open with no narration heard: 0 frame(s), 0.0 s',
+        '- His mouth open with no narration word heard within 300 ms: 0 frame(s), 0.0 s',
         "- His figure: 42% of the frame's height",
         '- Timeline: 0.0–15.0 s on screen; 15.0–20.0 s away (template)',
         '- Reactions (from, face/pose, scene): 0.0 s default/presenting SH001; 5.0 s shocked/shocked SH002',
@@ -177,6 +177,32 @@ describe('the ANIMATION review of a render that carries the narrator', () => {
     const r = (await s.judge.judge(s.projectId, 'ANIMATION', options))!;
     expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
     expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, summary: expect.stringMatching(/^The narrator's mouth moves for 5\.7 s while no narration is heard/) });
+  });
+
+  it("his mouth as the animation job counted it (an episode member's spec carries no words): the report's count is decided by code", async () => {
+    const s = await story();
+    await s.render({ ...REPORT, presenter: { ...presenter(16_000, { template: 4000 }), mouthOffFrames: 30 } }, { fps: 30, scenes: SCENES, narrator: narrator(16_000) });
+    const r = (await s.judge.judge(s.projectId, 'ANIMATION', options))!;
+    expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
+    expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, summary: expect.stringMatching(/^The narrator's mouth moves for 1\.0 s while no narration is heard/) });
+  });
+
+  it("the report's count wins over the spec's words: the Judge reads the job's count", async () => {
+    const counted = await story();
+    // The spec's words would time 5.7 s of open mouth; the job counted none: the Judge reads the job's count.
+    const words = WORDS.filter((w) => w.endMs <= 10_000);
+    await counted.render({ ...REPORT, presenter: { ...presenter(16_000, { template: 4000 }), mouthOffFrames: 0 } }, { fps: 30, scenes: SCENES, captions: { words, style: 'bold' }, narrator: narrator(16_000) });
+    const r = (await counted.judge.judge(counted.projectId, 'ANIMATION', options))!;
+    expect(r.judgement).toMatchObject({ verdict: 'PASS', precheck: false });
+    expect(counted.ai.judgePrompts.ANIMATION![0]).toContain('\n- His mouth open with no narration word heard within 300 ms: 0 frame(s), 0.0 s\n');
+  });
+
+  it('a null count and no words in the spec: his mouth not measured, the Judge reads that', async () => {
+    const s = await story();
+    await s.render({ ...REPORT, presenter: { ...presenter(16_000, { template: 4000 }), mouthOffFrames: null } }, { fps: 30, scenes: SCENES, narrator: narrator(16_000) });
+    const r = (await s.judge.judge(s.projectId, 'ANIMATION', options))!;
+    expect(r.judgement).toMatchObject({ verdict: 'PASS', precheck: false, rubricVersion: 'animation-presenter-narrator.1+guide.1' });
+    expect(s.ai.judgePrompts.ANIMATION![0]).toContain('\n- His mouth against the narration: not measured (the report has no count, the spec no word timings)\n');
   });
 
   it('a render that shows him without measuring him: escalated by code', async () => {
