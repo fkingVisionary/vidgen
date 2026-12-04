@@ -24,7 +24,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd, rejectionReasons } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -50,6 +50,7 @@ import {
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
+import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -255,6 +256,10 @@ class RenderRun {
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
     let built = this.build(plan.scenes, cast.available, maxHold, inputs);
+    // Never blank: a shot whose own set failed the asset QA, a scene with no set at all, or a MOCK placeholder in a
+    // render that paints for real stops the render here, before anything is rendered, with every reason.
+    const unshowable = this.unshowable(built, cast);
+    if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     const specHashOf = (spec: unknown) => sha(spec);
 
     // 7. Files: sprites and sets, sourced images, the narration, the music.
@@ -563,7 +568,12 @@ class RenderRun {
       r.endMs = sc.endMs;
     }
     reports.unshift({ id: 'title', shotKey: null, template: 'motion', source: 'title', startMs: 0, endMs: assembled.spec.scenes[0]!.endMs, notes: [] });
-    return { planned: [...planned], assembled, stills, reports, fallbacks };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks };
+  }
+
+  /** Never blank: the shots this build cannot show (see never-blank.ts). */
+  private unshowable(built: Pick<ReturnType<RenderRun['build']>, 'planned' | 'final' | 'reports'>, cast: CastState): UnshowableShot[] {
+    return unshowableShots({ planned: built.planned, built: { final: built.final, reports: built.reports.filter((r) => r.id !== 'title') }, rejectedSets: cast.rejectedSets, mockPictures: cast.mockPictures });
   }
 
   /** A silent render of a spec, checkpointed in storage as `step`. */
@@ -750,10 +760,17 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set() };
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
-    const storageKeyOf = async (assetId: string) => (await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true } })).storageKey;
+    const realImages = !ctx.providers.image.info.mock;
+    const put = async (path: string, assetId: string) => {
+      const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true } });
+      state.files.set(path, asset.storageKey);
+      // A placeholder an earlier mock run left in the library must never be shown by a run that paints for real.
+      if (realImages && asset.isMock) state.mockPictures.add(path);
+      else state.mockPictures.delete(path);
+    };
     const cost = (v: unknown) => (v === null || v === undefined ? null : Number(v));
     const miss = (kind: CastNeed['kind'], key: string, reason: string) => {
       if (!state.missing.some((m) => m.kind === kind && m.key === key)) state.missing.push({ kind, key, reason });
@@ -768,10 +785,13 @@ class RenderRun {
           if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
           if (r.item.status === 'REJECTED') {
             miss(kind, key, 'failed the asset QA after its regenerations');
+            if (kind === 'set') state.rejectedSets.set(key, { attempts: r.qa?.attempts.length ?? 0, reasons: rejectionReasons(r.qa ?? (r.item as { qa?: unknown }).qa) });
             return null;
           }
+          if (kind === 'set') state.rejectedSets.delete(key);
           return r.item;
         } catch (err) {
+          if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
           if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
             miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
             return null;
@@ -814,10 +834,11 @@ class RenderRun {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
         const row = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
-        const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSet(requested.spec)) : null);
+        // A set an earlier render left rejected is painted again, told why (bounded); still rejected, its shot fails (never blank).
+        const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
         if (!row && requested?.kind !== 'set') miss('set', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
-        if (item) state.files.set(path, await storageKeyOf(item.imageAssetId));
+        if (item) await put(path, item.imageAssetId);
       } else if (need.kind === 'character') {
         const row = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec)) : null);
@@ -825,7 +846,7 @@ class RenderRun {
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
           state.characters.set(need.key, item.id);
-          state.files.set(path, await storageKeyOf(item.baseAssetId));
+          await put(path, item.baseAssetId);
         }
       } else if (need.kind === 'pose') {
         const [character, pose] = need.key.split('/') as [string, string];
@@ -833,13 +854,13 @@ class RenderRun {
         if (!characterId) continue;
         const description = requested?.kind === 'pose' && requested.description ? { description: requested.description } : {};
         const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
-        if (item) state.files.set(path, await storageKeyOf(item.spriteAssetId));
+        if (item) await put(path, item.spriteAssetId);
       } else {
         const row = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
-        if (item) state.files.set(path, await storageKeyOf(item.spriteAssetId));
+        if (item) await put(path, item.spriteAssetId);
       }
     }
     state.available = new Set(state.files.keys());
@@ -972,8 +993,16 @@ class RenderRun {
   /** The files map pointed at the library's current (approved) assets. */
   private async refreshFiles(lib: CastLibrary, cast: CastState): Promise<void> {
     const db = this.ctx.db;
-    const keyOf = async (id: string) => (await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true } })).storageKey;
-    for (const path of [...cast.files.keys()]) {
+    const real = !this.ctx.providers.image.info.mock;
+    let path = '';
+    const keyOf = async (id: string) => {
+      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true, isMock: true } });
+      // A redraw by a real provider replaces a placeholder an earlier mock run left (never blank).
+      if (real && asset.isMock) cast.mockPictures.add(path);
+      else cast.mockPictures.delete(path);
+      return asset.storageKey;
+    };
+    for (path of [...cast.files.keys()]) {
       const n = needOfPath(path);
       if (!n) continue;
       const where = { channelId_key: { channelId: lib.channelId, key: n.kind === 'pose' ? n.key.split('/')[0]! : n.key } };
@@ -1077,8 +1106,17 @@ class RenderRun {
     const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan }, outputs);
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
-    const scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
-    return { built: this.build(scenes, cast.available, maxHold, inputs) };
+    let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
+    let next = this.build(scenes, cast.available, maxHold, inputs);
+    // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.
+    if (!this.ctx.providers.image.info.mock) {
+      const bad = new Set(this.unshowable(next, cast).map((u) => u.id));
+      if (bad.size) {
+        scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
+        next = this.build(scenes, cast.available, maxHold, inputs);
+      }
+    }
+    return { built: next };
   }
 }
 
@@ -1119,6 +1157,10 @@ interface CastState {
   specs: Map<string, CastNeed>;
   /** Character key → row id. */
   characters: Map<string, string>;
+  /** Never blank: the sets the asset QA rejected (set key → how often it was painted and why it failed). */
+  rejectedSets: Map<string, RejectedSet>;
+  /** Never blank: public-dir paths of MOCK placeholder pictures, in a run whose image provider is real. */
+  mockPictures: Set<string>;
 }
 
 /** A shot's brief for the look judge: what it shows and must show. */

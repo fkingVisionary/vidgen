@@ -122,10 +122,19 @@ export interface AnchorCandidate {
 
 /** The item failed its QA under the current guide: staging avoids it (it is not painted again until the guide changes). */
 export class CastRejectedError extends Error {
+  /** Why the QA rejected it (every attempt's reasons, once each). */
+  readonly reasons: readonly string[];
   constructor(what: string, reasons: string[]) {
     super(`${what} failed its asset QA${reasons.length ? `: ${reasons.slice(0, 3).join('; ')}` : ''}`);
     this.name = 'CastRejectedError';
+    this.reasons = [...reasons];
   }
+}
+
+/** Why the asset QA rejected an item, from its stored record (every attempt's reasons, once each). */
+export function rejectionReasons(qa: unknown): string[] {
+  const attempts = (qa as CastQaRecord | null)?.attempts;
+  return Array.isArray(attempts) ? [...new Set(attempts.flatMap((a) => a.reasons ?? []))] : [];
 }
 
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
@@ -386,6 +395,30 @@ export class CastLibrary {
     }
   }
 
+  /**
+   * A set for a shot that cannot be shown without it (never blank): as
+   * ensureSet, but a set an earlier run left REJECTED under this same guide
+   * version gets one more bounded round (1 + CAST_QA_MAX_REGENERATIONS
+   * attempts, under the same ceiling), told what it was rejected for. Within a
+   * round every attempt is already told why the one before it failed. A set
+   * that is still REJECTED comes back REJECTED with its QA record: the caller
+   * fails the shot with those reasons, it never shows another place or a
+   * blank card. A rejection made under a newer guide version is never painted
+   * over (CastRejectedError, as ensureSet).
+   */
+  async ensureSetAgain(input: CastSetSpec): Promise<Ensured<CastSet>> {
+    try {
+      return await this.ensureSet(input);
+    } catch (err) {
+      if (!(err instanceof CastRejectedError)) throw err;
+      const spec = CastSetSpec.parse(input);
+      const row = await this.deps.db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } } });
+      if (!row || row.status !== 'REJECTED' || row.styleGuideId !== (await this.guide()).guideId) throw err;
+      const reasons = rejectionReasons(row.qa);
+      return this.ensureSet(input, { force: true, notes: (reasons.length ? reasons : ['the last picture failed its check: draw exactly what the description says']).slice(0, 6) });
+    }
+  }
+
   /** A character with its poses, by key. */
   async character(key: string): Promise<(CastCharacter & { poses: CastPose[] }) | null> {
     return this.deps.db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { poses: { orderBy: { createdAt: 'asc' } } } });
@@ -443,8 +476,7 @@ export class CastLibrary {
       const madeWith = row.styleGuideId ?? guideOf;
       const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
       if (made && made.version >= guide.version) {
-        const reasons = ((row.qa as CastQaRecord | null)?.attempts ?? []).flatMap((a) => a.reasons);
-        throw new CastRejectedError(what, [...new Set(reasons)]);
+        throw new CastRejectedError(what, rejectionReasons(row.qa));
       }
     }
     return true;

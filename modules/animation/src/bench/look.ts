@@ -9,7 +9,7 @@ import { renderVideo } from '@docengine/render';
 import sharp from 'sharp';
 import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, rejectionReasons, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
 import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
@@ -18,6 +18,7 @@ import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/directio
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
 import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
+import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { planScenes } from '../stage/plan.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
@@ -355,6 +356,10 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const castOut: LookBenchResult['cast'] = [];
   live.cast = castOut;
   const characters = new Map<string, string>();
+  // Never blank: the sets the asset QA rejected (a shot whose own set is one fails with these reasons), and the MOCK
+  // placeholder pictures a run with a real image provider must not show.
+  const rejectedSets = new Map<string, RejectedSet>();
+  const mockPictures = new Set<string>();
   const approved = <T extends { status: string }>(row: T | null) => (row?.status === 'APPROVED' ? row : null);
   await timed('cast', async () => {
     for (const { path, need } of wanted) {
@@ -366,8 +371,13 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         let asset: string | null = null;
         let status = 'MISSING';
         if (need.kind === 'set') {
-          const item = n?.kind === 'set' ? (await lib.ensureSet(n.spec)).item : approved(await db.castSet.findUnique({ where }));
+          // A set an earlier run left rejected is painted again, told why (bounded); still rejected, its shot fails below.
+          const item = n?.kind === 'set' ? (await lib.ensureSetAgain(n.spec)).item : approved(await db.castSet.findUnique({ where }));
           if (item) ({ asset, status } = { asset: item.imageAssetId, status: item.status });
+          if (item?.status === 'REJECTED') {
+            const qa = item.qa as { attempts?: unknown[] } | null;
+            rejectedSets.set(need.key, { attempts: qa?.attempts?.length ?? 0, reasons: rejectionReasons(item.qa) });
+          }
         } else if (need.kind === 'character') {
           const item = n?.kind === 'character' ? (await lib.ensureCharacter(n.spec)).item : approved(await db.castCharacter.findUnique({ where }));
           if (item) {
@@ -390,6 +400,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         if (checkFailed && status === 'DRAFT') notes.push(`${need.kind} ${need.key}: DRAFT, its vision check failed (${checkFailed.message})`);
         if (asset && status !== 'REJECTED') {
           const bytes = await bytesOf(asset);
+          if (!providers.image.info.mock && (await db.mediaAsset.findUnique({ where: { id: asset }, select: { isMock: true } }))?.isMock) mockPictures.add(path);
           files.set(path, bytes);
           sheet.push({ kind: need.kind, key: need.key, bytes });
           entry.file = `public/${path}`;
@@ -404,6 +415,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         if (!(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
         // A call that failed (a provider error) is FAILED, as the anchors' are; REJECTED is only what failed its QA.
         const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : err instanceof ProviderError ? 'FAILED' : 'REJECTED';
+        if (need.kind === 'set' && err instanceof CastRejectedError) rejectedSets.set(need.key, { attempts: 0, reasons: err.reasons });
         castOut.push({ kind: need.kind, key: need.key, status });
         notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : err instanceof ProviderError ? `${need.kind} ${need.key}: FAILED (${err.message})` : `${need.kind} ${need.key}: ${err.message}`);
       }
@@ -511,6 +523,18 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const has = (path: string) => files.has(path) || (anchorPath !== null && path === anchorPath);
   const built = buildScenes({ planned: planned.scenes, has, anchorPath, ambient, surfaces, maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon' });
   notes.push(...built.notes);
+  // Never blank: a shot whose own set failed the asset QA, a scene with no set at all, or a MOCK placeholder in a real
+  // run stops the run here, before anything is rendered, with every reason (the cast and what was rejected stay in
+  // the run's files). A mock run carries on (its pictures are placeholders anyway) and says so.
+  const unshowable = unshowableShots({ planned: planned.scenes, built, rejectedSets, mockPictures });
+  if (unshowable.length) {
+    const failure = new NeverBlankError(unshowable);
+    if (!providers.image.info.mock) {
+      notes.push(failure.message);
+      throw failure;
+    }
+    notes.push(...unshowable.map((u) => `${u.shotKey ?? u.id}: in a run that is not a mock this shot would fail and nothing would be rendered: ${u.why}`));
+  }
   const assembled = assembleSpec({ scenes: built.final, shots: fixture.shots, words: fixture.words, title: fixture.title, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000, ...look });
   const staging = stagingOf(built);
   await writeFile(join(o.outDir, 'spec.json'), JSON.stringify(assembled.spec, null, 2));
