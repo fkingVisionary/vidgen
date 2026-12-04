@@ -1,12 +1,12 @@
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { DECISION_KEYS, EpisodeSettings, historyEconomicsGuide, type ChannelProfileInput } from '@docengine/core';
+import { DECISION_KEYS, EpisodeSettings, historyEconomicsGuide, type ChannelProfileInput, type EpisodeDecisionInput } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { DEFAULT_VIDEO_CAP_USD } from '../budget.ts';
-import { EPISODE_EVENTS, EpisodeService, PITCH_HOLD_PREFIX, SET_EPISODE_BUDGET, frameSlug, uuidv7 } from './service.ts';
+import { EPISODE_EVENTS, EpisodeService, PITCH_HOLD_PREFIX, SET_EPISODE_BUDGET, frameSlug, uuidv7, type ThemeDecision } from './service.ts';
 import { pitchScores } from './testing.ts';
 
 /**
@@ -283,5 +283,67 @@ describe("Gate 1: EpisodeService.decide", () => {
     expect(decided).toEqual([ep.id]);
     // A denied episode is not open: the channel is pitched again.
     expect(await s.ensurePitched(channel.channelId)).toMatchObject({ outcome: 'PITCHED' });
+  });
+
+  it('two decisions at once: one wins, the other is a 409; one THEME_DECIDED event, and no strike rows from the loser', async () => {
+    await sayWhat();
+    const decided: string[] = [];
+    const s = service({ decided });
+    const approve: EpisodeDecisionInput = { decision: 'APPROVE', strike: ['K2', 'K3'] };
+    const deny: EpisodeDecisionInput = { decision: 'DENY', reason: 'Too close to last month (test).' };
+    type Settled = { ok: true; value: ThemeDecision } | { ok: false; reason: unknown };
+    const settle = (p: Promise<ThemeDecision>): Promise<Settled> => p.then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
+    const lockWaits = async () => Number((await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0]!.n);
+    const until = async (n: number) => {
+      while ((await lockWaits()) < n) await new Promise((r) => setTimeout(r, 10));
+    };
+
+    /**
+     * The test holds the episode's row: the first decision takes the frame project's lock and waits for the episode's;
+     * the second waits for the frame's. Released, the first decides and the second finds the theme decided.
+     */
+    async function race(first: EpisodeDecisionInput, second: EpisodeDecisionInput) {
+      const ep = await s.pitch('say-what', 'owner');
+      await pitched(ep.id);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let held!: () => void;
+      const holding = new Promise<void>((r) => (held = r));
+      const holder = db.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${ep.id}::uuid FOR UPDATE`;
+          held();
+          await gate;
+        },
+        { timeout: 20_000 },
+      );
+      await holding;
+      const a = settle(s.decide(ep.id, first, 'owner'));
+      await until(1);
+      const b = settle(s.decide(ep.id, second, 'owner'));
+      await until(2);
+      release();
+      await holder;
+      return { ep, won: await a, lost: await b };
+    }
+
+    // DENY first: the approval that would have struck K2 and K3 loses, and strikes nothing.
+    const one = await race(deny, approve);
+    expect(one.won).toMatchObject({ ok: true, value: { decision: 'DENY', status: 'DENIED' } });
+    expect(one.lost).toMatchObject({ ok: false, reason: { httpStatus: 409, message: expect.stringContaining('was already decided: the episode is denied') } });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: one.ep.id } })).toMatchObject({ status: 'DENIED', themeReason: 'Too close to last month (test).' });
+    expect(await db.projectEvent.count({ where: { projectId: one.ep.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } })).toBe(1);
+    expect(await db.commissioningDecision.count({ where: { episodeId: one.ep.id } })).toBe(0);
+    expect(await db.episodeCandidate.count({ where: { episodeId: one.ep.id, status: 'REJECTED' } })).toBe(0);
+
+    // APPROVE first: its strikes are the only ones; the denial loses and archives nothing.
+    const two = await race(approve, deny);
+    expect(two.won).toMatchObject({ ok: true, value: { decision: 'APPROVE', status: 'COMMISSIONING', struck: ['K2', 'K3'] } });
+    expect(two.lost).toMatchObject({ ok: false, reason: { httpStatus: 409, message: expect.stringContaining('was already decided: the episode is commissioning') } });
+    expect(await db.projectEvent.count({ where: { projectId: two.ep.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } })).toBe(1);
+    expect((await db.commissioningDecision.findMany({ where: { episodeId: two.ep.id }, orderBy: { decisionKey: 'asc' } })).map((d) => d.decisionKey)).toEqual([DECISION_KEYS.strike(two.ep.id, 'K2'), DECISION_KEYS.strike(two.ep.id, 'K3')]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: two.ep.frameProjectId } })).archivedAt).toBeNull();
+    // The Director is nudged once per decision made.
+    expect(decided).toEqual([one.ep.id, two.ep.id]);
   });
 });

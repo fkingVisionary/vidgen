@@ -504,4 +504,29 @@ describe('EPISODE_PITCH', () => {
     expect(await db.episodeCandidate.count()).toBe(0);
     expect(EPISODE_PITCH_TASK).toBe('episode.pitch');
   });
+
+  it('an episode cancelled while its pitch is under way is skipped at the write: nothing written, the paid calls kept and reported', async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    s.ai.queue(experimentsPitch());
+    // The owner cancels the episode while the first story is being searched for.
+    let cancelled = false;
+    s.search.before = async () => {
+      if (cancelled) return;
+      cancelled = true;
+      await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
+    };
+    const { job, result } = await runPitch(s, ep);
+    expect(job.status).toBe('SUCCEEDED');
+    // Every story was probed (find and coverage) before the write found the episode cancelled.
+    expect(s.search.count).toBe(16);
+    expect(result).toMatchObject({ outcome: 'SKIPPED', reason: 'the episode is cancelled: only an episode being pitched gets its theme and stories', calls: 1, searches: 16, candidates: [], guardDrops: [], hold: null });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'CANCELLED', theme: '', themeKey: '', holdReason: null });
+    expect(await db.episodeCandidate.count()).toBe(0);
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(0);
+    // What was paid for stays on the job.
+    expect(await db.providerCall.count({ where: { jobId: job.id, kind: 'AI', status: 'SUCCEEDED' } })).toBe(1);
+    expect(await db.providerCall.count({ where: { jobId: job.id, kind: 'RESEARCH', status: 'SUCCEEDED' } })).toBe(16);
+  });
 });
