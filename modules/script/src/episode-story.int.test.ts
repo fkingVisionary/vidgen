@@ -5,7 +5,7 @@ import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine
 import { seedFakeDossier } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { episodeStoryRules } from './prompts.ts';
+import { PROMPT_VERSION, episodeStoryRules, scriptPromptVersion } from './prompts.ts';
 import type { WriterOutput } from './schemas.ts';
 import { createScriptStage } from './stage.ts';
 import { loadVersion } from './store.ts';
@@ -83,6 +83,9 @@ describe("an anthology story's script (fake AI, real database)", () => {
       expect(s.ai.systems[task]?.length, task).toBeGreaterThan(0);
       for (const system of s.ai.systems[task]!) expect(system, task).not.toContain('ANTHOLOGY EPISODE');
     }
+    // Its record says it was written with the story's prompts, not a film's.
+    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-1');
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-1');
   });
 
   it('a single film is told nothing of it, and may say what a story may not', async () => {
@@ -91,6 +94,9 @@ describe("an anthology story's script (fake AI, real database)", () => {
     s.ai.writerTransform = welcomeBack;
     const v1 = await scripted(s, projectId);
     for (const systems of Object.values(s.ai.systems)) for (const system of systems) expect(system).not.toContain('ANTHOLOGY EPISODE');
+    // A film's script records the prompt version it always did (its saved progress is kept under the same one).
+    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2');
+    expect([PROMPT_VERSION, scriptPromptVersion(false)]).toEqual(['script-2.0-2026-10-05.2', 'script-2.0-2026-10-05.2']);
     expect(QualityReport.parse(v1.row.qualityReport).checks.find((c) => c.id === 'meta_narration')?.detail ?? '').not.toMatch(/Welcome back/);
     expect(v1.draft.sections.flatMap((x) => x.blocks).some((b) => b.text.startsWith('Welcome back.'))).toBe(true);
   });

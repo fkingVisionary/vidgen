@@ -28,7 +28,7 @@ import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText }
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
 import { fitPerformance, performanceBudget, renderBudget, type PerformanceBudget } from './performance.ts';
-import { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, withEpisodeStory, withFictionPolicy, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST, scriptPromptVersion, withEpisodeStory, withFictionPolicy, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, writerSystemPrompt } from './prompts.ts';
 import { renderTrimPlan, selfReportMismatch, type Refrain } from './craft.ts';
 import { computeScriptReport } from './quality.ts';
 import { renderArchitecture, renderEvidence, renderScript } from './render.ts';
@@ -108,7 +108,7 @@ class ScriptRun {
     private readonly ctx: StageContext,
     private readonly cfg: ScriptConfig,
   ) {
-    this.steps = new StepCheckpoint(ctx, SCRIPT_STEPS, PROMPT_VERSION);
+    this.steps = new StepCheckpoint(ctx, SCRIPT_STEPS, scriptPromptVersion(ctx.project.kind === 'EPISODE_STORY'));
     this.ceiling = new CostCeiling(ctx, cfg.maxCostUsd, 'Script generation');
   }
 
@@ -416,7 +416,7 @@ class ScriptRun {
     const report = computeScriptReport({ findings, timing, content, notes, draft, narrationSec: budget.narrationSec, reviewers: { editor: 'unavailable' in edited ? edited.unavailable : null, factCheck: 'unavailable' in checked ? checked.unavailable : null } });
     const stats = {
       engineVersion: CURRENT_SCRIPT_ENGINE,
-      promptVersion: PROMPT_VERSION,
+      promptVersion: scriptPromptVersion(this.episodeStory !== null),
       architectureVersion: arch.version,
       dossierVersion: evidence.dossierVersion,
       mode,
