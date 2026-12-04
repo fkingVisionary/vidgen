@@ -219,6 +219,19 @@ within the approved budget (PRODUCTION_READINESS).
     rejection is not recorded. A published cut, and one that waits with
     its video already on the platform, is refused the same way, with the
     video named.
+- B5, merged on 2026-12-04 (evening) after two review rounds: the member render variant (no title card, a
+  first-shot fade, no burned-in captions; films unchanged) and
+  `modules/episode-media`, with three stages for the frame project:
+  `EPISODE_FRAME_RENDER` (the cold open, intro, transitions and conclusion,
+  each re-rendered only when its inputs change; presenter sets are painted
+  under a dollar ceiling per job and the frame project's cap),
+  `EPISODE_ASSEMBLE` (one cut's master, SRT and VTT captions and chapters,
+  streamed through storage, with one conditional final write; a job that
+  fails for good sets its cut FAILED) and `EPISODE_QA` (the §9.1 checks,
+  then the frame review on `QA_MODEL`, each call priced first and held to a
+  dollar ceiling and a frame cap; a review that does not answer, or cannot
+  be priced, blocks). Not wired into the API yet (A7); tested on mocks and
+  scripted fakes only.
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.

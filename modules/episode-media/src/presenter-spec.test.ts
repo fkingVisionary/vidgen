@@ -1,0 +1,435 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CARTOON_RENDER_STYLE,
+  CONNECTIVE_BOUNDARY,
+  MOUTH_LEVEL,
+  RenderSpec,
+  decodeMouthLevels,
+  presenterIssues,
+  type RenderClipParams,
+  type RenderPresenterParams,
+} from '@docengine/core';
+import { MOUTH_RULE, shiftTimings, timedMouthLevels, type LoudnessEnvelope } from '@docengine/render';
+import {
+  CONNECTIVE_TIMING,
+  FRAME_FIX_DIRECTIVES,
+  FRAME_PUBLIC,
+  LOWER_THIRD_TEXT,
+  MAX_DRY_JOIN_MS,
+  MIN_TAIL_MS,
+  PRESENTER_SETS,
+  buildColdOpenSpec,
+  buildPresenterSpec,
+  coldOpenSceneSpans,
+  connectiveTailMs,
+  dryTailMs,
+  lowerThirdOf,
+  lowerThirdSpan,
+  lowerThirdWith,
+  parseFrameFixes,
+  presenterMouthLevels,
+  presenterSegmentMs,
+  presenterSetSpec,
+  presenterTrack,
+  type FrameBlockTiming,
+  type PartNarration,
+} from './presenter-spec.ts';
+
+const FRAME_MS = 1000 / MOUTH_RULE.fps;
+const common = { style: CARTOON_RENDER_STYLE, width: 1920, height: 1080 };
+
+/**
+ * A narration's loudness on a segment's clock, one block per frame: silence,
+ * then speech (amplitude 0.3) over each word's frames, with `dips`
+ * (segment-clock ms ranges) at a tenth of that (voiced, but a dip).
+ */
+function envelopeOf(totalMs: number, words: readonly { startMs: number; endMs: number }[], dips: readonly [number, number][] = []): LoudnessEnvelope {
+  const frames = Math.ceil(totalMs / FRAME_MS);
+  const energies = new Float64Array(frames);
+  for (let f = 0; f < frames; f++) {
+    const t = (f + 0.5) * FRAME_MS;
+    const speaking = words.some((w) => t >= w.startMs && t < w.endMs);
+    const dipped = dips.some(([a, b]) => t >= a && t < b);
+    const amp = speaking ? (dipped ? 0.03 : 0.3) : 0;
+    energies[f] = amp * amp;
+  }
+  return { energies, blockMs: FRAME_MS };
+}
+
+const presenterOf = (spec: RenderSpec, i = 0) => spec.scenes[i]!.params as RenderPresenterParams;
+
+describe('parseFrameFixes', () => {
+  it('reads the directions a visual fix gives, and keeps the rest as unapplied', () => {
+    const { overrides, unapplied } = parseFrameFixes([
+      'Backdrop: archive\nExpression: Thinking',
+      'pose = shrug laugh; darken: 0.9; blur: 4',
+      'lower third: "STORY 2 OF 4" · "The Great Molasses Flood"',
+      'Make it more exciting',
+    ]);
+    expect(overrides).toEqual({
+      backdrop: 'archive',
+      expression: 'thinking',
+      pose: 'shrug_laugh',
+      darken: 0.6,
+      blurPx: 4,
+      lowerThird: { kicker: 'STORY 2 OF 4', title: 'The Great Molasses Flood' },
+    });
+    expect(unapplied).toEqual(['Make it more exciting']);
+    expect(parseFrameFixes(['lower third: none', 'placement: centre']).overrides).toEqual({ lowerThird: null, placement: 'center' });
+    // An unknown value applies nothing.
+    expect(parseFrameFixes(['expression: furious'])).toEqual({ overrides: {}, unapplied: ['expression: furious'] });
+  });
+
+  it("never puts a reviewer's or a judge's prose on screen: on-screen text is taken only from its quoted form", () => {
+    // A finding that happens to start with the words "Lower third:" is a finding, not a title.
+    for (const prose of [
+      'Lower third: unreadable against the bright backdrop, please fix',
+      'lower third title: is misspelt',
+      'lower third kicker: should say STORY 2 OF 3',
+      "Lower third: 'Story 2 of 3' is cut off at the right edge",
+      'lower third: STORY 2 OF 4 · The Great Molasses Flood',
+      'lower third: "STORY 2 OF 4" is wrong, it should read "STORY 2 OF 3"',
+      'lower third title: "The Great" Molasses Flood',
+      'lower third title: ""',
+    ])
+      expect(parseFrameFixes([prose]), prose).toEqual({ overrides: {}, unapplied: [prose] });
+
+    // The quoted forms (straight or curly double quotes), whole.
+    expect(parseFrameFixes(['lower third title: "The Great Molasses Flood"']).overrides).toEqual({ lowerThirdTitle: 'The Great Molasses Flood' });
+    expect(parseFrameFixes(['Lower Third Kicker = “STORY 2 OF 3”']).overrides).toEqual({ lowerThirdKicker: 'STORY 2 OF 3' });
+    expect(parseFrameFixes(['lower third: "Tulips · A Crash"']).overrides).toEqual({ lowerThird: { kicker: '', title: 'Tulips · A Crash' } });
+    expect(parseFrameFixes(['lower third: “COMING UP” | “The Tulip Crash”'])).toEqual({ overrides: { lowerThird: { kicker: 'COMING UP', title: 'The Tulip Crash' } }, unapplied: [] });
+
+    // Bounded to what the lower third shows: longer text is refused, never cut off on screen.
+    const title = 'T'.repeat(LOWER_THIRD_TEXT.title);
+    expect(parseFrameFixes([`lower third title: "${title}"`]).overrides).toEqual({ lowerThirdTitle: title });
+    expect(parseFrameFixes([`lower third title: "${title}x"`])).toEqual({ overrides: {}, unapplied: [`lower third title: "${title}x"`] });
+    expect(parseFrameFixes([`lower third kicker: "${'K'.repeat(LOWER_THIRD_TEXT.kicker + 1)}"`]).overrides).toEqual({});
+    expect(LOWER_THIRD_TEXT).toEqual({ kicker: 60, title: 120 });
+
+    // A fix whose text is refused is reported even when another of its directions was applied.
+    const mixed = 'expression: excited; lower third: make it readable';
+    expect(parseFrameFixes([mixed])).toEqual({ overrides: { expression: 'excited' }, unapplied: [mixed] });
+    expect(FRAME_FIX_DIRECTIVES.filter((d) => d.startsWith('lower third'))).toEqual(['lower third: "<kicker>" · "<title>" | "<title>" | none', 'lower third kicker: "<text>"', 'lower third title: "<text>"']);
+  });
+
+  it("describes the studio for the channel it is painted for, in the profile's own words, and names no subject otherwise", () => {
+    const profile = (descriptor: string) => ({ identity: { descriptor } });
+    expect(PRESENTER_SETS.studio.description.startsWith("A cosy illustrated presenter's studio: a warm desk area")).toBe(true);
+    expect(presenterSetSpec('studio', profile('cut-out cartoon history channel'))).toEqual({
+      key: 'presenter-studio',
+      name: "The presenter's studio",
+      description: PRESENTER_SETS.studio.description.replace("studio:", 'studio for a cut-out cartoon history channel:'),
+    });
+    expect(presenterSetSpec('studio', profile('illustrated science channel.')).description.startsWith("A cosy illustrated presenter's studio for an illustrated science channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile(' ')).description).toBe(PRESENTER_SETS.studio.description);
+    // A descriptor that begins with an article gets one article, not two.
+    expect(presenterSetSpec('studio', profile('a curiosity history channel.')).description.startsWith("A cosy illustrated presenter's studio for a curiosity history channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile('The illustrated science channel')).description.startsWith("A cosy illustrated presenter's studio for an illustrated science channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile('An odd-history channel')).description.startsWith("A cosy illustrated presenter's studio for an odd-history channel: ")).toBe(true);
+    // The other sets name no subject, whatever the channel.
+    expect(presenterSetSpec('archive', profile('cut-out cartoon history channel'))).toEqual({ key: 'presenter-archive', name: 'The archive', description: PRESENTER_SETS.archive.description });
+    for (const set of Object.values(PRESENTER_SETS)) expect(set.description).not.toMatch(/history|curiosity/i);
+  });
+
+  it('changes the lower third as a fix says', () => {
+    const base = { kicker: 'STORY 1 OF 3', title: 'The Tulip Crash' };
+    expect(lowerThirdWith(base, {})).toEqual(base);
+    expect(lowerThirdWith(base, { lowerThird: null })).toBeNull();
+    expect(lowerThirdWith(base, { lowerThirdTitle: 'Tulips' })).toEqual({ kicker: 'STORY 1 OF 3', title: 'Tulips' });
+    expect(lowerThirdWith(null, { lowerThird: { kicker: '', title: 'Only a title' } })).toBeNull();
+    expect(lowerThirdOf('INTRO', { channelName: 'Say What?', tagline: 'That Actually Happened.', theme: 'Panics' })).toEqual({ kicker: 'SAY WHAT?', title: 'That Actually Happened.' });
+    expect(lowerThirdOf('TRANSITION', { channelName: 'Say What?', tagline: null, theme: 'Panics', story: { index: 2, count: 4, title: 'The Tulip Crash' } })).toEqual({ kicker: 'STORY 2 OF 4', title: 'The Tulip Crash' });
+    expect(lowerThirdOf('CONCLUSION', { channelName: 'Say What?', tagline: null, theme: 'Panics' })).toBeNull();
+  });
+});
+
+describe('presenterTrack', () => {
+  const blocks: FrameBlockTiming[] = [
+    { key: 'T1-B1', startMs: 10_000, endMs: 11_000, presenter: { expression: 'excited', pose: 'presenting' } },
+    { key: 'T1-B2', startMs: 11_000, endMs: 12_000, presenter: { expression: 'excited', pose: 'presenting' } },
+    { key: 'T1-B3', startMs: 12_000, endMs: 13_000, presenter: null },
+    { key: 'T1-B4', startMs: 13_000, endMs: 14_000, presenter: { expression: 'thinking', pose: 'investigating' } },
+  ];
+  const toScene = (ms: number) => ms - 10_000 + 400;
+
+  it('holds each block’s direction from its start, first from 0, repeats dropped, strictly in time order', () => {
+    expect(presenterTrack(blocks, toScene, 5_000)).toEqual([
+      { fromMs: 0, expression: 'excited', pose: 'presenting' },
+      { fromMs: 3_400, expression: 'thinking', pose: 'investigating' },
+    ]);
+  });
+
+  it('applies a fix’s expression and pose to every beat, and ends inside the scene', () => {
+    expect(presenterTrack(blocks, toScene, 5_000, { expression: 'skeptical' })).toEqual([
+      { fromMs: 0, expression: 'skeptical', pose: 'presenting' },
+      { fromMs: 3_400, expression: 'skeptical', pose: 'investigating' },
+    ]);
+    // A beat at or past the scene's end is not kept.
+    expect(presenterTrack(blocks, toScene, 3_400)).toEqual([{ fromMs: 0, expression: 'excited', pose: 'presenting' }]);
+    expect(presenterTrack([], toScene, 1_000)).toEqual([{ fromMs: 0, expression: 'default', pose: 'presenting' }]);
+  });
+});
+
+describe('lowerThirdSpan', () => {
+  it('ends before the dip to black and is on screen at least the minimum, or not at all', () => {
+    expect(lowerThirdSpan(1_000, 10_000)).toEqual({ fromMs: 1_000, toMs: 5_500 });
+    const tight = lowerThirdSpan(1_000, 2_000)!;
+    expect(tight.toMs).toBe(2_000 - CONNECTIVE_BOUNDARY.dipOutMs - 200);
+    expect(tight.toMs - tight.fromMs).toBeGreaterThanOrEqual(1_000);
+    expect(lowerThirdSpan(0, 1_200)).toBeNull();
+  });
+});
+
+/** A transition's narration: its two blocks start `atMs` into the frame narration. */
+function transitionNarration(atMs: number): PartNarration {
+  const words = [
+    { startMs: atMs + 0, endMs: atMs + 400 },
+    // Joined to the first word: no silence between them, only the loudness dip at the join.
+    { startMs: atMs + 400, endMs: atMs + 1_000 },
+    { startMs: atMs + 1_100, endMs: atMs + 1_500 },
+    { startMs: atMs + 2_400, endMs: atMs + 2_900 },
+  ];
+  return {
+    startMs: atMs,
+    endMs: atMs + 2_900,
+    blocks: [
+      { key: 'T2-B1', startMs: atMs, endMs: atMs + 1_500, presenter: { expression: 'excited', pose: 'presenting' } },
+      { key: 'T2-B2', startMs: atMs + 2_400, endMs: atMs + 2_900, presenter: { expression: 'thinking', pose: 'investigating' } },
+    ],
+    timings: { words, characters: null },
+  };
+}
+
+describe('a dry join', () => {
+  it('shortens a tail nothing is heard under until it and the next lead-in fit 1.2 s; a tail with music to its end is left', () => {
+    expect([MAX_DRY_JOIN_MS, MIN_TAIL_MS]).toEqual([1200, 500]);
+    expect((['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION'] as const).map(connectiveTailMs)).toEqual([1500, 1500, 1500, 700]);
+    const lead = CONNECTIVE_TIMING.leadMs;
+    // The cold open's closing beat before the introduction's lead-in, no music: 1.5 s + 0.4 s becomes 0.8 s + 0.4 s.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: lead })).toBe(800);
+    // Before a story whose narration starts at once: 1.2 s.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: 0 })).toBe(1200);
+    // Music to the segment's end, or to within what the join allows: as it is.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 9_900, nextLeadMs: lead })).toBe(1500);
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 9_100, nextLeadMs: lead })).toBe(1500);
+    // A cue that ends early leaves part of the tail dry: only the excess goes.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_900, nextLeadMs: lead })).toBe(1300);
+    // Never under the least a tail can be, and a tail already that short is not lengthened.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: 2_000 })).toBe(MIN_TAIL_MS);
+    expect(dryTailMs({ tailMs: 300, durationMs: 8_700, soundEndMs: 8_400, nextLeadMs: 2_000 })).toBe(300);
+  });
+
+  it('builds the segment with the shortened tail: the presenter scene, and the cold open\'s closing beat', () => {
+    const narration = transitionNarration(61_000);
+    const lead = CONNECTIVE_TIMING.leadMs;
+    expect(presenterSegmentMs('TRANSITION', narration, 800)).toBe(lead + 2_900 + 800);
+    const durationMs = presenterSegmentMs('INTRO', narration, 800);
+    const built = buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration, envelope: envelopeOf(durationMs, []), backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, lowerThird: null, tailMs: 800 });
+    expect([built.durationMs, built.spec.durationMs, built.spec.scenes[0]!.endMs]).toEqual([durationMs, durationMs, durationMs]);
+    expect(presenterIssues(presenterOf(built.spec), built.durationMs)).toEqual([]);
+
+    const own = coldOpenSceneSpans(narration);
+    const short = coldOpenSceneSpans(narration, 800);
+    expect(short.spans).toEqual(own.spans);
+    expect([own.closer.endMs - own.closer.startMs, short.closer.endMs - short.closer.startMs]).toEqual([CONNECTIVE_TIMING.closerMs, 800]);
+    const cold = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope: envelopeOf(short.closer.endMs, []), clips: new Map(), backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, tailMs: 800 });
+    expect(cold.durationMs).toBe(short.closer.endMs);
+    const closer = cold.spec.scenes.at(-1)!;
+    expect([closer.id, closer.endMs - closer.startMs]).toEqual(['COLD_OPEN-logo', 800]);
+    expect(RenderSpec.safeParse(cold.spec).success).toBe(true);
+  });
+});
+
+describe('buildPresenterSpec', () => {
+  const lead = CONNECTIVE_TIMING.leadMs;
+
+  it('is one presenter scene over the part, with its own fade in and dip to black and no captions', () => {
+    const narration = transitionNarration(61_000);
+    const durationMs = presenterSegmentMs('TRANSITION', narration);
+    const envelope = envelopeOf(durationMs, shiftTimings(narration.timings, lead - 61_000).words);
+    const built = buildPresenterSpec({
+      ...common,
+      role: 'TRANSITION',
+      segmentKey: 'T2',
+      narration,
+      envelope,
+      backdrop: { image: FRAME_PUBLIC.still('T2'), darken: 0.4, blurPx: 8 },
+      lowerThird: { kicker: 'STORY 2 OF 4', title: 'The Tulip Crash' },
+    });
+    expect(built.durationMs).toBe(lead + 2_900 + CONNECTIVE_TIMING.stingTailMs);
+    expect(built.offsetMs).toBe(lead - 61_000);
+    expect(built.words[0]).toEqual({ startMs: lead, endMs: lead + 400 });
+    const spec = RenderSpec.parse(built.spec);
+    expect(spec.boundary).toEqual(CONNECTIVE_BOUNDARY);
+    expect(spec.captions).toBeUndefined();
+    expect(spec.audio).toEqual({ narration: 'narration/T2.wav' });
+    expect(spec.scenes).toHaveLength(1);
+    expect(spec.scenes[0]).toMatchObject({ id: 'T2', startMs: 0, endMs: built.durationMs, template: 'presenter', transitionIn: 'cut', transitionOut: 'cut' });
+    const p = presenterOf(spec);
+    expect(presenterIssues(p, built.durationMs)).toEqual([]);
+    expect(p.backdrop).toEqual({ image: 'stills/T2.png', darken: 0.4, blurPx: 8 });
+    expect(p.mascot.master).toBe('mascot/mascot_front.svg');
+    expect(p.mascot.mouths.default_half).toBe('mascot/mouths/default_half.svg');
+    expect(p.track).toEqual([
+      { fromMs: 0, expression: 'excited', pose: 'presenting' },
+      { fromMs: lead + 2_400, expression: 'thinking', pose: 'investigating' },
+    ]);
+    // In after the first words; out before the dip to black (the hold would run past it).
+    expect(p.lowerThird).toEqual({ kicker: 'STORY 2 OF 4', title: 'The Tulip Crash', fromMs: lead + CONNECTIVE_TIMING.lowerThirdInMs, toMs: built.durationMs - CONNECTIVE_BOUNDARY.dipOutMs - 200 });
+    expect(p.sting).toBeUndefined();
+    expect(decodeMouthLevels(p.mouth.levels)).toHaveLength(Math.round((built.durationMs * 30) / 1000));
+  });
+
+  it('applies a fix: another set, a face, no lower third', () => {
+    const narration = transitionNarration(0);
+    const built = buildPresenterSpec({
+      ...common,
+      role: 'INTRO',
+      segmentKey: 'INTRO',
+      narration,
+      envelope: envelopeOf(5_000, []),
+      backdrop: { image: FRAME_PUBLIC.backdrop('presenter-archive'), darken: 0, blurPx: 0 },
+      lowerThird: { kicker: 'SAY WHAT?', title: 'That Actually Happened.' },
+      overrides: parseFrameFixes(['expression: shocked; lower third: none; darken: 0.2; placement: right']).overrides,
+    });
+    const p = presenterOf(built.spec);
+    expect(p.track.every((b) => b.expression === 'shocked')).toBe(true);
+    expect(p.lowerThird).toBeUndefined();
+    expect(p.backdrop).toEqual({ image: 'backdrops/presenter-archive.png', darken: 0.2, blurPx: 0 });
+    expect(p.placement).toBe('right');
+  });
+
+  // SW-014: the mouth reads the segment's own narration with the part's own words, moved onto the segment's clock.
+  it('moves the mouth with its own words when the part starts well into the frame narration', () => {
+    const at = 61_000;
+    const narration = transitionNarration(at);
+    const offsetMs = lead - at;
+    const durationMs = presenterSegmentMs('TRANSITION', narration);
+    const onSegment = shiftTimings(narration.timings, offsetMs);
+    // The segment's narration: silent for the lead, the words, a one-frame dip at the join of the first two words
+    // (lead + 400 ms) and a two-frame dip inside the second word (lead + 700 to 767 ms).
+    const envelope = envelopeOf(durationMs, onSegment.words, [
+      [lead + 400 - FRAME_MS / 2, lead + 400 + FRAME_MS / 2],
+      [lead + 700, lead + 700 + 2 * FRAME_MS],
+    ]);
+    const built = buildPresenterSpec({ ...common, role: 'TRANSITION', segmentKey: 'T2', narration, envelope, backdrop: { image: FRAME_PUBLIC.still('T2'), darken: 0.4, blurPx: 8 }, lowerThird: null });
+    const levels = decodeMouthLevels(presenterOf(built.spec).mouth.levels);
+    const frames = levels.length;
+
+    // It is exactly timedMouthLevels over the envelope with the timings shifted to the segment's clock...
+    expect(Array.from(levels)).toEqual(Array.from(timedMouthLevels(envelope, shiftTimings(narration.timings, offsetMs), frames)));
+    // ...the same mouth as the same words at the very start of the frame narration...
+    const atZero = buildPresenterSpec({ ...common, role: 'TRANSITION', segmentKey: 'T2', narration: transitionNarration(0), envelope, backdrop: { image: FRAME_PUBLIC.still('T2'), darken: 0.4, blurPx: 8 }, lowerThird: null });
+    expect(presenterOf(atZero.spec).mouth.levels).toBe(presenterOf(built.spec).mouth.levels);
+    // ...and not the mouth of the words left on the frame narration's clock (they would fall past the segment's end).
+    expect(Array.from(timedMouthLevels(envelope, narration.timings, frames))).not.toEqual(Array.from(levels));
+
+    const f = (ms: number) => Math.floor(ms / FRAME_MS);
+    const { closed, half, open, rest } = MOUTH_LEVEL;
+    // At rest (the approved face exactly) while the segment fades in, before the mouth forms for the first word.
+    expect(Array.from(levels.subarray(0, f(lead) - MOUTH_RULE.edgeFrames - MOUTH_RULE.leadFrames)).every((l) => l === rest)).toBe(true);
+    // Talking over its words: half or open, closed briefly.
+    const speaking = Array.from(levels.subarray(f(lead), f(lead + 1_500)));
+    expect(speaking.every((l) => l !== rest)).toBe(true);
+    expect(speaking.filter((l) => l === half || l === open).length).toBeGreaterThan(speaking.length / 2);
+    // The one-frame dip at the join of two words closes the mouth (only the word timings say it is a join)...
+    expect(Array.from(levels.subarray(f(lead + 400) - 3, f(lead + 400) + 2))).toContain(closed);
+    // ...while the longer dip inside the second word leaves it open (loudness alone would have closed it).
+    expect(Array.from(levels.subarray(f(lead + 700) - 1, f(lead + 700) + 3)).includes(closed)).toBe(false);
+    // The 900 ms pause before the last word is a beat: at rest in its middle.
+    expect(levels[f(lead + 1_950)]).toBe(rest);
+    // Silent after the last word, through the sting's tail.
+    expect(Array.from(levels.subarray(f(lead + 2_900) + MOUTH_RULE.edgeFrames + 1)).every((l) => l === rest)).toBe(true);
+  });
+});
+
+describe('the cold open', () => {
+  const lead = CONNECTIVE_TIMING.leadMs;
+  const narration: PartNarration = {
+    startMs: 0,
+    endMs: 6_000,
+    blocks: [
+      { key: 'CO-B1', startMs: 0, endMs: 1_800, presenter: null },
+      { key: 'CO-B2', startMs: 2_000, endMs: 3_800, presenter: { expression: 'shocked', pose: 'shocked' } },
+      { key: 'CO-B3', startMs: 4_000, endMs: 6_000, presenter: null },
+    ],
+    timings: {
+      words: [
+        { startMs: 100, endMs: 1_700 },
+        // CO-B2 starts speaking 300 ms into its block.
+        { startMs: 2_300, endMs: 3_000 },
+        { startMs: 3_000, endMs: 3_700 },
+        { startMs: 4_100, endMs: 5_900 },
+      ],
+      characters: null,
+    },
+  };
+
+  it('tiles one scene per block from 0, then the closing beat', () => {
+    const { spans, closer } = coldOpenSceneSpans(narration);
+    expect(spans).toEqual([
+      { blockKeys: ['CO-B1'], startMs: 0, endMs: lead + 2_000 },
+      { blockKeys: ['CO-B2'], startMs: lead + 2_000, endMs: lead + 4_000 },
+      { blockKeys: ['CO-B3'], startMs: lead + 4_000, endMs: lead + 6_000 },
+    ]);
+    expect(closer).toEqual({ startMs: lead + 6_000, endMs: lead + 6_000 + CONNECTIVE_TIMING.closerMs });
+  });
+
+  it('folds a block too short for a scene into the one before it', () => {
+    const short: PartNarration = { ...narration, blocks: [narration.blocks[0]!, { key: 'CO-BX', startMs: 1_900, endMs: 1_950, presenter: null }, ...narration.blocks.slice(1)] };
+    expect(coldOpenSceneSpans(short).spans[0]).toEqual({ blockKeys: ['CO-B1', 'CO-BX'], startMs: 0, endMs: lead + 2_000 });
+  });
+
+  it('plays the clips under the voice, the presenter where a block has none, and ends on the logo sting', () => {
+    const { closer } = coldOpenSceneSpans(narration);
+    const words = shiftTimings(narration.timings, lead).words;
+    const envelope = envelopeOf(closer.endMs, words);
+    const clips = new Map([
+      ['CO-B1', { video: FRAME_PUBLIC.clip('a'), inMs: 10_000, outMs: 12_400, storyTitle: 'The Tulip Crash' }],
+      ['CO-B3', { video: FRAME_PUBLIC.clip('b'), inMs: 3_000, outMs: 5_000, storyTitle: 'The Great Molasses Flood' }],
+    ]);
+    const built = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips, backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 } });
+    const spec = RenderSpec.parse(built.spec);
+    expect(spec.boundary).toEqual(CONNECTIVE_BOUNDARY);
+    expect(spec.captions).toBeUndefined();
+    expect(spec.durationMs).toBe(closer.endMs);
+    expect(spec.scenes.map((s) => [s.id, s.template, s.startMs, s.endMs])).toEqual([
+      ['COLD_OPEN-CO-B1', 'clip', 0, lead + 2_000],
+      ['COLD_OPEN-CO-B2', 'presenter', lead + 2_000, lead + 4_000],
+      ['COLD_OPEN-CO-B3', 'clip', lead + 4_000, lead + 6_000],
+      ['COLD_OPEN-logo', 'presenter', lead + 6_000, closer.endMs],
+    ]);
+    const clip = spec.scenes[0]!.params as RenderClipParams;
+    expect(clip).toEqual({ video: 'clips/a.mp4', inMs: 10_000, outMs: 12_400, lowerThird: { kicker: 'COMING UP', title: 'The Tulip Crash' }, vignette: 0.35 });
+    const fallback = presenterOf(spec, 1);
+    expect(fallback.track).toEqual([{ fromMs: 0, expression: 'shocked', pose: 'shocked' }]);
+    expect(fallback.lowerThird).toBeUndefined();
+    const logo = presenterOf(spec, 3);
+    expect(logo.sting).toBe('logo-in');
+    expect(logo.logo).toBe(FRAME_PUBLIC.logo);
+    expect(presenterIssues(logo, CONNECTIVE_TIMING.closerMs)).toEqual([]);
+    expect(built.scenes.map((s) => s.blockKeys)).toEqual([['CO-B1'], ['CO-B2'], ['CO-B3'], []]);
+  });
+
+  // A scene that starts partway into its segment talks with its own block's words, on its own clock.
+  it('moves a presenter scene’s mouth with its own words when the scene starts partway into the segment', () => {
+    const { closer } = coldOpenSceneSpans(narration);
+    const offsetMs = lead;
+    const envelope = envelopeOf(closer.endMs, shiftTimings(narration.timings, offsetMs).words);
+    const built = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips: new Map(), backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 } });
+    const second = built.spec.scenes[1]!;
+    const levels = decodeMouthLevels(presenterOf(built.spec, 1).mouth.levels);
+    expect(levels).toHaveLength(Math.round((second.endMs * 30) / 1000) - Math.round((second.startMs * 30) / 1000));
+    expect(Array.from(levels)).toEqual(Array.from(presenterMouthLevels(envelope, narration.timings, offsetMs, second.startMs, levels.length)));
+    const f = (ms: number) => Math.floor(ms / FRAME_MS);
+    const { rest } = MOUTH_LEVEL;
+    // The scene starts at the block (lead + 2000 ms); its first word is 300 ms in: the mouth is at rest until it forms for it...
+    expect(levels[0]).toBe(rest);
+    expect(Array.from(levels.subarray(f(300), f(1_600))).every((l) => l !== rest)).toBe(true);
+    // ...and after the block's last word it settles.
+    expect(levels[levels.length - 1]).toBe(rest);
+    // The closing beat is silent: its face is the approved file throughout.
+    expect(Array.from(decodeMouthLevels(presenterOf(built.spec, 3).mouth.levels)).every((l) => l === rest)).toBe(true);
+  });
+});

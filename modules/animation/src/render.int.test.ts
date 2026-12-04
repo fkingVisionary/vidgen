@@ -283,4 +283,49 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const summary = await db.projectEvent.findFirst({ where: { jobId: job.id, message: { startsWith: 'animation render summary' } } });
     expect(summary).not.toBeNull();
   });
+
+  it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {
+    const s = setup();
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
+    // The project's kind alone picks the variant: the same storyboard, the same job, the same channel.
+    await db.project.update({ where: { id: projectId }, data: { kind: 'EPISODE_STORY' } });
+
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    const view = await s.animation.get(render.id);
+    expect(view.status).toBe('SUCCEEDED');
+    const report = AnimationRenderReport.parse(view.report);
+
+    // The report names the variant and where the narration starts on the segment's clock (the assembler's captions read it).
+    expect(report.variant).toBe('EPISODE_MEMBER');
+    const shots = await db.shot.findMany({ where: { storyboardId }, orderBy: { sortOrder: 'asc' } });
+    expect(report.narrationOffsetMs).toBe(0 - shots[0]!.startMs!);
+    // No title entry: the two shots only, the first from the segment's first frame.
+    expect(report.scenes.list.map((x) => [x.id === 'title' ? 'title' : 'shot', x.template])).toEqual([
+      ['shot', 'stage'],
+      ['shot', 'stage'],
+    ]);
+    expect(report.scenes.list[0]!.startMs).toBe(0);
+    expect(report.look!.scenes).toHaveLength(2);
+
+    // The stored spec: no title scene, the first shot fades in from black, and no burned-in captions.
+    const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+    const spec = row.spec as { durationMs: number; captions?: unknown; scenes: { id: string; startMs: number; transitionIn: string }[] };
+    expect(spec.scenes).toHaveLength(2);
+    expect(spec.scenes.some((x) => x.id === 'title')).toBe(false);
+    expect(spec.scenes[0]).toMatchObject({ startMs: 0, transitionIn: 'fade' });
+    expect(spec.captions).toBeUndefined();
+
+    // The segment is a whole, sound MP4 of the spec's length.
+    expect(report.durationMs).toBe(spec.durationMs);
+    expect(report.stillCheck.ok).toBe(true);
+    expect(report.probe).toMatchObject({ width: 640, height: 360, hasAudio: true, check: { ok: true, problems: [] } });
+    expect(report.render?.frames).toBe(Math.round((report.durationMs / 1000) * 30));
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: view.assetId! } });
+    expect(asset).toMatchObject({ projectId, kind: 'VIDEO_CLIP', mimeType: 'video/mp4' });
+  });
 });

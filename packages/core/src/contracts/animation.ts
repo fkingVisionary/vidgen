@@ -138,6 +138,14 @@ export const LookReviewReport = z.object({
 });
 export type LookReviewReport = z.infer<typeof LookReviewReport>;
 
+/**
+ * How a render is built (anthology design §6.5): a FILM stands alone (a title card, burned-in captions); an anthology
+ * episode's story is an EPISODE_MEMBER segment (no title card, its first shot fades in from black, no burned-in
+ * captions: the episode's captions are sidecar files).
+ */
+export const ANIMATION_RENDER_VARIANTS = ['FILM', 'EPISODE_MEMBER'] as const;
+export type AnimationRenderVariant = (typeof ANIMATION_RENDER_VARIANTS)[number];
+
 /** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 export const AnimationRenderReport = z.object({
   width: z.number().int(),
@@ -185,6 +193,10 @@ export const AnimationRenderReport = z.object({
   chapters: z.array(z.object({ sectionKey: z.string(), startMs: z.number().int().min(0), firstWords: z.string() })).optional(),
   /** The channel guide version the render was made with (absent on reports made before projects were pinned to one). */
   guide: ChannelGuideRef.optional(),
+  /** EPISODE_MEMBER on an anthology episode's story; absent on a film's report (made as before). */
+  variant: z.enum(ANIMATION_RENDER_VARIANTS).optional(),
+  /** A member segment's narration clock → its video (ms): where the narration's 0 falls in the render. Absent on a film's report. */
+  narrationOffsetMs: z.number().int().optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

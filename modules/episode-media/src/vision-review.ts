@@ -1,0 +1,299 @@
+import type { ChannelProfile } from '@docengine/core';
+import type { StageContext } from '@docengine/pipeline';
+import { ProviderError } from '@docengine/providers';
+import { CONTACT_SHEET, mmss, type ContactSheet, type FrameSample, type SegmentTiming } from '@docengine/render';
+import { z } from 'zod';
+import { fitsUnder, imageTokens, usd } from './spend.ts';
+
+/**
+ * The final QA's frame-sample vision review (design §9.2): the contact sheets
+ * of the master's sampled frames, a few per call, shown to the QA model (never
+ * a creator's model) with the transcript line spoken at each frame, the
+ * segment map, the stories' approved claims and the channel's brand rules. It
+ * returns findings by frame label. Only a `photoreal` or `off-model-mascot`
+ * finding at severity `blocking` is a brand-rule violation and blocks; every
+ * other finding is a warning for the FINAL digest.
+ *
+ * The review fails closed: it is `failed` when a call does not answer (a
+ * provider error, a refusal, an output that does not fit the schema), when a
+ * call is not made (it has no price, or it would pass the review's dollar
+ * ceiling), when there is nothing to look at, and when a blocking finding
+ * names a frame the episode does not have. QA reports that as a blocking
+ * finding: an episode nobody looked at never passes. The review stops at its
+ * first such failure: it will be made again in full, so nothing more is paid
+ * for this one.
+ *
+ * What it may spend (design §11): every call is estimated before the first is
+ * made (its sheets as image tokens, its prompt, the answer's limit, at the QA
+ * model's rates). A review whose calls do not all fit together, under the
+ * job's ceiling and under what is left of the frame project's cap, is not
+ * started: nothing is paid for a review that could not be finished. Each call
+ * is then checked again before it is made, against what the ledger holds by
+ * then. The frames looked at are capped (MAX_REVIEW_SHEETS sheets, sampled
+ * evenly across the cut), and the cap is reported.
+ *
+ * A review that failed for its price (`budget` true: no price, or over a
+ * ceiling) fails the same way on every run until a ceiling, the cap or the
+ * model changes: QA reports it apart from a review that did not answer.
+ */
+
+/** The AI task of the vision review (mock fixtures and the ledger are keyed by it). */
+export const EPISODE_QA_TASK = 'qa.episode.frames';
+/** Bumped whenever the prompt changes what the reviewer is asked. */
+export const EPISODE_QA_PROMPT_VERSION = 1;
+/** Contact sheets per call (§9.2: one call per 3 sheets). */
+export const SHEETS_PER_CALL = 3;
+/** The most contact sheets one review looks at (12 calls): a longer cut's frames are sampled evenly down to them. */
+export const MAX_REVIEW_SHEETS = 36;
+/** The most frames one review looks at. */
+export const MAX_REVIEW_FRAMES = MAX_REVIEW_SHEETS * CONTACT_SHEET.columns * CONTACT_SHEET.rows;
+/** A call's answer is cut off at this many tokens: the output a call is estimated at. */
+export const REVIEW_MAX_TOKENS = 4000;
+/** What one review (a job, every attempt of it) may spend when the stage is not told otherwise, in USD: four times the design's estimate (§9.2). */
+export const DEFAULT_MAX_REVIEW_COST_USD = 1;
+
+/** The dollar ceiling a review's calls are held to. */
+export interface ReviewBudget {
+  /** The most the job may have spent after a call, in USD. */
+  ceilingUsd: number;
+  /** What the job has spent so far (its ledger rows, every attempt). */
+  spentUsd: () => Promise<number>;
+  /** A call's estimate at the QA model's rates before it is made; null when the model has no price. */
+  estimateUsd: (tokens: { input: number; output: number }) => number | null;
+  /** The frame project's cap (design §11.1: its reserve and grants) and everything its ledger holds: no call takes the project past it. */
+  project?: { capUsd: number; spentUsd: () => Promise<number> };
+}
+
+/** A call's tokens as the ceiling counts them: each sheet as image tokens, the prompt at three characters a token, the answer at its limit. */
+export const reviewCallTokens = (sheets: readonly Pick<ContactSheet, 'width' | 'height'>[], promptChars: number) => ({
+  input: sheets.reduce((n, s) => n + imageTokens(s.width, s.height), 0) + Math.ceil(promptChars / 3),
+  output: REVIEW_MAX_TOKENS,
+});
+
+/** The frames a review looks at: all of them, or `max` sampled evenly across the cut (in order), and how many were left out. */
+export function capReviewFrames<T>(samples: readonly T[], max: number = MAX_REVIEW_FRAMES): { kept: T[]; leftOut: number } {
+  if (samples.length <= max) return { kept: [...samples], leftOut: 0 };
+  const kept = Array.from({ length: max }, (_, i) => samples[Math.floor(((i + 0.5) * samples.length) / max)]!);
+  return { kept, leftOut: samples.length - max };
+}
+
+export const VISION_FINDING_KINDS = ['off-model-mascot', 'photoreal', 'text-artifact', 'irrelevant-to-narration', 'continuity', 'illegible-lower-third', 'other'] as const;
+export type VisionFindingKind = (typeof VISION_FINDING_KINDS)[number];
+/** The kinds that break a brand rule: at severity blocking they block the episode (§9.2). */
+export const BRAND_BLOCKING_KINDS: readonly VisionFindingKind[] = ['photoreal', 'off-model-mascot'];
+
+/** What the reviewer answers. */
+export const VisionReviewOutput = z.object({
+  findings: z
+    .array(
+      z.object({
+        /** The frame's label as the sheet shows it ("S2 @ 03:20"). */
+        frame: z.string().min(1).max(60),
+        kind: z.enum(VISION_FINDING_KINDS),
+        severity: z.enum(['blocking', 'warning']),
+        detail: z.string().min(1).max(600),
+      }),
+    )
+    .max(60),
+});
+export type VisionReviewOutput = z.infer<typeof VisionReviewOutput>;
+
+/** A vision finding placed on the master. */
+export interface VisionFinding {
+  frame: string;
+  kind: VisionFindingKind;
+  /** As the reviewer said it. */
+  severity: 'blocking' | 'warning';
+  /** Whether it blocks the episode (a brand rule broken: BRAND_BLOCKING_KINDS at severity blocking). */
+  blocks: boolean;
+  detail: string;
+  segmentKey?: string;
+  atMs?: number;
+}
+
+export interface VisionReviewResult {
+  /** done: every sheet was looked at and every blocking finding names a frame of the episode. failed: the review is not complete (it is made again). */
+  status: 'done' | 'failed';
+  findings: VisionFinding[];
+  /** Calls made (a call that was refused before it was made is not one). */
+  calls: number;
+  sheets: number;
+  frames: number;
+  /** Why the review is not complete (failed status). */
+  failures: string[];
+  /** The estimates of the calls made, together (USD). */
+  estimatedUsd: number;
+  /** Failed for its price: a call had no price, or did not fit a ceiling. Running it again as it is changes nothing. */
+  budget: boolean;
+}
+
+/** One sampled frame as the reviewer sees it: its label, its time and the words spoken there. */
+export interface ReviewFrame {
+  sample: FrameSample;
+  label: string;
+  transcript: string;
+}
+
+/** The brand rules the reviewer holds the frames to, from the channel's profile (§9.2). */
+export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'>): string[] {
+  const p = profile.identity.presenter;
+  const medium = profile.visual.medium;
+  return [
+    `Illustrated only: every picture is ${medium}. Nothing photographic: no photoreal backgrounds, people, objects or textures.`,
+    ...(p
+      ? [
+          `The presenter, ${p.name}${p.aliases.length ? ` (also ${p.aliases.join(', ')})` : ''}, is always on model${p.look ? `: ${p.look}` : ''}.`,
+          `The presenter never stands on a photograph or a photoreal background.`,
+        ]
+      : []),
+    'Lower thirds are in the brand style: legible, inside the frame, never cut off or overlapping other text.',
+    'No garbled, misspelt or meaningless text drawn into a picture.',
+  ];
+}
+
+/** The reviewer's instructions (the system prompt). */
+export function reviewSystemPrompt(brandRules: readonly string[]): string {
+  return [
+    "You are the final quality reviewer of an illustrated documentary episode. You did not make it, and you judge only what the frames show against the channel's brand rules and the narration.",
+    'Each contact sheet shows frames of the finished episode, each under its label: "<segment> @ <mm:ss>".',
+    'Report only real problems you can see. Name each by its frame label exactly as printed. Kinds:',
+    '- off-model-mascot: the presenter is drawn wrongly (shape, colours, face, proportions) or appears where it must not;',
+    '- photoreal: anything photographic or photoreal;',
+    '- text-artifact: garbled, misspelt or meaningless text in the picture;',
+    '- irrelevant-to-narration: the picture has nothing to do with the words spoken at that moment;',
+    '- continuity: a jarring change between neighbouring frames of the same segment;',
+    '- illegible-lower-third: a lower third that cannot be read or is cut off;',
+    '- other: anything else a viewer would notice as a fault.',
+    'Severity: blocking only for a clear brand-rule violation a viewer would notice; warning otherwise. Frames at a segment boundary may be darker (each segment fades from and to black): that is not a fault.',
+    'The brand rules:',
+    ...brandRules.map((r) => `- ${r}`),
+    'Answer with the findings only; no findings means the frames are fine.',
+  ].join('\n');
+}
+
+/** The user message of one call: the segment map, the approved claims, and each frame's label with the words spoken there. */
+export function reviewPrompt(a: { segmentMap: readonly string[]; claims: readonly string[]; frames: readonly ReviewFrame[]; sheetLabels: readonly (readonly string[])[] }): string {
+  return [
+    'The episode, segment by segment:',
+    ...a.segmentMap.map((l) => `- ${l}`),
+    ...(a.claims.length ? ['', "The stories' approved claims (what the narration may state as fact):", ...a.claims.map((c) => `- ${c}`)] : []),
+    '',
+    ...a.sheetLabels.flatMap((labels, i) => [`Sheet ${i + 1} shows, left to right and top to bottom:`, ...labels.map((l) => `- ${l}: "${a.frames.find((f) => f.label === l)?.transcript ?? ''}"`)]),
+  ].join('\n');
+}
+
+/** The segment map lines (key, role, where it plays, a story's title). */
+export const segmentMapOf = (timeline: readonly SegmentTiming[], titles: Readonly<Record<string, string>>) =>
+  timeline.map((s) => `${s.segmentKey} (${s.role.toLowerCase().replace('_', ' ')}${titles[s.segmentKey] ? `: "${titles[s.segmentKey]}"` : ''}) ${mmss(s.startMs)}–${mmss(s.startMs + s.durationMs)}`);
+
+/** A label as a reviewer may write it: "<segment> @ mm:ss" first, whatever follows ("S2 @ 03:20 (top left)", "S2@03:20"). */
+const LABEL = /^(\S+?)\s*@\s*(\d+):(\d{2})(?!\d)/;
+
+/**
+ * A finding's frame on the master, read leniently: the sampled frame with that label, else the sampled frame whose
+ * label the text starts with, else the segment and time its leading "<segment> @ mm:ss" names. Nothing when it names
+ * no segment of the episode.
+ */
+export function placeFinding(frame: string, frames: readonly ReviewFrame[], segmentKeys: ReadonlySet<string>): { segmentKey?: string; atMs?: number } {
+  const text = frame.trim();
+  const m = LABEL.exec(text);
+  const label = m ? `${m[1]} @ ${m[2]!.padStart(2, '0')}:${m[3]}` : null;
+  const known = frames.find((f) => f.label === text) ?? (label ? frames.find((f) => f.label === label) : undefined);
+  if (known) return { segmentKey: known.sample.segmentKey, atMs: known.sample.atMs };
+  if (m && segmentKeys.has(m[1]!)) return { segmentKey: m[1]!, atMs: (Number(m[2]) * 60 + Number(m[3])) * 1000 };
+  return {};
+}
+
+/**
+ * The review: `SHEETS_PER_CALL` sheets per call, all of them estimated before the first is made, and each made
+ * through the job's ledger on the QA model only while it fits the ceilings. A call that fails is not retried here (a
+ * retryable error is the job's to retry: `retry` true rethrows it). The review stops at the first thing that leaves
+ * it failed.
+ */
+export async function reviewFrames(
+  ctx: StageContext,
+  a: {
+    qaModel: string;
+    sheets: readonly ContactSheet[];
+    frames: readonly ReviewFrame[];
+    segmentMap: readonly string[];
+    claims: readonly string[];
+    brandRules: readonly string[];
+    segmentKeys: ReadonlySet<string>;
+    retry: boolean;
+    budget: ReviewBudget;
+  },
+): Promise<VisionReviewResult> {
+  const out: VisionReviewResult = { status: 'done', findings: [], calls: 0, sheets: a.sheets.length, frames: a.frames.length, failures: [], estimatedUsd: 0, budget: false };
+  const fail = (why: string) => {
+    out.status = 'failed';
+    out.failures.push(why.slice(0, 400));
+    return out;
+  };
+  const unaffordable = (why: string) => {
+    out.budget = true;
+    return fail(why);
+  };
+  /** Which ceiling a spend estimated at `ask` would pass, in words; null when it fits both. */
+  const over = async (ask: number): Promise<string | null> => {
+    const spent = await a.budget.spentUsd();
+    if (!fitsUnder(spent, ask, a.budget.ceilingUsd)) return `this QA has spent ${usd(spent)} of the ${usd(a.budget.ceilingUsd)} its review may cost`;
+    if (!a.budget.project) return null;
+    const all = await a.budget.project.spentUsd();
+    return fitsUnder(all, ask, a.budget.project.capUsd) ? null : `the frame project has spent ${usd(all)} of its cap of ${usd(a.budget.project.capUsd)}`;
+  };
+  // Nothing to look at is not a pass.
+  if (!a.sheets.length || !a.frames.length) return fail('no frame of the master could be sampled, so nothing was looked at');
+  const system = reviewSystemPrompt(a.brandRules);
+  // Every call and its price, before the first is made.
+  const plan: { which: string; group: readonly ContactSheet[]; content: string; estimate: number }[] = [];
+  for (let first = 0; first < a.sheets.length; first += SHEETS_PER_CALL) {
+    const group = a.sheets.slice(first, first + SHEETS_PER_CALL);
+    const content = reviewPrompt({ segmentMap: a.segmentMap, claims: a.claims, frames: a.frames, sheetLabels: group.map((s) => s.labels) });
+    const which = `call ${plan.length + 1} (sheets ${first + 1}–${first + group.length})`;
+    const estimate = a.budget.estimateUsd(reviewCallTokens(group, system.length + content.length));
+    if (estimate === null) return unaffordable(`the reviewer could not be priced: ${a.qaModel} has no price with the AI provider, and a call that cannot be priced is never made (${which} was not made)`);
+    plan.push({ which, group, content, estimate });
+  }
+  // A review that cannot be finished under its ceilings is not started: its first calls would be paid for nothing.
+  const whole = +plan.reduce((n, c) => n + c.estimate, 0).toFixed(6);
+  const short = await over(whole);
+  if (short) return unaffordable(`the review was not started: its ${plan.length} call(s) are estimated at ${usd(whole)} together, and ${short}`);
+  for (const { which, group, content, estimate } of plan) {
+    // Again before each call, against what the ledger holds by now (a call may be booked above its estimate).
+    const stop = await over(estimate);
+    if (stop) return unaffordable(`${which} was not made: it is estimated at ${usd(estimate)}, and ${stop}`);
+    out.calls++;
+    out.estimatedUsd = +(out.estimatedUsd + estimate).toFixed(6);
+    try {
+      const r = await ctx.callProvider(
+        'ai',
+        'generateObject',
+        () =>
+          ctx.providers.ai.generateObject({
+            task: EPISODE_QA_TASK,
+            schema: VisionReviewOutput,
+            schemaName: 'EpisodeFrameReview',
+            system,
+            cacheSystemPrompt: true,
+            messages: [{ role: 'user', content, images: group.map((s, i) => ({ mimeType: 'image/jpeg' as const, data: s.image, label: `SHEET ${i + 1}` })) }],
+            model: a.qaModel,
+            effort: 'low',
+            maxTokens: REVIEW_MAX_TOKENS,
+            signal: ctx.signal,
+          }),
+        { request: { task: EPISODE_QA_TASK, promptVersion: EPISODE_QA_PROMPT_VERSION, sheets: group.length, frames: group.reduce((n, s) => n + s.labels.length, 0), model: a.qaModel, estimatedUsd: estimate }, summarize: (x) => x.object },
+      );
+      const placed = r.object.findings.map((f): VisionFinding => ({ ...f, blocks: f.severity === 'blocking' && BRAND_BLOCKING_KINDS.includes(f.kind), ...placeFinding(f.frame, a.frames, a.segmentKeys) }));
+      out.findings.push(...placed);
+      // A blocking finding nobody can place is no answer: no segment could be fixed for it, and a re-run must look again.
+      const lost = placed.filter((f) => f.blocks && !f.segmentKey);
+      if (lost.length) return fail(`${which}: ${lost.length} blocking finding(s) name a frame the episode does not have (${lost.map((f) => `"${f.frame}"`).join(', ')})`);
+    } catch (err) {
+      // A cancelled job, or a defect of the code, is not the reviewer's silence; a retryable failure is the job's to retry while it can.
+      if (ctx.signal.aborted || !(err instanceof ProviderError) || (err.retryable && a.retry)) throw err;
+      return fail(`${which}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+    }
+  }
+  return out;
+}

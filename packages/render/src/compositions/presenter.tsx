@@ -42,6 +42,11 @@ import { msToFrame } from './timing.ts';
  * in place of the face's #mouth while the narration speaks. Two layers are
  * dissolved exactly: the outgoing at 1 − w, the incoming at w added on top in
  * an isolated group, so nothing behind them shows through mid-dissolve.
+ *
+ * An episode's frame render skips a connective segment by a hash of its data,
+ * not of this code. A change here that a viewer could see needs a bump of
+ * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
+ * segments already rendered keep the old picture.
  */
 
 const LOAD_TIMEOUT_MS = 120_000;

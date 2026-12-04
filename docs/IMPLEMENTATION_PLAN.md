@@ -181,6 +181,13 @@ presenter rig, the episode script, assembly and QA, packaging), then the
 end-to-end test J. A1–A4 and B1–B4 can run alongside Stage 2B; A5, A6 and B5
 wait for Stage 2B and the Stage 3 seed.
 
+B5 (built on `saywhat/4-b5-episode-media`, awaiting merge) is the media
+side of items 7–10: the member variant, the connective segments
+(`EPISODE_FRAME_RENDER`), the assembly with chapters and SRT/VTT files
+(`EPISODE_ASSEMBLE`) and the final QA job (`EPISODE_QA`), in
+`modules/episode-media`. Uploading the captions, Gate 2's reject, the
+Director's orchestration and the container wiring are A's and B6's.
+
 The design changes three items below: captions are sidecar SRT/VTT files only
 (nothing burned in, no caption upload for now, #9); the final Judge reads the
 connective script and per-story summaries rather than every transcript (#12);

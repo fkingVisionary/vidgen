@@ -10,6 +10,11 @@ import { useTheme } from './theme.tsx';
  * its edge over 12 frames and back out over 12. The fonts are the vendored
  * brand fonts (SW-007), loaded here whatever the style pack. Sizes are design
  * px (1/1080 of the frame's short side).
+ *
+ * An episode's frame render skips a connective segment by a hash of its data,
+ * not of this code. A change here that a viewer could see needs a bump of
+ * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
+ * segments already rendered keep the old picture.
  */
 export const LOWER_THIRD = {
   slideFrames: 12,
