@@ -60,6 +60,7 @@ export const INVARIANT: Partial<Record<ScriptFindingKind, string>> = {
   OPEN_CRITICAL_FACT_ISSUE: 'factual defensibility',
   FACT_RECHECK_REQUIRED: 'factual defensibility',
   DIRECTION_IN_NARRATION: 'the semantic layers (only narration is spoken)',
+  EPISODE_REFERENCE: "an anthology story's self-containment (no word of its episode)",
   NARRATION_FIGURE_CHANGED: 'factual meaning (every figure kept)',
   NARRATION_NAME_CHANGED: 'historical identities',
   NARRATION_KEPT_LINE_LOST: 'the strongest lines',
