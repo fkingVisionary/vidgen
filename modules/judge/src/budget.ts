@@ -14,12 +14,16 @@ import type { Database, Tx } from '@docengine/database';
 /**
  * The paid steps the autopilot starts. JUDGE is the Judge's own call; PACKAGE is the Packager's (titles, description,
  * thumbnails: one call, and a second, the pays-off check, for a channel with honest titles); FACT_CHECK is a SCRIPT job
- * that only asks the fact checker (a version checked again as it stands: no writer, no editor).
+ * that only asks the fact checker (a version checked again as it stands: no writer, no editor). RESEARCH is a story's
+ * further research round after a COMMISSION send-back (KI-61): budget-checked with researchEstimateUsd.
  */
-export type PaidStep = Extract<JobType, 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE' | 'FACT_CHECK';
+export type PaidStep = Extract<JobType, 'RESEARCH' | 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER'> | 'JUDGE' | 'PACKAGE' | 'FACT_CHECK';
 
-/** The paid steps that run as a project's jobs, each its own type of job. */
-export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE' | 'FACT_CHECK'>;
+/**
+ * The paid steps that run as a project's jobs, each its own type of job, that a send-back revises with (REVISION_STEP).
+ * RESEARCH runs as a job too, but its estimate is its own (researchEstimateUsd), not stepEstimateUsd's.
+ */
+export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE' | 'FACT_CHECK' | 'RESEARCH'>;
 
 /**
  * What a model-only step typically costs (USD), used when nothing better is
@@ -28,6 +32,7 @@ export type JobStep = Exclude<PaidStep, 'JUDGE' | 'PACKAGE' | 'FACT_CHECK'>;
  * less than its last run's recorded spend.
  */
 export const STEP_ESTIMATES_USD: Readonly<Record<PaidStep, number>> = {
+  RESEARCH: 4.5,
   STORY_MINING: 1.5,
   STORY_ARCHITECTURE: 1.5,
   SCRIPT: 2,
@@ -179,6 +184,40 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
   const rows = await db.$queryRaw<{ total: string | null }[]>`
     SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd, 0))::text AS total FROM provider_calls WHERE job_id = ${job.id}::uuid`;
   return rows[0]?.total ? Number(rows[0].total) : 0;
+}
+
+/**
+ * A research run's estimate before it is measured live (KI-98): no clean run has been measured, so this is the
+ * conservative constant, the design's ceiling for one story's research (§4.2: about $3.10 a run, held to $4.50).
+ */
+export const RESEARCH_ESTIMATE_USD = STEP_ESTIMATES_USD.RESEARCH;
+
+/**
+ * A further research round's estimate from what the research stage recorded: its last run on this project when that
+ * cost more than the constant (a further round re-reads only new sources, so the last run is the upper end), held to
+ * the run's own ceiling (the channel's research config scaled to the story's minutes, as the dossier recorded it: the
+ * stage stops a run there). Nothing recorded: the constant.
+ */
+export function researchEstimateFrom(lastRunUsd: number | null, ceilingUsd: number | null): number {
+  const estimate = Math.max(RESEARCH_ESTIMATE_USD, lastRunUsd ?? 0);
+  return microsToUsd(usdToMicros(ceilingUsd !== null && ceilingUsd > 0 ? Math.min(estimate, ceilingUsd) : estimate));
+}
+
+/** The ceiling a research run was held to (its stats.config.maxCostUsd, the scaled config it ran with); null: not recorded. */
+export function recordedCeilingUsd(stats: unknown): number | null {
+  const v = (stats as { config?: { maxCostUsd?: unknown } } | null)?.config?.maxCostUsd;
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/**
+ * What a further research round of the project is estimated to cost (KI-61), for the Autopilot's budget check before a
+ * COMMISSION send-back: the last RESEARCH job's recorded spend and the ceiling of the newest dossier's run
+ * (researchEstimateFrom), else the constant. Not yet called by anything: the Autopilot's COMMISSION send-back is.
+ */
+export async function researchEstimateUsd(db: Db, projectId: string): Promise<number> {
+  const last = await lastJobSpendUsd(db, projectId, 'RESEARCH');
+  const dossier = await db.researchDossier.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { stats: true } });
+  return researchEstimateFrom(last, recordedCeilingUsd(dossier?.stats));
 }
 
 /** A model-only step's estimate: the default, or its last run on this project when that cost more. */
