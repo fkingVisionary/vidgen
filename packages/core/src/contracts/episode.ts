@@ -144,18 +144,52 @@ export function scaledEpisodeCapUsd(episodeCapUsd: number | null | undefined, fo
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
+/** Every character that ends a line, as a brief may carry them: CRLF, CR, VT, FF, NEL (U+0085), LS (U+2028), PS (U+2029). */
+const LINE_TERMINATORS = /\r\n|[\r\u000b\u000c\u0085\u2028\u2029]/g;
+/** A control character that ends no line (LF is kept: every line terminator has become one by then, and a tab a space). */
+const OTHER_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/;
+/** Half of a surrogate pair on its own: text that is not well formed, which the store cannot hold. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+/** A character a reader sees: not a space or a separator, not a control or a format character (a zero-width space). */
+const VISIBLE = /[^\p{Z}\p{C}]/u;
+
+/**
+ * The owner's brief on a pitch, in the owner's words: the stories to consider first. The pitch writer reads it as
+ * data, each of its lines marked as the owner's: it changes which stories are pitched, never a rule they are held to.
+ * As stored: every line terminator is a line feed (so no line of it can reach the writer unmarked), a tab is a space
+ * (pasted text holds them), it is trimmed, and it is 10 to 2000 characters long. Refused: any other control character
+ * and text that is not well formed (a NUL or a lone surrogate cannot be stored at all), and a brief with nothing a
+ * reader can see.
+ */
+const PitchBrief = z
+  .string()
+  .overwrite((brief) => brief.replace(LINE_TERMINATORS, '\n').replace(/\t/g, ' '))
+  .trim()
+  .min(10)
+  .max(2000)
+  .superRefine((brief, ctx) => {
+    const control = OTHER_CONTROL.exec(brief);
+    if (control) ctx.addIssue({ code: 'custom', message: `a brief is plain text: it holds a control character (U+${control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})` });
+    if (LONE_SURROGATE.test(brief)) ctx.addIssue({ code: 'custom', message: 'a brief is plain text: it holds half of a character (a lone surrogate)' });
+    if (!VISIBLE.test(brief)) ctx.addIssue({ code: 'custom', message: 'a brief names stories: this one has no visible character' });
+  });
+
 /**
  * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
- * maximum; absent: the format's count) and may name a lower episode cap. The service checks the count against the
- * format.
+ * maximum; absent: the format's count) and may name a lower episode cap. The owner may add a brief. The service checks
+ * the count against the format.
  */
 export const EpisodePitchInput = z.strictObject({
   stories: z.number().int().min(PILOT_MIN_STORIES).max(12).optional(),
   capUsd: z.number().min(1).max(1000).optional(),
+  brief: PitchBrief.optional(),
 });
 export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
 
-/** Gate 1: the owner approves the theme (optionally striking candidates, retired or not) or denies it with a reason. */
+/**
+ * Gate 1: the owner approves the theme (optionally striking candidates, retired or not, and optionally putting
+ * candidates first) or denies it with a reason.
+ */
 export const EpisodeDecisionInput = z
   .strictObject({
     decision: z.enum(['APPROVE', 'DENY']),
@@ -165,12 +199,22 @@ export const EpisodeDecisionInput = z
     strike: z.array(CandidateKey).max(20).optional(),
     /** The struck stories are retired: never pitched again for this channel. */
     strikeRetire: z.boolean().optional(),
+    /**
+     * Candidates the owner puts first at approval, in the order given: they take the lowest ranks, so they are
+     * researched first, and the other pitched candidates keep their order after them. Each must be pitched, none
+     * struck; at most as many as the episode tells stories (the service checks both against the episode).
+     */
+    first: z.array(CandidateKey).max(12).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.decision === 'DENY' && (d.reason?.length ?? 0) < 10) ctx.addIssue({ code: 'custom', message: 'a denial needs a reason (at least 10 characters): the next pitch learns from it', path: ['reason'] });
     if (d.decision === 'DENY' && d.strike?.length) ctx.addIssue({ code: 'custom', message: 'candidates are struck when the theme is approved; a denial ends the pitch', path: ['strike'] });
     if (d.strikeRetire && !d.strike?.length) ctx.addIssue({ code: 'custom', message: 'strikeRetire needs the candidates struck', path: ['strikeRetire'] });
     if (d.strike && new Set(d.strike).size !== d.strike.length) ctx.addIssue({ code: 'custom', message: 'a candidate is struck twice', path: ['strike'] });
+    if (d.decision === 'DENY' && d.first?.length) ctx.addIssue({ code: 'custom', message: 'candidates are put first when the theme is approved; a denial ends the pitch', path: ['first'] });
+    if (d.first && new Set(d.first).size !== d.first.length) ctx.addIssue({ code: 'custom', message: 'a candidate is put first twice', path: ['first'] });
+    const both = (d.first ?? []).filter((key) => d.strike?.includes(key));
+    if (both.length) ctx.addIssue({ code: 'custom', message: `a candidate is struck or put first, not both: ${both.join(', ')}`, path: ['first'] });
   });
 export type EpisodeDecisionInput = z.infer<typeof EpisodeDecisionInput>;
 
@@ -447,6 +491,8 @@ export const EpisodeSettings = z.looseObject({
   research: z.record(z.string(), z.unknown()).nullable().default(null),
   /** The expected costs the cost report compares against (USD by stage). */
   estimates: z.strictObject({ perStory: z.record(z.string(), z.number().nonnegative()), perEpisode: z.record(z.string(), z.number().nonnegative()) }).nullable().default(null),
+  /** The owner's brief the episode was pitched with (absent: none). Every pitch job of the episode reads it from here. */
+  brief: PitchBrief.optional(),
 });
 export type EpisodeSettings = z.infer<typeof EpisodeSettings>;
 
@@ -566,6 +612,7 @@ export interface CandidateView {
   pitchScores: Record<string, number>;
   pitchScore: number;
   probe: PitchProbe | null;
+  /** The order the stories are researched in (1 = first): the pitch's, by code, unless the owner put candidates first at Gate 1. */
   rank: number;
   /** The story project, once commissioned for research. */
   projectId: string | null;
