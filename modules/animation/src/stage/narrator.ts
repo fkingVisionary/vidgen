@@ -9,6 +9,7 @@ import {
   RenderStageParams,
   encodeMouthLevels,
   narratorCutMs,
+  narratorMouthOffFrames,
   narratorTally,
   narratorZone,
   stageIssues,
@@ -35,7 +36,7 @@ import {
 import { cameraAt, longestStillMs, msToFrame, needsHalo, propAt, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope } from '@docengine/render';
 import sharp from 'sharp';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
-import { FRAME_ASPECT, FLOOR_Y, halfWidth, isInsertCard, MAX_OVERLAP } from './rules.ts';
+import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
 import type { AssembledSpec, SpecScene } from './spec.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { ShotInput } from './types.ts';
@@ -713,12 +714,19 @@ function reactionTrack(a: {
 
 // ── The spec, the measures, the report ───────────────────────────────────────
 
-/** The mouth over the whole video: the narration's loudness and words on the video's clock (none metered: at rest). */
-export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number): string {
+/** The mouth over the whole video, one level a frame: the narration's loudness and words on the video's clock (none metered: at rest). */
+export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number): Uint8Array {
   const n = Math.min(frames, NARRATOR_LIMITS.maxFrames);
   const levels = envelope ? timedMouthLevels(envelope, { words }, n) : new Uint8Array(n).fill(MOUTH_LEVEL.rest);
-  return encodeMouthLevels(levels.subarray(0, n));
+  return levels.subarray(0, n);
 }
+
+/**
+ * The frames he is drawn with his mouth open while no narration word is heard (core's narratorMouthOffFrames, the
+ * Judge's own rule) over the mouth levels the spec carries; null when the narration has no word timings.
+ */
+export const mouthOffFrames = (levels: ArrayLike<number>, windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[], words: readonly { startMs: number; endMs: number }[], fps: number): number | null =>
+  words.length ? narratorMouthOffFrames(levels, windows, words, fps) : null;
 
 /**
  * The frames of the video where his corner meets a story face, a pop or a name label while he is on screen (the top
@@ -754,7 +762,13 @@ function awayWhat(scenes: readonly NarratorScene[], states: readonly (NarratorAw
 }
 
 /** The render report's presenter section (AnimationPresenterReport): the tally of the spec's windows, the runs, the time away by reason, the overlaps. */
-export function presenterReport(plan: Pick<NarratorPlan, 'windows' | 'runs' | 'away'>, narrator: Pick<ChannelNarrator, 'targetCoverage' | 'minCoverage'>, durationMs: number, overlaps: number): AnimationPresenterReport {
+export function presenterReport(
+  plan: Pick<NarratorPlan, 'windows' | 'runs' | 'away'>,
+  narrator: Pick<ChannelNarrator, 'targetCoverage' | 'minCoverage'>,
+  durationMs: number,
+  overlaps: number,
+  mouthOff: number | null = null,
+): AnimationPresenterReport {
   const t = narratorTally(plan.windows, durationMs);
   return {
     coverage: Math.round(t.coverage * 10000) / 10000,
@@ -766,6 +780,7 @@ export function presenterReport(plan: Pick<NarratorPlan, 'windows' | 'runs' | 'a
     windows: plan.runs,
     away: plan.away,
     overlaps,
+    mouthOffFrames: mouthOff,
   };
 }
 
@@ -810,10 +825,14 @@ export interface NarrateInput {
 }
 
 export interface Narrated {
+  /** The scenes as rendered: those he is on screen in staged with his corner clear. */
+  final: SpecScene[];
   assembled: AssembledSpec;
   plan: NarratorPlan;
   report: AnimationPresenterReport;
   check: AnimationCheck;
+  /** The mouth levels the spec carries (one a frame). */
+  mouth: Uint8Array;
   notes: string[];
 }
 
@@ -860,13 +879,14 @@ export function narrate(a: NarrateInput): Narrated {
     }
     return { ...s, params: c.params };
   });
-  const mouth = narratorMouth(a.envelope, first.timelineWords, specFrames(spec));
-  const narrator: RenderNarrator = { files: a.files, height: a.narrator.height, windows: plan.windows.map(({ scenes: _s, ...w }) => w), track: plan.track, mouth: { levels: mouth } };
+  const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec));
+  const windows = plan.windows.map(({ scenes: _s, ...w }) => w);
+  const narrator: RenderNarrator = { files: a.files, height: a.narrator.height, windows, track: plan.track, mouth: { levels: encodeMouthLevels(levels) } };
   const assembled = a.assemble(scenes, narrator);
   const corner = narratorZone(a.narrator.height, assembled.spec.width / assembled.spec.height).reserved;
-  const overlaps = narratorOverlaps(assembled.spec.scenes, narrator.windows, corner, assembled.spec.fps, a.aspect);
-  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps);
+  const overlaps = narratorOverlaps(assembled.spec.scenes, windows, corner, assembled.spec.fps, a.aspect);
+  const report = presenterReport(plan, a.narrator, assembled.spec.durationMs, overlaps, mouthOffFrames(levels, windows, assembled.timelineWords, assembled.spec.fps));
   const check = presenterCheck(report, assembled.spec.scenes, plan);
   if (plan.taken.length) notes.push(`the narrator steps aside for ${plan.taken.map((t) => `${t.sceneId} (${t.reason})`).join(', ')} to land near his target of ${pct(a.narrator.targetCoverage)}`);
-  return { assembled, plan, report, check, notes };
+  return { final: scenes, assembled, plan, report, check, mouth: levels, notes };
 }

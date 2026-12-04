@@ -7,6 +7,7 @@ import {
   type ChannelStyleGuideContent,
   type RenderCaptionWord,
   type RenderCaptions,
+  type RenderNarrator,
   type RenderScene,
   type RenderStylePack,
   type AnimationRenderVariant,
@@ -125,6 +126,8 @@ export function assembleSpec(a: {
   captions?: SpecCaptions;
   /** FILM (default) or EPISODE_MEMBER: a member has no title card and no burned-in captions, whatever `titleMs` and `captions` say. */
   variant?: AnimationRenderVariant;
+  /** The story's narrator on screen (narrator.ts plans it on this spec's timeline); absent: none, and the spec is as it always was. */
+  narrator?: RenderNarrator;
 }): AssembledSpec {
   if (!a.scenes.length) throw new Error('A render needs at least one scene');
   const member = a.variant === 'EPISODE_MEMBER';
@@ -171,6 +174,7 @@ export function assembleSpec(a: {
     scenes,
     ...(captions === null ? {} : { captions: { words, style: captions ?? 'bold' } }),
     audio: { narration: NARRATION_FILE },
+    ...(a.narrator ? { narrator: a.narrator } : {}),
   });
   const shotOf = new Map(a.shots.map((s) => [s.key, s]));
   const cueScenes: CueScene[] = spec.scenes.map((s) => {
