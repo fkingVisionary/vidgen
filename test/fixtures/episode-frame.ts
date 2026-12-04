@@ -669,7 +669,8 @@ export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}
 }
 
 /**
- * Queue the frame project's SCRIPT job as ProjectService.generateFrameScript (or reviseScript, with `revise`) would:
+ * Queue the frame project's SCRIPT job as ProjectService.generateFrameScript (or reviseScript, with `revise`; or
+ * factCheckScript, with `revise.factCheck`) would:
  * the job (input.episodeFrame names the episode's order; a revision's brief travels in `notes`) and its JOB_QUEUED
  * event with the actor. A project that is not at SCRIPT_DRAFT is moved back to it in a new phase run, as a revision
  * request does. `input` replaces the whole job input (for refusal tests).
@@ -677,14 +678,14 @@ export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}
 export async function queueFrameScriptJob(
   db: Database,
   frame: Pick<EpisodeFrameFixture, 'frameProjectId' | 'frameLanguageVersionId' | 'episodeId' | 'orderVersion'>,
-  o: { notes?: string; revise?: { baseVersion: number; sections?: number[] }; actor?: string; input?: Record<string, unknown> } = {},
+  o: { notes?: string; revise?: { baseVersion: number; sections?: number[]; factCheck?: boolean }; actor?: string; input?: Record<string, unknown> } = {},
 ): Promise<{ id: string }> {
   let project = await db.project.findUniqueOrThrow({ where: { id: frame.frameProjectId } });
   if (project.status !== 'SCRIPT_DRAFT') project = await db.project.update({ where: { id: project.id }, data: { status: 'SCRIPT_DRAFT', statusChangedAt: new Date(), phaseSeq: { increment: 1 } } });
   const input = o.input ?? {
     episodeFrame: { episodeId: frame.episodeId, orderVersion: frame.orderVersion },
     ...(o.notes ? { notes: o.notes } : {}),
-    ...(o.revise ? { revise: { baseVersion: o.revise.baseVersion, sections: o.revise.sections ?? [] } } : {}),
+    ...(o.revise ? { revise: { baseVersion: o.revise.baseVersion, sections: o.revise.sections ?? [], ...(o.revise.factCheck ? { factCheck: true } : {}) } } : {}),
   };
   const job = await db.job.create({ data: { projectId: project.id, languageVersionId: frame.frameLanguageVersionId, type: 'SCRIPT', phaseSeq: project.phaseSeq, input: json(input) } });
   await db.projectEvent.create({ data: { projectId: project.id, jobId: job.id, type: 'JOB_QUEUED', message: 'SCRIPT job queued', data: json({ actor: o.actor ?? 'editor' }) } });

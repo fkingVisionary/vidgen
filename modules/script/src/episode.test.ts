@@ -15,6 +15,8 @@ import {
   checkSourcing,
   checkSpoilers,
   checkWordBudget,
+  DEFAULT_EPISODE_SCRIPT_CONFIG,
+  episodeConfigOf,
   episodeJobInput,
   estimatedPayoffBlockKeys,
   framePrechecks,
@@ -31,6 +33,7 @@ import {
   type FrameCheckSection,
   type FrameRules,
 } from './episode.ts';
+import { DEFAULT_SCRIPT_CONFIG } from './config.ts';
 import type { FactCheckOutput } from './schemas.ts';
 import { fixtureDraft } from './testing.ts';
 
@@ -226,6 +229,14 @@ describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
     ]);
   });
 
+  it('a part no answering fact check has covered is a problem of its section until one does', () => {
+    expect(framePrechecks({ ...meta, unchecked: [2, 4] }, sections).filter((f) => f.kind === 'UNCHECKED').map((f) => [f.section, f.severity, f.detail])).toEqual([
+      [2, 'PROBLEM', 'Section 2 (INTRO): no fact check that answered has covered it: approval waits until a fact check of this version answers (run a fact check, or make a new version)'],
+      [4, 'PROBLEM', 'Section 4 (CONCLUSION): no fact check that answered has covered it: approval waits until a fact check of this version answers (run a fact check, or make a new version)'],
+    ]);
+    expect(framePrechecks({ ...meta, unchecked: [] }, sections).filter((f) => f.kind === 'UNCHECKED')).toEqual([]);
+  });
+
   it('a budget missed by more than 15%, a missing part included', () => {
     const long = [...sections.slice(0, 2), section('T1', 3, [doc(words(12), ['S2:C001'])])];
     expect(framePrechecks(meta, long).filter((f) => f.kind === 'WORDS').map((f) => [f.section, f.detail])).toEqual([
@@ -340,9 +351,21 @@ describe('the quality report', () => {
     const open = { ref: '1.2', severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER', note: 'wrong (test)', resolution: 'open: for the editor' };
     expect(frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] }).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 1 });
     expect(frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', stories: [] }).passed).toBe(false);
-    const unavailable = frameReport([], { factCheck: null, carried: [], unavailable: 'down (test)', stories: [] });
-    expect(unavailable.passed).toBe(true);
-    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'WARN', detail: 'Not run: down (test)' });
+  });
+
+  it('fails closed: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
+    const unavailable = frameReport([], { factCheck: null, carried: [], unavailable: 'down (test)', unchecked: [1, 2, 3], stories: [] });
+    expect(unavailable.passed).toBe(false);
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({
+      status: 'FAIL',
+      detail: 'Not fact-checked (down (test)): sections 1, 2, 3 unchecked: approval waits until a fact check of this version answers (run a fact check, or make a new version)',
+      metric: 3,
+    });
+    // A version written on a base with unchecked parts, whose own fact check answered for what it rewrote only.
+    const inherited = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [4], stories: [] });
+    expect(inherited.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Not fact-checked: section 4 unchecked: approval waits until a fact check of this version answers/) });
+    const answered = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [], stories: [] });
+    expect(answered.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', detail: 'fine (test)', metric: 0 });
   });
 });
 
@@ -356,10 +379,14 @@ describe("a frame job's input", () => {
     expect(episodeJobInput({ revise: { baseVersion: 3 }, episodeFrame })).toEqual({ episodeFrame, revise: { baseVersion: 3, sections: [], brief: '' } });
   });
 
-  it('refuses a job without a running order, and a refinement, narration pass or fact check alone', () => {
+  it('takes a fact check alone of a version (ProjectService.factCheckScript)', () => {
+    expect(episodeJobInput({ revise: { baseVersion: 2, sections: [], factCheck: true }, episodeFrame })).toEqual({ episodeFrame, revise: { baseVersion: 2, sections: [], brief: '', factCheck: true } });
+  });
+
+  it('refuses a job without a running order, and a refinement or a narration pass', () => {
     expect(() => episodeJobInput({ notes: 'x' })).toThrow(NonRetryableError);
     expect(() => episodeJobInput(undefined)).toThrow(/names none \(input\.episodeFrame\)/);
-    for (const flag of ['refine', 'narration', 'factCheck']) expect(() => episodeJobInput({ episodeFrame, revise: { baseVersion: 1, [flag]: true } })).toThrow(/fact check alone is not made for it/);
+    for (const flag of ['refine', 'narration']) expect(() => episodeJobInput({ episodeFrame, revise: { baseVersion: 1, [flag]: true } })).toThrow(/a refinement or a narration pass is not made for it/);
   });
 
   it("refuses a film's job that names a running order", () => {
@@ -367,6 +394,14 @@ describe("a frame job's input", () => {
     expect(() => refuseFrameInput({ notes: 'x' })).not.toThrow();
     expect(() => refuseFrameInput({ episodeFrame: null })).not.toThrow();
     expect(() => refuseFrameInput(undefined)).not.toThrow();
+  });
+});
+
+describe('the token budgets', () => {
+  it("the frame's fact check answers in as many tokens as a film's (it may return a patch over every part)", () => {
+    expect(DEFAULT_EPISODE_SCRIPT_CONFIG.maxTokens.factCheck).toBe(DEFAULT_SCRIPT_CONFIG.maxTokens.factCheck);
+    expect(DEFAULT_EPISODE_SCRIPT_CONFIG.maxTokens.factCheck).toBe(48_000);
+    expect(episodeConfigOf({ ...DEFAULT_SCRIPT_CONFIG, maxTokens: { ...DEFAULT_SCRIPT_CONFIG.maxTokens, factCheck: 50_000 } }).maxTokens).toEqual({ write: 16_000, repair: 16_000, factCheck: 50_000 });
   });
 });
 

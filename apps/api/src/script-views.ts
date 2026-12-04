@@ -5,6 +5,7 @@ import {
   runtimeTarget,
   scriptTiming,
   type ArtifactCostView,
+  type ProjectKind,
   type ProjectStatus,
   type ScriptBlockClass,
   type ScriptScore,
@@ -28,7 +29,7 @@ import { evidenceFor } from './story-views.ts';
 
 /** Read models for the script page: versions, the shown version with its sections and blocks, comparisons and the voice plan. */
 
-type Project = { id: string; status: ProjectStatus; failedFromStatus: ProjectStatus | null; targetMinutesMin: number; targetMinutesMax: number };
+type Project = { id: string; kind: ProjectKind; status: ProjectStatus; failedFromStatus: ProjectStatus | null; targetMinutesMin: number; targetMinutesMax: number };
 
 const SUMMARY_INCLUDE = { story: { select: { version: true } }, revisionOf: { select: { version: true } } } as const;
 
@@ -132,6 +133,9 @@ export async function loadScriptView(db: Database, project: Project, opts: { ver
   };
 }
 
+/** Where an episode's frame script may be fact-checked from (ProjectService's frame script statuses), besides a failed script run. */
+const FRAME_SCRIPT_STATUSES: readonly ProjectStatus[] = ['IDEA', 'STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_COMPLETE'];
+
 function editorialActions(project: Project, shown: ScriptVersionView | null, approved: { id: string; version: number; engineVersion: number } | null, running: boolean, realStage: boolean): ScriptEditorialActions {
   const failedScript = project.status === 'FAILED' && project.failedFromStatus === 'SCRIPT_DRAFT';
   const scriptPhase = ['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'].includes(project.status) || failedScript;
@@ -152,6 +156,20 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
     !shown ? 'No script yet' : project.status !== 'SCRIPT_REVIEW' ? `The script is edited while it is under review (the project is ${project.status})` : shown.status !== 'IN_REVIEW' ? `Script v${shown.version} is ${shown.status.toLowerCase()}: only the version under review can be changed` : null;
   const rejected = shown?.sections.filter((s) => s.reviewStatus === 'REJECTED').map((s) => s.sequenceNumber) ?? [];
   const approveReason = editReason ?? (!shown!.qualityPassed ? 'Blocking quality findings: fix them before approving' : rejected.length ? `Rejected section(s) ${rejected.join(', ')}: rewrite or approve them first` : null);
+  // An episode's frame script is fact-checked over every part, as it stands, for its running order (a stale order is refused when it is queued).
+  // The frame's other actions are the frame editor's (A7): here they keep the film rules, which refuse a frame for want of an architecture.
+  const frame = project.kind === 'EPISODE_FRAME';
+  const framePhase = FRAME_SCRIPT_STATUSES.includes(project.status) || failedScript;
+  const frameFactCheckReason = !realStage
+    ? 'The script stage is a MOCK here: a fact check needs the real AI provider'
+    : running
+      ? 'A script job is running'
+      : !framePhase
+        ? `Not while the project is in ${project.status}: a frame's script is checked from its first draft until its narration is complete`
+        : !shown
+          ? 'No script yet'
+          : null;
+  const factCheckReason = frame ? frameFactCheckReason : reviseReason;
   const restoreReason = !shown
     ? 'No script yet'
     : project.status !== 'SCRIPT_REVIEW'
@@ -166,7 +184,7 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
     revise: { allowed: reviseReason === null, reason: reviseReason },
     refine: { allowed: reviseReason === null, reason: reviseReason },
     narrate: { allowed: reviseReason === null, reason: reviseReason },
-    factCheck: { allowed: reviseReason === null, reason: reviseReason },
+    factCheck: { allowed: factCheckReason === null, reason: factCheckReason },
     edit: { allowed: editReason === null, reason: editReason },
     approve: { allowed: approveReason === null, reason: approveReason },
     restore: { allowed: restoreReason === null, reason: restoreReason },

@@ -266,6 +266,13 @@ export const EpisodeScriptMeta = z.object({
       payoff: z.array(z.string()),
     }),
   ),
+  /**
+   * The parts (section numbers) no fact check that answered has covered (fail closed): a version's fact check covers
+   * the parts it rewrote and those its base left unchecked, and when it does not answer they stay unchecked. Approval
+   * waits until a fact check of a later version (a revision, or a fact check alone) covers them. Absent or empty:
+   * every part was checked.
+   */
+  unchecked: z.array(z.number().int().min(1)).optional(),
 });
 export type EpisodeScriptMeta = z.infer<typeof EpisodeScriptMeta>;
 

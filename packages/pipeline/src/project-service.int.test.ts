@@ -427,6 +427,36 @@ describe("an anthology episode's projects (PostgreSQL)", () => {
     expect(again.input).toEqual({ episodeFrame: { episodeId: episode.id, orderVersion: 2 } });
   });
 
+  it('fact-checks a frame script alone, over every part, for the running order its version was written for', async () => {
+    const { episode, frame } = await episodeWithFrame({ orderVersion: 1, status: 'PRODUCING' });
+    const { projects, runner, received } = frameWorker();
+    await projects.generateFrameScript(frame.id, { episodeId: episode.id, orderVersion: 1 }, 'director');
+    await runner.drain();
+
+    // The episode writer's fact check alone: no sections named, the version's episode and order.
+    const job = await projects.factCheckScript(frame.id, { baseVersion: 1 }, 'director');
+    expect(job.input).toEqual({ revise: { baseVersion: 1, sections: [], factCheck: true }, episodeFrame: { episodeId: episode.id, orderVersion: 1 } });
+    expect(ScriptJobInput.parse(job.input).revise).toMatchObject({ baseVersion: 1, sections: [], factCheck: true, refine: false, narration: false });
+    expect(await projectOf(frame.id)).toMatchObject({ status: 'SCRIPT_DRAFT' });
+    const requested = await db.projectEvent.findFirstOrThrow({ where: { projectId: frame.id, type: 'SCRIPT_REVISION_REQUESTED' } });
+    expect(requested).toMatchObject({ message: 'v1 to be fact-checked again as it stands', data: { actor: 'director', baseVersion: 1, kind: 'FACT_CHECK' } });
+    expect(await runner.drain()).toBe(1);
+    expect(received[1]).toMatchObject({ revise: { baseVersion: 1, sections: [], factCheck: true }, episodeFrame: { episodeId: episode.id, orderVersion: 1 } });
+
+    // A version that names no running order, and one written for an order that is no longer the episode's: refused, nothing queued.
+    const jobs = await db.job.count({ where: { projectId: frame.id } });
+    await db.script.update({ where: { projectId_version: { projectId: frame.id, version: 1 } }, data: { content: json({}) } });
+    await expect(projects.factCheckScript(frame.id, { baseVersion: 1 }, 'director')).rejects.toThrow(
+      new ConflictError("Script v1 names no episode running order it was written for: write the frame's script again"),
+    );
+    await db.episode.update({ where: { id: episode.id }, data: { orderVersion: 2 } });
+    await expect(projects.factCheckScript(frame.id, { baseVersion: 2 }, 'director')).rejects.toThrow(
+      new ConflictError("Script v2 was written for running order v1, and the episode's running order is now v2: write the frame's script again for it (a fact check checks a version as it stands)"),
+    );
+    expect(await db.job.count({ where: { projectId: frame.id } })).toBe(jobs);
+    expect(await projectOf(frame.id)).toMatchObject({ status: 'SCRIPT_REVIEW' });
+  });
+
   it("rewrites a frame's words after their narration: a revision from VOICE_COMPLETE rewinds it to the script phase", async () => {
     const { episode, frame } = await episodeWithFrame({ orderVersion: 1, status: 'PRODUCING' });
     const { projects, runner } = frameWorker();
@@ -477,7 +507,8 @@ describe("an anthology episode's projects (PostgreSQL)", () => {
     );
     await expect(service.refineScript(frame.id, { baseVersion: 1 }, 'director')).rejects.toThrow(new ConflictError("A frame project's script is written by the episode writer: refine is for films"));
     await expect(service.narrateScript(frame.id, { baseVersion: 1 }, 'director')).rejects.toThrow(new ConflictError("A frame project's script is written by the episode writer: the Human Narration Pass is for films"));
-    await expect(service.factCheckScript(frame.id, { baseVersion: 1 }, 'director')).rejects.toThrow(/a fact check on its own is for films/);
+    // A frame's version is fact-checked alone by the episode writer (it has none yet).
+    await expect(service.factCheckScript(frame.id, { baseVersion: 1 }, 'director')).rejects.toBeInstanceOf(NotFoundError);
 
     await expect(service.generateFrameScript(frame.id, { episodeId: '01990000-0000-7000-8000-000000000000', orderVersion: 1 }, 'director')).rejects.toBeInstanceOf(NotFoundError);
     await expect(service.generateFrameScript(frame.id, { episodeId: other.episode.id, orderVersion: 1 }, 'director')).rejects.toThrow(

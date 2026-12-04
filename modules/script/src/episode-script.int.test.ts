@@ -4,6 +4,7 @@ import { ALL_MOCK, MockAIProvider, createProviders, type ObjectGenerationRequest
 import { describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
+import { recheckForApproval } from './editing.ts';
 import { EPISODE_SCRIPT_TASKS, framePrechecks, loadFrameVersion } from './episode.ts';
 import { createScriptStage } from './stage.ts';
 
@@ -126,6 +127,7 @@ describe('episode script writer (mock AI, real database)', () => {
         { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 } },
       ],
       stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'] })),
+      unchecked: [],
     });
     expect(content.provenance).toMatchObject({ origin: 'DRAFT', baseVersion: null, sections: [1, 2, 3, 4, 5], brief: 'Keep the intro short (test).', requestedBy: 'editor', guide: { id: frame.channel.guideId, version: 1 } });
     expect(content.factCheck).toEqual({ verdict: cleanFrameFactCheck().verdict, issues: [] });
@@ -274,6 +276,103 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('# Rewrite section 4 (T2) and return only that part');
     expect(prompt).toContain('# The frame as it stands (v1): the parts you do not rewrite stay word for word as they are');
     expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck)[1]).toContain('# The frame script — check only section 4; the others are shown for context');
+  });
+
+  it('fails closed when the fact check does not answer: every part it was to cover stays unchecked, and the SCRIPT gate refuses the approval', async () => {
+    const frame = await seedEpisodeFrame(db);
+    const fixtures = frameMockFixtures(frame.stories);
+    delete fixtures[FRAME_TASKS.factCheck];
+    const s = setup(fixtures);
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_REVIEW');
+
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.row.qualityPassed).toBe(false);
+    expect(v1.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
+    expect(v1.row.stats).toMatchObject({ factChecked: [], unchecked: [1, 2, 3, 4, 5], notes: [expect.stringMatching(/^Fact check unavailable: .*No MOCK fixture registered .* \(sections 1, 2, 3, 4, 5 unchecked\)$/)] });
+    const report = QualityReport.parse(v1.row.qualityReport);
+    expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => [c.id, c.status])).toEqual([['episode.fact-check', 'FAIL']]);
+    expect(report.checks.find((c) => c.id === 'episode.fact-check')!.detail).toMatch(/: sections 1, 2, 3, 4, 5 unchecked: approval waits until a fact check of this version answers/);
+    expect(framePrechecks(v1.meta, sectionsOf(v1)).map((f) => [f.kind, f.section])).toEqual([1, 2, 3, 4, 5].map((n) => ['UNCHECKED', n]));
+
+    const service = new ProjectService({ db, scriptRecheck: recheckForApproval });
+    await expect(service.recordApproval(frame.frameProjectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'director')).rejects.toThrow(/^Script v1 has blocking quality findings \(Fact check\)/);
+    expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_REVIEW');
+    expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.row.status).toBe('IN_REVIEW');
+  });
+
+  it("a revision's fact check covers the base's unchecked parts too: unavailable again, they stay unchecked; answering, it covers parts 1–5, corrects one, and the version passes", async () => {
+    const frame = await seedEpisodeFrame(db);
+    const fixtures = frameMockFixtures(frame.stories);
+    const clean = fixtures[FRAME_TASKS.factCheck];
+    delete fixtures[FRAME_TASKS.factCheck];
+    const s = setup(fixtures);
+    expect((await runJob(s, frame)).status).toBe('SUCCEEDED');
+    expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
+
+    // Section 4 rewritten, and the fact check unavailable again: what v1 left unchecked stays so, with section 4.
+    const newT2 = [framingBlock('Someone stayed when everybody else had gone, and kept faith with a lamp.', 'thinking', 'front'), storyBlock('S3', { infoClass: 'DOCUMENTED', claimKeys: ['C001'], text: 'Meanwhile, in 1934, the Orlen savings bank kept a very different keeper: a parrot called Admiral.' })];
+    fixtures[FRAME_TASKS.write] = { parts: [{ key: 'T2', blocks: newT2 }] };
+    let job = await runJob(s, frame, { notes: 'Make the second bridge warmer (test).', revise: { baseVersion: 1, sections: [4] } });
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const v2 = (await loadFrameVersion(db, frame.frameProjectId, 2))!;
+    expect(v2.row.qualityPassed).toBe(false);
+    expect(v2.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
+    expect(v2.row.stats).toMatchObject({ mode: 'SECTIONS', factChecked: [], unchecked: [1, 2, 3, 4, 5] });
+    expect(QualityReport.parse(v2.row.qualityReport).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 5 });
+
+    // Section 4 rewritten again, and the fact check answers: it covers every part v2 left unchecked, and its
+    // correction in section 1 (a part this run did not write) is kept.
+    const hedged = 'In March 1892, after a repair, the town hall clock of Veldmoor started running backwards, and for forty-one days the whole town set its watches by it.';
+    fixtures[FRAME_TASKS.factCheck] = {
+      ...(clean as object),
+      issues: [{ ref: '1.2', severity: 'MAJOR', kind: 'UNSUPPORTED_STATEMENT', note: 'The record says it began after a repair (test).' }],
+      edits: [{ ref: '1.2', reason: 'test', text: hedged, infoClass: null, claimKeys: null, beatIds: null }],
+    };
+    job = await runJob(s, frame, { notes: 'Warmer still (test).', revise: { baseVersion: 2, sections: [4] } });
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const v3 = (await loadFrameVersion(db, frame.frameProjectId, 3))!;
+    expect(v3.row.stats).toMatchObject({ mode: 'SECTIONS', factChecked: [1, 2, 3, 4, 5], unchecked: [] });
+    expect(v3.meta.unchecked).toEqual([]);
+    expect(v3.row.qualityPassed).toBe(true);
+    expect(QualityReport.parse(v3.row.qualityReport).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', metric: 0 });
+    const content = ScriptContent.parse(v3.row.content);
+    expect(content.provenance).toMatchObject({ origin: 'SECTIONS', baseVersion: 2, sections: [4] });
+    expect(content.reviewChanges?.map((c) => [c.ref, c.status])).toEqual([['1.2', 'ACCEPTED']]);
+    expect(v3.draft.sections[0]!.blocks[1]!.text).toBe(hedged);
+    // The checker was asked for the whole frame (no "check only"), and the writer for section 4 alone.
+    const prompts = s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain('# The frame script\n## 1. COLD_OPEN');
+    expect(prompts[2]).not.toContain('check only');
+    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[2]).toContain('# Rewrite section 4 (T2) and return only that part');
+
+    await new ProjectService({ db, scriptRecheck: recheckForApproval }).recordApproval(frame.frameProjectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'director');
+    expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_APPROVED');
+  });
+
+  it('fact-checks a version alone: every part, no writer, the words copied unless the checker corrects them', async () => {
+    const frame = await seedEpisodeFrame(db);
+    const fixtures = frameMockFixtures(frame.stories);
+    const clean = fixtures[FRAME_TASKS.factCheck];
+    delete fixtures[FRAME_TASKS.factCheck];
+    const s = setup(fixtures);
+    expect((await runJob(s, frame)).status).toBe('SUCCEEDED');
+    fixtures[FRAME_TASKS.factCheck] = clean;
+    const before = s.ai.requests.length;
+
+    const job = await runJob(s, frame, { revise: { baseVersion: 1, factCheck: true }, actor: 'director' });
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(s.ai.requests.slice(before).map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.factCheck]);
+    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck).at(-1)).not.toContain('check only');
+    expect(await snapshot(frame.frameProjectId, 2)).toEqual(await snapshot(frame.frameProjectId, 1));
+
+    const v2 = (await loadFrameVersion(db, frame.frameProjectId, 2))!;
+    expect(v2.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, stats: { mode: 'FACT_CHECK', factChecked: [1, 2, 3, 4, 5], unchecked: [], repaired: false } });
+    expect(ScriptContent.parse(v2.row.content).provenance).toMatchObject({ origin: 'FACT_CHECK', baseVersion: 1, sections: [], requestedBy: 'director' });
+    expect(v2.meta.unchecked).toEqual([]);
+    expect(framePrechecks(v2.meta, sectionsOf(v2))).toEqual([]);
   });
 
   it("takes a story's payoff from its script's estimate when it has no narration, and aims low when the stories run long", async () => {

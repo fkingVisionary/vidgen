@@ -132,7 +132,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'UNCHECKED'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -169,6 +169,8 @@ export interface FrameRules {
 }
 
 const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
+/** Why facts no fact check has covered stop approval (the stories' wording, quality.ts). */
+const AWAITS_FACT_CHECK = 'approval waits until a fact check of this version answers (run a fact check, or make a new version)';
 const refOf = (s: FrameCheckSection, b: FrameCheckBlock, i: number) => b.key ?? `${s.seq}.${i + 1}`;
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string): FrameFinding => ({ kind, severity, section: s?.seq ?? null, part: s?.key ?? null, ref, detail });
@@ -295,8 +297,9 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
 
 /**
  * The SCRIPT gate's code pre-checks for a frame script (§7.4), run on a saved version: a word budget missed by more
- * than 15%, an unresolved claim key, a payoff in the cold open, a FRAMING block with a figure. Each is a problem with
- * the section it concerns, so a send-back names the section to rewrite; none needs a model call.
+ * than 15%, an unresolved claim key, a payoff in the cold open, a FRAMING block with a figure, and a part no fact
+ * check has covered (fail closed: the version's `unchecked`). Each is a problem with the section it concerns, so a
+ * send-back names the section to rewrite; none needs a model call.
  */
 export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly FrameCheckSection[]): FrameFinding[] {
   const rules = rulesFromMeta(meta);
@@ -306,6 +309,10 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
     const words = checkWordBudget(s, part.words);
     if (words?.severity === 'PROBLEM') out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff), ...checkFramingFigures(s));
+  }
+  for (const seq of meta.unchecked ?? []) {
+    const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
+    out.push(finding('UNCHECKED', 'PROBLEM', s, null, `${where(s)}: no fact check that answered has covered it: ${AWAITS_FACT_CHECK}`));
   }
   return out;
 }
@@ -869,7 +876,7 @@ function tryChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<stri
   const text = clean(e.text) || b.text;
   const infoClass = (e.infoClass ?? b.infoClass) as FrameBlockClass;
   const claimKeys = e.claimKeys ? [...new Set(e.claimKeys.map((k) => k.trim()).filter(Boolean))] : b.claimKeys;
-  if (text === b.text && infoClass === b.infoClass && claimKeys.length === b.claimKeys.length && claimKeys.every((k, j) => k === b.claimKeys[j])) return { skip: 'It changes nothing', original: b.text, proposed: text };
+  if (text === b.text && infoClass === b.infoClass && sameKeys(claimKeys, b.claimKeys)) return { skip: 'It changes nothing', original: b.text, proposed: text };
   const delivery = { ...b.delivery, emphasis: b.delivery.emphasis.filter((x) => text.includes(x.text)) };
   const next: DraftBlock = { ...b, text, generatedText: text, infoClass, claimKeys, delivery, wordCount: spokenWordCount(text), estimatedDurationSec: blockDurationSec(text, delivery) };
   uids.set(next, uid);
@@ -891,30 +898,33 @@ export interface EpisodeScriptConfig {
 export const DEFAULT_EPISODE_SCRIPT_CONFIG: EpisodeScriptConfig = {
   maxCostUsd: DEFAULT_SCRIPT_CONFIG.maxCostUsd,
   effort: { write: 'high', repair: 'high', factCheck: 'high' },
-  maxTokens: { write: 16_000, repair: 16_000, factCheck: 16_000 },
+  // The writer returns a few short parts (§7.2: 16k); the fact checker gets the stories' budget, so a long frame's
+  // check is not cut off (a truncated answer leaves the parts unchecked).
+  maxTokens: { write: 16_000, repair: 16_000, factCheck: DEFAULT_SCRIPT_CONFIG.maxTokens.factCheck },
   models: {},
 };
 
-/** The script stage's settings as the episode writer reads them (its cost ceiling and per-step model overrides). */
+/** The script stage's settings as the episode writer reads them (its cost ceiling, the fact checker's token budget and per-step model overrides). */
 export function episodeConfigOf(cfg: ScriptConfig): EpisodeScriptConfig {
   const models: Partial<Record<EpisodeScriptStep, string>> = {};
   if (cfg.models.write) models.write = models.repair = cfg.models.write;
   if (cfg.models.factCheck) models.factCheck = cfg.models.factCheck;
-  return { ...DEFAULT_EPISODE_SCRIPT_CONFIG, maxCostUsd: cfg.maxCostUsd, models };
+  return { ...DEFAULT_EPISODE_SCRIPT_CONFIG, maxCostUsd: cfg.maxCostUsd, maxTokens: { ...DEFAULT_EPISODE_SCRIPT_CONFIG.maxTokens, factCheck: cfg.maxTokens.factCheck }, models };
 }
 
 /**
  * A frame project's SCRIPT job input as the episode writer takes it: the frame, the notes, and a revision of numbered
- * sections. The brief of a revision travels in the job's `notes` (as a film's does) and becomes `revise.brief`.
+ * sections or a fact check alone. The brief of a revision travels in the job's `notes` (as a film's does) and becomes
+ * `revise.brief`.
  */
 export function episodeJobInput(raw: unknown): EpisodeScriptJobInput {
   const input = ScriptJobInput.parse(raw ?? {});
   if (!input.episodeFrame) throw new NonRetryableError('A frame project\'s script is written for one of its episode\'s running orders, and this SCRIPT job names none (input.episodeFrame): write it with generateFrameScript, or revise a frame script version');
-  if (input.revise?.refine || input.revise?.narration || input.revise?.factCheck) throw new NonRetryableError('A frame script is revised by section (or whole), with its fact check: a refinement, a narration pass or a fact check alone is not made for it');
+  if (input.revise?.refine || input.revise?.narration) throw new NonRetryableError('A frame script is revised by section (or whole), with its fact check, or fact-checked alone: a refinement or a narration pass is not made for it');
   return {
     episodeFrame: input.episodeFrame,
     ...(input.notes ? { notes: input.notes } : {}),
-    ...(input.revise ? { revise: { baseVersion: input.revise.baseVersion, sections: input.revise.sections, brief: input.notes ?? '' } } : {}),
+    ...(input.revise ? { revise: { baseVersion: input.revise.baseVersion, sections: input.revise.sections, brief: input.notes ?? '', ...(input.revise.factCheck ? { factCheck: true } : {}) } } : {}),
   };
 }
 
@@ -922,6 +932,32 @@ export function episodeJobInput(raw: unknown): EpisodeScriptJobInput {
 export function refuseFrameInput(raw: unknown): void {
   const frame = raw !== null && typeof raw === 'object' ? (raw as { episodeFrame?: unknown }).episodeFrame : undefined;
   if (frame !== undefined && frame !== null) throw new NonRetryableError('This SCRIPT job names an episode\'s running order (input.episodeFrame), but the project is not an episode\'s frame project: only a frame project\'s script is written for a running order');
+}
+
+/** What a run makes: a first draft, a rewrite of named sections, a whole rewrite, or a fact check alone of a version as it stands. */
+type FrameMode = 'DRAFT' | 'SECTIONS' | 'REVISION' | 'FACT_CHECK';
+
+/** The same claim keys, in any order. */
+function sameKeys(a: readonly string[], b: readonly string[]): boolean {
+  const x = new Set(a);
+  const y = new Set(b);
+  return x.size === y.size && [...x].every((k) => y.has(k));
+}
+
+/**
+ * A part copied from the base (not written in this run) whose words the fact check corrected: its section's approval
+ * does not carry to the new version (the words approved changed); a rejection does (it still waits to be dealt with).
+ */
+function reviewCorrected(draft: ScriptDraft, base: ScriptDraft, write: ReadonlySet<number>): ScriptDraft {
+  const same = (a: readonly DraftBlock[], b: readonly DraftBlock[]) => a.length === b.length && a.every((x, i) => x.text === b[i]!.text && x.infoClass === b[i]!.infoClass && sameKeys(x.claimKeys, b[i]!.claimKeys));
+  return {
+    ...draft,
+    sections: draft.sections.map((s) => {
+      const was = base.sections.find((x) => x.sequence === s.sequence);
+      if (write.has(s.sequence) || s.reviewStatus !== 'APPROVED' || !was || same(s.blocks, was.blocks)) return s;
+      return { ...s, reviewStatus: 'PENDING', reviewedBy: null, reviewedAt: null };
+    }),
+  };
 }
 
 const Unavailable = z.object({ unavailable: z.string() });
@@ -966,18 +1002,27 @@ class FrameRun {
       if (!same) throw new NonRetryableError(`Script v${base.row.version}'s parts (${base.meta.parts.map((p) => p.key).join(', ')}) are not the running order's (${c.parts.map((p) => p.key).join(', ')})`);
     }
     const all = c.parts.map((p) => p.seq);
+    const factCheckOnly = input.revise?.factCheck === true;
     const named = input.revise?.sections ?? [];
+    if (factCheckOnly && named.length) throw new NonRetryableError('A fact check of a frame script covers every part of the version as it stands: it names no sections');
     const unknown = named.filter((n) => !all.includes(n));
     if (unknown.length) throw new NonRetryableError(`Section${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} ${unknown.length > 1 ? 'are' : 'is'} not part of the frame (sections 1–${all.length})`);
-    const write = new Set(named.length ? named : all);
-    const mode = !base ? 'DRAFT' : named.length ? 'SECTIONS' : 'REVISION';
+    const mode: FrameMode = !base ? 'DRAFT' : factCheckOnly ? 'FACT_CHECK' : named.length ? 'SECTIONS' : 'REVISION';
+    // The parts the writer writes (none for a fact check alone), and the parts the fact check covers: those written
+    // in this run and those no fact check that answered has covered yet (the base's unchecked parts), or, alone, every
+    // part. It may correct the parts it covers; every other part is copied unchanged.
+    const write = new Set(mode === 'FACT_CHECK' ? [] : named.length ? named : all);
+    const baseUnchecked = new Set(base?.meta.unchecked ?? []);
+    const covered = new Set(mode === 'FACT_CHECK' ? all : all.filter((n) => write.has(n) || baseUnchecked.has(n)));
     const brief = clean(input.revise?.brief ?? input.notes) || null;
 
     await ctx.progress(
-      base
-        ? `Rewriting section${write.size > 1 ? 's' : ''} ${[...write].join(', ')} of frame script v${base.row.version} (the other parts copied unchanged)${brief ? `: "${clip(brief, 140)}"` : ''}`
-        : `Writing the episode's frame script for running order v${ref.orderVersion}: ${c.parts.length} parts around ${c.stories.length} stories (${fmtClock(c.storiesSec)}${c.tight ? '; the stories ran long: the low end of every budget' : ''})`,
-      { mode, sections: [...write], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
+      mode === 'FACT_CHECK'
+        ? `Fact-checking frame script v${base!.row.version} as it stands: all ${all.length} parts, no writer`
+        : base
+          ? `Rewriting section${write.size > 1 ? 's' : ''} ${[...write].join(', ')} of frame script v${base.row.version} (the other parts copied unchanged)${brief ? `: "${clip(brief, 140)}"` : ''}`
+          : `Writing the episode's frame script for running order v${ref.orderVersion}: ${c.parts.length} parts around ${c.stories.length} stories (${fmtClock(c.storiesSec)}${c.tight ? '; the stories ran long: the low end of every budget' : ''})`,
+      { mode, sections: [...write], factCheck: [...covered], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
     );
 
     const rules: FrameRules = {
@@ -994,42 +1039,55 @@ class FrameRun {
       pronunciations: [],
     });
 
-    // 1. The writer.
-    await this.ceiling.check();
-    const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
-    let draft = assemble(sectionsFromOutput(written, c.parts, write));
-    const order = c.parts.map((p) => p.key);
-    const asked = c.parts.filter((p) => write.has(p.seq));
-    let problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
+    let draft: ScriptDraft;
     let repaired = false;
-
-    // 2. At most one repair, listing the problems.
-    if (problems.length) {
-      await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
+    if (mode === 'FACT_CHECK') {
+      // 1–2. No writer and no repair: the version as it stands.
+      await this.steps.skip('write');
+      await this.steps.skip('repair');
+      draft = assemble([]);
+    } else {
+      // 1. The writer.
       await this.ceiling.check();
-      const listed = problems;
-      const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, draft, listed, brief)));
-      if ('parts' in repair) {
-        const next = assemble(sectionsFromOutput(repair, c.parts, write));
-        const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
-        if (nextProblems.length <= problems.length) {
-          draft = next;
-          problems = nextProblems;
-          repaired = true;
-        } else await ctx.progress(`The repair left more problems (${nextProblems.length}) than the draft (${problems.length}): the draft is kept`);
-      }
-    } else await this.steps.skip('repair');
+      const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
+      draft = assemble(sectionsFromOutput(written, c.parts, write));
+      const order = c.parts.map((p) => p.key);
+      const asked = c.parts.filter((p) => write.has(p.seq));
+      let problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
 
-    // 3. The fact checker, on the parts written in this run, against the union of the stories' evidence.
+      // 2. At most one repair, listing the problems.
+      if (problems.length) {
+        await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
+        await this.ceiling.check();
+        const listed = problems;
+        const before = draft;
+        const repair = await this.steps.step('repair', RepairStep, () => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, before, listed, brief)));
+        if ('parts' in repair) {
+          const next = assemble(sectionsFromOutput(repair, c.parts, write));
+          const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
+          if (nextProblems.length <= problems.length) {
+            draft = next;
+            problems = nextProblems;
+            repaired = true;
+          } else await ctx.progress(`The repair left more problems (${nextProblems.length}) than the draft (${problems.length}): the draft is kept`);
+        }
+      } else await this.steps.skip('repair');
+    }
+
+    // 3. The fact checker, on the parts this run covers, against the union of the stories' evidence.
     await this.ceiling.check();
-    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(draft, write))));
+    const checking = draft;
+    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(checking, covered))));
+    const answered = !('unavailable' in fact);
     let factCheck: ScriptContent['factCheck'] = null;
     let reviewChanges: ScriptReviewChange[] = [];
     let keyMap = new Map<string, string | null>();
     const notes: string[] = [];
-    if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}`);
+    // Fail closed: what the fact check was to cover and could not stays unchecked until a later version's check answers.
+    const unchecked = answered ? [] : all.filter((n) => write.has(n) || baseUnchecked.has(n));
+    if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}${unchecked.length ? ` (section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked)` : ''}`);
     else {
-      const outcome = applyFramePatch(draft, fact, write, findings);
+      const outcome = applyFramePatch(draft, fact, covered, findings);
       draft = outcome.draft;
       reviewChanges = outcome.changes;
       keyMap = outcome.keyMap;
@@ -1046,12 +1104,13 @@ class FrameRun {
       const summary = reviewSummary('Fact checker', outcome.changes);
       if (summary) notes.push(summary);
     }
+    if (base) draft = reviewCorrected(draft, base.draft, write);
     const carried = base
       ? carryFactIssues({
           base: { version: base.row.version, draft: base.draft, issues: factIssuesOf(base.content) },
           draft,
           keyMaps: [keyMap],
-          reviewed: 'unavailable' in fact ? new Set<number>() : write,
+          reviewed: answered ? covered : new Set<number>(),
           rewritten: write,
           found: factCheck?.issues ?? [],
         })
@@ -1060,7 +1119,7 @@ class FrameRun {
     // 4. The quality report and the version.
     const final = findings(draft);
     const missing = checkParts(draft.sections.filter((s) => s.blocks.length).map((s) => s.key), c.parts);
-    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, stories: c.stories });
+    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, unchecked, stories: c.stories });
     const blocks = allBlocks(draft);
     const words = blocks.reduce((n, b) => n + b.wordCount, 0);
     const durationSec = round1(blocks.reduce((n, b) => n + b.estimatedDurationSec, 0));
@@ -1069,6 +1128,7 @@ class FrameRun {
       orderVersion: c.episode.orderVersion,
       parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff })),
+      unchecked,
     };
     const content: ScriptContent = {
       engineVersion: 1,
@@ -1100,6 +1160,9 @@ class FrameRun {
     const claimIds = new Map([...c.union.claims.values()].map((x) => [x.key, x.id] as const));
     const targetDurationSec = Math.round(c.parts.reduce((n, p) => n + p.words.target / FRAME_WORDS_PER_SECOND, 0));
     const spend = await this.spent();
+    // What the version as saved still has in the parts this run wrote or fact-checked (the fact check's kept changes included).
+    const touched = new Set([...write, ...covered]);
+    const problemsLeft = [...missing, ...final].filter((f) => f.severity === 'PROBLEM' && (f.section === null || touched.has(f.section))).length;
     const saved = await ctx.db.$transaction((tx) =>
       saveVersion(tx, {
         projectId: ctx.project.id,
@@ -1114,10 +1177,12 @@ class FrameRun {
         report,
         stats: {
           mode,
-          // What the version as saved still has in the parts this run wrote (the fact check's kept changes included).
-          problemsLeft: inWritten([...missing, ...final]).length,
+          problemsLeft,
           frame: { episodeId: c.episode.id, orderVersion: c.episode.orderVersion, storiesSec: c.storiesSec, window: c.window, tight: c.tight },
           parts: draft.sections.map((s) => ({ seq: s.sequence, key: s.key, words: s.blocks.reduce((n, b) => n + b.wordCount, 0), budget: c.parts.find((p) => p.seq === s.sequence)!.words, written: s.written })),
+          // The parts a fact check that answered covered in this run, and those still waiting for one.
+          factChecked: answered ? [...covered] : [],
+          unchecked,
           words,
           durationSec,
           repaired,
@@ -1247,20 +1312,30 @@ const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKi
 ];
 
 /** The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured inputs. */
-export function frameReport(findings: readonly FrameFinding[], extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; stories: readonly Pick<FrameStory, 'key' | 'measured'>[] }): QualityReport {
+export function frameReport(
+  findings: readonly FrameFinding[],
+  extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; unchecked?: readonly number[]; stories: readonly Pick<FrameStory, 'key' | 'measured'>[] },
+): QualityReport {
   const checks: QualityCheck[] = CHECKS.map((c) => {
     const fs = findings.filter((f) => c.kinds.includes(f.kind));
     const problems = fs.filter((f) => f.severity === 'PROBLEM');
     const status = problems.length ? 'FAIL' : fs.length ? 'WARN' : 'PASS';
     return { id: c.id, label: c.label, status, detail: fs.length ? fs.map((f) => f.detail).join('; ') : 'None found', metric: fs.length, threshold: 0 };
   });
+  // Fail closed: a fact checker that did not answer, or parts no fact check that answered has covered, stop approval.
   const open = [...(extra.factCheck?.issues ?? []), ...extra.carried].filter(openCritical);
+  const unchecked = extra.unchecked ?? [];
+  const notChecked =
+    extra.unavailable !== null || unchecked.length
+      ? `Not fact-checked${extra.unavailable !== null ? ` (${extra.unavailable})` : ''}${unchecked.length ? `: section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked` : ''}: ${AWAITS_FACT_CHECK}`
+      : null;
+  const failing = [...open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`), ...(notChecked ? [notChecked] : [])];
   checks.push({
     id: 'episode.fact-check',
     label: 'Fact check',
-    status: open.length ? 'FAIL' : extra.unavailable ? 'WARN' : 'PASS',
-    detail: open.length ? open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`).join('; ') : extra.unavailable ? `Not run: ${extra.unavailable}` : (extra.factCheck?.verdict ?? 'No issues'),
-    metric: open.length,
+    status: failing.length ? 'FAIL' : 'PASS',
+    detail: failing.length ? failing.join('; ') : (extra.factCheck?.verdict ?? 'No issues'),
+    metric: open.length + unchecked.length,
     threshold: 0,
   });
   const estimated = extra.stories.filter((s) => !s.measured).map((s) => s.key);
