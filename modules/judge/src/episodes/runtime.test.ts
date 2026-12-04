@@ -41,6 +41,9 @@ function totalling(n: number, totalSec: number): RuntimeStory[] {
 
 const decided = (c: RuntimeCheck) => [c.action, c.target] as [RuntimeAction, string | null];
 
+/** A pilot's three stories: K1 and K2 of `each` seconds, K3 the longest. */
+const three = (each: number, longest: number): RuntimeStory[] => [each, each, longest].map((sec, i) => ({ key: `K${i + 1}`, sec, commissionScore: 8 }));
+
 describe('the window', () => {
   it('comes from settings.runtimeMinutes, as the pitch fixed it', () => {
     expect(runtimeWindowSec(FULL)).toEqual({ minSec: 1500, maxSec: 2160 });
@@ -59,6 +62,25 @@ describe('the window', () => {
     expect(storyLimit(ctx(FULL, 6))).toBe(6);
     expect(storyLimit(ctx(SIX, 6))).toBe(6);
     expect(() => storyLimit(ctx({ ...FULL, format: { ...FORMAT, stories: null } }, 5))).toThrow(/only an anthology/);
+  });
+  it.each([
+    [undefined, 'undefined'],
+    [null, 'null'],
+    [Number.NaN, 'NaN'],
+    [Number.POSITIVE_INFINITY, 'Infinity'],
+    [0, '0'],
+    [-1, '-1'],
+    [5.5, '5.5'],
+    ['5', '"5"'],
+    [[5], '[5]'],
+  ])('refuses a pitched count that is not a positive integer, and names it: %o', (value, shown) => {
+    // The count is read from event JSON: a missing value or "5" must not pass as a number.
+    const bad = ctx(FULL, value as never);
+    const message = `pitchedStories is the number of stories the episode was pitched for, a positive integer, not ${shown}`;
+    for (const call of [() => storyLimit(bad), () => estimateAction(bad, totalling(5, 1800)), () => measuredAction(bad, totalling(5, 1800)), () => measuredAction(bad, totalling(5, 1400)), () => measuredAction(bad, totalling(6, 2200))]) {
+      expect(call).toThrow(RangeError);
+      expect(call).toThrow(message);
+    }
   });
 });
 
@@ -198,7 +220,69 @@ describe('measuredAction (§5.6)', () => {
   it('stays in the window with the adjustments used up', () => {
     expect(measuredAction(ctx(FULL, 5, { adjustmentsUsed: 2 }), totalling(5, 1800)).action).toBe('IN_WINDOW');
   });
+});
 
+describe('a tighten that cannot be made', () => {
+  it('escalates, and makes no adjustment, when the longest story cannot lose the excess above the story minimum', () => {
+    // A pilot of 600, 600 and 601 s: 1963.5 s against a max of 1290. No cut of one story brings it in.
+    const stories = three(600, 601);
+    for (const action of [measuredAction, estimateAction]) {
+      const c = action(ctx(PILOT, 3), stories);
+      expect([c.totalSec, c.window.maxSec]).toEqual([1963.5, 1290]);
+      expect(decided(c)).toEqual(['ESCALATE', null]);
+      expect(isRuntimeAdjustment(c.action)).toBe(false);
+      // Recorded, it uses none of the two adjustments, and the same check after an adjustment is the same.
+      expect(runtimeAdjustmentsUsed([{ key: 'runtime:MEASURED:v1:a', action: c.action }])).toBe(0);
+      expect(decided(action(ctx(PILOT, 3, { adjustmentsUsed: 1 }), stories))).toEqual(['ESCALATE', null]);
+    }
+    expect(decided(measuredAction(ctx(FULL, 5), [1, 2, 3, 4, 5].map((i) => ({ key: `K${i}`, sec: 480, commissionScore: 9 - i }))))).toEqual(['ESCALATE', null]);
+  });
+
+  it('still drops the weakest of an episode with one story more than pitched, however long its stories', () => {
+    const four = [...three(600, 601), { key: 'K4', sec: 600, commissionScore: 7 }];
+    expect(decided(measuredAction(ctx(PILOT, 3), four))).toEqual(['DROP', 'K4']);
+    expect(decided(estimateAction(ctx(PILOT, 3), four))).toEqual(['DROP', 'K4']);
+  });
+
+  it.each([
+    // [stage, K1 and K2, K3, the length K3 would be cut to (s), action]: the pilot's max is 1290 s, the minimum 240 s.
+    ['ESTIMATE', 443.5, 500, 240.5, 'TIGHTEN'],
+    ['ESTIMATE', 443.75, 500, 240, 'TIGHTEN'],
+    ['ESTIMATE', 443.76, 500, 239.98, 'ESCALATE'],
+    ['ESTIMATE', 444, 500, 239.5, 'ESCALATE'],
+    ['MEASURED', 443.35, 500, 240, 'TIGHTEN'],
+    ['MEASURED', 443.36, 500, 239.98, 'ESCALATE'],
+    ['ESTIMATE', 563.75, 564, 0, 'ESCALATE'],
+  ] as const)('tightens down to the story minimum and no further: %s, 2 × %f s and %f s, a cut to %f s → %s', (stage, each, longest, cutTo, action) => {
+    const c = (stage === 'ESTIMATE' ? estimateAction : measuredAction)(ctx(PILOT, 3), three(each, longest));
+    expect(c.totalSec - c.window.maxSec).toBeCloseTo(longest - (stage === 'MEASURED' ? 0.8 : 0) - cutTo, 6);
+    expect(decided(c)).toEqual([action, action === 'TIGHTEN' ? 'K3' : null]);
+    if (action === 'TIGHTEN') expect(tightenToSec(c, FORMAT)).toEqual({ sec: Math.floor(cutTo), floorSec: 240, floorHit: false });
+  });
+
+  it('never says TIGHTEN for a cut tightenToSec would refuse', () => {
+    let [tightened, escalated] = [0, 0];
+    for (const stage of ['ESTIMATE', 'MEASURED'] as const) {
+      for (let eachMs = 400_000; eachMs <= 460_000; eachMs += 130) {
+        for (const longestMs of [500_100, 500_700, 612_345]) {
+          const c = (stage === 'ESTIMATE' ? estimateAction : measuredAction)(ctx(PILOT, 3), three(eachMs / 1000, longestMs / 1000));
+          if (c.action === 'IN_WINDOW') continue;
+          // The cut in whole milliseconds: the longest story's script (its share less the fades) less the excess.
+          const cutMs = longestMs - (stage === 'MEASURED' ? 800 : 0) - (2 * eachMs + longestMs + 162_500 - 1_290_000);
+          if (cutMs >= 240_000) {
+            expect(decided(c)).toEqual(['TIGHTEN', 'K3']);
+            expect(tightenToSec(c, FORMAT)).toEqual({ sec: Math.floor(cutMs / 1000), floorSec: 240, floorHit: false });
+            tightened++;
+          } else {
+            expect(decided(c)).toEqual(['ESCALATE', null]);
+            escalated++;
+          }
+        }
+      }
+    }
+    expect(tightened).toBeGreaterThan(500);
+    expect(escalated).toBeGreaterThan(500);
+  });
 });
 
 describe('the runtime adjustments (EPISODE_LOOPS.runtimeAdjustments)', () => {
@@ -321,6 +405,17 @@ describe('tightenToSec', () => {
     expect([long.action, long.totalSec]).toEqual(['TIGHTEN', 2196.5]);
     expect(tightenToSec(long, FORMAT)).toEqual({ sec: 393, floorSec: 240, floorHit: false });
   });
+  it('computes in whole milliseconds: a cut to exactly the minimum is the minimum, not a second less', () => {
+    // 443.35 + 443.35 + 500 + 162.5 = 1549.2 s, 259.2 s over the pilot's 1290: 500 less 0.8 s of fades less 259.2 is
+    // exactly 240 s, which floating-point seconds make 239.99999999999997.
+    const c = measuredAction(ctx(PILOT, 3), three(443.35, 500));
+    expect([c.action, c.target, c.totalSec]).toEqual(['TIGHTEN', 'K3', 1549.2]);
+    expect(tightenToSec(c, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: false });
+    // Above the minimum too: 500.7 − (1293.9 − 1290) is 496.8 s, so 496 and not 495.
+    const above = estimateAction(ctx(PILOT, 3), three(315.35, 500.7));
+    expect(above.totalSec).toBe(1293.9);
+    expect(tightenToSec(above, FORMAT)).toEqual({ sec: 496, floorSec: 240, floorHit: false });
+  });
   it('never asks for less than the format’s story minimum, and says when the cut needed is below it', () => {
     // Five stories of one measured length: K5, the lowest score, is the one to tighten.
     const each = (sec: number) => measuredAction(ctx(FULL, 5), [1, 2, 3, 4, 5].map((i) => ({ key: `K${i}`, sec, commissionScore: 9 - i })));
@@ -328,18 +423,23 @@ describe('tightenToSec', () => {
     const enough = each(434.1);
     expect([enough.action, enough.target, enough.totalSec]).toEqual(['TIGHTEN', 'K5', 2353]);
     expect(tightenToSec(enough, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: false });
-    // 194 s over: the cut needed is to 239 s, below the minimum.
+    // 194 s over: the cut needed is to 239 s, below the minimum. The check itself no longer says TIGHTEN.
     const tooMuch = each(434.3);
-    expect(tooMuch.totalSec).toBe(2354);
-    expect(tightenToSec(tooMuch, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: true });
+    expect([tooMuch.action, tooMuch.target, tooMuch.totalSec]).toEqual(['ESCALATE', null, 2354]);
+    expect(() => tightenToSec(tooMuch, FORMAT)).toThrow('Only a TIGHTEN check names a story to cut, not ESCALATE');
+    // A check that says TIGHTEN all the same (recorded under another rule, or built by hand) is answered with the floor.
+    const recorded = RuntimeCheck.parse({ ...tooMuch, action: 'TIGHTEN', target: 'K5' });
+    expect(tightenToSec(recorded, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: true });
     // Narration far too long: the excess is more than the whole story.
-    const far = each(570.8);
-    expect(far.action).toBe('TIGHTEN');
+    const far = RuntimeCheck.parse({ ...each(570.8), action: 'TIGHTEN', target: 'K5' });
     expect(tightenToSec(far, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: true });
     // The minimum is the format's own: stories of 4.5 minutes at least are never cut below 270 s.
     const longer = { ...FORMAT, stories: { ...FORMAT.stories!, minutesEach: { min: 4.5, max: 7 } } };
     expect(tightenToSec(enough, longer)).toEqual({ sec: 270, floorSec: 270, floorHit: true });
     expect(tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 2200.5)), longer)).toEqual({ sec: 405, floorSec: 270, floorHit: false });
+    // And the check computed under that format escalates where the seeded one tightens.
+    expect(decided(each(434.1))).toEqual(['TIGHTEN', 'K5']);
+    expect(decided(measuredAction(ctx({ ...FULL, format: longer }, 5), [1, 2, 3, 4, 5].map((i) => ({ key: `K${i}`, sec: 434.1, commissionScore: 9 - i }))))).toEqual(['ESCALATE', null]);
   });
   it('refuses a check that tightens nothing, and a format that tells one story', () => {
     expect(() => tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 1800)), FORMAT)).toThrow(/Only a TIGHTEN/);

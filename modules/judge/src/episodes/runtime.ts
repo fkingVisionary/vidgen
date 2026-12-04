@@ -22,6 +22,12 @@ import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts
  * (TIGHTEN). Commissioning a standby is not one (it prepares for a promotion, which must still be possible), nor is
  * an escalation, nor a check in the window. With the adjustments used up, a check that would make one escalates.
  *
+ * A check never says TIGHTEN when the story cannot be tightened: when the longest story cannot lose the excess
+ * without going under the format's story minimum (tightenToSec's floor), no story can, and the check is ESCALATE.
+ * Tightening is the rule of an episode at its pitched count or fewer, and the rules drop a story only from an
+ * episode that tells more than it was pitched for, so there is no drop to fall back on: telling fewer stories than
+ * the owner approved is the owner's call. The escalation is not a runtime adjustment.
+ *
  * Ties, so equal inputs give one answer whatever order the stories come in:
  *   - the weakest story is the lowest commission score, then the longest, then the later candidate key (K10 after K2);
  *   - the longest story is the largest sec, then the lower commission score, then the later candidate key.
@@ -47,7 +53,9 @@ export interface RuntimeContext {
    * The number of stories the episode was pitched for (§5.7's n): the tables' "5 stories" column. Read it from the
    * EPISODE_CREATED event on the frame project (its data.storiesTarget), which never changes. Never pass the column
    * episodes.stories_target: that is the stories the episode tells now, and the Director raises it when it adds a
-   * story, which would turn the "6 stories" column back into the "5 stories" one.
+   * story, which would turn the "6 stories" column back into the "5 stories" one. It comes from event JSON, so it
+   * is checked: anything but a positive integer (a missing value, "3" as a string, 5.5) is a RangeError that names
+   * the value, from storyLimit, estimateAction and measuredAction.
    */
   pitchedStories: number;
   /** The order version the stories are in. */
@@ -82,7 +90,7 @@ export function standbyBandSec(settings: Pick<EpisodeSettings, 'runtimeMinutes'>
 export function storyLimit(ctx: Pick<RuntimeContext, 'settings' | 'pitchedStories'>): number {
   const max = ctx.settings.format.stories?.max;
   if (max === undefined) throw new Error(`The ${ctx.settings.format.key} format tells one story: only an anthology has a runtime check`);
-  return Math.min(ctx.pitchedStories + 1, max);
+  return Math.min(pitched(ctx) + 1, max);
 }
 
 /**
@@ -137,15 +145,17 @@ export function longestStory<S extends RuntimeStory>(stories: readonly S[]): S {
  * | below min                   | ADD_STORY (PROMOTE_STANDBY when one is held)   | ESCALATE              |
  * | min to min + 25% (inclusive)| STANDBY (IN_WINDOW when one is already held)   | IN_WINDOW             |
  * | above that, up to max       | IN_WINDOW                                      | IN_WINDOW             |
- * | above max                   | TIGHTEN the longest                            | DROP the weakest      |
+ * | above max                   | TIGHTEN the longest (ESCALATE when it cannot)  | DROP the weakest      |
  *
- * An episode pitched with the format's stories.max is at its story limit from the start: it has no "one story
+ * TIGHTEN is given only when the longest story can lose the excess and stay at or above the format's story minimum
+ * (tightenToSec, `floorHit` false); otherwise the check is ESCALATE, which is no adjustment. An episode pitched with the format's stories.max is at its story limit from the start: it has no "one story
  * more" column, below min is ESCALATE, and in the band it is IN_WINDOW, because a standby could never be promoted.
  * With the runtime adjustments used up, an adjustment (ADD_STORY, PROMOTE_STANDBY, TIGHTEN, DROP) is ESCALATE, and no
  * standby is commissioned, for the same reason: the band is IN_WINDOW. A standby is commissioned while one adjustment
  * is left, and commissioning it uses none. ADD_STORY and STANDBY name no story (the commissioning picks it).
  */
 export function estimateAction(ctx: RuntimeContext, stories: readonly RuntimeStory[]): RuntimeCheck {
+  pitched(ctx);
   const t = totals(ctx, stories);
   let action: RuntimeAction;
   let target: string | null = null;
@@ -154,7 +164,7 @@ export function estimateAction(ctx: RuntimeContext, stories: readonly RuntimeSto
     const promotable = stories.length < storyLimit(ctx) && ctx.adjustmentsUsed < EPISODE_LOOPS.runtimeAdjustments;
     action = promotable && !ctx.standby ? 'STANDBY' : 'IN_WINDOW';
   } else if (t.totalMs <= t.maxMs) action = 'IN_WINDOW';
-  else [action, target] = long(ctx, stories);
+  else [action, target] = long('ESTIMATE', ctx, stories, t);
   return check('ESTIMATE', ctx, stories, t, bounded(ctx, action, target));
 }
 
@@ -169,17 +179,19 @@ export function estimateAction(ctx: RuntimeContext, stories: readonly RuntimeSto
  * | below min at the story limit          | ESCALATE                                 |
  * | above max with one story more         | DROP the weakest                         |
  * | above max with the pitched count      | TIGHTEN the longest                      |
+ * | the same, and the longest cannot lose the excess above the story minimum | ESCALATE |
  *
  * The story limit is one story more than pitched, and never more than the format's stories.max (§5.6's "fewer than
  * stories.max stories" with §5.7's "adds one story"; for a five-story Say What? episode the two are the same, six).
  * With the runtime adjustments used up, every action but IN_WINDOW is ESCALATE.
  */
 export function measuredAction(ctx: RuntimeContext, stories: readonly RuntimeStory[]): RuntimeCheck {
+  pitched(ctx);
   const t = totals(ctx, stories);
   let action: RuntimeAction = 'IN_WINDOW';
   let target: string | null = null;
   if (t.totalMs < t.minMs) [action, target] = short(ctx, stories);
-  else if (t.totalMs > t.maxMs) [action, target] = long(ctx, stories);
+  else if (t.totalMs > t.maxMs) [action, target] = long('MEASURED', ctx, stories, t);
   return check('MEASURED', ctx, stories, t, bounded(ctx, action, target));
 }
 
@@ -202,7 +214,9 @@ export interface TightenTarget {
   floorSec: number;
   /**
    * True when the cut the window needs is below the story minimum: `sec` is the minimum, and a story cut to it
-   * leaves the episode above its window. The Director then drops a story or escalates instead of tightening.
+   * leaves the episode above its window. estimateAction and measuredAction never give TIGHTEN then (they escalate),
+   * so this is false for a check they computed with the same format; it can be true for a check computed under
+   * another story minimum, which the Director must not act on.
    */
   floorHit: boolean;
 }
@@ -210,20 +224,17 @@ export interface TightenTarget {
 /**
  * The length to cut a TIGHTEN check's story to, for reviseScript's "cut to N s": its share less the excess over the
  * window's max, in whole seconds rounded down. A measured share includes the member variant's fades, which the
- * script does not; they are taken off. It never asks for less than the format's story minimum (240 s for Say What?):
- * a story below it would be rejected for its runtime. When the excess is more than the story can lose, the answer is
- * the minimum with `floorHit` true.
+ * script does not; they are taken off. The arithmetic is in whole milliseconds, as the check's own totals are, so a
+ * need of exactly 240.000 s is 240 s. It never asks for less than the format's story minimum (minutesEach.min × 60:
+ * 240 s for Say What?), the shortest story the format describes. (A story is rejected for its runtime only below
+ * 0.9 × that, 216 s, §3.6; the cut keeps clear of it.) When the excess is more than the story can lose, the answer
+ * is the minimum with `floorHit` true.
  */
 export function tightenToSec(check: RuntimeCheck, format: Pick<ChannelFormat, 'key' | 'stories'>): TightenTarget {
   if (check.action !== 'TIGHTEN' || !check.target) throw new Error(`Only a TIGHTEN check names a story to cut, not ${check.action}`);
   const story = check.stories.find((s) => s.key === check.target);
   if (!story) throw new Error(`The check does not list ${check.target}`);
-  if (!format.stories) throw new Error(`The ${format.key} format tells one story: only an anthology has a runtime check`);
-  const floorSec = format.stories.minutesEach.min * 60;
-  const fades = check.stage === 'ESTIMATE' ? 0 : (2 * TRANSITION_MS) / 1000;
-  const wanted = Math.floor(story.sec - fades - (check.totalSec - check.window.maxSec));
-  const floorHit = wanted < floorSec;
-  return { sec: floorHit ? Math.ceil(floorSec) : wanted, floorSec, floorHit };
+  return tightenTarget(check.stage, ms(story.sec), ms(check.totalSec), ms(check.window.maxSec), format);
 }
 
 /**
@@ -272,9 +283,34 @@ function short(ctx: RuntimeContext, stories: readonly RuntimeStory[]): [RuntimeA
   return ctx.standby ? ['PROMOTE_STANDBY', ctx.standby] : ['ADD_STORY', null];
 }
 
-/** Above the window: drop the weakest of more stories than were pitched; tighten the longest otherwise. */
-function long(ctx: RuntimeContext, stories: readonly RuntimeStory[]): [RuntimeAction, string | null] {
-  return stories.length > ctx.pitchedStories ? ['DROP', weakestStory(stories).key] : ['TIGHTEN', longestStory(stories).key];
+/**
+ * Above the window: drop the weakest of more stories than were pitched; tighten the longest otherwise. When the
+ * longest cannot lose the excess above the story minimum, no story can: the rules allow no drop at the pitched
+ * count, so the check escalates.
+ */
+function long(stage: RuntimeCheckStage, ctx: RuntimeContext, stories: readonly RuntimeStory[], t: Totals): [RuntimeAction, string | null] {
+  if (stories.length > ctx.pitchedStories) return ['DROP', weakestStory(stories).key];
+  const longest = longestStory(stories);
+  return tightenTarget(stage, ms(longest.sec), t.totalMs, t.maxMs, ctx.settings.format).floorHit ? ['ESCALATE', null] : ['TIGHTEN', longest.key];
+}
+
+/** tightenToSec in whole milliseconds: the story's script length (its share less the fades) less the excess over max. */
+function tightenTarget(stage: RuntimeCheckStage, storyMs: number, totalMs: number, maxMs: number, format: Pick<ChannelFormat, 'key' | 'stories'>): TightenTarget {
+  if (!format.stories) throw new Error(`The ${format.key} format tells one story: only an anthology has a runtime check`);
+  const floorMs = ms(format.stories.minutesEach.min * 60);
+  const fadesMs = stage === 'ESTIMATE' ? 0 : 2 * TRANSITION_MS;
+  const wanted = Math.floor((storyMs - fadesMs - (totalMs - maxMs)) / 1000);
+  const floorHit = wanted * 1000 < floorMs;
+  return { sec: floorHit ? Math.ceil(floorMs / 1000) : wanted, floorSec: floorMs / 1000, floorHit };
+}
+
+/** RuntimeContext.pitchedStories, checked: it is read from event JSON. */
+function pitched(ctx: Pick<RuntimeContext, 'pitchedStories'>): number {
+  const n: unknown = ctx.pitchedStories;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) {
+    throw new RangeError(`pitchedStories is the number of stories the episode was pitched for, a positive integer, not ${typeof n === 'string' || (typeof n === 'object' && n !== null) ? JSON.stringify(n) : String(n)}`);
+  }
+  return n;
 }
 
 /** EPISODE_LOOPS.runtimeAdjustments: with the adjustments used up, a check that would make one escalates instead. */

@@ -1127,15 +1127,17 @@ The EPISODE gate runs when every slot story is `SCRIPT_APPROVED`. At that point 
 | below `min` | `storiesTarget = 6` and back to `COMMISSIONING` for one slot, if the episode can commit a story cap (§11.2). Never pad. | escalate (the theme's stories are too short) |
 | `min` to `min + 0.25 × window` (25–27.75 min) | commission one **STANDBY** candidate, if the budget commits it. It runs to `SCRIPT_APPROVED` and holds there. The order is judged on the five stories. | in window |
 | inside the window above that | in window | in window |
-| above `max` | the longest story's SCRIPT is sent back to tighten (`reviseScript` with "cut to N s") | drop the weakest by `commission_score` (→ RESERVE) |
+| above `max` | the longest story's SCRIPT is sent back to tighten (`reviseScript` with "cut to N s"); escalate when it cannot be cut that far (below) | drop the weakest by `commission_score` (→ RESERVE) |
 
-The two columns are the number of stories the episode was **pitched** for (five; three for a pilot, §5.7) and one story more, the one the Director may add. The runtime functions take the pitched number (`pitchedStories`) from the `EPISODE_CREATED` event's `storiesTarget`, which never changes. They never take the column `episodes.stories_target`: that is the stories the episode tells now, and the Director raises it when it adds a story.
+The two columns are the number of stories the episode was **pitched** for (five; three for a pilot, §5.7) and one story more, the one the Director may add. The runtime functions take the pitched number (`pitchedStories`) from the `EPISODE_CREATED` event's `storiesTarget`, which never changes. They never take the column `episodes.stories_target`: that is the stories the episode tells now, and the Director raises it when it adds a story. The number comes from event JSON, so the functions check it: anything but a positive integer is refused with a `RangeError` that names the value.
 
 The **story limit** is one story more than pitched, and never more than the format's `stories.max`. An episode pitched with `stories.max` is at its limit from the start. Below `min` it escalates. In the standby band it is in window and commissions no standby, because that standby could never be promoted.
 
 Commissioning the standby is not a runtime adjustment (§5.6); promoting it is. A standby is commissioned only while one adjustment is left, so that it can still be promoted.
 
-"Cut to N s" never asks for less than the format's story minimum (`minutesEach.min × 60`, 240 s for Say What?). When the excess is more than the longest story can lose, `tightenToSec` says so (`floorHit`), and the Director drops a story or escalates instead of tightening.
+"Cut to N s" never asks for less than the format's story minimum (`minutesEach.min × 60`, 240 s for Say What?). N is the story's script length less the excess, computed in whole milliseconds and rounded down to a whole second (`tightenToSec`).
+
+A check never says tighten when the story cannot be tightened. When the longest story cannot lose the excess and stay at or above the story minimum, no story can. The rules drop a story only from an episode that tells more than it was pitched for, so at the pitched count there is no drop to fall back on: the check **escalates**. Telling fewer stories than the owner approved is the owner's call. That escalation is not a runtime adjustment (§5.6).
 
 The standby exists because a script estimate is only an estimate. The measured narration (§5.6) can come in ≈ 10% short, and a 25.5-minute estimate could then become a 23-minute episode. The 25% band (2.75 min, 11% of the floor) matches that error. Commissioning the standby while the others are being ordered costs its research, story and script steps (≈ $6.50). That is the price of not stalling the episode for ≈ 1.5 h later. A standby that is not needed is released to RESERVE, and its story can serve a later episode once the compilations work allows that.
 
@@ -1197,8 +1199,9 @@ It records `EPISODE_RUNTIME_CHECKED {stage: 'MEASURED', orderVersion, measuredSe
 | below `min` with `stories.max` stories | escalate with the numbers | held |
 | above `max` with six stories | drop the weakest by `commission_score` (→ `RESERVE`) | `PRODUCING` (new order version; no judge call, because the order rules are re-applied by code) |
 | above `max` with five stories | tighten the longest story: rewind it to `SCRIPT_APPROVED` and `reviseScript` with "cut to N s"; SCRIPT gate; narration again | `NARRATING` |
+| above `max` with five stories, and the longest cannot be cut that far | escalate with the numbers | held |
 
-"Five" and "six" stories are the pitched count and one story more, as in §5.2. The tighten row's "cut to N s" has the floor of §5.2.
+"Five" and "six" stories are the pitched count and one story more, as in §5.2. The tighten row's "cut to N s" has the floor of §5.2: when the longest story cannot lose the excess above the story minimum, the check escalates instead, and no adjustment is counted.
 
 The runtime adjustments are exactly these four: adding a story, promoting the standby, dropping a story and tightening a story. Each counts against `EPISODE_LOOPS.runtimeAdjustments` (2), whether the estimate (§5.2) or the measured check asks for it. "In the window" does not count. Neither does an escalation, nor commissioning the standby. With the adjustments used up, a check that would make one escalates.
 
