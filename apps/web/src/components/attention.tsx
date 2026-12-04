@@ -71,7 +71,8 @@ export function AttentionCardView({ card, now }: { card: AttentionCard; now: num
       </div>
       <div className="min-w-0">
         <h3 className="text-base leading-snug font-semibold break-words">
-          <Link to={card.subject.href} className="text-stone-900 hover:underline">
+          {/* The title's touch area reaches 44px tall (over the label and the channel line, which do nothing) without moving them. */}
+          <Link to={card.subject.href} className="relative text-stone-900 after:absolute after:inset-x-0 after:-inset-y-3 hover:underline">
             {card.subject.title}
           </Link>
         </h3>

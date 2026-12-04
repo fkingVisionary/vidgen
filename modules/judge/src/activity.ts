@@ -6,6 +6,8 @@ import {
   CHANNEL_STATUSES,
   DEFAULT_ACTIVITY_KINDS,
   JOB_TYPES,
+  JUDGE_GATES,
+  JUDGE_VERDICTS,
   PROJECT_STATUSES,
   activityActorOf,
   approvalWords,
@@ -13,6 +15,7 @@ import {
   fillWords,
   jobDoneWords,
   jobFailedWords,
+  judgementWords,
   statusChangeWords,
   type ActivityKind,
   type ActivityLine,
@@ -21,6 +24,8 @@ import {
   type ApprovalGate,
   type ChannelStatus,
   type JobType,
+  type JudgeGate,
+  type JudgeVerdict,
   type ProjectStatus,
 } from '@docengine/core';
 import { Prisma } from '@docengine/database';
@@ -107,6 +112,8 @@ export interface ActivityRow {
   job_type: string | null;
   judgement_cost: Prisma.Decimal | number | string | null;
   judgement_call: string | null;
+  /** The Judge's one-paragraph summary (JUDGEMENT_RECORDED lines only). */
+  judgement_summary: string | null;
 }
 
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -119,8 +126,8 @@ const firstLine = (s: string | null | undefined, max = 300): string => {
 };
 const withReason = (what: string, reason: unknown) => (text(reason) ? `${what}: ${firstLine(text(reason), 200)}` : what);
 
-/** What a row says, in a sentence: as recorded (the Autopilot's and the Judge's own), or from ACTIVITY_WORDS. */
-export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data' | 'job_type'>): string {
+/** What a row says, in a sentence: from ACTIVITY_WORDS, or as recorded (the Autopilot's own sentence). */
+export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data' | 'job_type'> & { judgement_summary?: string | null }): string {
   const d = record(row.data);
   const lines = ACTIVITY_WORDS.lines;
   switch (row.source) {
@@ -165,12 +172,18 @@ export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data
       if (d.status === 'EXPIRED') return fillWords(lines.ideaExpired, { title });
       return fillWords(lines.ideaApproved, { title });
     }
+    case 'JUDGEMENT_RECORDED': {
+      // The recorded message carries the verdict's code ("ESCALATE"): say it in words, then the Judge's summary.
+      const gate = oneOf<JudgeGate>(JUDGE_GATES, d.gate);
+      const verdict = oneOf<JudgeVerdict>(JUDGE_VERDICTS, d.verdict);
+      return gate && verdict ? withReason(judgementWords(gate, verdict, num(d.score), d.advisory === true), row.judgement_summary) : firstLine(row.message);
+    }
     case 'CHANNEL_STATUS': {
       const to = oneOf<ChannelStatus>(CHANNEL_STATUSES, d.to);
       return to ? withReason(channelStatusWords(to), d.reason) : firstLine(row.message);
     }
     default:
-      // The Autopilot's actions and the Judge's judgements: their own sentence.
+      // The Autopilot's actions: their own sentence, as the Autopilot wrote it.
       return firstLine(row.message) || row.source;
   }
 }
@@ -284,7 +297,7 @@ export async function activityFeed(db: ProgressDb, q: ActivityQuery = {}): Promi
            p.slug AS project_slug, p.title AS project_title, p.kind::text AS project_kind,
            c.slug AS channel_slug, c.name AS channel_name,
            jb.type::text AS job_type,
-           jg.cost_usd AS judgement_cost, jg.provider_call_id AS judgement_call
+           jg.cost_usd AS judgement_cost, jg.provider_call_id AS judgement_call, jg.summary AS judgement_summary
       FROM pg
       LEFT JOIN projects p ON p.id = pg.project_id
       LEFT JOIN channels c ON c.id = pg.channel_id

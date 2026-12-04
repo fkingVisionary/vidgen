@@ -3,7 +3,7 @@ import { GATE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS } from './labels.ts';
 import { classifyEscalation, type ProgressActionKey, type SnapshotAction, type WaitingCode } from './production-progress.ts';
 import { ATTENTION_GROUPS, type ActivityActor, type ActivityKind, type AttentionCard, type AttentionGroup, type AttentionKind } from './contracts/studio.ts';
 import type { ChannelStatus } from './contracts/channel.ts';
-import type { JudgeVerdict } from './contracts/judge.ts';
+import { JUDGE_GATE_LABELS, type JudgeGate, type JudgeVerdict } from './contracts/judge.ts';
 
 /**
  * The "Needs you" queue and the activity feed (dashboard S5): which card a production's answer makes, how urgent each
@@ -233,8 +233,8 @@ export const ATTENTION_WORDS = {
   ideasNote: 'Each Gate 1 card above opens its idea here, where it is approved or denied.',
   videosTitle: 'Videos to watch',
   videosNote: 'Each Gate 2 card above opens its video here, where it is watched and approved for publishing.',
-  /** The badge's title (the count is beside it). */
-  badge: '{n} things need you',
+  /** What a screen reader hears after "Home" for the badge (the number itself is shown). */
+  badge: { one: '1 thing needs you', many: '{n} things need you' },
   activityLink: 'Activity',
   activityHint: 'What the studio did, newest first',
 } as const;
@@ -277,6 +277,8 @@ export const ACTIVITY_WORDS = {
     status: 'Moved from {from} to {to}',
     approval: '{decision}: {gate}',
     judgement: 'Judged {thing}: {verdict}',
+    judgementScore: '{score}/10',
+    judgementAdvice: 'advice only',
     jobFailed: '{job} failed: {error}',
     jobDone: '{job} finished',
     archived: 'Archived the film',
@@ -312,6 +314,12 @@ export const approvalWords = (gate: ApprovalGate, decision: ApprovalDecision) =>
 export const jobFailedWords = (type: JobType, error: string) => fillWords(ACTIVITY_WORDS.lines.jobFailed, { job: JOB_TYPE_LABELS[type] ?? type, error });
 export const jobDoneWords = (type: JobType) => fillWords(ACTIVITY_WORDS.lines.jobDone, { job: JOB_TYPE_LABELS[type] ?? type });
 export const verdictWords = (verdict: JudgeVerdict) => VERDICT_WORDS[verdict] ?? verdict;
+/** "Judged the script: passed to you (5.4/10)", with "advice only" when the Judge only advised. */
+export function judgementWords(gate: JudgeGate, verdict: JudgeVerdict, score: number | null = null, advisory = false): string {
+  const said = fillWords(ACTIVITY_WORDS.lines.judgement, { thing: JUDGE_GATE_LABELS[gate] ?? gate, verdict: verdictWords(verdict) });
+  const notes = [score === null ? null : fillWords(ACTIVITY_WORDS.lines.judgementScore, { score: Math.round(score * 10) / 10 }), advisory ? ACTIVITY_WORDS.lines.judgementAdvice : null].filter((n) => n !== null);
+  return notes.length > 0 ? `${said} (${notes.join(', ')})` : said;
+}
 export const channelStatusWords = (to: ChannelStatus) => CHANNEL_STATUS_WORDS[to] ?? to;
 
 /**

@@ -67,6 +67,9 @@ export function emptyWords(attention: Pick<InboxView['attention'], 'running'>): 
   return `${ATTENTION_WORDS.empty} ${runningWords(attention.running)}`;
 }
 
+/** What the badge says to a screen reader: "1 thing needs you", "10 things need you". */
+export const badgeWords = (n: number) => (n === 1 ? ATTENTION_WORDS.badge.one : fillWords(ATTENTION_WORDS.badge.many, { n }));
+
 /** The Home badge: the number of cards (the server's count; the cards themselves while an older server answers). */
 export function badgeCount(inbox: Partial<Pick<InboxView, 'cards' | 'attention'>> | undefined): number {
   return inbox?.attention?.count ?? inbox?.cards?.length ?? 0;

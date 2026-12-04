@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { ApiError, api } from '../api.ts';
-import { badgeCount } from '../attention-plan.ts';
+import { badgeCount, badgeWords } from '../attention-plan.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
 import { PRODUCT_NAME } from '../product.ts';
 
@@ -180,7 +180,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 {t.badge !== null && (
                   <span className={`rounded-full px-1.5 py-0.5 text-xs tabular-nums ${t.active ? 'bg-white text-stone-900' : 'bg-red-600 text-white'}`}>
                     <span aria-hidden="true">{t.badge}</span>
-                    <span className="sr-only">, {t.badge} waiting</span>
+                    <span className="sr-only">, {badgeWords(t.badge)}</span>
                   </span>
                 )}
               </Link>
@@ -213,7 +213,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   {t.badge !== null && (
                     <span className="absolute -top-1.5 left-4 min-w-4 rounded-full bg-red-600 px-1 text-center text-[10px] leading-4 text-white tabular-nums">
                       <span aria-hidden="true">{t.badge}</span>
-                      <span className="sr-only">, {t.badge} waiting</span>
+                      <span className="sr-only">, {badgeWords(t.badge)}</span>
                     </span>
                   )}
                 </span>

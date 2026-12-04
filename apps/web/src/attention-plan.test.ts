@@ -1,6 +1,6 @@
 import { PROGRESS_ACTIONS, PROGRESS_ACTION_ANCHORS, type AttentionCard, type ProductionProgress } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { badgeCount, cardOffer, costWords, emptyWords, groupCards, homePlace, linesByDay, waitedWords, whoWords } from './attention-plan.ts';
+import { badgeCount, badgeWords, cardOffer, costWords, emptyWords, groupCards, homePlace, linesByDay, waitedWords, whoWords } from './attention-plan.ts';
 import { actionLink } from './making-plan.ts';
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z');
@@ -80,6 +80,7 @@ describe('the queue', () => {
     expect(badgeCount({ cards: [card('a'), card('b')], attention: { count: 2, productions: 2, running: 0, serverNow: minutesAgo(0) } })).toBe(2);
     expect(badgeCount({ cards: [card('a')] })).toBe(1);
     expect(badgeCount(undefined)).toBe(0);
+    expect([badgeWords(1), badgeWords(10)]).toEqual(['1 thing needs you', '10 things need you']);
   });
 
   it("lands a card's button where the board's button lands (the same anchors, from core)", () => {

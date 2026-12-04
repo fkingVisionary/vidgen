@@ -23,6 +23,9 @@ describe('the activity feed, line by line', () => {
     expect(activityWhat(row('JOB_FAILED', { error: 'Timed out\n at x' }, 'SCRIPT failed', 'SCRIPT'))).toBe('Script failed: Timed out');
     expect(activityWhat(row('JOB_SUCCEEDED', {}, 'VOICE succeeded', 'VOICE'))).toBe('Voice / narration finished');
     expect(activityWhat(row('AUTOPILOT_ACTION', {}, 'Approved the script (Judge passed it)\nmore'))).toBe('Approved the script (Judge passed it)');
+    // The Judge's line says its verdict in words (the recorded message has its code), then its summary.
+    expect(activityWhat({ ...row('JUDGEMENT_RECORDED', { gate: 'SCRIPT', verdict: 'ESCALATE', score: 5, advisory: false }, 'Judge on the script: ESCALATE (score 5.0/10): Act two.'), judgement_summary: 'Act two contradicts the research.' })).toBe('Judged the script: passed to you (5/10): Act two contradicts the research.');
+    expect(activityWhat(row('JUDGEMENT_RECORDED', { gate: 'NOPE', verdict: 'PASS' }, 'Judge on something: PASS\nmore'))).toBe('Judge on something: PASS');
     expect(activityWhat(row('PROJECT_ARCHIVED', { reason: 'a duplicate' }))).toBe('Archived the film: a duplicate');
     expect(activityWhat(row('PUBLICATION_FAILED', { error: 'quota\nstack' }))).toBe('The upload failed: quota');
     expect(activityWhat(row('IDEA_BATCH', { status: 'RUNNING', requested: 5 }))).toBe('Asked for 5 ideas');

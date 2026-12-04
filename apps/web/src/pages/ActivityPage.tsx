@@ -32,7 +32,7 @@ function Line({ line, now }: { line: ActivityLine; now: number }) {
       {(line.production || line.channel) && (
         <p className="text-xs break-words text-stone-600">
           {line.production && (
-            <Link to={line.production.href} className="font-medium text-stone-800 underline">
+            <Link to={line.production.href} className="relative font-medium text-stone-800 underline after:absolute after:inset-x-0 after:-inset-y-3">
               {line.production.title}
             </Link>
           )}

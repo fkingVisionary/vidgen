@@ -8,6 +8,7 @@ import {
   approvalWords,
   attentionKindOf,
   compareAttention,
+  judgementWords,
   runningWords,
   statusChangeWords,
 } from './attention.ts';
@@ -111,6 +112,9 @@ describe('the words', () => {
   it('writes the feed lines from the labels', () => {
     expect(statusChangeWords('SCRIPT_REVIEW', 'SCRIPT_APPROVED')).toBe('Moved from Script review to Script approved');
     expect(approvalWords('SCRIPT', 'APPROVED')).toBe('Approved: Script');
+    expect(judgementWords('SCRIPT', 'ESCALATE', 5.44)).toBe('Judged the script: passed to you (5.4/10)');
+    expect(judgementWords('VOICE', 'PASS', 8, true)).toBe('Judged the narration: passed (8/10, advice only)');
+    expect(judgementWords('ANIMATION', 'SEND_BACK')).toBe('Judged the finished render: sent back');
     expect(Object.keys(ACTIVITY_WORDS.who)).toEqual(['OWNER', 'JUDGE', 'AUTOPILOT', 'SCHEDULER', 'SYSTEM']);
   });
 });

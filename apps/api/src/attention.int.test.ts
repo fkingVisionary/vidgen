@@ -255,7 +255,7 @@ describe('GET /api/activity', () => {
       return line;
     };
     expect(find('Research failed')).toMatchObject({ kind: 'JOB_FAILED', who: 'SYSTEM', what: 'Research failed: The research provider answered 503 three times', costUsd: 0.25, channel: { slug: 'needs-l1' }, production: { slug: 'failed-research', href: '/projects/failed-research' } });
-    expect(find('Judge on the script')).toMatchObject({ kind: 'JUDGEMENT', who: 'JUDGE', costUsd: 0.15, mock: true, production: { slug: 'judge-escalated' } });
+    expect(find('Judged the script')).toMatchObject({ kind: 'JUDGEMENT', who: 'JUDGE', what: 'Judged the script: passed to you (5/10): The second act contradicts the research.', costUsd: 0.15, mock: true, production: { slug: 'judge-escalated' } });
     expect(find('Judge escalated the script')).toMatchObject({ kind: 'AUTOPILOT', who: 'AUTOPILOT', costUsd: null });
     expect(find('Approved: Script')).toMatchObject({ kind: 'APPROVAL', who: 'OWNER', production: { slug: 'over-budget' } });
     expect(find('Moved from Script review to Script approved')).toMatchObject({ kind: 'STATUS', who: 'OWNER' });
