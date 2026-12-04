@@ -613,7 +613,7 @@ model CommissioningDecision {
 
 | Key | Stage / outcome | Derived from |
 |---|---|---|
-| `guard:<episodeId>:<candidateKey>` | PITCH / REJECTED | the resurfacing guard inside the pitch job (§3.4) |
+| `guard:<episodeId>:<candidateKey>` | PITCH / REJECTED | the resurfacing guard inside the pitch job (§3.4): an audit row for a `RETIRED`, `REJECTED` or `NO_NEW_EVIDENCE` drop only (`GUARD_LEDGER_RULES`), never read back by the guard |
 | `strike:<episodeId>:<candidateKey>` | PITCH / REJECTED | the owner's strike at Gate 1 |
 | `commission:<judgementId>` | RESEARCH / ACCEPTED, MORE_RESEARCH, RESERVE or REJECTED | the COMMISSION Judgement (§3.2) |
 | `research-failed:<jobId>` | RESEARCH / REJECTED | a FAILED RESEARCH job with a research quality failure (§3.2) |
@@ -858,7 +858,7 @@ The `EPISODE_PITCH {episodeId, mode: 'INITIAL', want: 8}` job is then ensured by
    - `"<subjectKey>" site:youtube.com` gives `coverageHits` (existing coverage, mandate §7).
 
    A candidate with `results = 0` is `DROPPED` ("the event could not be found"). `coverageHits` goes to the Judge at COMMISSION as an originality input; it never rejects on its own.
-5. **Guard (code, §3.4).** Drops resurfaced stories. The ledger rows for the drops are written by the Director when it reads the job's result (keys `guard:<episodeId>:<candidateKey>`).
+5. **Guard (code, §3.4).** Drops resurfaced stories. The Director writes an audit row for a drop whose rule is in `GUARD_LEDGER_RULES` (retired, rejected, no new evidence) when it reads the job's result (keys `guard:<episodeId>:<candidateKey>`); a catalogue or open-episode drop gets none, and the guard never reads these rows back.
 6. **Score and rank (code).** `pitchScore = weightedScore(scores)` with the profile's weights. Candidates are ranked by `pitchScore` desc, then `preferredHits` desc.
 7. **Variety check (code).** The top `storiesTarget` candidates must cover at least 3 distinct `era` buckets, 3 distinct `region`s and 2 distinct `tone`s, and at least 5 candidates must survive the probe and guard.
 8. **Bounded top-up.** If step 7 fails, one more call inside the same job asks for `k` more candidates with the missing constraints spelled out. If it still fails, the job succeeds with `Episode.holdReason = 'pitch: not enough distinct candidates'`, and the inbox shows it as a weak pitch the owner can deny. Pitch generation never loops.
