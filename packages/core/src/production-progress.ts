@@ -488,7 +488,24 @@ export const PROGRESS_WORDS = {
   } satisfies Record<ProgressActionKey, string>,
   /** The Start button of a step that ran before and has to be started again (RESTART). */
   startAgain: 'Start it again',
+  /**
+   * What one entry of the step strip says about itself. A WAITING entry is "waiting for you" when only the owner can
+   * move it, "held" when a pause or a hold keeps it, and plain "waiting" otherwise (a publish time).
+   */
+  stepStates: {
+    DONE: 'Done',
+    ACTIVE: 'Working',
+    WAITING_YOU: 'Waiting for you',
+    WAITING: 'Waiting',
+    HELD: 'Held',
+    BLOCKED: 'Blocked',
+    TODO: 'Not started',
+  } satisfies Record<StepShownState, string>,
 } as const;
+
+/** How the dashboard shows one entry: its StepStatus, with WAITING told apart by who can move it. */
+export const STEP_SHOWN_STATES = ['DONE', 'ACTIVE', 'WAITING_YOU', 'WAITING', 'HELD', 'BLOCKED', 'TODO'] as const;
+export type StepShownState = (typeof STEP_SHOWN_STATES)[number];
 
 function say(code: WaitingCode, vars: Readonly<Record<string, string | number>> = {}): string {
   return PROGRESS_WORDS.reasons[code].replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));

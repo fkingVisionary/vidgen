@@ -11,6 +11,7 @@ import {
   PROGRESS_UNITS,
   PROGRESS_UNIT_DEFINITIONS,
   PROGRESS_WORDS,
+  STEP_SHOWN_STATES,
   SEED_DURATIONS,
   STATUS_STEP,
   STEP_PHASE,
@@ -89,7 +90,8 @@ describe('the tables', () => {
     expect(Object.keys(words.reasons).sort()).toEqual([...WAITING_CODES].sort());
     expect(Object.keys(words.actions).sort()).toEqual([...PROGRESS_ACTIONS].sort());
     expect(Object.keys(words.who).sort()).toEqual([...WAITING_ON].sort());
-    for (const text of [...Object.values(words.steps), ...Object.values(words.phases), ...Object.values(words.who), ...Object.values(words.actions)]) expect(text.length, text).toBeLessThanOrEqual(22);
+    expect(Object.keys(words.stepStates).sort()).toEqual([...STEP_SHOWN_STATES].sort());
+    for (const text of [...Object.values(words.steps), ...Object.values(words.phases), ...Object.values(words.who), ...Object.values(words.actions), ...Object.values(words.stepStates)]) expect(text.length, text).toBeLessThanOrEqual(22);
     for (const text of Object.values(words.reasons)) {
       // Short enough for a phone's card, and nothing that goes stale between two refreshes.
       expect(text.length, text).toBeLessThanOrEqual(64);
