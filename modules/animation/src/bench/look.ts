@@ -1,41 +1,110 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
-import { RenderStageParams, historyEconomicsGuide, roundUsd, type ContinuitySpec, type LookSceneScore, type ShotSpec } from '@docengine/core';
-import type { Database } from '@docengine/database';
-import { ProviderError, type ProviderSet } from '@docengine/providers';
+import { sayWhatGuide } from '@docengine/channel';
+import { ChannelStyleGuideContent, NO_STYLE_ANCHORS, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
+import type { Database, Prisma } from '@docengine/database';
+import { ProviderError, sniffImage, type ProviderSet } from '@docengine/providers';
 import { renderVideo } from '@docengine/render';
+import sharp from 'sharp';
+import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastRejectedError, qaCallTokens, qaUsd } from '../cast/service.ts';
-import { importStyleAnchor } from '../cast/anchors.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
-import { createChannel, getEffectiveGuide, setStyleAnchors } from '../channel/service.ts';
+import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
+import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
 import { ensureMotion, finalizeStage, spritesOf } from '../stage/motion.ts';
 import { planScenes } from '../stage/plan.ts';
 import { assembleSpec, type SpecScene } from '../stage/spec.ts';
-import { needOfPath, type CastNeed, type ShotInput, type StageWord, type SubjectInput } from '../stage/types.ts';
+import { needOfPath, type CastNeed } from '../stage/types.ts';
+import { visualPolicy } from '../visual-policy.ts';
+import { benchCap, type BenchCap } from './cap.ts';
+import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_FIXTURE, type BenchFixture } from './fixtures.ts';
+
+export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_BENCH_SHOTS, SAY_WHAT_BENCH_SUBJECTS, SAY_WHAT_BENCH_WORDS, type BenchFixture } from './fixtures.ts';
 
 /**
- * The look benchmark (Revision 2, Q6): a fixed 20-second Tulip-shaped
- * fixture — a tavern scene with a fictional trader and a florist group (to
- * be split into single people), a legend shot, a "no people" canal at night,
- * an unsourced document and a dusk auction — planned with the art
- * director's derived plan and the simple staging (no choreographer: the
- * fixture is fixed), its cast ensured through the channel's library (style
- * anchors, asset QA), rendered silent, and judged by the look judge. Frames,
- * the contact sheet, the video and scores.json land in `outDir`.
+ * The look benchmark (Revision 2, Q6): a fixed 20-second fixture of one
+ * channel's look (a profile: History & Economics' Tulip Mania, or Say What?'s
+ * Dancing Plague) — an opener with a fictional figure and a group (split into
+ * single people), a legend shot, a "no people" shot at night, an unsourced
+ * document and a dusk scene — planned with the art director's derived plan
+ * and the simple staging (no choreographer: the fixture is fixed), its cast
+ * ensured through the bench channel's library (style anchors, asset QA),
+ * rendered silent, and judged by the look judge. Frames, the contact sheet,
+ * the video and scores.json land in `outDir`.
  *
- * Real providers only when the CLI runs with BENCH_REAL=1 (never in tests or
- * CI); the integration test runs it with MOCK images and a scripted AI.
+ * Each profile has its own bench channel, never the production one, and it
+ * never spends on its own (pinned PAUSED at L0, with no projects). History &
+ * Economics uses its approved anchor files. Say What? has no approved anchors
+ * yet: the bench paints anchor candidates (a figure on white, an environment)
+ * before the cast, sets on its own channel the ones their vision check
+ * approved (never an unchecked one) and casts with them; they are reused by
+ * later runs unless `fresh`, and saved as anchor-character.png and
+ * anchor-set.png for review (a candidate not used: anchor-<role>-not-used.png).
+ *
+ * Every paid call (anchor candidates, cast pictures, vision checks, the look
+ * judge) goes through the provider_calls ledger under one cap per run: its
+ * estimate is checked before it is made (a call without a price never is),
+ * and the ledger's recorded cost counts instead when it is higher.
+ *
+ * Real providers only in production (the API's trigger) or when the CLI runs
+ * with BENCH_REAL=1, never in tests or CI; the integration tests run it with
+ * MOCK images and a scripted AI.
  */
+
+/** The bench's own channel (never the production one): the history-economics guide and its approved anchors. */
+export const BENCH_CHANNEL = 'look-bench';
+/** The Say What? bench channel (never the production say-what channel): the channel's guide v1 and the anchor candidates the bench paints. */
+export const SAY_WHAT_BENCH_CHANNEL = 'look-bench-say-what';
+
+export const LOOK_BENCH_PROFILES = ['history-economics', 'say-what'] as const;
+export type LookBenchProfile = (typeof LOOK_BENCH_PROFILES)[number];
+
+type AnchorRole = 'character' | 'set';
+
+interface BenchProfile {
+  channel: { slug: string; name: string; niche: string };
+  /** The guide the bench channel is created with (its version 1). */
+  guide: () => CreateChannelInput['guide'];
+  /** The bench channel follows that guide: when its content changes, a new version (the bench's anchors kept) and the cast drawn again. */
+  followsGuide: boolean;
+  /** Where the anchors come from: the channel's approved files, or candidates the bench paints. */
+  anchors: { from: 'files'; files: Readonly<Record<AnchorRole, string>> } | { from: 'candidates'; candidates: typeof SAY_WHAT_ANCHOR_CANDIDATES };
+  fixture: BenchFixture;
+}
+
+export const LOOK_BENCH: Readonly<Record<LookBenchProfile, BenchProfile>> = {
+  'history-economics': {
+    channel: { slug: BENCH_CHANNEL, name: 'Look benchmark', niche: 'The look benchmark fixture (not a production channel)' },
+    guide: () => historyEconomicsGuide(new Date().toISOString()),
+    // The original fixture: its guide stays as the bench channel was made (its rules carry the time they were made).
+    followsGuide: false,
+    anchors: { from: 'files', files: HISTORY_ECONOMICS_ANCHOR_FILES },
+    fixture: HISTORY_ECONOMICS_FIXTURE,
+  },
+  'say-what': {
+    channel: { slug: SAY_WHAT_BENCH_CHANNEL, name: 'Look benchmark (Say What?)', niche: 'The Say What? look benchmark fixture (not a production channel)' },
+    guide: () => sayWhatGuide(),
+    followsGuide: true,
+    anchors: { from: 'candidates', candidates: SAY_WHAT_ANCHOR_CANDIDATES },
+    fixture: SAY_WHAT_FIXTURE,
+  },
+};
 
 export interface LookBenchOptions {
   db: Database;
   providers: ProviderSet;
   outDir: string;
+  /** Whose look (default history-economics). */
+  profile?: LookBenchProfile;
+  /** Retire the bench channel's cast first, so it is drawn again; Say What? also paints new anchor candidates. */
+  fresh?: boolean;
+  /** The run's id: tags its ledger calls (request.lookBench) and varies the anchor candidates' seeds. */
+  runId?: string;
+  signal?: AbortSignal;
   width?: number;
   height?: number;
   browserExecutable?: string;
@@ -44,6 +113,65 @@ export interface LookBenchOptions {
   threshold?: number;
   /** The most the bench may spend (estimates, USD). */
   maxCostUsd?: number;
+  /** Appended to the note a MOCK AI leaves (how to get a real judge; the CLI's BENCH_REAL=1 by default). */
+  mockAiHint?: string;
+  /** 'cast': stop once the anchors and the cast are drawn (no render, no judge): the tests, and a cheap look at the cast. */
+  until?: 'cast';
+  /** What the run knows so far: after the anchors, after the cast, and when it fails (so a failed run's record keeps it). */
+  onProgress?: (progress: LookBenchProgress) => void;
+}
+
+/** What a run knows so far: what it spent, its anchors, the cast it drew, its notes. */
+export interface LookBenchProgress {
+  spentUsd: number;
+  anchors: Record<AnchorRole, BenchAnchor> | null;
+  cast: LookBenchResult['cast'];
+  notes: string[];
+  channel: string;
+  guideVersion: number | null;
+}
+
+/** A run's state as it goes (live references), for its progress reports. */
+interface Live {
+  channel: string;
+  cap?: BenchCap;
+  anchors?: Record<AnchorRole, BenchAnchor>;
+  cast?: LookBenchResult['cast'];
+  notes?: string[];
+  guideVersion?: number;
+}
+
+const progressOf = (live: Live): LookBenchProgress => ({
+  spentUsd: roundUsd(live.cap?.spent() ?? 0),
+  anchors: live.anchors ?? null,
+  cast: [...(live.cast ?? [])],
+  notes: [...(live.notes ?? [])],
+  channel: live.channel,
+  guideVersion: live.guideVersion ?? null,
+});
+
+/** The style anchor a run's cast was drawn with, where it came from, and what became of the candidate the run painted. */
+export interface BenchAnchor {
+  /** approved: the channel's approved file; painted: a candidate this run painted and set; reused: one an earlier run set (kept); none: no anchor. */
+  source: 'approved' | 'painted' | 'reused' | 'none';
+  /** APPROVED (an anchor checked by its vision check, or the channel's approved file), or NONE. */
+  status: string;
+  /** The anchor the cast was drawn with (null: none). */
+  assetId: string | null;
+  /** Its picture in outDir (anchor-character.png, anchor-set.png), when the role has one. */
+  file: string | null;
+  /** What this run spent on the role's candidate (every attempt, its checks included); 0 when it reused the anchor. */
+  costUsd: number | null;
+  /** Why the role has no anchor. */
+  reasons: string[];
+  prompt?: string;
+  /**
+   * The candidate this run painted and did not use, and why: REJECTED by its
+   * QA, DRAFT (its vision check could not be made: never an anchor
+   * unchecked), OVER_BUDGET or FAILED (not painted). Its picture, when there
+   * is one, is anchor-<role>-not-used.png. The anchor above is the one kept.
+   */
+  candidate?: { status: string; file: string | null; reasons: string[]; prompt?: string };
 }
 
 export interface LookBenchResult {
@@ -53,94 +181,140 @@ export interface LookBenchResult {
   ok: boolean;
   notes: string[];
   spentUsd: number;
-  cast: { kind: string; key: string; status: string }[];
+  cast: { kind: string; key: string; status: string; file?: string }[];
+  profile: LookBenchProfile;
+  /** The bench channel and the guide version the cast was drawn and judged with. */
+  channel: string;
+  guideVersion: number;
+  threshold: number;
+  maxCostUsd: number;
+  anchors: Record<AnchorRole, BenchAnchor>;
+  /** MOCK providers: their pictures are placeholders, and a MOCK AI checks and judges nothing. */
+  mock: { image: boolean; ai: boolean; storage: boolean };
+  /** Wall time of each step, ms. */
+  timings: Record<string, number>;
 }
 
-const spec = (o: Partial<ShotSpec>): ShotSpec => ({
-  purpose: 'Bench shot.',
-  description: 'A bench shot.',
-  composition: 'Wide.',
-  shotType: 'WIDE',
-  camera: { angle: 'eye level', lens: null },
-  movement: { motion: 'PUSH_IN', intensity: 'LOW', note: '' },
-  environment: { subjectKey: null, description: 'A room' },
-  objects: [],
-  lighting: 'flat daylight',
-  mood: 'curious',
-  transitionIn: 'CUT',
-  transitionOut: 'CUT',
-  continuity: { subjectKeys: [], notes: [] },
-  mustShow: [],
-  mustAvoid: [],
-  specifics: [],
-  overlays: [],
-  uncertaintyDevice: 'NONE',
-  dataSpec: null,
-  depiction: 'RECONSTRUCTED',
-  styleOverrides: {},
-  notes: [],
-  ...o,
-});
+/** A run refused before anything is done: its cap cannot cover the look judge's estimate (minimumUsd: the least cap that can), or the judge has no price (null). */
+export class LookBenchCapError extends Error {
+  constructor(
+    message: string,
+    readonly minimumUsd: number | null,
+  ) {
+    super(message);
+    this.name = 'LookBenchCapError';
+  }
+}
 
-const continuity = (o: Partial<ContinuitySpec> & Pick<ContinuitySpec, 'name' | 'kind'>): ContinuitySpec => ({
-  castId: null,
-  castKind: null,
-  basis: 'RECONSTRUCTION',
-  anonymous: false,
-  description: o.name,
-  era: 'Haarlem, 1637',
-  location: 'Haarlem',
-  approximateAge: null,
-  clothing: null,
-  physicalDescription: null,
-  visualIdentity: { palette: [], silhouette: null, props: [] },
-  designDetails: [],
-  rules: [],
-  claimKeys: [],
-  referenceAsset: { required: false, status: 'MISSING', note: '' },
-  ...o,
-});
+/**
+ * What the look judge of a profile's run may cost at most (USD; null: the AI
+ * lists no price) and how many calls it makes: every batch of the fixture's
+ * scenes, two frames each, at the dearer of with and without the anchor
+ * image, priced as the judge prices its calls (ANIMATION_QA_MODEL's rates,
+ * else the dearest listed). `content` is the guide the judge will see (by
+ * default the profile's own); a MOCK AI costs nothing.
+ */
+export function lookBenchJudgeEstimate(a: { providers: Pick<ProviderSet, 'ai'>; profile?: LookBenchProfile; qaModel?: string; content?: ChannelStyleGuideContent }): { usd: number | null; calls: number } {
+  const bench = LOOK_BENCH[a.profile ?? 'history-economics'];
+  const content = a.content ?? ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(bench.guide()));
+  const scenes: LookScene[] = bench.fixture.shots.map((s) => ({ id: s.key, shotKey: s.key, startMs: s.startMs, endMs: s.endMs, brief: s.spec.description }));
+  const all = batches(scenes);
+  let usd = 0;
+  for (const batch of all) {
+    const prompt = lookPrompt(batch).length;
+    const each = [true, false].map((anchored) => qaUsd(a.providers.ai.info, a.qaModel, qaCallTokens(2 * batch.length + (anchored ? 1 : 0), lookSystemPrompt(content, anchored).length + prompt)));
+    if (each.some((x) => x === null)) return { usd: null, calls: all.length };
+    usd += Math.max(...(each as number[]));
+  }
+  return { usd: Math.round(usd * 1e6) / 1e6, calls: all.length };
+}
 
-const detail = (role: 'PRIMARY' | 'SECONDARY') => ({ role, action: 'haggles over a bulb', interactions: [], likeness: 'PERIOD_GENERIC' as const, speaks: null });
-
-export const BENCH_SUBJECTS: SubjectInput[] = [
-  { key: 'CS01', spec: continuity({ name: 'Thijs', kind: 'CHARACTER', castKind: 'FICTIONAL_COMPOSITE', basis: 'FICTION', description: 'a young florist buying on credit', clothing: 'a green doublet, a white falling collar, brown breeches, a brown felt hat', physicalDescription: 'lanky, a long nose, a wispy moustache', approximateAge: 'about twenty' }) },
-  { key: 'CS02', spec: continuity({ name: 'The florists of the tavern colleges', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED', description: 'bulb traders meeting in tavern back rooms', clothing: 'black coats, white ruffs, black wide-brimmed hats' }) },
-  { key: 'CS03', spec: continuity({ name: 'The auctioneer', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'RECONSTRUCTION', anonymous: true, description: 'an auctioneer with a gavel', clothing: 'a dark red coat, a white collar, a black cap', physicalDescription: 'stout, bald, a grey beard' }) },
-];
-
-const shot = (key: string, startMs: number, endMs: number, o: Partial<ShotInput>): ShotInput => ({ key, sectionKey: 'SC01', startMs, endMs, treatment: 'CINEMATIC_RECONSTRUCTION', infoClass: 'RECONSTRUCTION', spec: spec({}), subjects: [], beatFunctions: [], beatTitle: null, sourcedImage: null, opener: false, ...o });
-
-export const BENCH_SHOTS: ShotInput[] = [
-  shot('SH001', 0, 5000, { spec: spec({ description: 'Thijs haggles with florists over a bulb in a tavern back room.', environment: { subjectKey: null, description: 'A tavern back room with a long wooden table' }, lighting: 'candlelight' }), subjects: [{ subjectKey: 'CS01', detail: detail('PRIMARY') }, { subjectKey: 'CS02', detail: detail('SECONDARY') }], opener: true }),
-  shot('SH002', 5000, 9000, { treatment: 'TEXT_ON_SCREEN', spec: spec({ description: 'The legend of the sailor who ate a Semper Augustus bulb.', uncertaintyDevice: 'LABELLED_LEGEND', environment: { subjectKey: null, description: 'A merchant ship deck in the harbour' }, objects: [{ name: 'tulip bulb', basis: 'PERIOD_GENERIC', claimKeys: [] }] }) }),
-  shot('SH003', 9000, 13000, { spec: spec({ description: 'The empty canal: nobody came to the auction.', uncertaintyDevice: 'ABSENCE', environment: { subjectKey: null, description: 'A still town canal between brick houses' }, lighting: 'moonlit night', objects: [{ name: 'wooden chair', basis: 'PERIOD_GENERIC', claimKeys: [] }] }) }),
-  shot('SH004', 13000, 16000, { treatment: 'DOCUMENT_ANIMATION', spec: spec({ description: 'A promissory note for a bulb.', environment: { subjectKey: null, description: 'A tavern table' } }) }),
-  shot('SH005', 16000, 20000, { spec: spec({ description: 'The auctioneer and Thijs in an empty auction room.', environment: { subjectKey: null, description: 'An auction room with rows of empty chairs' }, lighting: 'dusk' }), subjects: [{ subjectKey: 'CS03', detail: detail('PRIMARY') }, { subjectKey: 'CS01', detail: detail('SECONDARY') }] }),
-];
-
-/** Narration words over the 20 s, ~2.5 a second. */
-export const BENCH_WORDS: StageWord[] = Array.from({ length: 48 }, (_, i) => ({ id: `w${i}`, text: ['in', 'the', 'winter', 'of', '1637', 'bulbs', 'changed', 'hands'][i % 8]!, startMs: 200 + i * 410, endMs: 200 + i * 410 + 330 }));
+/**
+ * Why a run with this cap is refused before anything is done, or null: a
+ * cap that cannot cover the look judge's estimate at all (the message names
+ * the least cap that can), or a judge without a price. Never for a MOCK AI
+ * (it judges nothing) or a run stopped after the cast.
+ */
+export function lookBenchCapRefusal(a: { providers: Pick<ProviderSet, 'ai'>; profile?: LookBenchProfile; qaModel?: string; maxCostUsd: number; content?: ChannelStyleGuideContent; until?: 'cast' }): LookBenchCapError | null {
+  if (a.providers.ai.info.mock || a.until === 'cast') return null;
+  const judge = lookBenchJudgeEstimate(a);
+  if (judge.usd === null) return new LookBenchCapError("The look judge has no price (the AI provider lists no rates for it), so its spend could not be kept under the run's cap: nothing was started", null);
+  if (judge.usd <= a.maxCostUsd) return null;
+  const minimum = Math.ceil(judge.usd * 100) / 100;
+  return new LookBenchCapError(
+    `A cap of $${a.maxCostUsd} cannot cover the look judge (about $${roundUsd(judge.usd)} for its ${judge.calls} call(s)${a.qaModel ? '' : ', at the dearest listed rates while no QA model is set'}): the cap must be at least $${minimum}, and more to paint the anchors and the cast. Nothing was started`,
+    minimum,
+  );
+}
 
 export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult> {
-  const { db, providers } = o;
-  const notes: string[] = [];
+  const live: Live = { channel: LOOK_BENCH[o.profile ?? 'history-economics']?.channel.slug ?? '' };
+  try {
+    return await benchRun(o, live);
+  } catch (err) {
+    // A run that fails (or is stopped) reports what it knew: its record keeps the cast, the anchors and the spend.
+    if (live.cap) o.onProgress?.(progressOf(live));
+    throw err;
+  }
+}
+
+async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResult> {
+  const { db, providers, signal } = o;
   const max = o.maxCostUsd ?? 1;
-  let spent = 0;
-  const budget = async (_slot: 'image' | 'ai', usd: number | null) => {
-    if (spent + (usd ?? 0) > max + 1e-9) return false;
-    spent += usd ?? 0;
-    return true;
+  // A cap that is not a number above 0 (NaN passes every comparison) is refused before anything is done.
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) throw new Error(`The look bench's cap must be a number of dollars above 0 (maxCostUsd is ${String(o.maxCostUsd)})`);
+  const profile = o.profile ?? 'history-economics';
+  const bench = LOOK_BENCH[profile];
+  if (!bench) throw new Error(`Unknown look bench profile "${String(profile)}" (one of ${LOOK_BENCH_PROFILES.join(', ')})`);
+  const { fixture } = bench;
+  const notes: string[] = [];
+  const qaModel = o.qaModel ? { qaModel: o.qaModel } : {};
+  // A cap that cannot cover the look judge at all is refused before anything is done.
+  const refused = lookBenchCapRefusal({ providers, profile, maxCostUsd: max, ...qaModel, ...(o.until ? { until: o.until } : {}) });
+  if (refused) throw refused;
+  const cap = benchCap(db, providers, max, o.runId ?? null);
+  live.cap = cap;
+  live.notes = notes;
+  const report = () => o.onProgress?.(progressOf(live));
+  const timings: Record<string, number> = {};
+  const started = Date.now();
+  const timed = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
+    const t0 = Date.now();
+    try {
+      return await fn();
+    } finally {
+      timings[step] = (timings[step] ?? 0) + (Date.now() - t0);
+    }
   };
   await mkdir(join(o.outDir, 'public'), { recursive: true });
-  const channelId = await benchChannel(db, providers);
+  const channelId = await timed('channel', () => benchChannel(db, providers, bench, !!o.fresh, notes));
+  // The look judge's estimate (with the guide the judge will see) is held back from the start: the anchors and
+  // the cast can never spend it, so a run that fits its cap is always judged.
+  if (o.until !== 'cast' && !providers.ai.info.mock) {
+    const content = (await getEffectiveGuide(db, channelId)).content;
+    const late = lookBenchCapRefusal({ providers, profile, maxCostUsd: max, content, ...qaModel });
+    if (late) throw late;
+    const held = lookBenchJudgeEstimate({ providers, profile, content, ...qaModel }).usd ?? 0;
+    cap.holdBack(held);
+    if (held > 0) notes.push(`the look judge's estimate ($${roundUsd(held)}) was held back from the start: the anchors and the cast could spend $${roundUsd(max - held)} of the $${max} cap`);
+  }
+  const deps: CastLibraryDeps = { db, providers, budget: cap.budget, callProvider: cap.call, ...(o.qaModel ? { qaModel: o.qaModel } : {}), ...(signal ? { signal } : {}) };
+  const bytesOf = async (assetId: string) => providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey);
+  const source = bench.anchors;
+  const anchors =
+    source.from === 'candidates'
+      ? await timed('anchors', () => anchorCandidates({ db, providers, channelId, cap, deps: { ...deps, period: fixture.period }, candidates: source.candidates, fresh: !!o.fresh, nonce: o.runId ?? new Date().toISOString(), outDir: o.outDir, notes }))
+      : await approvedAnchors(db, channelId);
+  live.anchors = anchors;
+  report();
   const guide = await getEffectiveGuide(db, channelId);
+  live.guideVersion = guide.version;
   const cast = await castIndex(db, channelId);
-  const plan = derivedCastPlan({ shots: BENCH_SHOTS, subjects: BENCH_SUBJECTS, cast, period: 'Haarlem, 1637' });
-  const planned = planScenes({ shots: BENCH_SHOTS, subjects: BENCH_SUBJECTS, words: BENCH_WORDS, guide: guide.content, cast, plan }, []);
-  const lib = await CastLibrary.forChannel({ db, providers, budget, period: plan.period, ...(o.qaModel ? { qaModel: o.qaModel } : {}) }, channelId);
+  const plan = derivedCastPlan({ shots: fixture.shots, subjects: fixture.subjects, cast, period: fixture.period, visual: visualPolicy(guide.content.profile) });
+  const planned = planScenes({ shots: fixture.shots, subjects: fixture.subjects, words: fixture.words, guide: guide.content, cast, plan }, []);
+  const lib = await CastLibrary.forChannel({ ...deps, period: plan.period }, channelId);
 
-  // The cast: every sprite any scene may show, ensured in order (sets, characters, poses, props).
+  // The cast: every sprite any scene may show, ensured in order (sets, characters, poses, props); an APPROVED library item is reused as it is.
   const needs = new Map<string, CastNeed>();
   for (const s of planned.scenes) for (const n of [...s.needs, ...(s.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
   const paths = new Set<string>();
@@ -148,43 +322,100 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
   const wanted = [...paths].map((path) => ({ path, need: needOfPath(path)! })).filter((x) => x.need).sort((a, b) => order[a.need.kind]! - order[b.need.kind]!);
   const files = new Map<string, Uint8Array>();
+  const rejected = new Map<string, Uint8Array>();
   const sheet: SheetItem[] = [];
   const castOut: LookBenchResult['cast'] = [];
+  live.cast = castOut;
   const characters = new Map<string, string>();
-  const bytesOf = async (assetId: string) => providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey);
-  for (const { path, need } of wanted) {
-    const n = needs.get(`${need.kind}:${need.key}`);
-    try {
-      let asset: string | null = null;
-      let status = 'MISSING';
-      if (need.kind === 'set' && n?.kind === 'set') ({ asset, status } = await lib.ensureSet(n.spec).then((r) => ({ asset: r.item.imageAssetId, status: r.item.status })));
-      else if (need.kind === 'character' && n?.kind === 'character') {
-        const r = await lib.ensureCharacter(n.spec);
-        characters.set(need.key, r.item.id);
-        ({ asset, status } = { asset: r.item.baseAssetId, status: r.item.status });
-      } else if (need.kind === 'prop' && n?.kind === 'prop') ({ asset, status } = await lib.ensureProp(n.spec).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
-      else if (need.kind === 'pose') {
-        const [character, pose] = need.key.split('/') as [string, string];
-        const id = characters.get(character);
-        if (id) ({ asset, status } = await lib.ensurePose(id, pose).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
+  const approved = <T extends { status: string }>(row: T | null) => (row?.status === 'APPROVED' ? row : null);
+  await timed('cast', async () => {
+    for (const { path, need } of wanted) {
+      signal?.throwIfAborted();
+      const n = needs.get(`${need.kind}:${need.key}`);
+      const where = { channelId_key: { channelId, key: need.key } };
+      const failed0 = cap.failures().length;
+      try {
+        let asset: string | null = null;
+        let status = 'MISSING';
+        if (need.kind === 'set') {
+          const item = n?.kind === 'set' ? (await lib.ensureSet(n.spec)).item : approved(await db.castSet.findUnique({ where }));
+          if (item) ({ asset, status } = { asset: item.imageAssetId, status: item.status });
+        } else if (need.kind === 'character') {
+          const item = n?.kind === 'character' ? (await lib.ensureCharacter(n.spec)).item : approved(await db.castCharacter.findUnique({ where }));
+          if (item) {
+            characters.set(need.key, item.id);
+            ({ asset, status } = { asset: item.baseAssetId, status: item.status });
+          }
+        } else if (need.kind === 'prop') {
+          const item = n?.kind === 'prop' ? (await lib.ensureProp(n.spec)).item : approved(await db.castProp.findUnique({ where }));
+          if (item) ({ asset, status } = { asset: item.spriteAssetId, status: item.status });
+        } else if (need.kind === 'pose') {
+          const [character, pose] = need.key.split('/') as [string, string];
+          const id = characters.get(character);
+          if (id) ({ asset, status } = await lib.ensurePose(id, pose).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
+        }
+        const entry: LookBenchResult['cast'][number] = { kind: need.kind, key: need.key, status };
+        // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
+        const checkFailed = cap.failures().slice(failed0).filter((f) => f.slot === 'ai').at(-1);
+        if (checkFailed && status === 'DRAFT') notes.push(`${need.kind} ${need.key}: DRAFT, its vision check failed (${checkFailed.message})`);
+        if (asset && status !== 'REJECTED') {
+          const bytes = await bytesOf(asset);
+          files.set(path, bytes);
+          sheet.push({ kind: need.kind, key: need.key, bytes });
+          entry.file = `public/${path}`;
+        } else if (asset) {
+          // What failed its QA, for review (never on the stage).
+          rejected.set(path, await bytesOf(asset));
+          entry.file = `rejected/${path}`;
+        }
+        castOut.push(entry);
+      } catch (err) {
+        // An unpriced image model is not caught: nothing could be painted with it (the run fails, saying why).
+        if (!(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
+        // A call that failed (a provider error) is FAILED, as the anchors' are; REJECTED is only what failed its QA.
+        const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : err instanceof ProviderError ? 'FAILED' : 'REJECTED';
+        castOut.push({ kind: need.kind, key: need.key, status });
+        notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : err instanceof ProviderError ? `${need.kind} ${need.key}: FAILED (${err.message})` : `${need.kind} ${need.key}: ${err.message}`);
       }
-      castOut.push({ kind: need.kind, key: need.key, status });
-      if (asset && status !== 'REJECTED') {
-        const bytes = await bytesOf(asset);
-        files.set(path, bytes);
-        sheet.push({ kind: need.kind, key: need.key, bytes });
-      }
-    } catch (err) {
-      if (!(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof ProviderError)) throw err;
-      castOut.push({ kind: need.kind, key: need.key, status: err instanceof CastBudgetError ? 'OVER_BUDGET' : 'REJECTED' });
-      notes.push(`${need.kind} ${need.key}: ${err.message}`);
+    }
+  });
+  report();
+  // Vision checks the cap refused (anchors and cast): the pictures they were for are DRAFT, unchecked.
+  const unchecked = cap.refused().filter((r) => r.slot === 'ai');
+  if (unchecked.length) {
+    const why = unchecked.some((r) => r.usd === null)
+      ? 'a check has no price, so it cannot be kept under the cap'
+      : `OVER_BUDGET: the run's cap of $${max} would be passed (about $${roundUsd(Math.max(...unchecked.map((r) => r.usd ?? 0)))} a check${o.qaModel ? '' : ', estimated at the dearest listed rates while no QA model is set'})`;
+    notes.push(`${unchecked.length} vision check(s) of the anchors and cast were not made, so the pictures they were for are DRAFT: ${why}`);
+  }
+  for (const [dir, map] of [['public', files], ['rejected', rejected]] as const) {
+    for (const [path, bytes] of map) {
+      await mkdir(join(o.outDir, dir, path, '..'), { recursive: true });
+      await writeFile(join(o.outDir, dir, path), bytes);
     }
   }
-  for (const [path, bytes] of files) {
-    await mkdir(join(o.outDir, 'public', path, '..'), { recursive: true });
-    await writeFile(join(o.outDir, 'public', path), bytes);
-  }
   if (sheet.length) await writeFile(join(o.outDir, 'contact-sheet.png'), await contactSheet(sheet));
+  if (o.until === 'cast') {
+    notes.push('stopped after the cast (until: cast): nothing was rendered or judged');
+    timings.total = Date.now() - started;
+    return {
+      outDir: o.outDir,
+      scenes: [],
+      judged: false,
+      ok: false,
+      notes,
+      spentUsd: roundUsd(cap.spent()),
+      cast: castOut,
+      profile,
+      channel: bench.channel.slug,
+      guideVersion: guide.version,
+      threshold: lookThresholdOf(guide.content, o.threshold),
+      maxCostUsd: max,
+      anchors,
+      mock: { image: providers.image.info.mock, ai: providers.ai.info.mock, storage: providers.storage.info.mock },
+      timings,
+    };
+  }
 
   // The scenes, the spec, the silent render.
   const final: SpecScene[] = planned.scenes.map((s) => {
@@ -192,66 +423,272 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
     const f = finalizeStage(s, (p) => files.has(p));
     return { id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: 'stage', params: ensureMotion(f.params, s.endMs - s.startMs, guide.content.pacing.maxStaticHoldMs).params };
   });
-  const assembled = assembleSpec({ scenes: final, shots: BENCH_SHOTS, words: BENCH_WORDS, title: { text: 'Tulip Mania', subtitle: 'look benchmark' }, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000 });
+  const assembled = assembleSpec({ scenes: final, shots: fixture.shots, words: fixture.words, title: fixture.title, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000 });
   await writeFile(join(o.outDir, 'spec.json'), JSON.stringify(assembled.spec, null, 2));
   const video = join(o.outDir, 'silent.mp4');
-  await renderVideo(assembled.spec, { outFile: video, publicDir: join(o.outDir, 'public'), ...(o.concurrency ? { concurrency: o.concurrency } : {}), ...(o.browserExecutable ? { browserExecutable: o.browserExecutable } : {}) });
+  signal?.throwIfAborted();
+  await timed('render', () => renderVideo(assembled.spec, { outFile: video, publicDir: join(o.outDir, 'public'), ...(o.concurrency ? { concurrency: o.concurrency } : {}), ...(o.browserExecutable ? { browserExecutable: o.browserExecutable } : {}), ...(signal ? { signal } : {}) }));
 
   // The look judge.
-  const threshold = o.threshold ?? DEFAULT_LOOK_THRESHOLD;
-  const scenes: LookScene[] = assembled.spec.scenes.filter((s) => s.id !== 'title').map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: BENCH_SHOTS.find((x) => x.key === s.shotKey)?.spec.description ?? '' }));
-  const frames = await sampleFrames(video, scenes, join(o.outDir, 'frames'));
+  const threshold = lookThresholdOf(guide.content, o.threshold);
+  const scenes: LookScene[] = assembled.spec.scenes.filter((s) => s.id !== 'title').map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '' }));
+  const frames = await timed('frames', () => sampleFrames(video, scenes, join(o.outDir, 'frames'), signal));
   const scores: LookSceneScore[] = [];
   let judged = false;
-  if (providers.ai.info.mock) notes.push('the look judge did not run: the AI provider is MOCK (BENCH_REAL=1 for a real judge)');
+  if (providers.ai.info.mock) notes.push(`the look judge did not run: the AI provider is MOCK${o.mockAiHint ?? ' (BENCH_REAL=1 for a real judge)'}`);
   else {
-    const anchorId = guide.content.visualStyle.anchors.character;
-    const anchor = anchorId ? await forVision(await bytesOf(anchorId)) : null;
-    const system = lookSystemPrompt(guide.content, !!anchor);
-    for (const batch of batches(scenes)) {
-      const images = lookImages(batch, frames, anchor);
-      const content = lookPrompt(batch);
-      if (!(await budget('ai', qaUsd(providers.ai.info, o.qaModel, qaCallTokens(images.length, system.length + content.length))))) {
-        notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (over the bench ceiling of $${max})`);
-        continue;
-      }
-      try {
-        const r = await providers.ai.generateObject({ task: LOOK_TASK, schema: LookJudgeOutput, schemaName: 'LookJudge', system, messages: [{ role: 'user', content, images }], effort: 'low', maxTokens: 6000, ...(o.qaModel ? { model: o.qaModel } : {}) });
-        judged = true;
-        for (const s of batch) {
-          const score = scoreOf(s, r.object.scenes.find((a) => a.id === s.id), threshold);
-          if (score) scores.push(score);
+    // What was held back for the judge is the judge's now.
+    cap.release();
+    await timed('judge', async () => {
+      const anchorId = guide.content.visualStyle.anchors.character;
+      const anchor = anchorId ? await forVision(await bytesOf(anchorId)) : null;
+      const system = lookSystemPrompt(guide.content, !!anchor);
+      for (const batch of batches(scenes)) {
+        signal?.throwIfAborted();
+        const ids = batch.map((b) => b.id).join(', ');
+        const images = lookImages(batch, frames, anchor);
+        const content = lookPrompt(batch);
+        const usd = qaUsd(providers.ai.info, o.qaModel, qaCallTokens(images.length, system.length + content.length));
+        if (!(await cap.budget('ai', usd))) {
+          notes.push(`${ids}: not judged (${usd === null ? 'the call has no price, so it cannot be kept under the cap' : `over the bench ceiling of $${max}`})`);
+          continue;
         }
-      } catch (err) {
-        if (!(err instanceof ProviderError)) throw err;
-        notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (${err.message})`);
+        try {
+          const r = await cap.call(
+            'ai',
+            'generateObject',
+            () =>
+              providers.ai.generateObject({
+                task: LOOK_TASK,
+                schema: LookJudgeOutput,
+                schemaName: 'LookJudge',
+                system,
+                cacheSystemPrompt: true,
+                messages: [{ role: 'user', content, images }],
+                effort: 'low',
+                maxTokens: 6000,
+                ...(o.qaModel ? { model: o.qaModel } : {}),
+                ...(signal ? { signal } : {}),
+              }),
+            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
+          );
+          judged = true;
+          for (const s of batch) {
+            const score = scoreOf(s, r.object.scenes.find((a) => a.id === s.id), threshold);
+            if (score) scores.push(score);
+            else notes.push(`${s.id}: the judge gave no score`);
+          }
+        } catch (err) {
+          if (!(err instanceof ProviderError)) throw err;
+          notes.push(`${ids}: not judged (${err.message})`);
+        }
       }
-    }
+      // A stop that landed in the last batch is a stop, not a finished run.
+      signal?.throwIfAborted();
+    });
   }
-  const result: LookBenchResult = { outDir: o.outDir, scenes: scores, judged, ok: judged && scores.length === scenes.length && scores.every((s) => s.ok), notes, spentUsd: roundUsd(spent), cast: castOut };
-  await writeFile(join(o.outDir, 'scores.json'), JSON.stringify({ ...result, threshold, channel: BENCH_CHANNEL, guideVersion: guide.version, plan }, null, 2));
+  timings.total = Date.now() - started;
+  const result: LookBenchResult = {
+    outDir: o.outDir,
+    scenes: scores,
+    judged,
+    ok: judged && scores.length === scenes.length && scores.every((s) => s.ok),
+    notes,
+    spentUsd: roundUsd(cap.spent()),
+    cast: castOut,
+    profile,
+    channel: bench.channel.slug,
+    guideVersion: guide.version,
+    threshold,
+    maxCostUsd: max,
+    anchors,
+    mock: { image: providers.image.info.mock, ai: providers.ai.info.mock, storage: providers.storage.info.mock },
+    timings,
+  };
+  await writeFile(join(o.outDir, 'scores.json'), JSON.stringify({ ...result, threshold, channel: bench.channel.slug, guideVersion: guide.version, plan }, null, 2));
   return result;
 }
 
-/** The bench's own channel (never the production one): the history-economics guide and its approved anchors. */
-export const BENCH_CHANNEL = 'look-bench';
+/** A guide's content without its anchors, hashed stably (Postgres jsonb does not keep key order). */
+export function guideContentHash(content: ChannelStyleGuideContent): string {
+  const stable = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(stable)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, stable((v as Record<string, unknown>)[k])]),
+          )
+        : v;
+  return createHash('sha256')
+    .update(JSON.stringify(stable({ ...content, visualStyle: { ...content.visualStyle, anchors: NO_STYLE_ANCHORS } })))
+    .digest('hex');
+}
 
-async function benchChannel(db: Database, providers: ProviderSet): Promise<string> {
-  const existing = await db.channel.findUnique({ where: { slug: BENCH_CHANNEL }, select: { id: true } });
-  const channelId = existing?.id ?? (await createChannel(db, { slug: BENCH_CHANNEL, name: 'Look benchmark', niche: 'The look benchmark fixture (not a production channel)', guide: historyEconomicsGuide(new Date().toISOString()) }, 'bench')).channelId;
-  // The anchors' bytes are put again every run (MOCK storage forgets them between processes).
-  const ids: Record<'character' | 'set', string> = { character: '', set: '' };
-  for (const role of ['character', 'set'] as const) {
-    const bytes = new Uint8Array(await readFile(HISTORY_ECONOMICS_ANCHOR_FILES[role]));
-    const asset = await importStyleAnchor(db, providers.storage, channelId, bytes, role);
-    await providers.storage.put(asset.storageKey, bytes, { contentType: asset.mimeType });
-    ids[role] = asset.id;
+/** The bench channel of a profile: created with the profile's guide (followed when it changes), pinned PAUSED at L0, its anchors (approved files) in place. */
+async function benchChannel(db: Database, providers: ProviderSet, bench: BenchProfile, fresh: boolean, notes: string[]): Promise<string> {
+  const existing = await db.channel.findUnique({ where: { slug: bench.channel.slug }, select: { id: true, status: true, autonomyLevel: true } });
+  const channelId = existing?.id ?? (await createChannel(db, { ...bench.channel, guide: bench.guide() }, 'bench')).channelId;
+  // It never spends on its own: the scheduler and the idea generation take only ACTIVE channels above L0, the
+  // autopilot advances only projects of a channel above L0 (and the bench channel has none).
+  if (existing?.status !== 'PAUSED' || existing.autonomyLevel !== 'L0') await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED', autonomyLevel: 'L0' } });
+  // The channel's guide changed since the bench channel was made: the bench follows it (a new version keeping the
+  // bench's anchors), and the cast is drawn again under it, so a run judges the look the channel has now.
+  if (existing && bench.followsGuide) {
+    const wanted = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(bench.guide()));
+    const current = await getEffectiveGuide(db, channelId);
+    if (guideContentHash(current.content) !== guideContentHash(wanted)) {
+      const g = await setGuideContent(db, channelId, wanted, 'bench', `the ${bench.channel.name} bench follows its channel's guide, which changed`);
+      await retireCast(db, channelId);
+      notes.push(`the channel's guide changed since the bench channel's v${current.version}: the bench follows it (v${g.version}, its anchors kept) and draws the cast again`);
+    }
   }
-  const anchors = (await getEffectiveGuide(db, channelId)).content.visualStyle.anchors;
-  if (anchors.character !== ids.character || anchors.set !== ids.set) await setStyleAnchors(db, channelId, ids, 'bench');
-  // With MOCK storage the library's pictures of an earlier run are gone: everything is drawn again.
-  if (providers.storage.info.mock) {
-    for (const t of [db.castCharacter, db.castProp, db.castSet] as const) await (t as typeof db.castProp).updateMany({ where: { channelId }, data: { status: 'RETIRED' } });
+  if (bench.anchors.from === 'files') {
+    // The anchors' bytes are put again every run (MOCK storage forgets them between processes).
+    const ids: Record<AnchorRole, string> = { character: '', set: '' };
+    for (const role of ['character', 'set'] as const) {
+      const bytes = new Uint8Array(await readFile(bench.anchors.files[role]));
+      const asset = await importStyleAnchor(db, providers.storage, channelId, bytes, role);
+      await providers.storage.put(asset.storageKey, bytes, { contentType: asset.mimeType });
+      ids[role] = asset.id;
+    }
+    const anchors = (await getEffectiveGuide(db, channelId)).content.visualStyle.anchors;
+    if (anchors.character !== ids.character || anchors.set !== ids.set) await setStyleAnchors(db, channelId, ids, 'bench');
   }
+  // With MOCK storage the library's pictures of an earlier run are gone: everything is drawn again (as `fresh` asks).
+  if (providers.storage.info.mock || fresh) await retireCast(db, channelId);
   return channelId;
+}
+
+async function retireCast(db: Database, channelId: string): Promise<void> {
+  for (const t of [db.castCharacter, db.castProp, db.castSet] as const) await (t as typeof db.castProp).updateMany({ where: { channelId }, data: { status: 'RETIRED' } });
+}
+
+/** The approved anchors a guide names (History & Economics' files). */
+async function approvedAnchors(db: Database, channelId: string): Promise<Record<AnchorRole, BenchAnchor>> {
+  const anchors = (await getEffectiveGuide(db, channelId)).content.visualStyle.anchors;
+  const of = (id: string | null): BenchAnchor => ({ source: id ? 'approved' : 'none', status: id ? 'APPROVED' : 'NONE', assetId: id, file: null, costUsd: null, reasons: [] });
+  return { character: of(anchors.character), set: of(anchors.set) };
+}
+
+const ANCHOR_FILE: Record<AnchorRole, string> = { character: 'anchor-character.png', set: 'anchor-set.png' };
+/** A candidate this run painted but did not use (REJECTED, or DRAFT: unchecked), for review. */
+const NOT_USED_FILE: Record<AnchorRole, string> = { character: 'anchor-character-not-used.png', set: 'anchor-set-not-used.png' };
+const asPng = async (bytes: Uint8Array) => (sniffImage(bytes)?.mimeType === 'image/png' ? bytes : new Uint8Array(await sharp(bytes).png().toBuffer()));
+
+/** What an earlier run recorded on an anchor it set (its QA status, its prompt): none on an anchor the bench did not paint. */
+async function candidateOf(db: Database, assetId: string): Promise<{ status?: string; prompt?: string } | null> {
+  const meta = (await db.mediaAsset.findUnique({ where: { id: assetId }, select: { metadata: true } }))?.metadata as { candidate?: { status?: string; prompt?: string } } | null;
+  return meta?.candidate ?? null;
+}
+
+/**
+ * The Say What? bench's style anchors.
+ *
+ * An anchor an earlier run set is reused while its picture can be read, it
+ * passed its vision check (APPROVED), and the run is not fresh. Otherwise a
+ * new candidate is painted from the style pack alone (no reference) and
+ * checked by the asset QA; only an APPROVED one is imported into the bench
+ * channel's library and set. A candidate that is REJECTED or DRAFT (its
+ * vision check could not be made) is saved for review and never anchors
+ * anything, and one that is OVER_BUDGET or FAILED (a provider error, a
+ * server stop among them) is not painted. Either way the role keeps the
+ * anchor it had when that one is readable and checked, else it has none (an
+ * anchor that was never checked is never used). The candidates are painted
+ * and checked before the cast, so their checks come first under the cap.
+ *
+ * Only anchors that changed make a new guide version, and only then is the
+ * cast retired to be drawn again with them. Nothing touches another channel.
+ */
+async function anchorCandidates(a: {
+  db: Database;
+  providers: ProviderSet;
+  channelId: string;
+  cap: BenchCap;
+  deps: CastLibraryDeps;
+  candidates: Record<AnchorRole, AnchorCandidateSpec>;
+  fresh: boolean;
+  nonce: string;
+  outDir: string;
+  notes: string[];
+}): Promise<Record<AnchorRole, BenchAnchor>> {
+  const { db, providers, channelId, cap } = a;
+  const guide = await getEffectiveGuide(db, channelId);
+  const current = guide.content.visualStyle.anchors;
+  const loaded = await loadAnchors(db, providers.storage, current);
+  const lib = await CastLibrary.forChannel(a.deps, channelId);
+  const out = {} as Record<AnchorRole, BenchAnchor>;
+  const next: Record<AnchorRole, string | null> = { character: current.character, set: current.set };
+  for (const role of ['character', 'set'] as const) {
+    a.deps.signal?.throwIfAborted();
+    const have = loaded[role];
+    const meta = have ? await candidateOf(db, have.assetId) : null;
+    // A readable anchor that passed its vision check (one the bench did not paint has no record: the channel's own).
+    const good = have && (meta?.status ?? 'APPROVED') === 'APPROVED' ? have : null;
+    const reusedAs = (costUsd: number): BenchAnchor => ({ source: 'reused', status: 'APPROVED', assetId: good!.assetId, file: ANCHOR_FILE[role], costUsd, reasons: [], ...(meta?.prompt ? { prompt: meta.prompt } : {}) });
+    if (good && !a.fresh) {
+      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(good.bytes));
+      out[role] = reusedAs(0);
+      continue;
+    }
+    if (current[role] && !have) a.notes.push(`anchor candidate ${role}: the one set before cannot be read (${loaded.problems.find((p) => p.includes(` ${role} `)) ?? 'missing'}): painted again`);
+    else if (have && !good) a.notes.push(`anchor candidate ${role}: the one set before was never checked (${meta?.status ?? 'unknown'}): painted again, never used unchecked`);
+    const spent0 = cap.spent();
+    const refused0 = cap.refused().length;
+    const failed0 = cap.failures().length;
+    let tried: NonNullable<BenchAnchor['candidate']>;
+    try {
+      const c = await lib.paintAnchorCandidate(a.candidates[role], { nonce: a.nonce });
+      if (c.status === 'APPROVED') {
+        const asset = await importStyleAnchor(db, providers.storage, channelId, c.bytes, role);
+        // Put again (an identical picture imported earlier may be gone from MOCK storage); marked MOCK when it is a placeholder.
+        await providers.storage.put(asset.storageKey, c.bytes, { contentType: asset.mimeType });
+        const candidate = { status: c.status, run: a.nonce, prompt: c.prompt.prompt, qa: c.qa.status };
+        await db.mediaAsset.update({ where: { id: asset.id }, data: { isMock: c.mock, metadata: { ...((asset.metadata as Record<string, unknown> | null) ?? {}), candidate } as Prisma.InputJsonValue } });
+        if (c.providerCallId) await db.providerCall.updateMany({ where: { id: c.providerCallId, outputAssetId: null }, data: { outputAssetId: asset.id } });
+        await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(c.bytes));
+        next[role] = asset.id;
+        out[role] = { source: 'painted', status: 'APPROVED', assetId: asset.id, file: ANCHOR_FILE[role], costUsd: roundUsd(cap.spent() - spent0), reasons: [], prompt: c.prompt.prompt };
+        continue;
+      }
+      // REJECTED by its QA, or DRAFT (no vision check could be made): saved for review, never an anchor.
+      await writeFile(join(a.outDir, NOT_USED_FILE[role]), await asPng(c.bytes));
+      const reasons = c.status === 'REJECTED' ? [...new Set(c.qa.attempts.flatMap((x) => x.reasons))] : [uncheckedWhy(cap, refused0, failed0)];
+      tried = { status: c.status, file: NOT_USED_FILE[role], reasons, prompt: c.prompt.prompt };
+    } catch (err) {
+      if (!(err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
+      tried = err instanceof CastBudgetError ? { status: 'OVER_BUDGET', file: null, reasons: ["not painted: the run's cap would be passed"] } : { status: 'FAILED', file: null, reasons: [err.message] };
+    }
+    const costUsd = roundUsd(cap.spent() - spent0);
+    const what = tried.status === 'REJECTED' ? `REJECTED by its QA (${tried.reasons.slice(0, 3).join('; ') || 'no reason given'})` : tried.status === 'DRAFT' ? `DRAFT, ${tried.reasons[0]}` : `${tried.status} (${tried.reasons[0]})`;
+    if (good) {
+      // The new candidate is not used: the anchor that was set stays, and so does everything drawn with it.
+      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(good.bytes));
+      out[role] = { ...reusedAs(costUsd), candidate: tried };
+      a.notes.push(`anchor candidate ${role}: ${what}: not used, the ${role} anchor set before is kept`);
+    } else {
+      next[role] = null;
+      out[role] = { source: 'none', status: 'NONE', assetId: null, file: null, costUsd, reasons: tried.reasons, candidate: tried };
+      a.notes.push(`anchor candidate ${role}: ${what}: not used, the cast is drawn without a ${role} anchor`);
+    }
+  }
+  // Only anchors that changed make a new guide version, and only then is the cast drawn again (with them): a
+  // candidate that keeps failing leaves the guide and the cast as they were, so runs stay comparable.
+  a.deps.signal?.throwIfAborted();
+  if (next.character !== current.character || next.set !== current.set) {
+    await setStyleAnchors(db, channelId, next, 'bench');
+    await retireCast(db, channelId);
+  }
+  return out;
+}
+
+/** Why a candidate's vision check was not made (it is DRAFT): the cap refused it (over the cap, or no price), or the call failed. */
+function uncheckedWhy(cap: BenchCap, refused0: number, failed0: number): string {
+  const refused = cap.refused().slice(refused0).filter((r) => r.slot === 'ai');
+  const failed = cap.failures().slice(failed0).filter((f) => f.slot === 'ai');
+  if (refused.some((r) => r.usd === null)) return 'its vision check has no price, so it was not made';
+  if (refused.length) return "its vision check was not made: the run's cap would be passed";
+  if (failed.length) return `its vision check failed (${failed.at(-1)!.message})`;
+  return 'its vision check could not be made';
 }

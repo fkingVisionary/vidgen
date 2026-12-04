@@ -674,6 +674,7 @@ agreed, but they are not read yet.
 | `STUDIO_MAX_VIDEO_COST_USD` | `15` | ✓ | Per-video budget across all stages: before the autopilot starts a paid step (a stage job, a revision, new takes, the render, the Judge's own call) it adds the step's estimate to the project's recorded spend (provider_calls) and escalates instead when that would pass it. 0.5–500 |
 | `JUDGE_MODEL` | — | ✓ | Optional model for the Judge's calls (unset: `AI_MODEL`) |
 | `REMOTION_BROWSER_EXECUTABLE` | — | ✓ | Optional: a Chrome Headless Shell for Remotion; unset, the one the image downloads at build time (`/app/node_modules/.remotion`) |
+| `LOOK_BENCH_MAX_MINUTES` | `45` | ✓ | The look bench (`POST /api/animation/look-bench`): a run still going after this many minutes is stopped and recorded INTERRUPTED (a run can also be cancelled: `POST /api/animation/look-bench/:runId/cancel`). Up to 1440 |
 | `HIGGSFIELD_API_KEY`, `HIGGSFIELD_API_SECRET` | — | planned | Exact credential format confirmed when integrated |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | —, `auto`, — | ✓ | Required when `STORAGE_PROVIDER=s3`; reference a Railway bucket's `ENDPOINT`, `REGION`, `BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY` |
 | `S3_FORCE_PATH_STYLE`, `S3_SIGNED_URL_TTL_SEC` | `false`, `3600` | ✓ | Path-style only for buckets whose Credentials tab says so (older Railway buckets, MinIO); production leaves path style unset (a virtual-hosted bucket). Narration streams through the API and uses no signed URLs |

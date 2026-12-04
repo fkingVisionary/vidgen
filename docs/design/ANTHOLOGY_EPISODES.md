@@ -613,7 +613,7 @@ model CommissioningDecision {
 
 | Key | Stage / outcome | Derived from |
 |---|---|---|
-| `guard:<episodeId>:<candidateKey>` | PITCH / REJECTED | the resurfacing guard inside the pitch job (§3.4) |
+| `guard:<episodeId>:<candidateKey>` | PITCH / REJECTED | the resurfacing guard inside the pitch job (§3.4): an audit row for a `RETIRED`, `REJECTED` or `NO_NEW_EVIDENCE` drop only (`GUARD_LEDGER_RULES`), never read back by the guard |
 | `strike:<episodeId>:<candidateKey>` | PITCH / REJECTED | the owner's strike at Gate 1 |
 | `commission:<judgementId>` | RESEARCH / ACCEPTED, MORE_RESEARCH, RESERVE or REJECTED | the COMMISSION Judgement (§3.2) |
 | `research-failed:<jobId>` | RESEARCH / REJECTED | a FAILED RESEARCH job with a research quality failure (§3.2) |
@@ -827,8 +827,8 @@ A compilation will be an `Episode` with `format = 'COMPILATION'` (a new `FORMAT_
 **Channel isolation.** A channel whose pinned guide has `editorial.defaultFormat === 'ANTHOLOGY'` makes episodes and nothing else. Three changes enforce this:
 
 - `IdeasScheduler.tick()` (`modules/judge/src/scheduler.ts:43`) today generates single-film ideas for every ACTIVE channel above L0 (`:46`). It **skips idea generation** for such a channel, and calls `EpisodeService.ensurePitched(channelId)` instead when `AUTOPILOT_ENABLED` and `EPISODES_ENABLED` are both on.
-- `IdeasService.decide()` (`ideas.ts:326`) refuses to make a project for such a channel (409, "this channel makes anthology episodes"). An idea created before the guide changed cannot leak in.
-- `pinProjectGuide()` (`modules/channel/src/resolve.ts:133`) refuses to pin a `FILM` project when the resolved format is `ANTHOLOGY` (409). Only the Director creates ANTHOLOGY projects, and it sets `kind` and `format` at insert.
+- `IdeasService.decide()` (`ideas.ts:326`) refuses to make a project for such a channel (409, "this channel makes anthology episodes"). An idea created before the guide changed cannot leak in. `IdeasService.generate()` refuses to start a paid batch of ideas for it the same way (the route that asks for one stays as it is).
+- `pinProjectGuide()` (`modules/channel/src/resolve.ts:133`) refuses to pin a `FILM` project when the resolved format is `ANTHOLOGY` (409), and `adoptLatestGuide()` refuses to move one onto a version that would make it so (a film already on the newest version is left as it is). Both take `PinOptions.refuseAnthologyFilm`, which the app sets from `EPISODES_ENABLED`. Only the Director creates ANTHOLOGY projects, and it sets `kind` and `format` at insert.
 
 The e2e test (§12.4) asserts that the anthology channel receives no `ChannelIdea` rows.
 
@@ -858,7 +858,7 @@ The `EPISODE_PITCH {episodeId, mode: 'INITIAL', want: 8}` job is then ensured by
    - `"<subjectKey>" site:youtube.com` gives `coverageHits` (existing coverage, mandate §7).
 
    A candidate with `results = 0` is `DROPPED` ("the event could not be found"). `coverageHits` goes to the Judge at COMMISSION as an originality input; it never rejects on its own.
-5. **Guard (code, §3.4).** Drops resurfaced stories. The ledger rows for the drops are written by the Director when it reads the job's result (keys `guard:<episodeId>:<candidateKey>`).
+5. **Guard (code, §3.4).** Drops resurfaced stories. The Director writes an audit row for a drop whose rule is in `GUARD_LEDGER_RULES` (retired, rejected, no new evidence) when it reads the job's result (keys `guard:<episodeId>:<candidateKey>`); a catalogue or open-episode drop gets none, and the guard never reads these rows back.
 6. **Score and rank (code).** `pitchScore = weightedScore(scores)` with the profile's weights. Candidates are ranked by `pitchScore` desc, then `preferredHits` desc.
 7. **Variety check (code).** The top `storiesTarget` candidates must cover at least 3 distinct `era` buckets, 3 distinct `region`s and 2 distinct `tone`s, and at least 5 candidates must survive the probe and guard.
 8. **Bounded top-up.** If step 7 fails, one more call inside the same job asks for `k` more candidates with the missing constraints spelled out. If it still fails, the job succeeds with `Episode.holdReason = 'pitch: not enough distinct candidates'`, and the inbox shows it as a weak pitch the owner can deny. Pitch generation never loops.
@@ -969,19 +969,23 @@ The gap between the two (`commission_score − pitch_score` per criterion) is re
 
 ### 3.4 The resurfacing guard
 
-`resurfacingGuard(channelId, candidates)` in `modules/judge/src/episodes/guard.ts` is pure over a ledger snapshot:
+`resurfacingGuard(snapshot, candidates, now)` in `modules/judge/src/episodes/guard.ts` is pure over a snapshot that `loadGuardSnapshot(db, channelId, {episodeId})` reads once per pitch (built in A4):
 
-1. Load the newest ledger row per `story_key` for the channel, the catalogue's `story_key`s and titles, and the open episodes' candidate keys and titles.
+1. Load the newest ledger row per `story_key` for the channel, leaving out the guard's own rows (`guard:`): they are an audit record only, and read back they would hide the sources of the decision they repeat or spread a retirement matched by title to another story. Load also the catalogue's `story_key`s and titles, and the open episodes' candidate keys and titles.
 2. A candidate **matches** a prior story when its `storyKey` is equal, or when the existing `repeats()` (`ideas.ts:140`) finds the prior title or subject in `title + ' ' + subjectKey`. `repeats()` is the overlap coefficient over `ideaWords()` (`:127`), at `DUPLICATE_OVERLAP` 0.5 (`:40`), with at least two shared content words. That is the same rule single-film ideas use, so the two systems agree on what a repeat is.
 3. Decide per match:
    - Retired → drop.
    - `REJECTED ∧ ¬resolvable` → drop.
-   - `REJECTED ∧ resolvable` → admit only when `newEvidence` is non-empty **and** names something absent from the rejection's `evidence`: a source URL or title not among its `sourceIds`, or a date after the decision. Otherwise drop.
+   - `REJECTED ∧ resolvable` → admit only when `newEvidence` names something absent from the rejection's `evidence`, and only once it is shown to exist (built in A4):
+     - A cited source (a public URL, or a quoted title of two words or more) that is not one of the rejection's sources, as titled or reworded, admits the story only once a search finds it: the probe's own find results, or one more basic search for it (checkpointed, through `ctx.callProvider`). Not found → drop as `NO_NEW_EVIDENCE`, "the new evidence it names could not be found".
+     - Without a cited source, a date admits it: a full date after the decision's day, or a year after the decision's year in a date's words ("in 2027", "March 2027", "(2027)"; not "2500 pages"), and never a date after now.
+     - A Gate 1 strike (`strike:` row) is lifted only by a cited source a search finds, never by a date alone.
+     - Otherwise drop.
    - In the catalogue (already made) → drop unless the pitch marks its `angle` as new **and** the Judge later scores originality ≥ 7. Below that, the profile's hard failure "duplicates existing work without a meaningful new angle" rejects it at COMMISSION.
    - Open in another episode → drop.
-4. Every drop is returned in the job result and becomes a ledger row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, reason "resurfaced without new evidence (ledger <id>)", `resolvable` and `retired` copied from the prior row).
+4. Every drop is returned in the job result (`guardDrops`). The Director writes an audit row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, the drop's reason, `resolvable` and `retired` copied from the prior row) only for `RETIRED`, `REJECTED` and `NO_NEW_EVIDENCE` drops (`GUARD_LEDGER_RULES`). `CATALOGUE` and `OPEN_EPISODE` drops get no row: the DROPPED candidate and the job result are their record. The guard never reads a guard row back (step 1).
 
-Themes have their own guard. A `themeKey` equal to an open episode's, or to one denied in the last 90 days, is rejected inside the pitch job, which asks for another theme in its one allowed top-up.
+Themes have their own guard (`themeGuard(snapshot, theme, now)`). A theme whose `themeKey` equals an open episode's, or one denied in the last 90 days, is rejected inside the pitch job, and so is one that rewords such a theme (`repeats()` on the theme's words: "Experiments that went terribly wrong" repeats "Experiments that went horribly wrong"; a theme that shares only a word with it is another). The job asks for another theme in its one allowed top-up.
 
 ### 3.5 The rights and legal screen
 

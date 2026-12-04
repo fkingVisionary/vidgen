@@ -187,6 +187,11 @@ connective script and per-story summaries rather than every transcript (#12);
 and the story renders inside an episode are a member variant with no title
 card and no captions (#7).
 
+A4 builds #2's themed pitch and resurfacing guard (`modules/judge/src/episodes/`):
+the `EPISODE_PITCH` job, the theme guard, Gate 1's service methods (`pitch`,
+`ensurePitched`, `decide` with strikes) and channel isolation, all behind
+`EPISODES_ENABLED`. Single-film ideas keep their title check (KI-77).
+
 The gap mapping:
 
 | # | Item | Gaps | Files |

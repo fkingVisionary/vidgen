@@ -98,6 +98,28 @@ export interface EnsureOptions {
   notes?: string[];
 }
 
+/** What a style-anchor candidate is painted from: a fictional figure, or an environment. */
+export type AnchorCandidateSpec =
+  | { role: 'character'; key: string; name: string; description: string; costume: string; features: string }
+  | { role: 'set'; key: string; name: string; description: string };
+
+/** A painted style-anchor candidate (nothing of it is stored). */
+export interface AnchorCandidate {
+  role: 'character' | 'set';
+  /** The picture to anchor with: the figure as painted (on white), or the environment cropped to the frame. */
+  bytes: Uint8Array;
+  mimeType: string;
+  width: number;
+  height: number;
+  /** APPROVED: passed its QA; DRAFT: no vision check could be made; REJECTED: failed every attempt. */
+  status: 'APPROVED' | 'DRAFT' | 'REJECTED';
+  qa: CastQaRecord;
+  prompt: CastPrompt;
+  costUsd: number | null;
+  providerCallId: string | null;
+  mock: boolean;
+}
+
 /** The item failed its QA under the current guide: staging avoids it (it is not painted again until the guide changes). */
 export class CastRejectedError extends Error {
   constructor(what: string, reasons: string[]) {
@@ -367,6 +389,40 @@ export class CastLibrary {
   /** A character with its poses, by key. */
   async character(key: string): Promise<(CastCharacter & { poses: CastPose[] }) | null> {
     return this.deps.db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { poses: { orderBy: { createdAt: 'asc' } } } });
+  }
+
+  // ── Style-anchor candidates ───────────────────────────────────────────────
+
+  /**
+   * A style-anchor candidate for a channel that has no approved anchors yet
+   * (the look bench): one fictional figure on plain white (the character
+   * anchor) or one illustrated environment (the set anchor), painted from the
+   * style pack alone with the cast's own prompts. It takes no reference image,
+   * whatever anchors the guide has, so a new candidate never copies an old
+   * one. It goes through the same budget, ledger and asset QA as the cast (the
+   * key-out checks for the figure, the vision check, at most
+   * CAST_QA_MAX_REGENERATIONS redraws), and nothing is saved: the caller
+   * decides what becomes an anchor. `nonce` varies the seed (a fresh candidate
+   * is a new picture, not the same one again).
+   */
+  async paintAnchorCandidate(input: AnchorCandidateSpec, opts: { nonce?: string } = {}): Promise<AnchorCandidate> {
+    const guide = await this.guide();
+    const none: LoadedAnchors = { character: null, set: null, problems: [] };
+    const style = promptStyleOf(guide, false);
+    const seedParts = ['anchor', input.role, input.key, guide.guideId, opts.nonce ?? ''];
+    if (input.role === 'character') {
+      const spec = CastCharacterSpec.parse({ key: input.key, name: input.name, description: input.description, role: 'style anchor candidate', basis: 'FICTION', costume: input.costume, features: input.features });
+      if (isPresenter(visualPolicy(guide.content.profile), spec.key, spec.name)) throw new CastPresenterError(`anchor candidate ${spec.key}`);
+      const prompt = characterPrompt(style, spec);
+      const done = await this.generate({ kind: 'character', item: `anchor:character:${spec.key}`, prompt, size: CAST_SPRITE_SIZE, references: [], anchor: null, anchorIds: none, seedParts, description: `${spec.description}; costume: ${spec.costume}; features: ${spec.features}`, model: imageModelOf(guide) });
+      const r = done.painted.result;
+      return { role: 'character', bytes: r.bytes, mimeType: r.mimeType, width: r.width, height: r.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
+    }
+    const spec = CastSetSpec.parse({ key: input.key, name: input.name, description: input.description });
+    const prompt = setPrompt(style, spec.description);
+    const done = await this.generate({ kind: 'set', item: `anchor:set:${spec.key}`, prompt, size: CAST_SET_PAINT_SIZE, references: [], anchor: null, anchorIds: none, seedParts, description: spec.description, model: imageModelOf(guide) });
+    const r = done.painted.result;
+    return { role: 'set', bytes: await cropToFrame(r.bytes), mimeType: 'image/png', width: CAST_SET_SIZE.width, height: CAST_SET_SIZE.height, status: done.status, qa: done.qa, prompt, costUsd: done.painted.costUsd, providerCallId: done.painted.callId, mock: r.meta.mock };
   }
 
   // ── Generation and QA ─────────────────────────────────────────────────────

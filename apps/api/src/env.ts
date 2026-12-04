@@ -159,6 +159,8 @@ export const EnvSchema = z
     ANIMATION_QA_MODEL: opt(z.string().trim().max(100).optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
+    /** The look bench (POST /api/animation/look-bench): a run still going after this many minutes is stopped and recorded INTERRUPTED (default 45). */
+    LOOK_BENCH_MAX_MINUTES: opt(z.coerce.number().positive().max(1440).default(45)),
 
     // Studio: the Judge and the L1 autopilot (STUDIO_PLAN §3–§4, §7)
     /** The kill switch: false (default), the Judge only advises (judgements recorded and shown) and nothing is approved, sent back or started for a channel at L1. */

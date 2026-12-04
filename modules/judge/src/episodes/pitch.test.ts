@@ -1,0 +1,226 @@
+import { HISTORY_ECONOMICS_PROFILE, pitchOutputFor, type ChannelProfile } from '@docengine/core';
+import { SAY_WHAT_PROFILE } from '@docengine/channel';
+import { ChannelProfile as ChannelProfileSchema } from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { criterionKeysIn } from '../testing.ts';
+import type { GuardSnapshot } from './guard.ts';
+import { PITCH_VARIETY, checkVariety, eraBucket, keyStories, pitchHistory, pitchPrompt, pitchSystemPrompt, probeCounts, rankStories, regionOf, topUpCount, type PitchPromptInput } from './pitch.ts';
+import { SAY_WHAT_CRITERIA, experimentsPitch, pitchScores, pitchStory, themedPitch } from './testing.ts';
+
+const profile: ChannelProfile = ChannelProfileSchema.parse(SAY_WHAT_PROFILE);
+const format = profile.editorial.formats.find((f) => f.key === 'ANTHOLOGY')!;
+const probe = (preferredHits = 0) => ({ searches: 2, results: 6, preferredHits, coverageHits: 1 });
+
+describe('the pitch schema', () => {
+  const schema = pitchOutputFor(SAY_WHAT_CRITERIA, 'INITIAL');
+
+  it("takes a theme and 6–8 stories, each scored on exactly the profile's criteria", () => {
+    expect(schema.safeParse(experimentsPitch()).success).toBe(true);
+    const pitch = experimentsPitch();
+    expect(schema.safeParse({ ...pitch, candidates: pitch.candidates.slice(0, 5) }).success).toBe(false);
+    expect(schema.safeParse({ ...pitch, candidates: [...pitch.candidates, pitch.candidates[0]] }).success).toBe(false);
+    // A missing criterion, an extra one, or the default profile's keys: rejected (the job retries).
+    const { runtime: _runtime, ...fewer } = pitchScores(8);
+    expect(schema.safeParse({ ...pitch, candidates: pitch.candidates.map((c, i) => (i === 0 ? { ...c, scores: fewer } : c)) }).success).toBe(false);
+    expect(schema.safeParse({ ...pitch, candidates: pitch.candidates.map((c, i) => (i === 0 ? { ...c, scores: { ...c.scores, interest: 8 } } : c)) }).success).toBe(false);
+    expect(schema.safeParse(experimentsPitch(['interest', 'evidence', 'fit', 'novelty'])).success).toBe(false);
+    // A score out of range, or a tone the list does not have.
+    expect(schema.safeParse({ ...pitch, candidates: pitch.candidates.map((c, i) => (i === 0 ? { ...c, scores: pitchScores({ evidence: 11 }) } : c)) }).success).toBe(false);
+    expect(schema.safeParse({ ...pitch, candidates: pitch.candidates.map((c, i) => (i === 0 ? { ...c, tone: 'COMEDY' } : c)) }).success).toBe(false);
+  });
+
+  it('a top-up takes 1–8 more stories and no theme', () => {
+    const topUp = pitchOutputFor(SAY_WHAT_CRITERIA, 'TOP_UP');
+    const stories = experimentsPitch().candidates;
+    expect(topUp.safeParse({ candidates: stories.slice(0, 1) }).success).toBe(true);
+    expect(topUp.safeParse({ candidates: [] }).success).toBe(false);
+    expect(topUp.safeParse({ theme: 'Another theme', candidates: stories.slice(0, 2) }).success).toBe(false);
+  });
+});
+
+describe('keying the stories', () => {
+  it('keys them K1… in the order pitched, from their canonical names', () => {
+    const { keyed, duplicates } = keyStories(experimentsPitch().candidates, 1, []);
+    expect(keyed.map((k) => k.key)).toEqual(['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7', 'K8']);
+    expect(keyed.map((k) => k.storyKey)).toContain('philadelphia-experiment-1943');
+    expect(keyed[0]!.storyKey).toBe('lake-nyos-disaster-1986');
+    expect(duplicates).toEqual([]);
+  });
+
+  it("leaves out a story pitched twice, or one of the episode's own, and continues the numbering", () => {
+    const stories = [
+      pitchStory({ title: 'The Lake That Exploded', subjectKey: 'Lake Nyos disaster, 1986' }),
+      pitchStory({ title: 'Cameroon’s Killer Lake', subjectKey: 'The Lake Nyos Disaster (1986)' }),
+      pitchStory({ title: 'The Gate to Hell', subjectKey: 'Darvaza gas crater, 1971' }),
+      pitchStory({ title: 'The Burning Crater of Darvaza', subjectKey: 'Darvaza crater fire' }),
+      pitchStory({ title: 'The Mouse Utopia', subjectKey: 'Universe 25 experiment, 1968' }),
+    ];
+    const { keyed, duplicates } = keyStories(stories, 9, [{ storyKey: 'universe-25-experiment-1968', texts: ['The Mouse Utopia', 'Universe 25 experiment, 1968'] }]);
+    expect(keyed.map((k) => [k.key, k.storyKey])).toEqual([
+      ['K9', 'lake-nyos-disaster-1986'],
+      ['K10', 'darvaza-gas-crater-1971'],
+    ]);
+    expect(duplicates).toEqual(['Cameroon’s Killer Lake', 'The Burning Crater of Darvaza', 'The Mouse Utopia']);
+  });
+});
+
+describe('ranking', () => {
+  it('ranks by the weighted pitch score, then the preferred-domain hits, then the key', () => {
+    const ranked = rankStories([
+      { key: 'K1', pitchScore: 8.2, probe: probe(1) },
+      { key: 'K2', pitchScore: 8.9, probe: probe(0) },
+      { key: 'K3', pitchScore: 8.2, probe: probe(4) },
+      { key: 'K4', pitchScore: 8.2, probe: probe(1) },
+      { key: 'K10', pitchScore: 9.1, probe: probe(0) },
+    ]);
+    expect(ranked.map((r) => r.key)).toEqual(['K10', 'K2', 'K3', 'K1', 'K4']);
+  });
+});
+
+describe('the variety rule', () => {
+  const story = (era: string, region: string, tone: string) => ({ era, region, tone });
+
+  it('the first stories cover three eras, three regions and two tones, and five survive', () => {
+    const varied = [story('1980s', 'Cameroon', 'TRAGEDY'), story('1910s', 'United States, Boston', 'ABSURD'), story('1960s', 'United States', 'MYSTERY'), story('1940s', 'United States', 'TRAGEDY'), story('1970s', 'Turkmenistan', 'WONDER')];
+    expect(checkVariety(varied, 5)).toEqual({ ok: true, survivors: 5, eras: 5, regions: 3, tones: 4, problems: [] });
+  });
+
+  it('names each shortfall, counted over the first stories only', () => {
+    const same = [story('The 1950s', 'United States, Nevada', 'MYSTERY'), story('1950s', 'United States (Utah)', 'MYSTERY'), story('1950s', 'the United States', 'MYSTERY'), story('1960s', 'United States', 'MYSTERY')];
+    const v = checkVariety([...same, story('17th century', 'Japan', 'TRAGEDY'), story('3rd century', 'Rome', 'WONDER')], 4);
+    expect(v.ok).toBe(false);
+    expect(v).toMatchObject({ survivors: 6, eras: 2, regions: 1, tones: 1 });
+    expect(v.problems).toEqual([
+      'the first 4 stories cover 2 eras (at least 3): stories from other eras',
+      'the first 4 stories cover 1 region (at least 3): stories from other regions',
+      'the first 4 stories cover 1 tone (at least 2): stories of another tone',
+    ]);
+    // Too few survivors (never fewer than the episode tells).
+    const few = checkVariety([story('1980s', 'Cameroon', 'TRAGEDY'), story('1910s', 'Peru', 'ABSURD'), story('1960s', 'Japan', 'MYSTERY')], 3);
+    expect(few.problems).toEqual(['only 3 stories survived the probe and the guard (at least 5 are needed)']);
+    expect(checkVariety([...same, story('17th century', 'Japan', 'TRAGEDY'), story('3rd century', 'Rome', 'WONDER')], 6).problems).toEqual([]);
+    expect(PITCH_VARIETY).toEqual({ eras: 3, regions: 3, tones: 2, survivors: 5 });
+  });
+
+  it('counts an era and a region as code reads them', () => {
+    expect(eraBucket('The 1950s')).toBe('1950s');
+    expect(eraBucket('17th Century')).toBe('17th century');
+    expect(regionOf('Soviet Union, Ural Mountains')).toBe('soviet union');
+    expect(regionOf('United States (Utah)')).toBe('united states');
+    expect(regionOf('The Netherlands')).toBe('netherlands');
+  });
+
+  it('a top-up asks for what the survivors lack and two to choose from, three to eight', () => {
+    expect(topUpCount({ survivors: 7 }, 5)).toBe(3);
+    expect(topUpCount({ survivors: 4 }, 5)).toBe(3);
+    expect(topUpCount({ survivors: 1 }, 5)).toBe(6);
+    expect(topUpCount({ survivors: 0 }, 6)).toBe(8);
+  });
+});
+
+describe('the discovery probe', () => {
+  it('counts results, preferred-domain hits and coverage on the video platform', () => {
+    const found = [{ url: 'https://www.jstor.org/stable/1' }, { url: 'https://daily.jstor.org/x' }, { url: 'https://example.org/a' }, { url: 'not a url' }];
+    const coverage = [{ url: 'https://www.youtube.com/watch?v=1' }, { url: 'https://youtu.be/2' }, { url: 'https://example.org/video' }];
+    expect(probeCounts(found, coverage, ['jstor.org'])).toEqual({ searches: 2, results: 4, preferredHits: 2, coverageHits: 2 });
+    // A story the web cannot find: one search, nothing else counted.
+    expect(probeCounts([], null, ['jstor.org'])).toEqual({ searches: 1, results: 0, preferredHits: 0, coverageHits: 0 });
+  });
+});
+
+describe('the prompts', () => {
+  it("frames the writer with the channel, scores it on the profile's criteria and lists the hard failures", () => {
+    const system = pitchSystemPrompt(profile, profile.editorial.commissioning, format);
+    expect(criterionKeysIn(system)).toEqual([...SAY_WHAT_CRITERIA]);
+    expect(system).toMatch(/THE CHANNEL\n- What it is: /);
+    expect(system).toContain('4–7 minutes');
+    expect(system).toContain('1. The central claims cannot be supported');
+    expect(system).toContain('MYSTERY, TRIUMPH, TRAGEDY, ABSURD, WONDER, SCANDAL');
+    // The default profile frames nothing and lists no hard failures.
+    const plain = pitchSystemPrompt(HISTORY_ECONOMICS_PROFILE, HISTORY_ECONOMICS_PROFILE.editorial.commissioning, format);
+    expect(plain).not.toContain('THE CHANNEL');
+    expect(plain).not.toContain('HARD FAILURES');
+  });
+
+  const base: Omit<PitchPromptInput, 'ask'> = {
+    channel: { name: 'Say What?', niche: 'True stories too strange to be made up' },
+    stories: 3,
+    pilot: true,
+    minutesEach: { min: 4, max: 7 },
+    runtime: { min: 15, max: 21.5 },
+    themes: [{ theme: 'Hoaxes that fooled the world', outcome: 'denied by the owner: too close to last month (test)' }],
+    doNotPitch: [{ story: 'philadelphia-experiment-1943', why: 'retired' }],
+    needNewEvidence: [{ story: 'tunguska-event-1908', why: 'rejected 2026-11-02: The evidence is insufficient' }],
+    made: ['dancing-plague-1518 ("The Dancing Plague")'],
+    openElsewhere: [],
+  };
+
+  it("tells the writer the episode and the channel's history", () => {
+    const prompt = pitchPrompt({ ...base, ask: { kind: 'INITIAL', count: 8 } });
+    expect(prompt).toContain('THE EPISODE: 3 true stories, 4–7 minutes each, 15–21.5 minutes in all (a pilot');
+    expect(prompt).toContain('- "Hoaxes that fooled the world" — denied by the owner: too close to last month (test)');
+    expect(prompt).toContain('- philadelphia-experiment-1943 — retired');
+    expect(prompt).toContain('- tunguska-event-1908 — rejected 2026-11-02: The evidence is insufficient');
+    expect(prompt).toContain('- dancing-plague-1518 ("The Dancing Plague")');
+    expect(prompt).not.toContain('OTHER OPEN EPISODES');
+    expect(prompt).toMatch(/and 8 candidate stories for it\.$/);
+  });
+
+  it('a refused theme is named, and a top-up names the theme, the stories so far and what is missing', () => {
+    expect(pitchPrompt({ ...base, ask: { kind: 'INITIAL', count: 6, refusedTheme: { theme: 'Hoaxes that fooled the world', why: 'repeats a theme the owner denied in the last 90 days' } } })).toContain(
+      'THE THEME YOU PITCHED WAS REFUSED: "Hoaxes that fooled the world" — repeats a theme the owner denied in the last 90 days. Pitch another theme',
+    );
+    const topUp = pitchPrompt({ ...base, ask: { kind: 'TOP_UP', count: 3, theme: 'Experiments that went horribly wrong', logline: 'Science, unsupervised.', current: [{ line: 'K1 "The Lake That Exploded" (Lake Nyos disaster, 1986)' }], lacks: ['the first 3 stories cover 1 era (at least 3): stories from other eras'], firstStories: 3 } });
+    expect(topUp).toContain('THE THEME (fixed): "Experiments that went horribly wrong" — Science, unsupervised.');
+    expect(topUp).toContain('- K1 "The Lake That Exploded" (Lake Nyos disaster, 1986)');
+    expect(topUp).toContain('WHAT THE PITCH LACKS:\n- the first 3 stories cover 1 era');
+    expect(topUp).toMatch(/Pitch 3 more candidate stories for this theme that supply what it lacks, each strong enough to be among the first 3 researched\.$/);
+  });
+
+  it("reads the channel's history from the guard's snapshot", () => {
+    const at = (iso: string) => new Date(iso);
+    const ledger = (id: string, o: { outcome?: 'REJECTED' | 'ACCEPTED'; resolvable?: boolean; retired?: boolean; reason?: string; at?: string }) => ({
+      id,
+      decisionKey: `commission:${id}`,
+      stage: 'RESEARCH' as const,
+      outcome: o.outcome ?? 'REJECTED',
+      resolvable: o.resolvable ?? true,
+      retired: o.retired ?? false,
+      reason: o.reason ?? 'The evidence is insufficient',
+      createdAt: at(o.at ?? '2026-11-01T00:00:00Z'),
+      evidence: { sourceIds: [], sources: [] },
+    });
+    const snapshot: GuardSnapshot = {
+      stories: [
+        { storyKey: 'philadelphia-experiment-1943', texts: ['philadelphia experiment 1943'], ledger: ledger('L1', { retired: true, at: '2026-10-01T00:00:00Z' }), catalogue: null, openIn: null },
+        { storyKey: 'tunguska-event-1908', texts: ['The Sky That Burned', 'Tunguska event, 1908'], ledger: ledger('L2', { at: '2026-11-02T00:00:00Z' }), catalogue: null, openIn: null },
+        { storyKey: 'mary-celeste-1872', texts: ['The Empty Ship'], ledger: ledger('L3', { resolvable: false, reason: 'The central claims cannot be supported' }), catalogue: null, openIn: null },
+        { storyKey: 'dancing-plague-1518', texts: ['The Dancing Plague'], ledger: ledger('L4', { outcome: 'ACCEPTED' }), catalogue: 'The Dancing Plague', openIn: null },
+        { storyKey: 'great-emu-war-1932', texts: ['The Emu War'], ledger: null, catalogue: null, openIn: { episodeId: 'e2', candidateKey: 'K3', title: 'The Emu War' } },
+      ],
+      themes: [
+        { episodeId: 'e1', theme: 'Hoaxes that fooled the world', themeKey: 'hoaxes-fooled-world', status: 'DENIED', reason: 'Too close to last month (test).', decidedAt: at('2026-11-20T00:00:00Z'), createdAt: at('2026-11-19T00:00:00Z') },
+        { episodeId: 'e2', theme: 'Wars nobody won', themeKey: 'wars-nobody-won', status: 'COMMISSIONING', reason: null, decidedAt: null, createdAt: at('2026-11-10T00:00:00Z') },
+        { episodeId: 'e3', theme: '', themeKey: '', status: 'CANCELLED', reason: null, decidedAt: null, createdAt: at('2026-11-01T00:00:00Z') },
+      ],
+    };
+    expect(pitchHistory(snapshot)).toEqual({
+      themes: [
+        { theme: 'Hoaxes that fooled the world', outcome: 'denied by the owner: Too close to last month (test).' },
+        { theme: 'Wars nobody won', outcome: 'approved: in production' },
+      ],
+      doNotPitch: [
+        { story: 'mary-celeste-1872 ("The Empty Ship")', why: 'rejected for good: The central claims cannot be supported' },
+        { story: 'philadelphia-experiment-1943', why: 'retired' },
+      ],
+      needNewEvidence: [{ story: 'tunguska-event-1908 ("The Sky That Burned")', why: 'rejected 2026-11-02: The evidence is insufficient' }],
+      made: ['dancing-plague-1518 ("The Dancing Plague")'],
+      openElsewhere: ['great-emu-war-1932 ("The Emu War")'],
+    });
+  });
+
+  it('a pitch of the scripted helpers parses for any criteria given', () => {
+    const keys = profile.editorial.commissioning.criteria.map((c) => c.key);
+    expect(pitchOutputFor(keys).safeParse(themedPitch('Machines that refused to die', experimentsPitch(keys).candidates)).success).toBe(true);
+  });
+});

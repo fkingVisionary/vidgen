@@ -1,5 +1,7 @@
+import { channelConfigById } from '@docengine/channel';
 import type { Database } from '@docengine/database';
 import { silentLogger, type Logger } from '@docengine/pipeline';
+import type { EpisodeService } from './episodes/service.ts';
 import { ideasPause, type IdeasService } from './ideas.ts';
 
 /**
@@ -11,6 +13,13 @@ import { ideasPause, type IdeasService } from './ideas.ts';
  * started for a day after the last (ideasPause; the inbox says why, and a
  * person can ask at any time). Off when the autopilot is off
  * (AUTOPILOT_ENABLED=false) or IDEAS_AUTOGENERATE is.
+ *
+ * With anthology episodes on (`episodes`: AUTOPILOT_ENABLED and
+ * EPISODES_ENABLED; docs/design/ANTHOLOGY_EPISODES.md §3.1), a channel whose
+ * newest guide makes anthology episodes gets no single-film ideas: it is
+ * pitched an episode instead whenever it has none being pitched or waiting
+ * for Gate 1 (EpisodeService.ensurePitched). Every other channel is looked at
+ * as before. With episodes off, nothing changes and no episode is pitched.
  */
 export interface IdeasSchedulerConfig {
   enabled: boolean;
@@ -18,6 +27,10 @@ export interface IdeasSchedulerConfig {
   /** Ideas waiting below which a channel gets a new batch. */
   minWaiting: number;
   batchSize: number;
+  /** Anthology episodes are on: anthology channels are pitched episodes, never single-film ideas (default off). */
+  episodes?: boolean;
+  /** Single-film ideas are generated (IDEAS_AUTOGENERATE; default on). Off with episodes on: only episodes are pitched. */
+  ideas?: boolean;
 }
 
 export class IdeasScheduler {
@@ -25,7 +38,7 @@ export class IdeasScheduler {
   private readonly logger: Logger;
 
   constructor(
-    private readonly deps: { db: Database; ideas: IdeasService; logger?: Logger },
+    private readonly deps: { db: Database; ideas: IdeasService; episodes?: Pick<EpisodeService, 'ensurePitched'>; logger?: Logger },
     private readonly config: IdeasSchedulerConfig,
   ) {
     this.logger = deps.logger ?? silentLogger;
@@ -43,12 +56,17 @@ export class IdeasScheduler {
     this.timer = null;
   }
 
-  /** One look at every channel (returns the channels a batch was started for). */
+  /** One look at every channel (returns the channels a batch was started, or an episode pitched, for). */
   async tick(): Promise<string[]> {
     const started: string[] = [];
     try {
       const channels = await this.deps.db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true } });
       for (const c of channels) {
+        if (this.config.episodes && (await this.makesEpisodes(c))) {
+          if (await this.pitchEpisode(c)) started.push(c.slug);
+          continue;
+        }
+        if (this.config.ideas === false) continue;
         const waiting = await this.deps.db.channelIdea.count({ where: { channelId: c.id, status: 'PITCHED' } });
         if (waiting >= this.config.minWaiting) continue;
         const pause = await ideasPause(this.deps.db, c);
@@ -67,5 +85,33 @@ export class IdeasScheduler {
       this.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'ideas scheduler tick failed');
     }
     return started;
+  }
+
+  /** Whether the channel's newest guide makes anthology episodes (a guide that cannot be read: not here; its ideas fail with why, as before). */
+  private async makesEpisodes(c: { id: string; slug: string }): Promise<boolean> {
+    try {
+      const config = await channelConfigById(this.deps.db, c.id);
+      return config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY';
+    } catch (err) {
+      this.logger.warn({ channel: c.slug, err: err instanceof Error ? err.message : String(err) }, 'ideas scheduler: the channel\'s guide cannot be read');
+      return false;
+    }
+  }
+
+  /** Pitches the anthology channel an episode unless one is open; true when one was pitched. */
+  private async pitchEpisode(c: { id: string; slug: string }): Promise<boolean> {
+    if (!this.deps.episodes) {
+      this.logger.warn({ channel: c.slug }, 'ideas scheduler: anthology episodes are on but no episode service is wired; the channel is skipped');
+      return false;
+    }
+    try {
+      const r = await this.deps.episodes.ensurePitched(c.id);
+      if (r.outcome === 'PITCHED') this.logger.info({ channel: c.slug, episodeId: r.episode.id, stories: r.episode.storiesTarget }, 'ideas scheduler: an episode is being pitched');
+      else if (r.outcome === 'REFUSED') this.logger.info({ channel: c.slug, code: r.code, why: r.message }, 'ideas scheduler: no episode is pitched for the channel');
+      return r.outcome === 'PITCHED';
+    } catch (err) {
+      this.logger.warn({ channel: c.slug, err: err instanceof Error ? err.message : String(err) }, 'ideas scheduler: the episode pitch failed');
+      return false;
+    }
   }
 }

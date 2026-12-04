@@ -458,7 +458,86 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 - **Numbering:** SW-016 is kept for the anchor candidates of the live look
   test, which the owner decides after that run.
 
+## SW-018: A strike is the owner's to lift; only a new, dated source lifts a rejection
+
+- **Date:** 2026-12-04
+- **Decided by:** the technical lead, after the second independent review
+  of the pitch and Gate 1 package (A4). The owner can change it.
+- **What the review found:** the guard that stops a story coming back
+  checked that a cited source exists, not that it is new. The pitch's own
+  search returns a story's best-known pages, so citing any of them brought
+  a rejected story back. A story the owner struck at Gate 1 could return in
+  the very next pitch.
+- **Decision:**
+  - A story the owner struck at Gate 1 is never pitched again by the
+    machine, whatever evidence a pitch names. Only the owner lifts a strike
+    (a dashboard control, built with the owner controls).
+  - Any other rejection that more research could resolve is lifted only by
+    a source that a search finds, that is dated after the decision, and that
+    the decision did not already have. The sources it already had are the
+    decision's own and every source of the rejected story's research.
+  - A date alone, with no source, never brings a story back.
+  - Two themes count as the same theme reworded only when they also share
+    their subject. "Rescues that went horribly wrong" is a different theme
+    from "Experiments that went horribly wrong".
+- **Also in the same package (A4b):** the owner's brief on a pitch
+  (SW-017). The brief names stories to consider first. It never changes the
+  rules: the guard, the search, the scoring and Gate 1 run as without it.
+- **Why:** the owner's strike is an owner decision, and the system must not
+  undo it. A rejection costs research money to revisit, so the evidence
+  that reopens it must be real and new.
+
 ---
+
+## SW-019: The dashboard is phone first, with one progress model, and a channel is data
+
+Date: 2026-12-04. Decided by: the technical lead, on the owner's request of
+the same day (fold the channels, show how far along each video is, run
+production from the dashboard, show the brand, run several channels with
+different styles at once).
+
+- The design is [design/STUDIO_DASHBOARD_AND_CHANNELS.md](design/STUDIO_DASHBOARD_AND_CHANNELS.md),
+  from eight audits kept beside it.
+- Five tabs: Home (what needs me), Making (where everything is), Channels,
+  Money, More.
+- "Where is it and who has it" is one pure function in core, read by every
+  page: sixteen entries in five phases and exactly one "waiting on" answer.
+- A paused or archived channel is enforced by the server on every route
+  that starts or spends. The dashboard never hides a button in place of a
+  server check.
+- Pausing or archiving a channel sets its autonomy to L0; bringing it back
+  returns it at L0, and the owner raises the level on purpose.
+- The fold of the old channel archives in place and banks its ideas.
+  Nothing is deleted, and each step has an undo.
+- The approved brand identity is read-only in the dashboard.
+- Dashboard limits only tighten below the deployment's ceilings.
+  Credentials stay in deployment configuration.
+- Whatever makes one channel differ from another (voice, look, staging,
+  writing, format, presenter, budget, cadence) is stored on the channel.
+
+## SW-020: Staging is chosen per channel; Say What? is to be painted panels
+
+Date: 2026-12-04. Decided by: the technical lead, from the first live look
+test. The owner still decides the style anchors (SW-016).
+
+- The first live look test failed the bar (STATUS; KNOWN_ISSUES KI-97 and
+  KI-103 to KI-107). The drawing style was right. The staging was not: base
+  drawings pasted over a backdrop cannot give "dramatic lighting and
+  perspective, depth and atmosphere", which is the look the owner approved
+  in the channel's guide.
+- So how a shot is staged becomes channel data with two modes: the cut-out
+  stage (today's, and the default, so the old channel is unchanged), and
+  the painted panel (one painted illustration per shot, with the cast's
+  drawings as references so people stay the same, checked by the vision QA
+  and repainted on failure).
+- Say What?'s profile is switched to painted panels only after the bench
+  has run both modes live and the panels score above the bar.
+- This changes no approved identity: the logo, the mascot, the palette, the
+  tagline, the fonts and the white-screen presenter design are untouched,
+  and the presenter is still never painted.
+- Cost: a panel is one image call and one check per shot. At the price the
+  first run paid (about $0.002 an image), a ten-minute video's panels cost
+  well under a dollar, repaints included.
 
 ## Found in code, not yet written up
 
