@@ -3,7 +3,7 @@ import { longestStillMs } from '@docengine/render';
 import { ensureMotion, finalizeStage, keepActorsInFrame, withSets } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import type { SpecScene } from './spec.ts';
-import { settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -18,6 +18,10 @@ import { settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
  * - The cast is graded to its set's own light; no prop floats (each rests on
  *   a surface of its set, or lands on one, or leaves the frame); no actor is
  *   cut off by the camera; something moves at least every `maxHold` ms.
+ * - The prop precheck, on every scene after settling: a prop that would still
+ *   hang in mid-air is left out, and with `maxPropHeight` a prop larger than
+ *   that is brought down to it and set down. What it caught is in `caught`
+ *   and in the scene's notes.
  *
  * Each step must leave a valid scene; one that would not is skipped for that
  * scene and noted (a camera key rounded 0.0001 past the set once failed a
@@ -31,6 +35,8 @@ export interface BuiltScenes {
   fallbacks: AnimationRenderReport['fallbacks'];
   /** What the no-bare-stage rule changed. */
   notes: string[];
+  /** What the prop precheck caught and did about it, per scene (empty: every object sits on something, at a plausible size). */
+  caught: { id: string; shotKey: string | null; notes: string[] }[];
 }
 
 export function buildScenes(a: {
@@ -45,11 +51,14 @@ export function buildScenes(a: {
   surfaces: ReadonlyMap<string, SetSurfaces | null>;
   maxHold: number;
   motion: StageMotion;
+  /** The tallest a prop in a place may be (a share of the frame); absent: sizes are not checked. */
+  maxPropHeight?: number;
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
+  const caught: BuiltScenes['caught'] = [];
   const dressed = withSets(a.planned, has, a.anchorPath);
   const final: SpecScene[] = dressed.scenes.map((x) => {
     if (x.template !== 'stage') {
@@ -69,8 +78,15 @@ export function buildScenes(a: {
     const lit = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
     const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null));
+    // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
-    const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
+    const where = a.surfaces.get(lit.params.set.background ?? '') ?? null;
+    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight));
+    if (grounded.notes.length && grounded.params !== settled.params) {
+      f.notes.push(...grounded.notes);
+      caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
+    }
+    const pre = guarded(grounded.params, 'framing the actors', keepActorsInFrame(grounded.params));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
     const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
     const framed = { params: post.params, changed: pre.changed + post.changed };
@@ -80,5 +96,5 @@ export function buildScenes(a: {
     reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
   });
-  return { final, stills, reports, fallbacks, notes: dressed.notes };
+  return { final, stills, reports, fallbacks, notes: dressed.notes, caught };
 }

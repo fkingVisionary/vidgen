@@ -206,6 +206,8 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(staged('SH003')).toMatchObject({ actors: [], props: [{ prop: 'pair-of-small-red-shoes', height: 0.11, x: 0.5, y: 0.745, placement: 'rests' }], pops: ['?'], shapes: ['bubble'] });
     expect(staged('SH004')).toMatchObject({ actors: [{ character: 'the-physician', poses: ['holding-paper', 'shrugging'] }], props: [], pops: ['HOT BLOOD?', '!!'] });
     expect(staged('SH005')).toMatchObject({ actors: [{ character: 'the-town-musician', poses: ['playing-fiddle', 'wiping-brow'] }, { character: 'the-seamstress', poses: ['dancing', 'exhausted'] }], pops: ['STILL DANCING!'] });
+    // The prop precheck ran in the build and caught nothing: no object hangs over a place, none is larger than a prop can be.
+    expect([...r.notes, ...r.staging!.flatMap((s) => s.notes)].filter((n) => /left out: it would hang|made smaller and set down/.test(n))).toEqual([]);
     expect(one.staging).toEqual(JSON.parse(JSON.stringify(r.staging)));
     // The spec that was rendered is that staging, with the channel's own render look and no bare stage.
     const scene = (id: string) => one.spec.scenes.find((s) => s.id === id)!;

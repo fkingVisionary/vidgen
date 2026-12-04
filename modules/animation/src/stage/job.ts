@@ -26,7 +26,7 @@ import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd, rejectionReasons } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
-import { anchorIsStyleOnly, visualPolicy } from '../visual-policy.ts';
+import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
@@ -52,7 +52,7 @@ import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
-import { choreographed, planScenes, type PlannedScene } from './plan.ts';
+import { MAX_PROP_HEIGHT, choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { NARRATION_FILE, assembleSpec, renderLookOf } from './spec.ts';
@@ -552,7 +552,9 @@ class RenderRun {
     const look = renderLookOf(inputs.guide.content);
     const motion = look.style.motion ?? 'cartoon';
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
-    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion });
+    // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were).
+    const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {};
+    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized });
     const assembled = assembleSpec({
       scenes: final,
       shots: inputs.shots,

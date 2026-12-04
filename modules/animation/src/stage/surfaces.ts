@@ -125,6 +125,71 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { para
   return { params: { ...p, props }, notes };
 }
 
+/** A prop that would not look placed in its scene, and why. */
+export interface PropIssue {
+  prop: string;
+  kind: 'floats' | 'too-large';
+  why: string;
+}
+
+/** How far a prop's bottom may be from the line it rests on and still read as resting there. */
+const REST_TOLERANCE = 0.012;
+
+/**
+ * The precheck on a scene as it will be rendered: no object is pasted in
+ * mid-air over a place, and (with `maxHeight`) none is larger than a prop
+ * can plausibly be. A prop is in order when, where it comes to rest (its
+ * last key), its bottom is on the floor line or on the top of a surface of
+ * the set under it; or it ends outside the frame; or it sits in a thought
+ * bubble or rides on a shape. An insert card has no floor: its one object is
+ * shown large in the middle of the card, which is the other allowed way to
+ * show a lone object.
+ */
+export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number): PropIssue[] {
+  if (isInsertCard(p)) return [];
+  const floor = s?.floorY ?? FLOOR_Y;
+  const issues: PropIssue[] = [];
+  for (const prop of p.props) {
+    if (maxHeight !== undefined && prop.height > maxHeight + 1e-9) {
+      issues.push({ prop: prop.id, kind: 'too-large', why: `it is ${round3(prop.height)} of the frame tall (a prop in a place is at most ${maxHeight}; a standing person is about 0.55)` });
+    }
+    const last = prop.keys[prop.keys.length - 1]!;
+    if (!inFrame(last.x, last.y) || prop.attachTo) continue;
+    if (p.shapes.some((sh) => sh.kind === 'bubble' && Math.abs(last.x - sh.x) <= sh.w / 2 && Math.abs(last.y - sh.y) <= sh.h / 2)) continue;
+    const bottom = last.y + prop.height / 2;
+    const onFloor = Math.abs(bottom - floor) <= REST_TOLERANCE;
+    const onSurface = (s?.surfaces ?? []).some((surf) => Math.abs(bottom - surf.y) <= REST_TOLERANCE && last.x >= surf.x0 - 0.02 && last.x <= surf.x1 + 0.02);
+    if (!onFloor && !onSurface) {
+      issues.push({ prop: prop.id, kind: 'floats', why: `it would hang in mid-air: its bottom is at y ${round3(bottom)}, on no surface of the set (the floor line is at ${round3(floor)})` });
+    }
+  }
+  return issues;
+}
+
+/**
+ * The precheck applied: an oversized prop is brought down to `maxHeight` and
+ * settled again; a prop that still floats is taken out of the scene (the
+ * place without the object is a picture; the object pasted over it is not).
+ */
+export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
+  const caught = propIssues(p, s, maxHeight);
+  if (!caught.length) return { params: p, notes: [], caught };
+  const notes: string[] = [];
+  let params = p;
+  if (maxHeight !== undefined && caught.some((i) => i.kind === 'too-large')) {
+    const large = new Set(caught.filter((i) => i.kind === 'too-large').map((i) => i.prop));
+    params = settleProps({ ...p, props: p.props.map((x) => (large.has(x.id) ? { ...x, height: maxHeight } : x)) }, s).params;
+    for (const i of caught.filter((x) => x.kind === 'too-large')) notes.push(`prop ${i.prop} made smaller and set down: ${i.why}`);
+  }
+  const left = propIssues(params, s, maxHeight);
+  if (left.length) {
+    const out = new Set(left.map((i) => i.prop));
+    params = { ...params, props: params.props.filter((x) => !out.has(x.id)) };
+    for (const id of out) notes.push(`prop ${id} left out: ${left.find((i) => i.prop === id)!.why}`);
+  }
+  return { params, notes, caught };
+}
+
 /** The set's own light as channel gains for the sprites (absent: a neutral, bright set needs none). */
 export interface Ambient {
   r: number;

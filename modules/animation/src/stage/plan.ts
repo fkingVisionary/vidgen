@@ -1,4 +1,4 @@
-import { FIXTURE } from './direction.ts';
+import { DEFAULT_PROP_SIZE, FIXTURE } from './direction.ts';
 import { createHash } from 'node:crypto';
 import {
   CastCharacterSpec,
@@ -29,7 +29,7 @@ import {
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, landingProp, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
 
@@ -423,7 +423,9 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     } else {
       pops.push(...devicePops(device, sceneMs));
       camera = panAcross(sceneMs);
-      if (object) props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
+      // The cartoon without a guide: the object lands on a surface of the place at the art director's size against a
+      // person (never the old fixed third of the frame, which made a clog as tall as a doorway).
+      if (object) props.push(lively ? landingProp('object', spritePath.prop(object.key), sceneMs, 0.7, plannedPropHeight(object.key, ctx.plan)) : droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
     }
   }
   if (!insert && !known('sets', set.key)) needs.unshift(set);
@@ -947,6 +949,12 @@ export function popRange(text: string, size: number): [number, number] {
 
 /** Props are hand-sized: a prop taller than this read as a full-frame card (the giant blank parchment). */
 export const MAX_PROP_HEIGHT = 0.3;
+
+/** A prop's height in the frame: the art director's size against a person (a prop the plan does not size: the default), never above the cap. */
+export function plannedPropHeight(key: string, plan?: CastPlan | null): number {
+  const size = plan?.props.find((p) => p.key === key)?.sizeVsPerson ?? DEFAULT_PROP_SIZE;
+  return round3(clamp(size * PERSON_HEIGHT, 0.02, MAX_PROP_HEIGHT));
+}
 
 /** On a channel with a character in every scene, a scene at least this long always has one (the guide stands in when nobody else is). */
 export const GUIDE_MIN_SCENE_MS = 2_000;

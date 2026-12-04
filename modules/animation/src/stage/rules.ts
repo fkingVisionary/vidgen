@@ -153,6 +153,18 @@ export function droppingProp(id: string, sprite: string, sceneMs: number, x = 0.
 }
 
 /**
+ * A lone object in a set, for the cut-out cartoon without a guide: it drops in from above the frame and comes to
+ * rest ON something (code lands it on the surface under it, else on the floor line), at the size the art director
+ * gave it against a person. Never left hanging over the place (the first live bench run pasted a clog a third of the
+ * frame tall in mid-air over a street).
+ */
+export function landingProp(id: string, sprite: string, sceneMs: number, x: number, height: number): StageProp {
+  const land = Math.min(sceneMs, 700);
+  const rest = Math.round((FLOOR_Y - height / 2) * 1000) / 1000;
+  return { id, sprite, height, keys: [{ atMs: 0, x, y: -0.3, rotation: -12 }, { atMs: land, x, y: rest, rotation: 0 }], arc: 0, landing: 'bounce', zIndex: 29, placement: 'moves' };
+}
+
+/**
  * The insert card (the cut-out cartoon without a guide): one object shown
  * large in the middle of a sunburst, with a pop naming it under it. It is the
  * only stage scene without a set, and only while it holds its object: an
