@@ -21,6 +21,7 @@ import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
 import { ProgressBar, StagePipeline } from '../components/StagePipeline.tsx';
 import { JudgePanel } from '../components/judge.tsx';
+import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
@@ -53,7 +54,8 @@ export function ProjectPage() {
         </div>
         {p.workingTitle && <p className="text-stone-600 italic">{p.workingTitle}</p>}
         <ProjectNav project={p} />
-        <NextStepCard project={p} />
+        <FilmHoldBanner project={p} />
+        {!p.archivedAt && <NextStepCard project={p} />}
         <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
           <Meta label="Topic">{p.topic}</Meta>
           <Meta label="Category">{p.category ?? '—'}</Meta>
@@ -84,9 +86,10 @@ export function ProjectPage() {
       {/* min-w-0: without it a grid column grows to its widest content (the jobs table) and the page overflows on phones. */}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
-          <NextActions project={p} />
+          {!p.archivedAt && <NextActions project={p} />}
           <JudgePanel project={p} />
           <JobsTable project={p} />
+          <ArchiveFilmAction project={p} />
         </div>
         <div className="min-w-0 space-y-6">
           {hasStoryboardPage(p) && <StoryboardCard project={p} />}

@@ -2,7 +2,7 @@ import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES,
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { api, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
+import { api, lifecycleApi, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
 import {
   AREA_WORDS,
   BASIS_WORDS,
@@ -24,6 +24,7 @@ import {
 } from '../animation-plan.ts';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
+import { ChannelStateBanner } from '../components/lifecycle.tsx';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
 
@@ -37,11 +38,14 @@ import { formatDate } from '../format.ts';
 export function ChannelPage() {
   const { ref = '' } = useParams();
   const guide = useQuery({ queryKey: ['channel-guide', ref], queryFn: () => api.channelGuide(ref) });
-  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels });
-  if (guide.isPending || channels.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
+  // Read by its ref whatever its state: the list leaves an archived channel out, and this page is how it is brought back.
+  const one = useQuery({ queryKey: ['channels', 'one', ref], queryFn: () => lifecycleApi.channel(ref) });
+  if (guide.isPending || one.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (guide.isError) return <p className="text-sm text-red-700">Could not load the channel: {plainReason(guide.error.message)}</p>;
-  const channel = channels.data?.find((c) => c.slug === ref || c.id === ref) ?? null;
+  const channel = one.data ?? null;
   const name = channel?.name ?? guide.data.channelSlug;
+  // An archived channel is read, not worked in: its guide, rules and cast stay on the page, every action section leaves it.
+  const archived = channel?.status === 'ARCHIVED';
   return (
     <div className="space-y-6">
       <div>
@@ -55,15 +59,16 @@ export function ChannelPage() {
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
-      {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
-      <ConnectionSection channelRef={ref} />
-      <IdeasSection channelRef={ref} />
-      <ScriptStyleSection guide={guide.data} />
+      {channel && <ChannelStateBanner channel={channel} />}
+      {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
+      {!archived && <ConnectionSection channelRef={ref} />}
+      {!archived && <IdeasSection channelRef={ref} />}
+      {!archived && <ScriptStyleSection guide={guide.data} />}
       <GuideSection guide={guide.data} />
-      <RulesSection guide={guide.data} />
-      <NotesSection channelRef={ref} name={name} />
+      <RulesSection guide={guide.data} frozen={archived} />
+      {!archived && <NotesSection channelRef={ref} name={name} />}
       <CastSection channelRef={ref} />
-      <MusicSection channelRef={ref} />
+      {!archived && <MusicSection channelRef={ref} />}
     </div>
   );
 }
@@ -334,7 +339,7 @@ function GuideSection({ guide: g }: { guide: EffectiveGuideView }) {
   );
 }
 
-function RulesSection({ guide: g }: { guide: EffectiveGuideView }) {
+function RulesSection({ guide: g, frozen = false }: { guide: EffectiveGuideView; frozen?: boolean }) {
   const [area, setArea] = useState<GuideRuleArea>('visual');
   const [text, setText] = useState('');
   const add = useChannelChange(() => api.addGuideRule(g.channelSlug, { area, text: text.trim() }), () => setText(''));
@@ -358,7 +363,7 @@ function RulesSection({ guide: g }: { guide: EffectiveGuideView }) {
           ))}
         </ul>
       )}
-      <details className="text-sm" data-add-rule>
+      <details className="text-sm" data-add-rule hidden={frozen}>
         <summary className={summary}>Add a rule by hand</summary>
         <form
           className="mt-2 space-y-2"

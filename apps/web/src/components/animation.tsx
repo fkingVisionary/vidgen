@@ -24,6 +24,7 @@ import {
   type VersionChoice,
 } from '../animation-plan.ts';
 import { formatDate, formatLength } from '../format.ts';
+import { pickable } from '../lifecycle-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { ReviewNoteItem, useChannelChange } from './review-notes.tsx';
 import { input, pill, primary, secondary } from './ui.ts';
@@ -69,7 +70,7 @@ export function ChannelLine({ project: p, channel }: { project: ProjectDetailVie
         <span className="text-xs text-stone-500">— its style guide, cast and music are used, and review notes become its rules.</span>
       </p>
     );
-  const list = channels.data ?? [];
+  const list = pickable(channels.data ?? []); // a paused channel takes no project
   return (
     <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" data-no-channel>
       <p>This project belongs to no channel: its render uses no channel’s style guide or music, and a review note cannot become a rule.</p>

@@ -430,3 +430,36 @@ export const api = {
   emporium: () => request<EmporiumProgress>('GET', '/api/music/emporium/import'),
   importEmporium: () => request<EmporiumProgress>('POST', '/api/music/emporium/import'),
 };
+
+// ── Channel lifecycle and archived films (dashboard package S2) ─────────────
+// Appended: nothing above this line was changed. `api.channels` and `api.projects` above return the default lists
+// (no archived or internal channel, no archived film); the calls below read the same lists with what they left out.
+import { HIDDEN_ARCHIVED_HEADER, type ChannelListItemView, type ChannelStatus, type ChannelView } from '@docengine/core';
+
+/** A list, and how many archived entries the server left out of it (0 when they were asked for). */
+export interface ListWithHidden<T> {
+  items: T[];
+  hiddenArchived: number;
+}
+
+async function listWithHidden<T>(path: string): Promise<ListWithHidden<T>> {
+  const res = await fetch(path);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, data?.message ?? `HTTP ${res.status}`, data);
+  return { items: data as T[], hiddenArchived: Number(res.headers.get(HIDDEN_ARCHIVED_HEADER) ?? 0) || 0 };
+}
+
+export const lifecycleApi = {
+  /** The owner's channels: never an internal one; the archived ones only when asked for. */
+  channels: (archived = false) => listWithHidden<ChannelListItemView>(`/api/channels${archived ? '?include=archived' : ''}`),
+  /** One channel, whatever its status: its status changes and what would refuse an archive now. */
+  channel: (ref: string) => request<ChannelView>('GET', `/api/channels/${encodeURIComponent(ref)}`),
+  /** Pause, resume, archive or bring back a channel (every change leaves it at autonomy L0). */
+  setChannelStatus: (ref: string, input: { status: ChannelStatus; reason?: string; foldedInto?: string }) => request<ChannelView>('PUT', `/api/channels/${encodeURIComponent(ref)}/status`, input),
+  /** The projects; archived films only when asked for. */
+  projects: (archived = false) => listWithHidden<ProjectSummaryView>(`/api/projects${archived ? '?include=archived' : ''}`),
+  /** Archive a film: it starts nothing and leaves the lists until it is brought back. */
+  archiveProject: (id: string, reason: string) => request<ProjectDetailView>('POST', `/api/projects/${encodeURIComponent(id)}/archive`, { reason }),
+  /** Bring an archived film back. */
+  unarchiveProject: (id: string, reason?: string) => request<ProjectDetailView>('POST', `/api/projects/${encodeURIComponent(id)}/unarchive`, reason ? { reason } : {}),
+};
