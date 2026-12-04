@@ -17,7 +17,7 @@ import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, ty
  * tally, and every rule of the narrator as one named constant. The four
  * numbers the owner may change (target and floor coverage, height, longest
  * time away) are the channel profile's (ChannelNarrator), never constants.
- * No React, no Remotion: core stays browser-safe and free of the renderer.
+ * No UI or video library: core stays browser-safe and free of the renderer.
  *
  * Load order: render-spec.ts imports RenderNarrator, and RenderNarrator
  * builds on render-spec.ts's presenter schemas. Each file reads the other's
