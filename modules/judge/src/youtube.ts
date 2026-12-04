@@ -16,8 +16,9 @@ const API = 'https://www.googleapis.com/youtube/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
 
 /**
- * UNCONFIRMED: the whole video was sent and the platform's answer was lost or named no video, so the platform may hold
- * it. It is never sent again by itself (a second copy nobody knows of): a person looks at the channel first.
+ * UNCONFIRMED: the whole video was sent and no answer named a video (the answer was lost, could not be read, named no
+ * video, or was an error of any status), so the platform may hold it. It is never sent again by itself (a second copy
+ * nobody knows of): a person looks at the channel first.
  */
 export type PublishErrorKind = 'AUTH' | 'LIMIT' | 'QUOTA' | 'REJECTED' | 'TRANSIENT' | 'UNCONFIRMED';
 export class PublishError extends Error {
@@ -147,10 +148,12 @@ export class YouTubeClient {
   }
 
   /**
-   * The streamed PUT's answer: the video's id. Once the whole file has been sent the platform may hold the video, so an
-   * answer that is lost (the connection drops before or while it comes), that cannot be read, or that names no video is
-   * UNCONFIRMED, never a failure to try again: a second upload would leave a second video. A failure while the file is
-   * still being sent leaves no video, and is retried as before.
+   * The streamed PUT's answer: the video's id. Once the whole file has been sent the platform may hold the video, so
+   * any answer that carries no video id is UNCONFIRMED, never a failure to try again (a second upload would leave a
+   * second video): an answer that is lost (the connection drops before or while it comes, or it never comes), that
+   * cannot be read, that names no video, or that is an error of any status (a 500, 503 or 504 says nothing about what
+   * the platform kept). Only a failure while the file is still being sent leaves no video, and is classified and
+   * retried as before.
    */
   private async streamedVideoId(location: string, file: UploadFile): Promise<string> {
     const body = createReadStream(file.path);
@@ -167,7 +170,10 @@ export class YouTubeClient {
         if (sentAll()) throw unconfirmed(`the platform's answer was lost (${reason(err)})`);
         throw err;
       }
-      if (!put.ok) throw classify(put.status, text);
+      if (!put.ok) {
+        if (sentAll()) throw unconfirmed(`the platform answered ${put.status} without naming a video (${text.slice(0, 300)})`);
+        throw classify(put.status, text);
+      }
       let id: unknown;
       try {
         id = (JSON.parse(text) as { id?: unknown }).id;

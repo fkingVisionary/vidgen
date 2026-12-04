@@ -165,16 +165,46 @@ describe('the upload body', () => {
     }
   });
 
-  it('classifies a refused streamed upload as before', async () => {
-    const server = await sessionServer({ status: 503, body: 'busy' });
+  it('classifies an answer that comes while the file is still being sent as before: nothing is on the platform, so it may be tried again', async () => {
+    // The platform answers at once, without waiting for the body.
+    const early = createServer((_req, res) => void res.writeHead(503, { 'content-type': 'text/plain' }).end('busy'));
+    await new Promise<void>((r) => early.listen(0, '127.0.0.1', r));
     try {
-      const master = await file(64 * 1024);
-      const { yt } = clientTo(server.url);
+      const master = await file(48 * 1024 * 1024);
+      const { yt } = clientTo(`http://127.0.0.1:${(early.address() as AddressInfo).port}/session`);
       const err = await yt.upload('at', { ...details, file: master }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PublishError);
-      expect((err as PublishError).kind).toBe('TRANSIENT');
+      expect(err).toMatchObject({ kind: 'TRANSIENT', message: 'the platform answered 503 (busy)' });
     } finally {
-      await server.close();
+      early.closeAllConnections();
+      await new Promise<void>((r) => early.close(() => r()));
+    }
+  });
+
+  it('never tries again after an error answer to the whole file, of any status: the platform may hold the video (UNCONFIRMED)', async () => {
+    const master = await file(64 * 1024);
+    const answers = [
+      [500, 'backend error'],
+      [503, 'busy'],
+      [504, 'gateway timeout'],
+      [408, 'request timeout'],
+      [403, '{"error":{"errors":[{"reason":"quotaExceeded"}]}}'],
+      [401, 'unauthorized'],
+      [400, 'bad request'],
+    ] as const;
+    for (const [status, body] of answers) {
+      // The platform reads the whole body, then answers with an error.
+      const server = await sessionServer({ status, body });
+      try {
+        const err = await clientTo(server.url).yt.upload('at', { ...details, file: master }).catch((e: unknown) => e);
+        expect(server.received, String(status)).toHaveLength(1);
+        expect(server.received[0]!.bytes).toBe(master.size);
+        expect(err, String(status)).toBeInstanceOf(PublishError);
+        expect((err as PublishError).kind, String(status)).toBe('UNCONFIRMED');
+        expect((err as PublishError).message).toBe(`the whole video was sent, and the platform answered ${status} without naming a video (${body})`);
+      } finally {
+        await server.close();
+      }
     }
   });
 
