@@ -55,8 +55,11 @@ export interface EpisodeServiceDeps {
   videoCeilingUsd: number;
   /** The research configuration a format's stories are researched with, snapshotted into settings.research (unset: null). */
   researchFor?: (minutes: MinuteRange) => Record<string, unknown>;
-  /** Called once Gate 1's decision is committed: the EpisodeDirector's nudge. */
-  onDecided?: (episodeId: string) => void;
+  /**
+   * Called once Gate 1's decision is committed: the EpisodeDirector's nudge. Its failure is logged, never the
+   * decision's: the Director's own tick finds the decided episode anyway.
+   */
+  onDecided?: (episodeId: string) => void | Promise<void>;
 }
 
 /** Why a channel is not pitched an episode. */
@@ -264,10 +267,12 @@ export class EpisodeService {
       this.logger.info({ channel: channel.slug, episodeId: id, stories, actor }, 'episode made to be pitched');
       return toPitched(episode, guide.version);
     } catch (err) {
-      // Another pitch of the channel won the race (the partial unique index refused this one).
+      // Another pitch of the channel won the race (the partial unique index refused this one): a 409, even when the
+      // winner was decided or cancelled before this read.
       if (isUniqueViolation(err)) {
         const winner = await this.openPitch(channel.id);
         if (winner) throw new ConflictError(`${channel.name} already has an episode being pitched (${winner.id}, ${winner.status.toLowerCase()}): decide it first`);
+        throw new ConflictError(`${channel.name} had another episode pitched at the same moment, already decided or cancelled: pitch again`);
       }
       throw err;
     }
@@ -363,7 +368,17 @@ export class EpisodeService {
       return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, reason, decidedBy: actor, decidedAt: now.toISOString() } satisfies ThemeDecision;
     });
     this.logger.info({ episodeId, decision: result.decision, struck: result.struck }, 'Gate 1 decided');
-    this.deps.onDecided?.(episodeId);
+    this.nudge(episodeId);
     return result;
+  }
+
+  /** The Director's nudge after a committed decision: a failure (thrown or rejected) is logged, and the decision stands. */
+  private nudge(episodeId: string): void {
+    const failed = (err: unknown) => this.logger.error({ episodeId, err: err instanceof Error ? err.message : String(err) }, "Gate 1 decided, but the Director's nudge failed: its next tick finds the episode");
+    try {
+      void Promise.resolve(this.deps.onDecided?.(episodeId)).catch(failed);
+    } catch (err) {
+      failed(err);
+    }
   }
 }

@@ -2,7 +2,7 @@ import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import { DECISION_KEYS, EpisodeSettings, historyEconomicsGuide, type ChannelProfileInput, type EpisodeDecisionInput } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { ProjectService } from '@docengine/pipeline';
+import { ProjectService, type Logger } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { DEFAULT_VIDEO_CAP_USD } from '../budget.ts';
@@ -209,6 +209,35 @@ describe('EpisodeService.pitch', () => {
     expect(await db.episode.count({ where: { status: 'PITCHING' } })).toBe(1);
   });
 
+  it('a pitch that loses the race to one already decided or cancelled again is still a 409, not a 500', async () => {
+    const channel = await sayWhat();
+    const real = new ProjectService({ db });
+    const other = service();
+    let winner: string | null = null;
+    // The other pitch is made, and wins, while this one makes its frame.
+    const s = service({
+      projects: {
+        createProject: async (...args) => {
+          winner ??= (await other.pitch(channel.channelId, 'owner')).id;
+          return real.createProject(...args);
+        },
+      },
+    });
+    // The winner is cancelled before the loser looks for it (its second read of the open pitch).
+    const internals = s as unknown as { openPitch(channelId: string): Promise<unknown> };
+    const openPitch = internals.openPitch.bind(s);
+    let reads = 0;
+    internals.openPitch = async (channelId: string) => {
+      if (++reads === 2) await db.episode.update({ where: { id: winner! }, data: { status: 'CANCELLED' } });
+      return openPitch(channelId);
+    };
+    await expect(s.pitch(channel.channelId, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: 'Say What? had another episode pitched at the same moment, already decided or cancelled: pitch again' });
+    expect(reads).toBe(2);
+    expect(await db.episode.findMany({ select: { id: true, status: true } })).toEqual([{ id: winner, status: 'CANCELLED' }]);
+    // The loser's frame went with its transaction.
+    expect(await db.project.count()).toBe(1);
+  });
+
   it('makes time-ordered ids', () => {
     const a = uuidv7(1_700_000_000_000);
     const b = uuidv7(1_700_000_000_001);
@@ -283,6 +312,39 @@ describe("Gate 1: EpisodeService.decide", () => {
     expect(decided).toEqual([ep.id]);
     // A denied episode is not open: the channel is pitched again.
     expect(await s.ensurePitched(channel.channelId)).toMatchObject({ outcome: 'PITCHED' });
+  });
+
+  it("a decision stands when the Director's nudge fails, thrown or rejected: logged, never an error", async () => {
+    await sayWhat();
+    const lines: { level: string; msg: string; obj: object }[] = [];
+    const log = (level: string) => (obj: object, msg?: string) => void lines.push({ level, msg: msg ?? '', obj });
+    const logger: Logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error'), child: () => logger };
+    const failing = (onDecided: (id: string) => void | Promise<void>) => new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: DEFAULT_VIDEO_CAP_USD, logger, onDecided });
+
+    const throwing = failing(() => {
+      throw new Error('the Director is down (test)');
+    });
+    const one = await throwing.pitch('say-what', 'owner');
+    await pitched(one.id);
+    expect(await throwing.decide(one.id, { decision: 'APPROVE', strike: ['K2'] }, 'owner')).toMatchObject({ status: 'COMMISSIONING', struck: ['K2'] });
+
+    const rejecting = failing(async () => {
+      throw new Error('the Director is busy (test)');
+    });
+    const two = await rejecting.pitch('say-what', 'owner');
+    await pitched(two.id);
+    expect(await rejecting.decide(two.id, { decision: 'DENY', reason: 'Too close to last month (test).' }, 'owner')).toMatchObject({ status: 'DENIED' });
+    await new Promise((r) => setImmediate(r));
+
+    // Both decisions are committed, with their events and strike rows.
+    expect(await db.episode.findUniqueOrThrow({ where: { id: one.id } })).toMatchObject({ status: 'COMMISSIONING' });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: two.id } })).toMatchObject({ status: 'DENIED' });
+    expect(await db.commissioningDecision.count({ where: { episodeId: one.id } })).toBe(1);
+    expect(await db.projectEvent.count({ where: { type: EPISODE_EVENTS.THEME_DECIDED } })).toBe(2);
+    expect(lines.filter((l) => l.level === 'error')).toEqual([
+      { level: 'error', msg: "Gate 1 decided, but the Director's nudge failed: its next tick finds the episode", obj: { episodeId: one.id, err: 'the Director is down (test)' } },
+      { level: 'error', msg: "Gate 1 decided, but the Director's nudge failed: its next tick finds the episode", obj: { episodeId: two.id, err: 'the Director is busy (test)' } },
+    ]);
   });
 
   it('two decisions at once: one wins, the other is a 409; one THEME_DECIDED event, and no strike rows from the loser', async () => {
