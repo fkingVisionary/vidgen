@@ -317,6 +317,7 @@ export {
   PITCH_HOLD_PREFIX,
   SET_EPISODE_BUDGET,
   frameSlug,
+  replacedAtStage,
   uuidv7,
   type EnsurePitchedResult,
   type EpisodeResumption,
@@ -348,11 +349,13 @@ export {
   type MemberSnap,
   type PitchJobSnap,
   type ResumeSnap,
+  type UndecidedCommissionSnap,
 } from './episodes/director-ctx.ts';
 export { recordEpisodeStatus } from './episodes/status-events.ts';
 export {
   applyReconciles,
   commissionRow,
+  ownerAcceptedRow,
   pendingGuardRows,
   pendingReconciles,
   reconcileMember,
@@ -366,9 +369,9 @@ export {
 } from './episodes/ledger.ts';
 export { REACTIVATE_DAYS, acceptedCommissions, heldStories, loopAllowance, nextByRank, pickReplacement, repeatsSpread, spreadOf, type ReplacementPick } from './episodes/replacements.ts';
 export { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './episodes/steps/index.ts';
-export { CONTINUE, cannotStartHold, channelRefusal, resumedSince, unreadableBudgetHold } from './episodes/steps/common.ts';
+export { CONTINUE, DIRECTOR_STUCK_AFTER, cannotStartHold, channelRefusal, resumedFor, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './episodes/steps/common.ts';
 export { initialPitchWant } from './episodes/steps/pitching.ts';
-export { EPISODE_STORY_COMMISSIONED, REPITCH_WANT, budgetHold, liveStories } from './episodes/steps/commissioning.ts';
+export { COMMISSION_ESCALATED, EPISODE_STORY_COMMISSIONED, REPITCH_WANT, answeredByFacts, budgetHold, liveStories } from './episodes/steps/commissioning.ts';
 // B6: an anthology episode's packaging and publishing (ANTHOLOGY_EPISODES §10): Packager.packageEpisode and
 // Publisher.approveEpisode, with the pays-off check, the episode thumbnails, the chapters, the proposed date and the
 // streamed upload.

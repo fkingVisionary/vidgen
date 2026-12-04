@@ -9,6 +9,7 @@ import {
   type EpisodeHoldChoice,
   type EpisodeHoldKind,
   type EpisodeResumeAction,
+  type EpisodeSegmentStatus,
   type EpisodeStatus,
   type JobStatus,
   type JobType,
@@ -70,6 +71,22 @@ export interface CommissionSnap {
   researchApproved: boolean;
 }
 
+/**
+ * A story's newest decisive COMMISSION judgement when it decided nothing (the Judge escalated it, a pre-check stopped
+ * it, or its record cannot be acted on): the Autopilot escalated it to a person, and the story waits at its research
+ * gate until someone decides it (§3.2).
+ */
+export interface UndecidedCommissionSnap {
+  judgementId: string;
+  createdAt: Date;
+  /** The dossier version judged. */
+  dossierVersion: number | null;
+  /** Its record (null: none was written, as for a pre-check). */
+  record: CommissionRecord | null;
+  /** Who approved the story's research after it (a person deciding the story on its own project; null: nobody yet). */
+  approvedBy: string | null;
+}
+
 /** One story project of the episode. */
 export interface MemberSnap {
   projectId: string;
@@ -88,6 +105,10 @@ export interface MemberSnap {
   lastResearchJob: { id: string; status: JobStatus; error: string | null; completedAt: Date | null } | null;
   /** Its decisive COMMISSION judgements, oldest first. */
   commissions: CommissionSnap[];
+  /** Its newest decisive COMMISSION judgement, when that one decided nothing (null: none, or it decided). */
+  undecidedCommission: UndecidedCommissionSnap | null;
+  /** The status of its STORY segment in the running order in force (null: it has none, as before ORDERING). */
+  segmentStatus: EpisodeSegmentStatus | null;
   /** Its newest APPROVED story architecture and script (their runtime estimates). */
   architecture: { version: number; estimatedSec: number | null } | null;
   script: { version: number; estimatedSec: number | null } | null;
@@ -118,6 +139,8 @@ export interface EscalationSnap {
 export interface ResumeSnap {
   id: string;
   action: EpisodeResumeAction;
+  /** The key of the escalation it answered (null: none is named, or it cannot be found). */
+  escalationKey: string | null;
   candidateKey: string | null;
   kind: EpisodeHoldKind | null;
   code: string | null;
@@ -192,12 +215,28 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     const record = commissionRecordOf(r.data);
     if (typeof id === 'string' && record && !records.has(id)) records.set(id, record);
   }
-  const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { projectId: true, createdAt: true } }) : [];
+  const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { projectId: true, createdAt: true, decidedBy: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
   const architectures = ids.length ? await db.storyArchitecture.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
   const scripts = ids.length ? await db.script.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
   const newest = <T extends { projectId: string; version: number }>(rows: T[], projectId: string) => rows.filter((r) => r.projectId === projectId).sort((a, b) => b.version - a.version)[0] ?? null;
+  const segments = ids.length ? await db.episodeSegment.findMany({ where: { episodeId, orderVersion: e.orderVersion, role: 'STORY', storyProjectId: { in: ids } }, select: { storyProjectId: true, status: true } }) : [];
   const ledger = await db.commissioningDecision.findMany({ where: { episodeId }, select: { decisionKey: true } });
   const events = await db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ESCALATED, EPISODE_RESUMED] } }, select: { id: true, type: true, data: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  const escalations = events.flatMap((ev) => {
+    if (ev.type !== EPISODE_ESCALATED) return [];
+    const d = EpisodeEscalatedData.safeParse(ev.data);
+    return d.success ? [{ id: ev.id, key: d.data.key, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+  });
+  const escalationKey = new Map(escalations.map((x) => [x.id, x.key]));
+  /** The member's newest decisive commission, when it decided nothing (the Autopilot escalated it to a person). */
+  const undecidedOf = (projectId: string): UndecidedCommissionSnap | null => {
+    const newest = judgements.filter((j) => j.projectId === projectId).at(-1);
+    if (!newest) return null;
+    const record = records.get(newest.id) ?? null;
+    if (record && !record.advisory && record.outcome !== null) return null;
+    const approval = approvals.find((a) => a.projectId === projectId && a.createdAt >= newest.createdAt);
+    return { judgementId: newest.id, createdAt: newest.createdAt, dossierVersion: newest.artifactVersion, record, approvedBy: approval?.decidedBy ?? null };
+  };
   let budget: BudgetSnap;
   try {
     const b = await episodeBudget(db, episodeId);
@@ -266,6 +305,8 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         commissions: judgements
           .filter((j) => j.projectId === p.id && records.has(j.id) && !records.get(j.id)!.advisory)
           .map((j) => ({ judgementId: j.id, createdAt: j.createdAt, dossierVersion: j.artifactVersion, record: records.get(j.id)!, researchApproved: approvedAt.some((t) => t >= j.createdAt.getTime()) })),
+        undecidedCommission: undecidedOf(p.id),
+        segmentStatus: segments.find((x) => x.storyProjectId === p.id)?.status ?? null,
         architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec } : null,
         script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
       };
@@ -278,15 +319,11 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         return { id: j.id, status: j.status, mode: mode === 'INITIAL' || mode === 'TOP_UP' ? mode : null, error: j.error, createdAt: j.createdAt, completedAt: j.completedAt, result: result?.success ? result.data : null };
       }),
     ledgerKeys: ledger.map((l) => l.decisionKey),
-    escalations: events.flatMap((ev) => {
-      if (ev.type !== EPISODE_ESCALATED) return [];
-      const d = EpisodeEscalatedData.safeParse(ev.data);
-      return d.success ? [{ id: ev.id, key: d.data.key, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
-    }),
+    escalations,
     resumes: events.flatMap((ev) => {
       if (ev.type !== EPISODE_RESUMED) return [];
       const d = EpisodeResumedData.safeParse(ev.data);
-      return d.success ? [{ id: ev.id, action: d.data.action, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
     }),
     budget,
   };
@@ -472,6 +509,27 @@ export class DirectorCtx {
       return true;
     });
     if (done) this.logger.warn({ episodeId: this.episodeId, kind: hold.kind, code: hold.code, key: hold.key }, 'episode escalated to its owner');
+    return done;
+  }
+
+  /**
+   * Clears a hold the facts have answered since it was set (a person decided the story on its own project): the hold
+   * is lifted and EPISODE_RESUMED is written as the owner's would be (CONTINUE, the escalation it answers), by the
+   * Director, with why as its note. Nothing is written when the episode is not held by that escalation any more (false).
+   */
+  async clearAnsweredHold(a: { escalationId: string; heldAt: Date; why: string }): Promise<boolean> {
+    const done = await this.db.$transaction(async (tx) => {
+      const e = await lockEpisode(tx, this.episodeId);
+      if (!e || e.holdReason === null || e.heldAt?.getTime() !== a.heldAt.getTime()) return false;
+      const escalation = await tx.projectEvent.findUnique({ where: { id: a.escalationId }, select: { data: true } });
+      const held = EpisodeEscalatedData.safeParse(escalation?.data);
+      if (!held.success) return false;
+      await tx.episode.update({ where: { id: this.episodeId }, data: { holdReason: null, heldAt: null } });
+      const data = EpisodeResumedData.parse({ episodeId: this.episodeId, action: 'CONTINUE', candidateKey: null, note: a.why, kind: held.data.kind, code: held.data.code, escalationId: a.escalationId, by: DIRECTOR_ACTOR });
+      await tx.projectEvent.create({ data: { projectId: e.frameProjectId, type: EPISODE_RESUMED, message: `The Director cleared the hold (${held.data.kind}): ${a.why}`.slice(0, 2000), data: json(data) } });
+      return true;
+    });
+    if (done) this.logger.info({ episodeId: this.episodeId, escalationId: a.escalationId, why: a.why }, "the Director cleared a hold the facts answered");
     return done;
   }
 

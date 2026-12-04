@@ -340,6 +340,8 @@ export function memberSnap(n: number, o: Partial<MemberSnap> = {}): MemberSnap {
     activeJobs: ['RESEARCH'],
     lastResearchJob: { id: `job-${n}`, status: 'RUNNING', error: null, completedAt: null },
     commissions: [],
+    undecidedCommission: null,
+    segmentStatus: null,
     architecture: null,
     script: null,
     ...o,

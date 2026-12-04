@@ -5,8 +5,9 @@ import { ConflictError, silentLogger, type Logger } from '@docengine/pipeline';
 import { EpisodeBudgetUnreadableError } from './budget.ts';
 import { DirectorCtx, type Applied, type Decision, type DirectorDeps, type EpisodeSnapshot, type HoldSpec } from './director-ctx.ts';
 import { pendingGuardRows, writeLedger } from './ledger.ts';
-import { unreadableBudgetHold } from './steps/common.ts';
-import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
+import { answeredByFacts } from './steps/commissioning.ts';
+import { DIRECTOR_STUCK_AFTER, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
+import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
 
 /**
  * The EpisodeDirector (docs/design/ANTHOLOGY_EPISODES.md §1.8): the one process that moves an anthology episode from
@@ -24,11 +25,16 @@ import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
  *
  * Every look writes the ledger rows of the pitch's guard drops first (idempotent), whatever the status and even while
  * the episode is held (a weak pitch's hold waits for Gate 1). A held episode is otherwise left alone until the owner
- * clears the hold (EpisodeService.resume), which nudges it.
+ * clears the hold (EpisodeService.resume), which nudges it, or until the facts answer it (a commission the Judge did
+ * not decide, whose research a person then approved on the story's project: answeredByFacts), which the Director
+ * clears itself. Before the status's handler, every look of an open episode holds it for a finished story rewound by
+ * hand on its own project (rewoundStoryHold). A step that ends in the same error on DIRECTOR_STUCK_AFTER sweeps in a
+ * row holds the episode (job-failed, stuck) instead of being tried for ever.
  *
- * The sweep (start(), every DIRECTOR_SWEEP_MS) advances every episode that is not closed and whose lease is free, and
- * every rejected or cancelled episode with a member project still to archive. It runs only where the job runner runs
- * (a worker, or the API with WORKER_ENABLED), behind EPISODES_ENABLED.
+ * The sweep (start(), every DIRECTOR_SWEEP_MS) advances every episode that is not closed, not held, and whose lease is
+ * free, and every rejected or cancelled episode with a member project still to archive: at most SWEEP_LIMIT a sweep,
+ * in id order, each sweep going on after the last one it reached (so every open episode is reached, however many).
+ * It runs only where the job runner runs (a worker, or the API with WORKER_ENABLED), behind EPISODES_ENABLED.
  */
 
 /** How often the sweep runs (ms). */
@@ -37,7 +43,7 @@ export const DIRECTOR_SWEEP_MS = 60_000;
 export const DIRECTOR_AGAIN_MS = 5_000;
 /** Passes of one lease (a mark seen at its release is owed a pass), within the advance's actions. */
 const MAX_PASSES = 3;
-/** Episodes one sweep advances at most (the oldest first; the next sweep goes on). */
+/** Episodes one sweep advances at most (in id order; the next sweep goes on after the last). */
 const SWEEP_LIMIT = 100;
 
 export interface EpisodeDirectorDeps extends DirectorDeps {
@@ -45,6 +51,10 @@ export interface EpisodeDirectorDeps extends DirectorDeps {
   sweepIntervalMs?: number;
   /** How the lease names this process (a fresh one by default; tests name two Directors). */
   owner?: string;
+  /** Episodes one sweep advances at most (SWEEP_LIMIT by default; tests set fewer). */
+  sweepLimit?: number;
+  /** A status's handler in place of the dispatch table's (tests only: a handler that renews the lease, or fails). */
+  handlers?: Partial<Record<EpisodeStatus, AnyHandler>>;
 }
 
 /**
@@ -75,8 +85,12 @@ export class EpisodeDirector {
   private readonly leases = new Map<string, string>();
   /** One look owed later per episode (DIRECTOR_AGAIN_MS), until stop(). */
   private readonly later = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The same error that ended each of an episode's last advances, and how many in a row (DIRECTOR_STUCK_AFTER). */
+  private readonly failing = new Map<string, { error: string; times: number }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private sweeping: Promise<number> | null = null;
+  /** The last episode the previous sweep reached, when it stopped at its limit (null: the next sweep starts over). */
+  private sweepAfter: string | null = null;
   private stopped = false;
 
   constructor(private readonly deps: EpisodeDirectorDeps) {
@@ -108,19 +122,27 @@ export class EpisodeDirector {
     return run;
   }
 
-  /** Advances every episode that is due (not closed, its lease free); returns how many it advanced. One sweep at a time. */
+  /**
+   * Advances every episode that is due (open and not held, its lease free; or closed with members to archive), at most
+   * sweepLimit, in id order after the last one the previous sweep reached; returns how many it advanced. One sweep at a
+   * time.
+   */
   sweep(): Promise<number> {
     if (this.sweeping) return this.sweeping;
     const run = (async () => {
+      const limit = this.deps.sweepLimit ?? SWEEP_LIMIT;
+      const after = this.sweepAfter;
       const due = await this.deps.db.$queryRaw<{ id: string }[]>`
         SELECT e.id::text AS id FROM episodes e
          WHERE (e.lease_until IS NULL OR e.lease_until < now())
-           AND (e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED')
+           AND (${after}::uuid IS NULL OR e.id > ${after}::uuid)
+           AND ((e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NULL)
                 OR (e.status::text IN ('REJECTED', 'CANCELLED') AND EXISTS (
                       SELECT 1 FROM projects p WHERE p.episode_id = e.id AND p.archived_at IS NULL
                          AND NOT EXISTS (SELECT 1 FROM catalogue_stories c WHERE c.project_id = p.id))))
-         ORDER BY e.updated_at ASC, e.id ASC
-         LIMIT ${SWEEP_LIMIT}`;
+         ORDER BY e.id ASC
+         LIMIT ${limit}`;
+      this.sweepAfter = due.length < limit ? null : due.at(-1)!.id;
       let advanced = 0;
       for (const { id } of due) {
         if (this.stopped) break;
@@ -202,12 +224,46 @@ export class EpisodeDirector {
       this.logger.error({ episodeId, trigger, err: err instanceof Error ? err.message : String(err) }, 'the Director failed');
       result = { ...result, outcome: result.outcome === 'LEASED' ? 'ADVANCED' : result.outcome, waiting: `failed: ${err instanceof Error ? err.message : String(err)}` };
     }
-    return result;
+    return this.countFailure(episodeId, trigger, result);
+  }
+
+  /**
+   * Counts the sweeps whose advance of an episode ends in the same error (thrown, or refused: a ConflictError) in a
+   * row. At DIRECTOR_STUCK_AFTER the episode is held for its owner (stuckHold) instead of being tried at every sweep for
+   * ever. An advance that ends otherwise, whatever started it, resets the count; a nudge's failure, or another
+   * Director's advance (LEASED), neither counts nor resets it (a burst of nudges is not a stuck step). The count is this
+   * process's own.
+   */
+  private async countFailure(episodeId: string, trigger: string, r: AdvanceResult): Promise<AdvanceResult> {
+    if (r.outcome === 'LEASED') return r;
+    const error = r.waiting !== null && /^(failed|refused): /.test(r.waiting) ? r.waiting : null;
+    if (!error) {
+      this.failing.delete(episodeId);
+      return r;
+    }
+    if (trigger !== 'sweep') return r;
+    const prev = this.failing.get(episodeId);
+    const times = prev?.error === error ? prev.times + 1 : 1;
+    this.failing.set(episodeId, { error, times });
+    if (times < DIRECTOR_STUCK_AFTER) return r;
+    try {
+      const status = r.status ?? (await this.deps.db.episode.findUnique({ where: { id: episodeId }, select: { status: true } }))?.status;
+      if (!status) return r;
+      const hold = stuckHold(status, error, times);
+      // Under the episode's row lock, and only if it is not held and its status is still this one (escalate).
+      if (!(await new DirectorCtx(this.deps, episodeId, async () => false).escalate(hold, status))) return r;
+      this.failing.delete(episodeId);
+      return { ...r, outcome: 'HELD', actions: r.actions + 1, status, waiting: hold.message };
+    } catch (err) {
+      this.logger.error({ episodeId, err: err instanceof Error ? err.message : String(err) }, 'the Director could not hold an episode whose step keeps failing');
+      return r;
+    }
   }
 
   /** Looks and acts until a look waits, the episode is held, or `budget` actions are taken. */
   private async pass(episodeId: string, trigger: string, budget: number): Promise<Pass> {
-    const ctx = new DirectorCtx(this.deps, episodeId, () => this.renew(episodeId));
+    // A handler renews before a paid call inside its apply, after this pass's snapshot: a mark left since is kept.
+    const ctx = new DirectorCtx(this.deps, episodeId, () => this.renewKeepingMark(episodeId));
     let actions = 0;
     let status: EpisodeStatus | null = null;
     for (;;) {
@@ -220,19 +276,32 @@ export class EpisodeDirector {
         const written = await writeLedger(this.deps.db, guard);
         if (written) this.logger.info({ episodeId, rows: written }, "the Director wrote the ledger rows of the pitch's guard drops");
       }
-      if (snap.episode.holdReason !== null) return { outcome: 'HELD', actions, status, waiting: snap.episode.holdReason };
+      if (snap.episode.holdReason !== null) {
+        // A hold the facts answered since (a person decided the story on its project) is cleared, and the look goes on.
+        const answered = answeredByFacts(snap);
+        if (answered && actions < budget && (await ctx.clearAnsweredHold(answered))) {
+          actions++;
+          continue;
+        }
+        return { outcome: 'HELD', actions, status, waiting: snap.episode.holdReason };
+      }
       if (actions >= budget) return { outcome: 'ADVANCED', actions, status, waiting: null };
 
-      const handler = HANDLERS[status];
+      const handler = this.deps.handlers?.[status] ?? HANDLERS[status];
       let decision: Decision<unknown>;
       let applied: Applied | null = null;
       try {
-        const extra = handler.load ? await handler.load(ctx, snap) : undefined;
-        decision = handler.decide(snap, extra);
-        this.logger.debug({ episodeId, trigger, status, decision: decision.kind, why: 'why' in decision ? decision.why : undefined }, 'the Director decided');
-        if (decision.kind === 'act') {
-          if (!handler.apply) throw new Error(`The ${status} handler decided an action and has no apply`);
-          applied = await handler.apply(ctx, snap, decision.action, extra);
+        // A finished story rewound by hand on its own project: the owner sees it, whatever the status's handler does.
+        const rewound = isClosed(status) ? null : rewoundStoryHold(snap);
+        if (rewound) decision = { kind: 'hold', hold: rewound };
+        else {
+          const extra = handler.load ? await handler.load(ctx, snap) : undefined;
+          decision = handler.decide(snap, extra);
+          this.logger.debug({ episodeId, trigger, status, decision: decision.kind, why: 'why' in decision ? decision.why : undefined }, 'the Director decided');
+          if (decision.kind === 'act') {
+            if (!handler.apply) throw new Error(`The ${status} handler decided an action and has no apply`);
+            applied = await handler.apply(ctx, snap, decision.action, extra);
+          }
         }
       } catch (err) {
         if (err instanceof EpisodeBudgetUnreadableError) {
@@ -323,6 +392,31 @@ export class EpisodeDirector {
     const row = rows[0];
     if (!row) return false;
     this.leases.set(episodeId, String(row.until));
+    return true;
+  }
+
+  /**
+   * Renews the lease before a paid call inside an apply (ctx.renewLease; false: it was lost). Unlike renew, which runs
+   * before a snapshot, it keeps a mark another Director left since this one last set the lease: the new end is one
+   * millisecond past the end stored as this Director's, so the release fails and another pass looks at what the
+   * nudge was for, instead of the mark being lost to a renewal after the snapshot.
+   */
+  private async renewKeepingMark(episodeId: string): Promise<boolean> {
+    const mine = this.leases.get(episodeId);
+    if (mine === undefined) return this.renew(episodeId);
+    const rows = await this.deps.db.$queryRaw<{ until: bigint; marked: boolean }[]>`
+      WITH held AS (
+        SELECT (extract(epoch from lease_until) * 1000)::bigint AS was FROM episodes
+         WHERE id = ${episodeId}::uuid AND lease_owner = ${this.owner} FOR UPDATE)
+      UPDATE episodes e
+         SET lease_until = now() + ${EPISODE_LOOPS.leaseSec}::int * interval '1 second'
+                         + CASE WHEN held.was IS DISTINCT FROM ${BigInt(mine)} THEN interval '1 millisecond' ELSE interval '0' END
+        FROM held
+       WHERE e.id = ${episodeId}::uuid AND e.lease_owner = ${this.owner}
+       RETURNING (extract(epoch from e.lease_until) * 1000)::bigint AS until, held.was IS DISTINCT FROM ${BigInt(mine)} AS marked`;
+    const row = rows[0];
+    if (!row) return false;
+    this.leases.set(episodeId, String(row.marked ? BigInt(row.until) - 1n : BigInt(row.until)));
     return true;
   }
 

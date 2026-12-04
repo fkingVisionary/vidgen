@@ -16,11 +16,15 @@ import {
   productionMinutes,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
+  statusIndex,
   type ChannelFormat,
+  type CommissioningStage,
+  type EpisodeCandidateStatus,
   type EpisodeHoldKind,
   type EpisodeResumeAction,
   type EpisodeStatus,
   type MinuteRange,
+  type ProjectStatus,
 } from '@docengine/core';
 import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
@@ -136,6 +140,22 @@ export interface ThemeDecision {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+/**
+ * The commissioning stage a story was at when the owner replaced it (its REPLACE ledger row): RESEARCH while its
+ * research is undecided, then by where its project stands (a failed one where it failed): STORY up to its approved
+ * architecture, SCRIPT up to its approved script, EPISODE after that or as a standby (the episode's own work).
+ */
+export function replacedAtStage(candidate: EpisodeCandidateStatus, project: { status: ProjectStatus; failedFromStatus: ProjectStatus | null } | null): CommissioningStage {
+  if (candidate === 'RESEARCHING') return 'RESEARCH';
+  if (candidate === 'STANDBY') return 'EPISODE';
+  const at = project?.status === 'FAILED' ? project.failedFromStatus : (project?.status ?? null);
+  if (!at) return 'SCRIPT';
+  if (statusIndex(at) <= statusIndex('RESEARCH_REVIEW')) return 'RESEARCH';
+  if (statusIndex(at) <= statusIndex('STORY_APPROVED')) return 'STORY';
+  if (statusIndex(at) <= statusIndex('SCRIPT_APPROVED')) return 'SCRIPT';
+  return 'EPISODE';
+}
+
 /** A unique index refused the write (Postgres 23505, as the client reports it). */
 export const isUniqueViolation = (err: unknown): boolean => !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
 
@@ -491,6 +511,7 @@ export class EpisodeService {
         const c = await tx.episodeCandidate.findUnique({ where: { episodeId_candidateKey: { episodeId, candidateKey: input.candidateKey! } } });
         if (!c) throw new NotFoundError('Candidate', `${input.candidateKey} of episode ${episodeId}`);
         if (!['RESEARCHING', 'ACCEPTED', 'STANDBY'].includes(c.status)) throw new ConflictError(`Candidate ${c.candidateKey} is ${c.status.toLowerCase()}: only a story in the episode is replaced`);
+        const project = c.projectId ? await tx.project.findUnique({ where: { id: c.projectId }, select: { status: true, failedFromStatus: true } }) : null;
         await tx.episodeCandidate.update({ where: { id: c.id }, data: { status: 'REJECTED' } });
         if (c.projectId) await tx.project.updateMany({ where: { id: c.projectId, archivedAt: null }, data: { archivedAt: now } });
         await tx.commissioningDecision.createMany({
@@ -502,7 +523,7 @@ export class EpisodeService {
               candidateId: c.id,
               projectId: c.projectId,
               storyKey: c.storyKey,
-              stage: c.status === 'RESEARCHING' ? 'RESEARCH' : 'SCRIPT',
+              stage: replacedAtStage(c.status, project),
               outcome: 'REJECTED',
               reason: `Replaced by ${actor} when they cleared a hold (${held.data.kind})${note ? `: ${note}` : ''}`.slice(0, 2000),
               resolvable: true,

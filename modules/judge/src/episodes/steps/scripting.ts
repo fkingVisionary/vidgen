@@ -21,7 +21,7 @@ export function decideScripting(snap: EpisodeSnapshot): Decision<ReconcileAction
   const members = live.map((c) => snap.members.find((m) => m.projectId === c.projectId)!);
   const waiting = members.filter((m) => m.status !== SCRIPTED || !m.script);
   if (waiting.length) return { kind: 'wait', why: `${members.length - waiting.length} of ${members.length} scripts are approved` };
-  return { kind: 'status', to: 'ORDERING', reason: `every story's script is approved (${members.length})` };
+  return { kind: 'status', to: 'ORDERING', reason: `Every story's script is approved (${members.length}); the steps after this (the running order, narration and production) are not built yet, so the episode waits here.` };
 }
 
 export async function applyScripting(ctx: DirectorCtx, _snap: EpisodeSnapshot, action: ReconcileAction): Promise<Applied> {

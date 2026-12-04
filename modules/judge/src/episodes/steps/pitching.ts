@@ -1,6 +1,6 @@
 import type { EpisodePitchJobInput } from '@docengine/core';
 import type { Applied, DirectorCtx, EpisodeSnapshot, Handler, Decision } from '../director-ctx.ts';
-import { CONTINUE, cannotStartHold, channelRefusal, resumedSince } from './common.ts';
+import { CONTINUE, cannotStartHold, channelRefusal, resumedFor } from './common.ts';
 
 /**
  * PITCHING and PITCHED (docs/design/ANTHOLOGY_EPISODES.md §1.3, §3.1). The Director is the only one that queues an
@@ -25,7 +25,7 @@ export function decidePitching(snap: EpisodeSnapshot): Decision<PitchAction> {
   // The job makes the episode PITCHED before it succeeds, so a pitch job that succeeded on an episode still PITCHING
   // pitched nothing (a MOCK stage, or a pitch that skipped it): waiting would wait for ever. The escalation re-reads
   // the status under the episode's lock, so a pitch committed since the snapshot is never taken for this.
-  if (last?.status === 'SUCCEEDED' && !resumedSince(snap, last.completedAt ?? last.createdAt)) {
+  if (last?.status === 'SUCCEEDED' && !resumedFor(snap, `pitch-empty:${last.id}`)) {
     return {
       kind: 'hold',
       hold: {
@@ -37,7 +37,7 @@ export function decidePitching(snap: EpisodeSnapshot): Decision<PitchAction> {
       },
     };
   }
-  if (last?.status === 'FAILED' && !resumedSince(snap, last.completedAt ?? last.createdAt)) {
+  if (last?.status === 'FAILED' && !resumedFor(snap, `pitch-failed:${last.id}`)) {
     return {
       kind: 'hold',
       hold: {

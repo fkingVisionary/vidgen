@@ -3,7 +3,7 @@ import type { Database, Prisma, Tx } from '@docengine/database';
 import { researchFailureKind, type ResearchFailureKind } from '@docengine/research';
 import type { CommissionRecord } from '../commissioning.ts';
 import { GUARD_LEDGER_RULES, type GuardRule } from './guard.ts';
-import type { CandidateSnap, EpisodeSnapshot, MemberSnap } from './director-ctx.ts';
+import type { CandidateSnap, EpisodeSnapshot, MemberSnap, UndecidedCommissionSnap } from './director-ctx.ts';
 import { belowFloor, runtimeFloorSec } from './runtime.ts';
 
 /**
@@ -16,6 +16,7 @@ import { belowFloor, runtimeFloorSec } from './runtime.ts';
  * |--------------------------------------------------------------|--------------------------------------|---------------------------|
  * | the guard dropped a story inside a pitch job (a ledger rule)  | guard:<episodeId>:<candidateKey>     | PITCH / REJECTED          |
  * | a decisive COMMISSION judgement (not advisory, not a re-run)  | commission:<judgementId>             | RESEARCH / its outcome    |
+ * | one that decided nothing, then a person approved the research | commission:<judgementId>             | RESEARCH / ACCEPTED       |
  * | a FAILED RESEARCH job with a research quality failure         | research-failed:<jobId>              | RESEARCH / REJECTED       |
  * | an approved architecture or script under the format's floor  | runtime:<projectId>:<stage>:<version>| STORY or SCRIPT / REJECTED|
  */
@@ -100,6 +101,33 @@ export function commissionRow(snap: EpisodeSnapshot, candidate: CandidateSnap | 
   };
 }
 
+/**
+ * The `commission:` row of a commission that decided nothing (the Autopilot escalated it) whose research a person then
+ * approved on the story's project: ACCEPTED, decided by that person (the owner commissioned the story themselves).
+ */
+export function ownerAcceptedRow(snap: EpisodeSnapshot, candidate: CandidateSnap | null, member: Pick<MemberSnap, 'projectId'>, u: UndecidedCommissionSnap & { approvedBy: string }): LedgerRow {
+  const r = u.record;
+  return {
+    decisionKey: DECISION_KEYS.commission(u.judgementId),
+    ...base(snap, candidate, r?.storyKey ?? 'unknown-story'),
+    projectId: member.projectId,
+    storyVersion: u.dossierVersion,
+    stage: 'RESEARCH',
+    outcome: 'ACCEPTED',
+    scores: json(r?.scores ?? {}),
+    score: r ? (r.mean ?? r.score) : null,
+    band: r?.band ?? null,
+    hardFailures: json(r?.hardFailures ?? []),
+    reason: cut(`The Judge did not decide the commission${r?.reason ? ` (${r.reason})` : ''}: ${u.approvedBy} approved the research on the story's project`),
+    evidence: json({ claimKeys: r?.evidence.claimKeys ?? [], sourceIds: r?.evidence.sourceIds ?? [], ...(r ? { rights: r.rights } : {}), ...(r?.notes.length ? { notes: cut(r.notes.join('; ')) } : {}) }),
+    resolvable: true,
+    guideVersion: r?.guideVersion ?? snap.episode.guideVersion,
+    judgementId: u.judgementId,
+    jobId: r?.jobId ?? null,
+    decidedBy: u.approvedBy,
+  };
+}
+
 /** The research quality failure of a story whose research FAILED (null: none, or a failure of another kind). */
 export function researchFailureOf(member: Pick<MemberSnap, 'status' | 'failedFromStatus' | 'lastResearchJob'>): { jobId: string; kind: ResearchFailureKind; message: string } | null {
   const job = member.lastResearchJob;
@@ -177,7 +205,9 @@ const COMMISSIONED: Readonly<Record<CommissioningOutcome, EpisodeCandidateStatus
  * What one story's durable facts say (§1.9), pure: the ledger rows not written yet, the candidate's status, and
  * whether to archive the project. A research quality failure or a runtime under the floor rejects the story; else the
  * newest decisive commission decides — ACCEPTED once its research approval is recorded, RESERVE and REJECTED at once,
- * MORE_RESEARCH leaves it researching. Only a candidate that is RESEARCHING moves on a commission, and only an
+ * MORE_RESEARCH leaves it researching. A newest commission that decided nothing (escalated to a person) leaves it
+ * researching until a person approves its research on the story's project: then it is ACCEPTED, decided by that
+ * person. Only a candidate that is RESEARCHING moves on a commission, and only an
  * ACCEPTED one on a runtime failure: a status a later stage set (a standby, a story dropped from an order) is never
  * moved back by an old judgement.
  */
@@ -204,6 +234,16 @@ export function reconcileMember(snap: EpisodeSnapshot, member: MemberSnap): Memb
     if (!written.has(row.decisionKey)) rows.push(row);
     to = 'REJECTED';
     why = `under the runtime floor at ${runtime.stage}`;
+  } else if (member.undecidedCommission) {
+    // The newest commission decided nothing: a person decides the story on its project (an older one never does).
+    const u = member.undecidedCommission;
+    if (u.approvedBy && candidate?.status === 'RESEARCHING') {
+      const row = ownerAcceptedRow(snap, candidate, member, { ...u, approvedBy: u.approvedBy });
+      if (!written.has(row.decisionKey)) rows.push(row);
+      to = 'ACCEPTED';
+      score = { commissionScore: u.record ? (u.record.mean ?? u.record.score) : null, band: u.record?.band ?? null };
+      why = `the commission was escalated, and ${u.approvedBy} approved the research`;
+    }
   } else {
     const newest = member.commissions.filter((c) => !c.record.rerun && c.record.outcome !== null).at(-1);
     if (newest && candidate?.status === 'RESEARCHING') {

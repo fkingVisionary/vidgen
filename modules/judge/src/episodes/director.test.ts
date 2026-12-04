@@ -15,7 +15,8 @@ import { decideScripting } from './steps/scripting.ts';
  */
 
 const at = (iso: string) => new Date(iso);
-const resume = (action: ResumeSnap['action'], createdAt = at('2026-12-04T11:30:00.000Z')): ResumeSnap => ({ id: `resume-${action}`, action, candidateKey: null, kind: 'research', code: 'rounds-exhausted', createdAt });
+/** The owner's resume of the hold escalated under `escalationKey` (null: one whose escalation is not the one asked about). */
+const resume = (action: ResumeSnap['action'], escalationKey: string | null = null): ResumeSnap => ({ id: `resume-${action}`, action, escalationKey, candidateKey: null, kind: 'research', code: 'rounds-exhausted', createdAt: at('2026-12-04T11:30:00.000Z') });
 
 /** The first `n` candidates commissioned and in research (members with research running). */
 function commissioned(n: number, over: Partial<EpisodeSnapshot> = {}): EpisodeSnapshot {
@@ -51,15 +52,16 @@ describe('PITCHING and PITCHED', () => {
     expect(decidePitching(pitching({ pitchJobs: [job('QUEUED')] }))).toMatchObject({ kind: 'wait', why: 'the pitch job is running' });
     expect(decidePitching(pitching({ pitchJobs: [job('RUNNING')] }))).toMatchObject({ kind: 'wait' });
     expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')] }))).toMatchObject({ kind: 'hold', hold: { kind: 'pitch', code: 'stuck', key: 'pitch-empty:p1', choices: [{ action: 'CONTINUE', label: 'Pitch again' }] } });
-    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')], resumes: [resume('CONTINUE')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job pitched nothing: pitch again' });
+    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')], resumes: [resume('CONTINUE', 'pitch-empty:p1')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job pitched nothing: pitch again' });
   });
 
   it('holds a failed pitch (kind pitch, code job-failed) until the owner says go on, then pitches again', () => {
     const failed = { id: 'p1', status: 'FAILED' as const, mode: 'INITIAL' as const, error: 'ProviderError: overloaded', createdAt: at('2026-12-04T10:00:00.000Z'), completedAt: at('2026-12-04T10:05:00.000Z'), result: null };
     const held = decidePitching(pitching({ pitchJobs: [failed] }));
     expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'pitch', code: 'job-failed', key: 'pitch-failed:p1', choices: [{ action: 'CONTINUE', label: 'Pitch again' }] } });
-    expect(decidePitching(pitching({ pitchJobs: [failed], resumes: [resume('CONTINUE', at('2026-12-04T10:00:00.000Z'))] }))).toMatchObject({ kind: 'hold' });
-    expect(decidePitching(pitching({ pitchJobs: [failed], resumes: [resume('CONTINUE')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job is failed: pitch again' });
+    // A resume of another hold (an earlier pitch's, or one with no escalation) does not answer this one.
+    expect(decidePitching(pitching({ pitchJobs: [failed], resumes: [resume('CONTINUE', 'pitch-failed:p0'), resume('CONTINUE')] }))).toMatchObject({ kind: 'hold' });
+    expect(decidePitching(pitching({ pitchJobs: [failed], resumes: [resume('CONTINUE', 'pitch-failed:p1')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job is failed: pitch again' });
   });
 
   it('holds (config) instead of pitching in a paused channel, and waits for Gate 1 once pitched', () => {
@@ -130,7 +132,8 @@ describe('COMMISSIONING', () => {
       kind: 'hold',
       hold: { kind: 'job-failed', code: 'job-failed', key: 'research-failed:job-1', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K1' }] },
     });
-    expect(decideCommissioning({ ...s, resumes: [resume('CONTINUE')] })).toMatchObject({ kind: 'act', action: { kind: 'RETRY_RESEARCH', projectId: 'proj-1', jobId: 'job-1' } });
+    expect(decideCommissioning({ ...s, resumes: [resume('REPLACE', 'research-failed:job-1')] })).toMatchObject({ kind: 'hold' });
+    expect(decideCommissioning({ ...s, resumes: [resume('CONTINUE', 'research-failed:job-1')] })).toMatchObject({ kind: 'act', action: { kind: 'RETRY_RESEARCH', projectId: 'proj-1', jobId: 'job-1' } });
   });
 
   it('ensures research for a commissioned story with none running (not while its Autopilot holds it)', () => {
@@ -198,7 +201,7 @@ describe('SCRIPTING', () => {
   };
 
   it('moves to ORDERING once every story the episode tells has an approved script, and waits until then', () => {
-    expect(decideScripting(scripting(5))).toEqual({ kind: 'status', to: 'ORDERING', reason: "every story's script is approved (5)" });
+    expect(decideScripting(scripting(5))).toEqual({ kind: 'status', to: 'ORDERING', reason: "Every story's script is approved (5); the steps after this (the running order, narration and production) are not built yet, so the episode waits here." });
     const s = scripting(5);
     s.members[3] = { ...s.members[3]!, status: 'SCRIPT_REVIEW', script: null };
     expect(decideScripting(s)).toEqual({ kind: 'wait', why: '4 of 5 scripts are approved' });

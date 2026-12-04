@@ -6,7 +6,7 @@ import { canCommit, commitmentUsd, grantsFor, type CommitCheck } from '../budget
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type MemberSnap } from '../director-ctx.ts';
 import { applyReconciles, pendingReconciles, researchFailureOf, type MemberReconcile } from '../ledger.ts';
 import { acceptedCommissions, loopAllowance, nextByRank, pickReplacement } from '../replacements.ts';
-import { CONTINUE, cannotStartHold, channelRefusal, resumedSince, unreadableBudgetHold } from './common.ts';
+import { CONTINUE, cannotStartHold, channelRefusal, resumedFor, unreadableBudgetHold } from './common.ts';
 
 /**
  * COMMISSIONING (docs/design/ANTHOLOGY_EPISODES.md §3.2, §3.7, §6.1). The Director commissions the episode's first
@@ -18,9 +18,10 @@ import { CONTINUE, cannotStartHold, channelRefusal, resumedSince, unreadableBudg
  * episode is SCRIPTING.
  *
  * One decision per look, in this order: reconcile the facts; a research job that failed for another reason than its
- * evidence (retried after the owner's "go on", else held); research that should be running and is not (ensured); an
- * open slot (commission, re-activate or repitch, else the owner); all filled (wait for research in flight, then
- * SCRIPTING).
+ * evidence (retried after the owner's "go on", else held); a commission the Judge did not decide (held for the owner,
+ * who decides the story on its project or replaces it; a person's approval of its research there accepts it and
+ * clears the hold: answeredByFacts); research that should be running and is not (ensured); an open slot (commission,
+ * re-activate or repitch, else the owner); all filled (wait for research in flight, then SCRIPTING).
  */
 
 /** The ProjectEvent on the frame project when the Director commissions a story or re-activates a reserve. */
@@ -28,6 +29,9 @@ export const EPISODE_STORY_COMMISSIONED = 'EPISODE_STORY_COMMISSIONED';
 
 /** How many stories a repitch asks for. */
 export const REPITCH_WANT = 4;
+
+/** The key of the hold a commission the Judge did not decide sets: `commission-escalated:<judgementId>`. */
+export const COMMISSION_ESCALATED = 'commission-escalated:';
 
 export type ReconcileAction = { kind: 'RECONCILE'; reconciles: MemberReconcile[] };
 
@@ -120,18 +124,23 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
     const m = memberOf(c);
     const failed = m && failedResearch(m);
     if (!m || !failed) continue;
-    const at = m.lastResearchJob?.completedAt ?? null;
-    if (resumedSince(snap, at)) return { kind: 'act', action: { kind: 'RETRY_RESEARCH', projectId: m.projectId, jobId: failed.jobId }, why: `${c.key}'s research failed and the owner chose to go on: retry it` };
+    const key = `research-failed:${failed.jobId}`;
+    if (resumedFor(snap, key, 'CONTINUE')) return { kind: 'act', action: { kind: 'RETRY_RESEARCH', projectId: m.projectId, jobId: failed.jobId }, why: `${c.key}'s research failed and the owner chose to go on: retry it` };
     return {
       kind: 'hold',
       hold: {
         kind: 'job-failed',
         code: 'job-failed',
-        key: `research-failed:${failed.jobId}`,
+        key,
         message: `The research of ${c.key} "${c.title}" failed after its retries: ${failed.error.slice(0, 400)}`,
         choices: [{ ...CONTINUE, label: 'Retry its research' }, { action: 'REPLACE', label: `Replace ${c.key}`, candidateKey: c.key }],
       },
     };
+  }
+
+  for (const c of researching) {
+    const hold = undecidedHold(c, memberOf(c), snap);
+    if (hold) return { kind: 'hold', hold };
   }
 
   for (const c of researching) {
@@ -144,6 +153,46 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
   if (live.length < target) return decideOpenSlot(snap, live.length);
   if (researching.length) return { kind: 'wait', why: `${researching.length} ${researching.length === 1 ? 'story is' : 'stories are'} still in research` };
   return { kind: 'status', to: 'SCRIPTING', reason: `${live.length} stories are accepted: the episode tells ${target}` };
+}
+
+/**
+ * A story waiting at its research gate because the Judge did not decide its commission (the Autopilot escalated it):
+ * the episode is held for the owner (§3.2), who decides the story on its project (approving its research accepts it)
+ * or replaces it. Not once the owner went on (CONTINUE: they decide it on the story), nor once a person approved it.
+ */
+function undecidedHold(c: CandidateSnap, m: MemberSnap | null, snap: EpisodeSnapshot): HoldSpec | null {
+  const u = m?.undecidedCommission;
+  if (!m || !u || u.approvedBy || m.archived || m.status !== 'RESEARCH_REVIEW' || m.activeJobs.length) return null;
+  const key = `${COMMISSION_ESCALATED}${u.judgementId}`;
+  if (resumedFor(snap, key)) return null;
+  const why = u.record?.reason ? `: ${u.record.reason.slice(0, 400)}` : '';
+  return {
+    kind: 'research',
+    code: 'judge-escalated',
+    key,
+    message: `The Judge did not decide the commission of ${c.key} "${c.title}"${why}. Approve its research on the story's project to keep it, or replace it`,
+    choices: [
+      { action: 'CONTINUE', label: `Go on: I decide ${c.key} on its project` },
+      { action: 'REPLACE', label: `Replace ${c.key}`, candidateKey: c.key },
+    ],
+  };
+}
+
+/**
+ * The hold the episode is under, when the facts have answered it since (null: they have not): a commission the Judge
+ * did not decide whose research a person has approved on the story's project. The Director clears such a hold itself
+ * (DirectorCtx.clearAnsweredHold) and the reconcile then accepts the story, decided by that person.
+ */
+export function answeredByFacts(snap: EpisodeSnapshot): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  if (!escalation?.key.startsWith(COMMISSION_ESCALATED)) return null;
+  const judgementId = escalation.key.slice(COMMISSION_ESCALATED.length);
+  const m = snap.members.find((x) => x.undecidedCommission?.judgementId === judgementId);
+  const by = m?.undecidedCommission?.approvedBy;
+  if (!m || !by) return null;
+  return { escalationId: escalation.id, heldAt, why: `${by} approved the research of ${m.candidateKey ?? m.title} on its project: the story is in` };
 }
 
 /** An open slot: the next first story, a replacement, a reserve, a repitch, or the owner. */
@@ -176,8 +225,9 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
   const topUp = snap.pitchJobs.filter((j) => j.mode === 'TOP_UP');
   if (topUp.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) return { kind: 'wait', why: 'the repitch is running' };
   const lastTopUp = topUp.at(-1);
-  if (lastTopUp?.status === 'FAILED' && !resumedSince(snap, lastTopUp.completedAt ?? lastTopUp.createdAt)) {
-    return { kind: 'hold', hold: { kind: 'pitch', code: 'job-failed', key: `pitch-failed:${lastTopUp.id}`, message: `The episode's repitch failed after its retries: ${(lastTopUp.error ?? 'unknown error').slice(0, 400)}`, choices: [{ ...CONTINUE, label: 'Pitch again' }, ...proceedChoice(live)] } };
+  // A failed repitch used its allowance when it was queued: "Pitch again" is a REPITCH, which widens it (loopAllowance).
+  if (lastTopUp?.status === 'FAILED' && !resumedFor(snap, `pitch-failed:${lastTopUp.id}`)) {
+    return { kind: 'hold', hold: { kind: 'pitch', code: 'job-failed', key: `pitch-failed:${lastTopUp.id}`, message: `The episode's repitch failed after its retries: ${(lastTopUp.error ?? 'unknown error').slice(0, 400)}`, choices: [{ action: 'REPITCH', label: 'Pitch again' }, ...proceedChoice(live)] } };
   }
   if (canReplace && snap.episode.repitchesUsed < allowance.repitches) {
     const refused = channelRefusal(snap);
@@ -185,6 +235,8 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
     return { kind: 'act', action: { kind: 'REPITCH', want: REPITCH_WANT }, why: 'no pitched story is left to commission: pitch more for the theme' };
   }
   const why = !canReplace ? `its ${allowance.replacements} replacements are used` : `its ${allowance.repitches} ${allowance.repitches === 1 ? 'repitch is' : 'repitches are'} used and no pitched story is left`;
+  // REPITCH widens both bounds: stories already pitched are commissioned first (§3.7), then a repitch. Say so.
+  const pitchedLeft = snap.candidates.filter((c) => c.status === 'PITCHED' && c.projectId === null).length;
   return {
     kind: 'hold',
     hold: {
@@ -192,7 +244,7 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
       code: 'rounds-exhausted',
       key: `exhausted:${snap.episode.replacementsUsed}:${snap.episode.repitchesUsed}:${live}`,
       message: `The episode has ${live} of the ${snap.episode.storiesTarget} stories it tells, and ${why}`,
-      choices: [{ action: 'REPITCH', label: 'Pitch more stories' }, ...proceedChoice(live)],
+      choices: [{ action: 'REPITCH', label: pitchedLeft ? `More replacements: the ${pitchedLeft} pitched ${pitchedLeft === 1 ? 'story' : 'stories'} left first, then pitch more` : 'Pitch more stories' }, ...proceedChoice(live)],
       numbers: { live, target: snap.episode.storiesTarget, replacementsUsed: snap.episode.replacementsUsed, replacements: allowance.replacements, repitchesUsed: snap.episode.repitchesUsed, repitches: allowance.repitches },
     },
   };

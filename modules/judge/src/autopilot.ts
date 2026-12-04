@@ -9,6 +9,7 @@ import {
   microsToUsd,
   packSelectionLimits,
   selectionProblem,
+  statusIndex,
   usdToMicros,
   type ApprovalGate,
   type AutonomyLevel,
@@ -224,7 +225,10 @@ export const ESCALATION_CODES = [
   'render-failed',
   /** A render cannot be started (its estimate says why). */
   'render-blocked',
-  /** A member of an episode that cannot go on where it is held: its episode cannot be found. */
+  /**
+   * A member of an episode that cannot go on where it is held: its episode cannot be found. (A finished story rewound by
+   * hand is not escalated here: the autopilot tells its Director, which holds the episode with this code.)
+   */
   'hold',
 ] as const;
 export type EscalationCode = (typeof ESCALATION_CODES)[number];
@@ -294,6 +298,9 @@ export function memberHold(m: MemberState): string | null {
 
 /** Why a finished story starts nothing (a clause): its segment is rendered, and its Director has not reopened it since. */
 const FINISHED_STORY = 'its segment is rendered and its Director has not reopened it';
+
+/** A finished story's project is where its render left it or later (STORYBOARD_APPROVED, KI-13); earlier, a person rewound it. */
+const rewoundByHand = (status: ProjectStatus) => status !== 'FAILED' && statusIndex(status) < statusIndex('STORYBOARD_APPROVED');
 
 /** A member project's own cap (USD) before grants: a story's is its episode's snapshotted cap per story, the frame's its reserve. */
 export function memberCapUsd(kind: ProjectKind, episode: { storyCapUsd: number }): number {
@@ -766,7 +773,12 @@ export class Autopilot {
     if (out) {
       // The one hold that is no planned wait: nothing will ever release it, so a person is told, once.
       if (!ctx.episode && this.enabled) await this.orphaned(ctx);
-      else this.logger.debug({ projectId: project.id, status: project.status, hold: out }, 'the autopilot holds the episode member');
+      else if (out === FINISHED_STORY && rewoundByHand(project.status)) {
+        // Rewound by hand on its own project, not reopened by its Director: the Director holds the episode for the
+        // owner to see (episodes/steps/common.ts rewoundStoryHold); this autopilot still starts nothing on it.
+        this.logger.info({ projectId: project.id, status: project.status }, 'the autopilot starts nothing on a finished story rewound by hand: its Director is told');
+        this.nudge(ctx, 'a finished story was rewound by hand');
+      } else this.logger.debug({ projectId: project.id, status: project.status, hold: out }, 'the autopilot holds the episode member');
       return false;
     }
     if (project.status === 'FAILED') {
