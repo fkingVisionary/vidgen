@@ -208,7 +208,8 @@ story segment, escalation codes and the stronger escalation dedupe; the
 pronunciation pass (`modules/judge/src/pronunciation.ts`, §6.6); and the
 story-script lint and prompt paragraph (`modules/script/src/rules.ts`,
 `prompts.ts`, §6.3). A single film's actions are frozen in
-`apps/api/src/__snapshots__/autopilot-film/`. Open: KI-120 to KI-125.
+`apps/api/src/__snapshots__/autopilot-film/`. Its fix round (after the
+review) is in; KI-120 is fixed. Open: KI-121 to KI-129.
 
 The gap mapping:
 
