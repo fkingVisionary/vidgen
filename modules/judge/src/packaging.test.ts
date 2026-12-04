@@ -203,6 +203,69 @@ describe("an episode's pays-off check", () => {
     expect(figuresIn('$6 → $50, 5,200 dead in the 1630s, 12.5%, 1.5 million, 3 ships')).toEqual(['6', '50', '5200', '1630', '12.5%', '1500000']);
   });
 
+  it('reads a figure in words and in short forms, a small count next to the deed the claims tell, and a currency as part of the figure', () => {
+    const checked = bent([
+      title('The fire that cost 2bn pounds', ['S3:C001']),
+      title('The fire that cost 2 bn pounds', ['S3:C001']),
+      title('The fire that cost two billion pounds', ['S3:C001']),
+      title('The fire that killed 9', ['S3:C001']),
+      title('The fire that killed nine people', ['S3:C001']),
+      title('The fire that cost 2 million dollars', ['S3:C001']),
+      // The same figures, said as the claim says them in other forms.
+      title('The fire that cost 2,000,000 pounds', ['S3:C001']),
+      title('The £2m fire', ['S3:C001']),
+      title('The fire that cost two million pounds and killed six', ['S3:C001']),
+      title('The $2 million storm that sank three ships', ['S2:C001']),
+      title('Forty thousand investors and fifteen million dollars', ['S1:C001']),
+      title('The storm that sank twenty-five ships', ['S2:C001']),
+      title('The 40k investors of Charles Ponzi', ['S1:C001']),
+      // "12m" is also twelve metres: without a currency, "m" is no million.
+      title('The 45m swindle', ['S1:C002']),
+      // A year in a claim counts nothing: "1637 tulip prices" is no count of tulips.
+      title('The 5 tulip days of Haarlem', ['S3:C002']),
+    ]);
+    expect(checked.map((c) => [c[0], c[1]])).toEqual([
+      ['The fire that cost 2bn pounds', false],
+      ['The fire that cost 2 bn pounds', false],
+      ['The fire that cost two billion pounds', false],
+      ['The fire that killed 9', false],
+      ['The fire that killed nine people', false],
+      ['The fire that cost 2 million dollars', false],
+      ['The fire that cost 2,000,000 pounds', true],
+      ['The £2m fire', true],
+      ['The fire that cost two million pounds and killed six', true],
+      ['The $2 million storm that sank three ships', true],
+      ['Forty thousand investors and fifteen million dollars', true],
+      ['The storm that sank twenty-five ships', false],
+      ['The 40k investors of Charles Ponzi', true],
+      ['The 45m swindle', true],
+      ['The 5 tulip days of Haarlem', true],
+    ]);
+    expect(checked[0]![2]).toMatch(/says 2bn, which is in none of the claims it cites \(S3:C001\): a figure is read with its magnitude/);
+    expect(checked[1]![2]).toMatch(/says 2 bn, which is in none/);
+    expect(checked[2]![2]).toMatch(/says two billion, which is in none/);
+    expect(checked[3]![2]).toMatch(/says killed 9 where the claims it cites \(S3:C001\) say killed 6/);
+    expect(checked[4]![2]).toMatch(/says nine people where the claims it cites \(S3:C001\) say 6 people/);
+    expect(checked[5]![2]).toMatch(/says 2 million dollars where the claims it cites \(S3:C001\) say 2 million pounds: the currency is part of the figure/);
+    expect(checked[11]![2]).toMatch(/says twenty-five, which is in none/);
+    expect(figuresIn('nine ships, twenty-five men, two hundred thousand, 2bn, 3 mn, 40k, £2m, 12m, one day, someone')).toEqual(['25', '200000', '2000000000', '3000000', '40000', '2000000', '12']);
+  });
+
+  it('does not read an ordinary word that opens a sentence as a name (a closed list); any other capital the episode never says still is one', () => {
+    const checked = bent([
+      title('Meet the city where tulip prices collapsed within a week', ['S3:C002']),
+      title('Nobody saw the tulip prices collapsed in Haarlem coming', ['S3:C002']),
+      title('Remember when tulip prices collapsed within a week?', ['S3:C002']),
+      title('Tulip prices collapsed. Imagine the week in Haarlem', ['S3:C002']),
+      title('Napoleon and the 1637 tulip crash', ['S3:C002']),
+      // The list holds at the start of a sentence only: inside one, a capital is a name.
+      title('The week Nobody saw in Haarlem', ['S3:C002']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([true, true, true, true, false, false]);
+    expect(checked[4]![2]).toMatch(/names "napoleon", which the episode never says/);
+    expect(checked[5]![2]).toMatch(/names "nobody", which the episode never says/);
+  });
+
   it('lets a repair fix a dropped option by citing the right claims; a repeat of one that paid off is dropped', () => {
     const checked = payoffCheck([title('How John Law built a bank', ['S2:C099']), title('How John Law built a bank', ['S2:C004']), title('How John Law built a bank', ['S2:C004'])], evidence, rules);
     expect(checked.map((o) => o.paysOff)).toEqual([false, true, false]);

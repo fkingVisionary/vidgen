@@ -1460,38 +1460,75 @@ function stemOf(token: string): string {
 }
 
 const MAGNITUDES: Record<string, number> = { thousand: 1e3, k: 1e3, million: 1e6, m: 1e6, mn: 1e6, billion: 1e9, bn: 1e9, trillion: 1e12 };
-const FIGURE = /([$£€])?\s?(\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:[\s-]?(thousand|million|billion|trillion)\b|(k|mn|bn|m)\b)?(\s?%|\s?(?:per\s?cent|percent)\b)?/gi;
+/** Numbers written as words. "One" is left out on its own (it is a pronoun as often as a count) and read only after a ten ("twenty-one"). */
+const UNIT_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const TEEN_WORDS: Record<string, number> = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+const TEN_WORDS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const NUMBER_WORD = `(?:(?:${Object.keys(TEN_WORDS).join('|')})(?:[\\s-](?:${Object.keys(UNIT_WORDS).join('|')}))?|${Object.keys(TEEN_WORDS).join('|')}|${Object.keys(UNIT_WORDS).filter((w) => w !== 'one').join('|')})`;
+const FIGURE = new RegExp(
+  `([$£€])?\\s?(\\d{1,3}(?:[,.]\\d{3})+(?:\\.\\d+)?|\\d+(?:\\.\\d+)?|(?<![\\p{L}\\p{N}])${NUMBER_WORD}(?![\\p{L}\\p{N}]))` +
+    `(?:[\\s-]?(hundred)\\b)?(?:[\\s-]?(thousand|million|billion|trillion)\\b|\\s?(bn|mn)\\b|(k|m)\\b)?(\\s?%|\\s?(?:per\\s?cent|percent)\\b)?`,
+  'giu',
+);
+/** The words a figure is written with. */
+const FIGURE_WORDS = new Set([...Object.keys(UNIT_WORDS), ...Object.keys(TEEN_WORDS), ...Object.keys(TEN_WORDS), 'hundred', 'thousand', 'million', 'billion', 'trillion']);
+/** Money as a figure names it: by its sign, or by the word after it ("2 million pounds"). */
+const CURRENCY_SIGNS: Record<string, string> = { $: 'dollar', '£': 'pound', '€': 'euro' };
+const CURRENCY_WORDS = new Set(['dollar', 'pound', 'euro', 'franc', 'mark', 'guilder', 'florin', 'yen', 'rupee', 'rouble', 'peso', 'shilling', 'ducat', 'lira']);
+function currencyOf(word: string | null | undefined): string | null {
+  const w = (word ?? '').toLowerCase().replace(/s$/, '');
+  if (w === 'sterling') return 'pound';
+  if (w === 'ruble') return 'rouble';
+  return CURRENCY_WORDS.has(w) ? w : null;
+}
 
-/** A figure as a text says it: its value with its magnitude word multiplied in, whether it is a share, and the word after it. */
+/** A figure as a text says it: its value with its magnitude word multiplied in, whether it is a share, and the words around it. */
 interface Figure {
-  /** As the text writes it ("$15 billion"). */
+  /** As the text writes it ("$15 billion", "nine"). */
   text: string;
   value: number;
   percent: boolean;
   /** It carries a currency sign, a percent sign or a magnitude word: checked however small it is. */
   unit: boolean;
+  /** The currency it is in, by its sign or by the word after it; null: none said. */
+  currency: string | null;
   /** The word that follows it ("ships" in "3 ships"): as written, and as its stem; null: none. */
   next: string | null;
   noun: string | null;
+  /** The word before it ("killed" in "killed 6"): as written, and as its stem; null: none. */
+  before: string | null;
+  verb: string | null;
 }
 
 const figureKey = (f: Pick<Figure, 'value' | 'percent'>) => `${f.value}${f.percent ? '%' : ''}`;
 
+/** A number as a text writes it: in digits ("5,200" and "5.200" are 5200) or in words ("nine", "twenty-five"). */
+function numberOf(raw: string): number {
+  if (/^\d/.test(raw)) return Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+  return raw.toLowerCase().split(/[\s-]+/).reduce((sum, w) => sum + (TEN_WORDS[w] ?? TEEN_WORDS[w] ?? UNIT_WORDS[w] ?? NaN), 0);
+}
+
 /**
- * Every figure of a text. "5,200" and "5.200" are 5200 and "1630s" is 1630; a magnitude is part of the figure
- * ("$15 million" is 15000000, never 15; "40K" is 40000; "m", "mn" and "bn" count after a currency sign only, since
+ * Every figure of a text, in digits or in words. "5,200" and "5.200" are 5200, "1630s" is 1630, "nine" is 9 and
+ * "twenty-five" is 25 ("one" alone is no figure: it is a pronoun as often). A magnitude is part of the figure ("$15
+ * million" and "fifteen million dollars" are 15000000, never 15; "two hundred thousand" is 200000; "40K" is 40000;
+ * "2bn" and "2 mn" are 2 billion and 2 million; "m" counts after a currency sign or before a currency word only, since
  * "12m" is also twelve metres), and so is a percent sign ("50%" and "50 per cent" are a share, never the count 50).
  */
 function figuresOf(text: string): Figure[] {
   const out: Figure[] = [];
   for (const m of text.matchAll(FIGURE)) {
-    const [, currency, raw = '', word, short, percent] = m;
-    const n = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    const [, sign, raw = '', hundred, word, spaced, tight, percent] = m;
+    const n = numberOf(raw);
     if (!Number.isFinite(n)) continue;
-    const abbreviation = short && (currency || short.toLowerCase() === 'k') ? short.toLowerCase() : null;
-    const magnitude = MAGNITUDES[(word ?? abbreviation ?? '').toLowerCase()] ?? 1;
-    const after = /^[\s-]*([\p{L}][\p{L}\p{M}'’]*)/u.exec(text.slice(m.index + m[0].length))?.[1];
-    out.push({ text: m[0].trim(), value: Number((n * magnitude).toPrecision(12)), percent: !!percent, unit: !!currency || !!percent || magnitude !== 1, next: after ?? null, noun: after ? stemOf(wordTokensOf(after)[0] ?? '') || null : null });
+    const after = /^[\s-]*([\p{L}][\p{L}\p{M}'’]*)/u.exec(text.slice(m.index + m[0].length))?.[1] ?? null;
+    const before = /([\p{L}][\p{L}\p{M}'’]*)[\s-]*$/u.exec(text.slice(0, m.index))?.[1] ?? null;
+    const currency = (sign ? CURRENCY_SIGNS[sign] : null) ?? currencyOf(after);
+    const short = (spaced ?? tight ?? '').toLowerCase();
+    const abbreviation = short && (short !== 'm' || currency) ? short : null;
+    const magnitude = (hundred ? 100 : 1) * (MAGNITUDES[(word ?? abbreviation ?? '').toLowerCase()] ?? 1);
+    const stem = (w: string | null) => (w ? stemOf(wordTokensOf(w)[0] ?? '') || null : null);
+    out.push({ text: m[0].trim(), value: Number((n * magnitude).toPrecision(12)), percent: !!percent, unit: !!sign || !!percent || magnitude !== 1, currency, next: after, noun: stem(after), before, verb: stem(before) });
   }
   return out;
 }
@@ -1546,6 +1583,25 @@ const NEVER_NAMES = new Set(
    as if then than because while until since though although whether once now still again away back almost nearly`.split(/\s+/),
 );
 
+/**
+ * Ordinary words a title opens with: imperatives, indefinite pronouns and sentence adverbs. Sentence case gives a
+ * sentence's first word its capital whatever the word is, so one of these at the start of a sentence is never read as
+ * a name ("Meet the city…", "Nobody saw…", "Remember when…"). A closed list: any other opening word the episode never
+ * says is still read as a name ("Napoleon and the…").
+ */
+const TITLE_OPENERS = new Set(
+  `meet nobody everybody everyone someone somebody anyone anybody nothing something everything anything
+   remember imagine picture consider suppose behold watch see look listen think guess forget believe discover witness enter welcome
+   introducing beware let take ask tell stop wait come try find
+   today tonight yesterday tomorrow meanwhile finally suddenly sometimes somehow somewhere nowhere everywhere maybe perhaps apparently actually really yes please`.split(/\s+/),
+);
+
+/** The words next to a figure that say what it counts or what was done ("killed" and "people" in "killed 6 people"): their stems, without the words that say nothing. */
+function countedBy(f: Figure): string[] {
+  const telling = (word: string | null, stem: string | null) => (word && stem && stem.length >= 3 && !NEVER_NAMES.has(wordTokensOf(word)[0] ?? '') ? [stem] : []);
+  return [...telling(f.next, f.noun), ...telling(f.before, f.verb)];
+}
+
 /** The words of an option that count towards the channel's limit: runs of letters or digits ("HE-STAYED-ALONE" and "IT/WAS/A/SCAM" are three and four words; "5,200" and "IT'S" are one each). */
 const optionWords = (text: string) => (text.replace(/(?<=\p{N})[.,](?=\p{N})/gu, '').replace(/(?<=\p{L})['’](?=\p{L})/gu, '').match(/[\p{L}\p{N}]+/gu) ?? []).length;
 
@@ -1556,12 +1612,15 @@ const optionWords = (text: string) => (text.replace(/(?<=\p{N})[.,](?=\p{N})/gu,
  * scripts and the frame's), so the video says it; and (4) every figure and every name in its words is in the text of
  * the claims it cites.
  *
- * A figure is read with its magnitude and its percent sign ("$15 billion" is not "$15 million"); one below 10 is
- * checked when it carries a currency sign, a percent sign or a magnitude word, and a bare one when the claims cited
- * count the same thing differently ("9 ships" against "3 ships"). A name is a word the episode writes as one; in a
- * title also any capitalised word the episode never says at all, in any form (titles are written in sentence case, so
- * a capital marks a name: a person or a place the episode never mentions is never sold). A thumbnail's words are drawn
- * in capitals, which say nothing: there only the names the episode knows are checked.
+ * A figure is read in digits or in words ("nine", "two billion"), with its magnitude ("$15 billion" is not "$15
+ * million"; "2bn" is 2 billion) and its percent sign; one below 10 is checked when it carries a currency sign, a
+ * percent sign or a magnitude word, and a bare one when the claims cited count the same thing, or tell the same deed,
+ * with another number ("9 ships" against "3 ships", "killed 9" against "killed 6 people"). A figure in a currency is
+ * not sold in another ("2 million dollars" against "2 million pounds"). A name is a word the episode writes as one; in
+ * a title also any capitalised word the episode never says at all, in any form (titles are written in sentence case,
+ * so a capital marks a name: a person or a place the episode never mentions is never sold), except an ordinary word
+ * that opens a sentence (TITLE_OPENERS). A thumbnail's words are drawn in capitals, which say nothing: there only the
+ * names the episode knows are checked.
  *
  * A thumbnail must also fit the channel's word count and one of its layouts. An option repeating one that paid off is
  * dropped too (one that repeats a dropped option with the right claims pays off: the repair's natural fix). Everything
@@ -1600,10 +1659,21 @@ export function payoffCheck(options: readonly EpisodeOption[], evidence: Episode
     for (const f of figuresOf(o.text)) {
       if (f.value >= 10 || f.unit) {
         if (!said.has(figureKey(f))) return checked(false, `It says ${f.text}, which is in none of the claims it cites ${cited}${f.unit ? ': a figure is read with its magnitude (million, billion) and its percent sign' : ''}`);
-        continue;
+      } else {
+        // A bare small count: against the same thing counted, or the same deed told, in the claims.
+        // A year in a claim counts nothing ("In February 1637 tulip prices…" is no count of tulips).
+        const counts = sourceFigures.filter((x) => !x.unit && !/^(?:1\d|20)\d\d$/.test(x.text));
+        const shared = countedBy(f).find((w) => counts.some((x) => countedBy(x).includes(w)));
+        const counted = shared ? counts.filter((x) => countedBy(x).includes(shared)) : [];
+        const withWord = (x: Figure) => (x.noun === shared ? `${x.text} ${x.next}` : `${x.before} ${x.text}`);
+        if (shared && !counted.some((x) => x.value === f.value)) return checked(false, `It says ${withWord(f)} where the claims it cites ${cited} say ${withWord(counted[0]!)}`);
       }
-      const counted = f.noun ? sourceFigures.filter((x) => x.noun === f.noun && !x.unit) : [];
-      if (counted.length && !counted.some((x) => x.value === f.value)) return checked(false, `It says ${f.text} ${f.next} where the claims it cites ${cited} say ${counted[0]!.text} ${counted[0]!.next}`);
+      // Money: the same figure in another currency than every claim cited gives it in is another figure.
+      if (f.currency) {
+        const same = sourceFigures.filter((x) => figureKey(x) === figureKey(f));
+        const inWords = (x: Figure) => (currencyOf(x.next) ? `${x.text} ${x.next}` : x.text);
+        if (same.length && same.every((x) => x.currency && x.currency !== f.currency)) return checked(false, `It says ${inWords(f)} where the claims it cites ${cited} say ${inWords(same[0]!)}: the currency is part of the figure`);
+      }
     }
 
     // Names: one the episode knows must be in the claims cited; in a title, a capitalised word the episode never says is a name it never says.
@@ -1611,8 +1681,14 @@ export function payoffCheck(options: readonly EpisodeOption[], evidence: Episode
     const missingName = wordTokensOf(o.text).find((t) => evidence.names.has(t) && !sourceWords.has(t));
     if (missingName) return checked(false, `It names "${missingName}", who or which is in none of the claims it cites ${cited}`);
     if (o.kind === 'title') {
-      for (const [word] of o.text.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu)) {
+      for (const m of o.text.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu)) {
+        const word = m[0];
         if (!/^\p{Lu}/u.test(word)) continue;
+        // An ordinary word that opens a sentence has its capital from sentence case alone.
+        const opens = /(?:^|[.!?:;…]\s+|[—–]\s*)["'“‘(]*$/u.test(o.text.slice(0, m.index));
+        if (opens && TITLE_OPENERS.has(word.toLowerCase())) continue;
+        // A number in words is a figure, checked above as one ("Forty thousand investors").
+        if (word.toLowerCase().split('-').every((w) => FIGURE_WORDS.has(w))) continue;
         const unsaid = wordTokensOf(word).find((t) => t.length >= 3 && !/^\d/.test(t) && !NEVER_NAMES.has(t) && !NOT_NAMES.has(t) && !sourceWords.has(t) && !vocabulary.has(t) && !stems.has(stemOf(t)));
         if (unsaid) return checked(false, `It names "${unsaid}", which the episode never says: a capitalised word in a title is read as a name (write titles in sentence case)`);
       }
