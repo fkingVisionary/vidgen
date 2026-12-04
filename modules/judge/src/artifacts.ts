@@ -370,6 +370,14 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
 /** A claim's verdicts as the Judge reads them, strongest first. */
 const VERDICT_ORDER = ['ESTABLISHED', 'PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'];
 
+/** The catalogue titles a commission is shown, newest first (for originality). */
+const CATALOGUE_SHOWN = 60;
+/** The briefs a commission is shown (the newest), each whole up to a further round's brief's length. */
+const BRIEFS_SHOWN = 4;
+const BRIEF_MAX_CHARS = 2000;
+/** The dossier summary as a commission is shown it. */
+const SUMMARY_MAX_CHARS = 3000;
+
 /**
  * The more-research rounds a story's commission has had since its research was last approved, judging dossier version
  * `version`: the more of the Autopilot's COMMISSION send-backs (as it counts them) and the earlier dossier versions a
@@ -476,11 +484,16 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
 
   const applies = await commissioningOf(db, projectId, project.episode);
   const runtime = commissionRuntime(key.length, 'problem' in applies ? null : applies.minutes);
-  const catalogue = project.channelId ? await db.catalogueStory.findMany({ where: { channelId: project.channelId, qaStatus: { not: 'WITHDRAWN' } }, orderBy: { approvedAt: 'desc' }, select: { title: true, storyKey: true } }) : [];
+  // The channel's catalogue for originality: the newest titles (a long catalogue must not crowd out the evidence).
+  const made = project.channelId ? { channelId: project.channelId, qaStatus: { not: 'WITHDRAWN' } } : null;
+  const [catalogue, catalogued] = made
+    ? await Promise.all([db.catalogueStory.findMany({ where: made, orderBy: [{ approvedAt: 'desc' }, { id: 'desc' }], take: CATALOGUE_SHOWN, select: { title: true, storyKey: true } }), db.catalogueStory.count({ where: made })])
+    : [[], 0];
   const c = project.episodeCandidate;
   const probe = c ? PitchProbe.safeParse(c.probe) : null;
   const brief = ((project.metadata as { editorialBrief?: unknown } | null)?.editorialBrief ?? []) as unknown;
-  const briefs = Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : [];
+  // The newest briefs, whole (a further round's brief is what its dossier is judged against).
+  const briefs = (Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : []).slice(-BRIEFS_SHOWN);
   const minutes = runtime.minutes ? `${runtime.minutes.min}–${runtime.minutes.max} minutes` : 'an unknown length';
   const facts: CommissionFacts = {
     profile: 'problem' in applies ? null : applies.profile,
@@ -500,6 +513,7 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
     id: d.id,
     version: d.version,
     label: `the commission of "${excerpt(title, 120)}" (research dossier v${d.version}${load.rerun ? ', a re-run' : ''})`,
+    // In order of what must survive the cut (bounded): the candidate and the briefs its research was given first.
     digest: bounded([
       section(
         'The candidate as pitched',
@@ -507,8 +521,9 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
           ? [`${c.candidateKey} "${c.title}" (${c.subjectKey}) · ${c.subject} · ${c.era} · ${c.region} · ${c.tone}`, `Hook: ${excerpt(c.hook, 500)}`, `Premise: ${excerpt(c.premise, 800)}`, `Angle: ${excerpt(c.angle, 500)}`].join('\n')
           : '(no candidate row: judge the dossier alone)',
       ),
+      ...(briefs.length ? [section('Briefs this research was given', briefs.map((b) => `- ${excerpt(b, BRIEF_MAX_CHARS)}`).join('\n'))] : []),
       section('Discovery probe', probe?.success ? `${probe.data.searches} searches, ${probe.data.results} results, ${probe.data.preferredHits} on the research's preferred domains, ${probe.data.coverageHits} existing videos on the story` : '(none recorded)'),
-      section('Dossier summary', d.summary ?? '(none)'),
+      section('Dossier summary', excerpt(d.summary ?? '(none)', SUMMARY_MAX_CHARS)),
       section(`Key claims (${key.length} of ${claims.length}; by verdict: ${tally.map(([v, n]) => `${v} ${n}`).join(', ') || 'none'})`, key.map(claimLine).join('\n') || '- none marked KEY'),
       section(`Sources (tier 1: primary, academic, book, archive; 2: reputable secondary; 3: general reference; 4: general web)`, sourceLines.join('\n') || '- none cited'),
       section(`Quality report (${d.qualityPassed ? 'passed' : 'not passed'})`, reportLines(d.qualityReport)),
@@ -517,8 +532,10 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
         'Runtime model (by code: a fact)',
         `${runtime.keyClaims} key claims × ${DURATION_MODEL.perEventSec} s + a hook of ${DURATION_MODEL.hookSec} s, a reveal of ${DURATION_MODEL.revealSec} s and an ending of ${DURATION_MODEL.endingSec} s = ${runtime.estimatedSec} s (${Math.floor(runtime.estimatedSec / 60)} min ${runtime.estimatedSec % 60} s), against a story of ${minutes}${runtime.fit ? `: ${runtime.fit === 'WITHIN' ? 'within it' : runtime.fit === 'SHORT' ? 'short of it' : 'over it'}` : ''}`,
       ),
-      section(`The channel's catalogue (${catalogue.length} ${catalogue.length === 1 ? 'story' : 'stories'} made: for originality)`, catalogue.map((x) => `- ${excerpt(x.title, 160)} (${x.storyKey})`).join('\n') || '- none yet'),
-      ...(briefs.length ? [section('Briefs this research was given', briefs.map((b) => `- ${excerpt(b, 1000)}`).join('\n'))] : []),
+      section(
+        `The channel's catalogue (${catalogued} ${catalogued === 1 ? 'story' : 'stories'} made${catalogued > catalogue.length ? `, the newest ${catalogue.length} shown` : ''}: for originality)`,
+        catalogue.map((x) => `- ${excerpt(x.title, 160)} (${x.storyKey})`).join('\n') || '- none yet',
+      ),
       section(`Other claims (${rest.length})`, excerpt(rest.map(claimLine).join('\n'), 5000) || '- none'),
       section('Content (excerpt)', excerpt(d.content, 4000)),
     ]),

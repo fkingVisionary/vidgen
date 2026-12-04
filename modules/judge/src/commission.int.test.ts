@@ -311,6 +311,52 @@ describe('the COMMISSION gate', () => {
     expect(event.message).toContain('[Rejected: it scored 7.45, under the review bar of 7.5]');
   });
 
+  it("keeps the second round's brief in the digest whatever the catalogue's length: the newest 60 titles, the summary cut", async () => {
+    const s = await setup();
+    const long = (label: string, n: number) => `${label} `.repeat(Math.ceil(n / (label.length + 1))).slice(0, n);
+    const story = (i: number) => ({
+      channelId: s.channel.id,
+      projectId: crypto.randomUUID(),
+      storyKey: `made-${i}`,
+      title: `Story ${String(i).padStart(3, '0')}: ${long('an old tale retold', 150)}`,
+      subject: 'history',
+      era: '1800s',
+      region: 'Europe',
+      tone: 'MYSTERY',
+      dossierId: crypto.randomUUID(),
+      storyId: crypto.randomUUID(),
+      scriptId: crypto.randomUUID(),
+      voiceAssemblyId: crypto.randomUUID(),
+      storyboardId: crypto.randomUUID(),
+      animationRenderId: crypto.randomUUID(),
+      durationMs: 300_000,
+      qaStatus: 'EPISODE_QA_PASSED',
+      originalEpisodeId: crypto.randomUUID(),
+      commissionScore: 8.6,
+      approvedAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000),
+    });
+    await db.catalogueStory.createMany({ data: Array.from({ length: 300 }, (_, i) => story(i)) });
+    const brief = `Find the war diary. ${long('Look in the state archive and the regimental papers.', 1900)} END OF BRIEF`;
+    await db.project.update({ where: { id: s.story.id }, data: { metadata: json({ editorialBrief: ['The first brief.', brief] }) } });
+    await db.researchDossier.update({ where: { id: s.dossier.id }, data: { summary: long('A very long summary.', 20_000), content: json({ notes: long('Content.', 50_000) }) } });
+
+    const ai = new FakeStudioAI();
+    const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.artifact.digest.length).toBeLessThanOrEqual(24_000 + 20);
+    const prompt = ai.judgePrompts.COMMISSION![0]!;
+    // The briefs whole, right after the candidate.
+    expect(prompt).toContain(`## Briefs this research was given\n- The first brief.\n- ${brief}\n\n## Discovery probe`);
+    expect(prompt).toContain('## Dossier summary\nA very long summary.');
+    expect(prompt).toMatch(/## Dossier summary\nA very long summary\.[^\n]{2900,3000}… \[cut: 17000 more characters\]\n/);
+    // The newest 60 of the 301 stories made: the Dancing Plague (approved now), then the 300 here from the newest.
+    expect(prompt).toContain("## The channel's catalogue (301 stories made, the newest 60 shown: for originality)\n- The Dancing Plague of 1518 (the-dancing-plague-of-1518)\n- Story 299: ");
+    expect(prompt).toContain('- Story 241: ');
+    expect(prompt).not.toContain('- Story 240: ');
+    // The key claims and the runtime model still fit.
+    expect(prompt).toContain('## Key claims (2 of 3;');
+    expect(prompt).toContain('## Runtime model (by code: a fact)');
+  });
+
   it('rejects a story whose rights cannot be resolved, whatever it scores', async () => {
     const s = await setup();
     const ai = new FakeStudioAI();
