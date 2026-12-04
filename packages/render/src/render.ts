@@ -6,14 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { RenderSpec } from '@docengine/core';
 import { bundle } from '@remotion/bundler';
 import { ensureBrowser, type HeadlessBrowser, makeCancelSignal, openBrowser, renderMedia, renderStill, selectComposition } from '@remotion/renderer';
-import { EPISODE_COMPOSITION_ID } from './compositions/timing.ts';
+import { EPISODE_COMPOSITION_ID, specFrames } from './compositions/timing.ts';
 
 /**
- * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p), or
- * chosen frames as PNG stills (renderStills). Chrome Headless Shell with
- * software WebGL (swangle; no GPU on the server). The Remotion bundle is built
- * once per process; each render serves it with its own public directory linked
- * in, so assets are never copied.
+ * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p) of
+ * all its frames or of a stretch of them (frameRange), or chosen frames as
+ * PNG stills (renderStills). Chrome Headless Shell with software WebGL
+ * (swangle; no GPU on the server). The Remotion bundle is built once per
+ * process; each render serves it with its own public directory linked in, so
+ * assets are never copied.
  */
 
 export interface RenderVideoProgress {
@@ -30,6 +31,12 @@ export interface RenderVideoOptions {
   publicDir?: string;
   /** Browser tabs rendering at once (default: the CPU count). */
   concurrency?: number;
+  /**
+   * Only frames a..b of the spec's clock (0-based, both included): the file
+   * holds b − a + 1 frames, frame a first, each drawn exactly as in the whole
+   * render (a stretch re-made on its own). Default: every frame.
+   */
+  frameRange?: readonly [number, number];
   /** Chrome Headless Shell (default: env REMOTION_BROWSER_EXECUTABLE, else the one Remotion downloads). */
   browserExecutable?: string;
   onProgress?: (p: RenderVideoProgress) => void;
@@ -40,6 +47,7 @@ export interface RenderVideoResult {
   outFile: string;
   width: number;
   height: number;
+  /** Frames in the file: the spec's, or frameRange's. */
   frames: number;
   /** Wall time of bundling (0 when the process's bundle was reused). */
   bundleMs: number;
@@ -105,8 +113,18 @@ const resolveBrowser = async (explicit: string | undefined) => {
   return path;
 };
 
+/** Why a frame range cannot be rendered from a video of `total` frames (null: it can). */
+export const frameRangeProblem = (range: readonly [number, number], total: number): string | null => {
+  const [a, b] = range;
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < a || b >= total) return `Frames ${a}..${b} are not a range of the spec's ${total} frames (0..${total - 1})`;
+  return null;
+};
+
 export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): Promise<RenderVideoResult> => {
   const spec = RenderSpec.parse(input);
+  const range = opts.frameRange ? ([opts.frameRange[0], opts.frameRange[1]] as [number, number]) : null;
+  const rangeProblem = range && frameRangeProblem(range, specFrames(spec));
+  if (rangeProblem) throw new Error(rangeProblem);
   opts.signal?.throwIfAborted();
   const t0 = Date.now();
   const reused = bundled !== null;
@@ -123,11 +141,13 @@ export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): 
     const inputProps = spec as unknown as Record<string, unknown>;
     const composition = await selectComposition({ serveUrl, id: EPISODE_COMPOSITION_ID, inputProps, browserExecutable, chromiumOptions, timeoutInMilliseconds: TIMEOUT_MS, logLevel: 'error' });
     await mkdir(dirname(resolve(opts.outFile)), { recursive: true });
+    const frames = range ? range[1] - range[0] + 1 : composition.durationInFrames;
     const t1 = Date.now();
     await renderMedia({
       composition,
       serveUrl,
       inputProps,
+      frameRange: range,
       codec: 'h264',
       crf: 18,
       pixelFormat: 'yuv420p',
@@ -144,11 +164,9 @@ export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): 
       timeoutInMilliseconds: TIMEOUT_MS,
       cancelSignal,
       logLevel: 'error',
-      onProgress: (p) =>
-        opts.onProgress?.({ renderedFrames: p.renderedFrames, encodedFrames: p.encodedFrames, totalFrames: composition.durationInFrames, progress: p.progress }),
+      onProgress: (p) => opts.onProgress?.({ renderedFrames: p.renderedFrames, encodedFrames: p.encodedFrames, totalFrames: frames, progress: p.progress }),
     });
     const renderMs = Date.now() - t1;
-    const frames = composition.durationInFrames;
     return { outFile: opts.outFile, width: composition.width, height: composition.height, frames, bundleMs, renderMs, framesPerSecond: +(frames / Math.max(0.001, renderMs / 1000)).toFixed(2) };
   } catch (err) {
     if (opts.signal?.aborted) throw opts.signal.reason;
