@@ -15,6 +15,8 @@ import {
   RenderStylePack,
   stageIssues,
 } from './render-spec.ts';
+import * as parts from './render-parts.ts';
+import * as renderSpec from './render-spec.ts';
 
 type SceneInput = Record<string, unknown>;
 
@@ -312,6 +314,63 @@ describe('presenter and clip scenes', () => {
   });
 });
 
+describe('the narrator (SW-024)', () => {
+  const levels = encodeMouthLevels([3, 3, 0, 1, 2, 2, 1, 0, 3]);
+  const window = (fromMs: number, toMs: number, extra: Record<string, unknown> = {}) => ({ fromMs, toMs, halo: false, enter: 'slide', exit: 'slide', ...extra });
+  const narrator = (windows = [window(0, 2500, { enter: 'cut' }), window(4000, 6000, { halo: true, exit: 'cut' })]) => ({
+    files: presenterMascotFilesIn('mascot'),
+    height: 0.42,
+    windows,
+    track: [
+      { fromMs: 0, expression: 'default', pose: 'presenting' },
+      { fromMs: 4000, expression: 'shocked', pose: 'shocked' },
+    ],
+    mouth: { levels },
+  });
+  // A story as stored before the narrator: a stage scene, a map, captions, the narration, and (a member's) boundary.
+  const story = (extra: Record<string, unknown> = {}) =>
+    spec(
+      [
+        { ...motion('stage', 0, 3200, { shotKey: 'SH001', transitionOut: 'fade' }), template: 'stage', params: stageParams() },
+        { ...motion('map', 2800, 6000, { shotKey: 'SH002', transitionIn: 'fade' }), template: 'map', params: { places: [{ name: 'A', x: 0.4, y: 0.4, focus: true }], note: 'Schematic' } },
+      ],
+      { captions: { style: 'bold', words: [{ text: 'Hello', startMs: 0, endMs: 300 }] }, audio: { narration: 'narration.m4a' }, boundary: { fadeInMs: 400, dipOutMs: 400 }, ...extra },
+    );
+  const paths = (input: unknown) => {
+    const r = RenderSpec.safeParse(input);
+    return r.success ? [] : r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+  };
+
+  it('a stored spec without it parses byte-identical, with no narrator key, still version 2', () => {
+    const stored = JSON.stringify(RenderSpec.parse(story()));
+    const again = RenderSpec.parse(JSON.parse(stored));
+    expect(JSON.stringify(again)).toBe(stored);
+    expect(again).not.toHaveProperty('narrator');
+    expect(RENDER_SPEC_VERSION).toBe(2);
+    // A version 1 spec is upgraded as before, and gains no narrator either.
+    expect(RenderSpec.parse(spec([motion('a', 0, 6000)], { version: 1 }))).not.toHaveProperty('narrator');
+  });
+
+  it('a spec with one round-trips: it parses, reads back byte-identical, and the narrator comes last', () => {
+    const parsed = RenderSpec.parse(story({ narrator: narrator() }));
+    expect(parsed.narrator).toEqual(narrator());
+    const stored = JSON.stringify(parsed);
+    expect(JSON.stringify(RenderSpec.parse(JSON.parse(stored)))).toBe(stored);
+    expect(Object.keys(parsed).at(-1)).toBe('narrator');
+    // Without windows he never shows; the spec is still valid.
+    expect(paths(story({ narrator: narrator([]) }))).toEqual([]);
+  });
+
+  it('refines its windows: in order, apart, and inside the video', () => {
+    expect(paths(story({ narrator: narrator([window(0, 6000)]) }))).toEqual([]);
+    expect(paths(story({ narrator: narrator([window(0, 6500)]) }))).toEqual(["narrator.windows.0.toMs: 6500 ms is after the video's end (6000 ms)"]);
+    expect(paths(story({ narrator: narrator([window(0, 3000), window(2500, 5000)]) }))).toEqual(['narrator.windows.1.fromMs: Narrator windows overlap or are out of order']);
+    expect(paths(story({ narrator: narrator([window(3000, 5000), window(0, 2000)]) }))).toEqual(['narrator.windows.1.fromMs: Narrator windows overlap or are out of order']);
+    expect(paths(story({ narrator: narrator([window(3000, 3000)]) }))).toEqual(['narrator.windows.0.toMs: A narrator window ends before it starts']);
+    expect(paths(story({ narrator: { ...narrator(), height: 0.6 } })).length).toBe(1);
+  });
+});
+
 describe('mouth levels', () => {
   it('round-trip through base64, one byte per frame', () => {
     for (const n of [0, 1, 2, 3, 4, 5, 300]) {
@@ -326,6 +385,15 @@ describe('mouth levels', () => {
     expect([...decodeMouthLevels('AAECAw==')]).toEqual([0, 1, 2, 3]);
     expect(MOUTH_LEVEL).toEqual({ closed: 0, half: 1, open: 2, rest: 3 });
     expect(() => decodeMouthLevels('AAE')).toThrow(/base64/);
+  });
+});
+
+describe('render-parts.ts', () => {
+  it('is re-exported whole from render-spec.ts (Ms aside), the same bindings, so every import of them reads as before', () => {
+    const moved = Object.keys(parts).filter((k) => k !== 'Ms');
+    expect(moved.length).toBeGreaterThan(10);
+    for (const k of moved) expect((renderSpec as Record<string, unknown>)[k], k).toBe((parts as Record<string, unknown>)[k]);
+    expect(renderSpec).not.toHaveProperty('Ms');
   });
 });
 

@@ -1,0 +1,293 @@
+import { z } from 'zod';
+import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, type PresenterExpression, type PresenterPose, type StageIssue } from './render-parts.ts';
+
+/**
+ * The narrator on screen (SW-024): in a story render the channel's presenter
+ * stands small in the bottom-left corner of the frame, over the scenes,
+ * talking with the story's narration and reacting to it, and steps aside
+ * where a shot needs the whole frame. It is a layer of the spec
+ * (RenderSpec.narrator) the renderer draws in screen space, outside the
+ * stage camera and tint: after the scenes and the grade, under the captions,
+ * the grain and the boundary fades. It is never cast into a scene (the
+ * channel's presence stays 'presenter-only').
+ *
+ * This file holds what the planner (which places the windows, keeps the
+ * corner clear and picks the reactions) and the renderer (which draws him)
+ * agree on: the spec's narrator, the corner's geometry, the timeline's
+ * tally, and every rule of the narrator as one named constant. The four
+ * numbers the owner may change (target and floor coverage, height, longest
+ * time away) are the channel profile's (ChannelNarrator), never constants.
+ * No UI or video library: core stays browser-safe and free of the renderer.
+ *
+ * It imports only render-parts.ts (the presenter's parts, which render-spec.ts
+ * builds on too), never render-spec.ts: render-spec.ts imports this file.
+ */
+
+// ── Limits and rules ─────────────────────────────────────────────────────────
+
+/** The spec's bounds for a narrator; kept out of RENDER_LIMITS.presenter, so the frame-look digest does not change. */
+export const NARRATOR_LIMITS = {
+  /** `mouth.levels` holds one level per frame of the video, at most this many (2 h at 30 fps). */
+  maxFrames: 216_000,
+  maxBeats: 2000,
+  maxWindows: 500,
+  /** He slides in from the frame's left edge over a window's first frames, and out over its last (enter/exit 'slide'). */
+  slideFrames: 8,
+  /** The figure's height, a fraction of the frame's height: the profile's narrator.height and the spec's. */
+  height: { min: 0.3, max: 0.5 },
+} as const;
+
+/** The corner (narratorZone). Bottom-left because the master faces the viewer's right, into the picture; he is never mirrored. */
+export const NARRATOR_LAYOUT = {
+  /** The figure's width over its height: the rig's FIGURE_BOX (740 × 1280 master units: arms, props and antennae included). */
+  figureAspect: 740 / 1280,
+  /** The figure's left edge, a fraction of the frame's width. */
+  left: 0.02,
+  /** Where his soles stand, a fraction of the frame's height (the full-frame presenter's floor). */
+  soles: 0.965,
+  /** The reserved corner is the figure plus this margin (of the frame's width in x, of its height in y), out to the frame's left and bottom edges. */
+  margin: 0.02,
+  /** A story figure's face: this top share of its screen box. The build's overlap count is the frames where the reserved corner meets a face, a pop or a label (it must be 0). */
+  faceShare: 0.22,
+} as const;
+
+/** When he is on screen and how he reacts (the planner's rules; times in ms). */
+export const NARRATOR_TIMING = {
+  /** A window lasts at least this long. */
+  minWindowMs: 3000,
+  /** A run away lasts at least this long: a shorter optional gap is merged into the windows around it. */
+  minAwayMs: 2000,
+  /** Optional step-asides are taken (in rank order) until coverage is at most the target plus this, and given up (in reverse) while it is below the target. */
+  coverageSlack: 0.05,
+  /** Reactions start at least this far apart; a repeated beat is dropped (as the presenter's track does). */
+  reactionGapMs: 6000,
+  /** At most this many pose changes in one shot. */
+  poseChangesPerShot: 1,
+  /** An actor's entrance or exit may cross the reserved corner when it takes at most this long. */
+  crossingMs: 600,
+} as const;
+
+/**
+ * Required step-asides (always honoured): template (a scene whose template is
+ * not stage: map, document, chart, timeline, motion, painted or clip; they
+ * carry words or need the whole frame), zone (a stage scene whose corner
+ * cannot be cleared), look (the look judge reported a "NARRATOR:" issue in
+ * the scene: a re-render, no choreography call). A required run longer than
+ * the profile's maxAwayMs is reported, not hidden.
+ */
+export const NARRATOR_REQUIRED_AWAY = ['template', 'zone', 'look'] as const;
+
+/**
+ * Optional step-asides in rank order, taken to steer coverage to the target
+ * (NARRATOR_TIMING.coverageSlack) and given up in reverse; the profile's
+ * maxAwayMs overrides these only. climax: the first shot of the story's last
+ * TURN or REVEAL beat plays full frame, and he comes back with the
+ * climaxReturn reaction; wide: an EXTREME_WIDE shot, then a WIDE shot that
+ * opens a section (an establishing shot); insert: an INSERT shot.
+ */
+export const NARRATOR_OPTIONAL_AWAY = ['climax', 'wide', 'insert'] as const;
+
+/** Why he is away from a stretch of a story render (the render report's away times are keyed by these). */
+export const NARRATOR_AWAY_REASONS = [...NARRATOR_REQUIRED_AWAY, ...NARRATOR_OPTIONAL_AWAY] as const;
+export type NarratorAwayReason = (typeof NARRATOR_AWAY_REASONS)[number];
+
+/** A reaction's face: an expression, or the story's rest face (NARRATOR_REST_FACE). */
+export type NarratorFace = PresenterExpression | 'rest';
+
+export interface NarratorReaction {
+  expression: NarratorFace;
+  pose: PresenterPose;
+  /** How long it holds before the rest face and the front pose (ms), or 'shot': the whole shot. */
+  holdMs: number | 'shot';
+}
+
+/**
+ * The reactions table: each story shot he is on screen in is mapped to a
+ * beat of his track (fromMs on the video's timeline) by code, never a model
+ * call. In this order, the first row whose situation holds wins:
+ * - climaxReturn: the first on-screen shot after the climax step-aside (the "Say what?!" moment);
+ * - turn: the first shot of a REVEAL or TURN beat;
+ * - uncertain: information class UNCERTAIN, or the device COMPETING_VERSIONS;
+ * - legend: the device LABELLED_LEGEND;
+ * - investigation: an INVESTIGATION beat;
+ * - excited: the emotion EXCITED, or an ESCALATION beat;
+ * - tense: the emotion TENSE, or a STAKES or CONFLICT beat;
+ * - somber: the emotion SOMBER or REFLECTIVE;
+ * - handover: a window's start (he hands over to the scene);
+ * - rest: otherwise.
+ * The emotion is the delivery emotion of the spine block over the shot's
+ * midpoint. Never neutral: it is mouthless, and he talks with the narration.
+ * Spacing: NARRATOR_TIMING.poseChangesPerShot and reactionGapMs.
+ */
+export const NARRATOR_REACTIONS = {
+  climaxReturn: { expression: 'shocked', pose: 'shocked', holdMs: 2500 },
+  turn: { expression: 'shocked', pose: 'shocked', holdMs: 2500 },
+  uncertain: { expression: 'skeptical', pose: 'reading_question', holdMs: 3000 },
+  legend: { expression: 'skeptical', pose: 'shrug_laugh', holdMs: 2000 },
+  investigation: { expression: 'investigating', pose: 'investigating', holdMs: 'shot' },
+  excited: { expression: 'excited', pose: 'presenting', holdMs: 2500 },
+  tense: { expression: 'skeptical', pose: 'front', holdMs: 'shot' },
+  somber: { expression: 'thinking', pose: 'front', holdMs: 'shot' },
+  handover: { expression: 'rest', pose: 'presenting', holdMs: 2000 },
+  rest: { expression: 'rest', pose: 'front', holdMs: 'shot' },
+} as const satisfies Record<string, NarratorReaction>;
+export type NarratorReactionKey = keyof typeof NARRATOR_REACTIONS;
+
+/** His face at rest: the master's own; in a somber story (more than somberShare of its spine blocks SOMBER) the thinking face, never a grin over a death. */
+export const NARRATOR_REST_FACE = { usual: 'default', somber: 'thinking', somberShare: 0.5 } as const satisfies { usual: PresenterExpression; somber: PresenterExpression; somberShare: number };
+
+// ── The spec's narrator ──────────────────────────────────────────────────────
+
+/** slide: over NARRATOR_LIMITS.slideFrames frames from or to the frame's left edge; cut: at once (the video's start or end). */
+export const NARRATOR_EDGES = ['slide', 'cut'] as const;
+export type NarratorEdge = (typeof NARRATOR_EDGES)[number];
+
+/** ms on the video's timeline (RenderSpec checks that windows end inside the video). */
+const Ms = z.number().int().min(0);
+
+/** A stretch of the video he is on screen: windows switch only at shot cuts (narratorCutMs), or at the video's start or end. */
+export const RenderNarratorWindow = z.object({
+  fromMs: Ms,
+  toMs: Ms,
+  /** The sticker halo round the figure (SW-013): the set behind his corner is near-black (decided per window at plan time). */
+  halo: z.boolean(),
+  /** slide: in from the frame's left edge over the window's first frames; cut: there from its first frame. */
+  enter: z.enum(NARRATOR_EDGES),
+  /** slide: out to the left over its last frames (the last of the scene before the cut); cut: there to its last frame. */
+  exit: z.enum(NARRATOR_EDGES),
+});
+export type RenderNarratorWindow = z.infer<typeof RenderNarratorWindow>;
+
+/** base64 of one MOUTH_LEVEL per frame of the video (frame 0 at its start, spec.fps); frames past the end are rest. */
+const NarratorMouthLevels = z
+  .string()
+  .max(Math.ceil(NARRATOR_LIMITS.maxFrames / 3) * 4)
+  .superRefine((s, ctx) => {
+    let levels: Uint8Array;
+    try {
+      levels = decodeMouthLevels(s);
+    } catch (err) {
+      ctx.addIssue({ code: 'custom', message: (err as Error).message });
+      return;
+    }
+    const bad = levels.findIndex((l) => l > MOUTH_LEVEL.rest);
+    if (bad >= 0) ctx.addIssue({ code: 'custom', message: `Frame ${bad} has mouth level ${levels[bad]} (0 closed, 1 half, 2 open, 3 rest)` });
+  });
+
+const RenderNarratorObject = z.object({
+  /** The presenter's vector set (SW-006), as a presenter scene names it. */
+  files: PresenterMascotFiles,
+  /** The figure's height, a fraction of the frame's height (the profile's narrator.height). */
+  height: z.number().min(NARRATOR_LIMITS.height.min).max(NARRATOR_LIMITS.height.max),
+  /** In time order, none overlapping; none: he never shows (every scene asked for the whole frame). */
+  windows: z.array(RenderNarratorWindow).max(NARRATOR_LIMITS.maxWindows),
+  /** Face and pose beats from the video's start (fromMs on its timeline; the first holds from frame 0), in time order. Beats while he is away are not seen. */
+  track: z.array(PresenterBeat).min(1).max(NARRATOR_LIMITS.maxBeats),
+  /** The mouth over the whole video, from the story's narration (frames while he is away are simply not drawn). */
+  mouth: z.object({ levels: NarratorMouthLevels }),
+});
+
+/** A span of the video's timeline (ms), as windows and away runs are. */
+export interface NarratorSpan {
+  fromMs: number;
+  toMs: number;
+}
+
+/** The checks of windows that need no video length: each ends after it starts; in time order, none overlapping (one may start where the last ended). Paths are relative to the windows. */
+export const narratorWindowIssues = (windows: readonly NarratorSpan[]): StageIssue[] => {
+  const out: StageIssue[] = [];
+  windows.forEach((w, i) => {
+    if (w.toMs <= w.fromMs) out.push({ path: [i, 'toMs'], message: 'A narrator window ends before it starts' });
+    const prev = windows[i - 1];
+    if (prev && w.fromMs < prev.toMs) out.push({ path: [i, 'fromMs'], message: 'Narrator windows overlap or are out of order' });
+  });
+  return out;
+};
+
+/** The checks that need no video length: the windows', the track's order. Paths are relative to the narrator. */
+const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssue[] => [
+  ...narratorWindowIssues(n.windows).map((i) => ({ path: ['windows', ...i.path], message: i.message })),
+  ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
+];
+
+/** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */
+export const RenderNarrator = RenderNarratorObject.superRefine((n, ctx) => {
+  for (const i of narratorShapeIssues(n)) ctx.addIssue({ code: 'custom', path: i.path, message: i.message });
+});
+export type RenderNarrator = z.infer<typeof RenderNarrator>;
+
+/** The spec's own check of its narrator: every window ends inside the video. Paths are relative to the narrator. */
+export const narratorTimeIssues = (narrator: { windows: readonly NarratorSpan[] }, durationMs: number): StageIssue[] =>
+  narrator.windows.flatMap((w, i) => (w.toMs > durationMs ? [{ path: ['windows', i, 'toMs'], message: `${w.toMs} ms is after the video's end (${durationMs} ms)` }] : []));
+
+// ── Pure helpers (the planner's and the renderer's) ──────────────────────────
+
+/** A box in frame fractions: x of the frame's width, y of its height, from the top left. */
+export interface NarratorBox {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+}
+
+export interface NarratorZone {
+  /** The box his figure fills (FIGURE_BOX scaled to the height): the renderer draws him in it. */
+  figure: NarratorBox;
+  /** The figure plus NARRATOR_LAYOUT.margin, out to the frame's left and bottom edges: nothing of the story is placed in it. */
+  reserved: NarratorBox;
+}
+
+/**
+ * The narrator's corner for a figure `height` of the frame's height, in a
+ * frame of `aspect` (width / height). At 0.42 in 16:9 the figure spans
+ * x 0.020–0.157 and y 0.545–0.965 (its head about 175 px at 1080p), and the
+ * reserved corner x 0–0.177 and y 0.525–1. Something of half width hw stands
+ * clear of it with its centre at x ≥ reserved.x1 + hw (a 0.58 actor: 0.27).
+ */
+export const narratorZone = (height: number, aspect = 16 / 9): NarratorZone => {
+  const L = NARRATOR_LAYOUT;
+  if (!(height > 0 && height <= L.soles) || !(aspect > 0 && Number.isFinite(aspect))) throw new RangeError(`No narrator corner for height ${height} at aspect ${aspect}`);
+  const width = (height * L.figureAspect) / aspect;
+  const figure = { x0: L.left, x1: L.left + width, y0: L.soles - height, y1: L.soles };
+  return { figure, reserved: { x0: 0, x1: figure.x1 + L.margin, y0: figure.y0 - L.margin, y1: 1 } };
+};
+
+/** Where a window switches between two consecutive scenes: the cut point (the middle of their cross-fade; their shared edge when they only touch), whole ms. */
+export const narratorCutMs = (before: { endMs: number }, after: { startMs: number }): number => Math.round((before.endMs + after.startMs) / 2);
+
+export interface NarratorTally {
+  /** onMs / durationMs. */
+  coverage: number;
+  onMs: number;
+  awayMs: number;
+  longestAwayMs: number;
+  /** The runs he is away, in order: before the first window, between windows, after the last. */
+  away: NarratorSpan[];
+}
+
+/**
+ * How much of a video of durationMs the windows cover, and the runs away.
+ * Throws on windows that end before they start, overlap or are out of order
+ * (narratorWindowIssues), and on a video of no length. Windows past the end
+ * count only up to it.
+ */
+export const narratorTally = (windows: readonly NarratorSpan[], durationMs: number): NarratorTally => {
+  if (!(durationMs > 0 && Number.isFinite(durationMs))) throw new RangeError(`A video lasts more than 0 ms (not ${durationMs})`);
+  const issues = narratorWindowIssues(windows);
+  if (issues.length) throw new Error(`Narrator windows: ${issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+  const away: NarratorSpan[] = [];
+  let onMs = 0;
+  let at = 0;
+  for (const w of windows) {
+    const from = Math.min(w.fromMs, durationMs);
+    const to = Math.min(w.toMs, durationMs);
+    if (from > at) away.push({ fromMs: at, toMs: from });
+    onMs += to - from;
+    at = to;
+  }
+  if (at < durationMs) away.push({ fromMs: at, toMs: durationMs });
+  return { coverage: onMs / durationMs, onMs, awayMs: durationMs - onMs, longestAwayMs: away.reduce((m, a) => Math.max(m, a.toMs - a.fromMs), 0), away };
+};
+
+/** The share of a video of durationMs he is on screen (0..1); see narratorTally. */
+export const narratorCoverage = (windows: readonly NarratorSpan[], durationMs: number): number => narratorTally(windows, durationMs).coverage;

@@ -324,6 +324,62 @@ describe("the profile's burned-in captions", () => {
   });
 });
 
+describe('the narrator on screen (SW-024)', () => {
+  const NARRATOR = { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 };
+  const withNarrator = (narrator: unknown) => ({ ...SAY_WHAT_PROFILE_V1, visual: { ...SAY_WHAT_PROFILE_V1.visual, narrator } });
+
+  it('is absent from the defaults, History & Economics and every version stored before it, which read back unchanged', () => {
+    expect(ChannelProfile.parse({}).visual).not.toHaveProperty('narrator');
+    expect(HISTORY_ECONOMICS_PROFILE.visual).not.toHaveProperty('narrator');
+    expect(JSON.stringify(ChannelProfile.parse({}))).toBe(JSON.stringify(HISTORY_ECONOMICS_PROFILE));
+    // Say What? as stored before it (PRES-6 switches him on).
+    const sayWhat = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    expect(sayWhat.visual).not.toHaveProperty('narrator');
+    expect(JSON.stringify(ChannelProfile.parse(JSON.parse(JSON.stringify(sayWhat))))).toBe(JSON.stringify(sayWhat));
+    const guide = historyEconomicsGuide('2026-11-30T00:00:00.000Z');
+    expect(JSON.stringify(ChannelStyleGuideContent.parse(JSON.parse(JSON.stringify(guide))))).toBe(JSON.stringify(guide));
+  });
+
+  it("parses on a presenter-only channel with a presenter, and reads back the same (the lead's defaults: 0.75, 0.60, 0.42, 15 s)", () => {
+    const p = NewChannelProfile.parse(withNarrator(NARRATOR));
+    expect(p.visual.narrator).toEqual(NARRATOR);
+    expect(ChannelProfile.parse(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    // It sits after presence, so a stored profile with it keeps its order.
+    expect(Object.keys(p.visual).indexOf('narrator')).toBe(Object.keys(p.visual).indexOf('presence') + 1);
+  });
+
+  it('needs presence "presenter-only" and identity.presenter', () => {
+    const base = ChannelProfile.parse(withNarrator(NARRATOR));
+    expect(issues(ChannelProfile.safeParse({ ...base, visual: { ...base.visual, presence: 'every-scene' } }))).toEqual(['visual.narrator: the narrator on screen needs visual.presence "presenter-only" (not "every-scene")']);
+    expect(issues(ChannelProfile.safeParse({ ...base, visual: { ...base.visual, presence: 'none' } }))).toEqual(['visual.narrator: the narrator on screen needs visual.presence "presenter-only" (not "none")']);
+    expect(issues(ChannelProfile.safeParse({ ...base, identity: { ...base.identity, presenter: null } }))).toEqual([
+      'visual.presence: a presenter-only stage needs identity.presenter',
+      'visual.narrator: the narrator on screen needs identity.presenter',
+      'thumbnail.mascot: a thumbnail mascot ("optional") needs identity.presenter',
+      'thumbnail.layouts: the mascot-reaction layout needs identity.presenter',
+    ]);
+    // History & Economics' every-scene stage with no presenter: both rules.
+    expect(issues(ChannelProfile.safeParse({ visual: { narrator: NARRATOR } }))).toEqual([
+      'visual.narrator: the narrator on screen needs identity.presenter',
+      'visual.narrator: the narrator on screen needs visual.presence "presenter-only" (not "every-scene")',
+    ]);
+    expect(ChannelProfile.safeParse({ identity: { presenter: PRESENTER }, visual: { presence: 'presenter-only', narrator: NARRATOR } }).success).toBe(true);
+  });
+
+  it('keeps minCoverage at or under targetCoverage, every field stated and in range, strict', () => {
+    const n = (over: Record<string, unknown>) => ChannelProfile.safeParse(withNarrator({ ...NARRATOR, ...over }));
+    expect(n({ minCoverage: 0.75 }).success).toBe(true);
+    expect(issues(n({ minCoverage: 0.8 }))).toEqual(['visual.narrator.minCoverage: minCoverage is above targetCoverage']);
+    for (const ok of [{ targetCoverage: 0.3, minCoverage: 0 }, { targetCoverage: 0.95, minCoverage: 0.95 }, { height: 0.3 }, { height: 0.5 }, { maxAwayMs: 4000 }, { maxAwayMs: 60_000 }]) expect(n(ok).success, JSON.stringify(ok)).toBe(true);
+    for (const bad of [{ targetCoverage: 0.29, minCoverage: 0 }, { targetCoverage: 0.96 }, { minCoverage: -0.1 }, { height: 0.29 }, { height: 0.51 }, { maxAwayMs: 3999 }, { maxAwayMs: 60_001 }, { maxAwayMs: 15_000.5 }]) {
+      expect(n(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    const { height: _h, ...noHeight } = NARRATOR;
+    expect(ChannelProfile.safeParse(withNarrator(noHeight)).success).toBe(false);
+    expect(issues(n({ corner: 'bottom-right' }))).toEqual(['visual.narrator: Unrecognized key: "corner"']);
+  });
+});
+
 describe("a channel's look bar", () => {
   const withBar = (lookThreshold: number | null) => ({ ...SAY_WHAT_PROFILE_V1, production: { ...SAY_WHAT_PROFILE_V1.production, lookThreshold } });
 
