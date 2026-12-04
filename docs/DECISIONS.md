@@ -553,6 +553,44 @@ well").
   painted in the same style and shown to the owner.
 - It reaches production as a new guide version; version 1 is kept.
 
+## SW-022: Gate 2 for an episode is one owner's word on one cut, and nothing is ever sent twice
+
+Date: 2026-12-04. Decided by: the technical lead, after two independent
+verifications of the episode publishing package (B6).
+
+- The owner approves a named cut (`EpisodeApproveInput.cutId`). Exactly
+  one approval record per publication pins the cut, the master's size and
+  checksum, a thumbnail that passed the pays-off check, and the account.
+  A master with no checksum on record cannot be approved.
+- The upload checks the record again after downloading the master and
+  before the first request to the platform: the decision, the account the
+  channel is connected to now, the master's bytes, and its own claim on
+  the row. Any mismatch fails it with nothing sent.
+- Once the whole file is sent, any answer without a video id is
+  unconfirmed: failed for the owner with a warning to look for a copy,
+  never retried by itself. Once the platform has named a video, nothing
+  sends it again, whatever fails afterwards.
+- Uploading is the point of no return: withdrawing or rejecting an
+  approved cut is refused while it uploads, once it is published, and
+  when its video is already on the platform.
+- Re-approving a cut whose earlier upload may have left a video needs the
+  owner's explicit word that the channel holds no copy (`checkedNoCopy`).
+  That word covers the earlier uploads only as they were when it was
+  given.
+
+## SW-023: The owner puts stories first at Gate 1; the Director commissions by that order
+
+Date: 2026-12-04. Decided by: the technical lead, from the owner's
+choice of the pilot's three stories (SW-017).
+
+- At Gate 1 the owner may name, in order, the candidates to tell first
+  (`EpisodeDecisionInput.first`, approve only, never a struck one). They
+  take the lowest ranks in that order.
+- The Director commissions the first stories by stored rank, never
+  re-sorted by pitch score. Replacements and added stories also go by rank.
+- The pilot is pitched by hand with the owner's brief, and the owner puts
+  the rat bounty, Diocletian's edict and the Kipper- und Wipperzeit first.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
