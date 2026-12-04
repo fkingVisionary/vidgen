@@ -29,6 +29,13 @@ describe('a confirm sheet', () => {
     }
   });
 
+  it('asks once: a name that ends in a question mark is not given a second one', () => {
+    expect(channelConfirm('pause', 'History & Economics').title).toBe('Pause History & Economics?');
+    expect(channelConfirm('pause', 'Say What?').title).toBe('Pause Say What?');
+    expect(channelConfirm('bring-back', 'Say What?').title).toBe('Bring back Say What?');
+    expect(filmConfirm('archive', 'Why?').title).toBe('Archive “Why?”?');
+  });
+
   it('says plainly that every change leaves the channel at autonomy L0', () => {
     for (const action of ACTIONS) expect(said(action), action).toMatch(/\bL0\b/);
     expect(said('resume')).toMatch(/until you raise the level yourself/);

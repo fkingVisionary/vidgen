@@ -16,7 +16,8 @@ import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
 export function ChannelsPage() {
   const [showArchived, setShowArchived] = useState(false);
   const channels = useQuery({ queryKey: ['channels', 'lifecycle', showArchived], queryFn: () => lifecycleApi.channels(showArchived), placeholderData: (previous) => previous });
-  const list = channels.data?.items ?? [];
+  // The channels in use first, by name as the server lists them; the archived ones, when shown, after them.
+  const list = [...(channels.data?.items ?? [])].sort((a, b) => Number(a.status === 'ARCHIVED') - Number(b.status === 'ARCHIVED'));
   const archived = showArchived ? list.filter((c) => c.status === 'ARCHIVED').length : (channels.data?.hiddenArchived ?? 0);
   return (
     <div className="space-y-4">

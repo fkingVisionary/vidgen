@@ -50,11 +50,11 @@ export function ProjectsPage() {
             <tbody className="divide-y divide-stone-100">
               {projects.data.map((p) => (
                 <tr key={p.id} className="hover:bg-stone-50">
-                  <td className="px-4 py-3">
+                  <td className="min-w-44 px-4 py-3">
                     <Link to={`/projects/${p.slug}`} className="font-medium text-stone-900 hover:underline">
                       {p.title}
                     </Link>
-                    {p.archivedAt && <span className="ml-2 inline-flex items-center rounded-full bg-stone-200 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-stone-700">Archived</span>}
+                    {p.archivedAt && <span className="ml-2 inline-flex items-center rounded-full bg-stone-200 px-2 py-0.5 align-middle text-xs font-medium whitespace-nowrap text-stone-700">Archived</span>}
                     {p.workingTitle && <div className="text-xs text-stone-500">{p.workingTitle}</div>}
                     {p.channel && <div className="text-xs text-stone-500">{p.channel.name}{p.channel.status !== 'ACTIVE' ? ` (${p.channel.status.toLowerCase()})` : ''}</div>}
                   </td>

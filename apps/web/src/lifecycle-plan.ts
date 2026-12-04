@@ -45,13 +45,16 @@ export interface ConfirmWords {
   why: 'no' | 'optional' | 'required';
 }
 
+/** "Pause History & Economics?", and "Pause Say What?" for a name that ends in its own question mark. */
+const ask = (verb: string, name: string) => `${verb} ${name}${/[?!]$/.test(name) ? '' : '?'}`;
+
 /** What a confirm sheet says for a channel named `name`. */
 export function channelConfirm(action: LifecycleAction, name: string): ConfirmWords {
   switch (action) {
     case 'pause':
       return {
         button: 'Pause',
-        title: `Pause ${name}?`,
+        title: ask('Pause', name),
         will: [
           'Nothing new starts: no ideas, no research, no script, no pictures, no publishing.',
           'Work that is running right now finishes and is kept.',
@@ -66,7 +69,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
     case 'resume':
       return {
         button: 'Resume',
-        title: `Resume ${name}?`,
+        title: ask('Resume', name),
         will: [
           'You can start work in it again.',
           'Jobs and uploads that were waiting start again.',
@@ -80,7 +83,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
     case 'archive':
       return {
         button: 'Archive',
-        title: `Archive ${name}?`,
+        title: ask('Archive', name),
         will: [
           'It leaves your lists, pickers and inbox. You find it under “Show archived”.',
           'Nothing new starts in it, and its guide is frozen.',
@@ -94,7 +97,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
     case 'bring-back':
       return {
         button: 'Bring back',
-        title: `Bring back ${name}?`,
+        title: ask('Bring back', name),
         will: [
           'It returns to your lists, pickers and inbox.',
           'It comes back active at autonomy L0: nothing starts on its own until you raise the level yourself.',
