@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { narratorTimeIssues, RenderNarrator } from './narrator.ts';
 import { ShotKey } from './storyboard.ts';
 
 /**
@@ -883,6 +884,12 @@ export const RenderSpec = z
     audio: RenderAudio.optional(),
     /** The video's own fade in from black and dip to black (a connective segment's, §7.7); absent: none. */
     boundary: RenderBoundary.optional(),
+    /**
+     * The presenter as the story's narrator in the bottom-left corner over the scenes (SW-024, contracts/narrator.ts);
+     * absent: none (every spec before it, which stays byte-identical within version 2). Lazy: narrator.ts builds on
+     * this file's presenter schemas.
+     */
+    narrator: z.lazy(() => RenderNarrator).optional(),
   })
   .superRefine((spec, ctx) => {
     if (!isAspect(spec.width, spec.height) || spec.width % 2 || spec.height % 2) {
@@ -891,6 +898,8 @@ export const RenderSpec = z
     if (spec.boundary && spec.boundary.fadeInMs + spec.boundary.dipOutMs > spec.durationMs) {
       ctx.addIssue({ code: 'custom', path: ['boundary'], message: 'The boundary fades are longer than the video' });
     }
+    // The narrator's windows are in order and apart (its own checks); here, inside the video.
+    if (spec.narrator) for (const i of narratorTimeIssues(spec.narrator, spec.durationMs)) ctx.addIssue({ code: 'custom', path: ['narrator', ...i.path], message: i.message });
     const ids = new Set<string>();
     spec.scenes.forEach((s, i) => {
       if (ids.has(s.id)) ctx.addIssue({ code: 'custom', path: ['scenes', i, 'id'], message: `Duplicate scene id "${s.id}"` });
