@@ -28,10 +28,10 @@ import {
 } from '@docengine/core';
 import { isFictional, isReal } from '@docengine/storyboard';
 import { nameWordsIn, withoutLighting } from '../cast/prompts.ts';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, dramaticLight, guideInEveryScene, isPresenter, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y, applyStagingRules, deviceOf, devicePops, droppingProp, isGroup, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, dramaticLight, guideInEveryScene, isPresenter, visualPolicy, type VisualPolicy } from '../visual-policy.ts';
+import { FLOOR_Y, INSERT_CARD, applyStagingRules, deviceOf, devicePops, droppingProp, insertProp, isGroup, isInsertCard, panAcross, shotLight, shotTint, splitGroup, type RuledActor } from './rules.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
-import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
+import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
 
 /**
  * Scene planning (pure): every storyboard shot becomes one scene of the
@@ -58,7 +58,12 @@ import { spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlan
  * What the channel's visual policy decides (the guide version's profile;
  * History & Economics when none is given): whether the guide stands in
  * where nobody is on stage, and whether time of day is a tint over the
- * stage (flat even light) or drawn into the set (dramatic light).
+ * stage (flat even light) or drawn into the set (dramatic light). On the
+ * cut-out cartoon without a guide (the flat look, presenter only) the shot's
+ * own people carry the liveliness: a shot the choreographer did not stage
+ * gives each person the pose its action asks for (painted by the pose
+ * painter), and a shot about one object and nobody is an insert card (the
+ * object large on a sunburst, named by a pop).
  */
 
 /** How a treatment is rendered. */
@@ -338,14 +343,19 @@ export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<
  * device's pops (a legend: "THE LEGEND SAYS…"; an absence: question marks)
  * and a prop (the document, or the shot's first object when the plan has it).
  * A document shot adds the blank document prop, labelled "Illustration".
+ *
+ * On the cut-out cartoon without a guide: with `acted`, each person is drawn
+ * in the pose its action asks for (a pose need, so the pose painter paints
+ * it; the base drawing stays where the pose cannot be had); and a shot about
+ * one object and nobody (PRODUCT_OBJECT) is an insert card.
  */
-export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast' | 'plan'> & { guide?: PlanGuide | null }): { params: RenderStageParams; needs: CastNeed[] } {
+export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast' | 'plan'> & { guide?: PlanGuide | null }, opts: { acted?: boolean } = {}): { params: RenderStageParams; needs: CastNeed[] } {
   const sceneMs = shot.endMs - shot.startMs;
   const needs: CastNeed[] = [];
   const v = planPolicy(ctx);
+  const lively = cartoonWithoutGuide(v);
   const known = (kind: 'characters' | 'sets' | 'props', key: string) => ctx.cast[kind].some((c) => c.key === key);
   const set = setNeedOf(shot, ctx.plan, v);
-  if (!known('sets', set.key)) needs.push(set);
   const document = routeOfShot(shot) === 'document';
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
@@ -368,6 +378,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
   const anyReal = cast.some((p) => standingOf(p.subject.spec, p.c.basis).startsWith('real'));
   const notes: string[] = [];
+  const actions = new Map(people.map((p) => [p.subject.key, p.detail.action]));
   const raw: RuledActor[] = cast.map(({ c, subject }, i) => {
     const need = needOfPlanCharacter(c);
     if (!c.reuse && !known('characters', need.key) && !needs.some((n) => n.kind === 'character' && n.key === need.key)) needs.push(need);
@@ -375,9 +386,14 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     const n = cast.length;
     // Fiction stands apart from real people and does not act out words beside them.
     const talks = i === 0 && !(standing === 'fiction' && anyReal);
+    // The cartoon without a guide: the person is drawn doing what the shot says (the pose painter's picture), from the first frame.
+    const acting = lively && opts.acted ? actionPose(actions.get(subject.key)) : null;
+    if (acting && !ctx.cast.characters.find((x) => x.key === need.key)?.poses.includes(acting.pose) && !needs.some((x) => x.kind === 'pose' && x.key === `${need.key}/${acting.pose}`)) {
+      needs.push({ kind: 'pose', key: `${need.key}/${acting.pose}`, character: need.key, pose: acting.pose, description: acting.description });
+    }
     return {
       id: `a${i + 1}`,
-      poses: [{ atMs: 0, sprite: spritePath.base(need.key) }],
+      poses: [{ atMs: 0, sprite: spritePath.base(need.key) }, ...(acting ? [{ atMs: ACTED_POSE_AT_MS, sprite: spritePath.pose(need.key, acting.pose) }] : [])],
       // Fiction beside a real person stands at the far edge (it only observes or stands near).
       x: round3(standing === 'fiction' && anyReal ? 0.84 : document ? 0.22 + i * 0.12 : anyReal ? 0.15 + (0.45 * (i + 1)) / (n + 1) : (i + 1) / (n + 1)),
       y: FLOOR_Y,
@@ -393,24 +409,29 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const props: StageProp[] = [];
   const pops: StagePop[] = [];
   let camera = cameraPush(sceneMs);
+  let insert = false;
   if (!actors.length) {
     // Never a bare picture: a pan across the set, the device's pops, and a prop.
     const device = deviceOf(shot);
-    pops.push(...devicePops(device, sceneMs));
-    camera = panAcross(sceneMs);
-    if (!props.length) {
-      const object = objectPropOf(shot, ctx.plan, v);
-      if (object) {
-        if (!known('props', object.key)) needs.push(object);
-        props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
-      }
+    const object = objectPropOf(shot, ctx.plan, v);
+    if (object && !known('props', object.key)) needs.push(object);
+    if (object && lively && shot.treatment === 'PRODUCT_OBJECT') {
+      // A shot about one object and nobody: the insert card (the object large on a sunburst, a pop naming it).
+      insert = true;
+      props.push(insertProp('object', spritePath.prop(object.key)));
+      pops.push(...separatePops([...(device === 'plain' ? [] : devicePops(device, sceneMs)), insertName(object.spec.name, sceneMs)], sceneMs, notes));
+    } else {
+      pops.push(...devicePops(device, sceneMs));
+      camera = panAcross(sceneMs);
+      if (object) props.push(droppingProp('object', spritePath.prop(object.key), sceneMs, 0.7, 0.32));
     }
   }
+  if (!insert && !known('sets', set.key)) needs.unshift(set);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
   // Dramatic light is drawn into the set: no tint over the stage.
   const tint = dramaticLight(v) ? null : shotTint(shot);
   const params: RenderStageParams = {
-    set: { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
+    set: insert ? { colour: INSERT_CARD.colour, pattern: 'sunburst' } : { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
     actors,
     props,
     pops,
@@ -420,6 +441,31 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     ...(label ? { label } : {}),
   };
   return { params, needs };
+}
+
+/** When an acted simple staging's person takes its action pose: from the first frame (its base drawing is only what a missing pose falls back to). */
+export const ACTED_POSE_AT_MS = 1;
+
+/**
+ * The pose a subject's action asks for on the cartoon stage: a key from its
+ * first words and the action itself as what the pose painter draws ("dances
+ * and cannot stop"). Null when the shot names no action, or one that would
+ * put text into the sprite.
+ */
+export function actionPose(action: string | null | undefined): { pose: string; description: string } | null {
+  const text = (action ?? '').trim().replace(/\s+/g, ' ').replace(/[.;,\s]+$/, '');
+  if (!text || TEXT_WORDS.test(text)) return null;
+  const words = text.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  while (words.length && !/^[a-z]/.test(words[0]!)) words.shift();
+  const pose = words.slice(0, 4).join('-').slice(0, 40).replace(/-+$/, '');
+  if (!PoseKey.safeParse(pose).success || pose === 'neutral' || pose === 'base') return null;
+  return { pose, description: `acting this out with the whole body and the face that goes with it: ${text}`.slice(0, 300) };
+}
+
+/** The pop that names an insert card's object, under it ("LOST WOODEN CLOG"). */
+function insertName(name: string, sceneMs: number): StagePop {
+  const text = name.trim().replace(/^(?:an?|the|pair of|a pair of)\s+/i, '').toUpperCase().slice(0, 24).trim() || 'THIS';
+  return { atMs: Math.round(sceneMs * 0.12), x: 0.5, y: INSERT_CARD.nameY, text, size: 84, colour: '#ffffff', rotation: -2 };
 }
 
 /** A prop for a shot's first object: the plan's prop of that name, else a new one (no text in it). */
@@ -810,18 +856,26 @@ export function stageFromChoreography(
   // A document shot is a character holding the paper (a pose drawn holding it): code no longer adds a loose sheet,
   // which stood upright on the table like a floating sign in every render.
   const document = routeOfShot(shot) === 'document';
+  // The insert card (the cut-out cartoon without a guide): one object and nobody, and no set asked for: the object is
+  // shown large in the middle of a sunburst (its size and place are code's, whatever the choreography wrote).
+  const insert = cartoonWithoutGuide(v) && !scene.set && !actors.length && props.length === 1;
+  if (insert) {
+    const only = props[0]!;
+    props[0] = insertProp(only.id, only.sprite, only.keys[0]!.atMs);
+    notes.push(`an insert card: ${needOfPath(only.sprite)?.key ?? only.id} alone on a sunburst`);
+  }
   // A shot without actors is never bare: at least one prop or pop (its device's), and the camera moves across it.
   let cameraKeys = keys;
   if (!actors.length && !props.length && !pops.length) {
     pops.push(...devicePops(deviceOf(shot), sceneMs));
     notes.push(`no actors, props or pops: the ${deviceOf(shot)} pops added (a shot is never a bare picture)`);
   }
-  if (!actors.length && cameraKeys.length < 2) cameraKeys = panAcross(sceneMs);
+  if (!actors.length && cameraKeys.length < 2) cameraKeys = insert ? cameraPush(sceneMs) : panAcross(sceneMs);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
   // Dramatic light is drawn into the set: no tint over the stage.
   const tint = dramaticLight(v) ? null : shotTint(shot);
   const params = {
-    set: { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
+    set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
     actors,
     props,
     pops: pops.slice(0, RENDER_LIMITS.stage.maxPops),
@@ -998,6 +1052,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
     merged.newCast.sets.push(...o.newCast.sets);
   }
   const requested = checkNewCast(merged.newCast, ctx, notes);
+  const lively = cartoonWithoutGuide(planPolicy(ctx));
   const scenes: PlannedScene[] = [];
   for (const shot of ctx.shots) {
     const route = routeOfShot(shot);
@@ -1010,15 +1065,25 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
       }
     }
     const simple = simpleStaging(shot, ctx);
+    // The staging a shot gets when it has no usable choreography: on the cut-out cartoon without a guide its people
+    // act (a pose each, painted by the pose painter). The simple staging kept behind a choreographed scene stays
+    // plain, so no picture is bought for a scene that may never show it.
+    const alone = () => (lively ? simpleStaging(shot, ctx, { acted: true }) : simple);
     const choreo = merged.scenes.find((s) => s.shotKey === shot.key);
     if (!choreo) {
       const why = route === 'stage' || route === 'document' ? 'the choreographer gave no scene for it' : `its ${shot.treatment} data could not be drawn`;
-      scenes.push({ ...base, template: 'stage', params: simple.params, source: 'fallback', notes: [], needs: simple.needs, fallback: null, fallbackReasons: [why] });
+      const own = alone();
+      scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: [], needs: own.needs, fallback: null, fallbackReasons: [why] });
       continue;
     }
     const r = stageFromChoreography(choreo, shot, ctx, requested);
-    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: simple, fallbackReasons: [] });
-    else scenes.push({ ...base, template: 'stage', params: simple.params, source: 'fallback', notes: r.notes, needs: simple.needs, fallback: null, fallbackReasons: r.reasons });
+    // An insert card keeps no simple staging behind it: that one is only used for a scene that lost an actor, and the
+    // card has none (its set and dropped object would be bought and never shown).
+    if (r.ok) scenes.push({ ...base, template: 'stage', params: r.params, source: 'choreography', notes: r.notes, needs: r.needs, fallback: isInsertCard(r.params) ? null : simple, fallbackReasons: [] });
+    else {
+      const own = alone();
+      scenes.push({ ...base, template: 'stage', params: own.params, source: 'fallback', notes: r.notes, needs: own.needs, fallback: null, fallbackReasons: r.reasons });
+    }
   }
   const mode = ctx.guide.pacing.onScreenText ?? 'none';
   return {

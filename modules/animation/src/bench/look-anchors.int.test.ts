@@ -10,8 +10,11 @@ import { getEffectiveGuide, setGuideContent } from '../channel/service.ts';
 import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, guideContentHash, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
 
 /**
- * The Say What? bench's anchors and cap across runs, stopped after the cast
- * (no render, no judge: `until: 'cast'`). The storage keeps the library
+ * The bench's anchor candidates and cap across runs, stopped after the cast
+ * (no render, no judge: `until: 'cast'`): the flow of a channel whose anchors
+ * are not approved yet (`anchorSource: 'candidates'`), on the Say What? bench
+ * channel. (Say What? itself now has approved anchors, the cartoon look's:
+ * its own bench run is look-say-what.int.test.ts.) The storage keeps the library
  * between runs as production storage does (in memory, but not flagged MOCK,
  * so the bench does not redraw everything each run). MOCK pictures, a
  * scripted vision model; no paid call.
@@ -93,7 +96,7 @@ const STREET = 'cobbled lane';
 async function bench(providers: ProviderSet, o: Partial<LookBenchOptions> = {}): Promise<LookBenchResult & { files: string[] }> {
   const outDir = await mkdtemp(join(tmpdir(), 'bench-anchors-test-'));
   try {
-    const r = await runLookBench({ db, providers, outDir, profile: 'say-what', until: 'cast', ...o });
+    const r = await runLookBench({ db, providers, outDir, profile: 'say-what', anchorSource: 'candidates', until: 'cast', ...o });
     const files = (await readdir(outDir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => relative(outDir, join(e.parentPath, e.name)));
     return { ...r, files };
   } finally {
@@ -108,7 +111,7 @@ const benchGuide = async () => {
 const ledgerOf = (runId: string) => db.providerCall.findMany({ where: { request: { path: ['lookBench'], equals: runId } }, orderBy: [{ startedAt: 'asc' }, { id: 'asc' }] });
 const paintedItems = async (runId: string) => (await ledgerOf(runId)).filter((c) => c.kind === 'IMAGE').map((c) => (c.request as { item: string }).item);
 
-describe('the Say What? bench anchors across runs (until the cast)', () => {
+describe('the bench anchor candidates across runs (until the cast)', () => {
   it('never redraws the cast while a candidate keeps failing: the guide and the cast stay as they were', { timeout: 120_000 }, async () => {
     const ai = new ScriptedVision();
     ai.rejectIf = (user) => user.includes(TOWNSMAN);
@@ -314,7 +317,7 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
 
     // A whole run (its judge unpriced too) is refused before anything is done.
     const outDir = join(tmpdir(), `bench-anchors-unpriced-${process.pid}`);
-    const run = runLookBench({ db, providers, outDir, profile: 'say-what', runId: 'unpriced-2' });
+    const run = runLookBench({ db, providers, outDir, profile: 'say-what', anchorSource: 'candidates', runId: 'unpriced-2' });
     await expect(run).rejects.toBeInstanceOf(LookBenchCapError);
     await expect(run).rejects.toMatchObject({ minimumUsd: null, message: expect.stringContaining('The look judge has no price') });
     expect(await ledgerOf('unpriced-2')).toEqual([]);

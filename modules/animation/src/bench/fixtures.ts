@@ -1,5 +1,6 @@
 import type { ContinuitySpec, ShotSpec } from '@docengine/core';
 import type { AnchorCandidateSpec } from '../cast/service.ts';
+import type { ActorOutput, ChoreographyOutput, PopOutput } from '../stage/schemas.ts';
 import type { ShotInput, StageWord, SubjectInput } from '../stage/types.ts';
 
 /**
@@ -7,7 +8,10 @@ import type { ShotInput, StageWord, SubjectInput } from '../stage/types.ts';
  * (an opener with a fictional figure among a real group, cast as single
  * people; a legend shot with a prop; a "no people" shot with a prop; an
  * unsourced document; a real role beside the fictional figure at dusk), so
- * every profile exercises the same planning, cast and staging paths.
+ * every profile exercises the same planning, cast and staging paths. The Say
+ * What? fixture also carries a direction (see BenchFixture.direction): a real
+ * video's scenes are a choreographer's, with a pose for what each person
+ * does, and the simple staging alone would show none of it.
  */
 
 export interface BenchFixture {
@@ -17,6 +21,15 @@ export interface BenchFixture {
   /** The period the cast plan and the asset QA judge costumes and objects against. */
   period: string;
   title: { text: string; subtitle: string };
+  /**
+   * The fixture's direction: what a choreographer would return for its shots
+   * (poses, pops, a thought bubble, an insert card, camera beats), fixed so
+   * every run stages the same scenes. It goes through the planner exactly as
+   * a choreographer's answer does (its poses are checked requests, painted by
+   * the pose painter; code enforces every rule on it). Absent: the simple
+   * staging of every shot.
+   */
+  direction?: ChoreographyOutput;
 }
 
 const spec = (o: Partial<ShotSpec>): ShotSpec => ({
@@ -95,7 +108,9 @@ export const HISTORY_ECONOMICS_FIXTURE: BenchFixture = { shots: BENCH_SHOTS, sub
 // ── Say What?: the Dancing Plague, Strasbourg 1518 ─────────────────────────
 // Fictional or anonymous figures only (no real person's name or likeness); the presenter never appears. A single
 // figure's description has no group word ("council", "townsfolk": it would be cast as several people), and no
-// costume says "dark" (a light word, taken out of sprite prompts).
+// costume says "dark" (a light word, taken out of sprite prompts). A group's clothing is one person's outfit (each
+// member is drawn in it), and each place is described as a storyboard would (what stands in it), so a set is painted
+// from its own description and not from the style anchor.
 
 const strasbourg = (o: Partial<ContinuitySpec> & Pick<ContinuitySpec, 'name' | 'kind'>): ContinuitySpec => continuity({ era: 'Strasbourg, 1518', location: 'Strasbourg', ...o });
 
@@ -104,28 +119,61 @@ export const SAY_WHAT_BENCH_SUBJECTS: SubjectInput[] = [
     key: 'CS01',
     spec: strasbourg({ name: 'The seamstress', kind: 'CHARACTER', castKind: 'FICTIONAL_COMPOSITE', basis: 'FICTION', description: 'an invented young seamstress of Strasbourg, swept up in the dancing', clothing: 'a white linen coif, a laced navy-blue bodice over a white linen shirt, a long russet woollen skirt, a linen apron', physicalDescription: 'slight, freckled, a long auburn plait', approximateAge: 'about twenty' }),
   },
-  { key: 'CS02', spec: strasbourg({ name: 'The dancers of Strasbourg', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED', description: 'townsfolk who could not stop dancing in the summer of 1518', clothing: 'women in linen coifs, laced bodices and woollen skirts; men in doublets, hose and flat caps' }) },
+  {
+    key: 'CS02',
+    spec: strasbourg({ name: 'The dancers of Strasbourg', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED', description: 'townsfolk who could not stop dancing in the summer of 1518', clothing: 'a loose linen shirt, a laced leather jerkin, woollen hose, a flat cap, worn leather shoes', physicalDescription: 'worn out from days of dancing, hair plastered to the forehead' }),
+  },
   {
     key: 'CS03',
     spec: strasbourg({ name: 'The town musician', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'RECONSTRUCTION', anonymous: true, description: 'a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip', clothing: 'a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap', physicalDescription: 'wiry, a long face, a short black beard' }),
+  },
+  {
+    key: 'CS04',
+    spec: strasbourg({ name: 'The physician', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'RECONSTRUCTION', anonymous: true, description: 'a town physician of Strasbourg, asked what ails the dancers', clothing: "a long black scholar's gown with wide sleeves, a white linen collar, a flat black doctor's cap, black shoes", physicalDescription: 'elderly, thin, a long grey beard, round spectacles' }),
   },
 ];
 
 export const SAY_WHAT_BENCH_SHOTS: ShotInput[] = [
   shot('SH001', 0, 5000, {
-    spec: spec({ description: 'The seamstress dances among the townsfolk in the crowded square in the July heat.', environment: { subjectKey: null, description: 'A town square of half-timbered houses in the July heat' }, lighting: 'harsh midday light' }),
+    spec: spec({
+      description: 'The seamstress dances among the townsfolk in the crowded square in the July heat.',
+      environment: { subjectKey: null, description: 'A town square of half-timbered houses in the July heat, a wide cobbled square with a stone fountain in the middle and market stalls with striped awnings along one side' },
+      lighting: 'harsh midday light',
+    }),
     subjects: [{ subjectKey: 'CS01', detail: detail('PRIMARY', 'dances and cannot stop') }, { subjectKey: 'CS02', detail: detail('SECONDARY', 'dance around her') }],
     opener: true,
   }),
-  shot('SH002', 5000, 9000, { treatment: 'TEXT_ON_SCREEN', spec: spec({ description: 'The later tale that fifteen dancers died each day.', uncertaintyDevice: 'LABELLED_LEGEND', environment: { subjectKey: null, description: 'A narrow street between half-timbered houses' }, lighting: 'dawn', objects: [{ name: 'lost wooden clog', basis: 'PERIOD_GENERIC', claimKeys: [] }] }) }),
-  shot('SH003', 9000, 13000, {
-    spec: spec({ description: "The empty chapel of the saint's shrine: a pair of small red shoes left on the altar step.", uncertaintyDevice: 'ABSENCE', environment: { subjectKey: null, description: "The empty chapel of a saint's shrine" }, lighting: 'night, lit by votive candles', objects: [{ name: 'pair of small red shoes', basis: 'PERIOD_GENERIC', claimKeys: [] }] }),
+  shot('SH002', 5000, 9000, {
+    treatment: 'TEXT_ON_SCREEN',
+    spec: spec({
+      description: 'The later tale that fifteen dancers died each day.',
+      uncertaintyDevice: 'LABELLED_LEGEND',
+      environment: { subjectKey: null, description: 'A narrow street between half-timbered houses, overhanging upper storeys above a cobbled lane and shuttered shop fronts' },
+      lighting: 'dawn',
+      objects: [{ name: 'lost wooden clog', basis: 'PERIOD_GENERIC', claimKeys: [] }],
+    }),
   }),
-  shot('SH004', 13000, 16000, { treatment: 'DOCUMENT_ANIMATION', spec: spec({ description: "A physician's handwritten opinion that the cause is \"hot blood\".", environment: { subjectKey: null, description: "A physician's study" } }) }),
+  shot('SH003', 9000, 13000, {
+    spec: spec({
+      description: "The empty chapel of the saint's shrine: a pair of small red shoes left on the altar step.",
+      uncertaintyDevice: 'ABSENCE',
+      environment: { subjectKey: null, description: "The empty chapel of a saint's shrine, a small stone chapel with a vaulted ceiling and a carved wooden altar on a wide stone step, racks of votive candles and a narrow arched window" },
+      lighting: 'night, lit by votive candles',
+      objects: [{ name: 'pair of small red shoes', basis: 'PERIOD_GENERIC', claimKeys: [] }],
+    }),
+  }),
+  shot('SH004', 13000, 16000, {
+    treatment: 'DOCUMENT_ANIMATION',
+    spec: spec({
+      description: "A physician's handwritten opinion that the cause is \"hot blood\".",
+      environment: { subjectKey: null, description: "A physician's study, a small wood-panelled room with a heavy oak desk of glass flasks and a brass balance, shelves of leather-bound books and a tall-backed chair" },
+    }),
+    subjects: [{ subjectKey: 'CS04', detail: detail('PRIMARY', 'holds up a sheet of paper and squints at it, one finger raised') }],
+  }),
   shot('SH005', 16000, 20000, {
     spec: spec({
       description: 'The town musician plays on a wooden stage at dusk while the seamstress dances.',
-      environment: { subjectKey: null, description: 'A wooden stage in the town square' },
+      environment: { subjectKey: null, description: 'A wooden stage in the town square, a low platform of rough planks on barrels with bunting strung between two poles and the half-timbered houses of the square behind' },
       lighting: 'dusk',
       objects: [
         { name: 'drum', basis: 'PERIOD_GENERIC', claimKeys: [] },
@@ -136,9 +184,125 @@ export const SAY_WHAT_BENCH_SHOTS: ShotInput[] = [
   }),
 ];
 
+/** The words are: in the summer of 1518 strasbourg kept dancing (w4 "1518", w5 "strasbourg", w7 "dancing", and every eighth after). */
 export const SAY_WHAT_BENCH_WORDS: StageWord[] = words(['in', 'the', 'summer', 'of', '1518', 'strasbourg', 'kept', 'dancing']);
 
-export const SAY_WHAT_FIXTURE: BenchFixture = { shots: SAY_WHAT_BENCH_SHOTS, subjects: SAY_WHAT_BENCH_SUBJECTS, words: SAY_WHAT_BENCH_WORDS, period: 'Strasbourg, 1518', title: { text: 'The Dancing Plague', subtitle: 'look benchmark' } };
+const actor = (id: string, character: string, subjectKey: string, x: number, enter: [string, 'left' | 'right'], poses: [string, string][], hops: string[], talk: [string, string][] = []): ActorOutput => ({
+  id,
+  character,
+  subjectKey,
+  x,
+  height: 0.58,
+  flip: false,
+  enter: { at: enter[0], from: enter[1] },
+  exit: null,
+  poses: poses.map(([at, pose]) => ({ at, pose })),
+  talk: talk.map(([from, to]) => ({ from, to })),
+  hops,
+  sizeGag: false,
+});
+const pop = (at: string, text: string, x: number, y: number, size: number, rotation: number, colour: string | null = null): PopOutput => ({ at, until: null, text, x, y, size, colour, rotation });
+const beat = (at: string, zoom: number, x = 0, y = 0, ease: 'snap' | 'smooth' = 'snap') => ({ at, zoom, x, y, ease });
+
+/** The cast keys the fixture's plan derives (the art director's stand-in: one single person per character, a group as its members). */
+const SEAMSTRESS = 'the-seamstress';
+const DANCERS = ['the-dancers-of-strasbourg-1', 'the-dancers-of-strasbourg-2', 'the-dancers-of-strasbourg-3'] as const;
+const MUSICIAN = 'the-town-musician';
+const PHYSICIAN = 'the-physician';
+
+/**
+ * The Say What? fixture's direction (the cut-out cartoon without a guide):
+ * every person is drawn doing what the shot says, each pose a request the
+ * pose painter paints; the legend is an insert card (the clog on a sunburst
+ * under "THE LEGEND SAYS…"); the shoes rest on a surface of the chapel under
+ * a thought bubble; the physician holds up his paper, then shrugs; the
+ * musician saws at his fiddle while the seamstress dances, then wilts. The
+ * fictional seamstress stands apart from the people of the record.
+ */
+export const SAY_WHAT_BENCH_DIRECTION: ChoreographyOutput = {
+  scenes: [
+    {
+      shotKey: 'SH001',
+      set: 'set-a-town-square-of-half-timbered-houses',
+      colour: null,
+      actors: [
+        actor('seamstress', SEAMSTRESS, 'CS01', 0.16, ['w0', 'left'], [['w0', 'dancing'], ['w8', 'exhausted']], ['w2', 'w4', 'w6']),
+        actor('dancer-1', DANCERS[0], 'CS02', 0.5, ['w1', 'right'], [['w1', 'dancing']], ['w3', 'w7']),
+        actor('dancer-2', DANCERS[1], 'CS02', 0.68, ['w2', 'right'], [['w2', 'dancing']], ['w5', 'w9']),
+        actor('dancer-3', DANCERS[2], 'CS02', 0.85, ['w3', 'right'], [['w3', 'dancing']], ['w6', 'w10']),
+      ],
+      props: [],
+      pops: [pop('w4', 'STRASBOURG, 1518', 0.5, 0.17, 80, -3), pop('w7', '!!', 0.3, 0.3, 140, 8, '#ffffff')],
+      shapes: [],
+      camera: [beat('w5', 1.15), beat('w9', 1)],
+    },
+    {
+      // The legend as an insert card: no set, nobody, the one object; code draws the sunburst and shows it large.
+      shotKey: 'SH002',
+      set: null,
+      colour: '#f6c453',
+      actors: [],
+      props: [{ id: 'clog', prop: 'lost-wooden-clog', height: 0.2, keys: [{ at: 'w12', x: 0.5, y: 0.5, rotation: 0 }], arc: 0, landing: 'none', placement: 'rests' }],
+      pops: [pop('w12', 'THE LEGEND SAYS…', 0.5, 0.16, 88, -4), pop('w17', '15 A DAY?', 0.5, 0.72, 96, 3, '#ffffff'), pop('w20', '?', 0.82, 0.36, 150, 10, '#ffffff')],
+      shapes: [],
+      camera: [beat('w16', 1.1, 0, 0, 'smooth')],
+    },
+    {
+      // Nobody (ABSENCE): the shoes rest on a surface of the chapel (code puts them on the one under their x), a thought bubble over them.
+      shotKey: 'SH003',
+      set: 'set-the-empty-chapel-of-a-saint-s',
+      colour: null,
+      actors: [],
+      props: [{ id: 'shoes', prop: 'pair-of-small-red-shoes', height: 0.1, keys: [{ at: 'w22', x: 0.5, y: 0.8, rotation: 0 }], arc: 0, landing: 'none', placement: 'rests' }],
+      pops: [pop('w24', '?', 0.66, 0.3, 150, 0)],
+      shapes: [{ id: 'think', kind: 'bubble', x: 0.66, y: 0.3, w: 0.2, h: 0.24, fill: '#ffffff', at: 'w24', until: null }],
+      camera: [beat('w23', 1.1, 0, 0, 'smooth'), beat('w28', 1.25, 0, 0.05, 'smooth')],
+    },
+    {
+      // A document shot is a person holding the paper (a pose drawn holding it), never a loose sheet.
+      shotKey: 'SH004',
+      set: 'set-a-physician-s-study',
+      colour: null,
+      // His base drawing stays the first pose (what a pose that cannot be had falls back to): the paper comes up a beat in.
+      actors: [actor('physician', PHYSICIAN, 'CS04', 0.4, ['w31', 'left'], [['w32', 'holding-paper'], ['w36', 'shrugging']], ['w37'], [['w32', 'w35']])],
+      props: [],
+      pops: [pop('w33', 'HOT BLOOD?', 0.7, 0.24, 96, 6), pop('w36', '!!', 0.22, 0.26, 130, -8, '#ffffff')],
+      shapes: [],
+      camera: [beat('w34', 1.2, -0.04, 0)],
+    },
+    {
+      shotKey: 'SH005',
+      set: 'set-a-wooden-stage-in-the-town',
+      colour: null,
+      actors: [
+        actor('musician', MUSICIAN, 'CS03', 0.32, ['w39', 'left'], [['w39', 'playing-fiddle'], ['w45', 'wiping-brow']], ['w41', 'w43']),
+        actor('seamstress', SEAMSTRESS, 'CS01', 0.68, ['w39', 'right'], [['w39', 'dancing'], ['w44', 'exhausted']], ['w40', 'w42']),
+      ],
+      props: [],
+      pops: [pop('w46', 'STILL DANCING!', 0.5, 0.18, 88, -3)],
+      shapes: [],
+      camera: [beat('w42', 1.15), beat('w46', 1)],
+    },
+  ],
+  newCast: {
+    characters: [],
+    poses: [
+      { character: SEAMSTRESS, pose: 'dancing', description: 'mid-dance, one knee up, both arms flung in the air, her plait flying, a dazed open-mouthed face' },
+      { character: SEAMSTRESS, pose: 'exhausted', description: 'still dancing but drooping, arms hanging, head lolling, eyes half shut, drops of sweat flying off her' },
+      { character: DANCERS[0], pose: 'dancing', description: 'mid-dance, hopping on one foot, both arms flung up, a dazed wide-eyed face' },
+      { character: DANCERS[1], pose: 'dancing', description: 'mid-dance, spinning with arms out wide, his cap flying off, a helpless grin' },
+      { character: DANCERS[2], pose: 'dancing', description: 'mid-dance, knees bent, fists pumping, eyes shut, mouth wide open' },
+      { character: PHYSICIAN, pose: 'holding-paper', description: 'holding a small sheet of paper up in both hands, squinting at it through his spectacles, one eyebrow raised' },
+      { character: PHYSICIAN, pose: 'shrugging', description: 'shrugging with both palms turned up, the sheet of paper in one hand, a baffled face' },
+      { character: MUSICIAN, pose: 'playing-fiddle', description: 'sawing at a fiddle tucked under his chin, one foot tapping, a small drum at his hip, eyes shut' },
+      { character: MUSICIAN, pose: 'wiping-brow', description: 'the fiddle lowered in one hand, mopping his brow with his sleeve, worn out, cheeks puffed' },
+    ],
+    props: [],
+    sets: [],
+  },
+};
+
+export const SAY_WHAT_FIXTURE: BenchFixture = { shots: SAY_WHAT_BENCH_SHOTS, subjects: SAY_WHAT_BENCH_SUBJECTS, words: SAY_WHAT_BENCH_WORDS, period: 'Strasbourg, 1518', title: { text: 'The Dancing Plague', subtitle: 'look benchmark' }, direction: SAY_WHAT_BENCH_DIRECTION };
 
 /**
  * The style-anchor candidates the Say What? bench paints while the channel has

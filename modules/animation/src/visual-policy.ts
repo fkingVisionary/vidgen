@@ -103,6 +103,28 @@ export const guideInEveryScene = (v: Pick<VisualPolicy, 'presence'>): boolean =>
  */
 export const cutOutExamples = (v: Pick<VisualPolicy, 'lighting' | 'shading' | 'presence' | 'periodCostume'>): boolean => flatLook(v) && guideInEveryScene(v) && v.periodCostume;
 
+/**
+ * The cut-out cartoon that acts without a stand-in: the flat look on a channel
+ * whose story scenes show only their own people (no guide in every scene).
+ * Its liveliness is the look's own, never the guide's reactions: a pose and a
+ * face for what each person is doing, pops, thought bubbles, the insert card
+ * for a lone object. History & Economics (a guide in every scene) is not one:
+ * its staging and prompts stay what its golden files hold.
+ */
+export const cartoonWithoutGuide = (v: Pick<VisualPolicy, 'lighting' | 'shading' | 'presence'>): boolean => flatLook(v) && !guideInEveryScene(v);
+
+/**
+ * The style anchors show how the channel draws, never what a picture shows: a
+ * set painted with the set anchor as its reference is told so and checked for
+ * the place it was asked for, and the anchor is never a scene's last-resort
+ * set. The exception is History & Economics, whose set anchor is one of its
+ * own places and whose cast prompts are frozen word for word (the approved
+ * prototype's): a policy given without its presence (the prompts' default) is
+ * that one too.
+ */
+export const anchorIsStyleOnly = (v: Pick<VisualPolicy, 'lighting' | 'shading'> & Partial<Pick<VisualPolicy, 'presence' | 'periodCostume'>>): boolean =>
+  v.presence !== undefined && v.periodCostume !== undefined && !cutOutExamples({ lighting: v.lighting, shading: v.shading, presence: v.presence, periodCostume: v.periodCostume });
+
 /** "a cut-out cartoon …", "an illustrated …". */
 export const withArticle = (s: string): string => `${/^[aeiou]/i.test(s.trim()) ? 'an' : 'a'} ${s.trim()}`;
 

@@ -2,7 +2,7 @@ import type { RenderStageParams, StageProp } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
-import { FLOOR_Y } from './rules.ts';
+import { FLOOR_Y, isInsertCard } from './rules.ts';
 
 /**
  * Prop physics (2026-12-06, after floating windows, parchments, pipes and
@@ -103,6 +103,8 @@ export function restingPlace(x: number, height: number, s: SetSurfaces | null): 
  * behind the actors (they stand in front of the furniture). Returns what moved.
  */
 export function settleProps(p: RenderStageParams, s: SetSurfaces | null): { params: RenderStageParams; notes: string[] } {
+  // An insert card has no floor and no furniture: its object is shown in the middle of the card.
+  if (isInsertCard(p)) return { params: p, notes: [] };
   const notes: string[] = [];
   const props: StageProp[] = p.props.map((prop) => {
     const placement = prop.placement ?? 'rests';

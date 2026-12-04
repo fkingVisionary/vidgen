@@ -10,20 +10,23 @@ import sharp from 'sharp';
 import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
+import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
+import { buildScenes } from '../stage/build.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
-import { ensureMotion, finalizeStage, spritesOf } from '../stage/motion.ts';
+import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { planScenes } from '../stage/plan.ts';
-import { assembleSpec, type SpecScene } from '../stage/spec.ts';
+import { assembleSpec, renderLookOf } from '../stage/spec.ts';
+import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { benchCap, type BenchCap } from './cap.ts';
 import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_FIXTURE, type BenchFixture } from './fixtures.ts';
 
-export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_BENCH_SHOTS, SAY_WHAT_BENCH_SUBJECTS, SAY_WHAT_BENCH_WORDS, type BenchFixture } from './fixtures.ts';
+export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_BENCH_SHOTS, SAY_WHAT_BENCH_SUBJECTS, SAY_WHAT_BENCH_WORDS, type BenchFixture } from './fixtures.ts';
 
 /**
  * The look benchmark (Revision 2, Q6): a fixed 20-second fixture of one
@@ -31,24 +34,33 @@ export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, S
  * Dancing Plague) — an opener with a fictional figure and a group (split into
  * single people), a legend shot, a "no people" shot at night, an unsourced
  * document and a dusk scene — planned with the art director's derived plan
- * and the simple staging (no choreographer: the fixture is fixed), its cast
- * ensured through the bench channel's library (style anchors, asset QA),
- * rendered silent, and judged by the look judge. Frames, the contact sheet,
- * the video and scores.json land in `outDir`.
+ * and either the fixture's own direction (Say What?: a fixed choreography
+ * with a pose for what each person does, pops, a thought bubble and an insert
+ * card, planned exactly as a choreographer's answer is) or the simple staging
+ * (History & Economics, as the bench was first made). Its cast (the poses
+ * included) is ensured through the bench channel's library (style anchors,
+ * asset QA), its scenes are built as a production render builds them (a set
+ * for every scene, props settled on a surface, actors framed, the channel's
+ * render look), rendered silent, and judged by the look judge. Frames, the
+ * contact sheet, the cast's pictures, staging.json (who is in which pose,
+ * what is on the picture, where each object sits), the video and scores.json
+ * land in `outDir`.
  *
  * Each profile has its own bench channel, never the production one, and it
- * never spends on its own (pinned PAUSED at L0, with no projects). History &
- * Economics uses its approved anchor files. Say What? has no approved anchors
- * yet: the bench paints anchor candidates (a figure on white, an environment)
- * before the cast, sets on its own channel the ones their vision check
- * approved (never an unchecked one) and casts with them; they are reused by
- * later runs unless `fresh`, and saved as anchor-character.png and
- * anchor-set.png for review (a candidate not used: anchor-<role>-not-used.png).
+ * never spends on its own (pinned PAUSED at L0, with no projects). Both
+ * profiles use the cut-out cartoon look's approved anchor files (Say What?
+ * adopted them with the look, SW-021), saved as anchor-character.png and
+ * anchor-set.png for review. A channel whose anchors are not approved yet can
+ * still have candidates painted (`anchorSource: 'candidates'`: a figure on
+ * white and an environment, painted before the cast, set on the bench channel
+ * only when their vision check approved them, reused by later runs unless
+ * `fresh`; a candidate not used: anchor-<role>-not-used.png).
  *
- * Every paid call (anchor candidates, cast pictures, vision checks, the look
- * judge) goes through the provider_calls ledger under one cap per run: its
- * estimate is checked before it is made (a call without a price never is),
- * and the ledger's recorded cost counts instead when it is higher.
+ * Every paid call (anchor candidates, cast pictures, vision checks, the sets'
+ * surfaces, the look judge) goes through the provider_calls ledger under one
+ * cap per run: its estimate is checked before it is made (a call without a
+ * price never is), and the ledger's recorded cost counts instead when it is
+ * higher.
  *
  * Real providers only in production (the API's trigger) or when the CLI runs
  * with BENCH_REAL=1, never in tests or CI; the integration tests run it with
@@ -57,7 +69,7 @@ export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, S
 
 /** The bench's own channel (never the production one): the history-economics guide and its approved anchors. */
 export const BENCH_CHANNEL = 'look-bench';
-/** The Say What? bench channel (never the production say-what channel): the channel's guide v1 and the anchor candidates the bench paints. */
+/** The Say What? bench channel (never the production say-what channel): the channel's guide and the cartoon look's approved anchors. */
 export const SAY_WHAT_BENCH_CHANNEL = 'look-bench-say-what';
 
 export const LOOK_BENCH_PROFILES = ['history-economics', 'say-what'] as const;
@@ -89,7 +101,8 @@ export const LOOK_BENCH: Readonly<Record<LookBenchProfile, BenchProfile>> = {
     channel: { slug: SAY_WHAT_BENCH_CHANNEL, name: 'Look benchmark (Say What?)', niche: 'The Say What? look benchmark fixture (not a production channel)' },
     guide: () => sayWhatGuide(),
     followsGuide: true,
-    anchors: { from: 'candidates', candidates: SAY_WHAT_ANCHOR_CANDIDATES },
+    // The cut-out cartoon look's approved anchors, which the channel adopted with the look (SW-021).
+    anchors: { from: 'files', files: CARTOON_ANCHOR_FILES },
     fixture: SAY_WHAT_FIXTURE,
   },
 };
@@ -100,8 +113,14 @@ export interface LookBenchOptions {
   outDir: string;
   /** Whose look (default history-economics). */
   profile?: LookBenchProfile;
-  /** Retire the bench channel's cast first, so it is drawn again; Say What? also paints new anchor candidates. */
+  /** Retire the bench channel's cast first, so it is drawn again (and, with anchor candidates, paint new ones). */
   fresh?: boolean;
+  /**
+   * 'candidates': paint style-anchor candidates on the bench channel instead of using the profile's approved anchor
+   * files (the flow of a channel whose anchors are not approved yet). No profile needs it today: both have approved
+   * anchors, and the production trigger never passes it.
+   */
+  anchorSource?: 'candidates';
   /** The run's id: tags its ledger calls (request.lookBench) and varies the anchor candidates' seeds. */
   runId?: string;
   signal?: AbortSignal;
@@ -193,6 +212,8 @@ export interface LookBenchResult {
   mock: { image: boolean; ai: boolean; storage: boolean };
   /** Wall time of each step, ms. */
   timings: Record<string, number>;
+  /** What each shot was staged as (absent when the run stopped after the cast); also written to staging.json. */
+  staging?: BenchStaging[];
 }
 
 /** A run refused before anything is done: its cap cannot cover the look judge's estimate (minimumUsd: the least cap that can), or the judge has no price (null). */
@@ -287,7 +308,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     }
   };
   await mkdir(join(o.outDir, 'public'), { recursive: true });
-  const channelId = await timed('channel', () => benchChannel(db, providers, bench, !!o.fresh, notes));
+  const source: BenchProfile['anchors'] = o.anchorSource === 'candidates' ? { from: 'candidates', candidates: SAY_WHAT_ANCHOR_CANDIDATES } : bench.anchors;
+  const channelId = await timed('channel', () => benchChannel(db, providers, { ...bench, anchors: source }, !!o.fresh, notes));
   // The look judge's estimate (with the guide the judge will see) is held back from the start: the anchors and
   // the cast can never spend it, so a run that fits its cap is always judged.
   if (o.until !== 'cast' && !providers.ai.info.mock) {
@@ -300,25 +322,31 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   }
   const deps: CastLibraryDeps = { db, providers, budget: cap.budget, callProvider: cap.call, ...(o.qaModel ? { qaModel: o.qaModel } : {}), ...(signal ? { signal } : {}) };
   const bytesOf = async (assetId: string) => providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey);
-  const source = bench.anchors;
   const anchors =
     source.from === 'candidates'
       ? await timed('anchors', () => anchorCandidates({ db, providers, channelId, cap, deps: { ...deps, period: fixture.period }, candidates: source.candidates, fresh: !!o.fresh, nonce: o.runId ?? new Date().toISOString(), outDir: o.outDir, notes }))
-      : await approvedAnchors(db, channelId);
+      : await approvedAnchors(db, providers, channelId, o.outDir);
   live.anchors = anchors;
   report();
   const guide = await getEffectiveGuide(db, channelId);
   live.guideVersion = guide.version;
   const cast = await castIndex(db, channelId);
   const plan = derivedCastPlan({ shots: fixture.shots, subjects: fixture.subjects, cast, period: fixture.period, visual: visualPolicy(guide.content.profile) });
-  const planned = planScenes({ shots: fixture.shots, subjects: fixture.subjects, words: fixture.words, guide: guide.content, cast, plan }, []);
+  // The fixture's direction (when it has one) is planned as a choreographer's answer is: its poses are checked
+  // requests, its scenes go through every staging rule, and each keeps its simple staging behind it.
+  const planned = planScenes({ shots: fixture.shots, subjects: fixture.subjects, words: fixture.words, guide: guide.content, cast, plan }, fixture.direction ? [fixture.direction] : []);
+  notes.push(...planned.notes.map((n) => `plan: ${n}`));
   const lib = await CastLibrary.forChannel({ ...deps, period: plan.period }, channelId);
 
-  // The cast: every sprite any scene may show, ensured in order (sets, characters, poses, props); an APPROVED library item is reused as it is.
+  // The cast: every sprite any scene (or the simple staging kept behind it) may show, as a render ensures it, in
+  // order (sets, characters, poses, props); an APPROVED library item is reused as it is.
   const needs = new Map<string, CastNeed>();
   for (const s of planned.scenes) for (const n of [...s.needs, ...(s.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
   const paths = new Set<string>();
-  for (const s of planned.scenes) if (s.template === 'stage') for (const p of spritesOf(RenderStageParams.parse(s.params))) paths.add(p);
+  for (const s of planned.scenes) {
+    if (s.template !== 'stage') continue;
+    for (const p of [s.params, s.fallback?.params]) if (p) for (const path of spritesOf(RenderStageParams.parse(p))) paths.add(path);
+  }
   const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
   const wanted = [...paths].map((path) => ({ path, need: needOfPath(path)! })).filter((x) => x.need).sort((a, b) => order[a.need.kind]! - order[b.need.kind]!);
   const files = new Map<string, Uint8Array>();
@@ -352,7 +380,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         } else if (need.kind === 'pose') {
           const [character, pose] = need.key.split('/') as [string, string];
           const id = characters.get(character);
-          if (id) ({ asset, status } = await lib.ensurePose(id, pose).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
+          // The pose as its scene asked for it (what the person is doing), painted from the character's base drawing.
+          const asked = n?.kind === 'pose' && n.description ? { description: n.description } : {};
+          if (id) ({ asset, status } = await lib.ensurePose(id, pose, asked).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
         }
         const entry: LookBenchResult['cast'][number] = { kind: need.kind, key: need.key, status };
         // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
@@ -417,14 +447,74 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     };
   }
 
-  // The scenes, the spec, the silent render.
-  const final: SpecScene[] = planned.scenes.map((s) => {
-    if (s.template !== 'stage') return { id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: s.template, params: s.params };
-    const f = finalizeStage(s, (p) => files.has(p));
-    return { id: s.id, shotKey: s.shotKey, startMs: s.startMs, endMs: s.endMs, template: 'stage', params: ensureMotion(f.params, s.endMs - s.startMs, guide.content.pacing.maxStaticHoldMs).params };
+  // The scenes as a render builds them: the sets' own light and surfaces, then the one build a production render uses
+  // (a set for every scene, the sprites the run has, props settled on a surface, actors framed, something moving).
+  const setAnchor = (await loadAnchors(db, providers.storage, guide.content.visualStyle.anchors)).set;
+  const anchorPath = setAnchor ? ANCHOR_SET_PATH : null;
+  if (setAnchor) {
+    await mkdir(join(o.outDir, 'public', ANCHOR_SET_PATH, '..'), { recursive: true });
+    await writeFile(join(o.outDir, 'public', ANCHOR_SET_PATH), setAnchor.bytes);
+  }
+  const ambient = new Map<string, Ambient | null>();
+  const surfaces = new Map<string, SetSurfaces | null>();
+  await timed('surfaces', async () => {
+    const system = surfacesSystemPrompt(visualPolicy(guide.content.profile));
+    for (const [path, bytes] of [...files, ...(setAnchor ? [[ANCHOR_SET_PATH, setAnchor.bytes] as const] : [])]) {
+      const key = path === ANCHOR_SET_PATH ? null : needOfPath(path)?.kind === 'set' ? needOfPath(path)!.key : undefined;
+      if (key === undefined) continue;
+      signal?.throwIfAborted();
+      ambient.set(path, await ambientOf(bytes).catch(() => null));
+      // Where objects can rest in the set: kept on the set once read (one vision call per set, ever), under the cap.
+      const row = key ? await db.castSet.findUnique({ where: { channelId_key: { channelId, key } }, select: { id: true, surfaces: true } }) : null;
+      const stored = SetSurfacesSchema.safeParse(row?.surfaces ?? null);
+      if (stored.success) {
+        surfaces.set(path, stored.data);
+        continue;
+      }
+      surfaces.set(path, null);
+      if (providers.ai.info.mock) continue;
+      const usd = qaUsd(providers.ai.info, o.qaModel, qaCallTokens(1, system.length + 400));
+      if (!(await cap.budget('ai', usd))) {
+        notes.push(`${path}: its surfaces were not read (${usd === null ? 'the call has no price' : `over the bench ceiling of $${max}`}): objects rest on its floor line`);
+        continue;
+      }
+      try {
+        const image = await forVision(bytes, 1024);
+        const r = await cap.call(
+          'ai',
+          'generateObject',
+          () =>
+            providers.ai.generateObject({
+              task: SURFACES_TASK,
+              schema: SurfacesOutput,
+              schemaName: 'SetSurfaces',
+              system,
+              messages: [{ role: 'user', content: 'Map the surfaces of this background.', images: [{ mimeType: 'image/png' as const, data: image, label: 'BACKGROUND' }] }],
+              effort: 'low',
+              maxTokens: 2000,
+              ...(o.qaModel ? { model: o.qaModel } : {}),
+              ...(signal ? { signal } : {}),
+            }),
+          { request: { task: SURFACES_TASK, path, promptVersion: SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length }) },
+        );
+        const clean = cleanSurfaces(r.object);
+        surfaces.set(path, clean);
+        if (row) await db.castSet.update({ where: { id: row.id }, data: { surfaces: clean as unknown as Prisma.InputJsonValue } });
+      } catch (err) {
+        // Surfaces are an aid: unknown, objects rest on the floor line.
+        if (!(err instanceof ProviderError)) throw err;
+        notes.push(`${path}: its surfaces could not be read (${err.message}): objects rest on its floor line`);
+      }
+    }
   });
-  const assembled = assembleSpec({ scenes: final, shots: fixture.shots, words: fixture.words, title: fixture.title, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000 });
+  const look = renderLookOf(guide.content);
+  const has = (path: string) => files.has(path) || (anchorPath !== null && path === anchorPath);
+  const built = buildScenes({ planned: planned.scenes, has, anchorPath, ambient, surfaces, maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon' });
+  notes.push(...built.notes);
+  const assembled = assembleSpec({ scenes: built.final, shots: fixture.shots, words: fixture.words, title: fixture.title, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000, ...look });
+  const staging = stagingOf(built);
   await writeFile(join(o.outDir, 'spec.json'), JSON.stringify(assembled.spec, null, 2));
+  await writeFile(join(o.outDir, 'staging.json'), JSON.stringify(staging, null, 2));
   const video = join(o.outDir, 'silent.mp4');
   signal?.throwIfAborted();
   await timed('render', () => renderVideo(assembled.spec, { outFile: video, publicDir: join(o.outDir, 'public'), ...(o.concurrency ? { concurrency: o.concurrency } : {}), ...(o.browserExecutable ? { browserExecutable: o.browserExecutable } : {}), ...(signal ? { signal } : {}) }));
@@ -504,9 +594,46 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     anchors,
     mock: { image: providers.image.info.mock, ai: providers.ai.info.mock, storage: providers.storage.info.mock },
     timings,
+    staging,
   };
   await writeFile(join(o.outDir, 'scores.json'), JSON.stringify({ ...result, threshold, channel: bench.channel.slug, guideVersion: guide.version, plan }, null, 2));
   return result;
+}
+
+/** One staged shot as the run rendered it: who is on stage in which poses, what is on the picture and where each object sits. */
+export interface BenchStaging {
+  shot: string;
+  /** choreography: the fixture's direction; fallback: the simple staging. */
+  source: string;
+  /** The set's cast key, "insert card" (an object on a sunburst), or null: none (never in a run that is not a mock). */
+  set: string | null;
+  actors: { character: string; poses: string[]; x: number; hops: number }[];
+  /** Each object, its height as a share of the frame, and where its centre comes to rest. */
+  props: { prop: string; height: number; x: number; y: number; placement: string }[];
+  pops: string[];
+  shapes: string[];
+  notes: string[];
+}
+
+function stagingOf(built: ReturnType<typeof buildScenes>): BenchStaging[] {
+  return built.final.flatMap((s) => {
+    const p = s.template === 'stage' ? RenderStageParams.safeParse(s.params) : null;
+    if (!p?.success) return [];
+    const report = built.reports.find((r) => r.id === s.id);
+    const key = (path: string) => needOfPath(path)?.key ?? path;
+    return [
+      {
+        shot: s.shotKey ?? s.id,
+        source: report?.source ?? 'unknown',
+        set: p.data.set.background ? key(p.data.set.background) : p.data.set.pattern === 'sunburst' && p.data.props.length ? 'insert card' : null,
+        actors: p.data.actors.map((a) => ({ character: key(a.poses[0]!.sprite), poses: a.poses.slice(1).map((x) => key(x.sprite).split('/')[1] ?? key(x.sprite)), x: a.x, hops: a.hops.length })),
+        props: p.data.props.map((x) => ({ prop: key(x.sprite), height: x.height, x: x.keys.at(-1)!.x, y: x.keys.at(-1)!.y, placement: x.placement ?? 'rests' })),
+        pops: p.data.pops.map((x) => x.text),
+        shapes: p.data.shapes.map((x) => x.kind),
+        notes: report?.notes ?? [],
+      },
+    ];
+  });
 }
 
 /** A guide's content without its anchors, hashed stably (Postgres jsonb does not keep key order). */
@@ -565,14 +692,20 @@ async function retireCast(db: Database, channelId: string): Promise<void> {
   for (const t of [db.castCharacter, db.castProp, db.castSet] as const) await (t as typeof db.castProp).updateMany({ where: { channelId }, data: { status: 'RETIRED' } });
 }
 
-/** The approved anchors a guide names (History & Economics' files). */
-async function approvedAnchors(db: Database, channelId: string): Promise<Record<AnchorRole, BenchAnchor>> {
-  const anchors = (await getEffectiveGuide(db, channelId)).content.visualStyle.anchors;
-  const of = (id: string | null): BenchAnchor => ({ source: id ? 'approved' : 'none', status: id ? 'APPROVED' : 'NONE', assetId: id, file: null, costUsd: null, reasons: [] });
-  return { character: of(anchors.character), set: of(anchors.set) };
+const ANCHOR_FILE: Record<AnchorRole, string> = { character: 'anchor-character.png', set: 'anchor-set.png' };
+
+/** The approved anchors a guide names (the profile's anchor files), each saved beside the run's files for review. */
+async function approvedAnchors(db: Database, providers: ProviderSet, channelId: string, outDir: string): Promise<Record<AnchorRole, BenchAnchor>> {
+  const loaded = await loadAnchors(db, providers.storage, (await getEffectiveGuide(db, channelId)).content.visualStyle.anchors);
+  const of = async (role: AnchorRole): Promise<BenchAnchor> => {
+    const have = loaded[role];
+    if (!have) return { source: 'none', status: 'NONE', assetId: null, file: null, costUsd: null, reasons: loaded.problems.filter((p) => p.includes(` ${role} `)) };
+    await writeFile(join(outDir, ANCHOR_FILE[role]), await asPng(have.bytes));
+    return { source: 'approved', status: 'APPROVED', assetId: have.assetId, file: ANCHOR_FILE[role], costUsd: null, reasons: [] };
+  };
+  return { character: await of('character'), set: await of('set') };
 }
 
-const ANCHOR_FILE: Record<AnchorRole, string> = { character: 'anchor-character.png', set: 'anchor-set.png' };
 /** A candidate this run painted but did not use (REJECTED, or DRAFT: unchecked), for review. */
 const NOT_USED_FILE: Record<AnchorRole, string> = { character: 'anchor-character-not-used.png', set: 'anchor-set-not-used.png' };
 const asPng = async (bytes: Uint8Array) => (sniffImage(bytes)?.mimeType === 'image/png' ? bytes : new Uint8Array(await sharp(bytes).png().toBuffer()));
@@ -584,7 +717,7 @@ async function candidateOf(db: Database, assetId: string): Promise<{ status?: st
 }
 
 /**
- * The Say What? bench's style anchors.
+ * Style-anchor candidates for a bench channel without approved anchors (`anchorSource: 'candidates'`).
  *
  * An anchor an earlier run set is reused while its picture can be read, it
  * passed its vision check (APPROVED), and the run is not fresh. Otherwise a

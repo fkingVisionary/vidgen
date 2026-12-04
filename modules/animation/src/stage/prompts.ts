@@ -2,7 +2,7 @@ import { CAST_POSE_KEYS, STAGE_SIDES, type ChannelStyleGuideContent } from '@doc
 import { routeOf, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
-import { cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 
 /**
  * The choreographer's prompts (one call per storyboard section). The model
@@ -12,18 +12,34 @@ import { cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visual
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.4-2026-12-06';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.5-2026-12-07';
 
 /**
  * How the stage translates film language, taught by examples: the cut-out
  * period cartoon's own (the guide acts it out), else neutral ones for a guide
- * in every scene, else neutral ones with no stand-in.
+ * in every scene, else the cut-out cartoon's own devices acted by the shot's
+ * people (the flat look without a stand-in), else neutral ones with no
+ * stand-in.
  */
 function translation(v: VisualPolicy): string {
   if (cutOutExamples(v)) return `TRANSLATE each shot into characters acting it out in a set, the way a comedic history cartoon would. A page of a 1637 text → the guide holds up a small paper and squints, a pop names it; hands passing a board → two characters at the table, one hands a small board to the other; an empty canal at night → the guide stands on the quay, shivering, "?" pops; a legend → the guide shrugs under a "${LEGEND_POP}" pop.`;
   const way = `TRANSLATE each shot into characters acting it out in a set, the way ${withArticle(v.medium)} would.`;
   if (guideInEveryScene(v)) return `${way} A page of an old text → the guide holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the guide stands in it and looks around; a legend → the guide tells it with a doubtful shrug.`;
+  if (cartoonWithoutGuide(v))
+    return `TRANSLATE each shot into characters acting it out in a set, the way a comedic cut-out cartoon would. A crowd that cannot stop dancing → three dancers mid-step, arms flung up, dazed faces, hopping on the beat; a musician → drawn sawing at his fiddle, one foot tapping; a sale going wrong → the auctioneer raises his hammer, then the same man in tears; a page of an old text → a character of the shot holds up a small paper and squints at it, a pop names it; hands passing an object → two characters, one hands it to the other; a thought or a wish → a thought bubble holding the thing; someone asleep or waiting → "z z z" pops; a price or a comparison → the two things side by side (a balance scale between them when the cast has one), a big "!!" on the heavy one; a lone object → it rests on a table or the floor of the set at its real size, or alone on an INSERT CARD with a pop naming it; an empty street at night → the street itself, the camera moving across it, "?" pops; a legend → its figures act it out under a "${LEGEND_POP}" pop.`;
   return `${way} A page of an old text → a character of the shot holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the street itself, the camera moving slowly across it; a legend → its figures act it out while the narration carries the doubt.`;
+}
+
+/**
+ * The flat look without a stand-in: every person is drawn doing what the shot
+ * says (a pose and a face per action, painted by the pose painter), and a lone
+ * object may be shown on an insert card. Empty for every other policy.
+ */
+function liveliness(v: VisualPolicy): string {
+  if (!cartoonWithoutGuide(v)) return '';
+  return `
+- EVERY PERSON ACTS: nobody stands facing the viewer in the base drawing while the narration says they dance, play, shout, sleep or weep. Give each actor a pose for what they do in this shot, with the face that goes with it (newCast.poses, e.g. pose "dancing": "mid-dance, one knee up, both arms flung in the air, a dazed open-mouthed face"; pose "weeping": "shoulders slumped, both hands over the face, big tears flying"), and change the pose when the action changes. A pose is one person: a held instrument, tool or paper is drawn into it.
+- THE INSERT CARD: a shot about ONE object and nobody (a bulb, a shoe, a coin) may be an insert card: set null, no actors, that one prop at x 0.5 with placement "rests", and a pop naming it; code draws the sunburst behind it and shows the object large. Never an empty card, never two objects on one, and never for a shot that has people.`;
 }
 
 /** Who stands on the stage: a character in every scene (the guide stands in), or only the people the shot shows. */
@@ -41,6 +57,7 @@ const presenterLine = (v: VisualPolicy): string => (v.presenter ? ` The channel'
  * calmly (its renderer draws no hops, bounces or squash).
  */
 function sceneParts(v: VisualPolicy): string {
+  if (cartoonWithoutGuide(v)) return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; the only scene without one is the insert card for a lone object), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", "!!", "z z z", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).`;
   if (flatLook(v)) return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour; a sunburst pattern only for a title beat), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out, little hops), props on keyframed paths (thrown, dropped, handed over), comic pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (punch-ins, pans, cuts back out).`;
   return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour, never a pattern), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out), props on keyframed paths (carried, set down, handed over, dropped), pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (slow pushes in, pans, cuts back out). The stage acts calmly, never like a cartoon: leave hops empty and add no slapstick; a figure changes pose, an object moves, the camera moves.`;
 }
@@ -59,7 +76,7 @@ ${sceneParts(v)}
 - Positions are fractions of the frame: x 0 (left) … 1 (right), y 0 (top) … 1 (bottom). An actor's x is where its feet stand; all actors stand on one floor line (y ${FLOOR_Y}). Camera zoom 1 (whole set) … 1.6, x/y the look offset (small, −0.2 … 0.2).
 - STAGING RULES (code enforces them): characters are ${ACTOR_HEIGHT.min}–${ACTOR_HEIGHT.max} of the frame tall and the same height (±${ACTOR_HEIGHT.spread * 100}%) unless sizeGag is true (a child${flatLook(v) ? ' or a deliberate size joke' : ''}); at most ${MAX_ACTORS} actors in a scene; space them so no two overlap by more than ${MAX_OVERLAP * 100}% (about 0.2 apart in x); sprites face right, so set flip true on an actor who must face left toward the action.
 - THIS IS ${flatLook(v) ? 'A CARTOON' : 'AN ILLUSTRATED STAGE'}, NOT A FILM. The storyboard was written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, a painting). Never try to film that: ${translation(v)}
-${onStage(v)}
+${onStage(v)}${liveliness(v)}
 - NO WORDS ON THE PICTURE${guide.pacing.onScreenText === 'words' ? ' EXCEPT SHORT POPS: pops are two to four words, never a paragraph' : guide.pacing.onScreenText === 'marks' ? ' EXCEPT "!" OR "?" POPS' : ': leave pops empty (the captions carry the narration; floating labels look cheap)'}. NO CARDS: never use shapes as panels, pages, cards, screens, lines or backgrounds${guide.pacing.onScreenText === 'words' ? '; a thought bubble no bigger than a fifth of the frame may hold a pop or a prop' : '; leave shapes empty unless a thought bubble holds a prop'}. Tell the story with what the characters DO: poses, reactions, props, entrances, camera beats.
 - PROPS OBEY GRAVITY. Every prop has a placement: "rests" (it stands on a table, counter, shelf or the floor: code puts it on the surface under its x, so give only a sensible x) or "moves" (thrown, dropped, slid, tossed: its path is yours, and where it stops inside the frame code lands it on a surface; it may also fly out of the frame). Nothing hangs in the air.
 - A HELD OBJECT IS A POSE, NEVER A PROP: ${cutOutExamples(v) ? 'a character holding a pipe, a paper, a coin purse or a slate is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-pipe": "holding a long clay pipe in one hand")' : 'a character holding a cup, a letter, a lamp or a tool is a pose of that character drawn holding it (newCast.poses, e.g. pose "holding-letter": "holding a folded letter in one hand")'}. Never put a prop next to a hand to fake holding it.

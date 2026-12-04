@@ -1,0 +1,84 @@
+import { RenderStageParams, stageIssues, type AnimationRenderReport, type StageMotion } from '@docengine/core';
+import { longestStillMs } from '@docengine/render';
+import { ensureMotion, finalizeStage, keepActorsInFrame, withSets } from './motion.ts';
+import type { PlannedScene } from './plan.ts';
+import type { SpecScene } from './spec.ts';
+import { settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
+
+/**
+ * The planned scenes as they are rendered, once the cast is known: the one
+ * way a production render and the look bench both build them, so the bench
+ * shows what a real video would.
+ *
+ * - No bare stage: a scene without a set borrows the nearest scene's, else
+ *   the set at `anchorPath` (null: none); an insert card that holds its
+ *   object stays as it is.
+ * - A scene keeps only the sprites the run has (its simple staging when its
+ *   own actors cannot be had).
+ * - The cast is graded to its set's own light; no prop floats (each rests on
+ *   a surface of its set, or lands on one, or leaves the frame); no actor is
+ *   cut off by the camera; something moves at least every `maxHold` ms.
+ *
+ * Each step must leave a valid scene; one that would not is skipped for that
+ * scene and noted (a camera key rounded 0.0001 past the set once failed a
+ * whole video).
+ */
+export interface BuiltScenes {
+  final: SpecScene[];
+  stills: AnimationRenderReport['stillCheck']['scenes'];
+  /** One row per scene (its times are the spec's: filled in by the caller once the spec is assembled). */
+  reports: AnimationRenderReport['scenes']['list'];
+  fallbacks: AnimationRenderReport['fallbacks'];
+  /** What the no-bare-stage rule changed. */
+  notes: string[];
+}
+
+export function buildScenes(a: {
+  planned: readonly PlannedScene[];
+  /** The public-dir paths the run has. */
+  has: (path: string) => boolean;
+  /** The last-resort set of a scene without one (null: none). */
+  anchorPath: string | null;
+  /** Background path → the light its sprites are graded with. */
+  ambient: ReadonlyMap<string, Ambient | null>;
+  /** Background path → where objects can rest in it (unknown: the floor). */
+  surfaces: ReadonlyMap<string, SetSurfaces | null>;
+  maxHold: number;
+  motion: StageMotion;
+}): BuiltScenes {
+  const { has, maxHold, motion } = a;
+  const stills: BuiltScenes['stills'] = [];
+  const reports: BuiltScenes['reports'] = [];
+  const fallbacks: BuiltScenes['fallbacks'] = [];
+  const dressed = withSets(a.planned, has, a.anchorPath);
+  const final: SpecScene[] = dressed.scenes.map((x) => {
+    if (x.template !== 'stage') {
+      reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
+      return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
+    }
+    const f = finalizeStage(x, has);
+    const sceneMs = x.endMs - x.startMs;
+    const guarded = <T extends { params: RenderStageParams }>(before: RenderStageParams, step: string, r: T): T => {
+      const ok = RenderStageParams.safeParse(r.params);
+      if (ok.success && !stageIssues(ok.data, sceneMs).length) return r;
+      f.notes.push(`${step} skipped: it would have made the scene invalid`);
+      return { ...r, params: before };
+    };
+    // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
+    const light = a.ambient.get(f.params.set.background ?? '') ?? null;
+    const lit = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
+    // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, a.surfaces.get(lit.params.set.background ?? '') ?? null));
+    // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
+    const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
+    const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
+    const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
+    const framed = { params: post.params, changed: pre.changed + post.changed };
+    const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+    stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
+    if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
+    reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
+    return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
+  });
+  return { final, stills, reports, fallbacks, notes: dressed.notes };
+}

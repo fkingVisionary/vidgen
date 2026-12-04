@@ -8,7 +8,6 @@ import {
   CastQaRecord,
   RenderStageParams,
   roundUsd,
-  stageIssues,
   type AnimationCheck,
   type AnimationRenderReport,
   type CastPlanReport,
@@ -20,7 +19,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
-import { longestStillMs, mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
+import { mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
@@ -49,12 +48,13 @@ import {
   type SheetItem,
 } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
-import { ANCHOR_SET_PATH, bareScenes, ensureMotion, finalizeStage, keepActorsInFrame, spritesOf, withSets } from './motion.ts';
-import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, settleProps, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { buildScenes } from './build.ts';
+import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
+import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { choreographed, planScenes, type PlannedScene } from './plan.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { NARRATION_FILE, assembleSpec, renderLookOf, type SpecScene } from './spec.ts';
+import { NARRATION_FILE, assembleSpec, renderLookOf } from './spec.ts';
 import { needOfPath, type CastNeed, type CastPlan, type ShotInput } from './types.ts';
 
 /**
@@ -538,48 +538,15 @@ class RenderRun {
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
   private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs) {
     const { ctx, cfg } = this;
-    const stills: AnimationRenderReport['stillCheck']['scenes'] = [];
-    const reports: AnimationRenderReport['scenes']['list'] = [];
-    const fallbacks: AnimationRenderReport['fallbacks'] = [];
     // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor.
     const anchorPath = this.anchors.set ? ANCHOR_SET_PATH : null;
     const has = (path: string) => available.has(path) || (anchorPath !== null && path === anchorPath);
-    const dressed = withSets(planned, has, anchorPath);
     // The channel's render style and caption preset, or no burned-in captions (the guide version the project is pinned to);
     // its motion says how the stage acts (a calm one gets slow camera moves where it holds still too long, never hops).
     const look = renderLookOf(inputs.guide.content);
     const motion = look.style.motion ?? 'cartoon';
-    const final: SpecScene[] = dressed.scenes.map((x) => {
-      if (x.template !== 'stage') {
-        reports.push({ id: x.id, shotKey: x.shotKey, template: x.template, source: x.source, startMs: 0, endMs: 0, notes: x.notes });
-        return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: x.template, params: x.params };
-      }
-      const f = finalizeStage(x, has);
-      const sceneMs = x.endMs - x.startMs;
-      // Each post-processing step must leave a valid scene; a step that would not is skipped for this scene (and
-      // noted) rather than failing the render (a camera key rounded 0.0001 past the set once failed a whole video).
-      const guarded = <T extends { params: RenderStageParams }>(before: RenderStageParams, step: string, r: T): T => {
-        const ok = RenderStageParams.safeParse(r.params);
-        if (ok.success && !stageIssues(ok.data, sceneMs).length) return r;
-        f.notes.push(`${step} skipped: it would have made the scene invalid`);
-        return { ...r, params: before };
-      };
-      // The cast graded to the set's own light (a dark or warm painted set otherwise left them looking pasted on).
-      const light = this.ambient.get(f.params.set.background ?? '') ?? null;
-      const lit = guarded(f.params, 'grading the cast to the set', { params: light ? { ...f.params, set: { ...f.params.set, ambient: light } } : f.params });
-      // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
-      const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, this.surfaces.get(lit.params.set.background ?? '') ?? null));
-      // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
-      const pre = guarded(settled.params, 'framing the actors', keepActorsInFrame(settled.params));
-      const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
-      const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
-      const framed = { params: post.params, changed: pre.changed + post.changed };
-      const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
-      stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
-      if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
-      reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
-      return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
-    });
+    // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
+    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion });
     const assembled = assembleSpec({
       scenes: final,
       shots: inputs.shots,
