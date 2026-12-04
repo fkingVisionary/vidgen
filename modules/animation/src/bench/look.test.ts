@@ -23,6 +23,28 @@ describe('the look bench cap', () => {
     expect(existsSync(outDir)).toBe(false);
   });
 
+  it('benchCap never allows a call without a price, nor one past the cap (or into what is held back)', async () => {
+    const cap = benchCap(untouchable, createProviders(ALL_MOCK), 0.1, null);
+    expect(await cap.budget('ai', null)).toBe(false);
+    expect(await cap.budget('image', Number.NaN)).toBe(false);
+    expect(await cap.budget('image', -0.01)).toBe(false);
+    expect(await cap.budget('image', 0.06)).toBe(true);
+    cap.holdBack(0.03);
+    expect(await cap.budget('ai', 0.02)).toBe(false);
+    expect(await cap.budget('ai', 0.01)).toBe(true);
+    cap.release();
+    expect(await cap.budget('ai', 0.03)).toBe(true);
+    expect(await cap.budget('ai', 0.001)).toBe(false);
+    expect(cap.spent()).toBeCloseTo(0.1, 9);
+    expect(cap.refused()).toEqual([
+      { slot: 'ai', usd: null },
+      { slot: 'image', usd: Number.NaN },
+      { slot: 'image', usd: -0.01 },
+      { slot: 'ai', usd: 0.02 },
+      { slot: 'ai', usd: 0.001 },
+    ]);
+  });
+
   it('benchCap itself refuses such a cap', () => {
     for (const max of [Number.NaN, Number.POSITIVE_INFINITY, 0, -0.5]) expect(() => benchCap(untouchable, createProviders(ALL_MOCK), max, null), String(max)).toThrow(/must be a number of dollars above 0/);
   });

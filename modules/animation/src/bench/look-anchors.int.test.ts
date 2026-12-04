@@ -5,7 +5,7 @@ import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIP
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { getEffectiveGuide } from '../channel/service.ts';
-import { SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
+import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
 
 /**
  * The Say What? bench's anchors and cap across runs, stopped after the cast
@@ -17,14 +17,14 @@ import { SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookB
 
 const db = useTestDatabase();
 
-/** A vision model that passes every picture unless told to reject (or to fail on) a prompt. */
+/** A vision model that passes every picture unless told to reject (or to fail on) a prompt; no price when `input` is null. */
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'];
   calls: { task: string; user: string }[] = [];
   rejectIf: (user: string) => boolean = () => false;
   throwIf: (user: string) => boolean = () => false;
-  constructor(input = 1e-7, output = 5e-7) {
-    this.info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: input }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: output }] };
+  constructor(input: number | null = 1e-7, output = 5e-7) {
+    this.info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: input === null ? [] : [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: input }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: output }] };
   }
   async generateText(): Promise<never> {
     throw new ProviderError('fake-vision', 'not used', false);
@@ -42,7 +42,7 @@ class ScriptedVision implements AIProvider {
   }
 }
 
-/** The MOCK image provider, recording what it paints; priced (not MOCK) when given a price, failing on a prompt when told to. */
+/** The MOCK image provider, recording what it paints; priced (not MOCK) when given a price (and reporting `actual` as its cost), failing on a prompt when told to. */
 class RecordedImages implements ImageProvider {
   private readonly inner = createProviders(ALL_MOCK).image;
   readonly info: ImageProvider['info'];
@@ -51,7 +51,10 @@ class RecordedImages implements ImageProvider {
   failIf: (prompt: string) => boolean = () => false;
   /** The provider error a failing call reports (a server stop reports "cancelled"). */
   failWith = 'scripted image failure';
-  constructor(private readonly usd: number | null = null) {
+  constructor(
+    private readonly usd: number | null = null,
+    private readonly actual: number | null = usd,
+  ) {
     this.info = usd === null ? this.inner.info : { kind: 'IMAGE' as const, name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES' as const, usdPerUnit: usd }] };
     this.defaults = usd === null ? this.inner.defaults : { model: 'fake' };
   }
@@ -66,7 +69,7 @@ class RecordedImages implements ImageProvider {
     this.painted.push({ prompt: req.prompt, references: req.referenceImages?.length ?? 0 });
     const r = await this.inner.generate(req);
     if (this.usd === null) return r;
-    return { ...r, costUsd: this.usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: this.usd } };
+    return { ...r, costUsd: this.actual ?? this.usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: this.actual ?? this.usd } };
   }
 }
 
@@ -247,5 +250,59 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     const three = await bench(providers, { runId: 'unchecked-3' });
     expect(three.anchors.character).toMatchObject({ source: 'none', status: 'NONE', assetId: null, candidate: { status: 'REJECTED' } });
     expect(await benchGuide()).toEqual({ version: 4, anchors: { character: null, set: one.anchors.set.assetId } });
+  });
+
+  it('paints nothing again while the anchors are unchanged (storage that keeps the library): the same guide, the same cast', { timeout: 120_000 }, async () => {
+    const images = new RecordedImages();
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai: new ScriptedVision(), image: images };
+    const one = await bench(providers, { runId: 'same-1' });
+    const g1 = await benchGuide();
+    const painted = images.painted.length;
+    expect(painted).toBeGreaterThan(2);
+    const two = await bench(providers, { runId: 'same-2' });
+    expect(images.painted.length).toBe(painted);
+    expect(await paintedItems('same-2')).toEqual([]);
+    expect(await benchGuide()).toEqual(g1);
+    expect(two.anchors.character).toMatchObject({ source: 'reused', assetId: one.anchors.character.assetId, costUsd: 0 });
+    expect(two.anchors.set).toMatchObject({ source: 'reused', assetId: one.anchors.set.assetId, costUsd: 0 });
+    expect(two.cast).toEqual(one.cast);
+    expect(two.spentUsd).toBe(0);
+  });
+
+  it('counts the recorded cost when it is higher than the estimate: the cap stops the run at what was really spent', { timeout: 120_000 }, async () => {
+    // Each picture is estimated at $0.001 but costs $0.004 (MOCK AI: no checks). Counting estimates, $0.02 would buy 20.
+    const images = new RecordedImages(0.001, 0.004);
+    const cap = 0.02;
+    const r = await bench({ ...createProviders(ALL_MOCK), storage: keptStorage(), image: images }, { runId: 'dearer', maxCostUsd: cap });
+    expect(images.painted).toHaveLength(5);
+    expect(r.spentUsd).toBe(0.02);
+    expect(r.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED', costUsd: 0.004 });
+    expect(r.cast.filter((c) => c.status === 'OVER_BUDGET').length).toBeGreaterThan(0);
+    const calls = await ledgerOf('dearer');
+    expect(calls.map((c) => Number(c.actualCostUsd))).toEqual([0.004, 0.004, 0.004, 0.004, 0.004]);
+    let total = 0;
+    for (const c of calls) {
+      total += Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0);
+      expect(total).toBeLessThanOrEqual(cap + 1e-9);
+    }
+  });
+
+  it('never makes an AI call that has no price: the checks are not made (DRAFT, never an anchor), and a run that would be judged is refused', { timeout: 120_000 }, async () => {
+    const ai = new ScriptedVision(null);
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: new RecordedImages() };
+    const r = await bench(providers, { runId: 'unpriced-1' });
+    expect(ai.calls).toEqual([]);
+    expect((await ledgerOf('unpriced-1')).filter((c) => c.kind === 'AI')).toEqual([]);
+    for (const role of ['character', 'set'] as const) expect(r.anchors[role]).toMatchObject({ source: 'none', assetId: null, candidate: { status: 'DRAFT', reasons: ['its vision check has no price, so it was not made'] } });
+    expect(r.cast.every((c) => c.status === 'DRAFT')).toBe(true);
+    expect(r.notes).toEqual(expect.arrayContaining([expect.stringMatching(/vision check\(s\) of the anchors and cast were not made, so the pictures they were for are DRAFT: a check has no price/)]));
+    expect(await benchGuide()).toEqual({ version: 1, anchors: { character: null, set: null } });
+
+    // A whole run (its judge unpriced too) is refused before anything is done.
+    const outDir = join(tmpdir(), `bench-anchors-unpriced-${process.pid}`);
+    const run = runLookBench({ db, providers, outDir, profile: 'say-what', runId: 'unpriced-2' });
+    await expect(run).rejects.toBeInstanceOf(LookBenchCapError);
+    await expect(run).rejects.toMatchObject({ minimumUsd: null, message: expect.stringContaining('The look judge has no price') });
+    expect(await ledgerOf('unpriced-2')).toEqual([]);
   });
 });
