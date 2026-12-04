@@ -49,6 +49,8 @@ class RecordedImages implements ImageProvider {
   readonly defaults: ImageProvider['defaults'];
   painted: { prompt: string; references: number }[] = [];
   failIf: (prompt: string) => boolean = () => false;
+  /** The provider error a failing call reports (a server stop reports "cancelled"). */
+  failWith = 'scripted image failure';
   constructor(private readonly usd: number | null = null) {
     this.info = usd === null ? this.inner.info : { kind: 'IMAGE' as const, name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES' as const, usdPerUnit: usd }] };
     this.defaults = usd === null ? this.inner.defaults : { model: 'fake' };
@@ -60,7 +62,7 @@ class RecordedImages implements ImageProvider {
     return this.inner.check();
   }
   async generate(req: ImageRequest): Promise<ImageResult> {
-    if (this.failIf(req.prompt)) throw new ProviderError('fake-images', 'scripted image failure', true);
+    if (this.failIf(req.prompt)) throw new ProviderError('fake-images', this.failWith, true);
     this.painted.push({ prompt: req.prompt, references: req.referenceImages?.length ?? 0 });
     const r = await this.inner.generate(req);
     if (this.usd === null) return r;
@@ -75,7 +77,9 @@ function keptStorage(): MockStorageProvider {
   return s;
 }
 
+/** In the character candidate's prompts only (its picture and its check), and in the set candidate's only. */
 const TOWNSMAN = 'invented townsman';
+const STREET = 'cobbled lane';
 
 /** One run up to the cast, in a temp dir: its result and the files it wrote. */
 async function bench(providers: ProviderSet, o: Partial<LookBenchOptions> = {}): Promise<LookBenchResult & { files: string[] }> {
@@ -118,5 +122,65 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     expect(painted.length).toBeGreaterThan(0);
     expect(painted.every((i) => i === 'anchor:character:anchor-townsman')).toBe(true);
     expect(two.cast.map((c) => [c.key, c.status])).toEqual(one.cast.map((c) => [c.key, 'APPROVED']));
+  });
+
+  it('keeps a good anchor when a fresh candidate is FAILED (a server stop among them), REJECTED or OVER_BUDGET: the candidate is never set', { timeout: 180_000 }, async () => {
+    const ai = new ScriptedVision();
+    const images = new RecordedImages();
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: images };
+    const one = await bench(providers, { runId: 'kept-1' });
+    expect(one.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(one.anchors.set).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    const g1 = await benchGuide();
+    expect(g1).toEqual({ version: 2, anchors: { character: one.anchors.character.assetId, set: one.anchors.set.assetId } });
+    const kept = (r: LookBenchResult, role: 'character' | 'set') => expect(r.anchors[role]).toMatchObject({ source: 'reused', status: 'APPROVED', assetId: one.anchors[role].assetId, file: `anchor-${role}.png` });
+
+    // Fresh: the figure's picture call fails as a server stop reports it ("cancelled"), the street fails its QA.
+    images.failIf = (p) => p.includes(TOWNSMAN);
+    images.failWith = 'image.generate: cancelled';
+    ai.rejectIf = (u) => u.includes(STREET);
+    const two = await bench(providers, { runId: 'kept-2', fresh: true });
+    kept(two, 'character');
+    kept(two, 'set');
+    expect(two.anchors.character.candidate).toEqual({ status: 'FAILED', file: null, reasons: ['[fake-images] image.generate: cancelled'] });
+    expect(two.anchors.set.candidate).toMatchObject({ status: 'REJECTED', file: 'anchor-set-not-used.png', reasons: expect.arrayContaining(['has people in it']) });
+    expect(two.files).toEqual(expect.arrayContaining(['anchor-character.png', 'anchor-set.png', 'anchor-set-not-used.png']));
+    expect(two.notes).toEqual(
+      expect.arrayContaining([
+        'anchor candidate character: FAILED ([fake-images] image.generate: cancelled): not used, the character anchor set before is kept',
+        expect.stringMatching(/^anchor candidate set: REJECTED by its QA \(.*has people in it.*\): not used, the set anchor set before is kept$/),
+      ]),
+    );
+    expect(await benchGuide()).toEqual(g1);
+    // The cast is drawn with the anchors it had (fresh retires it: drawn again).
+    expect(two.cast.every((c) => c.status === 'APPROVED')).toBe(true);
+
+    // Fresh, at a dollar a picture under a cap of 50 cents: neither candidate is painted, both anchors stay.
+    const dear = new RecordedImages(1);
+    const three = await bench({ ...providers, image: dear }, { runId: 'kept-3', fresh: true, maxCostUsd: 0.5 });
+    kept(three, 'character');
+    kept(three, 'set');
+    expect(three.anchors.character.candidate).toMatchObject({ status: 'OVER_BUDGET', file: null });
+    expect(three.anchors.set.candidate).toMatchObject({ status: 'OVER_BUDGET', file: null });
+    expect(dear.painted).toEqual([]);
+    expect(await benchGuide()).toEqual(g1);
+  });
+
+  it('a server stop while a fresh candidate is painted changes nothing: the run stops, the guide keeps its anchors', { timeout: 120_000 }, async () => {
+    const images = new RecordedImages();
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai: new ScriptedVision(), image: images };
+    await bench(providers, { runId: 'stop-1' });
+    const g1 = await benchGuide();
+    expect(g1.anchors.character).not.toBeNull();
+    const stop = new AbortController();
+    images.failWith = 'image.generate: cancelled';
+    images.failIf = (p) => {
+      if (!p.includes(TOWNSMAN)) return false;
+      stop.abort(new Error('the server stopped'));
+      return true;
+    };
+    await expect(bench(providers, { runId: 'stop-2', fresh: true, signal: stop.signal })).rejects.toThrow('the server stopped');
+    expect(await benchGuide()).toEqual(g1);
+    expect(await paintedItems('stop-2')).toEqual(['anchor:character:anchor-townsman']);
   });
 });

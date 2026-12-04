@@ -71,7 +71,8 @@ try {
   });
   for (const s of r.scenes) console.log(`${s.ok ? 'ok  ' : 'FAIL'} ${s.id}: ${s.score}/10 (style ${s.styleMatch}, legibility ${s.legibility}, composition ${s.composition}, brief ${s.onBrief})${s.issues.length ? ` — ${s.issues.join('; ')}` : ''}`);
   for (const [role, a] of Object.entries(r.anchors)) {
-    console.log(`anchor ${role}: ${a.source}, ${a.status}${a.file ? ` (${a.file})` : ''}${a.costUsd === null ? '' : `, ~$${a.costUsd}`}${a.reasons.length ? ` — ${a.reasons.join('; ')}` : ''}`);
+    const tried = a.candidate ? `; this run's candidate not used: ${a.candidate.status}${a.candidate.file ? ` (${a.candidate.file})` : ''}${a.candidate.reasons.length ? ` — ${a.candidate.reasons.join('; ')}` : ''}` : a.reasons.length ? ` — ${a.reasons.join('; ')}` : '';
+    console.log(`anchor ${role}: ${a.source}, ${a.status}${a.file ? ` (${a.file})` : ''}${a.costUsd === null ? '' : `, ~$${a.costUsd}`}${tried}`);
   }
   const counts = new Map<string, number>();
   for (const item of r.cast) counts.set(item.status, (counts.get(item.status) ?? 0) + 1);

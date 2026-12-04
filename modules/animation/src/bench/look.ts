@@ -112,20 +112,28 @@ export interface LookBenchOptions {
   until?: 'cast';
 }
 
-/** Where a run's style anchor came from, and what became of it. */
+/** The style anchor a run's cast was drawn with, where it came from, and what became of the candidate the run painted. */
 export interface BenchAnchor {
-  /** approved: the channel's approved file; painted: a candidate this run painted; reused: one an earlier run painted; none: no anchor. */
+  /** approved: the channel's approved file; painted: a candidate this run painted and set; reused: one an earlier run set (kept); none: no anchor. */
   source: 'approved' | 'painted' | 'reused' | 'none';
-  /** The candidate's QA (APPROVED, DRAFT: no vision check could be made, REJECTED), OVER_BUDGET or FAILED when it was not painted. */
+  /** APPROVED (an anchor checked by its vision check, or the channel's approved file), or NONE. */
   status: string;
   /** The anchor the cast was drawn with (null: none). */
   assetId: string | null;
-  /** The picture in outDir (anchor-character.png, anchor-set.png), when the run has one. */
+  /** Its picture in outDir (anchor-character.png, anchor-set.png), when the role has one. */
   file: string | null;
+  /** What this run spent on the role's candidate (every attempt, its checks included); 0 when it reused the anchor. */
   costUsd: number | null;
-  /** Why it was rejected or not painted. */
+  /** Why the role has no anchor. */
   reasons: string[];
   prompt?: string;
+  /**
+   * The candidate this run painted and did not use, and why: REJECTED by its
+   * QA, DRAFT (its vision check could not be made: never an anchor
+   * unchecked), OVER_BUDGET or FAILED (not painted). Its picture, when there
+   * is one, is anchor-<role>-not-used.png. The anchor above is the one kept.
+   */
+  candidate?: { status: string; file: string | null; reasons: string[]; prompt?: string };
 }
 
 export interface LookBenchResult {
@@ -402,17 +410,33 @@ async function approvedAnchors(db: Database, channelId: string): Promise<Record<
 }
 
 const ANCHOR_FILE: Record<AnchorRole, string> = { character: 'anchor-character.png', set: 'anchor-set.png' };
+/** A candidate this run painted but did not use (REJECTED, or DRAFT: unchecked), for review. */
+const NOT_USED_FILE: Record<AnchorRole, string> = { character: 'anchor-character-not-used.png', set: 'anchor-set-not-used.png' };
 const asPng = async (bytes: Uint8Array) => (sniffImage(bytes)?.mimeType === 'image/png' ? bytes : new Uint8Array(await sharp(bytes).png().toBuffer()));
 
+/** What an earlier run recorded on an anchor it set (its QA status, its prompt): none on an anchor the bench did not paint. */
+async function candidateOf(db: Database, assetId: string): Promise<{ status?: string; prompt?: string } | null> {
+  const meta = (await db.mediaAsset.findUnique({ where: { id: assetId }, select: { metadata: true } }))?.metadata as { candidate?: { status?: string; prompt?: string } } | null;
+  return meta?.candidate ?? null;
+}
+
 /**
- * The Say What? bench's style anchors: the candidates an earlier run set on
- * the bench channel (when their pictures can still be read and the run is
- * not fresh), else new candidates painted from the style pack alone (no
- * reference), checked by the asset QA, imported into the bench channel's
- * library and set on its guide (a new version), the cast retired to be
- * drawn again with them. A candidate the QA rejects is saved for review but
- * never anchors anything; one that cannot be painted (over the cap, a failed
- * call) leaves its role without an anchor. Nothing touches another channel.
+ * The Say What? bench's style anchors.
+ *
+ * An anchor an earlier run set is reused while its picture can be read, it
+ * passed its vision check (APPROVED), and the run is not fresh. Otherwise a
+ * new candidate is painted from the style pack alone (no reference) and
+ * checked by the asset QA; only an APPROVED one is imported into the bench
+ * channel's library and set. A candidate that is REJECTED or DRAFT (its
+ * vision check could not be made) is saved for review and never anchors
+ * anything, and one that is OVER_BUDGET or FAILED (a provider error, a
+ * server stop among them) is not painted. Either way the role keeps the
+ * anchor it had when that one is readable and checked, else it has none (an
+ * anchor that was never checked is never used). The candidates are painted
+ * and checked before the cast, so their checks come first under the cap.
+ *
+ * Only anchors that changed make a new guide version, and only then is the
+ * cast retired to be drawn again with them. Nothing touches another channel.
  */
 async function anchorCandidates(a: {
   db: Database;
@@ -426,7 +450,7 @@ async function anchorCandidates(a: {
   outDir: string;
   notes: string[];
 }): Promise<Record<AnchorRole, BenchAnchor>> {
-  const { db, providers, channelId } = a;
+  const { db, providers, channelId, cap } = a;
   const guide = await getEffectiveGuide(db, channelId);
   const current = guide.content.visualStyle.anchors;
   const loaded = await loadAnchors(db, providers.storage, current);
@@ -434,45 +458,74 @@ async function anchorCandidates(a: {
   const out = {} as Record<AnchorRole, BenchAnchor>;
   const next: Record<AnchorRole, string | null> = { character: current.character, set: current.set };
   for (const role of ['character', 'set'] as const) {
+    a.deps.signal?.throwIfAborted();
     const have = loaded[role];
-    if (have && !a.fresh) {
-      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(have.bytes));
-      const meta = (await db.mediaAsset.findUnique({ where: { id: have.assetId }, select: { metadata: true } }))?.metadata as { candidate?: { status?: string; prompt?: string } } | null;
-      out[role] = { source: 'reused', status: meta?.candidate?.status ?? 'APPROVED', assetId: have.assetId, file: ANCHOR_FILE[role], costUsd: 0, reasons: [], ...(meta?.candidate?.prompt ? { prompt: meta.candidate.prompt } : {}) };
+    const meta = have ? await candidateOf(db, have.assetId) : null;
+    // A readable anchor that passed its vision check (one the bench did not paint has no record: the channel's own).
+    const good = have && (meta?.status ?? 'APPROVED') === 'APPROVED' ? have : null;
+    const reusedAs = (costUsd: number): BenchAnchor => ({ source: 'reused', status: 'APPROVED', assetId: good!.assetId, file: ANCHOR_FILE[role], costUsd, reasons: [], ...(meta?.prompt ? { prompt: meta.prompt } : {}) });
+    if (good && !a.fresh) {
+      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(good.bytes));
+      out[role] = reusedAs(0);
       continue;
     }
     if (current[role] && !have) a.notes.push(`anchor candidate ${role}: the one set before cannot be read (${loaded.problems.find((p) => p.includes(` ${role} `)) ?? 'missing'}): painted again`);
+    else if (have && !good) a.notes.push(`anchor candidate ${role}: the one set before was never checked (${meta?.status ?? 'unknown'}): painted again, never used unchecked`);
+    const spent0 = cap.spent();
+    const refused0 = cap.refused().length;
+    const failed0 = cap.failures().length;
+    let tried: NonNullable<BenchAnchor['candidate']>;
     try {
       const c = await lib.paintAnchorCandidate(a.candidates[role], { nonce: a.nonce });
-      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(c.bytes));
-      const reasons = [...new Set(c.qa.attempts.flatMap((x) => x.reasons))];
-      if (c.status === 'REJECTED') {
-        next[role] = null;
-        out[role] = { source: 'painted', status: 'REJECTED', assetId: null, file: ANCHOR_FILE[role], costUsd: c.costUsd, reasons, prompt: c.prompt.prompt };
-        a.notes.push(`anchor candidate ${role}: rejected by its QA (${reasons.slice(0, 3).join('; ') || 'no reason given'}): the cast is drawn without a ${role} anchor`);
+      if (c.status === 'APPROVED') {
+        const asset = await importStyleAnchor(db, providers.storage, channelId, c.bytes, role);
+        // Put again (an identical picture imported earlier may be gone from MOCK storage); marked MOCK when it is a placeholder.
+        await providers.storage.put(asset.storageKey, c.bytes, { contentType: asset.mimeType });
+        const candidate = { status: c.status, run: a.nonce, prompt: c.prompt.prompt, qa: c.qa.status };
+        await db.mediaAsset.update({ where: { id: asset.id }, data: { isMock: c.mock, metadata: { ...((asset.metadata as Record<string, unknown> | null) ?? {}), candidate } as Prisma.InputJsonValue } });
+        if (c.providerCallId) await db.providerCall.updateMany({ where: { id: c.providerCallId, outputAssetId: null }, data: { outputAssetId: asset.id } });
+        await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(c.bytes));
+        next[role] = asset.id;
+        out[role] = { source: 'painted', status: 'APPROVED', assetId: asset.id, file: ANCHOR_FILE[role], costUsd: roundUsd(cap.spent() - spent0), reasons: [], prompt: c.prompt.prompt };
         continue;
       }
-      const asset = await importStyleAnchor(db, providers.storage, channelId, c.bytes, role);
-      // Put again (an identical picture imported earlier may be gone from MOCK storage); marked MOCK when it is a placeholder.
-      await providers.storage.put(asset.storageKey, c.bytes, { contentType: asset.mimeType });
-      const candidate = { status: c.status, run: a.nonce, prompt: c.prompt.prompt, qa: c.qa.status };
-      await db.mediaAsset.update({ where: { id: asset.id }, data: { isMock: c.mock, metadata: { ...((asset.metadata as Record<string, unknown> | null) ?? {}), candidate } as Prisma.InputJsonValue } });
-      if (c.providerCallId) await db.providerCall.updateMany({ where: { id: c.providerCallId, outputAssetId: null }, data: { outputAssetId: asset.id } });
-      next[role] = asset.id;
-      out[role] = { source: 'painted', status: c.status, assetId: asset.id, file: ANCHOR_FILE[role], costUsd: c.costUsd, reasons: c.status === 'APPROVED' ? [] : reasons, prompt: c.prompt.prompt };
+      // REJECTED by its QA, or DRAFT (no vision check could be made): saved for review, never an anchor.
+      await writeFile(join(a.outDir, NOT_USED_FILE[role]), await asPng(c.bytes));
+      const reasons = c.status === 'REJECTED' ? [...new Set(c.qa.attempts.flatMap((x) => x.reasons))] : [uncheckedWhy(cap, refused0, failed0)];
+      tried = { status: c.status, file: NOT_USED_FILE[role], reasons, prompt: c.prompt.prompt };
     } catch (err) {
       if (!(err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
+      tried = err instanceof CastBudgetError ? { status: 'OVER_BUDGET', file: null, reasons: ["not painted: the run's cap would be passed"] } : { status: 'FAILED', file: null, reasons: [err.message] };
+    }
+    const costUsd = roundUsd(cap.spent() - spent0);
+    const what = tried.status === 'REJECTED' ? `REJECTED by its QA (${tried.reasons.slice(0, 3).join('; ') || 'no reason given'})` : tried.status === 'DRAFT' ? `DRAFT, ${tried.reasons[0]}` : `${tried.status} (${tried.reasons[0]})`;
+    if (good) {
+      // The new candidate is not used: the anchor that was set stays, and so does everything drawn with it.
+      await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(good.bytes));
+      out[role] = { ...reusedAs(costUsd), candidate: tried };
+      a.notes.push(`anchor candidate ${role}: ${what}: not used, the ${role} anchor set before is kept`);
+    } else {
       next[role] = null;
-      const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : 'FAILED';
-      out[role] = { source: 'none', status, assetId: null, file: null, costUsd: null, reasons: [err.message] };
-      a.notes.push(err instanceof CastBudgetError ? `anchor candidate ${role}: OVER_BUDGET, not painted (the run's cap would be passed)` : `anchor candidate ${role}: ${err.message}`);
+      out[role] = { source: 'none', status: 'NONE', assetId: null, file: null, costUsd, reasons: tried.reasons, candidate: tried };
+      a.notes.push(`anchor candidate ${role}: ${what}: not used, the cast is drawn without a ${role} anchor`);
     }
   }
   // Only anchors that changed make a new guide version, and only then is the cast drawn again (with them): a
   // candidate that keeps failing leaves the guide and the cast as they were, so runs stay comparable.
+  a.deps.signal?.throwIfAborted();
   if (next.character !== current.character || next.set !== current.set) {
     await setStyleAnchors(db, channelId, next, 'bench');
     await retireCast(db, channelId);
   }
   return out;
+}
+
+/** Why a candidate's vision check was not made (it is DRAFT): the cap refused it (over the cap, or no price), or the call failed. */
+function uncheckedWhy(cap: BenchCap, refused0: number, failed0: number): string {
+  const refused = cap.refused().slice(refused0).filter((r) => r.slot === 'ai');
+  const failed = cap.failures().slice(failed0).filter((f) => f.slot === 'ai');
+  if (refused.some((r) => r.usd === null)) return 'its vision check has no price, so it was not made';
+  if (refused.length) return "its vision check was not made: the run's cap would be passed";
+  if (failed.length) return `its vision check failed (${failed.at(-1)!.message})`;
+  return 'its vision check could not be made';
 }
