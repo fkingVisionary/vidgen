@@ -141,8 +141,8 @@ describe('the EpisodeDirector on the production wiring', () => {
   });
 });
 
-describe('with EPISODES_ENABLED off (the default)', () => {
-  it('builds no Director, no episode service and no episode stage', () => {
+describe('what EPISODES_ENABLED builds', () => {
+  it('off (the default): builds no Director, no episode service and no episode stage', () => {
     const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true' });
     expect(env.EPISODES_ENABLED).toBe(false);
     const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai: new RoutingAI(new FakeStudioAI(), new FakePitchAI()), research: new CountingSearch() } });
@@ -165,11 +165,20 @@ describe('with EPISODES_ENABLED off (the default)', () => {
     for (const [EPISODES_ENABLED, WORKER_ENABLED, process, runs] of table) expect(runsEpisodeSweep({ EPISODES_ENABLED, WORKER_ENABLED }, process)).toBe(runs);
   });
 
-  it('with the flag on and a MOCK model, registers no pitch stage (a pitch needs a real writer)', () => {
+  it("with the flag on and a MOCK model, registers no pitch stage (a pitch needs a real writer): the MOCK pitch pitches nothing, and the episode is held for its owner, not left waiting", async () => {
     const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model' });
     const c = createContainer(env, pino({ level: 'silent' }), { db, providers: createProviders(ALL_MOCK) });
     open.push(c);
     expect(c.director).not.toBeNull();
     expect(c.realStages).not.toContain('EPISODE_PITCH');
+    await createChannel(db, { slug: 'say-what-mock', name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    const ep = await c.episodes!.pitch('say-what-mock', 'owner');
+    await c.director!.advance(ep.id, 'test');
+    await c.runner.drain();
+    await quiet(c);
+    expect(await db.job.findMany({ where: { projectId: ep.frameProjectId }, select: { type: true, status: true } })).toEqual([{ type: 'EPISODE_PITCH', status: 'SUCCEEDED' }]);
+    const e = await episodeOf(ep.id);
+    expect(e.status).toBe('PITCHING');
+    expect(e.holdReason).toBe("pitch: The episode's pitch job finished without pitching it (a MOCK stage, or the pitch skipped the episode)");
   });
 });

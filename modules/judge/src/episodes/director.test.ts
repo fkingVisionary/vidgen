@@ -46,11 +46,12 @@ describe('PITCHING and PITCHED', () => {
     expect([3, 4, 5, 6, 7].map(initialPitchWant)).toEqual([6, 7, 8, 8, 8]);
   });
 
-  it('waits while the pitch job runs, and once it succeeded (the job makes the episode PITCHED)', () => {
-    const job = (status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED') => ({ id: 'p1', status, mode: 'INITIAL' as const, error: null, createdAt: at('2026-12-04T11:00:00.000Z'), completedAt: null, result: null });
+  it('waits while the pitch job runs; a pitch job that succeeded on an episode still pitching pitched nothing: held (pitch, no-pitch)', () => {
+    const job = (status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED') => ({ id: 'p1', status, mode: 'INITIAL' as const, error: null, createdAt: at('2026-12-04T11:00:00.000Z'), completedAt: status === 'SUCCEEDED' ? at('2026-12-04T11:01:00.000Z') : null, result: null });
     expect(decidePitching(pitching({ pitchJobs: [job('QUEUED')] }))).toMatchObject({ kind: 'wait', why: 'the pitch job is running' });
     expect(decidePitching(pitching({ pitchJobs: [job('RUNNING')] }))).toMatchObject({ kind: 'wait' });
-    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')] }))).toMatchObject({ kind: 'wait' });
+    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')] }))).toMatchObject({ kind: 'hold', hold: { kind: 'pitch', code: 'no-pitch', key: 'pitch-empty:p1', choices: [{ action: 'CONTINUE', label: 'Pitch again' }] } });
+    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')], resumes: [resume('CONTINUE')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job pitched nothing: pitch again' });
   });
 
   it('holds a failed pitch (kind pitch, code job-failed) until the owner says go on, then pitches again', () => {

@@ -6,9 +6,10 @@ import { CONTINUE, cannotStartHold, channelRefusal, resumedSince } from './commo
  * PITCHING and PITCHED (docs/design/ANTHOLOGY_EPISODES.md §1.3, §3.1). The Director is the only one that queues an
  * episode's EPISODE_PITCH job: for an episode being pitched it ensures the INITIAL pitch (one QUEUED or RUNNING at a
  * time, whatever the frame's phase run). The job writes the theme and the stories and makes the episode PITCHED in
- * its own transaction. A pitch job that failed after its retries holds the episode (kind pitch, code job-failed); the
- * owner's "go on" pitches again. At PITCHED the owner decides Gate 1; the Director's ledger rows for the guard's drops
- * are written by its every look (ledger.ts pendingGuardRows), whatever the status.
+ * its own transaction. A pitch job that failed after its retries holds the episode (kind pitch, code job-failed), and
+ * so does one that succeeded without pitching it (code no-pitch); the owner's "go on" pitches again. At PITCHED the
+ * owner decides Gate 1; the Director's ledger rows for the guard's drops are written by its every look (ledger.ts
+ * pendingGuardRows), whatever the status.
  */
 
 /** How many stories the INITIAL pitch asks for: three more than the episode tells, 6 to 8 (the pitch's own bounds). */
@@ -21,7 +22,21 @@ export function decidePitching(snap: EpisodeSnapshot): Decision<PitchAction> {
   const initial = snap.pitchJobs.filter((j) => j.mode === 'INITIAL');
   if (initial.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) return { kind: 'wait', why: 'the pitch job is running' };
   const last = initial.at(-1);
-  if (last?.status === 'SUCCEEDED') return { kind: 'wait', why: 'the pitch job succeeded: it makes the episode PITCHED' };
+  // The job makes the episode PITCHED before it succeeds, so a pitch job that succeeded on an episode still PITCHING
+  // pitched nothing (a MOCK stage, or a pitch that skipped it): waiting would wait for ever. The escalation re-reads
+  // the status under the episode's lock, so a pitch committed since the snapshot is never taken for this.
+  if (last?.status === 'SUCCEEDED' && !resumedSince(snap, last.completedAt ?? last.createdAt)) {
+    return {
+      kind: 'hold',
+      hold: {
+        kind: 'pitch',
+        code: 'no-pitch',
+        key: `pitch-empty:${last.id}`,
+        message: "The episode's pitch job finished without pitching it (a MOCK stage, or the pitch skipped the episode)",
+        choices: [{ ...CONTINUE, label: 'Pitch again' }],
+      },
+    };
+  }
   if (last?.status === 'FAILED' && !resumedSince(snap, last.completedAt ?? last.createdAt)) {
     return {
       kind: 'hold',
@@ -36,7 +51,7 @@ export function decidePitching(snap: EpisodeSnapshot): Decision<PitchAction> {
   }
   const refused = channelRefusal(snap);
   if (refused) return { kind: 'hold', hold: cannotStartHold(refused, "the episode's pitch") };
-  return { kind: 'act', action: { kind: 'ENSURE_PITCH', want: initialPitchWant(snap.episode.storiesTarget) }, why: last ? `the last pitch job is ${last.status.toLowerCase()}: pitch again` : 'the episode is being pitched: start its pitch' };
+  return { kind: 'act', action: { kind: 'ENSURE_PITCH', want: initialPitchWant(snap.episode.storiesTarget) }, why: last ? `the last pitch job ${last.status === 'SUCCEEDED' ? 'pitched nothing' : `is ${last.status.toLowerCase()}`}: pitch again` : 'the episode is being pitched: start its pitch' };
 }
 
 export async function applyPitching(ctx: DirectorCtx, snap: EpisodeSnapshot, action: PitchAction): Promise<Applied> {
