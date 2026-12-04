@@ -1,7 +1,7 @@
 import { SAY_WHAT_PROFILE } from '@docengine/channel';
 import { ChannelProfile, RunningOrder, formatOf, type ChannelFormat } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { adjacencyPenalties, compareKeys, connectiveMidpointsSec, eraBucket, pairPenalty, proposeRunningOrder, regionBucket, validateOrderProposal, type OrderStory } from './running-order.ts';
+import { adjacencyPenalties, compareCandidateKeys, connectiveMidpointsSec, eraBucket, pairPenalty, proposeRunningOrder, regionBucket, validateOrderProposal, type OrderStory } from './running-order.ts';
 
 const FORMAT: ChannelFormat = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE), 'ANTHOLOGY');
 
@@ -170,7 +170,7 @@ describe('proposeRunningOrder: the middle', () => {
   it('breaks a full tie on the candidate keys in their natural order', () => {
     const stories = make(4, { K1: { curiosity: 9 }, K4: { commissionScore: 9 } }).map((s) => (s.candidateKey === 'K3' ? { ...s, candidateKey: 'K10' } : s));
     expect(storyKeys(proposeRunningOrder(stories, FORMAT))).toEqual(['K1', 'K2', 'K10', 'K4']);
-    expect(compareKeys('K2', 'K10')).toBeLessThan(0);
+    expect(compareCandidateKeys('K2', 'K10')).toBeLessThan(0);
   });
   it('keeps two tragedies apart', () => {
     const stories = make(5, { K1: { curiosity: 9 }, K5: { commissionScore: 9 }, K2: { commissionScore: 6 } });

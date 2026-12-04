@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EPISODE_LOOPS, RuntimeCheck, TRANSITION_MS, type EpisodeSettings, type RuntimeAction, type RuntimeCheckStage } from '@docengine/core';
-import { compareKeys, connectiveMidpointsSec } from './running-order.ts';
+import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts';
 
 /**
  * The runtime rules (docs/design/ANTHOLOGY_EPISODES.md §5.2, §5.6, §5.7): what the Director does when an episode's
@@ -85,12 +85,12 @@ export function storySec(totalDurationMs: number): number {
 
 /** The weakest story: the lowest commission score, then the longest, then the later candidate key. */
 export function weakestStory<S extends RuntimeStory>(stories: readonly S[]): S {
-  return pick(stories, (a, b) => a.commissionScore - b.commissionScore || b.sec - a.sec || compareKeys(b.key, a.key));
+  return pick(stories, (a, b) => a.commissionScore - b.commissionScore || b.sec - a.sec || compareCandidateKeys(b.key, a.key));
 }
 
 /** The longest story: the largest sec, then the lower commission score, then the later candidate key. */
 export function longestStory<S extends RuntimeStory>(stories: readonly S[]): S {
-  return pick(stories, (a, b) => b.sec - a.sec || a.commissionScore - b.commissionScore || compareKeys(b.key, a.key));
+  return pick(stories, (a, b) => b.sec - a.sec || a.commissionScore - b.commissionScore || compareCandidateKeys(b.key, a.key));
 }
 
 /**

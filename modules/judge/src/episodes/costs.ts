@@ -3,7 +3,7 @@ import type { Database, Tx } from '@docengine/database';
 import { NotFoundError } from '@docengine/pipeline';
 import { judgeTask } from '../prompts.ts';
 import { episodeBudget } from './budget.ts';
-import { compareKeys } from './running-order.ts';
+import { compareCandidateKeys } from './running-order.ts';
 
 /**
  * The episode's cost report (docs/design/ANTHOLOGY_EPISODES.md §11.4): the provider calls of its projects (the frame
@@ -240,7 +240,7 @@ function compareStages(a: string, b: string): number {
 function compareLines(a: EpisodeCostLine, b: EpisodeCostLine): number {
   if (a.scope !== b.scope) return a.scope === 'story' ? -1 : 1;
   if (a.projectId !== b.projectId) {
-    if (a.candidateKey && b.candidateKey) return compareKeys(a.candidateKey, b.candidateKey);
+    if (a.candidateKey && b.candidateKey) return compareCandidateKeys(a.candidateKey, b.candidateKey);
     if (a.candidateKey || b.candidateKey) return a.candidateKey ? -1 : 1;
     return a.label < b.label ? -1 : a.label > b.label ? 1 : a.projectId < b.projectId ? -1 : 1;
   }

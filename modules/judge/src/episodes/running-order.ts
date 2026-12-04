@@ -397,14 +397,14 @@ function compareScored(ctx: SearchContext, a: Scored, b: Scored): number {
     if (d) return d;
   }
   for (let i = 0; i < a.sequence.length; i++) {
-    const d = compareKeys(a.sequence[i]!.s.candidateKey, b.sequence[i]!.s.candidateKey);
+    const d = compareCandidateKeys(a.sequence[i]!.s.candidateKey, b.sequence[i]!.s.candidateKey);
     if (d) return d;
   }
   return 0;
 }
 
 /** Candidate keys in their natural order: K2 before K10. */
-export function compareKeys(a: string, b: string): number {
+export function compareCandidateKeys(a: string, b: string): number {
   const pa = a.match(/\d+|\D+/g) ?? [];
   const pb = b.match(/\d+|\D+/g) ?? [];
   for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
