@@ -114,7 +114,7 @@ describe("a channel's look in the storyboard (real database)", () => {
     expect((await ensureVisualPreset(db, 'illustrated-documentary')).id).toBe(family.id);
     await ensurePresets(db);
     expect(await db.visualProfileFamily.count()).toBe(6);
-    await expect(ensureVisualPreset(db, 'no-such-preset')).rejects.toThrow(/No visual preset "no-such-preset" \(the presets: cinematic-history, .*illustrated-documentary\)/);
+    await expect(ensureVisualPreset(db, 'no-such-preset')).rejects.toThrow(/No visual preset "no-such-preset" \(the presets: cinematic-history, .*illustrated-documentary, cut-out-cartoon\)/);
   });
 
   it("asked for first, it is made alone: the library's first use still makes the five, the first the library default", async () => {

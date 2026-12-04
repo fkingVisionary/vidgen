@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
-import { ALL_MOCK, createProviders, encodeWav, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, ProviderError, createProviders, encodeWav, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -10,6 +10,7 @@ import { StoryboardService, createStoryboardStage, storyboardGate } from '@docen
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { seedSayWhat } from './channel/say-what-seed.ts';
 import { seedAnimationLibrary } from './channel/seed.ts';
 import { setProjectChannel } from './channel/service.ts';
 import { importTrack } from './music/library.ts';
@@ -44,6 +45,7 @@ class FakeRenderAI extends FakeStoryboardAI {
   choreographies: string[] = [];
   animationCalls: Record<string, number> = {};
   lookCalls = 0;
+  rejectQuay = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -61,7 +63,11 @@ class FakeRenderAI extends FakeStoryboardAI {
         notes: [],
       });
     }
-    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] });
+    // Every picture passes, but (when told to) the quay: the QA sees people in it, every time.
+    if (req.task === 'animation.cast-qa') {
+      const reject = this.rejectQuay && user.includes('canal quay');
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, issues: reject ? ['two porters stand on the quay'] : [] });
+    }
     if (req.task === 'animation.cast-review') {
       const bulb = Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0);
       return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: bulb ? [{ item: bulb, issue: 'make the bulb rounder and browner' }] : [], notes: [] });
@@ -127,10 +133,31 @@ function wav(seconds: number): Uint8Array {
   return encodeWav(s, rate);
 }
 
-function setup() {
+/** The MOCK image provider with a price: as far as a render can tell, a real provider (its pictures are not MOCK placeholders). */
+function pricedImages(usd: number): { image: ImageProvider; prompts: string[]; fail: { on: RegExp | null } } {
+  const inner = createProviders(ALL_MOCK).image;
+  const prompts: string[] = [];
+  // Prompts the provider refuses (a failure a retry would not mend).
+  const fail: { on: RegExp | null } = { on: null };
+  const image: ImageProvider = {
+    info: { kind: 'IMAGE', name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES', usdPerUnit: usd }] },
+    defaults: { model: 'fake' },
+    estimateCostUsd: () => ({ usd, source: 'the test price' }),
+    check: () => inner.check(),
+    generate: async (req) => {
+      prompts.push(req.prompt);
+      if (fail.on?.test(req.prompt)) throw new ProviderError('fake-images', 'the picture service refused the request', false);
+      const r = await inner.generate(req);
+      return { ...r, costUsd: usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: usd } };
+    },
+  };
+  return { image, prompts, fail };
+}
+
+function setup(image?: ImageProvider) {
   const ai = new FakeRenderAI();
   ai.beats = twoBeats;
-  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai, ...(image ? { image } : {}) };
   const catalog = acmeCatalog();
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
@@ -159,8 +186,8 @@ type Setup = ReturnType<typeof setup>;
 
 const SIX = ['The Semper Augustus price', 'The ruin that never happened', 'Proefman in court', 'The tavern colleges', 'Striped tulips', 'The courts step back'];
 
-/** An approved two-shot storyboard of a 20-second opening audition (MOCK voice), the project in History & Economics. */
-async function approvedStoryboard(s: Setup): Promise<{ projectId: string; storyboardId: string; version: number }> {
+/** An approved two-shot storyboard of a 20-second opening audition (MOCK voice), the project in History & Economics (or, asked for, in Say What?). */
+async function approvedStoryboard(s: Setup, channel: 'history-economics' | 'say-what' = 'history-economics'): Promise<{ projectId: string; storyboardId: string; version: number }> {
   const p = await s.projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
   await db.project.update({ where: { id: p.id }, data: { status: 'RESEARCH_COMPLETE', phaseSeq: 2 } });
   await seedFakeDossier(db, p.id);
@@ -185,7 +212,12 @@ async function approvedStoryboard(s: Setup): Promise<{ projectId: string; storyb
   // The test's stand-in for a person's approval of the preview (its own rules are the storyboard engine's tests).
   await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED', decidedBy: 'editor', decidedAt: new Date() } });
   const { channelId } = await seedAnimationLibrary(db, s.providers.storage);
-  await setProjectChannel(db, p.id, channelId);
+  if (channel === 'say-what') {
+    // The same storyboard on Say What?: its places are each story's own (its anchors are style only).
+    const seeded = await seedSayWhat(db, s.providers.storage, { voice: { model: 'test-voice-model', outputFormat: 'mp3_44100_128' } });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    await setProjectChannel(db, p.id, seeded.channelId);
+  } else await setProjectChannel(db, p.id, channelId);
   return { projectId: p.id, storyboardId: board.id, version: board.version };
 }
 
@@ -282,6 +314,67 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect((await jobOf(projectId, 'ANIMATION_RENDER')).id).toBe(job.id);
     const summary = await db.projectEvent.findFirst({ where: { jobId: job.id, message: { startsWith: 'animation render summary' } } });
     expect(summary).not.toBeNull();
+  });
+  it('History & Economics: a set that fails its QA does not fail the render or get painted again; its scene stands in a nearby set, as it always did', { timeout: 300_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.rejectQuay = true;
+    // The look judge passes every scene at its first look (the re-staging round is the first test's).
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    const view = await s.animation.get(render.id);
+    const report = AnimationRenderReport.parse(view.report);
+    // The quay got its one bounded round (three pictures) and is reported missing; the video was made all the same.
+    expect(priced.prompts.filter((p) => p.includes('canal quay'))).toHaveLength(3);
+    expect(report.missingCast).toEqual([{ kind: 'set', key: 'quay-at-dusk', reason: 'failed the asset QA after its regenerations' }]);
+    expect(report.checks.find((c) => c.name === 'sets')).toMatchObject({ ok: true });
+    expect(report.scenes.list.filter((x) => x.template === 'stage').flatMap((x) => x.notes).some((n) => /^borrowed set .* \(its own could not be had\)$/.test(n))).toBe(true);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(1);
+    expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
+
+    // That a later render does not paint the quay again is the cast library's test (library.int.test.ts).
+  });
+
+  it("Say What? (never blank): a render that paints for real fails before anything is rendered when a shot's own set cannot be had, for whatever reason, naming the shot and the reason", { timeout: 300_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const run = async () => {
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      // One attempt: the failure is not retried (the same pictures would fail the same way). Nothing rendered or stored.
+      expect([done.status, done.attempts]).toEqual(['FAILED', 1]);
+      expect((await s.animation.get(render.id)).status).toBe('FAILED');
+      expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(0);
+      expect(s.ai.animationCalls['animation.look-judge'] ?? 0).toBe(0);
+      return JSON.stringify(done.error);
+    };
+    const quay = () => priced.prompts.filter((p) => p.includes('canal quay'));
+
+    // 1. The provider refuses the quay: the shot is not moved into the other shot's place.
+    priced.fail.on = /canal quay/;
+    expect(await run()).toMatch(/1 shot\(s\) cannot be shown, so nothing was rendered \(a blank card, a placeholder or another shot's place never reaches a video\): SH\d+: its set quay-at-dusk could not be had \(.*the picture service refused the request.*\), and a shot is never shown in another shot's place/);
+    expect(quay()).toHaveLength(1);
+
+    // 2. The provider answers, the QA rejects every quay: three pictures, the second and third told why, then the reasons.
+    priced.fail.on = null;
+    s.ai.rejectQuay = true;
+    expect(await run()).toMatch(/SH\d+: its set quay-at-dusk failed the asset QA after 3 attempt\(s\), each told what the one before was rejected for \(has people in it; two porters stand on the quay\)/);
+    expect(quay()).toHaveLength(4);
+    for (const p of quay().slice(2)) expect(p).toContain('The previous attempt was rejected because: has people in it; two porters stand on the quay. Avoid that this time');
+    expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
+
+    // 3. The next render gives the rejected quay one more bounded round, told the stored reasons.
+    expect(await run()).toMatch(/its set quay-at-dusk failed the asset QA after 3 attempt\(s\)/);
+    expect(quay()).toHaveLength(7);
+    expect(quay()[4]).toContain('. Fix: has people in it; two porters stand on the quay');
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {

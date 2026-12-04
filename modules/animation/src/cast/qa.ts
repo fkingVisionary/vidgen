@@ -2,7 +2,7 @@ import { CastQaVision, type CastQaKeyout, type ChannelStyleGuideContent } from '
 import type { ChatImage } from '@docengine/providers';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } from '../visual-policy.ts';
+import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } from '../visual-policy.ts';
 
 /**
  * Asset QA (Revision 2, Q3): every newly generated cast picture is checked
@@ -24,12 +24,14 @@ import { flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } fr
  * On a channel with a presenter the vision call also says whether the
  * picture could pass for the presenter (CastQaVisionWithPresenter): a
  * generated look-alike fails, since the presenter is drawn only from its own
- * master. A channel without one (History & Economics) is asked exactly what
- * it always was.
+ * master. On a channel whose anchors are style only (anchorIsStyleOnly) it
+ * also says whether a SET shows the place it was asked for and not the
+ * anchor's own place (rightPlace: a copy of the anchor's room fails). History
+ * & Economics, which has neither, is asked exactly what it always was.
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.3-2026-12-05';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.4-2026-12-07';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -92,11 +94,18 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 /** The vision verdict on a channel with a presenter: also whether the picture could pass for it. */
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
-/** A verdict as judged: resemblesPresenter only on a channel with a presenter. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean };
+/** A verdict as judged: resemblesPresenter only on a channel with a presenter, rightPlace only where the anchors are style only. */
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null };
 
-/** The schema the vision call answers in: with the look-alike check on a channel with a presenter. */
-export const qaVisionSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<QaVerdict> => (visualPolicy(guide.profile).presenter ? CastQaVisionWithPresenter : CastQaVision);
+/** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
+const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
+
+/** The schema the vision call answers in: with the look-alike check on a channel with a presenter, and the right-place check where the anchors are style only. */
+export const qaVisionSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<QaVerdict> => {
+  const v = visualPolicy(guide.profile);
+  const base = v.presenter ? CastQaVisionWithPresenter : CastQaVision;
+  return anchorIsStyleOnly(v) ? base.extend(RIGHT_PLACE) : base;
+};
 
 /** The QA's system prompt: the channel's look and visual policy (the guide version's profile) are what each check judges against. */
 export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
@@ -113,6 +122,10 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const presenterCheck = v.presenter
     ? `\n- resemblesPresenter: true when the picture shows the channel's presenter, ${presenterDescribed(v.presenter)}, or any figure or object that could pass for it (its defining traits together, a copy or a variation of it); the presenter is never generated, so true fails the picture.`
     : '';
+  // The anchors show how the channel draws, never what a picture shows: a set that repeats the anchor's place fails.
+  const placeCheck = anchorIsStyleOnly(v)
+    ? `\n- rightPlace (SETS ONLY, else null): the CANDIDATE shows the place the ITEM describes, with its own architecture, furniture and layout. The STYLE ANCHOR is a DIFFERENT place, shown only for its drawing style: a candidate that repeats the anchor's room, buildings, furniture or composition instead of the place asked for (a "chapel" that is the anchor's room with an altar in it, a "study" walled with the anchor's house fronts) is false, and so is one that is not recognisably the place described.`
+    : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -126,7 +139,7 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - periodAppropriate: ${period}
 - sameCharacter (POSES ONLY, else null): the CANDIDATE is the same person as the BASE DRAWING: same face shape, same facial hair (a beard stays a beard), same hair, same hat and costume colours. A new pose, expression or gesture is expected; a different face or a lost beard is false.
 - noText: no letters, words, numbers or signatures anywhere in the picture.
-- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.${presenterCheck}
+- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.${presenterCheck}${placeCheck}
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
@@ -160,10 +173,22 @@ export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImag
  * which left scenes empty. The key-out itself is checked by code, the style by
  * the contact-sheet review and the look judge.
  */
+/**
+ * A set whose right-place check got no answer (null, or the key missing) where
+ * the anchors are style only: the one guard against the anchor's place being
+ * copied was not made, so the set is unchecked (DRAFT), never used as passed.
+ * Only `true` passes; `false` rejects (visionPassed).
+ */
+export function placeUnanswered(v: QaVerdict, kind: QaKind, guide: Pick<ChannelStyleGuideContent, 'profile'>): boolean {
+  return kind === 'set' && anchorIsStyleOnly(visualPolicy(guide.profile)) && v.rightPlace !== true && v.rightPlace !== false;
+}
+
 export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean {
   // A generated look-alike of the channel's presenter (drawn only from its own master) fails whatever its kind.
   if (v.resemblesPresenter === true) return false;
-  if (kind === 'set') return v.singleFigure && v.noText;
+  // A set that shows the style anchor's place instead of its own is another place on screen (where the anchors are style only).
+  // No answer at all is not a pass either: placeUnanswered leaves such a set unchecked.
+  if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
   return v.singleFigure && v.noText && v.fullBody;
@@ -184,6 +209,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   const hard: (keyof CastQaVision)[] = kind === 'set' ? ['singleFigure', 'noText'] : ['singleFigure', 'noText', 'fullBody'];
   for (const [k, words] of named) if (v[k] === false && hard.includes(k)) out.push(kind === 'set' && k === 'singleFigure' ? 'has people in it' : words);
   if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
+  if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];
 }

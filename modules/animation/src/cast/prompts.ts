@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CAST_POSE_DESCRIPTIONS, CAST_POSE_KEYS, REAL_LIKENESS_RULE, type CastBasis, type CastPoseKey, type ChannelStylePack } from '@docengine/core';
-import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, anchorIsStyleOnly, flatLook, type VisualPolicy } from '../visual-policy.ts';
 
 /**
  * Cast prompts are deterministic (no model call): the channel's style pack,
@@ -78,11 +78,36 @@ export interface PromptStyle {
   pack: ChannelStylePack;
   /** A reference image of the approved style goes with the request. */
   anchored: boolean;
-  /** The channel's visual policy (absent: the cut-out cartoon of History & Economics). */
-  visual?: Pick<VisualPolicy, 'medium' | 'lighting' | 'shading'>;
+  /**
+   * The channel's visual policy (absent: the cut-out cartoon of History & Economics). With its presence and
+   * costume rule it also says whether the anchors are style only (see anchorIsStyleOnly); without them the
+   * wording is History & Economics' own, word for word.
+   */
+  visual?: Pick<VisualPolicy, 'medium' | 'lighting' | 'shading'> & Partial<Pick<VisualPolicy, 'presence' | 'periodCostume'>>;
 }
 
 const policyOf = (s: PromptStyle) => s.visual ?? DEFAULT_VISUAL_POLICY;
+
+/**
+ * The anchor is given for its style only (2026-12-07): the first live look
+ * test painted every place as the anchor's own place (the "chapel" was the
+ * anchor's street under a vault, the "study" a room walled with its house
+ * fronts). The prompt opened "in exactly the same drawing style as the
+ * reference image", never said the reference is another place, and named the
+ * place only after the style; the anchor went along whole, at the output's
+ * own shape, which an image model reads as the picture to rework. On a
+ * channel whose anchors are style only the prompt says what the reference is
+ * for, and what must not be taken from it. History & Economics (its set
+ * anchor is one of its own places, its prompts frozen) is not one.
+ */
+const styleOnly = (s: PromptStyle): boolean => s.anchored && anchorIsStyleOnly(policyOf(s));
+/** What a character's reference is for, on a channel whose anchors are style only. */
+const DIFFERENT_PERSON = 'The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours';
+/** What a set's reference is for, on a channel whose anchors are style only. */
+/** The same for a pose, whose first reference is the character itself and whose second is the style anchor. */
+const SECOND_IS_STYLE_ONLY = 'the second reference image shows ONLY the drawing style: it is another person, so copy nothing of its face, hair, hat, clothes or colours';
+const DIFFERENT_PLACE =
+  'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
 const styleOpening = (s: PromptStyle, plural = false) =>
   s.anchored ? `in exactly the same ${flatLook(policyOf(s)) ? 'cartoon ' : ''}drawing style as the reference image${plural ? 's' : ''}: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment);
@@ -150,7 +175,7 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -172,7 +197,7 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -202,7 +227,7 @@ export function propPrompt(style: ChannelStylePack | PromptStyle, description: s
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const v = policyOf(s);
   return {
-    prompt: `a single inanimate object drawn as ${flatLook(v) ? 'a simple 2D cartoon prop' : 'an illustrated prop'}${s.anchored ? ', matching the line and colours of the reference image' : ''}: ${objectStyle(s.pack.promptFragment, v)}. The object: ${withoutLighting(description)}. Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs. No people, no hands, no text, isolated, ${spriteFraming(v)}`,
+    prompt: `a single inanimate object drawn as ${flatLook(v) ? 'a simple 2D cartoon prop' : 'an illustrated prop'}${s.anchored ? (styleOnly(s) ? ', matching the line and the way of colouring of the reference image (the reference is another picture, given only for its drawing style: draw nothing that is in it)' : ', matching the line and colours of the reference image') : ''}: ${objectStyle(s.pack.promptFragment, v)}. The object: ${withoutLighting(description)}. Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs. No people, no hands, no text, isolated, ${spriteFraming(v)}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(v), ['people', 'hands'], OBJECT_AVOID),
   };
 }
@@ -220,8 +245,17 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   const look = dramatic
     ? `an illustrated environment with dramatic lighting, atmosphere, depth and perspective${v.shading === 'cel' ? ', cel-shaded' : ''}, wide shot, an empty stage for the characters`
     : `simple flat background, wide shot, flat even lighting${v.shading === 'cel' ? ', cel shading' : ''}, empty stage for cartoon characters`;
+  const place = dramatic ? clean(description) : withoutLighting(description);
+  // Style only: the place first and in full, what the reference is for, then the look in the words that describe a
+  // picture (never its figure words, which draw people into a set).
+  if (styleOnly(s)) {
+    return {
+      prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text`,
+      negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene'])]),
+    };
+  }
   return {
-    prompt: `${styleOpening(s)}, background scene: ${dramatic ? clean(description) : withoutLighting(description)}, ${look}, no characters, no people, no text`,
+    prompt: `${styleOpening(s)}, background scene: ${place}, ${look}, no characters, no people, no text`,
     negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene'])]),
   };
 }

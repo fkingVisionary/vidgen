@@ -344,6 +344,26 @@ describe('Revision 2: style anchors, asset QA, approved-only reuse', () => {
     expect(requests).toHaveLength(5);
   });
 
+  it('History & Economics: a set the QA rejected is never painted again under the same guide, by ensureSetAgain either (its scene borrows a set, as before)', async () => {
+    const { set, requests } = providers();
+    await seedAnimationLibrary(db, set.storage);
+    const ai = new ScriptedVision([{ singleFigure: false, issues: ['two porters stand on the quay'] }]);
+    const cast = await CastLibrary.forChannel({ db, providers: { ...set, ai } }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const STUDY = { key: 'study', name: 'Study', description: "a physician's study with a desk and shelves of jars" };
+    // The one bounded round every item gets: three attempts, the second and third told what the one before was rejected for.
+    const first = await cast.ensureSetAgain(STUDY);
+    expect(first.item.status).toBe('REJECTED');
+    expect(first.qa!.attempts).toHaveLength(3);
+    expect(requests).toHaveLength(3);
+    for (const r of requests.slice(1)) expect(r.prompt).toContain('The previous attempt was rejected because: has people in it; two porters stand on the quay. Avoid that this time');
+    // After that it is refused, with its reasons, and nothing more is painted or paid for: by either method, however often.
+    for (const again of [() => cast.ensureSetAgain(STUDY), () => cast.ensureSet(STUDY), () => cast.ensureSetAgain(STUDY)]) {
+      await expect(again()).rejects.toMatchObject({ name: 'CastRejectedError', reasons: ['has people in it', 'two porters stand on the quay'] });
+    }
+    expect(requests).toHaveLength(3);
+    expect(await db.castSet.findFirstOrThrow({ where: { key: 'study' } })).toMatchObject({ id: first.item.id, status: 'REJECTED' });
+  });
+
   it('reuses only APPROVED items: a retired one is regenerated in place (same row) and its poses retired', async () => {
     const { set, requests } = providers();
     await seedAnimationLibrary(db, set.storage);

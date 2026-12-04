@@ -1,7 +1,7 @@
 import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 import { castKeyOf, characterProblem, choreographed, planCharactersOf, presenterSubject, setNeedOf, wordsOver } from './plan.ts';
 import { splitGroup } from './rules.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -28,7 +28,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.2-2026-12-06';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.3-2026-12-07';
 export const ART_DIRECTION_MAX_TOKENS = 12_000;
 export const MAX_PLAN_CHARACTERS = 12;
 
@@ -108,6 +108,10 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     v.presence === 'every-scene'
       ? `THE GUIDE: cast ONE invented FICTION character (the viewer's companion, a ${v.periodCostume ? 'period ' : ''}everyman) unless the storyboard already has one: the ${flatLook(v) ? 'cartoon' : 'video'} keeps a character on screen in every scene, and in shots where the record shows nobody, the guide stands in and reacts.${presenter}`
       : `NO STAND-IN: cast only the people the shots show; a shot where the record shows nobody shows the place and its objects, never an invented companion.${presenter}`;
+  // The cut-out cartoon without a guide stages its comparisons and lone objects with devices the cast must hold.
+  const devices = cartoonWithoutGuide(v)
+    ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (it is shown large on an insert card, or resting on a table or the floor of its set), with its real sizeVsPerson.`
+    : '';
   return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -121,7 +125,7 @@ RULES
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
 - Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
-- ${sets}
+- ${sets}${devices}
 - ${presence}
 - Keep the cast small: only what the shots need.
 

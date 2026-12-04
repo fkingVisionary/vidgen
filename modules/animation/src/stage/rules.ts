@@ -18,7 +18,9 @@ import type { CastPlanCharacter, ShotInput } from './types.ts';
  *   legend gets "THE LEGEND SAYS…" and a document, an ABSENCE shot question
  *   marks), with a camera move across the set;
  * - time of day is a tint on the set, never painted (flat even light; under
- *   dramatic light the set is drawn in its own light and gets no tint).
+ *   dramatic light the set is drawn in its own light and gets no tint);
+ * - the only scene without a set is the insert card of the cut-out cartoon
+ *   without a guide: one object, large, on a sunburst.
  */
 
 export const FLOOR_Y = 0.95;
@@ -148,6 +150,36 @@ export function devicePops(device: ShotDevice, sceneMs: number): StagePop[] {
 export function droppingProp(id: string, sprite: string, sceneMs: number, x = 0.66, height = 0.4): StageProp {
   const land = Math.min(sceneMs, 700);
   return { id, sprite, height, keys: [{ atMs: 0, x, y: -0.3, rotation: -12 }, { atMs: land, x, y: 0.62, rotation: 3 }], arc: 0, landing: 'bounce', zIndex: 29 };
+}
+
+/**
+ * A lone object in a set, for the cut-out cartoon without a guide: it drops in from above the frame and comes to
+ * rest ON something (code lands it on the surface under it, else on the floor line), at the size the art director
+ * gave it against a person. Never left hanging over the place (the first live bench run pasted a clog a third of the
+ * frame tall in mid-air over a street).
+ */
+export function landingProp(id: string, sprite: string, sceneMs: number, x: number, height: number): StageProp {
+  const land = Math.min(sceneMs, 700);
+  const rest = Math.round((FLOOR_Y - height / 2) * 1000) / 1000;
+  return { id, sprite, height, keys: [{ atMs: 0, x, y: -0.3, rotation: -12 }, { atMs: land, x, y: rest, rotation: 0 }], arc: 0, landing: 'bounce', zIndex: 29, placement: 'moves' };
+}
+
+/**
+ * The insert card (the cut-out cartoon without a guide): one object shown
+ * large in the middle of a sunburst, with a pop naming it under it. It is the
+ * only stage scene without a set, and only while it holds its object: an
+ * empty sunburst read as a blank card.
+ */
+export const INSERT_CARD = { colour: '#f6c453', x: 0.5, y: 0.44, height: 0.44, nameY: 0.72 } as const;
+
+/** The object of an insert card: centred, large, still (the sunburst turns behind it). */
+export function insertProp(id: string, sprite: string, atMs = 0): StageProp {
+  return { id, sprite, height: INSERT_CARD.height, keys: [{ atMs, x: INSERT_CARD.x, y: INSERT_CARD.y, rotation: 0 }], arc: 0, zIndex: 29, placement: 'rests' };
+}
+
+/** Whether a stage scene is an insert card: no set, a sunburst, nobody on it, and an object to show. */
+export function isInsertCard(p: { set: { background?: string | undefined; pattern?: string | undefined }; actors: readonly unknown[]; props: readonly unknown[] }): boolean {
+  return !p.set.background && p.set.pattern === 'sunburst' && p.actors.length === 0 && p.props.length > 0;
 }
 
 /** A slow pan across the set at a slight zoom: the camera move of a shot without actors. */

@@ -2,6 +2,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CARTOON_STYLE_PACK,
+  CHANNEL_VISUAL_PRESETS,
+  HISTORY_ECONOMICS_PROFILE,
   NewChannelGuideContent,
   NewChannelProfile,
   PRESENTER_HEAD_EXPRESSIONS,
@@ -17,10 +20,14 @@ import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,
   SAY_WHAT_EPISODE_CAP_USD,
+  SAY_WHAT_FIRST_LOOK,
+  SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
+  SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
   SAY_WHAT_REACTION_POSE,
   SAY_WHAT_VIDEO_CAP_USD,
+  SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
   sayWhatGuide,
   sayWhatProfile,
@@ -136,15 +143,43 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(SAY_WHAT_VOICE.description).toContain(profile.voice.delivery);
   });
 
-  it('is the illustrated look with dramatic light, cel shading and the presenter only (§7)', () => {
-    expect(profile.visual).toMatchObject({ lighting: 'dramatic', shading: 'cel', presence: 'presenter-only', burnInCaptions: true });
+  it('is the cut-out cartoon look in flat even light with no shading, and the presenter only (§7, SW-021)', () => {
+    // The cartoon look's own values (the ones History & Economics reads), with the presenter only on the stage.
+    const { medium, lighting, shading } = HISTORY_ECONOMICS_PROFILE.visual;
+    expect([medium, lighting, shading]).toEqual(['cut-out cartoon', 'flat-even', 'none']);
+    expect(profile.visual).toMatchObject({ medium, lighting, shading, presence: 'presenter-only', periodCostume: true, burnInCaptions: true });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
     // The locked traits are in the presenter's look.
     for (const trait of ['yellow casing', 'white screen', 'black facial features', 'red mouth', 'antennae with round tips', 'side speaker vents', 'yellow hoodie with a red question mark', 'dark backpack', 'white gloves', 'light chunky shoes']) {
       expect(profile.identity.presenter!.look).toContain(trait);
     }
+    // The style pack is the cartoon look's wording, word for word, as the bible's section lists it.
     const look = sayWhatGuide().visualStyle;
-    for (const words of ['bold controlled black outlines', 'rich cel shading', 'dramatic lighting and perspective', 'depth and atmosphere', 'cinematic colour']) expect(look.promptFragment).toContain(words);
+    expect(look.promptFragment).toBe(CARTOON_STYLE_PACK.promptFragment);
+    const bible = section('## 7. Visual style profile').replace(/\s+/g, ' ').toLowerCase();
+    for (const words of ['simple 2D cartoon', 'giant round heads', 'stick-thin arms and legs', 'dot eyes', 'flat colours', 'no shading', 'wobbly black outline']) {
+      expect(look.promptFragment).toContain(words);
+      expect(bible).toContain(words.toLowerCase());
+    }
+    // Its banned looks: the cartoon look's and the channel's own; flat vector art is no longer banned (it is the look).
+    expect(look.bannedLooks).toEqual([...CARTOON_STYLE_PACK.bannedLooks, 'photorealistic background', 'photograph', 'cartoon character pasted on a photo']);
+    expect(look.bannedLooks.join(' ')).not.toMatch(/vector|clip ?art/i);
+    expect(bible).not.toMatch(/not flat vector/);
+    // The template names no anchors: the seed sets the cartoon look's approved drawings once they are stored.
+    expect(look.anchors).toEqual({ character: null, set: null });
+    // Short words are drawn on the picture (pops, banners), as in the look's reference film.
+    expect(sayWhatGuide().pacing).toEqual(SAY_WHAT_PACING);
+    expect(SAY_WHAT_PACING.onScreenText).toBe('words');
+    expect(bible).toContain('pops');
+    // The storyboard preset the look resolves to exists, and is not the first look's.
+    expect(CHANNEL_VISUAL_PRESETS.map((p) => p.key)).toContain(SAY_WHAT_VISUAL_PRESET);
+    expect(SAY_WHAT_VISUAL_PRESET).not.toBe(SAY_WHAT_FIRST_LOOK.visualPreset);
+    // The owner's decision is on record in the bible, with its date.
+    expect(SAY_WHAT_LOOK_DECISION).toEqual({ decision: 'SW-021', date: '2026-12-04' });
+    expect(bible).toContain(`the owner decided the look on ${SAY_WHAT_LOOK_DECISION.date} (decisions ${SAY_WHAT_LOOK_DECISION.decision.toLowerCase()})`);
+    // The first look is what the canonical look no longer is.
+    expect(profile.visual).not.toMatchObject(SAY_WHAT_FIRST_LOOK.visual);
+    expect(look.promptFragment).not.toBe(SAY_WHAT_FIRST_LOOK.stylePack.promptFragment);
   });
 
   it('has the brand tokens and the fonts of §7, each font a stored brand asset of role font', () => {

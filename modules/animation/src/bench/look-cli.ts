@@ -2,12 +2,12 @@
  * `pnpm --filter @docengine/animation bench:look`: the look benchmark
  * (src/bench/look.ts) against the database in DATABASE_URL. MOCK providers
  * unless run with BENCH_REAL=1, which uses the configured providers (paid:
- * cast images, the vision checks and the look judge, capped at
- * BENCH_MAX_COST_USD, default $1). Never run in tests or CI.
+ * cast images, the vision checks, the sets' surfaces and the look judge,
+ * capped at BENCH_MAX_COST_USD, default $1). Never run in tests or CI.
  *
  * BENCH_PROFILE picks whose look (history-economics, the default, or
- * say-what); BENCH_FRESH=1 retires the bench channel's cast first (and, for
- * say-what, paints new anchor candidates). In production the bench runs
+ * say-what); BENCH_FRESH=1 retires the bench channel's cast first, so it is
+ * drawn again. In production the bench runs
  * inside the API instead: POST /api/animation/look-bench (routes/bench.ts).
  *
  *   BENCH_REAL=1 BENCH_OUT=/tmp/look pnpm --filter @docengine/animation bench:look

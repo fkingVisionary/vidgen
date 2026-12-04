@@ -254,16 +254,21 @@ export async function setGuideContent(db: Db, channelRef: string, content: Chann
  * passes along and the vision checks compare against. A new guide version;
  * an anchor omitted is kept, null clears it.
  */
-export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyleAnchorsInput, actor: string): Promise<EffectiveGuide> {
-  const v = SetStyleAnchorsInput.parse(input);
-  const channel = await findChannel(db, channelRef);
-  for (const id of [v.character, v.set]) {
+/** The style anchors a guide names: PNG or JPEG image assets of this channel's library. */
+async function checkStyleAnchors(db: Db, channel: Pick<Channel, 'id' | 'slug'>, anchors: { character?: string | null | undefined; set?: string | null | undefined }): Promise<void> {
+  for (const id of [anchors.character, anchors.set]) {
     if (!id) continue;
     const asset = await db.mediaAsset.findUnique({ where: { id }, select: { kind: true, channelId: true, mimeType: true } });
     if (!asset) throw new NotFoundError('Media asset', id);
     if (asset.kind !== 'IMAGE' || !['image/png', 'image/jpeg'].includes(asset.mimeType)) throw new ConflictError(`Asset ${id} is not a PNG or JPEG image`);
     if (asset.channelId !== channel.id) throw new ConflictError(`Asset ${id} is not in the ${channel.slug} library`);
   }
+}
+
+export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyleAnchorsInput, actor: string): Promise<EffectiveGuide> {
+  const v = SetStyleAnchorsInput.parse(input);
+  const channel = await findChannel(db, channelRef);
+  await checkStyleAnchors(db, channel, v);
   return inTx(db, (tx) =>
     nextVersion(
       tx,
@@ -275,6 +280,30 @@ export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyl
       actor,
     ),
   );
+}
+
+/**
+ * The channel's next guide version from a change to its newest one, decided
+ * under the channel's lock (null: nothing to change, and no version is
+ * made). For a seed's own one-time change to a channel it seeded (Say What?'s
+ * look, SW-021): the new content is parsed, and the visual profile family and
+ * the style anchors it names are checked as their own setters check them. The
+ * earlier versions are never touched. Not exported from the package.
+ */
+export async function reviseGuide(db: Db, channelRef: string, change: (content: ChannelStyleGuideContent, version: number) => { content: ChannelStyleGuideContent; note: string } | null, actor: string): Promise<EffectiveGuide | null> {
+  const channel = await findChannel(db, channelRef);
+  return inTx(db, async (tx) => {
+    await lockChannel(tx, channel.id);
+    const current = await tx.channelStyleGuide.findFirst({ where: { channelId: channel.id }, orderBy: { version: 'desc' } });
+    if (!current) throw new ConflictError(`Channel ${channel.slug} has no style guide`);
+    const next = change(guideContent(current), current.version);
+    if (!next) return null;
+    const content = ChannelStyleGuideContent.parse(next.content);
+    await checkVisualFamily(tx, content.profile.visual.visualProfileFamilyId);
+    await checkStyleAnchors(tx, channel, content.visualStyle.anchors);
+    const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, current.version + 1, content, { note: next.note, basedOnId: current.id, createdBy: actor }) });
+    return effective(channel, row);
+  });
 }
 
 /** Sets how the channel's videos are written (a new guide version; nothing when it is already that style). Videos already scripted keep their script. */

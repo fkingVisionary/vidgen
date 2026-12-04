@@ -1,11 +1,9 @@
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HISTORY_ECONOMICS_CHANNEL, HISTORY_ECONOMICS_QUALITY_RULES, historyEconomicsGuide } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import type { StorageProvider } from '@docengine/providers';
 import { importStyleAnchor } from '../cast/anchors.ts';
+import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
 import { createChannel, ensureGuideRules, findChannel, getEffectiveGuide, setStyleAnchors } from './service.ts';
 
 /**
@@ -23,20 +21,8 @@ import { createChannel, ensureGuideRules, findChannel, getEffectiveGuide, setSty
  * it has none; the quality rules are added when missing. Each is a new guide
  * version only when something changes.
  */
-const ANCHOR_DIR = 'modules/animation/assets/history-economics';
-/**
- * Where an anchor file is: beside this source file (development, tests), else under the working directory (the
- * bundled API runs from /app in the image, which copies modules/animation/assets).
- */
-function anchorFile(name: string): string {
-  const candidates = [fileURLToPath(new URL(`../../assets/history-economics/${name}`, import.meta.url)), join(process.cwd(), ANCHOR_DIR, name), join(process.cwd(), '../..', ANCHOR_DIR, name)];
-  return candidates.find((c) => existsSync(c)) ?? candidates[0]!;
-}
-
-export const HISTORY_ECONOMICS_ANCHOR_FILES = {
-  character: anchorFile('character-anchor.png'),
-  set: anchorFile('set-anchor.png'),
-} as const;
+/** The approved prototype's anchors (the cartoon look's: Say What? adopts the same files, SW-021). */
+export const HISTORY_ECONOMICS_ANCHOR_FILES = CARTOON_ANCHOR_FILES;
 
 /**
  * `archived` (only when true): the channel exists and a person archived it, so the seed left it completely alone: no
@@ -71,4 +57,5 @@ export async function seedAnimationLibrary(db: Database, storage?: StorageProvid
 }
 
 // Say What? (Stage 3): seeded after History & Economics by the same deploy step.
-export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeedResult, type SeedSayWhatOptions } from './say-what-seed.ts';
+export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatLookChange, type SayWhatSeedResult, type SeedSayWhatOptions } from './say-what-seed.ts';
+export { CARTOON_ANCHOR_FILES } from './anchor-files.ts';

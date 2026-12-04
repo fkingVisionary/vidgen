@@ -21,10 +21,10 @@ import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
-import { loadAnchors, setAnchor, spriteAnchor, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
+import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
-import { PRESENTER_NEVER_PAINTED, isPresenter, visualPolicy } from '../visual-policy.ts';
+import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
 export const promptStyleOf = (guide: Pick<EffectiveGuide, 'content'>, anchored: boolean): PromptStyle => ({ pack: guide.content.visualStyle, anchored, visual: visualPolicy(guide.content.profile) });
@@ -122,10 +122,19 @@ export interface AnchorCandidate {
 
 /** The item failed its QA under the current guide: staging avoids it (it is not painted again until the guide changes). */
 export class CastRejectedError extends Error {
+  /** Why the QA rejected it (every attempt's reasons, once each). */
+  readonly reasons: readonly string[];
   constructor(what: string, reasons: string[]) {
     super(`${what} failed its asset QA${reasons.length ? `: ${reasons.slice(0, 3).join('; ')}` : ''}`);
     this.name = 'CastRejectedError';
+    this.reasons = [...reasons];
   }
+}
+
+/** Why the asset QA rejected an item, from its stored record (every attempt's reasons, once each). */
+export function rejectionReasons(qa: unknown): string[] {
+  const attempts = (qa as CastQaRecord | null)?.attempts;
+  return Array.isArray(attempts) ? [...new Set(attempts.flatMap((a) => a.reasons ?? []))] : [];
 }
 
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
@@ -361,7 +370,10 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) });
+    // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
+    // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
+    const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);
@@ -449,8 +461,38 @@ export class CastLibrary {
       await db.castSet.update({ where: { id: existing.id }, data: { qa: json(qa), status: 'DRAFT' } });
     };
     const p = setPrompt(promptStyleOf(guide, !!anchor), spec.description);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts, draftOnBudget: true, onPainted: counted });
+    // As ensureSetAs: where the anchors are style only, the reference is the anchor's style swatch.
+    const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts, draftOnBudget: true, onPainted: counted });
     return this.saveSet(spec, guide, p, done, existing);
+  }
+
+  /**
+   * A set for a shot that cannot be shown without it (never blank), where the
+   * channel's anchors are style only; on any other channel this is ensureSet. As
+   * ensureSet, but a set an earlier run left REJECTED under this same guide
+   * version gets one more bounded round (1 + CAST_QA_MAX_REGENERATIONS
+   * attempts, under the same ceiling), told what it was rejected for. Within a
+   * round every attempt is already told why the one before it failed. A set
+   * that is still REJECTED comes back REJECTED with its QA record: the caller
+   * fails the shot with those reasons, it never shows another place or a
+   * blank card. A rejection made under a newer guide version is never painted
+   * over (CastRejectedError, as ensureSet).
+   */
+  async ensureSetAgain(input: CastSetSpec): Promise<Ensured<CastSet>> {
+    try {
+      return await this.ensureSet(input);
+    } catch (err) {
+      if (!(err instanceof CastRejectedError)) throw err;
+      // Only where the anchors are style only (the channel's places change with each story, so a shot cannot stand in
+      // another shot's place). Elsewhere a rejected set is never painted again under the same guide: its scene borrows.
+      if (!anchorIsStyleOnly(visualPolicy((await this.guide()).content.profile))) throw err;
+      const spec = CastSetSpec.parse(input);
+      const row = await this.deps.db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } } });
+      if (!row || row.status !== 'REJECTED' || row.styleGuideId !== (await this.guide()).guideId) throw err;
+      const reasons = rejectionReasons(row.qa);
+      return this.ensureSet(input, { force: true, notes: (reasons.length ? reasons : ['the last picture failed its check: draw exactly what the description says']).slice(0, 6) });
+    }
   }
 
   /** A character with its poses, by key. */
@@ -510,8 +552,7 @@ export class CastLibrary {
       const madeWith = row.styleGuideId ?? guideOf;
       const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
       if (made && made.version >= guide.version) {
-        const reasons = ((row.qa as CastQaRecord | null)?.attempts ?? []).flatMap((a) => a.reasons);
-        throw new CastRejectedError(what, [...new Set(reasons)]);
+        throw new CastRejectedError(what, rejectionReasons(row.qa));
       }
     }
     return true;
@@ -582,6 +623,8 @@ export class CastLibrary {
         else {
           vision = v;
           if (!visionPassed(v, a.kind)) reasons.push(...visionReasons(v, a.kind));
+          // A set the QA did not say shows its own place (where the anchors are style only) was not checked for it.
+          else if (placeUnanswered(v, a.kind, (await this.guide()).content)) unchecked = true;
         }
       }
       const passed = reasons.length === 0;

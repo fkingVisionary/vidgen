@@ -322,6 +322,31 @@ export const CHANNEL_VISUAL_PRESETS: readonly VisualProfilePreset[] = deepFreeze
         'Fully illustrated: places, people and objects drawn in one consistent graphic-novel language, with bold controlled outlines, rich cel shading, dramatic light and perspective, depth, atmosphere and cinematic colour. People are drawn too: anonymous and period figures in the same language, and a real person as a drawn figure that does not identify them or a silhouette, never a generated likeness. Never archival material, never flat vector clip art, never a photoreal picture, never a drawn figure pasted on a photograph.',
     },
   },
+  {
+    key: 'cut-out-cartoon',
+    name: 'Cut-out Cartoon',
+    description: 'A jovial cut-out cartoon explainer: round-headed figures acting on a flat-coloured stage, with pops, thought bubbles, maps, scales, banners and insert cards; never archival material.',
+    config: {
+      realism: 'ILLUSTRATED',
+      cameraLanguage: { style: 'MINIMAL', note: 'A flat stage seen straight on: wide and medium frames, quick punch-ins on a beat, pans across a place; never film angles, macro or depth of field.' },
+      lenses: ['flat wide stage', 'medium two-shot', 'insert card'],
+      colour: { treatment: 'Flat, warm, saturated colour with a black outline; no shading, no gradients', palette: ['warm cream', 'brick red', 'leaf green', 'sky blue'] },
+      lighting: 'Flat even light on every figure and object; time of day is a colour wash over the stage, never painted shadows.',
+      filmGrain: 'NONE',
+      aspectRatio: '16:9',
+      resolution: '1080p',
+      motionIntensity: 'HIGH',
+      density: 'BALANCED',
+      archival: 'NEVER',
+      graphics: 'RICH',
+      generation: { maxGeneratedVideoShare: 0, preferStillMotion: true, rerolls: {} },
+      approach: 'A',
+      providerPreferences: {},
+      costCeilingUsd: NO_CEILING,
+      notes:
+        'A cut-out cartoon: giant round heads, stick-thin limbs, dot eyes, flat colours, no shading, a wobbly black outline. Every shot is a scene the stage can act: the people of the story in the costume of its time and place, doing one clear thing with an expression (a pose), in a simple set; an object on a table or on an insert card; a comparison on a scale; a place on a labelled map; a legend under a banner; a record as a stamped paper. People are drawn too: anonymous and period figures, and a real person as a generic figure with a name label, never a generated likeness. Never archival material, never a photoreal or painted picture, never a drawn figure pasted on a photograph.',
+    },
+  },
 ]);
 
 /** A preset by its key: one of the five, or one a channel asks for (undefined: no such preset). */

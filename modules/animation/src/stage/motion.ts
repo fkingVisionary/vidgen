@@ -1,7 +1,7 @@
 import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageCameraEase, type StageCameraKey, type StageMotion } from '@docengine/core';
 import { cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
-import { halfWidth } from './rules.ts';
+import { halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath } from './types.ts';
 
 /**
@@ -117,7 +117,8 @@ export const ANCHOR_SET_PATH = 'cast/anchor/set.png';
  * No bare stage (the grey and tan scenes of the first quality render): every
  * stage scene stands in a set. A scene whose set could not be had, or that has
  * none (a sunburst included: mid-story it read as a blank card), borrows the set of the nearest scene that
- * has one (the place it most likely shares), else the channel's set anchor.
+ * has one (the place it most likely shares), else the channel's set anchor. The one scene left without a set is
+ * the insert card that holds its object (one prop, large, on a sunburst).
  * Its simple staging gets the same. Returns the scenes and a note per change.
  */
 export function withSets(scenes: readonly PlannedScene[], has: (path: string) => boolean, anchorPath: string | null): { scenes: PlannedScene[]; notes: string[] } {
@@ -130,8 +131,9 @@ export function withSets(scenes: readonly PlannedScene[], has: (path: string) =>
   };
   const bare = (p: unknown): boolean => {
     const parsed = RenderStageParams.safeParse(p);
-    // A sunburst is a title-card look: in the middle of the story it read as a blank white card. Stage scenes always stand in a set.
-    return parsed.success && !bgOf(p);
+    // A sunburst is a title-card look: in the middle of the story it read as a blank white card. Stage scenes always stand in a set,
+    // but for the insert card, and only while its object can be shown (an empty sunburst is the blank card again).
+    return parsed.success && !bgOf(p) && !(isInsertCard(parsed.data) && parsed.data.props.every((x) => has(x.sprite)));
   };
   const own = scenes.map((x) => (x.template === 'stage' ? bgOf(x.params) : null));
   const nearest = (i: number): string | null => {
@@ -162,13 +164,13 @@ export function withSets(scenes: readonly PlannedScene[], has: (path: string) =>
   return { scenes: out, notes };
 }
 
-/** The stage scenes that still have no set (the "sets" check). */
+/** The stage scenes that still have no set (the "sets" check); an insert card that holds its object is not one. */
 export function bareScenes(scenes: readonly { id: string; template: string; params: unknown }[]): string[] {
   return scenes
     .filter((x) => x.template === 'stage')
     .filter((x) => {
       const p = RenderStageParams.safeParse(x.params);
-      return p.success && !p.data.set.background;
+      return p.success && !p.data.set.background && !isInsertCard(p.data);
     })
     .map((x) => x.id);
 }

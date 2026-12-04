@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { seedAnimationLibrary, seedSayWhat, type SayWhatSeedResult } from '@docengine/animation/seed';
+import { SAY_WHAT_VISUAL_PRESET, seedAnimationLibrary, seedSayWhat, type SayWhatSeedResult } from '@docengine/animation/seed';
 import { pinProjectGuide } from '@docengine/channel';
 import { createDatabase } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
@@ -101,12 +101,19 @@ function logSayWhat(r: SayWhatSeedResult): void {
   if (r.skipped && r.archived) return console.log('Channel "Say What?" is archived: left as it is (nothing registered, no new guide version)');
   if (r.skipped) return sayWhatSkipped(r.reason);
   if (r.created) {
-    console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the illustrated-documentary visual profile (${r.visualProfileFamilyId})`);
+    console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the cut-out cartoon (the ${SAY_WHAT_VISUAL_PRESET} visual profile, ${r.visualProfileFamilyId})`);
   } else {
-    console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); its guide versions are left unchanged`);
+    console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); its guide versions are left unchanged${r.look ? ', and one is added for its look' : ''}`);
     if (r.registered) console.log(`Registered ${r.registered} missing Say What? brand file(s) (${r.uploaded} uploaded)`);
     if (r.voiceFamilyCreated) console.log(`Made the Say What? voice family and bound it to the channel (${r.voiceFamilyId})`);
     if (r.presenterImported) console.log('Imported the Say What? presenter from its vector master into the cast library');
+  }
+  if (r.look) {
+    console.log(
+      r.look.lookChanged
+        ? `Gave "Say What?" the cut-out cartoon look as guide v${r.look.version} (the owner's decision SW-021): the cartoon style pack, flat even light, no shading, short words on the picture, the ${SAY_WHAT_VISUAL_PRESET} visual profile, and the look's approved style anchors (character ${r.look.anchors.character}, set ${r.look.anchors.set}). Its earlier versions are unchanged: a project pinned to one keeps the first look until it adopts the newest guide`
+        : `Set the cartoon look's approved style anchors on "Say What?" as guide v${r.look.version} (character ${r.look.anchors.character}, set ${r.look.anchors.set})`,
+    );
   }
   for (const note of r.notes) console.log(`  Say What?: ${note}`);
 }

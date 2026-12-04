@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
-import { cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
+import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
 
 /**
  * The look judge (Revision 2, Q5): after the silent render, two frames per
@@ -18,7 +18,7 @@ import { cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, 
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.3-2026-12-07';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.4-2026-12-07';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;
@@ -113,7 +113,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   const cartoon = flat ? 'CARTOON' : 'ILLUSTRATED SCENE';
   const translates = guideInEveryScene(v)
     ? 'the guide character standing in an "empty" or "no people" shot, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to remove the guide, to film a page, hands or a texture, or to show a sourced painting.'
-    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
+    : `an "empty" or "no people" shot shown as the place itself with the camera moving across it, a wide instead of a macro, ${cartoonWithoutGuide(v) ? 'one object shown large on a sunburst insert card with its name instead of a close-up (the card is this channel\'s device: never a missing set, and its object is not floating), ' : ''}a small prop held up instead of a page, two characters at a table instead of hands. Never ask to add a stand-in character${v.presenter ? ' or the presenter' : ''} to a scene, to film a page, hands or a texture, or to show a sourced painting.`;
   const sets = flat
     ? 'The SETS are the approved set style (a detailed, warm, outlined cartoon background like the tavern): do not mark a set down as "painterly"; judge the CHARACTERS against the anchor.'
     : dramaticLight(v)
