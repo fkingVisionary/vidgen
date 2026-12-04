@@ -13,7 +13,7 @@ import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, ty
  *
  * This file holds what the planner (which places the windows, keeps the
  * corner clear and picks the reactions) and the renderer (which draws him)
- * agree on: the spec's narrator, the corner's geometry, the time line's
+ * agree on: the spec's narrator, the corner's geometry, the timeline's
  * tally, and every rule of the narrator as one named constant. The four
  * numbers the owner may change (target and floor coverage, height, longest
  * time away) are the channel profile's (ChannelNarrator), never constants.
