@@ -128,7 +128,7 @@ export function SystemPage() {
               {slots.map((s) => (
                 <li key={s.kind} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm" data-slot={s.kind} data-mock={s.mock}>
                   <span className="min-w-0">
-                    <span className="block font-medium text-stone-900">{s.kind.charAt(0) + s.kind.slice(1).toLowerCase()}</span>
+                    <span className="block font-medium text-stone-900">{s.kind.length <= 2 ? s.kind : s.kind.charAt(0) + s.kind.slice(1).toLowerCase()}</span>
                     <span className="block text-xs break-words text-stone-500">{s.name}</span>
                   </span>
                   {s.mock ? (

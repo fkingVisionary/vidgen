@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
-import { actionLink, clockOffset, pollInterval, isFailure, isRunning, leftWords, nestedCount, phaseIndex, shownState, sinceWords, spendLine, stepHref, untilWords } from '../making-plan.ts';
+import { actionLink, cardAction, clockOffset, pollInterval, isFailure, isRunning, leftWords, nestedCount, phaseIndex, shownState, sinceWords, spendLine, stepHref, untilWords } from '../making-plan.ts';
 
 /**
  * The progress model on screen: the card of the Making board and the step strip of the project page. Every word about
@@ -159,8 +159,8 @@ export function SpendText({ cost, className = '' }: { cost: ProductionProgress['
 const buttonClass = 'relative z-10 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-4 text-sm font-medium text-white hover:bg-stone-700';
 
 /** The one action: a link to the page (and anchor) where it is decided. Never a call. */
-export function ActionButton({ p }: { p: ProductionProgress }) {
-  const a = actionLink(p);
+export function ActionButton({ p, onCard = false }: { p: ProductionProgress; onCard?: boolean }) {
+  const a = onCard ? cardAction(p) : actionLink(p);
   if (!a) return null;
   return (
     <Link to={a.to} className={buttonClass} data-action={p.waitingOn.action?.key}>
@@ -208,9 +208,9 @@ export function ProductionCard({ p, now }: { p: ProductionProgress; now: number 
       {running && <p className="text-xs break-words text-stone-600">{running}</p>}
       {p.waitingOn.detail && isFailure(p) && <p className="line-clamp-2 text-xs break-words text-red-800">{p.waitingOn.detail}</p>}
       <SpendText cost={p.cost} />
-      {p.waitingOn.action && (
+      {cardAction(p) && (
         <div className="pt-1">
-          <ActionButton p={p} />
+          <ActionButton p={p} onCard />
         </div>
       )}
       {p.children && p.children.length > 0 && <NestedProductions items={p.children} now={now} />}

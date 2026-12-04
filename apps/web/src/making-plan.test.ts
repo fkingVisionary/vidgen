@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activeTab,
   actionLink,
+  cardAction,
   boardRank,
   channelChips,
   clockOffset,
@@ -276,5 +277,13 @@ describe('the card\'s one button', () => {
     expect(actionLink(card('a', { action: { key: 'NUDGE', label: 'Nudge', href: '/projects/a', post: '/api/projects/x/autopilot/run' } }))).toEqual({ label: 'Nudge', to: '/projects/a#judge' });
     expect(actionLink(card('a', { action: { key: 'WATCH_VIDEO', label: 'Watch the video', href: '/inbox', post: null } }))).toEqual({ label: 'Watch the video', to: '/' });
     expect(actionLink(card('a', { action: { key: 'REVIEW_SCRIPT', label: 'Review the script', href: '/projects/a/script', post: null } }))).toEqual({ label: 'Review the script', to: '/projects/a/script' });
+  });
+  it('leaves the button off a card when it would only open the card\'s own page', () => {
+    const watch = card('a', { who: 'WORKER', code: 'RUNNING', action: { key: 'WATCH', label: 'Watch', href: '/projects/a', post: null } });
+    expect(actionLink(watch)).toEqual({ label: 'Watch', to: '/projects/a' });
+    expect(cardAction(watch)).toBeNull();
+    expect(cardAction(card('a', { action: { key: 'START', label: 'Start', href: '/projects/a', post: null } }))).toEqual({ label: 'Start', to: '/projects/a' });
+    expect(cardAction(card('a', { who: 'NOBODY', code: 'PUBLISHED', action: { key: 'OPEN', label: 'Open', href: '/projects/a', post: null } }))).toBeNull();
+    expect(cardAction(card('a', { action: { key: 'NUDGE', label: 'Nudge', href: '/projects/a', post: '/api/x' } }))).toEqual({ label: 'Nudge', to: '/projects/a#judge' });
   });
 });

@@ -365,6 +365,16 @@ export function actionLink(p: Pick<ProductionProgress, 'waitingOn'>): { label: s
   return { label: a.label, to };
 }
 
+/**
+ * The button a card shows: the action's link, unless it is Watch or Open on the production's own page, which a tap on
+ * the card already does. A decision or a start ("Start" on a film nobody started) keeps its button.
+ */
+export function cardAction(p: Pick<ProductionProgress, 'waitingOn' | 'href'>): { label: string; to: string } | null {
+  const a = actionLink(p);
+  const passive = p.waitingOn.action?.key === 'WATCH' || p.waitingOn.action?.key === 'OPEN';
+  return a && !(passive && a.to === p.href) ? a : null;
+}
+
 /** An episode's nested count ("2 of 3 stories"), read from the step that carries one. Films have none. */
 export function nestedCount(p: Pick<ProductionProgress, 'steps' | 'step'>): { done: number; total: number; unit: string } | null {
   const current = p.steps.find((s) => s.step === p.step && s.count);
