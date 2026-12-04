@@ -9,14 +9,14 @@ import { renderVideo } from '@docengine/render';
 import sharp from 'sharp';
 import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, rejectionReasons, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, SEEN_ON_SCREEN, qaCallTokens, qaUsd, rejectionReasons, type AnchorCandidateSpec, type CastLibraryDeps, type Ensured } from '../cast/service.ts';
 import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { buildScenes } from '../stage/build.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
-import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, gradedLight, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
+import { LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, judgesCast, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookCastDefect, type LookScene } from '../stage/look.ts';
 import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
@@ -215,6 +215,8 @@ export interface LookBenchResult {
   timings: Record<string, number>;
   /** What each shot was staged as (absent when the run stopped after the cast); also written to staging.json. */
   staging?: BenchStaging[];
+  /** The drawing defects the look judge saw in cast pictures on screen, each mapped to its cast item; marked: the next run draws that item again (absent when the run stopped after the cast). */
+  castDefects?: (LookCastDefect & { marked: boolean })[];
 }
 
 /** A run refused before anything is done: its cap cannot cover the look judge's estimate (minimumUsd: the least cap that can), or the judge has no price (null). */
@@ -242,8 +244,10 @@ export function lookBenchJudgeEstimate(a: { providers: Pick<ProviderSet, 'ai'>; 
   const scenes: LookScene[] = bench.fixture.shots.map((s) => ({ id: s.key, shotKey: s.key, startMs: s.startMs, endMs: s.endMs, brief: s.spec.description }));
   const all = batches(scenes);
   let usd = 0;
+  // Where the judge is told the cast on screen, each scene's line is longer by that list (allowed for: 300 characters a scene).
+  const castChars = judgesCast(content) ? 300 : 0;
   for (const batch of all) {
-    const prompt = lookPrompt(batch).length;
+    const prompt = lookPrompt(batch).length + castChars * batch.length;
     const each = [true, false].map((anchored) => qaUsd(a.providers.ai.info, a.qaModel, qaCallTokens(2 * batch.length + (anchored ? 1 : 0), lookSystemPrompt(content, anchored).length + prompt)));
     if (each.some((x) => x === null)) return { usd: null, calls: all.length };
     usd += Math.max(...(each as number[]));
@@ -372,6 +376,12 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       const n = needs.get(`${need.kind}:${need.key}`);
       const where = { channelId_key: { channelId, key: need.key } };
       const failed0 = cap.failures().length;
+      // An approved picture an earlier run's look judge marked with a drawing defect was drawn again by the library: say so.
+      const told = <T>(r: Ensured<T>): Ensured<T> => {
+        const seen = (r.qa?.reviewNotes ?? []).filter((x) => x.startsWith(SEEN_ON_SCREEN)).map((x) => x.slice(SEEN_ON_SCREEN.length));
+        if (seen.length) notes.push(`${need.kind} ${need.key}: ${r.created ? 'drawn again' : 'kept as it was (no new picture passed its QA)'} for the drawing defect the look judge saw (${seen.join('; ')})`);
+        return r;
+      };
       try {
         let asset: string | null = null;
         let status = 'MISSING';
@@ -386,20 +396,20 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
             rejectedSets.set(need.key, { attempts: qa?.attempts?.length ?? 0, reasons: rejectionReasons(item.qa) });
           }
         } else if (need.kind === 'character') {
-          const item = n?.kind === 'character' ? (await lib.ensureCharacter(n.spec)).item : approved(await db.castCharacter.findUnique({ where }));
+          const item = n?.kind === 'character' ? told(await lib.ensureCharacter(n.spec)).item : approved(await db.castCharacter.findUnique({ where }));
           if (item) {
             characters.set(need.key, item.id);
             ({ asset, status } = { asset: item.baseAssetId, status: item.status });
           }
         } else if (need.kind === 'prop') {
-          const item = n?.kind === 'prop' ? (await lib.ensureProp(n.spec)).item : approved(await db.castProp.findUnique({ where }));
+          const item = n?.kind === 'prop' ? told(await lib.ensureProp(n.spec)).item : approved(await db.castProp.findUnique({ where }));
           if (item) ({ asset, status, qa } = { asset: item.spriteAssetId, status: item.status, qa: item.qa });
         } else if (need.kind === 'pose') {
           const [character, pose] = need.key.split('/') as [string, string];
           const id = characters.get(character);
           // The pose as its scene asked for it (what the person is doing), painted from the character's base drawing.
           const asked = n?.kind === 'pose' && n.description ? { description: n.description } : {};
-          if (id) ({ asset, status } = await lib.ensurePose(id, pose, asked).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
+          if (id) ({ asset, status } = await lib.ensurePose(id, pose, asked).then((r) => ({ asset: told(r).item.spriteAssetId, status: r.item.status })));
         }
         const entry: LookBenchResult['cast'][number] = { kind: need.kind, key: need.key, status };
         // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
@@ -580,9 +590,10 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const threshold = lookThresholdOf(guide.content, o.threshold);
   const scenes: LookScene[] = assembled.spec.scenes
     .filter((s) => s.id !== 'title')
-    .map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '', light: gradedLight(s, fixture.shots.find((x) => x.key === s.shotKey)) }));
+    .map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '', light: gradedLight(s, fixture.shots.find((x) => x.key === s.shotKey)), cast: sceneCast(guide.content, s) }));
   const frames = await timed('frames', () => sampleFrames(video, scenes, join(o.outDir, 'frames'), signal));
   const scores: LookSceneScore[] = [];
+  const castDefects: (LookCastDefect & { marked: boolean })[] = [];
   let judged = false;
   if (providers.ai.info.mock) notes.push(`the look judge did not run: the AI provider is MOCK${o.mockAiHint ?? ' (BENCH_REAL=1 for a real judge)'}`);
   else {
@@ -609,7 +620,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
             () =>
               providers.ai.generateObject({
                 task: LOOK_TASK,
-                schema: LookJudgeOutput,
+                schema: lookJudgeSchema(guide.content),
                 schemaName: 'LookJudge',
                 system,
                 cacheSystemPrompt: true,
@@ -623,9 +634,19 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
           );
           judged = true;
           for (const s of batch) {
-            const score = scoreOf(s, r.object.scenes.find((a) => a.id === s.id), threshold);
+            const answer = r.object.scenes.find((a) => a.id === s.id);
+            const score = scoreOf(s, answer, threshold);
             if (score) scores.push(score);
             else notes.push(`${s.id}: the judge gave no score`);
+            // A drawing defect of a cast picture is nothing a staging can fix: its item is marked, and the next run
+            // (which reuses the approved cast) draws that one picture again, told the defect.
+            const seen = castDefectsOf(s, answer);
+            notes.push(...seen.notes);
+            for (const d of seen.defects) {
+              const marked = await lib.markDefect(d, [d.defect]);
+              castDefects.push({ ...d, marked });
+              notes.push(castDefectNote(d, marked));
+            }
           }
         } catch (err) {
           if (!(err instanceof ProviderError)) throw err;
@@ -654,6 +675,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     mock: { image: providers.image.info.mock, ai: providers.ai.info.mock, storage: providers.storage.info.mock },
     timings,
     staging,
+    castDefects,
   };
   await writeFile(join(o.outDir, 'scores.json'), JSON.stringify({ ...result, threshold, channel: bench.channel.slug, guideVersion: guide.version, plan }, null, 2));
   return result;

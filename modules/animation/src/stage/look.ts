@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LOOK_THRESHOLD_RANGE, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
+import { LOOK_THRESHOLD_RANGE, RenderStageParams, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
 import type { ChatImage } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, visualPolicy, withArticle } from '../visual-policy.ts';
 import { shotLight } from './rules.ts';
-import type { ShotInput } from './types.ts';
+import { needOfPath, type ShotInput } from './types.ts';
 
 /**
  * The look judge (Revision 2, Q5): after the silent render, two frames per
@@ -17,6 +17,13 @@ import type { ShotInput } from './types.ts';
  * under the threshold is re-staged once (a choreography call for those shots
  * with the issues as fixes) and the video rendered again; a scene still under
  * it fails the "look" check (flagged in the report, never hidden).
+ *
+ * A drawing defect of a cast picture (two pupils in one eye) is nothing a
+ * re-staging can fix. Every judge but History & Economics' (asked what it
+ * always was) is told which cast pictures are on screen in each frame and
+ * names such a defect by its cast item (castDefects); the item is marked in
+ * the library and the next render that uses it draws it again (castDefectsOf,
+ * CastLibrary.markDefect).
  */
 
 export const LOOK_TASK = 'animation.look-judge';
@@ -35,26 +42,42 @@ export const lookThresholdOf = (guide: Pick<ChannelStyleGuideContent, 'profile'>
   return own !== null ? Math.min(LOOK_THRESHOLD_RANGE.max, Math.max(LOOK_THRESHOLD_RANGE.min, own)) : (configured ?? DEFAULT_LOOK_THRESHOLD);
 };
 
+/** What the judge answers for one scene. */
+const SCENE_ANSWER = {
+  id: z.string().trim().min(1).max(64),
+  styleMatch: z.number().min(0).max(10),
+  legibility: z.number().min(0).max(10),
+  composition: z.number().min(0).max(10),
+  onBrief: z.number().min(0).max(10),
+  physics: z.number().min(0).max(10),
+  issues: z.array(z.string().trim().min(1).max(300)).max(6),
+};
+
 export const LookJudgeOutput = z
   .object({
-    scenes: z
-      .array(
-        z
-          .object({
-            id: z.string().trim().min(1).max(64),
-            styleMatch: z.number().min(0).max(10),
-            legibility: z.number().min(0).max(10),
-            composition: z.number().min(0).max(10),
-            onBrief: z.number().min(0).max(10),
-            physics: z.number().min(0).max(10),
-            issues: z.array(z.string().trim().min(1).max(300)).max(6),
-          })
-          .strict(),
-      )
-      .max(LOOK_BATCH_SCENES),
+    scenes: z.array(z.object(SCENE_ANSWER).strict()).max(LOOK_BATCH_SCENES),
   })
   .strict();
 export type LookJudgeOutput = z.infer<typeof LookJudgeOutput>;
+
+/** A drawing defect of a cast picture as the judge names it: the item as the scene's cast list gives it, and what is wrong with it. */
+const CastDefect = z.object({ item: z.string().trim().min(1).max(160), defect: z.string().trim().min(1).max(200) }).strict();
+
+/** The judge's answer where it is also asked for the drawing defects of the cast pictures on screen (every channel but History & Economics). */
+export const LookJudgeOutputWithCast = z
+  .object({
+    scenes: z.array(z.object({ ...SCENE_ANSWER, castDefects: z.array(CastDefect).max(6).optional() }).strict()).max(LOOK_BATCH_SCENES),
+  })
+  .strict();
+
+/** One scene's answer, with the cast defects where they are asked for. */
+export type LookJudgeAnswer = LookJudgeOutput['scenes'][number] & { castDefects?: { item: string; defect: string }[] };
+
+/** Whether this channel's judge is told the cast on screen and asked for its drawing defects: every channel but History & Economics, whose judge is asked what its golden file holds. */
+export const judgesCast = (guide: Pick<ChannelStyleGuideContent, 'profile'>): boolean => !cutOutExamples(visualPolicy(guide.profile));
+
+/** The schema a channel's look judge answers in. */
+export const lookJudgeSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<{ scenes: LookJudgeAnswer[] }> => (judgesCast(guide) ? LookJudgeOutputWithCast : LookJudgeOutput);
 
 export interface LookScene {
   id: string;
@@ -66,6 +89,44 @@ export interface LookScene {
   brief: string;
   /** The time of day the scene is graded for (the cut-out cartoon without a guide; absent or null: daylight, or not said). */
   light?: string | null;
+  /** The cast pictures on screen in each of the two frames, left to right, as "kind key" (sceneCast; absent or null: not said). */
+  cast?: [string[], string[]] | null;
+}
+
+/**
+ * The cast pictures on screen in a stage scene at a time on the output timeline, left to right, each as "kind key"
+ * ("pose the-dancer/dancing", "character the-physician", "prop red-shoes"): every actor who has entered and not left,
+ * in the pose it holds then, and every object that has appeared. Sets are not listed (a set is judged as a place).
+ */
+export function castOnScreen(scene: { template: string; params: unknown; startMs: number }, atMs: number): string[] {
+  if (scene.template !== 'stage') return [];
+  const p = RenderStageParams.safeParse(scene.params);
+  if (!p.success) return [];
+  const local = atMs - scene.startMs;
+  const seen: { x: number; item: string }[] = [];
+  for (const a of p.data.actors) {
+    if (a.enter.atMs > local || (a.exit && a.exit.atMs < local)) continue;
+    const pose = [...a.poses].reverse().find((x) => x.atMs <= local) ?? a.poses[0]!;
+    const need = needOfPath(pose.sprite);
+    if (need && need.kind !== 'set') seen.push({ x: a.x, item: `${need.kind} ${need.key}` });
+  }
+  for (const prop of p.data.props) {
+    const key = [...prop.keys].reverse().find((k) => k.atMs <= local);
+    const need = needOfPath(prop.sprite);
+    if (key && need?.kind === 'prop') seen.push({ x: key.x, item: `prop ${need.key}` });
+  }
+  return [...new Set(seen.sort((a, b) => a.x - b.x).map((s) => s.item))];
+}
+
+/**
+ * The cast on screen in a scene's two sampled frames, for a judge that is asked for the cast's drawing defects. Null
+ * for History & Economics (its judge is asked what it always was) and for a scene with no cast picture in either frame.
+ */
+export function sceneCast(guide: Pick<ChannelStyleGuideContent, 'profile'>, scene: { template: string; params: unknown; startMs: number; endMs: number }): [string[], string[]] | null {
+  if (!judgesCast(guide)) return null;
+  const [first, second] = sampleTimes(scene);
+  const cast: [string[], string[]] = [castOnScreen(scene, first), castOnScreen(scene, second)];
+  return cast[0].length + cast[1].length ? cast : null;
 }
 
 /**
@@ -113,6 +174,10 @@ export async function sampleFrames(video: string, scenes: readonly LookScene[], 
   return out;
 }
 
+/** What a judge that is asked for the cast's drawing defects is told (never History & Economics'). */
+export const CAST_DEFECTS_RULE =
+  '- CAST DEFECTS (castDefects): a scene\'s line lists the cast pictures on screen ("pose <character>/<pose>", "character <key>", "prop <key>"). When one of them has a DRAWING defect of its own, which no staging can fix (two pupils in one eye, a missing or extra eye, arm, leg, hand or finger, a doubled, merged or melted feature, a broken outline, letters inside the drawing), name it in that scene\'s castDefects: "item" copied exactly from the scene\'s list, "defect" in a few words. That picture is then drawn again for the next render. Never for a set, never for a staging fault (position, size, overlap, cut off by the frame, an object not in a hand, the wrong pose), which belongs in issues, and never for the channel\'s own way of drawing (what the STYLE ANCHOR also does). [] when you see none.';
+
 /**
  * The look judge's system prompt: the channel's look and visual policy (the
  * guide version's profile) are what the frames are judged against, so a
@@ -139,7 +204,7 @@ export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: bool
   // ("remove the small 'Illustration' watermark") and a time of day the judge was never told about.
   const ownDevices = cutOutExamples(v)
     ? ''
-    : `${guide.pacing.onScreenText === 'words' ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}`;
+    : `${guide.pacing.onScreenText === 'words' ? '- THE CORNER LABEL: the small tag in the top-left corner ("Illustration", or the label of an invented character or a reconstruction) is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it.\n' : ''}${cartoonWithoutGuide(v) ? '- TIME OF DAY: a scene whose line names a time of day (night, dusk, candlelight, dawn) is shown under a colour grade the renderer lays over the whole scene; the sets and the figures themselves are drawn in daylight. Judge whether the frame reads as that time of day at a glance (onBrief); never ask for a painted moon, lanterns, a low sun or a repainted sky, and never mark the grade\'s colour cast down as a style fault.\n' : ''}${CAST_DEFECTS_RULE}\n`;
   return `You are the picture editor of ${withArticle(v.descriptor)} judging frames of a finished render before a person sees it.
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
 ${anchored ? 'The STYLE ANCHOR image is the approved look: characters and sets must match it.' : 'No style anchor is set: judge against the look in words.'}
@@ -156,8 +221,16 @@ ${ownDevices}${guide.pacing.onScreenText === 'words' ? '' : `- NO WORDS ON THE P
 issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' : 'staged scene'} (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ${examples}.`;
 }
 
+/** A scene's cast as its line says it (nothing when not said). */
+function castLine(cast: LookScene['cast']): string {
+  if (!cast || !(cast[0].length + cast[1].length)) return '';
+  const list = (items: readonly string[]) => items.join(', ') || 'none';
+  const same = cast[0].length === cast[1].length && cast[0].every((x, i) => x === cast[1][i]);
+  return ` | cast on screen, left to right: ${same ? `both frames: ${list(cast[0])}` : `frame 1: ${list(cast[0])}; frame 2: ${list(cast[1])}`}`;
+}
+
 export function lookPrompt(scenes: readonly LookScene[]): string {
-  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${s.brief.slice(0, 400)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}`), 'Score every scene by its id.'].join('\n');
+  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${s.brief.slice(0, 400)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}${castLine(s.cast)}`), 'Score every scene by its id.'].join('\n');
 }
 
 /** The images of one batch: the anchor (if any), then each scene's two frames, labelled. */
@@ -171,8 +244,58 @@ export function lookImages(scenes: readonly LookScene[], frames: ReadonlyMap<str
   ];
 }
 
+/** A drawing defect the judge saw in a cast picture on screen, mapped to its cast item. */
+export interface LookCastDefect {
+  /** The scene it was seen in. */
+  scene: string;
+  kind: 'character' | 'pose' | 'prop';
+  key: string;
+  defect: string;
+}
+
+/** An issue that reads like a drawing defect of a figure rather than a staging fault (a count or a deformity of a body part). */
+const DEFECT_WORDS = /\b(?:two|double|doubled|extra|second|third|three|four|missing|melted|merged|fused|deformed|malformed|mangled|distorted|garbled|broken)\b[^.;]*\b(?:pupils?|eyes?|eyebrows?|arms?|legs?|hands?|fingers?|thumbs?|heads?|mouths?|noses?|faces?|outlines?)\b/i;
+
+/**
+ * The drawing defects of cast pictures in one scene's answer, each mapped to a cast item that is on screen in that
+ * scene: by the item's line exactly, else by its key, else by the one on-screen key the judge's words contain (the
+ * longest, so a pose is not taken for its character). What cannot be mapped is not marked: it becomes a note that
+ * names the item it most likely belongs to. An issue that reads like a drawing defect where the judge named no cast
+ * item is noted the same way.
+ */
+export function castDefectsOf(s: LookScene, answer: LookJudgeAnswer | undefined): { defects: LookCastDefect[]; notes: string[] } {
+  const onScreen = [...new Set([...(s.cast?.[0] ?? []), ...(s.cast?.[1] ?? [])])];
+  const keyOf = (item: string) => item.slice(item.indexOf(' ') + 1);
+  const figures = onScreen.filter((i) => !i.startsWith('prop '));
+  const likely = figures.length === 1 ? ` (most likely ${figures[0]})` : figures.length ? ` (one of: ${figures.join(', ')})` : '';
+  const norm = (x: string) => x.toLowerCase().replace(/["'`\u201c\u201d]/g, '').replace(/\s+/g, ' ').trim();
+  const defects: LookCastDefect[] = [];
+  const notes: string[] = [];
+  for (const d of answer?.castDefects ?? []) {
+    const named = norm(d.item);
+    const contained = onScreen.filter((i) => named.includes(keyOf(i))).sort((a, b) => keyOf(b).length - keyOf(a).length);
+    const hit = onScreen.find((i) => i === named) ?? onScreen.find((i) => keyOf(i) === named) ?? (contained.length && (contained.length === 1 || keyOf(contained[0]!).length > keyOf(contained[1]!).length) ? contained[0] : undefined);
+    if (!hit) {
+      notes.push(`${s.id}: the judge saw a drawing defect ("${d.defect}") in "${d.item}", which is no cast picture on screen in this scene${likely}: nothing was marked`);
+      continue;
+    }
+    const kind = hit.slice(0, hit.indexOf(' ')) as LookCastDefect['kind'];
+    if (!defects.some((x) => x.kind === kind && x.key === keyOf(hit) && x.defect === d.defect)) defects.push({ scene: s.id, kind, key: keyOf(hit), defect: d.defect });
+  }
+  if (!answer?.castDefects?.length && onScreen.length) {
+    for (const issue of answer?.issues ?? []) {
+      if (DEFECT_WORDS.test(issue)) notes.push(`${s.id}: an issue reads like a drawing defect of a cast picture ("${issue}")${likely}: the judge named no cast item, so nothing was marked`);
+    }
+  }
+  return { defects, notes };
+}
+
+/** What a run's notes say of a cast defect the judge saw. */
+export const castDefectNote = (d: LookCastDefect, marked: boolean): string =>
+  `${d.scene}: the judge saw a drawing defect in ${d.kind} ${d.key} (${d.defect}): ${marked ? 'marked, the next render that uses it draws it again, told so' : 'not marked (it is not an approved library item)'}`;
+
 /** A scene's score from the judge's answer (missing: null). */
-export function scoreOf(s: LookScene, answer: LookJudgeOutput['scenes'][number] | undefined, threshold: number): LookSceneScore | null {
+export function scoreOf(s: LookScene, answer: LookJudgeAnswer | undefined, threshold: number): LookSceneScore | null {
   if (!answer) return null;
   const score = Math.min(answer.styleMatch, answer.legibility, answer.composition, answer.onBrief, answer.physics);
   return { id: s.id, shotKey: s.shotKey, styleMatch: answer.styleMatch, legibility: answer.legibility, composition: answer.composition, onBrief: answer.onBrief, score, issues: answer.issues, ok: score >= threshold, restaged: false };

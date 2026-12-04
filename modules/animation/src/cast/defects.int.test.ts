@@ -137,6 +137,79 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(requests).toHaveLength(6);
   });
 
+  it('Say What?: an approved picture the look judge marked is drawn again by the next call that asks for it, told the defect, in one bounded round', async () => {
+    const DEFECT = 'two pupils in one eye';
+    const TOLD = `a drawing defect seen on screen: ${DEFECT}`;
+    const ai = new ScriptedVision([{}]);
+    const { set, requests } = providers(ai);
+    const seeded = await seedSayWhat(db, set.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const cast = await CastLibrary.forChannel({ db, providers: set, period: 'Strasbourg, 1518' }, SAY_WHAT_CHANNEL.slug);
+    const dancer = await cast.ensureCharacter(DANCER);
+    const first = await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING });
+    expect(first.item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(2);
+    const key = `${DANCER.key}/dancing`;
+    const row = () => db.castPose.findUniqueOrThrow({ where: { id: first.item.id } });
+
+    // The mark: kept on the item's QA record, once; the item stays approved (this render still shows it).
+    expect(await cast.markDefect({ kind: 'pose', key }, [DEFECT])).toBe(true);
+    expect(await cast.markDefect({ kind: 'pose', key }, [DEFECT])).toBe(true);
+    expect(await row()).toMatchObject({ status: 'APPROVED', spriteAssetId: first.item.spriteAssetId, qa: { status: 'APPROVED', lookDefects: [DEFECT] } });
+    // Nothing that is not an approved library item is marked.
+    expect(await cast.markDefect({ kind: 'pose', key: `${DANCER.key}/no-such-pose` }, [DEFECT])).toBe(false);
+    expect(await cast.markDefect({ kind: 'character', key: 'nobody' }, [DEFECT])).toBe(false);
+    expect(await cast.markDefect({ kind: 'prop', key: 'no-such-thing' }, [DEFECT])).toBe(false);
+    expect(await cast.markDefect({ kind: 'pose', key }, ['  '])).toBe(false);
+
+    // The next call that asks for the pose draws it again, told the defect; the new picture replaces the old one.
+    const again = await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING });
+    expect(again).toMatchObject({ created: true, item: { id: first.item.id, status: 'APPROVED' } });
+    expect(again.item.spriteAssetId).not.toBe(first.item.spriteAssetId);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]!.prompt).toContain(`. Fix: ${TOLD}`);
+    expect(requests[2]!.seed).not.toBe(requests[1]!.seed);
+    expect(again.qa).toMatchObject({ status: 'APPROVED', reviewNotes: [TOLD] });
+    // The mark went with the old record: the call after paints nothing.
+    expect((await row()).qa).not.toHaveProperty('lookDefects');
+    expect((await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).created).toBe(false);
+    expect(requests).toHaveLength(3);
+
+    // A mark whose redraw never passes: three attempts, then the approved picture stays as it was and the mark is cleared.
+    expect(await cast.markDefect({ kind: 'pose', key }, [DEFECT])).toBe(true);
+    ai.verdicts = [{ drawingDefects: ['the pupils are still doubled'] }];
+    const kept = await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING });
+    expect(kept).toMatchObject({ created: false, item: { id: first.item.id, status: 'APPROVED', spriteAssetId: again.item.spriteAssetId }, qa: { status: 'REJECTED' } });
+    expect(kept.qa!.attempts).toHaveLength(3);
+    expect(requests).toHaveLength(6);
+    expect(await row()).toMatchObject({ status: 'APPROVED', spriteAssetId: again.item.spriteAssetId });
+    expect((await row()).qa).not.toHaveProperty('lookDefects');
+    ai.verdicts = [{}];
+    expect((await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).created).toBe(false);
+    expect(requests).toHaveLength(6);
+
+    // A prop is marked and drawn again the same way.
+    const shoes = { key: 'red-shoes', name: 'Red shoes', description: 'a pair of small red shoes' };
+    const prop = await cast.ensureProp(shoes);
+    expect(requests).toHaveLength(7);
+    expect(await cast.markDefect({ kind: 'prop', key: shoes.key }, ['three shoes merged into one'])).toBe(true);
+    const propAgain = await cast.ensureProp(shoes);
+    expect(propAgain).toMatchObject({ created: true, item: { id: prop.item.id, status: 'APPROVED' } });
+    expect(requests[7]!.prompt).toContain('. Fix: a drawing defect seen on screen: three shoes merged into one');
+    expect((await cast.ensureProp(shoes)).created).toBe(false);
+
+    // A character too: its poses were drawn from the old base, so they are retired with it and drawn again when asked for.
+    expect(await cast.markDefect({ kind: 'character', key: DANCER.key }, ['a second mouth on the cheek'])).toBe(true);
+    const base = await cast.ensureCharacter(DANCER);
+    expect(base).toMatchObject({ created: true, item: { id: dancer.item.id, status: 'APPROVED' } });
+    expect(requests[8]!.prompt).toContain('. Fix: a drawing defect seen on screen: a second mouth on the cheek');
+    expect((await row()).status).toBe('RETIRED');
+    expect((await cast.ensurePose(dancer.item.id, 'dancing', { description: DANCING })).created).toBe(true);
+    expect(requests).toHaveLength(10);
+    expect((await cast.ensureCharacter(DANCER)).created).toBe(false);
+    expect(requests).toHaveLength(10);
+  });
+
   it('History & Economics: asked and shown what it always was (no close-up, no defect or build check; such keys in an answer are not read)', async () => {
     const ai = new ScriptedVision([{ drawingDefects: ['two pupils in one eye'], matchesProportions: false }]);
     const { set, requests } = providers(ai);

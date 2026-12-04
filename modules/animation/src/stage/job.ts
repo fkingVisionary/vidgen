@@ -24,7 +24,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd, rejectionReasons } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -47,7 +47,7 @@ import {
   periodOf,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, gradedLight, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
@@ -293,7 +293,7 @@ class RenderRun {
       // 9. The look judge on frames of the silent render; scenes under the bar re-staged once and rendered again.
       const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
       const look: LookReviewReport = { ran: false, threshold, rounds: 0, scenes: [], ok: true, notes: [] };
-      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir));
+      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir, lib));
       if (judged) {
         look.ran = true;
         look.rounds = 1;
@@ -307,7 +307,7 @@ class RenderRun {
             built = restaged.built;
             silent = join(dir, 'silent-2.mp4');
             render = await this.renderSilent('render.2', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
-            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, new Set(failing.map((f) => f.id))));
+            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, lib, new Set(failing.map((f) => f.id))));
             look.rounds = 2;
             if (again) look.notes.push(...again.notes);
             look.scenes = look.scenes.map((x) => {
@@ -867,6 +867,20 @@ class RenderRun {
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
+    // An approved picture the look judge of an earlier render marked with a drawing defect is drawn again through the
+    // library (once, told the defect); when that cannot be done, or no picture passes, the approved one is used as it is.
+    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>): Promise<T> => {
+      if (!markedDefects(row.qa).length) return row;
+      try {
+        const r = await fn();
+        if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+        if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
+        return r.item.status === 'APPROVED' ? r.item : row;
+      } catch (err) {
+        if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return row;
+        throw err;
+      }
+    };
     for (const { path, need } of wanted) {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
@@ -878,7 +892,9 @@ class RenderRun {
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
         if (item) await put(path, item.imageAssetId);
       } else if (need.kind === 'character') {
-        const row = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
+        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec)) : found;
         const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec)) : null);
         if (!row && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
@@ -894,7 +910,9 @@ class RenderRun {
         const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
         if (item) await put(path, item.spriteAssetId);
       } else {
-        const row = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
+        const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec)) : found;
         const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
@@ -1068,8 +1086,12 @@ class RenderRun {
 
   // ── The look judge ───────────────────────────────────────────────────────
 
-  /** Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge could not run. */
-  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
+  /**
+   * Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge
+   * could not run. A drawing defect the judge sees in a cast picture on screen (never History & Economics' judge, which
+   * is asked what it always was) is marked on the library item: the next render that uses it draws it again.
+   */
+  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, lib: CastLibrary, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
     const { ctx, cfg } = this;
     const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
     const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), ran: z.boolean() });
@@ -1078,7 +1100,7 @@ class RenderRun {
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
       const scenes: LookScene[] = built.assembled.spec.scenes
         .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
-        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined) }));
+        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
       if (!scenes.length) return { scores: [], notes: [], ran: false };
       const frames = await sampleFrames(silent, scenes, join(dir, `frames-${step}`), ctx.signal);
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
@@ -1099,7 +1121,7 @@ class RenderRun {
             () =>
               ctx.providers.ai.generateObject({
                 task: LOOK_TASK,
-                schema: LookJudgeOutput,
+                schema: lookJudgeSchema(inputs.guide.content),
                 schemaName: 'LookJudge',
                 system,
                 cacheSystemPrompt: true,
@@ -1112,9 +1134,14 @@ class RenderRun {
             { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
           );
           for (const sc of batch) {
-            const score = scoreOf(sc, r.object.scenes.find((a) => a.id === sc.id), threshold);
+            const answer = r.object.scenes.find((a) => a.id === sc.id);
+            const score = scoreOf(sc, answer, threshold);
             if (score) scores.push(score);
             else notes.push(`${sc.id}: the judge gave no score`);
+            // A drawing defect of a cast picture is nothing a re-staging fixes: its item is marked for a redraw.
+            const seen = castDefectsOf(sc, answer);
+            notes.push(...seen.notes);
+            for (const d of seen.defects) notes.push(castDefectNote(d, await lib.markDefect(d, [d.defect])));
           }
         } catch (err) {
           if (!(err instanceof ProviderError)) throw err;
