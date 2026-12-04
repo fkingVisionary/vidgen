@@ -39,9 +39,10 @@ export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, S
  * never spends on its own (pinned PAUSED at L0, with no projects). History &
  * Economics uses its approved anchor files. Say What? has no approved anchors
  * yet: the bench paints anchor candidates (a figure on white, an environment)
- * before the cast, sets them on its own channel and casts with them; they are
- * reused by later runs unless `fresh`, and saved as anchor-character.png and
- * anchor-set.png for review.
+ * before the cast, sets on its own channel the ones their vision check
+ * approved (never an unchecked one) and casts with them; they are reused by
+ * later runs unless `fresh`, and saved as anchor-character.png and
+ * anchor-set.png for review (a candidate not used: anchor-<role>-not-used.png).
  *
  * Every paid call (anchor candidates, cast pictures, vision checks, the look
  * judge) goes through the provider_calls ledger under one cap per run: its

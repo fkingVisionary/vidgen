@@ -183,4 +183,69 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     expect(await benchGuide()).toEqual(g1);
     expect(await paintedItems('stop-2')).toEqual(['anchor:character:anchor-townsman']);
   });
+
+  it('never sets a candidate whose vision check was not made (DRAFT: refused by the cap, or failed); the next run paints it again', { timeout: 180_000 }, async () => {
+    const storage = keptStorage();
+    const draftOf = (why: string) => ({ source: 'none', status: 'NONE', assetId: null, candidate: { status: 'DRAFT', file: expect.stringMatching(/^anchor-(character|set)-not-used\.png$/), reasons: [why], prompt: expect.any(String) } });
+
+    // Each picture fits the cap, its check does not: both candidates are DRAFT, neither is set (the guide stays v1).
+    const tight = await bench({ ...createProviders(ALL_MOCK), storage, ai: new ScriptedVision(1e-6, 5e-6), image: new RecordedImages(0.001) }, { runId: 'draft-1', maxCostUsd: 0.005 });
+    const refused = "its vision check was not made: the run's cap would be passed";
+    expect(tight.anchors).toMatchObject({ character: draftOf(refused), set: draftOf(refused) });
+    expect(tight.files).toEqual(expect.arrayContaining(['anchor-character-not-used.png', 'anchor-set-not-used.png']));
+    expect(tight.files).not.toContain('anchor-character.png');
+    expect(tight.notes).toContain(`anchor candidate character: DRAFT, ${refused}: not used, the cast is drawn without a character anchor`);
+    expect(await benchGuide()).toEqual({ version: 1, anchors: { character: null, set: null } });
+
+    // The figure's check fails (a provider error): DRAFT, not set; the street passes and is set. The candidates' checks come before the cast's.
+    const ai = new ScriptedVision();
+    ai.throwIf = (u) => u.includes(TOWNSMAN);
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage, ai, image: new RecordedImages() };
+    const one = await bench(providers, { runId: 'draft-2' });
+    expect(one.anchors.character).toMatchObject(draftOf('its vision check failed ([fake-vision] scripted vision failure)'));
+    expect(one.anchors.set).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(await benchGuide()).toEqual({ version: 2, anchors: { character: null, set: one.anchors.set.assetId } });
+    const rows = await ledgerOf('draft-2');
+    const firstCast = rows.findIndex((r) => r.kind === 'IMAGE' && !(r.request as { item: string }).item.startsWith('anchor:'));
+    expect(firstCast).toBeGreaterThan(0);
+    expect(rows.slice(0, firstCast).map((r) => [r.kind, r.status])).toEqual([
+      ['IMAGE', 'SUCCEEDED'],
+      ['AI', 'FAILED'],
+      ['IMAGE', 'SUCCEEDED'],
+      ['AI', 'SUCCEEDED'],
+    ]);
+
+    // The check works again: the figure is painted again, checked, and set.
+    ai.throwIf = () => false;
+    const two = await bench(providers, { runId: 'draft-3' });
+    expect(two.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(two.anchors.set).toMatchObject({ source: 'reused', assetId: one.anchors.set.assetId });
+    expect(await benchGuide()).toEqual({ version: 3, anchors: { character: two.anchors.character.assetId, set: one.anchors.set.assetId } });
+  });
+
+  it('never reuses an anchor that was set unchecked (DRAFT): it is painted again, and dropped when the new candidate fails', { timeout: 180_000 }, async () => {
+    const ai = new ScriptedVision();
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: new RecordedImages() };
+    const one = await bench(providers, { runId: 'unchecked-1' });
+    const asDraft = async (assetId: string | null) => {
+      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId! } });
+      const meta = asset.metadata as { candidate: Record<string, unknown> };
+      await db.mediaAsset.update({ where: { id: asset.id }, data: { metadata: { ...meta, candidate: { ...meta.candidate, status: 'DRAFT' } } } });
+    };
+    // An anchor set before this rule, never checked.
+    await asDraft(one.anchors.character.assetId);
+    const two = await bench(providers, { runId: 'unchecked-2' });
+    expect(two.notes).toContain('anchor candidate character: the one set before was never checked (DRAFT): painted again, never used unchecked');
+    expect(two.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(two.anchors.character.assetId).not.toBe(one.anchors.character.assetId);
+    expect(two.anchors.set).toMatchObject({ source: 'reused', assetId: one.anchors.set.assetId });
+    expect(await benchGuide()).toEqual({ version: 3, anchors: { character: two.anchors.character.assetId, set: one.anchors.set.assetId } });
+
+    // Unchecked again, and this time the new candidate is rejected: the unchecked anchor is dropped, not kept.
+    await asDraft(two.anchors.character.assetId);
+    ai.rejectIf = (u) => u.includes(TOWNSMAN);
+    const three = await bench(providers, { runId: 'unchecked-3' });
+    expect(three.anchors.character).toMatchObject({ source: 'none', status: 'NONE', assetId: null, candidate: { status: 'REJECTED' } });
+    expect(await benchGuide()).toEqual({ version: 4, anchors: { character: null, set: one.anchors.set.assetId } });
+  });
 });
