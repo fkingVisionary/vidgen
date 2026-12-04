@@ -1,0 +1,13 @@
+{
+  "actions": [
+    {
+      "gate": "ANIMATION",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORYBOARD_APPROVED",
+      "judged": true,
+      "message": "Judge passed the animated render of storyboard v1 (render 1) (8.0/10), packaged (titles, description, thumbnail): it is ready for you to watch (Gate 2) — Meets the rubric (test)."
+    }
+  ],
+  "packages": 1
+}

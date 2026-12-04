@@ -1,0 +1,134 @@
+{
+  "actions": [
+    {
+      "gate": null,
+      "step": "STORY_MINING",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "RESEARCH_COMPLETE",
+      "judged": false,
+      "message": "Autopilot started story mining on the approved research dossier (about $1.50)"
+    },
+    {
+      "gate": "STORY_SELECTION",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORY_SELECTION",
+      "judged": true,
+      "message": "Judge approved the story selection (pack v1, 7 units) (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": "STORY",
+      "fixes": 1,
+      "level": "L1",
+      "action": "SENT_BACK",
+      "status": "STORY_REVIEW",
+      "judged": true,
+      "message": "Judge sent the story architecture v1 back (1 of 2): Open on the Proefman court case and pose the central question in the first sequence (test)."
+    },
+    {
+      "gate": "STORY",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORY_REVIEW",
+      "judged": true,
+      "message": "Judge approved the story architecture v2 (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "SCRIPT",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "STORY_APPROVED",
+      "judged": false,
+      "message": "Autopilot started the script from the approved story architecture (about $2.00)"
+    },
+    {
+      "gate": "SCRIPT",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "SCRIPT_REVIEW",
+      "judged": true,
+      "message": "Judge approved the script v1 (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "VOICE",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "SCRIPT_APPROVED",
+      "judged": false,
+      "message": "Autopilot started the whole-script narration (voice run 1, House narrator v1, 1555 characters) (about $0.02)"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "runId": "<id>",
+      "takes": 14,
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": false,
+      "message": "Judge approved 14 take(s) of voice run 1 that pass voice QA"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Judge approved the narration (voice run 1, assembly v1) (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "VISUAL_PLAN",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "VOICE_COMPLETE",
+      "judged": false,
+      "message": "Autopilot started the storyboard of the whole film on the approved narration (about $1.00)"
+    },
+    {
+      "gate": "STORYBOARD",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORYBOARD_REVIEW",
+      "judged": true,
+      "message": "Judge approved the storyboard v1 (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "ANIMATION_RENDER",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "STORYBOARD_APPROVED",
+      "judged": false,
+      "message": "Autopilot requested the animated render of storyboard v1 (ceiling $3.00) (about $0.88)"
+    }
+  ],
+  "approvals": [
+    [
+      "STORY",
+      "APPROVED",
+      "judge",
+      "Judge (story.1+guide.1, 8.0/10): Meets t"
+    ],
+    [
+      "SCRIPT",
+      "APPROVED",
+      "judge",
+      "Judge (script.2+guide.1, 8.0/10): Meets "
+    ],
+    [
+      "VOICE",
+      "APPROVED",
+      "judge",
+      "Judge (voice.1+guide.1, 8.0/10): Meets t"
+    ],
+    [
+      "STORYBOARD",
+      "APPROVED",
+      "judge",
+      "Judge (storyboard.1+guide.1, 8.0/10): Me"
+    ]
+  ]
+}
