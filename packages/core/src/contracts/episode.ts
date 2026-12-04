@@ -47,6 +47,8 @@ export const EPISODE_LOOPS = {
   episodeSendBacks: 2,
   /** Send-backs of a cut at the EPISODE_FINAL gate. */
   finalSendBacks: 1,
+  /** Re-runs of EPISODE_QA on one READY cut whose only blocking findings target QA (the vision review is not complete); after them, the owner. */
+  qaReruns: 2,
   /** Actions per Director advance (the next sweep goes on from there). */
   directorActions: 8,
   /** The Director's lease on an episode row (seconds); renewed before each action. */

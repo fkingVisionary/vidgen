@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { projectGuide } from '@docengine/animation';
 import { EpisodeCutJobInput, EpisodeCutManifest, EpisodeSettings, QaFindings, type EpisodeManifestSegment, type EpisodeSegmentRole, type QaCategory } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { ConflictError, NonRetryableError, NotFoundError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { fileStorage } from '@docengine/providers';
 import {
   DURATION_TOLERANCE_SEC,
@@ -24,9 +24,11 @@ import {
   type VideoTarget,
 } from '@docengine/render';
 import { z } from 'zod';
-import { CutAssemblyRecord, segmentNarrationWords } from './assemble.ts';
+import { CutAssemblyRecord, manifestAssets, segmentNarrationWords } from './assemble.ts';
+import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
+import { aiCallEstimateUsd, ledgerSpendUsd } from './spend.ts';
 import { removeDir } from './tools.ts';
-import { brandRulesOf, reviewFrames, segmentMapOf, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
+import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, capReviewFrames, reviewFrames, segmentMapOf, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
 
 /**
  * EPISODE_QA (design §9): the independent final QA of one READY cut. The
@@ -36,8 +38,16 @@ import { brandRulesOf, reviewFrames, segmentMapOf, type ReviewFrame, type Vision
  * per cut and QA version; QA never changes the cut's status, it only points
  * the cut at its report. An earlier cut with the same manifest lends its
  * report (a PACKAGE-only fix costs no QA), unless that report's vision review
- * failed: a review that did not answer is never passed on, and running QA
+ * failed: a review that is not complete is never passed on, and running QA
  * again reviews afresh.
+ *
+ * The gate is `hasBlockingErrors`. The report's scores are for display only
+ * (QA_SCORE_USE): the design gives no scoring rule, and nothing may compare
+ * them with a pass mark.
+ *
+ * The vision review is the stage's only paid call. It is held to
+ * `maxReviewCostUsd` for the job (every attempt of it), each call estimated
+ * before it is made, and to MAX_REVIEW_SHEETS sheets (vision-review.ts).
  */
 
 export const EPISODE_QA_VERSION = 'episode-qa.1';
@@ -72,8 +82,14 @@ export interface EpisodeQaFinding {
   severity: 'blocking' | 'warning';
   /**
    * What a fix aims at (§9.4): a segment key; ASSEMBLY for loudness, duration, A/V, stream, coverage and caption
-   * findings (with the segment, where one is named, that a re-encode would touch); QA when the vision review did not
-   * answer (run QA again).
+   * findings (with the segment, where one is named, that a re-encode would touch).
+   *
+   * QA is the target of one finding only: check `vision-review`, the vision review that is not complete. Nothing of
+   * the cut is at fault: EPISODE_QA is run again on the same READY cut (at most EPISODE_LOOPS.qaReruns times, then
+   * escalated). QA is not a rejection target and never goes into one.
+   *
+   * EPISODE is the target of a vision warning whose frame names no segment of the episode. Such a finding never
+   * blocks by itself (the review that made it is failed instead).
    */
   target: string;
   segmentKey?: string;
@@ -182,7 +198,14 @@ export interface OrderSegment {
  * The manifest against the running order: every segment once, in order; each story within the format's floor and
  * ceiling; each connective part within its planned range (warning), or not more than 25% outside it (blocking).
  */
-export function coverageFindings(manifest: readonly Pick<EpisodeManifestSegment, 'key' | 'role'>[], order: readonly OrderSegment[], durations: ReadonlyMap<string, number>, storyMinutes: { min: number; max: number } | null): EpisodeQaFinding[] {
+export function coverageFindings(
+  manifest: readonly Pick<EpisodeManifestSegment, 'key' | 'role'>[],
+  order: readonly OrderSegment[],
+  durations: ReadonlyMap<string, number>,
+  storyMinutes: { min: number; max: number } | null,
+  /** Each connective part's narrated length (ms): what its planned range was written for. A part not in it is held to its whole length. */
+  narrated?: ReadonlyMap<string, number>,
+): EpisodeQaFinding[] {
   const out: EpisodeQaFinding[] = [];
   const keys = manifest.map((s) => s.key);
   const ordered = [...order].sort((a, b) => a.position - b.position);
@@ -210,11 +233,14 @@ export function coverageFindings(manifest: readonly Pick<EpisodeManifestSegment,
       continue;
     }
     if (!s.plannedSec) continue;
+    // The planned range budgets the narration (the script writer's words), not the lead-in and the tail the render adds.
+    const spoken = narrated?.get(s.segmentKey);
+    const len = spoken ?? ms;
     const min = s.plannedSec.min * 1000;
     const max = s.plannedSec.max * 1000;
-    if (ms >= min && ms <= max) continue;
-    const limit = ms < min ? min * (1 - PART_LENGTH_MARGIN) : max * (1 + PART_LENGTH_MARGIN);
-    const beyond = ms < min ? ms < limit : ms > limit;
+    if (len >= min && len <= max) continue;
+    const limit = len < min ? min * (1 - PART_LENGTH_MARGIN) : max * (1 + PART_LENGTH_MARGIN);
+    const beyond = len < min ? len < limit : len > limit;
     out.push(
       finding({
         check: 'part-length',
@@ -222,9 +248,9 @@ export function coverageFindings(manifest: readonly Pick<EpisodeManifestSegment,
         severity: beyond ? 'blocking' : 'warning',
         target: s.segmentKey,
         segmentKey: s.segmentKey,
-        detail: `${s.segmentKey} runs ${secs(ms)}, outside its planned ${s.plannedSec.min}–${s.plannedSec.max} s${beyond ? ' by more than 25%' : ''}`,
-        measured: ms,
-        threshold: Math.round(beyond ? limit : ms < min ? min : max),
+        detail: `${spoken === undefined ? `${s.segmentKey} runs ${secs(ms)}` : `${s.segmentKey}'s narration runs ${secs(len)} (the segment ${secs(ms)})`}, outside its planned ${s.plannedSec.min}–${s.plannedSec.max} s${beyond ? ' by more than 25%' : ''}`,
+        measured: len,
+        threshold: Math.round(beyond ? limit : len < min ? min : max),
       }),
     );
   }
@@ -282,23 +308,29 @@ export function captionFindings(srt: readonly Cue[], vtt: readonly Cue[], durati
   return out;
 }
 
-/** The vision review's findings, and its failure, as QA findings (only a brand finding at severity blocking blocks). */
+/**
+ * The vision review's findings, and its failure, as QA findings. Only a brand finding at severity blocking, placed on
+ * a segment, blocks by itself. One whose frame names no segment is a warning aimed at EPISODE: nothing could be fixed
+ * for it, so the review is failed instead (vision-review.ts). A failed review is the one finding aimed at QA: it
+ * blocks, and running QA again is what clears it.
+ */
 export function fromReview(review: VisionReviewResult): EpisodeQaFinding[] {
-  const out: EpisodeQaFinding[] = review.findings.map((v) =>
-    finding({
+  const out: EpisodeQaFinding[] = review.findings.map((v) => {
+    const note = !v.segmentKey ? ' (its frame names no segment of the episode)' : v.severity === 'blocking' && !v.blocks ? ' (the reviewer called it blocking; only a brand rule blocks)' : '';
+    return finding({
       check: 'vision',
       area: 'visuals',
-      severity: v.blocks ? 'blocking' : 'warning',
-      target: v.segmentKey ?? 'QA',
+      severity: v.blocks && v.segmentKey ? 'blocking' : 'warning',
+      target: v.segmentKey ?? 'EPISODE',
       ...(v.segmentKey ? { segmentKey: v.segmentKey } : {}),
       ...(v.atMs !== undefined ? { atMs: v.atMs } : {}),
-      detail: `${v.frame}: ${v.kind}${v.severity === 'blocking' && !v.blocks ? ' (the reviewer called it blocking; only a brand rule blocks)' : ''}: ${v.detail}`,
+      detail: `${v.frame}: ${v.kind}${note}: ${v.detail}`,
       measured: null,
       threshold: null,
       source: 'vision',
       kind: v.kind,
-    }),
-  );
+    });
+  });
   if (review.status === 'failed')
     out.push(
       finding({
@@ -306,7 +338,7 @@ export function fromReview(review: VisionReviewResult): EpisodeQaFinding[] {
         area: 'visuals',
         severity: 'blocking',
         target: 'QA',
-        detail: `the vision review did not answer (${review.failures.length} of ${review.calls} call(s) failed), so the episode cannot pass: run QA again. ${review.failures.join('; ')}`.slice(0, 1500),
+        detail: `the vision review is not complete, so the episode cannot pass: ${review.failures.join('; ') || 'it did not answer'}. Run QA again`.slice(0, 1500),
         measured: review.failures.length,
         threshold: 0,
         source: 'vision',
@@ -315,13 +347,17 @@ export function fromReview(review: VisionReviewResult): EpisodeQaFinding[] {
   return out;
 }
 
-/** An area's score: 100, less 50 per blocking finding and 10 per warning (never below 0). */
+/** What the report's scores are for. The gate is `hasBlockingErrors`: a score is never compared with a pass mark. */
+export const QA_SCORE_USE = 'display-only' as const;
+
+/** An area's score, for display only (QA_SCORE_USE): 100, less 50 per blocking finding and 10 per warning (never below 0). */
 export const areaScore = (findings: readonly EpisodeQaFinding[], area: QaArea) => Math.max(0, 100 - findings.filter((f) => f.area === area).reduce((n, f) => n + (f.severity === 'blocking' ? 50 : 10), 0));
 
 /**
  * The report's findings document: the QaFindings contract (overall and category scores, warnings and blocking
  * errors as {category, message, ref}) with each finding's measurement kept on it, the areas' scores and `extra`.
- * The overall score is the areas' mean, capped at 49 while anything blocks.
+ * The overall score is the areas' mean, capped at 49 while anything blocks. The scores are the builder's own
+ * arithmetic (the design gives none) and are marked `scoreUse: 'display-only'`: the gate is `blockingErrors`.
  */
 export function qaDocument(findings: readonly EpisodeQaFinding[], extra: Record<string, unknown>) {
   const areas = Object.fromEntries(QA_AREAS.map((a) => [a, areaScore(findings, a)])) as Record<QaArea, number>;
@@ -330,6 +366,7 @@ export function qaDocument(findings: readonly EpisodeQaFinding[], extra: Record<
   const item = (f: EpisodeQaFinding) => ({ category: QA_AREA_CATEGORY[f.area], message: f.detail, ref: f.segmentKey ?? f.target, ...f });
   const doc = {
     overallScore: blocking.length ? Math.min(49, mean) : mean,
+    scoreUse: QA_SCORE_USE,
     categoryScores: Object.fromEntries(QA_AREAS.map((a) => [QA_AREA_CATEGORY[a], areas[a]])),
     warnings: findings.filter((f) => f.severity === 'warning').map(item),
     blockingErrors: blocking.map(item),
@@ -351,6 +388,10 @@ export interface EpisodeQaDeps {
   target?: VideoTarget;
   /** The sampled frames' width (default FRAME_WIDTH, 640). */
   frameWidth?: number;
+  /** What the vision review of one job (every attempt of it) may cost, in USD (default DEFAULT_MAX_REVIEW_COST_USD). A call that would pass it is not made, and the review is failed. */
+  maxReviewCostUsd?: number;
+  /** The most frames the review looks at (default MAX_REVIEW_FRAMES: 36 sheets); a longer cut's are sampled evenly down to it. */
+  maxReviewFrames?: number;
 }
 
 export function createEpisodeQaStage(deps: EpisodeQaDeps): StageHandler & { type: 'EPISODE_QA' } {
@@ -378,6 +419,13 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
   if (cut.episode.frameProjectId !== ctx.project.id) throw new NonRetryableError(`Episode ${cut.episodeId} is not this frame project's`);
   if (cut.status !== 'READY') throw new NonRetryableError(`Cut v${cut.version} is ${cut.status}: QA reviews a READY cut`);
   if (!cut.assetId || !cut.srtAssetId || !cut.vttAssetId) throw new NonRetryableError(`Cut v${cut.version} has no master or captions`);
+  // The brand rules the review holds the frames to come from the channel's guide: without one nothing could be reviewed against anything.
+  const guide = await projectGuide(ctx.db, ctx.project.id).catch((err: unknown) => {
+    // A channel without a guide, or a project its guide does not fit, does not mend itself on a retry.
+    if (err instanceof ConflictError || err instanceof NotFoundError) throw new NonRetryableError(`The frame project's channel guide cannot be read (${err.message}): there are no brand rules to review the cut against`);
+    throw err;
+  });
+  if (!guide) throw new NonRetryableError('The frame project belongs to no channel: there are no brand rules to review the cut against');
 
   // The cut's own report (a re-run): kept when its review answered; reviewed again when it did not.
   const own = await ctx.db.qaReport.findUnique({ where: { episodeCutId_qaVersion: { episodeCutId: cut.id, qaVersion: EPISODE_QA_VERSION } } });
@@ -413,6 +461,9 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
   if (segs.some((s) => s.offsetMs === undefined || s.durationMs === undefined)) throw new NonRetryableError(`Cut v${cut.version}'s manifest has no timing: it was not assembled`);
   const timeline: SegmentTiming[] = segs.map((s) => ({ segmentKey: s.key, role: s.role, startMs: s.offsetMs!, durationMs: s.durationMs! }));
   const record = CutAssemblyRecord.safeParse((cut.manifest as { assembly?: unknown }).assembly);
+  // Every segment's file is the episode's own (the frame project's, or one of its stories'): never another project's.
+  const rows = await ctx.db.episodeSegment.findMany({ where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion }, orderBy: { position: 'asc' } });
+  await manifestAssets(ctx.db, { frameProjectId: ctx.project.id, segments: segs, rows });
   const target = deps.target ?? TARGET_STREAM.video;
   const storage = fileStorage(ctx.providers.storage);
   const dir = join(deps.workDir ?? process.env.EPISODE_WORK_DIR ?? '/var/tmp/episodes', cut.id, `qa-${ctx.job.id}`);
@@ -420,10 +471,11 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
   await mkdir(dir, { recursive: true });
   try {
     await ctx.progress(`QA of cut v${cut.version}: the deterministic checks`, { cutId: cut.id });
-    const assets = await ctx.db.mediaAsset.findMany({ where: { id: { in: [cut.assetId, cut.srtAssetId, cut.vttAssetId] } }, select: { id: true, storageKey: true } });
+    const assets = await ctx.db.mediaAsset.findMany({ where: { id: { in: [cut.assetId, cut.srtAssetId, cut.vttAssetId] } }, select: { id: true, storageKey: true, projectId: true } });
     const keyOf = (id: string) => {
       const a = assets.find((x) => x.id === id);
       if (!a) throw new NonRetryableError(`Cut v${cut.version}'s asset ${id} does not exist`);
+      if (a.projectId !== ctx.project.id) throw new NonRetryableError(`Cut v${cut.version}'s asset ${id} is not the frame project's: the cut is not reviewed`);
       return a.storageKey;
     };
     const master = join(dir, 'master.mp4');
@@ -436,13 +488,19 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     const masterMs = Math.round(probe.durationSec * 1000);
     const segmentsMs = timeline.reduce((n, s) => n + s.durationMs, 0);
     const detections = await detectMaster(master, masterMs, ctx.signal);
-    const rows = await ctx.db.episodeSegment.findMany({ where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion }, orderBy: { position: 'asc' } });
     const order: OrderSegment[] = rows.map((r) => ({ segmentKey: r.segmentKey, role: r.role, position: r.position, plannedSec: PlannedRange.safeParse(r.plannedSec).data ?? null }));
     const rowOf = new Map(rows.map((r) => [r.segmentKey, r]));
     let narrationWords = 0;
-    for (const s of segs) narrationWords += (await segmentNarrationWords(ctx.db, s, rowOf.get(s.key))).words.length;
+    const narrated = new Map<string, number>();
+    for (const [i, s] of segs.entries()) {
+      const spoken = await segmentNarrationWords(ctx.db, s, rowOf.get(s.key));
+      narrationWords += spoken.words.length;
+      // A connective part's narrated length: as its render recorded it, else its length less the lead-in and tail the render adds.
+      if (s.role !== 'STORY') narrated.set(s.key, spoken.narrationMs ?? Math.max(0, timeline[i]!.durationMs - connectivePaddingMs(s.role as ConnectiveRole)));
+    }
     const srt = parseCues(await readFile(join(dir, 'captions.srt'), 'utf8'));
     const vtt = parseCues(await readFile(join(dir, 'captions.vtt'), 'utf8'));
+    const soundOf = (key: string) => (record.success ? record.data.segments.find((x) => x.key === key) : undefined);
     const findings: EpisodeQaFinding[] = [
       ...fromDetections(assessDetections(detections, timeline)),
       ...streamFindings(probe, target),
@@ -450,14 +508,17 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       ...avFindings(
         probe,
         timeline.flatMap((t) => {
-          const r = record.success ? record.data.segments.find((x) => x.key === t.segmentKey) : undefined;
+          const r = soundOf(t.segmentKey);
           return r ? [{ key: t.segmentKey, durationMs: t.durationMs, audioMs: r.audioMs }] : [];
         }),
       ),
-      ...coverageFindings(segs, order, new Map(timeline.map((t) => [t.segmentKey, t.durationMs])), settings.data.format.stories?.minutesEach ?? null),
+      // A segment whose sound length the cut does not record was not checked against its picture: said, never passed over.
+      ...timeline
+        .filter((t) => !soundOf(t.segmentKey))
+        .map((t) => finding({ check: 'segment-av', area: 'sync', severity: 'warning', target: 'ASSEMBLY', segmentKey: t.segmentKey, detail: `the cut records no sound length for ${t.segmentKey}: its sound was not checked against its picture`, measured: null, threshold: null })),
+      ...coverageFindings(segs, order, new Map(timeline.map((t) => [t.segmentKey, t.durationMs])), settings.data.format.stories?.minutesEach ?? null, narrated),
       ...captionFindings(srt, vtt, masterMs, narrationWords),
     ];
-    if (!record.success) findings.push(finding({ check: 'segment-av', area: 'sync', severity: 'warning', target: 'ASSEMBLY', detail: "the cut records no segment sound lengths (assembled before they were recorded): each segment's sound was not checked against its picture", measured: null, threshold: null }));
 
     // §9.2: the frames, the sheets, the review.
     const titles: Record<string, string> = {};
@@ -469,21 +530,28 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       const approved = await ctx.db.researchClaim.findMany({ where: { dossier: { projectId, status: 'APPROVED' } }, orderBy: [{ importance: 'asc' }, { sortOrder: 'asc' }], take: 5, select: { claimKey: true, statement: true } });
       claims.push(...approved.map((c) => `${s.key} ${c.claimKey}: ${c.statement.slice(0, 200)}`));
     }
-    const samples = sampleFrameTimes(timeline, target.fps).filter((x) => x.atMs < masterMs);
-    await ctx.progress(`QA of cut v${cut.version}: the vision review of ${samples.length} frames`, { cutId: cut.id, frames: samples.length });
+    const sampled = sampleFrameTimes(timeline, target.fps).filter((x) => x.atMs < masterMs);
+    // The review's size is capped: a longer cut's frames are sampled evenly down to the cap, and the report says how many were left out.
+    const { kept: samples, leftOut } = capReviewFrames(sampled, deps.maxReviewFrames ?? MAX_REVIEW_FRAMES);
+    await ctx.progress(`QA of cut v${cut.version}: the vision review of ${samples.length} frames${leftOut ? ` (${leftOut} of the ${sampled.length} sampled were left out: the review looks at ${samples.length} at most)` : ''}`, { cutId: cut.id, frames: samples.length, framesLeftOut: leftOut });
     const extracted = await extractFrames(master, samples, join(dir, 'frames'), { width: deps.frameWidth ?? FRAME_WIDTH, signal: ctx.signal });
     const frames: ReviewFrame[] = extracted.map((x) => ({ sample: x, label: frameLabel(x), transcript: spokenAt(srt, x.atMs) }));
     const sheets = await contactSheets(extracted.map((x) => ({ image: x.file, label: frameLabel(x) })));
-    const guide = await projectGuide(ctx.db, ctx.project.id);
+    const ceilingUsd = deps.maxReviewCostUsd ?? DEFAULT_MAX_REVIEW_COST_USD;
     const review = await reviewFrames(ctx, {
       qaModel: deps.qaModel,
       sheets,
       frames,
       segmentMap: segmentMapOf(timeline, titles),
       claims,
-      brandRules: guide ? brandRulesOf(guide.content.profile) : [],
+      brandRules: brandRulesOf(guide.content.profile),
       segmentKeys: new Set(segs.map((s) => s.key)),
       retry: ctx.job.attempts < ctx.job.maxAttempts,
+      budget: {
+        ceilingUsd,
+        spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id, jobId: ctx.job.id }),
+        estimateUsd: (tokens) => aiCallEstimateUsd(ctx.providers.ai.info, deps.qaModel, tokens),
+      },
     });
     findings.push(...fromReview(review));
 
@@ -499,17 +567,29 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
         stream: { width: probe.width, height: probe.height, sar: probe.sar, videoCodec: probe.videoCodec, videoProfile: probe.videoProfile ?? null, pixFmt: probe.pixFmt, fps: probe.fps, audioCodec: probe.audioCodec, sampleRate: probe.sampleRate, audioChannels: probe.audioChannels ?? null },
         captions: { cues: srt.length, words: srt.reduce((n, c) => n + wordCount(c.text), 0), narrationWords },
       },
-      review: { status: review.status, model: deps.qaModel, calls: review.calls, sheets: review.sheets, frames: review.frames, failures: review.failures },
+      review: {
+        status: review.status,
+        model: deps.qaModel,
+        calls: review.calls,
+        sheets: review.sheets,
+        frames: review.frames,
+        // The cap is never silent: how many frames were sampled, and how many of them the review did not look at.
+        framesSampled: sampled.length,
+        framesLeftOut: leftOut,
+        failures: review.failures,
+        estimatedUsd: review.estimatedUsd,
+        ceilingUsd,
+      },
     });
     const blocking = doc.blockingErrors.length;
     const report = await saveReport(ctx, cut.id, own?.id ?? null, { overallScore: doc.overallScore, hasBlockingErrors: blocking > 0, reviewerModel: deps.qaModel, findings: doc });
-    await ctx.progress(`QA of cut v${cut.version}: ${blocking ? `${blocking} blocking finding(s)` : 'nothing blocks'}, ${doc.warnings.length} warning(s), score ${doc.overallScore}${review.status === 'failed' ? '; the vision review did not answer' : ''}`, {
+    await ctx.progress(`QA of cut v${cut.version}: ${blocking ? `${blocking} blocking finding(s)` : 'nothing blocks'}, ${doc.warnings.length} warning(s), score ${doc.overallScore} (for display)${review.status === 'failed' ? '; the vision review is not complete' : ''}${leftOut ? `; ${leftOut} sampled frame(s) were not looked at` : ''}`, {
       cutId: cut.id,
       reportId: report.id,
       blocking,
       warnings: doc.warnings.length,
     });
-    return { cutId: cut.id, reportId: report.id, hasBlockingErrors: blocking > 0, blocking, warnings: doc.warnings.length, overallScore: doc.overallScore, review: review.status };
+    return { cutId: cut.id, reportId: report.id, hasBlockingErrors: blocking > 0, blocking, warnings: doc.warnings.length, overallScore: doc.overallScore, scoreUse: QA_SCORE_USE, review: review.status, framesLeftOut: leftOut };
   } finally {
     await removeDir(dir);
   }

@@ -34,6 +34,7 @@ describe('loop bounds', () => {
       runtimeAdjustments: 2,
       episodeSendBacks: 2,
       finalSendBacks: 1,
+      qaReruns: 2,
       directorActions: 8,
       leaseSec: 300,
     });

@@ -3,7 +3,25 @@ import type { StageContext } from '@docengine/pipeline';
 import { ProviderError, type ObjectGenerationRequest } from '@docengine/providers';
 import type { ContactSheet, FrameSample } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { EPISODE_QA_TASK, SHEETS_PER_CALL, VisionReviewOutput, brandRulesOf, placeFinding, reviewFrames, reviewPrompt, reviewSystemPrompt, segmentMapOf, type ReviewFrame } from './vision-review.ts';
+import {
+  DEFAULT_MAX_REVIEW_COST_USD,
+  EPISODE_QA_TASK,
+  MAX_REVIEW_FRAMES,
+  MAX_REVIEW_SHEETS,
+  REVIEW_MAX_TOKENS,
+  SHEETS_PER_CALL,
+  VisionReviewOutput,
+  brandRulesOf,
+  capReviewFrames,
+  placeFinding,
+  reviewCallTokens,
+  reviewFrames,
+  reviewPrompt,
+  reviewSystemPrompt,
+  segmentMapOf,
+  type ReviewBudget,
+  type ReviewFrame,
+} from './vision-review.ts';
 
 const profile = (presenter: { name: string; aliases: string[]; look: string | null } | null) => ({ identity: { presenter: presenter && { castKey: 'presenter', ...presenter } }, visual: { medium: 'flat 2D cartoon' } }) as unknown as Pick<ChannelProfile, 'identity' | 'visual'>;
 
@@ -40,8 +58,37 @@ function contextOf(answer: (call: number, req: ObjectGenerationRequest<unknown>)
   return { ctx, requests, ledger };
 }
 
-const review = (ctx: StageContext, retry = false) =>
-  reviewFrames(ctx, { qaModel: 'test-qa-model', sheets, frames, segmentMap: ['INTRO (intro) 00:07–00:14'], claims: ['S1 C001: a claim'], brandRules: ['Illustrated only.'], segmentKeys: new Set(['INTRO', 'S1', 'T1', 'S2']), retry });
+/**
+ * A ceiling the review's calls are held to: each call estimated at `perCall` (null: the model has no price). What the
+ * job has spent is `spent` plus `perCall` for each call a test counts in `made` (the ledger, in the stage).
+ */
+function budgetOf(o: { perCall?: number | null; ceilingUsd?: number; spent?: number } = {}) {
+  const asked: { input: number; output: number }[] = [];
+  const made = { n: 0 };
+  const perCall = o.perCall === undefined ? 0.1 : o.perCall;
+  const budget: ReviewBudget = {
+    ceilingUsd: o.ceilingUsd ?? DEFAULT_MAX_REVIEW_COST_USD,
+    spentUsd: async () => (o.spent ?? 0) + made.n * (perCall ?? 0),
+    estimateUsd: (tokens) => {
+      asked.push(tokens);
+      return perCall;
+    },
+  };
+  return { budget, asked, made };
+}
+
+const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets?: ContactSheet[]; frames?: ReviewFrame[] } = {}) =>
+  reviewFrames(ctx, {
+    qaModel: 'test-qa-model',
+    sheets: over.sheets ?? sheets,
+    frames: over.frames ?? frames,
+    segmentMap: ['INTRO (intro) 00:07–00:14'],
+    claims: ['S1 C001: a claim'],
+    brandRules: ['Illustrated only.'],
+    segmentKeys: new Set(['INTRO', 'S1', 'T1', 'S2']),
+    retry,
+    budget: b.budget,
+  });
 
 describe('the frame-sample vision review', () => {
   it('states the brand rules from the profile', () => {
@@ -57,7 +104,7 @@ describe('the frame-sample vision review', () => {
   it("sends the sheets three to a call, each frame's label with the words spoken there, on the QA model", async () => {
     const { ctx, requests, ledger } = contextOf(() => ({ findings: [] }));
     const out = await review(ctx);
-    expect(out).toEqual({ status: 'done', findings: [], calls: 2, sheets: 4, frames: 5, failures: [] });
+    expect(out).toEqual({ status: 'done', findings: [], calls: 2, sheets: 4, frames: 5, failures: [], estimatedUsd: 0.2 });
     expect(SHEETS_PER_CALL).toBe(3);
     expect(requests.map((r) => r.messages[0]!.images!.map((i) => [i.mimeType, i.label]))).toEqual([
       [
@@ -74,12 +121,13 @@ describe('the frame-sample vision review', () => {
     expect(requests[0]!.messages[0]!.content).toContain(`Sheet 1 shows, left to right and top to bottom:\n- INTRO @ 00:10: "words at 10033"\n- S1 @ 00:20: "words at 20300"`);
     expect(requests[1]!.messages[0]!.content).toContain(`Sheet 1 shows, left to right and top to bottom:\n- S2 @ 00:37: "words at 37200"`);
     expect(ledger).toEqual([
-      { slot: 'ai', operation: 'generateObject', request: { task: EPISODE_QA_TASK, promptVersion: 1, sheets: 3, frames: 4, model: 'test-qa-model' } },
-      { slot: 'ai', operation: 'generateObject', request: { task: EPISODE_QA_TASK, promptVersion: 1, sheets: 1, frames: 1, model: 'test-qa-model' } },
+      { slot: 'ai', operation: 'generateObject', request: { task: EPISODE_QA_TASK, promptVersion: 1, sheets: 3, frames: 4, model: 'test-qa-model', estimatedUsd: 0.1 } },
+      { slot: 'ai', operation: 'generateObject', request: { task: EPISODE_QA_TASK, promptVersion: 1, sheets: 1, frames: 1, model: 'test-qa-model', estimatedUsd: 0.1 } },
     ]);
+    expect(requests.every((r) => r.maxTokens === REVIEW_MAX_TOKENS)).toBe(true);
   });
 
-  it('places each finding at its frame, and blocks only on a brand kind at severity blocking', async () => {
+  it('places each finding at its frame, leniently, and blocks only on a brand kind at severity blocking', async () => {
     const { ctx } = contextOf((call) =>
       call === 1
         ? {
@@ -87,30 +135,80 @@ describe('the frame-sample vision review', () => {
               { frame: 'S1 @ 01:21', kind: 'off-model-mascot', severity: 'blocking', detail: 'blue casing' },
               { frame: 'T1 @ 00:27', kind: 'continuity', severity: 'blocking', detail: 'jump' },
               { frame: 'S1 @ 00:55', kind: 'photoreal', severity: 'warning', detail: 'a texture' },
+              // A label with something after it, or written without its spaces, is still its frame.
+              { frame: 'S1 @ 00:20 (top left)', kind: 'photoreal', severity: 'blocking', detail: 'a photograph' },
             ],
           }
-        : { findings: [{ frame: 'S9 @ 00:01', kind: 'photoreal', severity: 'blocking', detail: 'nowhere' }] },
+        : {
+            findings: [
+              { frame: 'S2@00:37', kind: 'off-model-mascot', severity: 'blocking', detail: 'wrong face' },
+              { frame: 'S9 @ 00:01', kind: 'text-artifact', severity: 'warning', detail: 'nowhere' },
+            ],
+          },
     );
     const out = await review(ctx);
+    expect(out.status).toBe('done');
     expect(out.findings.map((f) => [f.frame, f.blocks, f.segmentKey ?? null, f.atMs ?? null])).toEqual([
       ['S1 @ 01:21', true, 'S1', 81_000],
       ['T1 @ 00:27', false, 'T1', 27_933],
       // A label the sheets do not show is placed by the segment and time it names.
       ['S1 @ 00:55', false, 'S1', 55_000],
-      // A segment the episode does not have is not placed at all.
-      ['S9 @ 00:01', true, null, null],
+      ['S1 @ 00:20 (top left)', true, 'S1', 20_300],
+      ['S2@00:37', true, 'S2', 37_200],
+      // A segment the episode does not have is not placed at all: a warning stays one.
+      ['S9 @ 00:01', false, null, null],
     ]);
   });
 
-  it('fails closed: a call that does not answer fails the review, and the other calls still count', async () => {
+  it('reads a frame label by its leading "<segment> @ mm:ss", whatever follows', () => {
+    const keys = new Set(['INTRO', 'S1', 'S2']);
+    expect(placeFinding(' INTRO @ 00:10 ', frames, keys)).toEqual({ segmentKey: 'INTRO', atMs: 10_033 });
+    expect(placeFinding('S2 @ 00:37 (top left)', frames, keys)).toEqual({ segmentKey: 'S2', atMs: 37_200 });
+    expect(placeFinding('S2@00:37', frames, keys)).toEqual({ segmentKey: 'S2', atMs: 37_200 });
+    expect(placeFinding('S2 @ 0:37, the second frame', frames, keys)).toEqual({ segmentKey: 'S2', atMs: 37_200 });
+    // No sampled frame has that label: the segment and the time it names.
+    expect(placeFinding('S2 @ 03:20: the sign', frames, keys)).toEqual({ segmentKey: 'S2', atMs: 200_000 });
+    // Not a label, a segment the episode does not have, a time that is not one: not placed.
+    expect(placeFinding('the third frame', frames, keys)).toEqual({});
+    expect(placeFinding('sheet 2, S2 @ 00:37', frames, keys)).toEqual({});
+    expect(placeFinding('S9 @ 00:01', frames, keys)).toEqual({});
+    expect(placeFinding('S2 @ 00:375', frames, keys)).toEqual({});
+  });
+
+  it('counts a blocking finding it cannot place as no answer: the review is failed, so it is made again and never lent', async () => {
+    const { ctx, requests } = contextOf(() => ({
+      findings: [
+        { frame: 'the second frame of sheet 2', kind: 'photoreal', severity: 'blocking', detail: 'a photograph' },
+        { frame: 'S1 @ 00:20', kind: 'text-artifact', severity: 'warning', detail: 'garbled' },
+      ],
+    }));
+    const out = await review(ctx);
+    // The review stops there: the next call is not made.
+    expect(requests).toHaveLength(1);
+    expect(out).toMatchObject({ status: 'failed', calls: 1, failures: ['call 1 (sheets 1–3): 1 blocking finding(s) name a frame the episode does not have ("the second frame of sheet 2")'] });
+    expect(out.findings.map((f) => [f.frame, f.blocks, f.segmentKey ?? null])).toEqual([
+      ['the second frame of sheet 2', true, null],
+      ['S1 @ 00:20', false, 'S1'],
+    ]);
+  });
+
+  it('fails closed and stops at the first call that does not answer: nothing more is paid for a review that will be made again', async () => {
     const { ctx, requests } = contextOf((call) => {
       if (call === 1) throw new ProviderError('mock', 'The answer did not fit the schema', false);
-      return { findings: [{ frame: 'S2 @ 00:37', kind: 'photoreal', severity: 'blocking', detail: 'a photograph' }] };
+      return { findings: [] };
     });
     const out = await review(ctx);
-    expect(requests).toHaveLength(2);
-    expect(out).toMatchObject({ status: 'failed', calls: 2, failures: ['call 1 (sheets 1–3): [mock] The answer did not fit the schema'] });
-    expect(out.findings.map((f) => [f.frame, f.blocks])).toEqual([['S2 @ 00:37', true]]);
+    expect(requests).toHaveLength(1);
+    expect(out).toEqual({ status: 'failed', findings: [], calls: 1, sheets: 4, frames: 5, failures: ['call 1 (sheets 1–3): [mock] The answer did not fit the schema'], estimatedUsd: 0.1 });
+
+    // A later call that fails keeps what the earlier ones found.
+    const second = contextOf((call) => {
+      if (call === 2) throw new ProviderError('mock', 'refused', false);
+      return { findings: [{ frame: 'S1 @ 00:20', kind: 'photoreal', severity: 'blocking', detail: 'a photograph' }] };
+    });
+    const late = await review(second.ctx);
+    expect(late).toMatchObject({ status: 'failed', calls: 2, failures: ['call 2 (sheets 4–4): [mock] refused'] });
+    expect(late.findings.map((f) => [f.frame, f.blocks])).toEqual([['S1 @ 00:20', true]]);
   });
 
   it("leaves a retryable failure to the job while it can retry, and fails closed on the job's last attempt", async () => {
@@ -118,7 +216,73 @@ describe('the frame-sample vision review', () => {
       throw new ProviderError('mock', 'overloaded', true);
     });
     await expect(review(overloaded().ctx, true)).rejects.toThrow('overloaded');
-    expect(await review(overloaded().ctx, false)).toMatchObject({ status: 'failed', calls: 2, failures: ['call 1 (sheets 1–3): [mock] overloaded', 'call 2 (sheets 4–4): [mock] overloaded'] });
+    const last = overloaded();
+    expect(await review(last.ctx, false)).toMatchObject({ status: 'failed', calls: 1, failures: ['call 1 (sheets 1–3): [mock] overloaded'] });
+    expect(last.requests).toHaveLength(1);
+  });
+
+  it('makes no call it cannot price: the review is failed, and says the reviewer could not be priced', async () => {
+    const { ctx, requests, ledger } = contextOf(() => ({ findings: [] }));
+    const out = await review(ctx, false, budgetOf({ perCall: null }));
+    expect(requests).toHaveLength(0);
+    expect(ledger).toHaveLength(0);
+    expect(out).toEqual({
+      status: 'failed',
+      findings: [],
+      calls: 0,
+      sheets: 4,
+      frames: 5,
+      failures: ['the reviewer could not be priced: test-qa-model has no price with the AI provider, and a call that cannot be priced is never made (call 1 (sheets 1–3) was not made)'],
+      estimatedUsd: 0,
+    });
+  });
+
+  it('estimates each call before it is made and makes none that would pass the ceiling', async () => {
+    // Each call is estimated from its own sheets, its prompt and the answer's limit.
+    const priced = budgetOf();
+    const all = contextOf(() => ({ findings: [] }));
+    await review(all.ctx, false, priced);
+    const system = reviewSystemPrompt(['Illustrated only.']);
+    expect(priced.asked).toEqual(all.requests.map((r, i) => reviewCallTokens(i === 0 ? sheets.slice(0, 3) : sheets.slice(3), system.length + r.messages[0]!.content.length)));
+    expect(reviewCallTokens([{ width: 1920, height: 1600 }, { width: 1920, height: 1600 }], 3001)).toEqual({ input: 2 * 4096 + 1001, output: REVIEW_MAX_TOKENS });
+
+    // A ceiling with room for one call: the second is not made, and the review says what it would have cost.
+    const tight = budgetOf({ ceilingUsd: 0.15 });
+    const { ctx, requests } = contextOf(() => {
+      tight.made.n++;
+      return { findings: [{ frame: 'S1 @ 00:20', kind: 'continuity', severity: 'warning', detail: 'a jump' }] };
+    });
+    const out = await review(ctx, false, tight);
+    expect(requests).toHaveLength(1);
+    expect(out).toMatchObject({ status: 'failed', calls: 1, estimatedUsd: 0.1, failures: ['call 2 (sheets 4–4) was not made: it is estimated at $0.10, and this QA has spent $0.10 of the $0.15 its review may cost'] });
+    expect(out.findings).toHaveLength(1);
+
+    // What an earlier attempt of the job spent counts: nothing is asked for at all.
+    const spent = contextOf(() => ({ findings: [] }));
+    const none = await review(spent.ctx, false, budgetOf({ spent: 0.95 }));
+    expect(spent.requests).toHaveLength(0);
+    expect(none).toMatchObject({ status: 'failed', calls: 0, estimatedUsd: 0, failures: ['call 1 (sheets 1–3) was not made: it is estimated at $0.10, and this QA has spent $0.95 of the $1.00 its review may cost'] });
+  });
+
+  it('does not pass a master it could not look at', async () => {
+    const { ctx, requests } = contextOf(() => ({ findings: [] }));
+    for (const nothing of [{ sheets: [] }, { frames: [] }]) {
+      expect(await review(ctx, false, budgetOf(), nothing)).toMatchObject({ status: 'failed', calls: 0, failures: ['no frame of the master could be sampled, so nothing was looked at'] });
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it('caps the frames it looks at, sampled evenly across the cut, and counts what it leaves out', () => {
+    expect([MAX_REVIEW_SHEETS, MAX_REVIEW_FRAMES]).toEqual([36, 432]);
+    const all = Array.from({ length: 10 }, (_, i) => i);
+    expect(capReviewFrames(all, 10)).toEqual({ kept: all, leftOut: 0 });
+    expect(capReviewFrames(all, 4)).toEqual({ kept: [1, 3, 6, 8], leftOut: 6 });
+    // In order, from the whole cut, none twice.
+    const long = Array.from({ length: 1000 }, (_, i) => i);
+    const { kept, leftOut } = capReviewFrames(long);
+    expect([kept.length, leftOut, new Set(kept).size]).toEqual([432, 568, 432]);
+    expect(kept.every((x, i) => i === 0 || x > kept[i - 1]!)).toBe(true);
+    expect([kept[0], kept.at(-1)]).toEqual([1, 998]);
   });
 
   it("rethrows what is not the reviewer's silence: a defect, or a cancelled job", async () => {
@@ -145,7 +309,5 @@ describe('the frame-sample vision review', () => {
         { S1: 'The Clock That Ran Backwards' },
       ),
     ).toEqual(['COLD_OPEN (cold open) 00:00–00:07', 'S1 (story: "The Clock That Ran Backwards") 00:07–05:07']);
-    expect(placeFinding(' INTRO @ 00:10 ', frames, new Set(['INTRO']))).toEqual({ segmentKey: 'INTRO', atMs: 10_033 });
-    expect(placeFinding('the third frame', frames, new Set(['INTRO']))).toEqual({});
   });
 });

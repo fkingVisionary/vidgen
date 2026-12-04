@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { EpisodeCutManifest, EpisodeSettings, QaFindings } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { MockAIProvider, ProviderError, fileStorage, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
+import { MockAIProvider, ProviderError, fileStorage, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
 import { frameLabel, sampleFrameTimes, srtTime, vttTime, type SegmentTiming } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type CutAssemblyRecord } from './assemble.ts';
 import { EPISODE_QA_VERSION, createEpisodeQaStage, parseCues, type Cue, type EpisodeQaDeps, type EpisodeQaFinding } from './qa.ts';
-import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
+import { SCRIPTED_QA, TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
-import { EPISODE_QA_TASK, type VisionReviewOutput } from './vision-review.ts';
+import { EPISODE_QA_TASK, capReviewFrames, type VisionReviewOutput } from './vision-review.ts';
 
 /**
  * EPISODE_QA against a real database and ffmpeg, on mock storage: the cut of
@@ -47,6 +47,30 @@ class ScriptedReviewer extends MockAIProvider {
 }
 const finds = (findings: VisionReviewOutput['findings'] = []) => new ScriptedReviewer(() => ({ findings }));
 
+/**
+ * A reviewer that is not the mock: testing.ts's scripted QA provider's price list (one priced model), answering every
+ * review call with no findings and keeping the requests. A call is booked at SCRIPTED_QA.callUsd. Nothing leaves the process.
+ */
+class PricedReviewer implements AIProvider {
+  readonly info = {
+    kind: 'AI' as const,
+    name: SCRIPTED_QA.name,
+    mock: false,
+    rates: [
+      { provider: SCRIPTED_QA.name, model: SCRIPTED_QA.model, unit: 'INPUT_TOKENS' as const, usdPerUnit: SCRIPTED_QA.inputUsd },
+      { provider: SCRIPTED_QA.name, model: SCRIPTED_QA.model, unit: 'OUTPUT_TOKENS' as const, usdPerUnit: SCRIPTED_QA.outputUsd },
+    ],
+  };
+  readonly requests: ObjectGenerationRequest<unknown>[] = [];
+  async generateText(): Promise<never> {
+    throw new ProviderError(SCRIPTED_QA.name, 'not used', false);
+  }
+  async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    this.requests.push(req as ObjectGenerationRequest<unknown>);
+    return { object: req.schema.parse({ findings: [] }), meta: { provider: SCRIPTED_QA.name, model: req.model ?? SCRIPTED_QA.model, mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
+  }
+}
+
 /** An episode whose cut v1 is assembled (READY), with settings and planned lengths its seconds-long segments fit. */
 async function setup(): Promise<{ f: EpisodeMediaFixture; cutId: string; manifest: Manifest }> {
   const dir = await mkdtemp(join(tmpdir(), 'episode-qa-'));
@@ -62,10 +86,17 @@ async function setup(): Promise<{ f: EpisodeMediaFixture; cutId: string; manifes
   return { f, cutId: cut.id, manifest: ready.manifest as unknown as Manifest };
 }
 
+/** Each connective segment's narrated length in seconds, as its render recorded it: what its planned range is held against. */
+async function narratedSec(m: EpisodeCutManifest): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const s of m.segments.filter((x) => x.role !== 'STORY')) out[s.key] = ((await db.mediaAsset.findUniqueOrThrow({ where: { id: s.assetId } })).metadata as { narrationMs: number }).narrationMs / 1000;
+  return out;
+}
+
 /**
  * The episode's settings and its connective segments' planned lengths, fitted to the cut (the test's segments run
  * seconds where the channel's run minutes): the runtime window ± 10 s around the cut, the stories' minutes their own
- * lengths, each part planned at its length ± 1 s; `o` overrides any of them.
+ * lengths, each part planned at its narrated length ± 1 s; `o` overrides any of them.
  */
 async function fit(cutId: string, o: { runtime?: { min: number; max: number }; minutesEach?: { min: number; max: number }; planned?: Record<string, { min: number; max: number }> } = {}) {
   const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: cutId }, include: { episode: true } });
@@ -79,24 +110,26 @@ async function fit(cutId: string, o: { runtime?: { min: number; max: number }; m
     format: { ...settings.format, totalMinutes: { min: 0.5, max: 60 }, stories: { ...settings.format.stories!, minutesEach: o.minutesEach ?? { min: Math.min(...stories) / 60_000, max: Math.max(...stories) / 60_000 } } },
   });
   await db.episode.update({ where: { id: cut.episodeId }, data: { settings: json(next) } });
+  const narrated = await narratedSec(m);
   for (const s of m.segments.filter((x) => x.role !== 'STORY')) {
-    const planned = o.planned?.[s.key] ?? { min: Math.floor(s.durationMs! / 1000) - 1, max: Math.ceil(s.durationMs! / 1000) + 1 };
+    const planned = o.planned?.[s.key] ?? { min: Math.floor(narrated[s.key]!) - 1, max: Math.ceil(narrated[s.key]!) + 1 };
     await db.episodeSegment.updateMany({ where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion, segmentKey: s.key }, data: { plannedSec: json(planned) } });
   }
 }
 
 const qaDeps = (f: EpisodeMediaFixture, deps: Partial<EpisodeQaDeps> = {}) => ({ qaModel: QA_MODEL, workDir: join(f.dir, 'qa'), target: TEST_TARGET, frameWidth: 160, ...deps });
-const qaJob = (f: EpisodeMediaFixture, cutId: string, reviewer: MockAIProvider = finds(), maxAttempts = 1) =>
-  runFrameJob(db, { frame: f.frame, providers: { ...f.providers, ai: reviewer } }, 'EPISODE_QA', { episodeId: f.frame.episodeId, cutId }, { EPISODE_QA: createEpisodeQaStage(qaDeps(f)) }, { maxAttempts });
+const qaJob = (f: EpisodeMediaFixture, cutId: string, reviewer: AIProvider = finds(), maxAttempts = 1, deps: Partial<EpisodeQaDeps> = {}) =>
+  runFrameJob(db, { frame: f.frame, providers: { ...f.providers, ai: reviewer } }, 'EPISODE_QA', { episodeId: f.frame.episodeId, cutId }, { EPISODE_QA: createEpisodeQaStage(qaDeps(f, deps)) }, { maxAttempts });
 
 interface ReportDoc {
   overallScore: number;
+  scoreUse: string;
   categoryScores: Record<string, number>;
   blockingErrors: (EpisodeQaFinding & { category: string; message: string; ref?: string })[];
   warnings: (EpisodeQaFinding & { category: string; message: string; ref?: string })[];
   areas: Record<string, number>;
   manifestHash: string;
-  review: { status: string; model: string; calls: number; frames: number; sheets: number; failures: string[] };
+  review: { status: string; model: string; calls: number; frames: number; sheets: number; framesSampled: number; framesLeftOut: number; failures: string[]; estimatedUsd: number; ceilingUsd: number };
   measured: { durationMs: number; segmentsMs: number; silence: { startMs: number; endMs: number }[]; captions: { cues: number; words: number; narrationWords: number }; loudness: { integratedLufs: number } };
   copiedFrom?: { cutId: string; version: number; reportId: string };
 }
@@ -204,7 +237,10 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     // One review call (the frames fit on 2 sheets, 3 per call) on the QA model: the sheets, each frame's label and the
     // words spoken there, the segment map, the approved claims and the brand rules.
     const labels = sampleFrameTimes(timelineOf(manifest), TEST_TARGET.fps).map(frameLabel);
-    expect(doc.review).toMatchObject({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), failures: [] });
+    expect(doc.review).toEqual({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), framesSampled: labels.length, framesLeftOut: 0, failures: [], estimatedUsd: 0, ceilingUsd: 1 });
+    // The scores are for display: the gate is hasBlockingErrors.
+    expect(doc.scoreUse).toBe('display-only');
+    expect(job.result).toMatchObject({ hasBlockingErrors: false, scoreUse: 'display-only', review: 'done', framesLeftOut: 0 });
     expect(reviewer.requests).toHaveLength(1);
     const [req] = reviewer.requests;
     expect(req).toMatchObject({ task: EPISODE_QA_TASK, model: QA_MODEL, schemaName: 'EpisodeFrameReview' });
@@ -390,7 +426,8 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     // apart blocks, 150 ms warns, none at all blocks); the stories under the format's floor; the runtime window
     // missed; parts outside their plans (by more than 25% blocks, within it warns); the captions four words short of
     // the narration (between 0.5% and 2%: a warning).
-    const d = (key: string) => at(manifest, key).durationMs! / 1000;
+    const narrated = await narratedSec(manifest);
+    const d = (key: string) => narrated[key]!;
     await fit(cutId, {
       runtime: { min: 1, max: 2 },
       minutesEach: { min: 0.25, max: 0.3 },
@@ -430,7 +467,9 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     ]);
     expect(brief(lines.warnings)).toEqual(['segment-av warning ASSEMBLY T1', 'part-length warning COLD_OPEN COLD_OPEN', 'part-length warning T1 T1', 'captions warning ASSEMBLY ']);
     expect(all(lines).find((x) => x.check === 'story-length')).toMatchObject({ measured: at(manifest, 'S1').durationMs, threshold: 0.25 * 60_000 * 0.9 });
-    expect(all(lines).find((x) => x.check === 'part-length' && x.segmentKey === 'CONCLUSION')).toMatchObject({ measured: at(manifest, 'CONCLUSION').durationMs, threshold: Math.round(d('CONCLUSION') * 1.5 * 1000 * 0.75) });
+    // A part is held by its narrated length (its render adds a lead-in and a tail the plan does not count).
+    expect(all(lines).find((x) => x.check === 'part-length' && x.segmentKey === 'CONCLUSION')).toMatchObject({ measured: d('CONCLUSION') * 1000, threshold: Math.round(d('CONCLUSION') * 1.5 * 1000 * 0.75) });
+    expect(d('CONCLUSION') * 1000).toBeLessThan(at(manifest, 'CONCLUSION').durationMs!);
     expect(lines.warnings.find((x) => x.check === 'captions')).toMatchObject({ measured: +(4 / words).toFixed(4), threshold: 0.005 });
     expect(lines.areas).toMatchObject({ sync: 0, structure: 0, captions: 90, picture: 100, sound: 100, visuals: 100 });
     await fit(cutId);
@@ -490,8 +529,10 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(doc.warnings.map((x) => [x.kind, x.target, x.segmentKey ?? null])).toEqual([
       ['text-artifact', 'T1', 'T1'],
       ['photoreal', 'S1', 'S1'],
-      ['other', 'QA', null],
+      // A frame that names no segment of the episode: a warning aimed at EPISODE, never at QA.
+      ['other', 'EPISODE', null],
     ]);
+    expect(all(doc).some((x) => x.target === 'QA')).toBe(false);
     expect(doc.warnings[0]!.detail).toContain('only a brand rule blocks');
     expect(doc.areas).toMatchObject({ visuals: 0, picture: 100, sound: 100, sync: 100, structure: 100, captions: 100 });
     expect(doc.overallScore).toBe(49);
@@ -512,5 +553,105 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(passed.report.id).toBe(closed.report.id);
     expect(passed.report).toMatchObject({ hasBlockingErrors: false, overallScore: 100 });
     expect(passed.doc.review.status).toBe('done');
+
+    // A blocking brand finding whose frame nobody can place: no segment could be fixed for it, so the review counts as
+    // not answered. It blocks through the one finding aimed at QA, and the finding itself is a warning aimed at EPISODE.
+    const lost = await variantCut(f, cutId);
+    const nowhere = finds([{ frame: 'the second frame of sheet 1', kind: 'photoreal', severity: 'blocking', detail: 'A photograph.' }]);
+    const unplaced = await qaJob(f, lost.id, nowhere);
+    expect(unplaced.status, unplaced.error ?? '').toBe('SUCCEEDED');
+    const open = await reportOf(lost.id);
+    expect(open.doc.review).toMatchObject({ status: 'failed', calls: 1, failures: ['call 1 (sheets 1–2): 1 blocking finding(s) name a frame the episode does not have ("the second frame of sheet 1")'] });
+    expect(open.doc.blockingErrors.map((x) => [x.check, x.target])).toEqual([['vision-review', 'QA']]);
+    expect(open.doc.warnings.map((x) => [x.check, x.kind, x.target])).toEqual([['vision', 'photoreal', 'EPISODE']]);
+    // Its report is never lent to a later cut of the same manifest: that cut is reviewed itself.
+    const twin = await variantCut(f, cutId);
+    await db.episodeCut.update({ where: { id: twin.id }, data: { manifestHash: lost.manifestHash } });
+    const own = finds();
+    expect((await qaJob(f, twin.id, own)).result).not.toHaveProperty('reused');
+    expect(own.requests).toHaveLength(1);
+    // QA again on the cut reviews again; the same finding with a label that reads as its frame blocks at its segment.
+    const placed = finds([{ frame: `${label('S2', 1)} (top left)`, kind: 'photoreal', severity: 'blocking', detail: 'A photograph.' }]);
+    expect((await qaJob(f, lost.id, placed)).result).toMatchObject({ review: 'done', hasBlockingErrors: true });
+    expect(placed.requests).toHaveLength(1);
+    const fixed = await reportOf(lost.id);
+    expect(fixed.report.id).toBe(open.report.id);
+    expect(fixed.doc.blockingErrors.map((x) => [x.check, x.target, x.atMs])).toEqual([['vision', 'S2', samples.filter((s) => s.segmentKey === 'S2')[1]!.atMs]]);
+  });
+
+  it('holds the review to a price, a dollar ceiling and a frame cap, and refuses what it cannot check', { timeout: 120_000 }, async () => {
+    const { f, cutId, manifest } = await setup();
+    const reviewer = new PricedReviewer();
+    const sampled = sampleFrameTimes(timelineOf(manifest), TEST_TARGET.fps);
+    const ledger = (jobId: string) => db.providerCall.findMany({ where: { jobId, kind: 'AI' }, select: { costBasis: true, estimatedCostUsd: true, isMock: true, request: true } });
+
+    // A QA model with no price: no call is made, and the review fails closed saying so.
+    const unpriced = await qaJob(f, cutId, reviewer, 1, { qaModel: 'unlisted-qa-model' });
+    expect(unpriced.status, unpriced.error ?? '').toBe('SUCCEEDED');
+    const first = await reportOf(cutId);
+    expect(first.report.hasBlockingErrors).toBe(true);
+    expect(first.doc.review).toMatchObject({ status: 'failed', calls: 0, estimatedUsd: 0, ceilingUsd: 1 });
+    expect(first.doc.blockingErrors.map((x) => [x.check, x.target, x.severity])).toEqual([['vision-review', 'QA', 'blocking']]);
+    expect(first.doc.blockingErrors[0]!.detail).toContain('the reviewer could not be priced: unlisted-qa-model has no price with the AI provider, and a call that cannot be priced is never made');
+    expect(await ledger(unpriced.id)).toEqual([]);
+
+    // A ceiling the first call does not fit: not made either, and the report says what it would have cost.
+    const over = await qaJob(f, cutId, reviewer, 1, { qaModel: SCRIPTED_QA.model, maxReviewCostUsd: 0.001 });
+    expect(over.status, over.error ?? '').toBe('SUCCEEDED');
+    const second = await reportOf(cutId);
+    expect(second.doc.review).toMatchObject({ status: 'failed', calls: 0, ceilingUsd: 0.001 });
+    expect(second.doc.blockingErrors[0]!.detail).toMatch(/call 1 \(sheets 1–2\) was not made: it is estimated at \$0\.\d{4}, and this QA has spent \$0\.0000 of the \$0\.0010 its review may cost/);
+    expect(reviewer.requests).toHaveLength(0);
+
+    // Under the default ceiling, with the frames capped at 6: they are sampled evenly across the cut, the rest are
+    // counted in the report, and the call is estimated before it is made and priced in the ledger.
+    const capped = await qaJob(f, cutId, reviewer, 1, { qaModel: SCRIPTED_QA.model, maxReviewFrames: 6 });
+    expect(capped.status, capped.error ?? '').toBe('SUCCEEDED');
+    expect(sampled.length).toBeGreaterThan(6);
+    expect(capped.result).toMatchObject({ hasBlockingErrors: false, review: 'done', framesLeftOut: sampled.length - 6 });
+    const third = await reportOf(cutId);
+    expect(third.report.id).toBe(first.report.id);
+    expect(third.doc.review).toMatchObject({ status: 'done', model: SCRIPTED_QA.model, calls: 1, sheets: 1, frames: 6, framesSampled: sampled.length, framesLeftOut: sampled.length - 6, failures: [], ceilingUsd: 1 });
+    expect(third.doc.review.estimatedUsd).toBeGreaterThan(0.02);
+    expect(reviewer.requests).toHaveLength(1);
+    const { kept } = capReviewFrames(sampled, 6);
+    const shown = reviewer.requests[0]!.messages[0]!.content;
+    for (const x of sampled) expect(shown.includes(`- ${frameLabel(x)}: "`)).toBe(kept.includes(x));
+    expect([kept[0]!.segmentKey, kept.at(-1)!.segmentKey]).toEqual(['COLD_OPEN', 'CONCLUSION']);
+    const rows = await ledger(capped.id);
+    expect(rows.map((c) => [c.costBasis, Number(c.estimatedCostUsd), c.isMock])).toEqual([['ESTIMATED', SCRIPTED_QA.callUsd, false]]);
+    expect((rows[0]!.request as { estimatedUsd: number }).estimatedUsd).toBe(third.doc.review.estimatedUsd);
+
+    // A segment whose sound length the cut does not record: said, per segment, never passed over.
+    const partial = await variantCut(f, cutId, {
+      manifest: (m) => {
+        m.assembly.segments = m.assembly.segments.filter((s) => s.key !== 'T1');
+      },
+    });
+    expect((await qaJob(f, partial.id)).status).toBe('SUCCEEDED');
+    const unrecorded = (await reportOf(partial.id)).doc;
+    expect(brief(all(unrecorded))).toEqual(['segment-av warning ASSEMBLY T1']);
+    expect(unrecorded.warnings[0]!.detail).toBe('the cut records no sound length for T1: its sound was not checked against its picture');
+
+    // A manifest that names a file that is not the episode's: refused before anything is fetched or reviewed.
+    const foreign = randomUUID();
+    await db.mediaAsset.create({ data: { id: foreign, projectId: null, kind: 'VIDEO_CLIP', storageKey: `test/qa/${foreign}.mp4`, mimeType: 'video/mp4', sizeBytes: 1, provider: 'test', isMock: true } });
+    const stray = await variantCut(f, cutId, { manifest: (m) => void (at(m, 'T1').assetId = foreign) });
+    const refused = await qaJob(f, stray.id, reviewer, 2, { qaModel: SCRIPTED_QA.model });
+    expect(refused).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(refused.error).toContain(`T1's asset ${foreign} is not this episode's (it is no project's): the manifest is refused`);
+    expect(reviewer.requests).toHaveLength(1);
+
+    // A frame project without a channel has no brand rules to hold the frames to: QA is refused, never run without them.
+    const blank = await variantCut(f, cutId);
+    await db.project.update({ where: { id: f.frame.frameProjectId }, data: { channelId: null, channelGuideId: null } });
+    const unfit = await qaJob(f, blank.id, reviewer, 2, { qaModel: SCRIPTED_QA.model });
+    expect(unfit).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(unfit.error).toContain("The frame project's channel guide cannot be read (");
+    await db.project.update({ where: { id: f.frame.frameProjectId }, data: { format: null } });
+    const ruleless = await qaJob(f, blank.id, reviewer, 2, { qaModel: SCRIPTED_QA.model });
+    expect(ruleless).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(ruleless.error).toContain('The frame project belongs to no channel: there are no brand rules to review the cut against');
+    expect(reviewer.requests).toHaveLength(1);
   });
 });

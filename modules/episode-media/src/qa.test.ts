@@ -1,8 +1,10 @@
 import { QaFindings } from '@docengine/core';
 import type { DetectFinding, VideoProbe } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
+import { connectivePaddingMs } from './presenter-spec.ts';
 import {
   QA_AREAS,
+  QA_SCORE_USE,
   areaScore,
   avFindings,
   captionFindings,
@@ -148,6 +150,20 @@ describe('the deterministic checks', () => {
     ]);
     expect(parts.every((f) => f.check === 'part-length' && f.target === f.segmentKey)).toBe(true);
   });
+
+  it("holds a connective part's narrated length, not its rendered one, to the range its narration was written for", () => {
+    const keys = manifestOf(order.map((o) => o.segmentKey));
+    // A transition narrated for 14.5 s renders 16.4 s long (a 0.4 s lead-in and a 1.5 s tail): it is inside its 5–15 s.
+    const rendered = new Map([...durations, ['T1', 14_500 + connectivePaddingMs('TRANSITION')]]);
+    expect(rendered.get('T1')).toBe(16_400);
+    expect(brief(coverageFindings(keys, order, rendered, minutesEach))).toEqual(['part-length warning T1 T1']);
+    expect(coverageFindings(keys, order, rendered, minutesEach, new Map([['T1', 14_500]]))).toEqual([]);
+    // The narration itself too long: named with both lengths.
+    const long = coverageFindings(keys, order, rendered, minutesEach, new Map([['T1', 19_000]]));
+    expect(long.map((f) => [f.severity, f.measured, f.threshold, f.detail])).toEqual([['blocking', 19_000, 18_750, "T1's narration runs 19.00 s (the segment 16.40 s), outside its planned 5–15 s by more than 25%"]]);
+    // What the render adds around each part's narration.
+    expect((['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION'] as const).map(connectivePaddingMs)).toEqual([1900, 1900, 1900, 1100]);
+  });
 });
 
 describe('the captions', () => {
@@ -190,23 +206,31 @@ describe('the captions', () => {
 });
 
 describe('the vision findings and the report', () => {
-  it("blocks on a brand finding at severity blocking, and on a review that did not answer", () => {
+  it('blocks on a placed brand finding at severity blocking, and aims QA only at a review that is not complete', () => {
     const out = fromReview({
       status: 'failed',
       calls: 2,
       sheets: 4,
       frames: 40,
       failures: ['call 2 (sheets 4–4): refused'],
+      estimatedUsd: 0.2,
       findings: [
         { frame: 'S1 @ 00:20', kind: 'photoreal', severity: 'blocking', blocks: true, detail: 'a photo', segmentKey: 'S1', atMs: 20_300 },
         { frame: 'T1 @ 00:27', kind: 'text-artifact', severity: 'blocking', blocks: false, detail: 'garbled', segmentKey: 'T1', atMs: 27_900 },
         { frame: 'nowhere', kind: 'other', severity: 'warning', blocks: false, detail: '?' },
+        // A brand finding nobody can place does not block by itself (no segment could be fixed for it): the review is failed instead.
+        { frame: 'the second frame', kind: 'off-model-mascot', severity: 'blocking', blocks: true, detail: 'blue casing' },
       ],
     });
-    expect(brief(out)).toEqual(['vision blocking S1 S1', 'vision warning T1 T1', 'vision warning QA ', 'vision-review blocking QA ']);
+    expect(brief(out)).toEqual(['vision blocking S1 S1', 'vision warning T1 T1', 'vision warning EPISODE ', 'vision warning EPISODE ', 'vision-review blocking QA ']);
     expect(out[1]!.detail).toBe('T1 @ 00:27: text-artifact (the reviewer called it blocking; only a brand rule blocks): garbled');
-    expect(out[3]!.detail).toContain('1 of 2 call(s) failed');
+    expect(out[3]!.detail).toBe('the second frame: off-model-mascot (its frame names no segment of the episode): blue casing');
+    expect(out[4]!.detail).toBe('the vision review is not complete, so the episode cannot pass: call 2 (sheets 4–4): refused. Run QA again');
     expect(out.every((f) => f.area === 'visuals' && f.source === 'vision')).toBe(true);
+    // QA is the target of the review-failed finding only; a review that answered names none.
+    expect(out.filter((f) => f.target === 'QA').map((f) => f.check)).toEqual(['vision-review']);
+    const done = fromReview({ status: 'done', calls: 1, sheets: 1, frames: 3, failures: [], estimatedUsd: 0.1, findings: [{ frame: 'nowhere', kind: 'other', severity: 'warning', blocks: false, detail: '?' }] });
+    expect(brief(done)).toEqual(['vision warning EPISODE ']);
   });
 
   it('scores each area 100 less 50 per blocking finding and 10 per warning, and caps the whole at 49 while anything blocks', () => {
@@ -214,7 +238,8 @@ describe('the vision findings and the report', () => {
     expect(areaScore([f('sound', 'warning'), f('sound', 'warning')], 'sound')).toBe(80);
     expect(areaScore([f('sound', 'blocking'), f('sound', 'blocking'), f('sound', 'warning')], 'sound')).toBe(0);
     const clean = qaDocument([], { manifestHash: 'h' });
-    expect(clean).toMatchObject({ overallScore: 100, warnings: [], blockingErrors: [], manifestHash: 'h' });
+    expect(clean).toMatchObject({ overallScore: 100, scoreUse: 'display-only', warnings: [], blockingErrors: [], manifestHash: 'h' });
+    expect(QA_SCORE_USE).toBe('display-only');
     expect(Object.keys(clean.areas)).toEqual([...QA_AREAS]);
     const warned = qaDocument([f('captions', 'warning')], {});
     expect(warned.overallScore).toBe(98);

@@ -121,6 +121,8 @@ export type CutAssemblyRecord = z.infer<typeof CutAssemblyRecord>;
 export interface SegmentNarrationWords {
   words: RenderCaptionWord[];
   narrationOffsetMs: number;
+  /** A connective segment's narrated length (its part's range on the frame narration), when its render recorded it. */
+  narrationMs?: number;
 }
 
 const CONNECTIVE = new Set<EpisodeSegmentRole>(['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION']);
@@ -142,7 +144,7 @@ export async function segmentNarrationWords(db: Database, s: Pick<EpisodeManifes
     const asset = await db.mediaAsset.findUnique({ where: { id: s.assetId }, select: { metadata: true } });
     const meta = FrameSegmentAssetMeta.safeParse(asset?.metadata);
     if (!meta.success) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} records no narration words: render the frame again`);
-    return { words: tidy(meta.data.words), narrationOffsetMs: meta.data.narrationOffsetMs };
+    return { words: tidy(meta.data.words), narrationOffsetMs: meta.data.narrationOffsetMs, ...(meta.data.narrationMs !== undefined ? { narrationMs: meta.data.narrationMs } : {}) };
   }
   const render = await db.animationRender.findFirst({ where: { assetId: s.assetId }, orderBy: { createdAt: 'desc' }, select: { id: true, voiceAssemblyId: true, report: true } });
   if (!render?.voiceAssemblyId) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} is no render's with a narration`);
@@ -151,6 +153,26 @@ export async function segmentNarrationWords(db: Database, s: Pick<EpisodeManifes
   if (!timeline.success) throw new NonRetryableError(`${s.key}'s narration timeline cannot be read`);
   const offset = row?.narrationOffsetMs ?? RenderReport.safeParse(render.report).data?.narrationOffsetMs ?? 0;
   return { words: tidy(timeline.data.flatMap((e) => e.words.map((w) => ({ text: w.word, startMs: w.startMs, endMs: w.endMs })))), narrationOffsetMs: offset };
+}
+
+/**
+ * The manifest's files, by asset id, each checked to be the episode's own: a file of the frame project or of one of
+ * the order's story projects. A manifest that names a file of any other project (or of none) is refused: nothing of
+ * another project, let alone another channel, is ever cut into an episode.
+ */
+export async function manifestAssets(
+  db: Database,
+  a: { frameProjectId: string; segments: readonly Pick<EpisodeManifestSegment, 'key' | 'assetId'>[]; rows: readonly { storyProjectId: string | null }[] },
+): Promise<Map<string, { storageKey: string }>> {
+  const own = new Set([a.frameProjectId, ...a.rows.flatMap((r) => (r.storyProjectId ? [r.storyProjectId] : []))]);
+  const assets = await db.mediaAsset.findMany({ where: { id: { in: [...new Set(a.segments.map((s) => s.assetId))] } }, select: { id: true, storageKey: true, projectId: true } });
+  const byId = new Map(assets.map((x) => [x.id, x]));
+  for (const s of a.segments) {
+    const asset = byId.get(s.assetId);
+    if (!asset) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} does not exist`);
+    if (!asset.projectId || !own.has(asset.projectId)) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} is not this episode's (it is ${asset.projectId ? 'another project' : 'no project'}'s): the manifest is refused`);
+  }
+  return new Map(assets.map((x) => [x.id, { storageKey: x.storageKey }]));
 }
 
 class StaleCutError extends Error {}
@@ -210,11 +232,10 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
     await ctx.progress(`Cut v${cut.version}: assembling ${segs.length} segment(s) from scratch${forced.size ? `, re-encoding ${[...forced].join(', ')}` : ''}`, { cutId: cut.id, segments: segs.length });
 
     const inputs: string[] = [];
+    const own = await manifestAssets(ctx.db, { frameProjectId: ctx.project.id, segments: segs, rows });
     for (const [i, s] of segs.entries()) {
-      const asset = await ctx.db.mediaAsset.findUnique({ where: { id: s.assetId }, select: { storageKey: true } });
-      if (!asset) throw new NonRetryableError(`${s.key}'s asset ${s.assetId} does not exist`);
       const file = join(dir, 'src', `${String(i).padStart(2, '0')}-${s.key}.mp4`);
-      await storage.getToFile(asset.storageKey, file, { signal: ctx.signal });
+      await storage.getToFile(own.get(s.assetId)!.storageKey, file, { signal: ctx.signal });
       inputs.push(file);
     }
     await step('fetched');

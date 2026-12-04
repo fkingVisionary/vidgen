@@ -366,6 +366,10 @@ function presenterParams(
   };
 }
 
+/** What a connective segment's render adds around its part's narration, as planned (ms): the lead-in and the tail (the cold open's closing beat). */
+export const connectivePaddingMs = (role: ConnectiveRole): number =>
+  CONNECTIVE_TIMING.leadMs + (role === 'COLD_OPEN' ? CONNECTIVE_TIMING.closerMs : role === 'CONCLUSION' ? CONNECTIVE_TIMING.tailMs : CONNECTIVE_TIMING.stingTailMs);
+
 /** A connective part's length: the lead, its narration, its tail (a longer one where the music sting plays). */
 export function presenterSegmentMs(role: 'INTRO' | 'TRANSITION' | 'CONCLUSION', narration: Pick<PartNarration, 'startMs' | 'endMs'>): number {
   const tail = role === 'CONCLUSION' ? CONNECTIVE_TIMING.tailMs : CONNECTIVE_TIMING.stingTailMs;

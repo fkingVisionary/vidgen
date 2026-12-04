@@ -166,6 +166,8 @@ export const FrameSegmentAssetMeta = z.looseObject({
   role: z.string(),
   inputHash: z.string(),
   narrationOffsetMs: z.number(),
+  /** The part's narrated length (its range on the frame narration): what its planned range budgets (QA's part-length check). */
+  narrationMs: z.number().optional(),
   words: z.array(z.object({ text: z.string(), startMs: z.number(), endMs: z.number() })),
 });
 export type FrameSegmentAssetMeta = z.infer<typeof FrameSegmentAssetMeta>;
@@ -827,6 +829,7 @@ class FrameRenderRun {
       role: p.role,
       inputHash: p.hash,
       narrationOffsetMs: lead,
+      narrationMs: p.part.endMs - p.part.startMs,
       words: p.part.words.map((w) => ({ text: w.text, startMs: w.startMs - p.part.startMs, endMs: w.endMs - p.part.startMs })),
     };
     const report = {
