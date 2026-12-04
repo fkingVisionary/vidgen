@@ -30,6 +30,8 @@ const MP4 = Buffer.from('0123456789abcdefghij');
 class ScriptedRunner {
   calls: LookBenchRunRequest[] = [];
   fail: string | null = null;
+  /** Stuck: it never returns, and does not see the abort either. */
+  stuck = false;
   private gate: Promise<void> | null = null;
   private release: (() => void) | null = null;
   hold() {
@@ -49,6 +51,7 @@ class ScriptedRunner {
     if (this.fail) throw new Error(this.fail);
     await writeFile(join(req.outDir, 'silent.mp4'), MP4);
     await writeFile(join(req.outDir, 'scores.json'), JSON.stringify({ scripted: true }));
+    if (this.stuck) await new Promise(() => undefined);
     if (this.gate) {
       await Promise.race([
         this.gate,
@@ -79,11 +82,11 @@ class ScriptedRunner {
   };
 }
 
-async function start(extraEnv: Record<string, string> = {}) {
+async function start(extraEnv: Record<string, string> = {}, opts: { abandonAfterMs?: number } = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ...extraEnv });
   const c = createContainer(env, pino({ level: 'silent' }), { db });
   const runner = new ScriptedRunner();
-  setLookBenchRunner(c, runner.run);
+  setLookBenchRunner(c, runner.run, opts);
   const app = await buildApp(c);
   open.push({ app, c });
   return { app, c, runner };
@@ -258,12 +261,62 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     await c.close();
   });
 
+  it('cancels the active run (202): it is recorded INTERRUPTED, "cancelled"; 409 once it is not running, 404 for an unknown run', async () => {
+    const { app, runner } = await start();
+    runner.hold();
+    const runId = (await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).json<{ runId: string }>().runId;
+    const cancel = await app.inject({ method: 'POST', url: `/api/animation/look-bench/${runId}/cancel` });
+    expect(cancel.statusCode).toBe(202);
+    expect(cancel.json()).toEqual({ runId, status: 'CANCELLING', url: `/api/animation/look-bench/${runId}` });
+    const view = await settled(app, runId);
+    expect(view).toMatchObject({ status: 'INTERRUPTED', error: 'cancelled', files: [] });
+    expect(view.notes).toEqual(expect.arrayContaining(['INTERRUPTED: cancelled']));
+    expect(existsSync(runner.calls[0]!.outDir)).toBe(false);
+
+    // Not running any more: 409; an unknown or malformed run: 404.
+    const again = await app.inject({ method: 'POST', url: `/api/animation/look-bench/${runId}/cancel` });
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ error: 'CONFLICT', message: expect.stringContaining('INTERRUPTED') });
+    expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench/20260101T000000Z-abcdef/cancel' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench/not-a-run/cancel' })).statusCode).toBe(404);
+    // A finished run is not running either.
+    runner.open();
+    const done = (await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).json<{ runId: string }>().runId;
+    expect((await settled(app, done)).status).toBe('DONE');
+    expect((await app.inject({ method: 'POST', url: `/api/animation/look-bench/${done}/cancel` })).statusCode).toBe(409);
+  });
+
+  it('stops a run at its time limit (LOOK_BENCH_MAX_MINUTES), and abandons one that does not stop, so the bench is free again', async () => {
+    const limited = await start({ LOOK_BENCH_MAX_MINUTES: '0.002' });
+    limited.runner.hold();
+    const runId = (await limited.app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).json<{ runId: string }>().runId;
+    const view = await settled(limited.app, runId);
+    expect(view).toMatchObject({ status: 'INTERRUPTED', error: 'the run passed its time limit of 0.002 minutes', files: [] });
+    expect(view.notes).toEqual(expect.arrayContaining(['INTERRUPTED: the run passed its time limit of 0.002 minutes']));
+
+    // A run that ignores the stop: abandoned after the grace, recorded INTERRUPTED, and the next run may start.
+    const stuck = await start({}, { abandonAfterMs: 100 });
+    stuck.runner.stuck = true;
+    const first = (await stuck.app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).json<{ runId: string }>().runId;
+    expect((await stuck.app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).statusCode).toBe(409);
+    expect((await stuck.app.inject({ method: 'POST', url: `/api/animation/look-bench/${first}/cancel` })).statusCode).toBe(202);
+    const gone = await settled(stuck.app, first);
+    expect(gone).toMatchObject({ status: 'INTERRUPTED', error: 'cancelled' });
+    expect(gone.notes).toEqual(expect.arrayContaining(['INTERRUPTED: cancelled', expect.stringContaining('abandoned')]));
+    expect(existsSync(stuck.runner.calls[0]!.outDir)).toBe(false);
+    stuck.runner.stuck = false;
+    const next = await stuck.app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } });
+    expect(next.statusCode).toBe(202);
+    expect((await settled(stuck.app, next.json<{ runId: string }>().runId)).status).toBe('DONE');
+  });
+
   it('is behind the dashboard auth like every /api route', async () => {
     const { app, runner } = await start({ DASHBOARD_PASSWORD: PASSWORD });
     expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000000Z-abcdef' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000000Z-abcdef/files/silent.mp4' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench/20260101T000000Z-abcdef/cancel' })).statusCode).toBe(401);
     expect(runner.calls).toHaveLength(0);
     const res = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: 2.5 }, headers: AUTH });
     expect(res.statusCode).toBe(202);
