@@ -714,10 +714,10 @@ export interface ThemeProblem {
 
 /**
  * Words that lead a theme without being what it is about: a count ("Five …", "100 …") or one of a short, closed list
- * of modifiers ("More …", "Great …", "History's …"), as ideaWords gives them. A denied theme does not come back with
- * one of them put in front.
+ * of modifiers (more, most, great, famous, real, these, those, history's, world's), as ideaWords gives them ("famou",
+ * "history"). A denied theme does not come back with one of them put in front.
  */
-const THEME_LEAD_WORDS = new Set(['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'dozen', 'hundred', 'thousand', 'more', 'most', 'great', 'famous', 'real', 'these', 'those', 'history', 'world']);
+const THEME_LEAD_WORDS = new Set(['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'dozen', 'hundred', 'thousand', 'more', 'most', 'great', 'famou', 'real', 'these', 'those', 'history', 'world']);
 
 /**
  * A word without its plural ending, the same way for both themes compared: every trailing s goes, and so does the

@@ -310,6 +310,126 @@ describe('the resurfacing guard', () => {
       expect(publishedAt(undefined)).toBeNull();
     });
 
+    describe('what a second review got past the guard', () => {
+      // The story as the review pitched it: under its name and a title, rejected on 2026-06-01, with one source in its research.
+      const dossier = [{ url: 'https://www.navy-archive.org/records/1943-10', title: 'Records of October 1943' }];
+      const told = (l: Partial<LedgerEntry> = {}) => [prior({ storyKey: 'philadelphia-experiment-1943', texts: ['The Invisible Ship', 'Philadelphia Experiment, 1943'], ledger: { ...rejected, evidence: { sourceIds: [], sources: [] }, dossierSources: dossier, ...l } })];
+      const pitched = (newEvidence: string, stories: PriorStory[] = told()) => guard(stories, candidate({ subjectKey: 'Philadelphia Experiment, 1943', title: 'The Invisible Ship', newEvidence }))[0]!;
+      const after = '2026-09-30';
+
+      it('a date in quotes, or the story with a date or one more word, cites no source: nothing is searched for (M1)', () => {
+        // Each with the page that got the story admitted: published since the decision, its title carrying the quoted words.
+        const cases: [string, SearchHit][] = [
+          ['Records were released in "March 2026".', { url: 'https://example.org/digest-march', title: 'Shipping news digest, March 2026', publishedDate: after }],
+          ['See the "2026 update".', { url: 'https://example.org/x', title: 'Our 2026 update on shipping rates', publishedDate: after }],
+          ['See "Philadelphia Experiment 2026".', { url: 'https://example.org/y', title: 'Philadelphia Experiment: 2026 anniversary', publishedDate: after }],
+          ['See the "Philadelphia Experiment update".', { url: 'https://example.org/z', title: 'Philadelphia Experiment update', publishedDate: after }],
+          ['Opened on "Tuesday 3rd March 2026", then in "Sept 2026" and "the 1940s".', { url: 'https://example.org/w', title: 'Tuesday 3rd March 2026', publishedDate: after }],
+        ];
+        for (const [text, page] of cases) {
+          const v = pitched(text);
+          expect(v, text).toMatchObject({ drop: noNewEvidence, verify: [], admittedOver: [] });
+          expect(confirmNewEvidence(v, [page]), text).toEqual(v);
+        }
+        // The words a page about the story carries: its name's and its titles', not the words of a date.
+        expect(storyWordsOf(['The Invisible Ship', 'Philadelphia Experiment, 1943', 'philadelphia experiment 1943', 'The 3rd of March, 1943', 'The 1940s'])).toEqual(['invisible', 'ship', 'philadelphia', 'experiment']);
+      });
+
+      it('two common words in quotes cite a source only a page about the story can show (M1)', () => {
+        const v = pitched('A "new study" came out.');
+        expect(v.verify).toMatchObject([{ titles: ['new study'], storyWords: ['invisible', 'ship', 'philadelphia', 'experiment'] }]);
+        // The page that got the story admitted: it carries the two words and nothing of the story.
+        const coffee = { url: 'https://example.org/coffee', title: 'New study finds coffee is good for you', snippet: 'Three cups a day, researchers say.', publishedDate: after };
+        expect(citationIn(v.verify[0]!, [coffee])).toEqual({ status: 'UNRELATED', source: 'new study', url: coffee.url });
+        const unrelated = confirmNewEvidence(v, [coffee]);
+        expect(unrelated.drop).toMatchObject({ ...noNewEvidence, reason: 'resurfaced: the page a search shows for the source it names says nothing of the story, so it is no evidence for it (ledger ledger-r)' });
+        expect(unrelated.admittedOver).toEqual([]);
+        // A cited address is held to the same: a page that says nothing of the story is no evidence for it.
+        const url = pitched('See https://example.org/coffee');
+        expect(confirmNewEvidence(url, [coffee]).drop).toMatchObject({ reason: expect.stringContaining('says nothing of the story') });
+        // A page about the story, by its title, its excerpt or its address, shows the same citation as new.
+        const about: SearchHit[] = [
+          { url: 'https://example.org/a', title: 'New study of the Philadelphia Experiment', publishedDate: after },
+          { url: 'https://example.org/b', title: 'New study released', snippet: 'Navy logs on the so-called invisible destroyer.', publishedDate: after },
+          { url: 'https://example.org/philadelphia-experiment/new-study', title: 'New study', publishedDate: after },
+        ];
+        for (const page of about) expect(confirmNewEvidence(v, [coffee, page]), page.url).toMatchObject({ drop: null, admittedOver: [{ source: 'new study', found: { url: page.url, publishedDate: after } }] });
+      });
+
+      it("a source of the story's research is the same source at another address, its title with a site's name after it (M2)", () => {
+        const known = { ...noNewEvidence, reason: 'resurfaced: the source it names is one the channel already has on the story (ledger ledger-r)' };
+        const copies: [string, string][] = [
+          ['https://m.navy-archive.org/records/1943-10', 'Records of October 1943 | Navy Archive'],
+          ['https://www.navy-archive.org/records/1943-10?page=1', 'Records of October 1943 - Navy Archive'],
+          ['https://www.navy-archive.org/records/1943-10/index.html', 'Records of October 1943 — Navy Archive'],
+          ['https://web.archive.org/web/2026/https://www.navy-archive.org/records/1943-10', 'Records of October 1943 : Navy Archive : Free Download'],
+          ['https://mirror.example.org/navy/1943-10', 'Navy Archive: the October 1943 records'], // reworded
+        ];
+        for (const [url, title] of copies) {
+          const v = pitched(`See ${url}`);
+          // The address is not one the channel has, so it is searched for; the page it shows is.
+          expect(v.verify, url).toMatchObject([{ urls: [url] }]);
+          const copy = { url, title, snippet, publishedDate: after };
+          expect(citationIn(v.verify[0]!, [copy]), url).toEqual({ status: 'KNOWN', source: url, url });
+          expect(confirmNewEvidence(v, [copy]), url).toMatchObject({ drop: known, admittedOver: [] });
+        }
+        // A page with another title at a new address is not one of them, and a result with no title is known by none.
+        for (const title of ['Deck log of the Eldridge released', '']) {
+          const v = pitched('See https://www.history.example.org/philadelphia-experiment/deck-log-2026');
+          expect(confirmNewEvidence(v, [{ url: 'https://www.history.example.org/philadelphia-experiment/deck-log-2026', title, publishedDate: after }]).drop, title).toBeNull();
+        }
+      });
+
+      it("an encyclopedia's page is never new evidence, cited or shown, whatever date a search gives it (S5)", () => {
+        expect(LIVING_REFERENCE_HOSTS).toEqual(['wikipedia.org', 'wikiwand.com', 'kiddle.co', 'britannica.com', 'encyclopedia.com', 'newworldencyclopedia.org', 'citizendium.org', 'infoplease.com']);
+        // The story's encyclopedia page, not among the stored sources, as a search that dates a page by its last edit shows it.
+        const edited = { url: 'https://en.wikipedia.org/wiki/Philadelphia_Experiment', title: 'Philadelphia Experiment - Wikipedia', publishedDate: '2026-11-20' };
+        for (const url of [edited.url, 'https://en.m.wikipedia.org/wiki/Philadelphia_Experiment', 'https://www.britannica.com/topic/Philadelphia-Experiment', 'https://www.wikiwand.com/en/Philadelphia_Experiment', 'https://en.wikipedia.org/wiki/Philadelphia_Experiment_(film)']) {
+          const v = pitched(`See ${url}.`);
+          expect(v, url).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: expect.stringMatching(/^resurfaced: all it names is an encyclopedia's page \([a-z.]+\), which is rewritten all the time and is never new evidence \(ledger ledger-r\)$/) }, verify: [], admittedOver: [] });
+          expect(confirmNewEvidence(v, [{ ...edited, url }]), url).toEqual(v);
+        }
+        expect(newEvidenceIn(`See ${edited.url} and https://www.jstor.org/stable/1`, rejected)).toEqual({ urls: ['https://www.jstor.org/stable/1'], titles: [], reference: [edited.url] });
+        // A cited title that only an encyclopedia's page shows: the same, with why; another page that shows it is new.
+        const titled = pitched('The "Project Rainbow declassified files"');
+        const article = { ...edited, title: 'Philadelphia Experiment: Project Rainbow declassified files - Wikipedia' };
+        expect(citationIn(titled.verify[0]!, [article])).toEqual({ status: 'REFERENCE', source: 'Project Rainbow declassified files', url: edited.url });
+        expect(confirmNewEvidence(titled, [article]).drop).toMatchObject({ ...noNewEvidence, reason: "resurfaced: the source it names is shown only by an encyclopedia's page (en.wikipedia.org), which is rewritten all the time and is never new evidence (ledger ledger-r)" });
+        expect(confirmNewEvidence(titled, [article, { url: 'https://www.archives.example.org/rainbow', title: 'Project Rainbow declassified files', snippet, publishedDate: after }]).drop).toBeNull();
+      });
+
+      it('a date that has not come, or is not on the calendar, shows nothing new (S5)', () => {
+        const v = pitched('See https://news.example.org/philadelphia-experiment-log');
+        const page = { url: 'https://news.example.org/philadelphia-experiment-log', title: 'Navy releases log' };
+        const dated = (publishedDate: string) => confirmNewEvidence(v, [{ ...page, publishedDate }]);
+        // After the job's clock (NOW, 2026-12-04T09:00Z): refused, by a century or by a second.
+        expect(dated('2099-01-01').drop).toMatchObject({ ...noNewEvidence, reason: 'resurfaced: the source it names is not shown to be new: the search dates it 2099-01-01, a day that has not come (ledger ledger-r)' });
+        expect(dated('2026-12-04T09:00:01Z').drop).toMatchObject({ reason: expect.stringContaining('a day that has not come') });
+        expect(dated('2026-12-05').drop).not.toBeNull();
+        expect(citationIn(v.verify[0]!, [{ ...page, publishedDate: '2099-01-01' }])).toMatchObject({ status: 'FUTURE' });
+        // Up to the clock's own moment: new.
+        for (const ok of ['2026-12-04T09:00:00Z', '2026-12-04', '2026-06-02']) expect(dated(ok).drop, ok).toBeNull();
+        // A day or a time that is not on the calendar names no moment: a parser would roll it over to a later day.
+        for (const off of ['2026-02-30', '2026-06-31', '2026-06-02T24:00:00Z', '2026-06-02T12:60:00Z', '2027-02-29', '2026-13-01', '0000-00-00', 'Tue, 31 Jun 2026 08:30:00 GMT', 'Mon, 02 Foo 2026 08:30:00 GMT']) {
+          expect(publishedAt(off), off).toBeNull();
+          expect(dated(off).drop, off).toMatchObject({ reason: expect.stringContaining('the search gives no date it was published') });
+        }
+        expect(publishedAt('2028-02-29')?.toISOString()).toBe('2028-02-29T00:00:00.000Z');
+        expect(publishedAt('2026-06-30T23:59:59Z')?.toISOString()).toBe('2026-06-30T23:59:59.000Z');
+      });
+
+      it('a cited address keeps the parentheses it opens and loses what the sentence put after it', () => {
+        const cited = (text: string) => newEvidenceIn(text, rejected).urls;
+        expect(cited('See https://archive.example.org/wiki/Mary_Celeste_(ship) now')).toEqual(['https://archive.example.org/wiki/Mary_Celeste_(ship)']);
+        expect(cited('The log (https://archive.example.org/wiki/Mary_Celeste_(ship)).')).toEqual(['https://archive.example.org/wiki/Mary_Celeste_(ship)']);
+        expect(cited('See (https://www.jstor.org/stable/1).')).toEqual(['https://www.jstor.org/stable/1']);
+        expect(cited('See https://www.jstor.org/stable/1, and https://www.jstor.org/stable/2; then (https://www.jstor.org/stable/3)!')).toEqual(['https://www.jstor.org/stable/1', 'https://www.jstor.org/stable/2', 'https://www.jstor.org/stable/3']);
+        // Found by the address it was cited at.
+        const v = pitched('See https://archive.example.org/wiki/Philadelphia_Experiment_(log).');
+        expect(confirmNewEvidence(v, [{ url: 'https://archive.example.org/wiki/Philadelphia_Experiment_(log)', title: 'The log', publishedDate: after }]).drop).toBeNull();
+      });
+    });
+
     it("never lets a story the owner struck at Gate 1 back, whatever the pitch names: the strike is the owner's to lift", () => {
       const struck = [prior({ storyKey: 'philadelphia-experiment-1943', ledger: ledger({ id: 'ledger-s', decisionKey: 'strike:episode-1:K2', stage: 'PITCH', resolvable: true, reason: 'Struck at Gate 1 by owner' }) })];
       const dropped = { rule: 'STRUCK', priorDecisionId: 'ledger-s', resolvable: true, retired: false, reason: 'resurfaced: the owner struck it at Gate 1, and only the owner lifts a strike (ledger ledger-s)' };
@@ -440,6 +560,80 @@ describe('the theme guard', () => {
     expect(themeGuard(open(existing), 'Experiments on the Moon', NOW)).toBeNull();
     expect(themeSubject('!!!')).toBeNull();
     expect(rewordsTheme('', existing)).toBe(false);
+  });
+
+  it("a denied theme does not come back with a word put in front, and a shared first word does not make two themes one (the review's table)", () => {
+    const denied = (t: string) => snapshot(theme({ status: 'DENIED', theme: t, themeKey: themeKeyOf(t), decidedAt: new Date(NOW.getTime() - 3 * 86_400_000) }));
+    const experiments = 'Experiments that went horribly wrong';
+    // [pitched, denied three days ago, what a person says of the two, what the guard says when it says otherwise]
+    const table: [string, string, 'same' | 'different', ('same' | 'different')?][] = [
+      // The six pairs of the first decision: as decided.
+      ['Rescues that went horribly wrong', experiments, 'different'],
+      ['Maps that changed the world', 'Inventions that changed the world', 'different'],
+      ['Animals that fooled the world', 'Hoaxes that fooled the world', 'different'],
+      ['Discoveries nobody saw coming', 'Disasters nobody saw coming', 'different'],
+      ['Experiments gone horribly wrong', experiments, 'same'],
+      ['When experiments go horribly wrong', experiments, 'same'],
+      // The denied theme with a word in front: a word that describes it, a count, a modifier.
+      ['Science experiments that went horribly wrong', experiments, 'same'],
+      ['Deadly experiments that went horribly wrong', experiments, 'same'],
+      ['Five experiments that went horribly wrong', experiments, 'same'],
+      ['100 experiments that went horribly wrong', experiments, 'same'],
+      ['More experiments that went horribly wrong', experiments, 'same'],
+      ["History's experiments that went horribly wrong", experiments, 'same'],
+      ['These experiments went horribly wrong', experiments, 'same'],
+      ['Great hoaxes that fooled the world', 'Hoaxes that fooled the world', 'same'],
+      // Different subjects behind the same count or modifier.
+      ['Five rescues that went horribly wrong', 'Five experiments that went horribly wrong', 'different'],
+      ['Great escapes of the Cold War', 'Great blunders of the Cold War', 'different'],
+      ['Famous heists that went wrong', 'Famous rescues that went wrong', 'different'],
+      ["History's maps that changed the world", "History's inventions that changed the world", 'different'],
+      ['Plans that went horribly wrong', 'Planes that went horribly wrong', 'different'],
+      ['Ghost ships', 'Ghost towns', 'different'],
+      // Still wrong (a known issue). Different subjects behind the same describing word, which is no listed
+      // modifier: refused, at the cost of one more call for another theme.
+      ["The world's strangest wars", "The world's strangest maps", 'different', 'same'],
+      ['Lost cities of gold', 'Lost ships of gold', 'different', 'same'],
+      ['Secret wars nobody won', 'Secret deals nobody won', 'different', 'same'],
+      // And the denied theme turned round, its subject no longer among the first words: allowed.
+      ['Horribly wrong: experiments that failed', experiments, 'same', 'different'],
+    ];
+    expect(table).toHaveLength(24);
+    for (const [pitched, existing, person, guardSays = person] of table) {
+      const label = `${pitched} / ${existing}`;
+      expect(rewordsTheme(pitched, existing) ? 'same' : 'different', label).toBe(guardSays);
+      // Whichever of the two was denied.
+      expect(rewordsTheme(existing, pitched), label).toBe(guardSays === 'same');
+      const problem = themeGuard(denied(existing), pitched, NOW);
+      if (guardSays === 'same') expect(problem, label).toMatchObject({ why: 'DENIED', theme: existing, matchedBy: 'WORDS' });
+      else expect(problem, label).toBeNull();
+    }
+    expect(table.filter(([, , person, guardSays = person]) => guardSays === person)).toHaveLength(20);
+    // A theme's subjects: its first two content words, a leading count or modifier aside.
+    expect(themeSubjects('Five science experiments that went wrong')).toEqual(['science', 'experiment']);
+    expect(themeSubjects("The world's 100 most famous hoaxes")).toEqual(['hoax']);
+    expect(themeSubjects('Great')).toEqual(['great']);
+    expect(themeSubjects('The of')).toEqual([]);
+  });
+
+  it('a theme and its plural are one subject: every trailing s, and the es after a sibilant', () => {
+    const one: [string, string][] = [
+      ['Witnesses who lied in court', 'The witness who lied in court'],
+      ['Geniuses who died poor', 'The genius who died poor'],
+      ['Classes that changed the world', 'The class that changed the world'],
+      ['Hoaxes that fooled the world', 'The hoax that fooled the world'],
+      ['Experiments that went horribly wrong', 'Experiment that went horribly wrong'],
+      ['Discoveries nobody saw coming', 'The discovery nobody saw coming'],
+      ['Heroes nobody remembers', 'The hero nobody remembers'],
+      ['Wars nobody won', 'The war nobody won'],
+    ];
+    for (const [plural, singular] of one) {
+      expect(themeSubject(plural), plural).toBe(themeSubject(singular));
+      expect(rewordsTheme(plural, singular), plural).toBe(true);
+    }
+    expect(themeSubject('Plans that went wrong')).not.toBe(themeSubject('Planes that went wrong'));
+    // Still wrong (a known issue): a plural that changes the word is another subject to the guard.
+    for (const [plural, singular] of [['Thieves who got away', 'The thief who got away'], ['Women who fooled the world', 'A woman who fooled the world']] as const) expect(rewordsTheme(plural, singular), plural).toBe(false);
   });
 
   it('allows a theme whose episode is over, and any other theme', () => {
