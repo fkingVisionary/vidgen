@@ -413,14 +413,18 @@ describe('pre-checks of the new gates', () => {
 });
 
 describe('a further research round is budget-checked (KI-61)', () => {
-  it('is estimated at the constant until a run is recorded, at the last run when it cost more, never above its own ceiling', () => {
+  it('is estimated at the constant until a run is measured, then at the last run when it cost more, never below it', () => {
     expect(STEP_ESTIMATES_USD.RESEARCH).toBe(RESEARCH_ESTIMATE_USD);
     expect(RESEARCH_ESTIMATE_USD).toBe(4.5);
     expect(researchEstimateFrom(null, null)).toBe(4.5);
     expect(researchEstimateFrom(3.1, 18.67)).toBe(4.5);
     expect(researchEstimateFrom(7.25, 18.67)).toBe(7.25);
-    expect(researchEstimateFrom(22.4, 18.67)).toBe(18.67);
+    // The ceiling is soft (checked between phases): a run that passed it is the estimate, not the ceiling.
+    expect(researchEstimateFrom(22.4, 18.67)).toBe(22.4);
+    expect(researchEstimateFrom(0, 3)).toBe(4.5);
+    // Nothing measured: the constant, held to a lower recorded ceiling.
     expect(researchEstimateFrom(null, 3)).toBe(3);
+    expect(researchEstimateFrom(null, 18.67)).toBe(4.5);
     expect(researchEstimateFrom(2, 0)).toBe(4.5);
   });
 

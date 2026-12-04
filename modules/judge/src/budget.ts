@@ -193,14 +193,15 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
 export const RESEARCH_ESTIMATE_USD = STEP_ESTIMATES_USD.RESEARCH;
 
 /**
- * A further research round's estimate from what the research stage recorded: its last run on this project when that
- * cost more than the constant (a further round re-reads only new sources, so the last run is the upper end), held to
- * the run's own ceiling (the channel's research config scaled to the story's minutes, as the dossier recorded it: the
- * stage stops a run there). Nothing recorded: the constant.
+ * A further research round's estimate from what the research stage recorded. A measured run: the constant, or that
+ * run when it cost more (a further round re-reads only new sources, so the last run is the upper end), and never less
+ * than it: the stage checks its ceiling only between phases, so a run can pass the ceiling and the next can too.
+ * Nothing measured: the constant, held to the run's recorded ceiling (the channel's research config scaled to the
+ * story's minutes, as the dossier recorded it) when that is lower.
  */
 export function researchEstimateFrom(lastRunUsd: number | null, ceilingUsd: number | null): number {
-  const estimate = Math.max(RESEARCH_ESTIMATE_USD, lastRunUsd ?? 0);
-  return microsToUsd(usdToMicros(ceilingUsd !== null && ceilingUsd > 0 ? Math.min(estimate, ceilingUsd) : estimate));
+  if (lastRunUsd !== null) return microsToUsd(usdToMicros(Math.max(RESEARCH_ESTIMATE_USD, lastRunUsd)));
+  return microsToUsd(usdToMicros(ceilingUsd !== null && ceilingUsd > 0 ? Math.min(RESEARCH_ESTIMATE_USD, ceilingUsd) : RESEARCH_ESTIMATE_USD));
 }
 
 /** The ceiling a research run was held to (its stats.config.maxCostUsd, the scaled config it ran with); null: not recorded. */
@@ -211,8 +212,8 @@ export function recordedCeilingUsd(stats: unknown): number | null {
 
 /**
  * What a further research round of the project is estimated to cost (KI-61), for the Autopilot's budget check before a
- * COMMISSION send-back: the last RESEARCH job's recorded spend and the ceiling of the newest dossier's run
- * (researchEstimateFrom), else the constant. Not yet called by anything: the Autopilot's COMMISSION send-back is.
+ * COMMISSION send-back: the last RESEARCH job's recorded spend, else the constant held to the newest dossier's recorded
+ * ceiling (researchEstimateFrom). Not yet called by anything: the Autopilot's COMMISSION send-back is.
  */
 export async function researchEstimateUsd(db: Db, projectId: string): Promise<number> {
   const last = await lastJobSpendUsd(db, projectId, 'RESEARCH');

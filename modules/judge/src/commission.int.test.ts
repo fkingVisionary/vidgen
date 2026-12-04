@@ -343,7 +343,7 @@ describe('the COMMISSION gate', () => {
     expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, film.id, 'RESEARCH')).toMatchObject({ gate: 'RESEARCH' });
   });
 
-  it("estimates a further research round from the last run's recorded spend, held to that run's ceiling (KI-61)", async () => {
+  it("estimates a further research round from the last run's recorded spend, never below it (KI-61)", async () => {
     const s = await setup();
     // Nothing recorded on the run yet: the constant.
     expect(await researchEstimateUsd(db, s.story.id)).toBe(4.5);
@@ -353,7 +353,12 @@ describe('the COMMISSION gate', () => {
     await spend(4.75);
     expect(await researchEstimateUsd(db, s.story.id)).toBe(7.25);
     await spend(20);
-    // Over the ceiling the run was held to (its scaled config's maxCostUsd, recorded on the dossier).
-    expect(await researchEstimateUsd(db, s.story.id)).toBe(18.67);
+    // Past the ceiling the run was held to (18.67, its scaled config's, recorded on the dossier): the ceiling is checked
+    // between phases, so the run as measured is the estimate.
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(27.25);
+    // No run measured (only a dossier with a lower recorded ceiling): the constant held to that ceiling.
+    await db.job.deleteMany({ where: { projectId: s.story.id, type: 'RESEARCH' } });
+    await db.researchDossier.update({ where: { id: s.dossier.id }, data: { stats: json({ config: { maxCostUsd: 3.2 } }) } });
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(3.2);
   });
 });
