@@ -41,11 +41,14 @@ class ScriptedVision implements AIProvider {
   rejectClog = false;
   /** The QA does not say whether the wooden stage shows its own place (null). */
   noAnswerForStage = false;
+  /** Every task asked for, in order. */
+  tasks: string[] = [];
   async generateText(): Promise<never> {
     throw new ProviderError('fake-vision', 'not used', false);
   }
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     const user = req.messages.map((m) => m.content).join('\n');
+    this.tasks.push(req.task);
     const qa = req.task === 'animation.cast-qa';
     const reject = this.rejectStudy && qa && /physician's study/i.test(user);
     const clog = this.rejectClog && qa && /lost wooden clog/i.test(user);
@@ -138,6 +141,8 @@ describe('never blank in the look bench', () => {
     expect(one.files).toContain(`rejected/cast/sets/${STUDY}.png`);
     expect(one.files).not.toContain(`public/cast/sets/${STUDY}.png`);
     expect(one.files).toContain('contact-sheet.png');
+    // The run stopped before the surfaces of its good sets were read: only the cast's checks were paid for.
+    expect([...new Set(ai.tasks)]).toEqual(['animation.cast-qa']);
     // The run's record keeps the cast and the reason (what the API stores for a failed run).
     const last = reports.at(-1)!;
     expect(last.cast.find((c) => c.key === STUDY)).toEqual({ kind: 'set', key: STUDY, status: 'REJECTED', file: `rejected/cast/sets/${STUDY}.png` });
@@ -180,6 +185,7 @@ describe('never blank in the look bench', () => {
     expect(one.files.some((f) => f === 'silent.mp4' || f === 'spec.json' || f.startsWith('frames/'))).toBe(false);
     expect(one.files).toContain(`rejected/cast/props/${CLOG}.png`);
     expect(one.files).toContain(`not-used/cast/sets/${STAGE}.png`);
+    expect([...new Set(ai.tasks)]).toEqual(['animation.cast-qa']);
     expect(one.files.some((f) => f.startsWith('public/') && (f.includes(STAGE) || f.includes(CLOG) || f.includes(CHAPEL)))).toBe(false);
     const last = reports.at(-1)!;
     expect(last.cast.filter((c) => c.status !== 'APPROVED').map((c) => [c.kind, c.key, c.status])).toEqual(expect.arrayContaining([['set', CHAPEL, 'FAILED'], ['set', STAGE, 'DRAFT'], ['prop', CLOG, 'REJECTED']]));

@@ -354,6 +354,8 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
       expect((await s.animation.get(render.id)).status).toBe('FAILED');
       expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(0);
       expect(s.ai.animationCalls['animation.look-judge'] ?? 0).toBe(0);
+      // It stopped before the surfaces of the sets it does have were read (a render that stops pays for none).
+      expect(s.ai.animationCalls['animation.set-surfaces'] ?? 0).toBe(0);
       return JSON.stringify(done.error);
     };
     const quay = () => priced.prompts.filter((p) => p.includes('canal quay'));

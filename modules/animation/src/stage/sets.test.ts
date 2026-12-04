@@ -84,8 +84,65 @@ describe('nobody is cut off by the camera', () => {
   });
 
   it('leaves a camera that already frames everyone alone', () => {
-    const p = withCam([0.45, 0.55], [{ zoom: 1.2, x: 0 }]);
-    expect(keepActorsInFrame(p)).toEqual({ params: p, changed: 0 });
+    const whole = withCam([0.45, 0.55], [{ zoom: 1, x: 0 }]);
+    expect(keepActorsInFrame(whole)).toEqual({ params: whole, changed: 0, moved: 0 });
+    // A push-in that already looks down far enough to keep the feet.
+    const p = { ...withCam([0.45, 0.55], [{ zoom: 1.2, x: 0 }]) } as RenderStageParams;
+    p.camera.keys[0]!.y = 0.06;
+    expect(keepActorsInFrame(p)).toEqual({ params: p, changed: 0, moved: 0 });
+  });
+
+  // The second live look test: a push-in to 1.15 about the centre cut the seamstress's feet (the feet stand at 0.95,
+  // the window's bottom was 0.935), and nothing looked at the height.
+  const windowOf = (k: { zoom: number; x: number; y: number }) => ({ left: 0.5 + k.x - 0.5 / k.zoom, right: 0.5 + k.x + 0.5 / k.zoom, top: 0.5 + k.y - 0.5 / k.zoom, bottom: 0.5 + k.y + 0.5 / k.zoom });
+
+  it('a push-in looks down so the feet stay in the frame (the live run cut them at the bottom edge)', () => {
+    const p = withCam([0.32, 0.68], [{ zoom: 1, x: 0 }, { zoom: 1.15, x: 0 }, { zoom: 1, x: 0 }]);
+    const r = keepActorsInFrame(p);
+    const [a, b, c] = r.params.camera.keys;
+    expect(a).toEqual(p.camera.keys[0]);
+    expect(c).toEqual(p.camera.keys[2]);
+    expect(b!.zoom).toBe(1.15);
+    expect(windowOf(b!).bottom).toBeGreaterThanOrEqual(0.95 + 0.015);
+    expect(windowOf(b!).bottom).toBeLessThanOrEqual(1);
+    // The heads stay in too (0.95 − 0.55 = 0.4).
+    expect(windowOf(b!).top).toBeLessThanOrEqual(0.4 - 0.015);
+    expect(r.changed).toBe(1);
+  });
+
+  it('lowers a close-up that cannot hold a figure from head to feet, hops and a name label included', () => {
+    const one = (o: Record<string, unknown> = {}) => ({ ...stage('cast/sets/tavern.png'), actors: [{ ...actor(0.5), height: 0.6, ...o }], camera: { keys: [{ atMs: 0, zoom: 1.6, x: 0, y: 0, ease: 'snap' }] } }) as unknown as RenderStageParams;
+    const zoomOf = (p: RenderStageParams) => keepActorsInFrame(p).params.camera.keys[0]!;
+    const plain = zoomOf(one());
+    // Head 0.35 to feet 0.95, a margin above and below: 0.64 of the set's height, so a zoom of 1.56 at most.
+    expect(plain.zoom).toBeCloseTo(1 / 0.64, 2);
+    expect(windowOf(plain).top).toBeLessThanOrEqual(0.35 - 0.015);
+    expect(windowOf(plain).bottom).toBeGreaterThanOrEqual(0.95 + 0.015);
+    // An actor who hops needs the height of the hop over its head; one with a name label, the label.
+    const hopping = zoomOf(one({ hops: [500] }));
+    expect(hopping.zoom).toBeLessThan(plain.zoom);
+    expect(windowOf(hopping).top).toBeLessThanOrEqual(0.95 - 0.6 * 1.11);
+    expect(zoomOf(one({ label: 'A notary' })).zoom).toBeLessThan(plain.zoom);
+  });
+
+  it("frames an actor by its widest pose when the pictures' shapes are known: a dancer with arms flung wide at the edge stands further in", () => {
+    // The live run: the seamstress at x 0.16, her dancing pose as wide as tall; the staging rules reckoned 0.55 of her height.
+    const dancer = { ...actor(0.16), height: 0.58, poses: [{ atMs: 0, sprite: 'cast/characters/s/base.png' }, { atMs: 200, sprite: 'cast/characters/s/dancing.png' }] };
+    const p = { ...stage('cast/sets/square.png'), actors: [dancer, { ...actor(0.85), height: 0.58 }], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }, { atMs: 2000, zoom: 1.08, x: 0.005, y: 0, ease: 'snap' }] } } as unknown as RenderStageParams;
+    const aspect = (path: string) => (path.endsWith('dancing.png') ? 1.05 : path.endsWith('base.png') ? 0.5 : null);
+    // Without the shapes nothing is known to be cut off at zoom 1 (as before).
+    expect(keepActorsInFrame(p).moved).toBe(0);
+    const r = keepActorsInFrame(p, aspect);
+    const half = (0.58 * 1.05) / (16 / 9) / 2;
+    expect(half).toBeGreaterThan(0.16);
+    expect(r.moved).toBe(1);
+    expect(r.params.actors[0]!.x).toBeCloseTo(half + 0.03, 3);
+    expect(r.params.actors[0]!.x - half).toBeGreaterThanOrEqual(0.029);
+    // The other actor (shape unknown: a standing figure) stays where it was.
+    expect(r.params.actors[1]!.x).toBe(0.85);
+    // She now reaches from the left margin, the other to 0.94: the push-in to 1.08 has room for 1.03 across.
+    expect(r.params.camera.keys[1]!.zoom).toBeLessThan(1.04);
+    for (const k of r.params.camera.keys) expect(windowOf(k).left).toBeLessThanOrEqual(r.params.actors[0]!.x - half + 1e-9);
   });
 });
 
@@ -113,9 +170,16 @@ describe('framing always leaves a valid scene', () => {
         return { atMs: i * 700, zoom, x: Math.trunc((rnd() * 2 - 1) * room * 1000) / 1000, y: Math.trunc((rnd() * 2 - 1) * room * 1000) / 1000, ease: 'snap' };
       });
       const p = Schema.parse({ ...stage('cast/sets/tavern.png'), actors, camera: { keys } });
-      const r = keepActorsInFrame(p).params;
-      expect(Schema.safeParse(r).success).toBe(true);
-      expect(stageIssues(r, 5000)).toEqual([]);
+      for (const aspect of [undefined, () => 0.4 + rnd() * 0.9]) {
+        const r = keepActorsInFrame(p, aspect).params;
+        expect(Schema.safeParse(r).success).toBe(true);
+        expect(stageIssues(r, 5000)).toEqual([]);
+        // Every key holds every figure from head to feet (a margin's rounding aside).
+        for (const k of r.camera.keys) {
+          expect(0.5 + k.y + 0.5 / k.zoom).toBeGreaterThanOrEqual(0.95 + 0.015);
+          expect(0.5 + k.y - 0.5 / k.zoom).toBeLessThanOrEqual(Math.min(...r.actors.map((a) => a.y - a.height)) - 0.015);
+        }
+      }
     }
   });
 });

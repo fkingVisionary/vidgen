@@ -252,15 +252,17 @@ class RenderRun {
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
     const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
 
-    // 6. Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
-    await this.timed('surfaces', () => this.readSurfaces(lib, cast));
-    const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
-    let built = this.build(plan.scenes, cast.available, maxHold, inputs);
-    // Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
+    // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
     // channel's anchors are style only) a shot whose own set or insert-card object could not be had, stop the render
     // here, before anything is rendered, with every reason. Elsewhere such a shot borrows a set, as it always did.
-    const unshowable = this.unshowable(built, cast);
+    // Checked on a first build, before the sets' surfaces are read: what a shot is shown in does not depend on where
+    // its objects rest, and a render that stops pays for no surfaces call.
+    const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
+    const unshowable = this.unshowable(this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects), cast);
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
+    // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
+    await this.timed('surfaces', () => this.readSurfaces(lib, cast));
+    let built = this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects);
     const specHashOf = (spec: unknown) => sha(spec);
 
     // 7. Files: sprites and sets, sourced images, the narration, the music.
@@ -544,7 +546,7 @@ class RenderRun {
   private readonly silentKeys: string[] = [];
 
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
-  private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs) {
+  private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs, aspects?: ReadonlyMap<string, number>) {
     const { ctx, cfg } = this;
     // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor (where that is one
     // of the channel's own places: never where the anchors are style only).
@@ -557,7 +559,7 @@ class RenderRun {
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
     // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were).
     const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {};
-    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized });
+    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized, ...(aspects ? { spriteAspect: (path: string) => aspects.get(path) ?? null } : {}) });
     const assembled = assembleSpec({
       scenes: final,
       shots: inputs.shots,
@@ -788,13 +790,14 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map() };
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
     const realImages = !ctx.providers.image.info.mock;
     const put = async (path: string, assetId: string) => {
-      const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true } });
+      const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true, width: true, height: true } });
       state.files.set(path, asset.storageKey);
+      noteAspect(state.aspects, path, asset);
       // A placeholder an earlier mock run left in the library must never be shown by a run that paints for real.
       if (realImages && asset.isMock) state.mockPictures.add(path);
       else state.mockPictures.delete(path);
@@ -1031,7 +1034,8 @@ class RenderRun {
     const real = !this.ctx.providers.image.info.mock;
     let path = '';
     const keyOf = async (id: string) => {
-      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true, isMock: true } });
+      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true, isMock: true, width: true, height: true } });
+      noteAspect(cast.aspects, path, asset);
       // A redraw by a real provider replaces a placeholder an earlier mock run left (never blank).
       if (real && asset.isMock) cast.mockPictures.add(path);
       else cast.mockPictures.delete(path);
@@ -1142,13 +1146,13 @@ class RenderRun {
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
     let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
-    let next = this.build(scenes, cast.available, maxHold, inputs);
+    let next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
     // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.
     if (!this.ctx.providers.image.info.mock) {
       const bad = new Set(this.unshowable(next, cast).map((u) => u.id));
       if (bad.size) {
         scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
-        next = this.build(scenes, cast.available, maxHold, inputs);
+        next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
       }
     }
     return { built: next };
@@ -1196,6 +1200,14 @@ interface CastState {
   rejectedSets: Map<string, RejectedSet>;
   /** Never blank: public-dir paths of MOCK placeholder pictures, in a run whose image provider is real. */
   mockPictures: Set<string>;
+  /** Public-dir path → the picture's width against its height (what the framing of the actors reckons a pose's width from). */
+  aspects: Map<string, number>;
+}
+
+/** Records a library picture's shape (its stored size: a sprite's is its figure's own box). */
+function noteAspect(aspects: Map<string, number>, path: string, asset: { width: number | null; height: number | null }): void {
+  if (asset.width && asset.height) aspects.set(path, asset.width / asset.height);
+  else aspects.delete(path);
 }
 
 /** A shot's brief for the look judge: what it shows and must show. */

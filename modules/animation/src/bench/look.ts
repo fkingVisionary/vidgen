@@ -487,6 +487,31 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     await mkdir(join(o.outDir, 'public', ANCHOR_SET_PATH, '..'), { recursive: true });
     await writeFile(join(o.outDir, 'public', ANCHOR_SET_PATH), setAnchor.bytes);
   }
+  const look = renderLookOf(guide.content);
+  const has = (path: string) => files.has(path) || (anchorPath !== null && path === anchorPath);
+  // Each sprite's own shape: the framing of the actors reckons a pose's width from its picture (arms flung wide), never a standing figure's.
+  const aspects = new Map<string, number>();
+  for (const [path, bytes] of files) {
+    if (needOfPath(path)?.kind === 'set') continue;
+    const meta = await sharp(bytes).metadata().catch(() => null);
+    if (meta?.width && meta.height) aspects.set(path, meta.width / meta.height);
+  }
+  const build = (light: ReadonlyMap<string, Ambient | null>, rests: ReadonlyMap<string, SetSurfaces | null>) =>
+    buildScenes({ planned: planned.scenes, has, anchorPath, ambient: light, surfaces: rests, maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', spriteAspect: (path) => aspects.get(path) ?? null, ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {}) });
+  // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
+  // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
+  // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are
+  // placeholders anyway) and says so. Checked on a first build, before the sets' surfaces are read: what a shot is
+  // shown in does not depend on where its objects rest, and a run that stops pays for no surfaces call.
+  const unshowable = unshowableShots({ planned: planned.scenes, built: build(new Map(), new Map()), ownPlaceOnly, rejectedSets, missing, mockPictures });
+  if (unshowable.length) {
+    const failure = new NeverBlankError(unshowable);
+    if (!providers.image.info.mock) {
+      notes.push(failure.message);
+      throw failure;
+    }
+    notes.push(...unshowable.map((u) => `${u.shotKey ?? u.id}: in a run that is not a mock this shot would fail and nothing would be rendered: ${u.why}`));
+  }
   const ambient = new Map<string, Ambient | null>();
   const surfaces = new Map<string, SetSurfaces | null>();
   await timed('surfaces', async () => {
@@ -539,25 +564,10 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       }
     }
   });
-  const look = renderLookOf(guide.content);
-  const has = (path: string) => files.has(path) || (anchorPath !== null && path === anchorPath);
-  const built = buildScenes({ planned: planned.scenes, has, anchorPath, ambient, surfaces, maxHold: guide.content.pacing.maxStaticHoldMs, motion: look.style.motion ?? 'cartoon', ...(cartoonWithoutGuide(visualPolicy(guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {}) });
+  const built = build(ambient, surfaces);
   notes.push(...built.notes);
   // The prop precheck: what would have hung in mid-air over a place, or been too large, and what was done about it.
   notes.push(...built.caught.flatMap((c) => c.notes.map((n) => `${c.shotKey ?? c.id}: ${n}`)));
-  // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
-  // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
-  // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are
-  // placeholders anyway) and says so.
-  const unshowable = unshowableShots({ planned: planned.scenes, built, ownPlaceOnly, rejectedSets, missing, mockPictures });
-  if (unshowable.length) {
-    const failure = new NeverBlankError(unshowable);
-    if (!providers.image.info.mock) {
-      notes.push(failure.message);
-      throw failure;
-    }
-    notes.push(...unshowable.map((u) => `${u.shotKey ?? u.id}: in a run that is not a mock this shot would fail and nothing would be rendered: ${u.why}`));
-  }
   const assembled = assembleSpec({ scenes: built.final, shots: fixture.shots, words: fixture.words, title: fixture.title, width: o.width ?? 1280, height: o.height ?? 720, titleMs: 1000, ...look });
   const staging = stagingOf(built);
   await writeFile(join(o.outDir, 'spec.json'), JSON.stringify(assembled.spec, null, 2));

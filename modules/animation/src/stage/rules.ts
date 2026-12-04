@@ -29,7 +29,7 @@ export const MAX_ACTORS = 4;
 export const MAX_OVERLAP = 0.15;
 /** A standing cartoon figure's width as a share of its height (giant head, stick limbs). */
 const FIGURE_ASPECT = 0.55;
-const FRAME_ASPECT = 16 / 9;
+export const FRAME_ASPECT = 16 / 9;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
