@@ -93,19 +93,21 @@ export const BENCH_WORDS: StageWord[] = words(['in', 'the', 'winter', 'of', '163
 export const HISTORY_ECONOMICS_FIXTURE: BenchFixture = { shots: BENCH_SHOTS, subjects: BENCH_SUBJECTS, words: BENCH_WORDS, period: 'Haarlem, 1637', title: { text: 'Tulip Mania', subtitle: 'look benchmark' } };
 
 // ── Say What?: the Dancing Plague, Strasbourg 1518 ─────────────────────────
-// Fictional or anonymous figures only (no real person's name or likeness); the presenter never appears.
+// Fictional or anonymous figures only (no real person's name or likeness); the presenter never appears. A single
+// figure's description has no group word ("council", "townsfolk": it would be cast as several people), and no
+// costume says "dark" (a light word, taken out of sprite prompts).
 
 const strasbourg = (o: Partial<ContinuitySpec> & Pick<ContinuitySpec, 'name' | 'kind'>): ContinuitySpec => continuity({ era: 'Strasbourg, 1518', location: 'Strasbourg', ...o });
 
 export const SAY_WHAT_BENCH_SUBJECTS: SubjectInput[] = [
   {
     key: 'CS01',
-    spec: strasbourg({ name: 'The seamstress', kind: 'CHARACTER', castKind: 'FICTIONAL_COMPOSITE', basis: 'FICTION', description: 'an invented young seamstress of Strasbourg, swept up in the dancing', clothing: 'a white linen coif, a laced dark-blue bodice over a white linen shirt, a long russet woollen skirt, a linen apron', physicalDescription: 'slight, freckled, a long auburn plait', approximateAge: 'about twenty' }),
+    spec: strasbourg({ name: 'The seamstress', kind: 'CHARACTER', castKind: 'FICTIONAL_COMPOSITE', basis: 'FICTION', description: 'an invented young seamstress of Strasbourg, swept up in the dancing', clothing: 'a white linen coif, a laced navy-blue bodice over a white linen shirt, a long russet woollen skirt, a linen apron', physicalDescription: 'slight, freckled, a long auburn plait', approximateAge: 'about twenty' }),
   },
   { key: 'CS02', spec: strasbourg({ name: 'The dancers of Strasbourg', kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED', description: 'townsfolk who could not stop dancing in the summer of 1518', clothing: 'women in linen coifs, laced bodices and woollen skirts; men in doublets, hose and flat caps' }) },
   {
     key: 'CS03',
-    spec: strasbourg({ name: 'The town musician', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'RECONSTRUCTION', anonymous: true, description: 'a musician the town council hired to play for the dancers, a fiddle in his hands and a drum at his hip', clothing: 'a parti-coloured doublet, one half red and one half yellow, dark hose, a black flat cap', physicalDescription: 'wiry, a long face, a short black beard' }),
+    spec: strasbourg({ name: 'The town musician', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'RECONSTRUCTION', anonymous: true, description: 'a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip', clothing: 'a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap', physicalDescription: 'wiry, a long face, a short black beard' }),
   },
 ];
 
@@ -149,7 +151,7 @@ export const SAY_WHAT_ANCHOR_CANDIDATES: { character: Extract<AnchorCandidateSpe
     key: 'anchor-townsman',
     name: 'Anchor candidate: a townsman',
     description: 'an invented townsman of Strasbourg in 1518, a craftsman of middle age',
-    costume: 'a russet woollen doublet over a white linen shirt, dark green hose, a black flat cap, brown leather shoes',
+    costume: 'a russet woollen doublet over a white linen shirt, deep green hose, a black flat cap, brown leather shoes',
     features: 'a short brown beard, a broad friendly face',
   },
   set: { role: 'set', key: 'anchor-street', name: 'Anchor candidate: a street', description: 'A Strasbourg street in 1518: half-timbered houses with steep red-tiled roofs, a cobbled lane, the cathedral spire beyond; light: warm late-afternoon sun' },
