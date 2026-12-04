@@ -1,0 +1,220 @@
+import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { HISTORY_ECONOMICS_CHANNEL, PRODUCTION_STEPS, type ProductionProgress, type ProductionsBoardView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
+import type { FastifyInstance } from 'fastify';
+import { pino } from 'pino';
+import { afterEach, describe, expect, it } from 'vitest';
+import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
+import { buildApp } from '../app.ts';
+import { createContainer, type AppContainer } from '../container.ts';
+import { parseEnv } from '../env.ts';
+
+/**
+ * The progress routes through the real application, on mock stages: GET /api/productions (the board) and
+ * GET /api/projects/:id/progress (one film's card with its step times). Both only read.
+ */
+
+const db = useTestDatabase();
+let open: { app: FastifyInstance; c: AppContainer }[] = [];
+
+afterEach(async () => {
+  for (const { app, c } of open) {
+    await app.close();
+    await c.close();
+  }
+  open = [];
+});
+
+async function start(extra: Record<string, string> = {}) {
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ...extra });
+  const c = createContainer(env, pino({ level: 'silent' }), { db });
+  const app = await buildApp(c);
+  open.push({ app, c });
+  const get = async <T>(url: string) => {
+    const res = await app.inject({ method: 'GET', url });
+    expect(res.statusCode, `${url}: ${res.body.slice(0, 300)}`).toBe(200);
+    return res.json<T>();
+  };
+  const post = (url: string, payload: object = {}) => app.inject({ method: 'POST', url, payload });
+  const board = (query = '') => get<ProductionsBoardView>(`/api/productions${query}`);
+  const progress = (ref: string) => get<ProductionProgress>(`/api/projects/${ref}/progress`);
+  return { c, app, get, post, board, progress };
+}
+
+describe('GET /api/productions', () => {
+  it('is an empty board when there is nothing', async () => {
+    const s = await start();
+    const board = await s.board();
+    expect(board).toMatchObject({ view: 'all', counts: { total: 0, needsYou: 0, stuck: 0, working: 0, finished: 0 }, channels: [], items: [] });
+    expect(Number.isNaN(Date.parse(board.serverNow))).toBe(false);
+  });
+
+  it('follows a film from the idea through research: who has it, how far, and the same answer on its own route', async () => {
+    const s = await start();
+    const created = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+
+    // An idea nobody started: the owner's, nothing done.
+    let board = await s.board();
+    expect(board.counts).toEqual({ total: 1, needsYou: 1, stuck: 0, working: 0, finished: 0 });
+    expect(board.items).toHaveLength(1);
+    expect(board.items[0]).toMatchObject({
+      kind: 'FILM',
+      id: created.id,
+      href: '/projects/tulip-mania',
+      title: 'Tulip Mania',
+      channel: null,
+      percent: 0,
+      finished: false,
+      step: 'RESEARCH',
+      phase: 'WORDS',
+      health: 'ATTENTION',
+      waitingOn: { who: 'OWNER', code: 'START', reason: 'Ready for the next step: Research', action: { key: 'START', label: 'Start', href: '/projects/tulip-mania', post: null } },
+      cost: { spentUsd: 0, capUsd: 15, capSource: 'platform', over: false, enforced: false },
+      flags: { mock: false, autopilotOff: false, archived: false, channelPaused: false },
+    });
+    expect(board.items[0]!.steps.map((x) => x.step)).toEqual([...PRODUCTION_STEPS]);
+    expect(board.channels).toEqual([{ channel: null, counts: board.counts, ids: [created.id] }]);
+
+    // Queued: it waits for a worker.
+    expect((await s.post(`/api/projects/${created.id}/jobs`, { type: 'RESEARCH' })).statusCode).toBe(202);
+    board = await s.board();
+    expect(board.items[0]).toMatchObject({ step: 'RESEARCH', percent: 0, health: 'OK', waitingOn: { who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } }, activity: { jobType: 'RESEARCH', attempt: 1, maxAttempts: 3 } });
+    expect(board.counts).toMatchObject({ needsYou: 0, working: 1 });
+
+    // Researched (a mock stage): the research is the owner's to judge, and the machine's part of it is done.
+    await s.c.runner.drain();
+    board = await s.board();
+    expect(board.items[0]).toMatchObject({
+      step: 'EVALUATE',
+      phase: 'WORDS',
+      percent: 11,
+      waitingOn: { who: 'OWNER', code: 'GATE_RESEARCH', reason: 'Your call: the research', action: { key: 'REVIEW_RESEARCH', href: '/projects/tulip-mania/research' } },
+      activity: null,
+      flags: { mock: true },
+    });
+    expect(board.items[0]!.steps.find((x) => x.step === 'RESEARCH')).toEqual({ step: 'RESEARCH', phase: 'WORDS', status: 'DONE', percent: 100, mock: true });
+
+    // Its own route: the same card, with each step's start and end. By id or by slug.
+    const detail = await s.progress(created.id);
+    expect(await s.progress('tulip-mania')).toMatchObject({ id: created.id, step: 'EVALUATE' });
+    const { steps, waitingOn, ...rest } = detail;
+    const { steps: boardSteps, waitingOn: boardWaiting, ...boardRest } = board.items[0]!;
+    expect(rest).toEqual(boardRest);
+    expect(waitingOn).toEqual(boardWaiting);
+    expect(steps.map(({ startedAt: _s, finishedAt: _f, decidedBy: _d, ...step }) => step)).toEqual(boardSteps);
+    const research = steps.find((x) => x.step === 'RESEARCH')!;
+    expect(research.decidedBy).toBe('code');
+    expect(Date.parse(research.startedAt!)).toBeLessThanOrEqual(Date.parse(research.finishedAt!));
+    expect(steps.find((x) => x.step === 'GATE_1')).toMatchObject({ decidedBy: 'owner' });
+    expect(steps.find((x) => x.step === 'PUBLISH')).toMatchObject({ startedAt: null, finishedAt: null, decidedBy: null });
+
+    // The owner approves: no machine work in that, so the percentage does not move; the next start is the owner's too.
+    expect((await s.post(`/api/projects/${created.id}/approvals`, { gate: 'RESEARCH', decision: 'APPROVED' })).statusCode).toBe(201);
+    const after = await s.progress(created.id);
+    expect(after).toMatchObject({ percent: 11, step: 'SCRIPT', waitingOn: { who: 'OWNER', code: 'START', reason: 'Ready for the next step: Script' } });
+    expect(after.steps.find((x) => x.step === 'EVALUATE')).toMatchObject({ status: 'DONE', decidedBy: 'owner' });
+    expect(after.steps.find((x) => x.step === 'COMMISSION')).toMatchObject({ status: 'DONE', decidedBy: 'owner' });
+
+    // The pages that exist already say what they said: nothing was added to them.
+    const list = await s.get<ProjectSummaryView[]>('/api/projects');
+    expect(list[0]).not.toHaveProperty('production');
+    expect(list[0]).not.toHaveProperty('waitingOn');
+    expect(list[0]!.progress).toBeGreaterThan(0);
+  });
+
+  it('only reads: no event, job or call is written by looking', async () => {
+    const s = await start();
+    const created = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    const rows = async () => [await db.projectEvent.count(), await db.job.count(), await db.providerCall.count(), await db.judgement.count()];
+    const before = await rows();
+    await s.board();
+    await s.board('?view=needs-me&limit=5');
+    await s.progress(created.id);
+    expect(await rows()).toEqual(before);
+  });
+
+  it('groups by channel, narrows by channel and view, and says when the Autopilot is off', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    expect((await s.app.inject({ method: 'PUT', url: `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, payload: { level: 'L1' } })).statusCode).toBe(200);
+    const inChannel = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    await setProjectChannel(db, inChannel.id, channelId);
+    const alone = (await s.post('/api/projects', { ...tulipInput, title: 'The South Sea Bubble' })).json<ProjectDetailView>();
+    await s.post(`/api/projects/${inChannel.id}/jobs`, { type: 'RESEARCH' });
+    await s.c.runner.drain();
+    await s.post(`/api/projects/${inChannel.id}/approvals`, { gate: 'RESEARCH', decision: 'APPROVED' });
+
+    const board = await s.board();
+    expect(board.counts).toMatchObject({ total: 2, needsYou: 2 });
+    expect(board.channels.map((g) => [g.channel?.slug ?? null, g.ids])).toEqual([
+      [HISTORY_ECONOMICS_CHANNEL.slug, [inChannel.id]],
+      [null, [alone.id]],
+    ]);
+    expect(board.channels[0]!.channel).toMatchObject({ id: channelId, autonomyLevel: 'L1', status: 'ACTIVE' });
+    // AUTOPILOT_ENABLED is off by default: at L1 every start and gate is still the owner's, and the card says why.
+    const card = board.items.find((x) => x.id === inChannel.id)!;
+    expect(card).toMatchObject({ channel: { slug: HISTORY_ECONOMICS_CHANNEL.slug, autonomyLevel: 'L1' }, waitingOn: { who: 'OWNER', code: 'AUTOPILOT_OFF_START', reason: 'The Autopilot is off. Start the next step: Script' }, flags: { autopilotOff: true }, cost: { enforced: false } });
+
+    expect((await s.board(`?channel=${HISTORY_ECONOMICS_CHANNEL.slug}`)).items.map((x) => x.id)).toEqual([inChannel.id]);
+    expect((await s.board(`?channel=${channelId}`)).items.map((x) => x.id)).toEqual([inChannel.id]);
+    expect((await s.board('?channel=no-such-channel')).items).toEqual([]);
+    expect((await s.board('?view=finished')).items).toEqual([]);
+    expect((await s.board('?view=finished')).counts.total).toBe(2);
+    expect((await s.board('?view=needs-me&limit=1')).items).toHaveLength(1);
+
+    // Archived: off the board unless asked for.
+    await db.project.update({ where: { id: alone.id }, data: { archivedAt: new Date() } });
+    expect((await s.board()).items.map((x) => x.id)).toEqual([inChannel.id]);
+    expect((await s.board('?archived=true')).items.map((x) => x.id).sort()).toEqual([inChannel.id, alone.id].sort());
+    // Its own route still answers.
+    expect(await s.progress(alone.id)).toMatchObject({ flags: { archived: true }, waitingOn: { who: 'NOBODY', code: 'ARCHIVED' } });
+  });
+
+  it('with the Autopilot on, an L1 film\'s cap is enforced and its next start is the Autopilot\'s', async () => {
+    const s = await start({ AUTOPILOT_ENABLED: 'true' });
+    const { channelId } = await seedAnimationLibrary(db);
+    const p = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    await setProjectChannel(db, p.id, channelId);
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    // Set by hand: the Autopilot itself is not run here.
+    await db.project.update({ where: { id: p.id }, data: { status: 'SCRIPT_APPROVED', statusChangedAt: new Date() } });
+    expect(await s.progress(p.id)).toMatchObject({ step: 'NARRATE', waitingOn: { who: 'AUTOPILOT', code: 'STARTING', reason: 'Starting: Narrate', action: null }, health: 'OK', cost: { enforced: true }, flags: { autopilotOff: false } });
+    // Nothing started for ten minutes: it says so, with the nudge.
+    await db.project.update({ where: { id: p.id }, data: { statusChangedAt: new Date(Date.now() - 10 * 60_000) } });
+    expect(await s.progress(p.id)).toMatchObject({
+      waitingOn: { who: 'STALLED', code: 'IDLE', reason: 'Nothing is running and nothing is waiting for you', action: { key: 'NUDGE', label: 'Nudge', post: `/api/projects/${p.id}/autopilot/run` } },
+      health: 'STUCK',
+    });
+    expect((await s.board()).counts).toEqual({ total: 1, needsYou: 1, stuck: 1, working: 0, finished: 0 });
+  });
+
+  it('refuses a query it does not know', async () => {
+    const s = await start();
+    for (const query of ['?view=everything', '?limit=0', '?limit=5000', '?archived=yes']) {
+      const res = await s.app.inject({ method: 'GET', url: `/api/productions${query}` });
+      expect(res.statusCode, query).toBe(400);
+      expect(res.json()).toMatchObject({ error: 'VALIDATION_ERROR' });
+    }
+  });
+});
+
+describe('GET /api/projects/:id/progress', () => {
+  it('is 404 for a project that does not exist', async () => {
+    const s = await start();
+    for (const ref of ['no-such-film', crypto.randomUUID()]) {
+      const res = await s.app.inject({ method: 'GET', url: `/api/projects/${ref}/progress` });
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toMatchObject({ error: 'NOT_FOUND' });
+    }
+  });
+
+  it("is 409 for an episode's story or frame, and neither is ever a row of the board", async () => {
+    const s = await start();
+    const film = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    const story = (await s.post('/api/projects', { ...tulipInput, title: 'A Story of an Episode' })).json<ProjectDetailView>();
+    await db.project.update({ where: { id: story.id }, data: { kind: 'EPISODE_STORY' } });
+    const res = await s.app.inject({ method: 'GET', url: `/api/projects/${story.id}/progress` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'CONFLICT', message: expect.stringContaining('part of an anthology episode') });
+    expect((await s.board()).items.map((x) => x.id)).toEqual([film.id]);
+  });
+});

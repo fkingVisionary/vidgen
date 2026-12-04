@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { AUTONOMY_LEVELS, JUDGE_GATES, PROGRESS_GATE_OF_STATUS, PROGRESS_HUMAN_GATES, PROGRESS_UNITS, PROGRESS_UNIT_DEFINITIONS, classifyEscalation, progressLevel } from '@docengine/core';
 import { GATE_OF_STATUS, HUMAN_GATES, effectiveLevel } from '../autopilot.ts';
 import { SEND_BACK_LIMITS } from '../budget.ts';
+import { PROGRESS_CYCLE_GATE } from './loader.ts';
 
 /**
  * The progress model (packages/core/src/production-progress.ts) keeps its own copy of the Autopilot's gate tables, so
@@ -29,6 +30,15 @@ describe('the progress model reads the gates as the Autopilot decides them', () 
     for (const gate of judged) expect(JUDGE_GATES).toContain(gate);
     // Every gate with a send-back limit that a film passes is one the model can show rework for.
     for (const gate of judged) expect(SEND_BACK_LIMITS[gate as keyof typeof SEND_BACK_LIMITS], gate).toBeGreaterThan(0);
+  });
+
+  it('counts send-backs since the same approval as the Autopilot does (its table is not exported: its source is read)', () => {
+    const source = readFileSync(fileURLToPath(new URL('../autopilot.ts', import.meta.url)), 'utf8');
+    const table = /const CYCLE_GATE[^=]*=\s*\{([^}]*)\}/.exec(source)?.[1];
+    expect(table, 'the CYCLE_GATE table in autopilot.ts').toBeTruthy();
+    const theirs = Object.fromEntries([...table!.matchAll(/([A-Z_]+):\s*'([A-Z_]+)'/g)].map((m) => [m[1]!, m[2]!]));
+    expect(PROGRESS_CYCLE_GATE).toEqual(theirs);
+    expect(Object.keys(theirs).sort()).toEqual([...JUDGE_GATES].sort());
   });
 
   it('knows every key the Autopilot escalates with (an event without a code is read by its key)', () => {

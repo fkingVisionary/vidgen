@@ -80,6 +80,21 @@ export {
   type ScriptRevisionPath,
 } from './autopilot.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
+export {
+  BOARD_VIEWS,
+  PROGRESS_CYCLE_GATE,
+  PROGRESS_UNIT_COSTS_USD,
+  loadProductionSnapshots,
+  productionProgress,
+  productionsBoard,
+  resetProgressCaches,
+  type BoardQuery,
+  type BoardView,
+  type LoadedProduction,
+  type ProgressDb,
+  type ProgressDeps,
+  type SnapshotFilter,
+} from './progress/loader.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {

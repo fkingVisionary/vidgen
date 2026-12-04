@@ -15,6 +15,7 @@ import { benchRoutes } from './routes/bench.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
 import { judgeRoutes } from './routes/judge.ts';
+import { productionRoutes } from './routes/productions.ts';
 import { studioRoutes } from './routes/studio.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { storyRoutes } from './routes/story.ts';
@@ -93,6 +94,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await animationRoutes(app, c);
   await benchRoutes(app, c);
   await judgeRoutes(app, c);
+  await productionRoutes(app, c);
   await studioRoutes(app, c);
   await jobRoutes(app, c);
 
