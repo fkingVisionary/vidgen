@@ -373,7 +373,7 @@ export class CastLibrary {
     // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
     // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
     const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);

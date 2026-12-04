@@ -405,7 +405,7 @@ export class ScriptedSetQa implements AIProvider {
     const answer = this.answers.length > 1 ? this.answers.shift()! : this.answers[0]!;
     this.calls.push({ task: req.task, model: req.model, answer });
     if (answer === 'down') throw new ProviderError(SCRIPTED_QA.name, 'the reviewer is down (test)', true);
-    const verdict = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: answer === 'pass', keyoutClean: true, resemblesPresenter: false, issues: answer === 'pass' ? [] : ['a sign with letters on the wall (test)'] };
+    const verdict = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: answer === 'pass', keyoutClean: true, resemblesPresenter: false, rightPlace: true, issues: answer === 'pass' ? [] : ['a sign with letters on the wall (test)'] };
     return { object: req.schema.parse(verdict), meta: { provider: SCRIPTED_QA.name, model: req.model ?? SCRIPTED_QA.model, mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }
 }
