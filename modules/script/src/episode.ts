@@ -178,6 +178,11 @@ export interface FrameRules {
    * theme and logline, and the stories' titles.
    */
   ownWords?: readonly string[];
+  /**
+   * The presenter's names (the channel profile's presenter, with its aliases): the presenter speaks for themself, so
+   * "Professor Quill thinks you will love this one." gives nobody an invented thought.
+   */
+  presenter?: readonly string[];
   /** How many stories the episode tells: a number the presenter may say without a claim ("three stories tonight"). */
   storyCount?: number;
 }
@@ -556,10 +561,12 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
  * worded as its verdict requires (the script rules' WORDING: PROBABLE hedged, DISPUTED contested, UNVERIFIED
  * unconfirmed, MYTH told as the story people tell, and only in an UNCERTAIN block); every quotation a verified
  * quotation of a cited claim (or the presenter's own words); and no thought, feeling or motive given to anyone the
- * sources do not record (the script rules' inventedInteriority: the channel invents none).
+ * sources do not record (the script rules' inventedInteriority: the channel invents none). The presenter (`presenter`:
+ * their names) speaks for themself: "Professor Quill thinks you will love this one." invents nobody's thought.
  */
-export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = []): FrameFinding[] {
+export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], presenter: readonly string[] = []): FrameFinding[] {
   const names = evidenceNames(evidence);
+  const host = new Set(presenter.flatMap((n) => wordTokens(n)));
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     const at = `${where(s)}, block ${ref}`;
@@ -576,7 +583,7 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
     }
-    for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names))) {
+    for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names).filter((w) => !host.has(w)))) {
       out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
     }
     return out;
@@ -622,7 +629,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     const words = checkWordBudget(s, part.words);
     if (words) out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
-    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords));
+    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords, rules.presenter));
   }
   return out;
 }
@@ -1424,13 +1431,15 @@ class FrameRun {
 
     // What the presenter may say without a claim: the channel's and the presenter's names, the tagline, the episode's
     // theme and logline, and the stories' titles.
-    const ownWords = unique([c.channel.name, c.channel.tagline, c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? []), c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
+    const presenter = unique([c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].map((x) => clean(x)).filter(Boolean));
+    const ownWords = unique([c.channel.name, c.channel.tagline, ...presenter, c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
     const rules: FrameRules = {
       parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
       resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
       payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
       evidence: c.union,
       ownWords,
+      presenter,
       storyCount: c.stories.length,
     };
     const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);

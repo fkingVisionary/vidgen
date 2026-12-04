@@ -254,6 +254,13 @@ describe('the frame checks', () => {
     ]) {
       expect(found(b), b.text).toEqual([]);
     }
+    // The presenter, named in the channel profile with its aliases, speaks for themself; a person of the story does not.
+    const hosted = (b: FrameCheckBlock, presenter = ['Professor Quill', 'the Professor']) => checkWording(section('INTRO', 2, [b]), union, ['Professor Quill', 'the Professor'], presenter).map((f) => f.kind);
+    expect(hosted(framing('Professor Quill thinks you will love this one.'))).toEqual([]);
+    expect(hosted(framing('Tonight the Professor hopes you stay for all three.'))).toEqual([]);
+    expect(hosted(framing('Professor Quill thinks you will love this one.'), [])).toEqual(['INTERIORITY']);
+    expect(hosted(doc('In Alkmaar, Jan Testbroek thought his bulbs were worth a fortune.', ['S1:C004']))).toEqual(['INTERIORITY']);
+    expect(hosted(doc('Professor Quill thinks Jan Testbroek feared the worst.', ['S1:C004']))).toEqual(['INTERIORITY']);
   });
 
   it('every part asked for, once; nothing outside the running order', () => {
@@ -278,10 +285,12 @@ describe('the frame checks', () => {
       resolvable: new Set(['S1:C003', 'S1:C005']),
       payoff: new Set(['S1:C005']),
       evidence: union,
-      ownWords: ['Say What?'],
+      ownWords: ['Say What?', 'Professor Quill'],
+      presenter: ['Professor Quill'],
     };
-    const ok = [section('COLD_OPEN', 1, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What?')])];
+    const ok = [section('COLD_OPEN', 1, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What?'), framing('Professor Quill thinks you will love this one.')])];
     expect(validateFrame(ok, rules)).toEqual([]);
+    expect(validateFrame(ok, { ...rules, presenter: [] }).map((f) => [f.kind, f.ref])).toEqual([['INTERIORITY', '2.2']]);
     const bad = [section('COLD_OPEN', 1, [doc('In the first week of February 1637 nobody came.', ['S1:C005'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What? Tonight: 1637.')])];
     expect(validateFrame(bad, rules).map((f) => [f.kind, f.ref])).toEqual([
       ['SPOILER', '1.1'],
