@@ -1,6 +1,7 @@
 [
   {
     "key": "budget:RESEARCH_COMPLETE:STORY_MINING:2",
+    "code": "budget",
     "gate": null,
     "level": "L1",
     "action": "ESCALATED",

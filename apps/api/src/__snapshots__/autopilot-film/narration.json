@@ -85,6 +85,7 @@
     },
     {
       "key": "failed:<id>",
+      "code": "job-failed",
       "gate": null,
       "level": "L1",
       "action": "ESCALATED",

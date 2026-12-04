@@ -35,6 +35,7 @@
       "message": "Autopilot started the script from the approved story architecture (about $2.00)"
     },
     {
+      "code": "judge-escalated",
       "gate": "SCRIPT",
       "level": "L1",
       "action": "ESCALATED",
