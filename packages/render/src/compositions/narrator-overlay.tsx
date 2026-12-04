@@ -1,0 +1,160 @@
+import { decodeMouthLevels, NARRATOR_LIMITS, narratorZone, type RenderNarrator, type RenderNarratorWindow } from '@docengine/core';
+import { type FC, useId, useLayoutEffect, useMemo } from 'react';
+import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
+import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, PRESENTER_MOTION, presenterTimeline, type PresenterTimeline, type TimelineBeat } from './mascot-rig.ts';
+import { Mascot, useMascotRig } from './presenter.tsx';
+import { useTheme } from './theme.tsx';
+import { msToFrame } from './timing.ts';
+
+/**
+ * The narrator on screen (SW-024): the presenter, small in the bottom-left
+ * corner over a story's scenes, drawn from spec.narrator in screen space,
+ * outside every scene's camera and tint. episode.tsx lays him over the grade
+ * (his brand colours stay exact) and under the captions, the grain and the
+ * boundary's black, so he fades with the boundary's fades.
+ *
+ * - His box is core's narratorZone, the corner the planner keeps clear: the
+ *   rig's FIGURE_BOX scaled into the zone's figure, soles on its floor. He is
+ *   never mirrored (the master faces right, into the picture).
+ * - He shows only inside his windows. A 'slide' edge brings him in from off
+ *   the frame's left edge over a window's first NARRATOR_LIMITS.slideFrames
+ *   frames, or takes him out over its last; a 'cut' edge does not move him.
+ * - Face, pose, mouth and motion are the presenter's own rig and drawing
+ *   (presenter.tsx), over one timeline for the whole video: the track's beats
+ *   and the mouth levels count from its frame 0, and so do the breathing,
+ *   the antenna sway and the nods, which carry on while he is away. He comes
+ *   on in his window's pose and face, never mid-dissolve from one nobody saw
+ *   (settleAtEntries).
+ * - The halo is the window's own (decided at plan time from the set behind
+ *   his corner).
+ *
+ * A spec without a narrator, or with no window, draws nothing here.
+ */
+
+/** Where the master canvas sits (px), in the shape the presenter's drawing takes (mascotBox's). */
+export interface NarratorCanvas {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** One master unit, px. */
+  unit: number;
+}
+
+/** The master canvas placed so the figure (FIGURE_BOX) fills narratorZone's figure box in a frame of width × height px, soles on its floor. */
+export const narratorBox = (figureHeight: number, width: number, height: number): NarratorCanvas => {
+  const { figure } = narratorZone(figureHeight, width / height);
+  const unit = ((figure.y1 - figure.y0) * height) / (FIGURE_BOX.y1 - FIGURE_BOX.y0);
+  return { left: figure.x0 * width - FIGURE_BOX.x0 * unit, top: figure.y1 * height - FIGURE_BOX.y1 * unit, width: MASCOT_CANVAS.width * unit, height: MASCOT_CANVAS.height * unit, unit };
+};
+
+/** A window on the frame clock: he is on screen in frames from .. to − 1. */
+export interface NarratorWindowFrames {
+  from: number;
+  to: number;
+  window: RenderNarratorWindow;
+}
+
+export const narratorWindowFrames = (windows: readonly RenderNarratorWindow[], fps: number): NarratorWindowFrames[] =>
+  windows.map((window) => ({ from: msToFrame(window.fromMs, fps), to: msToFrame(window.toMs, fps), window }));
+
+/** The window a frame falls in; null: he is away. */
+export const narratorWindowAt = (windows: readonly NarratorWindowFrames[], frame: number): NarratorWindowFrames | null =>
+  windows.find((w) => frame >= w.from && frame < w.to) ?? null;
+
+const SLIDE_EASE = Easing.out(Easing.cubic);
+
+/**
+ * How far in he stands at a frame of his window: 1 in place, less on a slide
+ * edge's frames. Each of those frames is a step of the move, eased (fast off
+ * the edge, settling into place; the reverse going out), as the rig's fades
+ * count them (fadeWeight): the frame after a slide in he is in place, the
+ * frame after a slide out he is gone.
+ */
+export const narratorSlideIn = (w: NarratorWindowFrames, frame: number): number => {
+  const n = NARRATOR_LIMITS.slideFrames;
+  const enter = w.window.enter === 'slide' ? SLIDE_EASE(fadeWeight(frame - w.from, n)) : 1;
+  const exit = w.window.exit === 'slide' ? SLIDE_EASE(fadeWeight(w.to - 1 - frame, n)) : 1;
+  return Math.min(enter, exit);
+};
+
+/** How far left (px) the canvas moves for him to be entirely off the frame: his figure's right edge and his halo's reach. */
+export const narratorOffstage = (box: NarratorCanvas): number => box.left + (FIGURE_BOX.x1 + 2 * HALO.widthUnits) * box.unit;
+
+export interface NarratorShown {
+  box: NarratorCanvas;
+  /** Horizontal shift from his place (px, ≤ 0): a slide edge's. */
+  dx: number;
+  halo: boolean;
+}
+
+/** What the overlay draws at a frame of the video; null: nothing (he is away). */
+export const narratorShown = (windows: readonly NarratorWindowFrames[], box: NarratorCanvas, frame: number): NarratorShown | null => {
+  const w = narratorWindowAt(windows, frame);
+  if (!w) return null;
+  const k = narratorSlideIn(w, frame);
+  return { box, dx: k < 1 ? -(1 - k) * narratorOffstage(box) : 0, halo: w.window.halo };
+};
+
+/** The longest change of the rig (frames): a pose's dissolve or a face's cross-fade. */
+const CHANGE_FRAMES = Math.max(PRESENTER_MOTION.poseDissolveFrames, PRESENTER_MOTION.faceFadeFrames);
+
+/**
+ * The beats with every change that would still be dissolving on a window's
+ * first frames moved to before the window, while he is away (never into an
+ * earlier window, nor onto the beat before it): he comes on already in the
+ * new pose and face, never mid-dissolve from a pose nobody saw. The planner
+ * puts a window's handover or climax reaction on its first frame. Changes
+ * inside a window dissolve as the presenter's do.
+ */
+export const settleAtEntries = (beats: readonly TimelineBeat[], windows: readonly NarratorWindowFrames[]): TimelineBeat[] => {
+  const out = beats.map((b) => ({ ...b }));
+  windows.forEach((w, j) => {
+    const floor = j > 0 ? windows[j - 1]!.to : 0;
+    for (let i = 1; i < out.length; i++) {
+      const b = out[i]!;
+      if (b.from < w.from - CHANGE_FRAMES || b.from >= w.from + CHANGE_FRAMES) continue;
+      b.from = Math.min(b.from, Math.max(floor, out[i - 1]!.from + 1, w.from - CHANGE_FRAMES));
+    }
+  });
+  return out;
+};
+
+/**
+ * His faces, poses, mouth and motion over a video of `frames` frames, from
+ * the track and the mouth levels (both from its frame 0; frames past the
+ * levels are rest), settled at his windows' entries.
+ */
+export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth'>, windows: readonly NarratorWindowFrames[], frames: number, fps: number): PresenterTimeline => {
+  const tl = presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps);
+  return { ...tl, beats: settleAtEntries(tl.beats, windows) };
+};
+
+/** A stable id prefix for his inline SVG (React ids carry characters an SVG reference would have to escape). */
+const useNamespace = () => `n${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
+
+const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
+  const frame = useCurrentFrame();
+  const { fps, durationInFrames } = useVideoConfig();
+  const { width, height } = useTheme();
+  const { rig, release } = useMascotRig(narrator.files);
+  const ns = useNamespace();
+  const windows = useMemo(() => narratorWindowFrames(narrator.windows, fps), [narrator.windows, fps]);
+  const tl = useMemo(() => narratorTimeline(narrator, windows, durationInFrames, fps), [narrator, windows, durationInFrames, fps]);
+  const box = useMemo(() => narratorBox(narrator.height, width, height), [narrator.height, width, height]);
+  // Every frame is held until the vector set is parsed (once per tab), whether he is on screen in it or not.
+  useLayoutEffect(() => {
+    if (rig) release();
+  }, [rig, release]);
+  const shown = narratorShown(windows, box, frame);
+  if (!rig || !shown) return null;
+  return (
+    <AbsoluteFill style={shown.dx ? { transform: `translateX(${shown.dx.toFixed(2)}px)` } : undefined}>
+      <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} />
+    </AbsoluteFill>
+  );
+};
+
+/** The narrator over the scenes (see the file's comment): nothing without spec.narrator or without a window. */
+export const NarratorOverlay: FC<{ narrator: RenderNarrator | undefined }> = ({ narrator }) =>
+  narrator && narrator.windows.length > 0 ? <NarratorFigure narrator={narrator} /> : null;

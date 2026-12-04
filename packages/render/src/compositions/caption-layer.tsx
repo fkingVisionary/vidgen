@@ -1,4 +1,4 @@
-import type { RenderCaptions } from '@docengine/core';
+import { narratorZone, type RenderCaptions, type RenderNarrator } from '@docengine/core';
 import { type FC, useMemo } from 'react';
 import { Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CAPTION_RULES, buildCaptionCues, captionLines, cueAt } from './captions.ts';
@@ -14,17 +14,29 @@ const currentIndex = (words: readonly { startMs: number }[], ms: number) => {
 };
 
 /**
+ * The captions' side inset, a fraction of the frame's width, while the
+ * narrator stands in his corner (spec.narrator): his reserved corner's right
+ * edge (narratorZone), kept on both sides so the line stays centred; 0
+ * without him. Each style's own margin stays where it is wider.
+ */
+export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefined, width: number, height: number): number =>
+  narrator ? narratorZone(narrator.height, width / height).reserved.x1 : 0;
+
+/**
  * Captions on the output timeline. subtitle: a box at the bottom, ≤ 2 lines,
  * words already spoken full, the current one in the accent colour, the rest
  * dim. shorts: a few big words in the lower middle, the current one pops.
  * bold: one line of heavy white words with a thick black outline at the
  * bottom, the words spoken so far in the accent colour, the current one
- * popping a little.
+ * popping a little. With the narrator, every style keeps clear of his corner
+ * (captionInset) for the whole video, so a line never jumps when he comes or
+ * goes.
  */
-export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => {
+export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height'> | undefined }> = ({ captions, narrator }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { style, width, height, u } = useTheme();
+  const inset = captionInset(narrator, width, height);
   const cues = useMemo(() => buildCaptionCues(captions.words, captions.style), [captions]);
   const ms = (frame * 1000) / fps;
   const cue = cueAt(cues, ms);
@@ -37,7 +49,7 @@ export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => 
     const since = w ? ((ms - w.startMs) * fps) / 1000 : 99;
     const pop = interpolate(since, [0, 6], [1.22, 1], { easing: Easing.out(Easing.back(2)), ...clamp });
     return (
-      <div style={{ position: 'absolute', left: width * 0.05, right: width * 0.05, top: height * 0.6, textAlign: 'center' }}>
+      <div style={{ position: 'absolute', left: width * Math.max(0.05, inset), right: width * Math.max(0.05, inset), top: height * 0.6, textAlign: 'center' }}>
         {cue.words.map((word, i) => (
           <span
             key={i}
@@ -68,7 +80,7 @@ export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => 
     const since = w ? ((ms - w.startMs) * fps) / 1000 : 99;
     const pop = interpolate(since, [0, 5], [1.12, 1], { easing: Easing.out(Easing.back(2)), ...clamp });
     return (
-      <div style={{ position: 'absolute', left: width * 0.04, right: width * 0.04, bottom: 56 * u, textAlign: 'center', fontFamily: fonts.caption, fontWeight: 900, fontSize: 58 * u, lineHeight: 1.2, letterSpacing: u }}>
+      <div style={{ position: 'absolute', left: width * Math.max(0.04, inset), right: width * Math.max(0.04, inset), bottom: 56 * u, textAlign: 'center', fontFamily: fonts.caption, fontWeight: 900, fontSize: 58 * u, lineHeight: 1.2, letterSpacing: u }}>
         {cue.words.map((word, i) => (
           <span key={i}>
             <span
@@ -101,7 +113,7 @@ export const CaptionLayer: FC<{ captions: RenderCaptions }> = ({ captions }) => 
           fontSize: 44 * u,
           lineHeight: 1.35,
           textAlign: 'center',
-          maxWidth: width * 0.8,
+          maxWidth: width * Math.min(0.8, 1 - 2 * inset),
         }}
       >
         {lines.map((line, li) => (

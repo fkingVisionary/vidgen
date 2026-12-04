@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec } from '@docengine/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { countFrames } from './episode/normalise.ts';
 import { mixAudio, muxVideo, probeVideo } from './mix.ts';
 import { renderVideo } from './render.ts';
 
 /**
  * End to end on real tools: a 2-second 640×360 spec (a painting with a depth
  * map cross-fading into a title card, captions) → Remotion render → ffmpeg
- * mix (voice + ducked bed) → mux → ffprobe check. Assets are made with ffmpeg.
+ * mix (voice + ducked bed) → mux → ffprobe check; and a stretch of its frames
+ * rendered on its own (frameRange). Assets are made with ffmpeg.
  * Chrome: env REMOTION_BROWSER_EXECUTABLE, else the image's headless shell,
  * else Remotion downloads its own.
  */
@@ -103,5 +105,35 @@ describe('render → mix → mux → probe', () => {
     const probe = await probeVideo(final, { width: 640, height: 360, durationMs: spec.durationMs });
     expect(probe.check).toEqual({ ok: true, problems: [] });
     expect(probe).toMatchObject({ sar: '1:1', hasAudio: true, audioCodec: 'aac', sampleRate: 48000 });
+  });
+
+  it('renders a stretch of the frames on its own, each as the whole render draws it', { timeout: 300_000 }, async () => {
+    const [a, b] = [24, 41];
+    const range = join(dir, 'range.mp4');
+    const whole = join(dir, 'whole.mp4');
+    const progress: number[] = [];
+    const rendered = await renderVideo(spec, { outFile: range, publicDir: dir, browserExecutable, concurrency: 2, frameRange: [a, b], onProgress: (p) => progress.push(p.totalFrames) });
+    expect(rendered).toMatchObject({ width: 640, height: 360, frames: b - a + 1 });
+    expect(new Set(progress)).toEqual(new Set([b - a + 1]));
+    expect(await countFrames(range)).toBe(b - a + 1);
+    const probe = await probeVideo(range, { width: 640, height: 360, durationMs: ((b - a + 1) * 1000) / 30, audio: false });
+    expect(probe.check).toEqual({ ok: true, problems: [] });
+
+    // Frame k of the stretch is frame a + k of the whole render, up to the codec's loss (each file has its own
+    // keyframes). The stretch crosses the cut from the painting to the title card (frames 27–36), where neighbouring
+    // frames differ by far more than that loss, so an off-by-one start would show.
+    await renderVideo(spec, { outFile: whole, publicDir: dir, browserExecutable, concurrency: 2 });
+    const frames = (file: string) => {
+      const raw = execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 64 * 1024 * 1024 });
+      const size = 640 * 360;
+      return Array.from({ length: raw.length / size }, (_, i) => raw.subarray(i * size, (i + 1) * size));
+    };
+    const meanDiff = (x: Buffer, y: Buffer) => x.reduce((sum, v, i) => sum + Math.abs(v - y[i]!), 0) / x.length;
+    const [part, all] = [frames(range), frames(whole)];
+    expect(part).toHaveLength(b - a + 1);
+    for (const [k, f] of part.entries()) expect(meanDiff(f, all[a + k]!), `frame ${a + k}`).toBeLessThan(1.5);
+    const mid = 32 - a;
+    expect(meanDiff(part[mid]!, all[a + mid - 1]!)).toBeGreaterThan(3);
+    expect(meanDiff(part[mid]!, all[a + mid + 1]!)).toBeGreaterThan(3);
   });
 });
