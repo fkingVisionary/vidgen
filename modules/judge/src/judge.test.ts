@@ -1,12 +1,13 @@
-import { JUDGE_GATES, JudgeOutput, Rubric, historyEconomicsGuide, type StoryboardQaFinding, type VoiceQaFinding } from '@docengine/core';
+import { CommissionOutput, CommissioningProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, JUDGE_VERDICTS, JudgeOutput, MODEL_VERDICTS, Rubric, historyEconomicsGuide, type StoryboardQaFinding, type VoiceQaFinding } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopilot.ts';
-import { SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, sendBackAllowed } from './budget.ts';
+import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
 import { excerpt, renderFactsOf } from './artifacts.ts';
-import { judgePrompt, judgeTask } from './prompts.ts';
-import { BASE_RUBRICS, rubricFor } from './rubrics.ts';
-import { criteriaIn, judgeAnswer } from './testing.ts';
-import { finalizeJudgement, precheck, weightedScore } from './verdict.ts';
+import { commissionRubric, commissionRuntime, type CommissionFacts } from './commissioning.ts';
+import { COMMISSION_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
+import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
+import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
+import { finalizeJudgement, precheck, weightedScore, type FrameFinding } from './verdict.ts';
 
 const guide = { version: 3, content: historyEconomicsGuide('2026-11-30T00:00:00.000Z') };
 
@@ -225,5 +226,211 @@ describe('script styles in the rubrics', () => {
     expect(script.criteria.map((c) => c.id)).toEqual(expect.arrayContaining(['style-comic-beats', 'style-talks-to-viewer']));
     expect(rubricFor('STORYBOARD', explainer).criteria.map((c) => c.id)).toContain('style-stageable');
     expect(rubricFor('SCRIPT', guide).criteria.some((c) => c.id.startsWith('style-'))).toBe(false);
+  });
+});
+
+// ── The COMMISSION gate (docs/design/ANTHOLOGY_EPISODES.md §3.2) ─────────────
+
+/** Say What?'s commissioning, as its guide's profile carries it. */
+const SAY_WHAT_COMMISSIONING = CommissioningProfile.parse({
+  criteria: [
+    { key: 'curiosity', label: 'Curiosity and clickability', weight: 0.2, guidance: 'would a curious viewer click this story and need to know how it ends?' },
+    { key: 'narrative-depth', label: 'Narrative depth', weight: 0.2, guidance: 'does it have a beginning, development, escalation and a payoff?' },
+    { key: 'evidence', label: 'Evidence quality', weight: 0.2, guidance: 'can every central claim be supported from good sources?' },
+    { key: 'visual-potential', label: 'Visual potential', weight: 0.15, guidance: 'can it be told in strong illustrated scenes?' },
+    { key: 'originality', label: 'Originality', weight: 0.15, guidance: "is it fresh against the channel's stories and the obvious takes?" },
+    { key: 'runtime', label: 'Runtime viability', weight: 0.1, guidance: 'does it sustain four honest minutes without padding?' },
+  ],
+  strongAt: 8.5,
+  reviewAt: 7.5,
+  hardFailures: ['The central claims cannot be supported', 'The evidence is insufficient', 'The runtime would need padding', 'The title would need exaggeration', 'It duplicates existing work without a meaningful new angle', 'Rights or policy issues cannot be resolved'],
+});
+const sayWhatGuide = { version: 4, content: { ...guide.content, profile: { ...guide.content.profile, editorial: { ...guide.content.profile.editorial, commissioning: SAY_WHAT_COMMISSIONING } } } };
+
+const commissionFacts = (over: Partial<CommissionFacts> = {}): CommissionFacts => ({
+  profile: SAY_WHAT_COMMISSIONING,
+  problem: null,
+  guideVersion: 4,
+  moreResearchUsed: 0,
+  sources: { S1: 'https://example.org/archive/letter', S2: 'A Short History of the Affair' },
+  runtime: commissionRuntime(7, { min: 4, max: 7 }),
+  jobId: null,
+  candidate: { id: '0190a0a0-0000-7000-8000-00000000000a', key: 'K2', storyKey: 'the-great-emu-war' },
+  ...over,
+});
+
+describe('the COMMISSION rubric', () => {
+  it("is the channel's commissioning criteria with their floors, versioned by the guide, with no rule of the guide added", () => {
+    const r = rubricFor('COMMISSION', sayWhatGuide);
+    expect(r).toEqual(commissionRubric(SAY_WHAT_COMMISSIONING, 4));
+    expect(r.version).toBe('commission.1+guide.4');
+    expect(r.criteria.map((c) => c.id)).toEqual(SAY_WHAT_COMMISSIONING.criteria.map((c) => c.key));
+    expect(r.passScore).toBe(7.5);
+    // The commissioning the artifact is decided on wins over the guide's (the episode's snapshot).
+    const own = CommissioningProfile.parse({ ...SAY_WHAT_COMMISSIONING, reviewAt: 7, strongAt: 9 });
+    expect(rubricFor('COMMISSION', sayWhatGuide, null, 'every-scene', { commissioning: { profile: own, guideVersion: 2 } })).toMatchObject({ version: 'commission.1+guide.2', passScore: 7 });
+  });
+
+  it('is the default commissioning, with its floors, where no channel applies', () => {
+    expect(rubricFor('COMMISSION', null)).toBe(BASE_RUBRICS.COMMISSION);
+    expect(BASE_RUBRICS.COMMISSION).toEqual(commissionRubric(HISTORY_ECONOMICS_PROFILE.editorial.commissioning, null));
+    expect(rubricFor('COMMISSION', guide)).toEqual(commissionRubric(HISTORY_ECONOMICS_PROFILE.editorial.commissioning, 3));
+  });
+
+  it("takes the project's kind: an episode's frame has a SCRIPT rubric of its own once it is wired, every other kind the format's", () => {
+    for (const kind of ['FILM', 'EPISODE_STORY'] as const) expect(rubricFor('SCRIPT', guide, null, 'every-scene', { kind })).toEqual(rubricFor('SCRIPT', guide));
+    expect(baseRubricFor('SCRIPT', null, 'every-scene', 'FILM')).toBe(BASE_RUBRICS.SCRIPT);
+    // The frame's rubric is the episode script writer's (not on this base): until it is wired, its gate escalates before any model call.
+    expect(FRAME_SCRIPT_RUBRIC).toBeNull();
+    expect(baseRubricFor('SCRIPT', null, 'every-scene', 'EPISODE_FRAME')).toBe(BASE_RUBRICS.SCRIPT);
+  });
+});
+
+describe('the COMMISSION prompt', () => {
+  const rubric = rubricFor('COMMISSION', sayWhatGuide);
+  const prompt = commissionPrompt({ label: 'the commission of "The Great Emu War" (research dossier v1)', project: { title: 'The Great Emu War', topic: 'Emus' }, channel: 'Say What?', rubric, hardFailures: SAY_WHAT_COMMISSIONING.hardFailures, digest: '## Dossier summary\nIt happened.' });
+
+  it('lists the criteria by key and the hard failures by number, and never the bars, the bands or a verdict', () => {
+    expect(criteriaIn(prompt)).toEqual(SAY_WHAT_COMMISSIONING.criteria.map((c) => c.key));
+    expect(prompt).toContain('1. The central claims cannot be supported\n');
+    expect(prompt).toContain('6. Rights or policy issues cannot be resolved');
+    expect(prompt).toContain('# The story\n## Dossier summary\nIt happened.');
+    expect(prompt).not.toMatch(/\bbar\b|8\.5|7\.5|STRONG|REVIEW|\bPASS\b|SEND_BACK|ESCALATE|REJECT/);
+    expect(commissionSystemPrompt()).toMatch(/You give no verdict: code decides/);
+    expect(commissionSystemPrompt()).toMatch(/never copy the estimate/);
+    expect(COMMISSION_PROMPT_VERSION).toBe('commission.1');
+    expect(judgeTask('COMMISSION')).toBe('judge.commission');
+  });
+
+  it('says so when the channel lists no hard failures', () => {
+    expect(commissionPrompt({ label: 'x', project: { title: 'T', topic: 't' }, channel: null, rubric, hardFailures: [], digest: '' })).toContain('The channel lists none');
+  });
+
+  /** The scripted model's answer to the prompt, as the Judge's call validates it (CommissionOutput). */
+  async function ask(scripted: ScriptedCommission = {}): Promise<CommissionOutput> {
+    const ai = new FakeStudioAI();
+    ai.commissions.push(scripted);
+    const r = await ai.generateObject({ task: judgeTask('COMMISSION'), system: commissionSystemPrompt(), messages: [{ role: 'user', content: prompt }], schema: CommissionOutput, schemaName: 'CommissionOutput' });
+    expect(ai.judgePrompts.COMMISSION).toEqual([prompt]);
+    return r.object;
+  }
+
+  it('is answered by a scripted model with no verdict, and code decides: a strong story passes', async () => {
+    const out = await ask();
+    expect(out).not.toHaveProperty('verdict');
+    const final = finalizeJudgement(rubric, out, commissionFacts());
+    expect(final).toMatchObject({ verdict: 'PASS', score: 9, fixes: [], risks: [], commission: { outcome: 'ACCEPTED', band: 'STRONG' } });
+    expect(final.summary).toMatch(/^The dossier supports the story \(test\)\. \[Commissioned: it scored 9\.00 \(strong from 8\.5\) with every criterion at its floor\]$/);
+  });
+
+  it('sends a REVIEW story back once with its brief as the fixes, then puts it in reserve (REJECT)', async () => {
+    const brief = 'Find the 1932 parliamentary record of the emu campaign. '.repeat(30).trim();
+    const answer = await ask({ scores: { evidence: 7 }, moreResearch: brief });
+    const back = finalizeJudgement(rubric, answer, commissionFacts());
+    expect(back).toMatchObject({ verdict: 'SEND_BACK', commission: { outcome: 'MORE_RESEARCH', brief } });
+    expect(back.fixes.map((f) => f.instruction).join('')).toBe(brief);
+    expect(back.fixes.every((f) => f.instruction.length <= 1500 && f.target === null)).toBe(true);
+    const reserve = finalizeJudgement(rubric, answer, commissionFacts({ moreResearchUsed: 1 }));
+    expect(reserve).toMatchObject({ verdict: 'REJECT', fixes: [], commission: { outcome: 'RESERVE', band: 'REVIEW' } });
+  });
+
+  it('rejects a story with a hard failure or a rights failure whatever it scores, and escalates what needs counsel', async () => {
+    const minors = finalizeJudgement(rubric, await ask({ score: 10, rights: { ...CLEAR_RIGHTS, minorsIdentified: true } }), commissionFacts());
+    expect(minors).toMatchObject({ verdict: 'REJECT', score: 10, commission: { outcome: 'REJECTED', resolvable: false, rightsFailure: true } });
+    const flagged = finalizeJudgement(rubric, await ask({ score: 10, hardFailures: [{ index: 5, evidence: { claimKeys: ['C002'], sourceIds: ['S2'], text: 'The catalogue already tells it this way' } }] }), commissionFacts());
+    expect(flagged).toMatchObject({ verdict: 'REJECT', commission: { outcome: 'REJECTED', evidence: { claimKeys: ['C002'], sourceIds: ['A Short History of the Affair'] } } });
+    const counsel = finalizeJudgement(rubric, await ask({ rights: { ...CLEAR_RIGHTS, needsCounsel: true } }), commissionFacts());
+    expect(counsel).toMatchObject({ verdict: 'ESCALATE', commission: { outcome: null }, risks: [{ flag: 'SENSITIVE_TOPIC', severity: 'HIGH' }] });
+  });
+
+  it('escalates a criterion left unscored and a commission with no profile, never deciding without them', async () => {
+    expect(finalizeJudgement(rubric, await ask({ scores: { runtime: null } }), commissionFacts())).toMatchObject({ verdict: 'ESCALATE', commission: { outcome: null } });
+    expect(finalizeJudgement(rubric, await ask(), commissionFacts({ profile: null, problem: "the episode's settings cannot be read" }))).toMatchObject({ verdict: 'ESCALATE', commission: null, summary: expect.stringMatching(/settings cannot be read/) });
+    expect(finalizeJudgement(rubric, await ask(), undefined)).toMatchObject({ verdict: 'ESCALATE', commission: null });
+  });
+});
+
+describe('REJECT is code’s alone', () => {
+  it('is no verdict a model may give: JudgeOutput refuses it and CommissionOutput has no verdict at all', () => {
+    expect(MODEL_VERDICTS).not.toContain('REJECT');
+    expect(JUDGE_VERDICTS).toContain('REJECT');
+    const answer = judgeAnswer(judgePrompt({ gate: 'SCRIPT', label: 'x', project: { title: 'T', topic: 't', targetMinutesMin: 8, targetMinutesMax: 12 }, channel: null, rubric: BASE_RUBRICS.SCRIPT, digest: '' }));
+    expect(JudgeOutput.safeParse({ ...answer, verdict: 'REJECT' }).success).toBe(false);
+    const commission = commissionAnswer('- curiosity (weight 1): c — q');
+    expect(CommissionOutput.safeParse(commission).success).toBe(true);
+    expect(CommissionOutput.safeParse({ ...commission, verdict: 'PASS' }).success).toBe(false);
+  });
+
+  it('never comes out of another gate, whatever the model answers', () => {
+    for (const gate of JUDGE_GATES.filter((g) => g !== 'COMMISSION')) {
+      const rubric = BASE_RUBRICS[gate];
+      for (const verdict of MODEL_VERDICTS) {
+        for (const score of [0, 5, 10]) {
+          const out = { verdict, summary: 's', scores: rubric.criteria.map((c) => ({ criterion: c.id, score, reason: 'r' })), fixes: verdict === 'SEND_BACK' ? [{ instruction: 'fix', target: null }] : [], risks: [] };
+          expect(finalizeJudgement(rubric, out).verdict).not.toBe('REJECT');
+        }
+      }
+    }
+  });
+
+  it('is not decided from a verdict at COMMISSION, nor from a commission answer at another gate: both escalate', () => {
+    const rubric = rubricFor('COMMISSION', sayWhatGuide);
+    const verdictAtCommission = { verdict: 'PASS' as const, summary: 's', scores: rubric.criteria.map((c) => ({ criterion: c.id, score: 10, reason: 'r' })), fixes: [], risks: [] };
+    expect(finalizeJudgement(rubric, verdictAtCommission)).toMatchObject({ verdict: 'ESCALATE', score: null });
+    const answer = commissionAnswer(commissionPrompt({ label: 'x', project: { title: 'T', topic: 't' }, channel: null, rubric, hardFailures: [], digest: '' }), { score: 0 });
+    expect(finalizeJudgement(BASE_RUBRICS.SCRIPT, answer, commissionFacts())).toMatchObject({ verdict: 'ESCALATE', commission: null });
+  });
+});
+
+describe('pre-checks of the new gates', () => {
+  it('COMMISSION: none on the content; a commission with nothing to decide on escalates before any model call', () => {
+    expect(precheck({ gate: 'COMMISSION', commission: commissionFacts() })).toBeNull();
+    expect(precheck({ gate: 'COMMISSION' })).toMatchObject({ verdict: 'ESCALATE' });
+    expect(precheck({ gate: 'COMMISSION', commission: commissionFacts({ profile: null, problem: 'channel say-what has no style guide' }) })).toMatchObject({ verdict: 'ESCALATE', summary: 'The commission cannot be decided: channel say-what has no style guide' });
+  });
+
+  const finding = (severity: FrameFinding['severity'], section: number | null, detail: string, part: string | null = 'T1'): FrameFinding => ({ kind: 'SPOILER', severity, section, part, ref: null, detail });
+
+  it("SCRIPT of a frame: its own checks' problems send their sections back first; checks that could not run escalate", () => {
+    const facts = { gate: 'SCRIPT' as const, qualityPassed: true, failedChecks: [], rejectedSections: [] };
+    expect(precheck({ ...facts, frameFindings: null })).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/could not run/) });
+    expect(precheck({ ...facts, frameFindings: [] })).toBeNull();
+    expect(precheck({ ...facts, frameFindings: [finding('WARNING', 3, 'words 12% over')] })).toBeNull();
+    const back = precheck({ ...facts, rejectedSections: [5], frameFindings: [finding('PROBLEM', 3, 'S2:C014 is the payoff of S2, told before S2 plays'), finding('PROBLEM', null, 'no fact check covered part 7', null)] })!;
+    expect(back.verdict).toBe('SEND_BACK');
+    expect(back.fixes).toEqual([
+      { instruction: 'T1: S2:C014 is the payoff of S2, told before S2 plays', target: '3' },
+      { instruction: 'no fact check covered part 7', target: null },
+      { instruction: 'Rewrite section 5: a person rejected it', target: '5' },
+    ]);
+    expect(sectionsOf(back.fixes)).toEqual([3, 5]);
+    // Any other script: exactly as before.
+    expect(precheck(facts)).toBeNull();
+    expect(precheck({ ...facts, rejectedSections: [2] })).toEqual(precheck({ gate: 'STORY', rejectedSections: [2] }));
+  });
+});
+
+describe('a further research round is budget-checked (KI-61)', () => {
+  it('is estimated at the constant until a run is recorded, at the last run when it cost more, never above its own ceiling', () => {
+    expect(STEP_ESTIMATES_USD.RESEARCH).toBe(RESEARCH_ESTIMATE_USD);
+    expect(RESEARCH_ESTIMATE_USD).toBe(4.5);
+    expect(researchEstimateFrom(null, null)).toBe(4.5);
+    expect(researchEstimateFrom(3.1, 18.67)).toBe(4.5);
+    expect(researchEstimateFrom(7.25, 18.67)).toBe(7.25);
+    expect(researchEstimateFrom(22.4, 18.67)).toBe(18.67);
+    expect(researchEstimateFrom(null, 3)).toBe(3);
+    expect(researchEstimateFrom(2, 0)).toBe(4.5);
+  });
+
+  it('reads the ceiling the run was held to from its dossier stats', () => {
+    expect(recordedCeilingUsd({ config: { maxCostUsd: 18.67, minutes: { min: 4, max: 7 } } })).toBe(18.67);
+    expect(recordedCeilingUsd({ config: {} })).toBeNull();
+    expect(recordedCeilingUsd({})).toBeNull();
+    expect(recordedCeilingUsd(null)).toBeNull();
+    expect(recordedCeilingUsd({ config: { maxCostUsd: 'forty' } })).toBeNull();
+  });
+
+  it('allows one more research round per candidate, as the episode loops bound it', () => {
+    expect([0, 1].map((n) => sendBackAllowed('COMMISSION', n))).toEqual([true, false]);
   });
 });
