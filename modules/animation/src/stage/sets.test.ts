@@ -125,6 +125,19 @@ describe('nobody is cut off by the camera', () => {
     expect(zoomOf(one({ label: 'A notary' })).zoom).toBeLessThan(plain.zoom);
   });
 
+  it('looking down never pushes a pop or a thought bubble over the actors out at the top', () => {
+    const p = { ...withCam([0.4], [{ zoom: 1.25, x: 0 }]), pops: [{ atMs: 0, x: 0.7, y: 0.17, text: 'HOT BLOOD?', size: 96, colour: '#ffd447', rotation: 0 }] } as unknown as RenderStageParams;
+    const k = keepActorsInFrame(p).params.camera.keys[0]!;
+    // From the pop's top (0.17 − 0.053) to the feet is more than a zoom of 1.25 can hold: the zoom is lowered, both stay in.
+    expect(k.zoom).toBeLessThan(1.25);
+    expect(windowOf(k).top).toBeLessThanOrEqual(0.17 - (96 / 1080) * 0.6);
+    expect(windowOf(k).bottom).toBeGreaterThanOrEqual(0.95 + 0.015);
+    const bubbled = { ...p, pops: [], shapes: [{ id: 's1', kind: 'bubble', x: 0.66, y: 0.24, w: 0.34, h: 0.24, atMs: 0, rotationKeys: [], zIndex: 5 }] } as unknown as RenderStageParams;
+    const b = keepActorsInFrame(bubbled).params.camera.keys[0]!;
+    expect(windowOf(b).top).toBeLessThanOrEqual(0.12);
+    expect(windowOf(b).bottom).toBeGreaterThanOrEqual(0.95 + 0.015);
+  });
+
   it("frames an actor by its widest pose when the pictures' shapes are known: a dancer with arms flung wide at the edge stands further in", () => {
     // The live run: the seamstress at x 0.16, her dancing pose as wide as tall; the staging rules reckoned 0.55 of her height.
     const dancer = { ...actor(0.16), height: 0.58, poses: [{ atMs: 0, sprite: 'cast/characters/s/base.png' }, { atMs: 200, sprite: 'cast/characters/s/dancing.png' }] };

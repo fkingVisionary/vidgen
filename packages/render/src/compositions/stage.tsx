@@ -298,11 +298,15 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
                 <Prop key={p.id} prop={p} shapes={params.shapes} />
               ))}
             </div>
+            {params.set.tint?.keepPops && (
+              // The same time-of-day tint as a grade under the pops: the set and the cast take it, comic text keeps its colours.
+              <div style={{ position: 'absolute', inset: 0, zIndex: POP_Z - 1, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
+            )}
             {params.pops.map((p, i) => (
               <Pop key={i} pop={p} />
             ))}
           </div>
-          {params.set.tint && (
+          {params.set.tint && !params.set.tint.keepPops && (
             // Time of day (night, dusk, candlelight) over the whole stage: sprites are always drawn in flat even light.
             <div style={{ position: 'absolute', inset: 0, background: params.set.tint.colour, opacity: params.set.tint.opacity, mixBlendMode: 'multiply', pointerEvents: 'none' }} />
           )}
@@ -311,7 +315,7 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
           ))}
         </div>
       )}
-      {params.label && <SceneLabel text={params.label} />}
+      {params.label && <SceneLabel text={params.label} tag={params.labelStyle === 'tag'} />}
     </AbsoluteFill>
   );
 };

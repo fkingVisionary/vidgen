@@ -260,14 +260,26 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   };
 }
 
-/** The light of a time of day, in the order its words are looked for, with the tint the flat look lays over the stage. */
+/**
+ * The light of a time of day, in the order its words are looked for, with the tint the flat look lays over the stage,
+ * and the grade: the same thing strong enough to be seen at a glance. The second live look test rendered "night" and
+ * "dusk" as plain daylight: the dusk tint multiplied the picture by about 0.85, which nobody reads as a time of day.
+ * A grade multiplies it down to about 0.4 to 0.7 for night (deep blue) and 0.6 to 0.9 for dusk (a low red sun).
+ */
 const LIGHTS = [
-  { light: 'night', words: /\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/, tint: { colour: '#1d2b5c', opacity: 0.42 } },
-  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening)\b/, tint: { colour: '#8a4f7d', opacity: 0.28 } },
-  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/, tint: { colour: '#ffb15e', opacity: 0.24 } },
-  { light: 'dawn', words: /\b(dawn|sunrise|early morning)\b/, tint: { colour: '#ffcfa3', opacity: 0.18 } },
+  { light: 'night', words: /\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/, tint: { colour: '#1d2b5c', opacity: 0.42 }, grade: { colour: '#3d4f9e', opacity: 0.8 } },
+  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening)\b/, tint: { colour: '#8a4f7d', opacity: 0.28 }, grade: { colour: '#d9705f', opacity: 0.62 } },
+  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/, tint: { colour: '#ffb15e', opacity: 0.24 }, grade: { colour: '#e89a4a', opacity: 0.6 } },
+  { light: 'dawn', words: /\b(dawn|sunrise|early morning)\b/, tint: { colour: '#ffcfa3', opacity: 0.18 }, grade: { colour: '#ffc08f', opacity: 0.45 } },
 ] as const;
 export type TimeOfDayLight = (typeof LIGHTS)[number]['light'];
+/** A set's time-of-day tint as the stage draws it. */
+export interface StageTint {
+  colour: string;
+  opacity: number;
+  /** A grade: laid under the pops, which keep their own colours. */
+  keepPops?: boolean;
+}
 
 /** The time-of-day light a shot's words name (null: daylight, none), from its lighting/environment/mood words. */
 export function lightOf(text: string): TimeOfDayLight | null {
@@ -275,11 +287,15 @@ export function lightOf(text: string): TimeOfDayLight | null {
   return LIGHTS.find((l) => l.words.test(t))?.light ?? null;
 }
 
-/** The tint a shot's light asks for (null: daylight, none), from its lighting/environment/mood words. */
-export function tintOf(text: string): { colour: string; opacity: number } | null {
+/**
+ * The tint a shot's light asks for (null: daylight, none), from its lighting/environment/mood words. `graded`: the
+ * grade instead (seen at a glance, under the pops); the plain tint is History & Economics', as it always was.
+ */
+export function tintOf(text: string, graded = false): StageTint | null {
   const light = lightOf(text);
-  const tint = LIGHTS.find((l) => l.light === light)?.tint;
-  return tint ? { ...tint } : null;
+  const found = LIGHTS.find((l) => l.light === light);
+  if (!found) return null;
+  return graded ? { ...found.grade, keepPops: true } : { ...found.tint };
 }
 
 /** A stable seed per library item (same channel, item and pose → same seed), a positive 31-bit integer. */

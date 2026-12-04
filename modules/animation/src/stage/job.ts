@@ -47,7 +47,7 @@ import {
   periodOf,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, gradedLight, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
@@ -1078,7 +1078,7 @@ class RenderRun {
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
       const scenes: LookScene[] = built.assembled.spec.scenes
         .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
-        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined) }));
+        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined) }));
       if (!scenes.length) return { scores: [], notes: [], ran: false };
       const frames = await sampleFrames(silent, scenes, join(dir, `frames-${step}`), ctx.signal);
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;

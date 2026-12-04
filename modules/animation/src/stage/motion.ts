@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
 import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
@@ -199,6 +199,8 @@ export function actorHalfWidth(a: Pick<StageActor, 'height' | 'poses'>, aspect?:
 
 /** The top of an actor's figure (0..1 of the frame): its head, the height of its hops over it, its name label. */
 const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? STAGE_MOTION.hopLift : 0)) - (a.label ? LABEL_ROOM : 0);
+/** The top of a pop's text: its size is in px of a 1080-line frame, its y its middle (a little more for its outline and wobble). */
+const popTop = (p: StagePop): number => p.y - (p.size / 1080) * 0.6;
 
 /**
  * Nobody is cut off (figures clipped at the frame edge in every render so far; in the second live look test a
@@ -210,6 +212,8 @@ const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? 
  *   figure with a margin, across and from head to feet. Where it cannot, the zoom is lowered until it does (never
  *   below 1), then the window is slid to cover the actors and kept inside the set. The feet stand near the bottom of
  *   the set, so a camera that pushes in also looks down: before, only the width was kept and any zoom cut the feet.
+ * - Looking down must not push what is drawn over the actors out at the top: the window's height also holds the
+ *   scene's pops and thought bubbles.
  */
 export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): { params: RenderStageParams; changed: number; moved: number } {
   if (!p.actors.length) return { params: p, changed: 0, moved: 0 };
@@ -227,7 +231,8 @@ export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): 
     : p.actors;
   const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect))) - FRAME_MARGIN);
   const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN);
-  const top = Math.max(0, Math.min(...actors.map(topOf)) - FRAME_MARGIN_Y);
+  const overhead = [...p.pops.map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble').map((sh) => sh.y - sh.h / 2)];
+  const top = Math.max(0, Math.min(...actors.map(topOf), ...overhead) - FRAME_MARGIN_Y);
   const bottom = Math.min(1, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
   let changed = 0;
   /** A window's centre along one axis: slid to cover [from, to], kept inside the set; then as the key's offset inside the room its zoom leaves. */

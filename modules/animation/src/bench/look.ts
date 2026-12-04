@@ -16,7 +16,7 @@ import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } fr
 import { buildScenes } from '../stage/build.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
-import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
+import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, gradedLight, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
 import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
@@ -578,7 +578,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
 
   // The look judge.
   const threshold = lookThresholdOf(guide.content, o.threshold);
-  const scenes: LookScene[] = assembled.spec.scenes.filter((s) => s.id !== 'title').map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '' }));
+  const scenes: LookScene[] = assembled.spec.scenes
+    .filter((s) => s.id !== 'title')
+    .map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '', light: gradedLight(s, fixture.shots.find((x) => x.key === s.shotKey)) }));
   const frames = await timed('frames', () => sampleFrames(video, scenes, join(o.outDir, 'frames'), signal));
   const scores: LookSceneScore[] = [];
   let judged = false;
