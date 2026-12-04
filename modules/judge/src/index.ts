@@ -80,6 +80,68 @@ export {
   type ScriptRevisionPath,
 } from './autopilot.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
+// Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md): the Director's foundations — the running order, the runtime
+// rules, the committed-cost budget and the cost report (work package A5a).
+export {
+  ADJACENCY_PENALTY,
+  EXACT_SEARCH_MAX_STORIES,
+  MAX_ORDER_STORIES,
+  ORDER_PROBLEM_AT,
+  adjacencyPenalties,
+  compareCandidateKeys,
+  connectiveMidpointsSec,
+  eraCentury,
+  pairPenalty,
+  proposeRunningOrder,
+  regionBucket,
+  validateOrderProposal,
+  type AdjacentPair,
+  type OrderProposalResult,
+  type OrderSearch,
+  type OrderStory,
+  type PairPenalty,
+  type RunningOrderOptions,
+  type RunningOrderProposal,
+} from './episodes/running-order.ts';
+export {
+  STANDBY_BAND,
+  estimateAction,
+  frameCheck,
+  isRuntimeAdjustment,
+  longestStory,
+  measuredAction,
+  runtimeAdjustmentsUsed,
+  runtimeCheckKey,
+  runtimeWindowSec,
+  standbyBandSec,
+  storyLimit,
+  storySec,
+  tightenToSec,
+  weakestStory,
+  type RecordedRuntimeCheck,
+  type RuntimeContext,
+  type RuntimeStory,
+  type TightenTarget,
+} from './episodes/runtime.ts';
+export {
+  EPISODE_BUDGET_GRANTED,
+  EpisodeBudgetGrantData,
+  FRAME_RESERVE_USD,
+  canCommit,
+  commitmentUsd,
+  committedUsd,
+  episodeBudget,
+  grantCommitment,
+  grantsFor,
+  isOpen,
+  type BudgetGrant,
+  type BudgetMember,
+  type CommitCheck,
+  type Commitment,
+  type EpisodeBudget,
+  type ProjectGrants,
+} from './episodes/budget.ts';
+export { EXPECTED_THINKING_TOKENS, FRAME_LABEL, episodeCostReport, freezeCostReport, frozenCostReport, judgeStage } from './episodes/costs.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {

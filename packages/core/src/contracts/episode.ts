@@ -41,7 +41,11 @@ export const EPISODE_LOOPS = {
   moreResearch: 1,
   /** Extra calls inside one pitch job when the pitch lacks variety (after it, the weak pitch is flagged at Gate 1). */
   pitchTopUps: 1,
-  /** Runtime adjustments per episode: a sixth story, a standby promoted, a story dropped or tightened. */
+  /**
+   * Runtime adjustments per episode. They are exactly: adding a story, promoting the standby, dropping a story and
+   * tightening a story. Commissioning a standby is not one (it prepares for a promotion, which must still be
+   * possible), and neither is an escalation or a check that finds the runtime in its window.
+   */
   runtimeAdjustments: 2,
   /** Send-backs of the running order at the EPISODE gate. */
   episodeSendBacks: 2,
@@ -478,8 +482,9 @@ export type RuntimeAction = (typeof RUNTIME_ACTIONS)[number];
 
 /**
  * One runtime check (the EPISODE_RUNTIME_CHECKED event, §5.2, §5.6): from the scripts' estimates at ORDERING, from the
- * measured narration once every story is narrated, and again with the frame's own narration. Every action but
- * IN_WINDOW counts against EPISODE_LOOPS.runtimeAdjustments.
+ * measured narration once every story is narrated, and again with the frame's own narration. ADD_STORY,
+ * PROMOTE_STANDBY, TIGHTEN and DROP count against EPISODE_LOOPS.runtimeAdjustments; IN_WINDOW, STANDBY and ESCALATE
+ * do not.
  */
 export const RuntimeCheck = z.strictObject({
   stage: z.enum(RUNTIME_CHECK_STAGES),
