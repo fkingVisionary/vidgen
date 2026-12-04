@@ -23,7 +23,7 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { QA_PROMPT_VERSION, QA_TASK, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -650,12 +650,15 @@ export class CastLibrary {
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
     const system = qaSystemPrompt(guide.content);
-    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor });
+    // A figure's face enlarged, where its drawing defects are checked: one more image in the same call.
+    const closeUp = sprite && checksFigures(guide.content, a.kind) ? await faceCloseUp(sprite) : null;
+    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ...(closeUp ? { closeUp: true } : {}) });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
       ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),
       { mimeType: 'image/png' as const, data: await forVision(original), label: 'CANDIDATE' },
       ...(sprite ? [{ mimeType: 'image/png' as const, data: await onGrey(sprite), label: 'KEYED SPRITE' }] : []),
+      ...(closeUp ? [{ mimeType: 'image/png' as const, data: closeUp, label: 'FACE CLOSE-UP' }] : []),
     ];
     const tokens = qaCallTokens(images.length, system.length + content.length);
     if (this.deps.budget && !(await this.deps.budget('ai', qaUsd(providers.ai.info, this.deps.qaModel, tokens)))) return 'unchecked';

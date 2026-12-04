@@ -26,12 +26,20 @@ import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolic
  * generated look-alike fails, since the presenter is drawn only from its own
  * master. On a channel whose anchors are style only (anchorIsStyleOnly) it
  * also says whether a SET shows the place it was asked for and not the
- * anchor's own place (rightPlace: a copy of the anchor's room fails). History
- * & Economics, which has neither, is asked exactly what it always was.
+ * anchor's own place (rightPlace: a copy of the anchor's room fails), and of a
+ * CHARACTER or a POSE two more things: whether the body is built like the
+ * anchor's figure (matchesProportions: a clear difference fails), and every
+ * drawing defect it can see (drawingDefects: two pupils in one eye, a third
+ * arm, a melted outline, a held object hanging in the air; any one fails).
+ * For those it is shown one more image, the face enlarged (faceCloseUp):
+ * small features cannot be judged at sprite scale. A failure is a rejection
+ * with its reason, so the next attempt is told what to avoid. History &
+ * Economics, which has none of this, is asked exactly what it always was (its
+ * prompts are frozen by its golden file).
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.4-2026-12-07';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.5-2026-12-08';
 
 export const KEYOUT_LIMITS = {
   /** At least this share of the canvas border must be transparent. */
@@ -94,17 +102,33 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 /** The vision verdict on a channel with a presenter: also whether the picture could pass for it. */
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
-/** A verdict as judged: resemblesPresenter only on a channel with a presenter, rightPlace only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null };
+/** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[] };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
+
+/**
+ * What a character or a pose is also asked where the anchors are style only: the anchor's build (null for other
+ * kinds, and with no anchor), and its drawing defects, each in a few words ([] when clean, and for other kinds).
+ * Both are required keys: an answer without them is no answer.
+ */
+const FIGURE_CHECKS = { matchesProportions: z.boolean().nullable(), drawingDefects: z.array(z.string().trim().min(1).max(200)).max(8) };
+
+/** A figure: the kinds whose build and drawing defects are checked. */
+const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
+
+/** Whether this guide's figures get the build and defect checks, and the face close-up. */
+export const checksFigures = (guide: Pick<ChannelStyleGuideContent, 'profile'>, kind: QaKind): boolean => isFigure(kind) && anchorIsStyleOnly(visualPolicy(guide.profile));
+
+/** Why a figure built unlike the anchor's is rejected (the next attempt reads it). */
+export const PROPORTIONS_REASON = "the body is not built like the style reference's figure: draw the same size of head against the body and arms and legs as thin as the reference's";
 
 /** The schema the vision call answers in: with the look-alike check on a channel with a presenter, and the right-place check where the anchors are style only. */
 export const qaVisionSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<QaVerdict> => {
   const v = visualPolicy(guide.profile);
   const base = v.presenter ? CastQaVisionWithPresenter : CastQaVision;
-  return anchorIsStyleOnly(v) ? base.extend(RIGHT_PLACE) : base;
+  return anchorIsStyleOnly(v) ? base.extend(RIGHT_PLACE).extend(FIGURE_CHECKS) : base;
 };
 
 /** The QA's system prompt: the channel's look and visual policy (the guide version's profile) are what each check judges against. */
@@ -126,6 +150,11 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
   const placeCheck = anchorIsStyleOnly(v)
     ? `\n- rightPlace (SETS ONLY, else null): the CANDIDATE shows the place the ITEM describes, with its own architecture, furniture and layout. The STYLE ANCHOR is a DIFFERENT place, shown only for its drawing style: a candidate that repeats the anchor's room, buildings, furniture or composition instead of the place asked for (a "chapel" that is the anchor's room with an altar in it, a "study" walled with the anchor's house fronts) is false, and so is one that is not recognisably the place described.`
     : '';
+  // Where the anchors are style only, a figure is also held to the anchor's build, and searched for drawing defects.
+  const figureChecks = anchorIsStyleOnly(v)
+    ? `\n- matchesProportions (CHARACTERS AND POSES ONLY, else null): the CANDIDATE's body is built like the figure in the STYLE ANCHOR: the same size of head against the body, the same thickness of arms and legs, the same simple hands and feet. Judge the build only, never the person (another face, hair and costume are expected). false only for a difference anyone sees at a glance: thick, muscular or realistically shaped arms or legs where the anchor's are thin, a small head where the anchor's is large, a tall realistic body where the anchor's is small, a heavy detailed face where the anchor's is a few lines. null when no STYLE ANCHOR is shown.
+- drawingDefects (CHARACTERS AND POSES ONLY, else []): every drawing defect plainly in the picture, each in a few words that name the part ("two pupils in the left eye", "a third arm", "the right hand has seven fingers", "the drum floats beside the hip"); [] when the drawing is clean. Look at the FACE CLOSE-UP for the face. Check each of these: every eye has exactly one pupil; two eyes, one nose and one mouth, as far as the style draws them; two arms, two legs, two hands, and a believable number of fingers on each hand; no doubled or merged features, no stray or extra limbs, no extra head; no broken, open or melted outlines; anything held or worn touches the hand or the body it belongs to (nothing hangs in the air); no text, signature or watermark. The style's own simplifications are NOT defects where the STYLE ANCHOR draws the same way (dot eyes, a face with no nose, mitten hands), and a part hidden by the pose (the far eye of a profile, an arm behind the back, closed eyes) is not missing. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again and told what you wrote.`
+    : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
 THE CHANNEL'S LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -139,16 +168,17 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - periodAppropriate: ${period}
 - sameCharacter (POSES ONLY, else null): the CANDIDATE is the same person as the BASE DRAWING: same face shape, same facial hair (a beard stays a beard), same hair, same hat and costume colours. A new pose, expression or gesture is expected; a different face or a lost beard is false.
 - noText: no letters, words, numbers or signatures anywhere in the picture.
-- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.${presenterCheck}${placeCheck}
+- keyoutClean: in the KEYED SPRITE (shown flattened on mid-grey: the grey IS the transparency, never a fault), no parts of the figure are missing and no white patches remain around it; sets: true.${presenterCheck}${placeCheck}${figureChecks}
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
-export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean }): string {
+export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean }): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
     a.anchored ? 'Images: STYLE ANCHOR (the approved style), then CANDIDATE (as generated), then KEYED SPRITE (cut out, on a checker of transparency shown as grey).' : 'Images: CANDIDATE (as generated), then KEYED SPRITE. No style anchor is set for this channel yet: judge the style against the channel look.',
+    ...(a.closeUp ? ['The last image, FACE CLOSE-UP, is the top of the same figure enlarged on white: look there for the small defects of the face (pupils, eyes, mouth) that cannot be seen at the size of the whole figure.'] : []),
     'Return the checks.',
   ].join('\n');
 }
@@ -156,6 +186,44 @@ export function qaPrompt(a: { kind: QaKind; description: string; period: string 
 /** The keyed sprite flattened onto a mid-grey, so the model can see the cut (transparency as grey, not as white). */
 export async function onGrey(sprite: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await sharp(sprite).flatten({ background: '#8a8a8a' }).resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true }).png().toBuffer());
+}
+
+/** The face close-up: the top half of the figure, at most 1.2 times as wide as it is tall, enlarged to 768 px on its long side. */
+export const FACE_CLOSE_UP = { share: 0.5, aspect: 1.2, side: 768 } as const;
+
+/**
+ * The top of a keyed sprite enlarged on white, for the QA to judge the face in: at the size of the whole figure
+ * (512 px for a 1024 canvas) an eye is a dozen pixels, and two pupils in one eye went through every check. A simple
+ * top-of-figure crop: the upper half of the figure's own height (the head, on any look this code draws; on the
+ * giant-headed cartoon all of it), centred on where its pixels are. Null when the sprite is empty.
+ */
+export async function faceCloseUp(sprite: Uint8Array): Promise<Uint8Array | null> {
+  const { data, info } = await sharp(sprite).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const opaque = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]! > 0;
+  const rowHas = (y: number) => {
+    for (let x = 0; x < info.width; x++) if (opaque(x, y)) return true;
+    return false;
+  };
+  let top = 0;
+  while (top < info.height && !rowHas(top)) top++;
+  if (top >= info.height) return null;
+  let bottom = info.height - 1;
+  while (bottom > top && !rowHas(bottom)) bottom--;
+  const height = Math.max(1, Math.round((bottom - top + 1) * FACE_CLOSE_UP.share));
+  let sum = 0;
+  let n = 0;
+  for (let y = top; y < top + height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      if (!opaque(x, y)) continue;
+      sum += x;
+      n++;
+    }
+  }
+  if (!n) return null;
+  const width = Math.min(info.width, Math.max(1, Math.round(height * FACE_CLOSE_UP.aspect)));
+  const left = Math.min(info.width - width, Math.max(0, Math.round(sum / n - width / 2)));
+  const cut = await sharp(sprite).extract({ left, top, width, height }).flatten({ background: '#ffffff' }).png().toBuffer();
+  return new Uint8Array(await sharp(cut).resize({ width: FACE_CLOSE_UP.side, height: FACE_CLOSE_UP.side, fit: 'inside', kernel: 'lanczos3' }).png().toBuffer());
 }
 
 /** An image shrunk for a vision call (cheap: ≤ 512 px on its long side). */
@@ -191,8 +259,13 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
+  // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
+  if (isFigure(kind) && (v.matchesProportions === false || !!v.drawingDefects?.length)) return false;
   return v.singleFigure && v.noText && v.fullBody;
 }
+
+/** How a drawing defect reads among an attempt's reasons. */
+export const DEFECT_PREFIX = 'drawing defect: ';
 
 /** The failed checks of a verdict, in words. */
 export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[] {
@@ -209,6 +282,8 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   const hard: (keyof CastQaVision)[] = kind === 'set' ? ['singleFigure', 'noText'] : ['singleFigure', 'noText', 'fullBody'];
   for (const [k, words] of named) if (v[k] === false && hard.includes(k)) out.push(kind === 'set' && k === 'singleFigure' ? 'has people in it' : words);
   if (kind === 'pose' && v.sameCharacter === false) out.push('not the same person as the base drawing');
+  if (isFigure(kind) && v.matchesProportions === false) out.push(PROPORTIONS_REASON);
+  if (isFigure(kind)) for (const d of v.drawingDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];
