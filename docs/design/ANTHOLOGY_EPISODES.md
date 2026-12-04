@@ -1454,7 +1454,7 @@ New `packages/render/src/compositions/presenter.tsx` and `mascot-rig.ts`, regist
   - arms about the shoulders (330, 812), plus mirrored;
   - breathing: torso `scaleY` 1 → 1.008 at 0.25 Hz.
 - **Expressions** swap the `#face` group (brows, eyes, mouth) from the expression asset at block boundaries, with a 4-frame cross-fade.
-- **Mouth**: per frame, the narration's RMS envelope is computed by code (the existing `BlockMeter`, 400 ms blocks resampled to 30 fps, `loudness.ts:56`) and quantised to closed / half / open. The frame chooses the expression's `mouth` group or its open variant (`mouth-<name>-clip`).
+- **Mouth** (SW-014): per frame, `packages/render/src/mouth.ts` turns the narration's loudness (the existing `BlockMeter`, one block per video frame) and, when the take has them, its word and character timings into closed / half / open, or rest where the narration is silent. At rest the face is exactly its approved file. While it talks, half is the common state, open comes only on clear peaks, and the mouth closes between words, at pauses and on m, b and p. The frame puts the expression's mouth state (`mouths/<expression>_<state>.svg`) in place of its `#mouth`.
 - **Poses** switch between the five pose SVGs at block boundaries with a 6-frame dissolve. They are never interpolated or regenerated.
 
 `PresenterParams` (zod, in `render-spec.ts`):

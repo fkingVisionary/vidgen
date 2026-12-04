@@ -27,6 +27,7 @@ export { MockPublishingProvider } from './mock/publishing.ts';
 export { encodeWav, parseWav } from './mock/wav.ts';
 export { TavilyResearchProvider, type TavilyOptions } from './tavily/tavily.ts';
 export { ElevenLabsVoiceProvider, ELEVENLABS_MODELS, ELEVENLABS_PRICES_PER_1K, parseOutputFormat, type ElevenLabsOptions } from './elevenlabs/elevenlabs.ts';
+export { ELEVENLABS_SETTINGS } from './elevenlabs/settings.ts';
 export { S3StorageProvider, type S3Options } from './s3/s3.ts';
 export { AnthropicAIProvider, ANTHROPIC_RATES, type AnthropicClientLike, type AnthropicOptions } from './anthropic/anthropic.ts';
 export { RunwareImageProvider, RUNWARE_DEFAULT_MODEL, RUNWARE_PRICES, runwarePriceUsd, type RunwareOptions } from './runware/runware.ts';

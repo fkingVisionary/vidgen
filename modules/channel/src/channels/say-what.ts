@@ -1,0 +1,335 @@
+import {
+  DEFAULT_CAPTION_STYLE,
+  DEFAULT_PACING_RULES,
+  PRESENTER_HEAD_EXPRESSIONS,
+  PRESENTER_MOUTH_KEYS,
+  PRESENTER_POSE_FILES,
+  type ChannelProfileInput,
+  type ChannelStylePack,
+  type CreateChannelInput,
+  type MusicTone,
+  type PerformanceStrategy,
+} from '@docengine/core';
+import { brandAssetKey, brandRole } from '../brand-roles.ts';
+
+/**
+ * The Say What? channel as its bible decides it (docs/channels/SAY_WHAT.md
+ * v1, with DECISIONS SW-001…SW-014): the one canonical configuration the
+ * seed writes into the database (seedSayWhat, @docengine/animation/seed) and
+ * the test fixture is derived from. When the bible and this file disagree,
+ * fix one of them (a unit test holds the decided numbers to the bible).
+ *
+ * The seed writes it once, as the channel's guide version 1; after that the
+ * channel's versions are a person's, and this file never changes them.
+ */
+
+export const SAY_WHAT_CHANNEL = {
+  slug: 'say-what',
+  name: 'Say What?',
+  niche: 'Broad, curiosity-driven documentary entertainment: extraordinary true stories, fully illustrated',
+} as const;
+
+// ── The brand set (SW-013) ───────────────────────────────────────────────────
+
+/** The approved brand set the registry holds: its name and version (every file of it carries them). */
+export const SAY_WHAT_BRAND_SET = { name: 'say-what', version: 1, approved: '2026-12-03', decision: 'SW-013' } as const;
+
+/** An owner's approval of brand files: the decision that records it and its date. */
+export interface BrandApproval {
+  decision: string;
+  date: string;
+}
+/** The brand set: the vector master, its heads, views and poses, and the logo set (SW-013). */
+const SET_APPROVAL: BrandApproval = { decision: SAY_WHAT_BRAND_SET.decision, date: SAY_WHAT_BRAND_SET.approved };
+/** The talking mouths, drawn after the set and approved by the owner on their own (SW-014: option b, a short flat line between words for the mouthless skeptical face). */
+export const SAY_WHAT_MOUTHS_APPROVAL: BrandApproval = { decision: 'SW-014', date: '2026-12-03' };
+
+const artLicence = (a: BrandApproval | null) => `Owner-commissioned art: the channel owner's own brand, drawn for the owner${a ? ` (${a.decision})` : ''}`;
+const LOGO_LICENCE = `${artLicence(SET_APPROVAL)}; its lettering is set in Montserrat (SIL OFL 1.1)`;
+const FONT_LICENCE = 'SIL Open Font License 1.1';
+
+/** One file of the brand set as the registry stores it. */
+export interface BrandFile {
+  /** The registry role (brandRole): what the file is. */
+  role: string;
+  /** Where it is, relative to the repository root. */
+  path: string;
+  kind: 'VECTOR' | 'FONT';
+  mimeType: 'image/svg+xml' | 'font/ttf';
+  /** The role the profile's brand asset entry gives it (mascot-master, mascot-head, …, logo, font). */
+  profileRole: string;
+  /**
+   * Approved by the owner, or registered while it awaits the owner's approval (a reader must not use such a file as
+   * approved art). Every file of the set is approved today: the set with SW-013, the talking mouths with SW-014.
+   */
+  approval: 'approved' | 'awaiting-owner';
+  /** The decision that approved it (null while it awaits the owner). */
+  approvedBy: BrandApproval | null;
+  licence: string;
+  /** A font's licence file (the SIL OFL travels with the font), relative to the repository root. */
+  licenceFile?: string;
+}
+
+const MASCOT = 'brand/say-what/mascot';
+const LOGO = 'brand/say-what/logo';
+const FONTS = 'packages/render/fonts';
+
+const art = (role: string, path: string, profileRole: string, approvedBy: BrandApproval | null = SET_APPROVAL, licence = artLicence(approvedBy)): BrandFile => ({ role, path, kind: 'VECTOR', mimeType: 'image/svg+xml', profileRole, approval: approvedBy ? 'approved' : 'awaiting-owner', approvedBy, licence });
+const font = (role: string, file: string, licenceFile: string): BrandFile => ({ role, path: `${FONTS}/${file}`, kind: 'FONT', mimeType: 'font/ttf', profileRole: 'font', approval: 'approved', approvedBy: SET_APPROVAL, licence: FONT_LICENCE, licenceFile: `${FONTS}/${licenceFile}` });
+
+/** The mascot's other views (not part of the presenter rig). */
+export const SAY_WHAT_MASCOT_VIEWS = ['three_quarter', 'side', 'back'] as const;
+/** The logo set: the role's name and the file (the outlined twins have no live text, so they draw without the font). */
+const LOGOS = [
+  ['stacked', 'logo_stacked.svg'],
+  ['horizontal', 'logo_horizontal.svg'],
+  ['wordmark_tagline', 'wordmark_tagline.svg'],
+  ['icon_app', 'icon_app.svg'],
+  ['icon_profile', 'icon_profile.svg'],
+  ['icon_mono', 'icon_mono.svg'],
+] as const;
+const OUTLINED_LOGOS = [
+  ['stacked', 'logo_stacked.svg'],
+  ['horizontal', 'logo_horizontal.svg'],
+  ['wordmark_tagline', 'wordmark_tagline.svg'],
+] as const;
+
+/**
+ * The pose the thumbnail's mascot-reaction layout draws (its brand asset's role is "mascot-reaction", the role the
+ * Packager looks for first): the channel's name as a pose.
+ */
+export const SAY_WHAT_REACTION_POSE = 'shocked' satisfies (typeof PRESENTER_POSE_FILES)[number];
+
+/**
+ * Every file of the brand set the registry holds: the mascot's vector master, its six expression heads, its three
+ * other views, its five poses, its eighteen talking mouths (approved on their own, SW-014), the logo set (live-text and
+ * outlined) and the fonts bundled with the renderer. Nothing here is generated.
+ */
+export const SAY_WHAT_BRAND_FILES: readonly BrandFile[] = Object.freeze([
+  art(brandRole.mascotMaster, `${MASCOT}/mascot_front.svg`, 'mascot-master'),
+  ...PRESENTER_HEAD_EXPRESSIONS.map((e) => art(brandRole.mascotHead(e), `${MASCOT}/heads/head_${e}.svg`, 'mascot-head')),
+  ...SAY_WHAT_MASCOT_VIEWS.map((v) => art(brandRole.mascotView(v), `${MASCOT}/views/mascot_${v}.svg`, 'mascot-view')),
+  ...PRESENTER_POSE_FILES.map((p) => art(brandRole.mascotPose(p), `${MASCOT}/poses/pose_${p}.svg`, p === SAY_WHAT_REACTION_POSE ? 'mascot-reaction' : 'mascot-pose')),
+  ...PRESENTER_MOUTH_KEYS.map((k) => art(brandRole.mascotMouth(k), `${MASCOT}/mouths/${k}.svg`, 'mascot-mouth', SAY_WHAT_MOUTHS_APPROVAL)),
+  ...LOGOS.map(([name, file]) => art(brandRole.logo(name), `${LOGO}/${file}`, 'logo', SET_APPROVAL, LOGO_LICENCE)),
+  ...OUTLINED_LOGOS.map(([name, file]) => art(brandRole.logoOutlined(name), `${LOGO}/outlined/${file}`, 'logo', SET_APPROVAL, LOGO_LICENCE)),
+  font(brandRole.font('bebas-neue', '400'), 'BebasNeue-Regular.ttf', 'OFL-BebasNeue.txt'),
+  font(brandRole.font('montserrat', '100-900'), 'Montserrat-Variable.ttf', 'OFL-Montserrat.txt'),
+  font(brandRole.font('montserrat-italic', '100-900'), 'Montserrat-Italic-Variable.ttf', 'OFL-Montserrat.txt'),
+]);
+
+/** The brand file of a role (one of SAY_WHAT_BRAND_FILES). */
+export function sayWhatBrandFile(role: string): BrandFile {
+  const file = SAY_WHAT_BRAND_FILES.find((f) => f.role === role);
+  if (!file) throw new Error(`No Say What? brand file has the role ${role}`);
+  return file;
+}
+
+const FONT_KEYS = { bebas: brandAssetKey(brandRole.font('bebas-neue', '400')), montserrat: brandAssetKey(brandRole.font('montserrat', '100-900')) };
+
+// ── The presenter (§7) ───────────────────────────────────────────────────────
+
+/** What sets the mascot apart (its head and face) and what it wears: the locked traits. */
+export const SAY_WHAT_PRESENTER_LOOK = {
+  features: 'a retro television set for a head: yellow casing, white screen with black facial features, red mouth and accents, two short antennae with round tips, side speaker vents, strong black outlines',
+  costume: 'a yellow hoodie with a red question mark, a dark backpack, white gloves, light chunky shoes',
+} as const;
+
+export const SAY_WHAT_PRESENTER = {
+  castKey: 'say-what-presenter',
+  name: 'The Say What? presenter',
+  aliases: ['the Say What? mascot', 'retro television presenter'],
+  look: `${SAY_WHAT_PRESENTER_LOOK.features}; ${SAY_WHAT_PRESENTER_LOOK.costume}`,
+} as const;
+
+// ── The voice (§6, SW-011) ───────────────────────────────────────────────────
+
+export const SAY_WHAT_DELIVERY = 'Warm, curious, confident and conversational; a lift on reveals; measured and respectful on tragedies.';
+
+/**
+ * The channel's own voice profile family (SW-011): the owner's chosen voice (§6), reached only through this family, so
+ * its delivery settings can differ from History & Economics' house narrator, which uses the same voice. Version 1 is
+ * the expressive strategy (the script's feelings become delivery cues: a lift on reveals, a somber, deliberate read on
+ * tragedies) with the house's performance words and the provider's default settings; the model and output format are
+ * the deployment's (its configured defaults, read when the family is made).
+ */
+export const SAY_WHAT_VOICE = {
+  /** The voice provider the family is for (its key in the provider registry). */
+  provider: 'elevenlabs',
+  voiceId: 'c6SfcYrb2t09NHXiT80T',
+  language: 'en',
+  familyName: 'Say What? presenter',
+  description: `Say What?'s own voice (SAY_WHAT.md §6, SW-011). Delivery: ${SAY_WHAT_DELIVERY}`,
+  strategy: 'EXPRESSIVE' satisfies PerformanceStrategy,
+  notes: 'Version 1 from the channel bible (SAY_WHAT.md §6): the owner\'s chosen voice; the expressive strategy, the house performance words (curious, excited on reveals, somber and deliberate on tragedies) and the provider\'s default settings. No auditions in ordinary production.',
+} as const;
+
+// ── The profile ──────────────────────────────────────────────────────────────
+
+/** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
+export const SAY_WHAT_EPISODE_CAP_USD = 110;
+/** The cap of one story's production (one project of the episode). */
+export const SAY_WHAT_VIDEO_CAP_USD = 16;
+
+/** What the seed fills in once it has made them: each brand file's media asset (by registry role) and the illustrated look's visual profile family. */
+export interface SayWhatIds {
+  assets?: ReadonlyMap<string, string>;
+  visualProfileFamilyId?: string | null;
+}
+
+/**
+ * The profile (NewChannelProfile's input: every creative field stated), with the stored brand assets and the visual
+ * profile family once the seed has made them; without them, every asset id and the family are null (the template).
+ */
+export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
+  return {
+    identity: {
+      descriptor: 'illustrated documentary entertainment channel of extraordinary true stories',
+      tagline: 'That Actually Happened.',
+      promise: 'Extraordinary stories and unexpected truths.',
+      audience: 'English-speaking general audience, roughly 18–44, who watch long-form documentary entertainment; curious non-specialists who want to come away having learned something genuinely surprising.',
+      language: 'en',
+      personality: ['conversational', 'intelligent', 'curious', 'entertaining', 'clear', 'dramatically structured', 'occasionally cheeky', 'evidence-led'],
+      presenter: { ...SAY_WHAT_PRESENTER, aliases: [...SAY_WHAT_PRESENTER.aliases] },
+    },
+    editorial: {
+      subjects: ['history', 'science', 'business and economics', 'mysteries', 'strange human stories', 'geography', 'discoveries', 'disasters', 'extraordinary true events'],
+      formats: [
+        {
+          key: 'ANTHOLOGY',
+          label: 'Five-story anthology',
+          totalMinutes: { min: 25, max: 36 },
+          stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } },
+          parts: [
+            { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } },
+            { part: 'INTRO', seconds: { min: 20, max: 40 } },
+            { part: 'STORY', seconds: null },
+            { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
+            { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
+          ],
+        },
+      ],
+      defaultFormat: 'ANTHOLOGY',
+      commissioning: {
+        criteria: [
+          { key: 'curiosity', label: 'Curiosity and clickability', weight: 0.2, guidance: 'would a curious viewer click this story and need to know how it ends?' },
+          { key: 'narrative-depth', label: 'Narrative depth', weight: 0.2, guidance: 'does it have a beginning, development, escalation and a payoff?' },
+          { key: 'evidence', label: 'Evidence quality', weight: 0.2, guidance: 'can every central claim be supported from good sources?' },
+          { key: 'visual-potential', label: 'Visual potential', weight: 0.15, guidance: 'can it be told in strong illustrated scenes?' },
+          { key: 'originality', label: 'Originality', weight: 0.15, guidance: "is it fresh against the channel's stories and the obvious takes?" },
+          { key: 'runtime', label: 'Runtime viability', weight: 0.1, guidance: 'does it sustain four honest minutes without padding?' },
+        ],
+        strongAt: 8.5,
+        reviewAt: 7.5,
+        hardFailures: [
+          'The central claims cannot be supported',
+          'The evidence is insufficient',
+          'The runtime would need padding',
+          'The title would need exaggeration',
+          'It duplicates existing work without a meaningful new angle',
+          'Rights or policy issues cannot be resolved',
+        ],
+      },
+      researchFocusAreas: [
+        'What actually happened, separated from later retellings',
+        'The people involved and what they wanted',
+        'The turning point: the "say what?" moment and what explains it',
+        'What the records show, what experts argue, and what nobody knows',
+        'Where each famous detail comes from and how reliable it is',
+      ],
+      researchLens: 'general',
+    },
+    narrative: { framing: 'illustrated true-story documentary', fictionDevices: 'forbidden' },
+    voice: { requireExplicit: true, delivery: SAY_WHAT_DELIVERY },
+    visual: {
+      medium: 'fully illustrated graphic-novel documentary',
+      framing: 'illustrated true-story documentary',
+      lighting: 'dramatic',
+      shading: 'cel',
+      presence: 'presenter-only',
+      periodCostume: true,
+      visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
+      render: {
+        name: 'Say What?',
+        palette: { background: '#0B0B0E', surface: '#1a1a20', paper: '#FFFFFF', ink: '#0B0B0E', text: '#FFFFFF', muted: '#b8b8c0', accent: '#FFD700', highlight: '#E53935' },
+        fonts: { display: '"Bebas Neue", sans-serif', body: 'Montserrat, sans-serif', caption: 'Montserrat, sans-serif' },
+        grain: 0.1,
+        vignette: 0.2,
+      },
+      // Burned in until the episode's sidecar captions exist (KNOWN_ISSUES KI-56).
+      burnInCaptions: true,
+    },
+    brand: {
+      colors: [
+        { token: 'primary-yellow', hex: '#FFD700' },
+        { token: 'white', hex: '#FFFFFF' },
+        { token: 'near-black', hex: '#0B0B0E' },
+        { token: 'accent-red', hex: '#E53935' },
+        // Cel shading only (approved with the brand set, SW-013).
+        { token: 'yellow-cel-shade', hex: '#F2AE00' },
+        { token: 'white-cel-shade', hex: '#D4DEE8' },
+      ],
+      fonts: [
+        { role: 'titles', family: 'Bebas Neue', weights: [400], licence: FONT_LICENCE, assetKey: FONT_KEYS.bebas },
+        { role: 'headlines', family: 'Montserrat', weights: [800], licence: FONT_LICENCE, assetKey: FONT_KEYS.montserrat },
+        { role: 'support', family: 'Montserrat', weights: [400, 500], licence: FONT_LICENCE, assetKey: FONT_KEYS.montserrat },
+      ],
+      assets: SAY_WHAT_BRAND_FILES.map((f) => ({
+        role: f.profileRole,
+        key: brandAssetKey(f.role),
+        assetId: ids.assets?.get(f.role) ?? null,
+        version: SAY_WHAT_BRAND_SET.version,
+        licence: f.licenceFile ? `${f.licence} (${f.licenceFile})` : f.licence,
+        source: `${f.path} (Say What? brand set v${SAY_WHAT_BRAND_SET.version}, ${f.approvedBy ? `approved ${f.approvedBy.date}, ${f.approvedBy.decision}` : "awaiting the owner's approval"})`,
+      })),
+    },
+    thumbnail: {
+      // The story decides (§8): the subject first; the mascot when it helps.
+      layouts: ['subject-dominant', 'mascot-reaction', 'character-side'],
+      background: '#0B0B0E',
+      textFill: '#FFD700',
+      textStroke: '#0B0B0E',
+      accent: '#E53935',
+      fontFamily: '"Bebas Neue", sans-serif',
+      maxWords: 4,
+      mascot: 'optional',
+    },
+    production: { videoCapUsd: SAY_WHAT_VIDEO_CAP_USD, animationCapUsd: null, imageModel: null, lookThreshold: null, episodeCapUsd: SAY_WHAT_EPISODE_CAP_USD },
+    publishing: { categoryId: '27', defaultPrivacy: 'private', madeForKids: false, disclosureLine: 'Illustrated and animated with AI-assisted tools; every story is researched from the sources above.', honestTitles: true },
+  };
+}
+
+function deepFreeze<T extends object>(o: T): T {
+  for (const v of Object.values(o)) if (v && typeof v === 'object') deepFreeze(v);
+  return Object.freeze(o);
+}
+
+/** The profile as the bible writes it, before the seed has stored anything (every asset id and the visual family null). */
+export const SAY_WHAT_PROFILE: ChannelProfileInput = deepFreeze(sayWhatProfile());
+
+// ── The guide ────────────────────────────────────────────────────────────────
+
+/** The illustrated look (§7, `say-what/illustrated`), described, never imitated by name. */
+export const SAY_WHAT_STYLE_PACK: ChannelStylePack = {
+  name: 'Say What? illustrated',
+  promptFragment:
+    'premium illustrated documentary, graphic-novel-inspired cartoon environments, fully illustrated people, places and objects, bold controlled black outlines, rich cel shading, dramatic lighting and perspective, depth and atmosphere, cinematic colour, one consistent illustrated language',
+  bannedLooks: ['flat vector clipart', 'photorealistic background', 'photograph', 'cartoon character pasted on a photo'],
+  anchors: { character: null, set: null },
+};
+
+/** A score that earns its place under curious, dramatic storytelling; never comic novelty (it would mock, §1). */
+const SAY_WHAT_TONES: MusicTone[] = ['curious', 'wonder', 'dramatic', 'tense', 'serious', 'melancholy', 'playful', 'uplifting'];
+
+/** The guide version the channel is created with (its version 1): the illustrated look, the curiosity documentary style and the profile. */
+export function sayWhatGuide(profile: ChannelProfileInput = SAY_WHAT_PROFILE): CreateChannelInput['guide'] {
+  return {
+    visualStyle: SAY_WHAT_STYLE_PACK,
+    captionStyle: DEFAULT_CAPTION_STYLE,
+    musicTone: { allowedTones: SAY_WHAT_TONES, bannedTones: ['novelty'], underSpeechDbBelowVoice: 20, betweenSpeechDbBelowVoice: 8, wallToWall: false },
+    pacing: DEFAULT_PACING_RULES,
+    scriptStyle: 'CURIOSITY_DOCUMENTARY',
+    rules: [],
+    profile,
+  };
+}

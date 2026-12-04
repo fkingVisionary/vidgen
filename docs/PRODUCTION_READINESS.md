@@ -7,8 +7,9 @@ audit (at `fe2d081`) wrote the first version.
 - Every stage now reads a channel's profile (Stages 2A and 2B). The
   `say-what` channel itself is not in the database yet: that is the Stage 3
   seed.
-- There is no anthology episode model yet. Stage 4 is being built (A1, B1,
-  B2 and the presenter's mouth shapes are in progress).
+- There is no anthology episode model yet. Stage 4 is being built (A1, B1
+  and B2 are in progress; the presenter's talking mouths are drawn and
+  approved by the owner, SW-014).
 - The voice is chosen (Jarnathan, SW-011), but no channel has it bound until
   the Stage 3 seed.
 - The real chain on the project status machine ends at

@@ -1,6 +1,7 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-03, at HEAD `485509c`, after Stages 2A and 2B and Stage 4's A1, B1, B2 and B3 were merged.
+Last updated: 2026-12-04, at HEAD `14ff851`, after Stages 2A, 2B and 3 and Stage 4's A1, A2, B1, B2, B3 and B4
+were merged, and the Say What? channel was seeded on Railway.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -13,14 +14,14 @@ Related docs:
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-03, evening UTC)
+## Where things stand (2026-12-04, early UTC)
 
-**Health at `485509c`.** Run by hand; there is no CI and no lint.
+**Health at `14ff851`** (the B4 merge). Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
-- 2537 unit tests pass, in 151 files.
-- 417 integration tests pass, in 60 files, with one skipped (the
+- 2617 unit tests pass, in 156 files.
+- 466 integration tests pass, in 62 files, with one skipped (the
   large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
-  about 600 s.
+  about 595 s.
 - The dashboard builds, with the usual chunk-size warning.
 - The schema has 71 tables, 69 enums and 34 migrations.
 
@@ -72,9 +73,19 @@ within the approved budget (PRODUCTION_READINESS).
   - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
     regression tests that fail on any accidental change;
   - the anthology episode design;
-  - the channel profile as a test fixture (`test/fixtures/say-what-profile.ts`).
-- Not committed yet: the channel itself in the database, which is the
-  Stage 3 seed.
+  - Stage 3 (merged at `2a7ba31`): the channel's
+    configuration in code (`modules/channel/src/channels/say-what.ts`, held
+    to the bible by a unit test; the test fixture derives from it) and the
+    seed that puts the channel in the database on every deploy, with its
+    brand files registered (all approved: the talking mouths with SW-014),
+    its own voice bound and its presenter imported from the vector master.
+    A deploy fails on it only for a defect of the code: storage that fails,
+    a slug a person changed and a person's later edits are noted, and the
+    channel is skipped for a deploy whose storage cannot take its files.
+    **Seeded on Railway on 2026-12-04** (deploy of `974eabc`): Say What? at
+    guide v1, 45 brand files registered and stored, its own voice family
+    bound, its presenter imported, its look the illustrated-documentary
+    profile. It is at autonomy L0, so nothing spends on its own.
 - Stage 4 is being built in parallel worktrees. Merged:
   - B1 and B2: the FFmpeg primitives that join story segments (sample-exact
     sound, loudness mastering, black, freeze and silence detection, contact
@@ -86,10 +97,29 @@ within the approved budget (PRODUCTION_READINESS).
     dissolves), with the clip template, the lower third and the logo sting.
   - A1: the episode schema (two additive migrations), the contracts, and
     `EPISODES_ENABLED`, off by default.
-- Under way: A2 (the frame project path), B4 (the episode script writer)
-  and the Stage 3 seed (the channel, its voice, brand assets and presenter
-  in the database).
-- The presenter's talking mouths are drawn and await the owner's OK.
+  - A2: the frame project path. An episode's connective script is its own
+    project (`EPISODE_FRAME`), which keeps to its script and narration;
+    every other door is refused, and films are unchanged (a snapshot of the
+    whole film transition table holds them).
+  - B4: the episode script writer. A frame's connective script (the cold
+    open, the intro, the transitions and the conclusion) is written in the
+    channel's voice from the union of its stories' evidence. Code checks
+    that every number, date and name it says is sourced, that no part gives
+    a story's payoff away before the story plays, and the uncertainty
+    wording, quotations and invented thoughts, as for stories. Its fact
+    check fails closed: approval waits until a fact check of the version
+    answers. Films and stories are unchanged.
+- Under way:
+  - A3 (commissioning): built; its independent review is next.
+  - A4 (the themed pitch and Gate 1).
+  - B5 (episode media: the member variant, the presenter segments with the
+    timed talking mouths, the cold open, assembly and final QA).
+  - A look bench in production, to test the Say What? illustrated look
+    live within a hard cost cap (approved by the owner: a few dollars of
+    image generation from the pilot budget).
+- The presenter's talking mouths are approved (SW-014): skeptical closes to a
+  short flat line, and the mouth talks with restraint, following the
+  narration's timings when it has them.
 
 **Not verified live:** nothing built after the storyboard preview of
 2026-10-08 has a live provider run recorded here (see *NOT YET VERIFIED LIVE*
@@ -100,6 +130,7 @@ the streamed storage probe, which run on production at every deploy.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up). Stage 4's episode script writer (B4), merged and deployed at `14ff851` |
 | 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
 | 2026-11-30 | The Animation Engine (cut-out cartoon render, cast and music libraries, quality system); the Judge and the L1 autopilot; channel script styles |
@@ -122,7 +153,7 @@ the streamed storage probe, which run on production at every deploy.
 | Job system | Postgres queue (`SKIP LOCKED`), runner with concurrency, heartbeat, exponential backoff, non-retryable errors, abandoned-job recovery, shutdown release, provider-call ledger | `runner.int.test.ts` |
 | API | Fastify: health, projects (list/create/detail by id or slug), jobs (enqueue/get/retry), approvals, rewind; zod validation; error mapping; Basic auth; security headers; static dashboard + SPA fallback; graceful shutdown | `app.int.test.ts`, `env.test.ts`, manual SIGTERM test |
 | Dashboard shell | Project list (title, status, progress, runtime, created, updated), create form, project page (9 stages, next actions, approval gate with notes, rewind, jobs with retry and results, cost, approvals, activity), MOCK banner/badges (the banner is shown even when renders and uploads are real: KNOWN_ISSUES KI-09), live polling | Browser E2E (Playwright/Chromium): full pipeline click-through, no console errors |
-| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). No Say What? seed | `app.int.test.ts`, run twice in container |
+| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). On `saywhat/3-s3-seed`: the *Say What?* channel, with durable storage only (`modules/animation/src/channel/say-what-seed.ts`): created at guide v1 and L0, then only filled in | `app.int.test.ts`, run twice in container; `say-what-seed.int.test.ts` |
 | Deployment | Multi-stage Dockerfile, release script (migrate + seed) as Railway pre-deploy command, non-root runtime, build-time check that bundled imports resolve. Railway: one app service + PostgreSQL, settings in DEPLOYMENT.md (`railway.json` is kept but no longer read by Railway) | **Live on Railway**: migrations, seed, health check, Basic auth (401 without password), auto-deploy on push |
 | Local dev | `docker-compose.yml` (Postgres + test DB), `.env.example`, `pnpm dev` (API + Vite with proxy) | |
 | **Tavily ResearchProvider** (M2) | Search (advanced depth, preferred/excluded domains, published dates, scores) and full-text extraction in batches; credits → estimated cost; keyless mode; retryable vs permanent errors | `tavily.test.ts` (fake HTTP) + **live** contract and discovery/retrieval runs against Tavily (keyless, $0) |

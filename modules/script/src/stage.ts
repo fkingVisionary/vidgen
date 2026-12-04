@@ -137,6 +137,10 @@ class ScriptRun {
     const brief = input.notes?.trim() || null;
     // A fact check rewrites nothing, but its own fixes may touch any block.
     const allowed = new Set(mode === 'FACT_CHECK' ? all : written);
+    // What the fact checker reviews: the sections this run may change. When the base was never fact-checked as a whole
+    // (the checker did not answer, or a person edited it since), a revision of some sections has the whole script
+    // checked, so a version passes `fact_checked` only once every section has been through an answering fact check.
+    const factScope: ReadonlySet<number> = mode === 'SECTIONS' && base && !base.content?.factCheck ? new Set(all) : allowed;
     const notes: string[] = [];
 
     await ctx.progress(
@@ -272,13 +276,13 @@ class ScriptRun {
     await this.ceiling.check();
     const checked = await this.steps.step('factCheck', FactStep, () =>
       this.unavailableOnError(() =>
-        this.call('factCheck', 'script.factCheck', FactCheckOutput, 'ScriptFactCheck', factCheckSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: mode === 'FACT_CHECK' ? null : base, refinement: refined !== null, narration: mode === 'NARRATION', reviewed: reviewChanges, recheck: mode === 'FACT_CHECK' ? recheckOf(base!) : undefined }), (x) => ({ issues: x.issues.length, edits: x.edits.length })),
+        this.call('factCheck', 'script.factCheck', FactCheckOutput, 'ScriptFactCheck', factCheckSystemPrompt(), this.reviewPrompt(draft, scope, target, factScope, brief, { ...context, previous: mode === 'FACT_CHECK' ? null : base, refinement: refined !== null, narration: mode === 'NARRATION', reviewed: reviewChanges, recheck: mode === 'FACT_CHECK' ? recheckOf(base!) : undefined }), (x) => ({ issues: x.issues.length, edits: x.edits.length })),
       ),
     );
     let factCheck: ScriptContent['factCheck'] = null;
     if ('unavailable' in checked) notes.push(`Fact checker unavailable: ${checked.unavailable}`);
     else {
-      const r = reviewPatch(draft, checked, 'FACT_CHECKER', judged);
+      const r = reviewPatch(draft, checked, 'FACT_CHECKER', factScope === allowed ? judged : { ...judged, allowed: factScope });
       draft = r.draft;
       // The editor's issues and kept changes now point at the fact checker's numbering.
       for (const c of reviewChanges) if (c.savedRef && r.keyMap.has(c.savedRef)) c.savedRef = r.keyMap.get(c.savedRef) ?? null;
@@ -324,7 +328,7 @@ class ScriptRun {
           base: { version: base.row.version, draft: base.draft, issues: factIssuesOf(base.content) },
           draft,
           keyMaps,
-          reviewed: 'unavailable' in checked ? new Set<number>() : allowed,
+          reviewed: 'unavailable' in checked ? new Set<number>() : factScope,
           rewritten: new Set(mode === 'NARRATION' || mode === 'FACT_CHECK' ? [] : written),
           found: factCheck?.issues ?? [],
         })

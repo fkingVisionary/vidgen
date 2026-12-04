@@ -4,7 +4,9 @@
 //    script, data URI or external reference; one <g id="mouth">; no duplicate ids; every url(#) resolves
 //  - palette tokens only; closed lines 16 u with round caps; open mouths an ink cavity, a red tongue
 //    clipped to it and a 12 u rim; ids mouth-<expr>-<state>-{clip,cavity,rim} on the new open shapes
-//  - the approved state is the approved mouth byte for byte (its <g id="mouth"> and its clipPath)
+//  - the approved state is the approved mouth byte for byte (its <g id="mouth"> and its clipPath); an
+//    expression whose approved face is mouthless (skeptical) has no approved state, and none of its
+//    states is that empty mouth: its rest is the face's own (SW-014)
 //  - the files rebuild byte for byte from build_mouths.mjs
 //  - measured from renders, in master units: each state centred on the approved mouth's centre, the
 //    three states one width family with the same corners, clear of the eyes, brows, screen edge and
@@ -62,6 +64,10 @@ for (const expr of EXPRESSIONS) {
 
     const m = readMouth(expr, state);
     const isApproved = SPEAKING[expr].approved === state;
+    if (SPEAKING[expr].approved === null) {
+      if (!/^<g id="mouth"\s*\/>$/.test(approved.group)) fail(`${name}: ${expr} has no approved state, but the approved face of ${SPEAKING[expr].source} has a mouth`);
+      if (m.group === approved.group) fail(`${name}: is the approved empty mouth; ${expr} keeps that at rest and draws every state`);
+    }
     if (isApproved) {
       if (m.group !== approved.group) fail(`${name}: the approved state differs from the approved mouth of ${SPEAKING[expr].source}`);
       if (m.clips.join('\n') !== approved.clips.join('\n')) fail(`${name}: the approved state's clipPath differs from ${SPEAKING[expr].source}`);
@@ -151,7 +157,7 @@ for (const expr of EXPRESSIONS) {
     st[state].s = stats(st[state].mask);
     if (st[state].s && !SPEAKING[expr].round) Object.assign(st[state].s, { cl: st[state].corners[0], cr: st[state].corners[1] });
   }
-  const ref = st[approvedState].s; // null for the mouthless skeptical face
+  const ref = approvedState ? st[approvedState].s : null; // null for the mouthless skeptical face
   const centre = ref ? ref.cx : 530; // the face centre (SPEC §8) when the approved face has no mouth
   const drawn = STATES.filter((s) => st[s].s);
   const widest = Math.max(...drawn.map((s) => st[s].s.w));

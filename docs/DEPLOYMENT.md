@@ -54,8 +54,21 @@ check only proves the database is reachable).
    build dashboard → bundle API → production-only dependencies).
 2. **Pre-deploy:** `sh scripts/release.sh`
    - `prisma migrate deploy` — applies new migrations, never resets data;
-   - `node apps/api/dist/seed.js` — creates the *Tulip Mania* demo project if
-     it does not exist; never modifies it afterwards.
+   - `node apps/api/dist/seed.js` — creates the *Tulip Mania* demo project,
+     the *History & Economics* channel and the *Say What?* channel if they do
+     not exist. Afterwards it never modifies them: it only fills in what is
+     missing (Say What?'s brand files, its voice family, its presenter) and
+     prints what it left as a person set it. Say What? needs durable object
+     storage (`STORAGE_PROVIDER` other than `mock`): with MOCK storage, with
+     storage configured wrong, or with storage that cannot take its brand
+     files when the channel is made, it is not seeded that deploy (a
+     `WARNING: the channel "Say What?" is not seeded this deploy: …` line
+     says why; nothing of it is written, and the next deploy makes it). On a
+     channel that exists, storage that fails is noted (`Say What?: Storage
+     could not be checked or written …`) and what it could not do is left
+     for the next deploy. The seed fails only on a defect of the code or the
+     image (a brand file missing when the channel is made), never on
+     storage or on a person's later edit.
    If this fails, the deploy stops and the previous version keeps serving.
 3. **Start:** `node apps/api/dist/server.js` (listens on Railway's `PORT`).
 4. **Health check:** waits for `GET /api/health` → 200 (database reachable)

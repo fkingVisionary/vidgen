@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
   <title>Say What? TV mascot talking mouth - excited, closed</title>
-  <desc>Talking mouth, the excited face, state closed: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <desc>Talking mouth, the excited face, state closed: a new drawing in the style of the approved mouths, approved by the owner on 2026-12-03 (SW-014). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
       <g id="mouth" fill="none" stroke="#0B0B0E" stroke-width="16" stroke-linecap="round">
         <path id="mouth-line" d="M 419 512 C 482 562, 584 562, 647 512"/>
       </g>

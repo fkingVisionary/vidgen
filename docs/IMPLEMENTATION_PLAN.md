@@ -1,7 +1,7 @@
 # Implementation plan: Say What? on the platform
 
-Last updated: 2026-12-03 (Stages 2A and 2B merged at `ad93ccd`; Stage 4's A1,
-B1, B2 and B3 merged at `485509c`; the Stage 3 seed, A2 and B4 under way). First written after the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-04 (Stages 2A and 2B merged at `ad93ccd`; Stage 3 merged at `2a7ba31` and seeded on
+Railway; Stage 4's A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -114,7 +114,44 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (IN PROGRESS: the seed, voice binding, brand registry and presenter master are being built; the vector brand set is built and approved; #3 done in Stage 2B; the talking mouths for #5 are drawn and await the owner's OK)
+## Stage 3: Say What? configuration and brand (DONE: merged at `2a7ba31` and seeded on Railway on 2026-12-04, 45 brand files registered and stored; #1, #2, #4 and #6 here; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths approved by the owner, SW-014)
+
+Built as planned, with these notes:
+- **#1:** the canonical configuration is `modules/channel/src/channels/say-what.ts`
+  (the profile, the guide, the brand files), held to the bible by
+  `say-what.test.ts`; `test/fixtures/say-what-profile.ts` derives from it.
+  `seedSayWhat` (`modules/animation/src/channel/say-what-seed.ts`) runs from
+  `apps/api/src/seed.ts` after History & Economics on every deploy: on an
+  empty database it creates the channel at guide v1 and L0 in one
+  transaction, after uploading the brand files under content-addressed keys.
+  On a channel that exists it only fills in what is missing (brand files,
+  the voice family, the presenter) and never writes a guide version, changes
+  the profile or the autonomy level. A deploy fails only on a defect of the
+  code: storage that fails is noted on a channel that exists (a file is
+  registered only once stored, the rest left for the next deploy), and skips
+  Say What? for the deploy when it is made (a WARNING line; nothing written),
+  as MOCK storage does; a person's later edit (another slug, a painted row
+  under the presenter's key, a reference that no longer holds) is noted and
+  left as it is.
+- **#2:** no schema change. Brand files are the channel's library media
+  assets (VECTOR and FONT) with their provenance in `metadata` (role,
+  version, licence, source, approval) and the digest in `checksumSha256`;
+  `channelBrandAssets` and `presenterMascotAssets` (`modules/channel/src/brand.ts`)
+  read them by role, under `PresenterMascotFiles`' keys. Every file is
+  registered approved, with its decision: the set with SW-013, the talking
+  mouths with SW-014 (`awaitingApproval` stays for a file registered ahead of
+  its approval).
+- **#4:** the presenter's cast item is imported from the vector master
+  (`modules/animation/src/cast/import.ts`), never painted; only that item
+  counts as the presenter (KI-57).
+- **#6:** done. The three variants and the pays-off check came with Stage
+  2B; the profile names the shocked pose as the mascot's reaction, so the
+  mascot layout draws approved vector art
+  (`modules/judge/src/packaging-say-what.test.ts`). No Packager change.
+- The voice (SW-011): Say What?'s own voice profile family, version 1, bound
+  through `Channel.voiceProfileFamilyId`; History & Economics' voice and the
+  library default are unchanged. The look: the illustrated-documentary visual
+  profile, named in the profile (KI-54).
 
 | # | Item | Gaps | Files |
 |---|---|---|---|
@@ -122,10 +159,10 @@ Economics snapshots are unchanged, and the tests pass.
 | 2 | Brand asset registry: MediaAsset accepts svg and ttf (asset kinds VECTOR and FONT: both values already exist since anthology A1, which added them unread); each asset has a role, version, licence and source | `brand-asset-registry`, `asset-rights-provenance` (brand assets) | `schema.prisma:341-353,880-925`; `modules/animation/src/assets.ts:14`, `cast/anchors.ts` |
 | 3 | Brand fonts (Bebas Neue, Montserrat, with OFL.txt) in the Docker image and in Remotion, plus a startup check that they are installed | `brand-fonts-and-motion-graphics` (fonts) | `Dockerfile:48`; `packages/core/src/contracts/render-spec.ts:149,167`; `packages/render/src/compositions/`; `modules/judge/src/packaging.ts:187` |
 | 4 | Import the mascot master. The vector master (SVG, six expressions, views, poses, logo set) is in `brand/say-what/`, approved by the owner on 2026-12-03 (SW-013). Still needed: a cast import path, a presenter role and new pose keys. | `canonical-mascot-import` | `modules/animation/src/cast/service.ts:156-330`; `schema.prisma:2501,2503`; `packages/core/src/contracts/cast.ts:28`; `apps/api/src/routes/animation.ts:232` |
-| 5 | **DONE in Stage 4 B3 (merged `36a6a6c`).** A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. Built: the rig (nods, antenna sway, breathing, face swaps with a cross-fade, the mouth track, pose dissolves), the presenter and clip templates, the lower third and the logo sting, with golden-still tests. The talking mouths it uses await the owner's OK. | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
+| 5 | **DONE in Stage 4 B3 (merged `36a6a6c`).** A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. Built: the rig (nods, antenna sway, breathing, face swaps with a cross-fade, the mouth track, pose dissolves), the presenter and clip templates, the lower third and the logo sting, with golden-still tests. The talking mouths it uses are approved (SW-014, 2026-12-03): skeptical closes to a short flat line; at rest every face is its canonical file, tested at 1080p; the mouth talks with restraint and follows the narration's word and character timings when it has them (`packages/render/src/mouth.ts`). | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (IN PROGRESS: A1, B1, B2 and B3 merged; A2 and B4 under way)
+## Stage 4: the anthology (IN PROGRESS: A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way)
 
 The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
 (v2, revised after an adversarial critique; its Appendix A answers each
