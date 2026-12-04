@@ -1,0 +1,270 @@
+import { createChannel } from '@docengine/animation';
+import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
+import { DECISION_KEYS, EpisodeSettings, historyEconomicsGuide, type ChannelProfileInput } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { ProjectService } from '@docengine/pipeline';
+import { describe, expect, it } from 'vitest';
+import { useTestDatabase } from '../../../../test/helpers.ts';
+import { EPISODE_EVENTS, EpisodeService, PITCH_HOLD_PREFIX, SET_EPISODE_BUDGET, frameSlug, uuidv7 } from './service.ts';
+import { pitchScores } from './testing.ts';
+
+/**
+ * EpisodeService (§3.1): an episode made to be pitched (its frame project, the episode, the frame's episode, in one
+ * transaction, pinned and snapshotted), the scheduler's ensurePitched, and Gate 1's decision with the strikes' ledger
+ * rows written in its transaction.
+ */
+
+const db = useTestDatabase();
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+function service(o: { videoCeilingUsd?: number; decided?: string[]; projects?: Pick<ProjectService, 'createProject'> } = {}) {
+  return new EpisodeService({
+    db,
+    projects: o.projects ?? new ProjectService({ db }),
+    ...(o.videoCeilingUsd !== undefined ? { videoCeilingUsd: o.videoCeilingUsd } : {}),
+    researchFor: (minutes) => ({ preset: 'story (test)', minutes }),
+    onDecided: (id) => o.decided?.push(id),
+  });
+}
+
+async function sayWhat(o: { slug?: string; name?: string; profile?: ChannelProfileInput } = {}) {
+  return createChannel(db, { slug: o.slug ?? 'say-what', name: o.name ?? 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(o.profile ?? SAY_WHAT_PROFILE) }, 'test');
+}
+
+/** The pitch job's write, as far as Gate 1 needs it: the theme, the stories, PITCHED. */
+async function pitched(episodeId: string, o: { hold?: string; dropped?: string[] } = {}) {
+  await db.episode.update({ where: { id: episodeId }, data: { status: 'PITCHED', theme: 'Experiments that went horribly wrong', themeKey: 'experiments-went-horribly-wrong', logline: 'Science, unsupervised (test).', whyItWorks: 'Every story turns (test).', ...(o.hold ? { holdReason: o.hold, heldAt: new Date() } : {}) } });
+  await db.episodeCandidate.createMany({
+    data: Array.from({ length: 8 }, (_, i) => {
+      const key = `K${i + 1}`;
+      return {
+        episodeId,
+        candidateKey: key,
+        storyKey: `story-${i + 1}`,
+        status: o.dropped?.includes(key) ? ('DROPPED' as const) : ('PITCHED' as const),
+        title: `Story ${i + 1} (test)`,
+        subjectKey: `Story ${i + 1}`,
+        hook: 'h',
+        premise: 'p',
+        angle: 'a',
+        evidenceNotes: 'e',
+        subject: 'science',
+        era: `${1900 + i * 10}s`,
+        region: 'Somewhere',
+        tone: 'MYSTERY',
+        pitchScores: json(pitchScores(8)),
+        pitchScore: 8,
+        rank: i + 1,
+      };
+    }),
+  });
+}
+
+describe('EpisodeService.pitch', () => {
+  it("makes the frame, the episode and the frame's episode in one transaction, pinned to the newest guide and snapshotted", async () => {
+    const channel = await sayWhat();
+    const s = service({ videoCeilingUsd: 20 });
+    const ep = await s.pitch('say-what', 'owner');
+    expect(ep).toMatchObject({ channelId: channel.channelId, channelGuideId: channel.guideId, guideVersion: 1, status: 'PITCHING', storiesTarget: 5, pilot: false, runtimeMinutes: { min: 25, max: 36 }, storyCapUsd: 16, episodeCapUsd: 110, createdBy: 'owner' });
+    // A time-ordered id, made before its row so the frame's slug can derive from it.
+    expect(ep.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    const frame = await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId }, include: { languageVersions: true } });
+    expect(frame).toMatchObject({ kind: 'EPISODE_FRAME', episodeId: ep.id, channelId: channel.channelId, channelGuideId: channel.guideId, format: 'ANTHOLOGY', slug: frameSlug(ep.id), title: 'Episode (pitching)', status: 'IDEA', archivedAt: null });
+    expect(frame.languageVersions.map((l) => l.language)).toEqual(['en']);
+
+    const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    expect(row).toMatchObject({ frameProjectId: frame.id, channelGuideId: channel.guideId, format: 'ANTHOLOGY', status: 'PITCHING', theme: '', storiesTarget: 5, createdBy: 'owner' });
+    expect(Number(row.storyCapUsd)).toBe(16);
+    expect(Number(row.episodeCapUsd)).toBe(110);
+    const settings = EpisodeSettings.parse(row.settings);
+    expect(settings.format.key).toBe('ANTHOLOGY');
+    expect(settings.commissioning.criteria.map((c) => c.key)).toEqual(['curiosity', 'narrative-depth', 'evidence', 'visual-potential', 'originality', 'runtime']);
+    expect(settings).toMatchObject({ pilot: false, runtimeMinutes: { min: 25, max: 36 }, research: { preset: 'story (test)', minutes: { min: 4, max: 7 } }, estimates: null });
+
+    const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: frame.id, type: EPISODE_EVENTS.CREATED } });
+    expect(created.message).toBe('Episode made to be pitched for Say What?: 5 stories, 25–36 minutes, caps $16 a story and $110 the episode (guide v1)');
+    // Nothing enqueued: the pitch job is the Director's to ensure.
+    expect(await db.job.count()).toBe(0);
+  });
+
+  it("holds a story to the channel's cap within the platform's ceiling", async () => {
+    await sayWhat();
+    // The default ceiling ($15) is below Say What?'s $16: the ceiling applies, as it does to every project of the channel.
+    expect((await service().pitch('say-what', 'owner')).storyCapUsd).toBe(15);
+  });
+
+  it('pitches a pilot of fewer stories: its window and cap scaled, a lower cap asked for kept; a count outside 3 to the format maximum refused', async () => {
+    await sayWhat();
+    const s = service({ videoCeilingUsd: 20 });
+    const pilot = await s.pitch('say-what', 'owner', { stories: 3 });
+    expect(pilot).toMatchObject({ storiesTarget: 3, pilot: true, runtimeMinutes: { min: 15, max: 21.5 }, storyCapUsd: 16, episodeCapUsd: 66 });
+    await db.episode.update({ where: { id: pilot.id }, data: { status: 'CANCELLED' } });
+    expect(await s.pitch('say-what', 'owner', { stories: 3, capUsd: 50 })).toMatchObject({ storiesTarget: 3, episodeCapUsd: 50 });
+    await db.episode.updateMany({ data: { status: 'CANCELLED' } });
+    // Six stories (the format's maximum): no pilot, the cap scaled up.
+    expect(await s.pitch('say-what', 'owner', { stories: 6 })).toMatchObject({ storiesTarget: 6, pilot: false, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132 });
+    await db.episode.updateMany({ data: { status: 'CANCELLED' } });
+    await expect(s.pitch('say-what', 'owner', { stories: 7 })).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('at most 6 stories') });
+    await expect(s.pitch('say-what', 'owner', { stories: 2 })).rejects.toThrow();
+    expect(await db.episode.count({ where: { status: { not: 'CANCELLED' } } })).toBe(0);
+  });
+
+  it('refuses a channel that pitches no episode, with why, and makes nothing', async () => {
+    const s = service();
+    // A single-film channel.
+    await createChannel(db, { slug: 'history-economics', name: 'History & Economics', guide: historyEconomicsGuide(new Date().toISOString()) }, 'test');
+    await expect(s.pitch('history-economics', 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('makes no anthology episodes') });
+    // A channel without a guide.
+    const bare = await db.channel.create({ data: { slug: 'bare', name: 'Bare' } });
+    await expect(s.pitch(bare.id, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('has no style guide') });
+    // An anthology channel whose guide has no episode budget: "set the episode budget".
+    const noBudget = copy(SAY_WHAT_PROFILE);
+    noBudget.production = { ...noBudget.production, episodeCapUsd: null };
+    const nb = await sayWhat({ slug: 'no-budget', name: 'No Budget', profile: noBudget });
+    await expect(s.pitch('no-budget', 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringMatching(new RegExp(`^${SET_EPISODE_BUDGET}: No Budget's guide v1 has no episode cap`)) });
+    expect(await s.ensurePitched(nb.channelId)).toEqual({ outcome: 'REFUSED', code: 'NO_EPISODE_BUDGET', message: expect.stringContaining(SET_EPISODE_BUDGET) });
+    // An archived channel.
+    const archived = await sayWhat({ slug: 'archived', name: 'Archived' });
+    await db.channel.update({ where: { id: archived.channelId }, data: { status: 'ARCHIVED' } });
+    expect(await s.ensurePitched(archived.channelId)).toMatchObject({ outcome: 'REFUSED', code: 'ARCHIVED' });
+    await expect(s.pitch('nobody', 'owner')).rejects.toMatchObject({ httpStatus: 404 });
+    expect(await db.episode.count()).toBe(0);
+    expect(await db.project.count()).toBe(0);
+  });
+
+  it('keeps one episode open to a pitch per channel: a second pitch is refused, ensurePitched finds the open one', async () => {
+    const channel = await sayWhat();
+    const s = service();
+    const first = await s.pitch('say-what', 'owner');
+    await expect(s.pitch('say-what', 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('already has an episode being pitched') });
+    expect(await s.ensurePitched(channel.channelId)).toEqual({ outcome: 'OPEN', episodeId: first.id });
+    await pitched(first.id);
+    expect(await s.ensurePitched(channel.channelId)).toEqual({ outcome: 'OPEN', episodeId: first.id });
+    // Once decided, the next is pitched (never a pilot by the scheduler, made by it).
+    await s.decide(first.id, { decision: 'APPROVE' }, 'owner');
+    const next = await s.ensurePitched(channel.channelId);
+    expect(next).toMatchObject({ outcome: 'PITCHED', episode: { storiesTarget: 5, pilot: false, createdBy: 'scheduler' } });
+    expect(await db.episode.count()).toBe(2);
+  });
+
+  it('two pitches at once leave one episode: the loser of the race reads the winner as open', async () => {
+    const channel = await sayWhat();
+    // Both pass the open-pitch check before either inserts: the partial unique index decides.
+    const real = new ProjectService({ db });
+    let arrived = 0;
+    let release!: () => void;
+    const both = new Promise<void>((r) => (release = r));
+    const projects: Pick<ProjectService, 'createProject'> = {
+      createProject: async (...args) => {
+        if (++arrived === 2) release();
+        await both;
+        return real.createProject(...args);
+      },
+    };
+    const s = service({ projects });
+    const results = await Promise.all([s.ensurePitched(channel.channelId), s.ensurePitched(channel.channelId)]);
+    expect(results.map((r) => r.outcome).sort()).toEqual(['OPEN', 'PITCHED']);
+    const winner = results.find((r) => r.outcome === 'PITCHED')!;
+    expect(results.find((r) => r.outcome === 'OPEN')).toEqual({ outcome: 'OPEN', episodeId: winner.outcome === 'PITCHED' ? winner.episode.id : null });
+    expect(await db.episode.count()).toBe(1);
+    // The loser's frame went with its transaction.
+    expect(await db.project.count()).toBe(1);
+
+    // pitch() itself: one wins, the other is a 409.
+    await db.episode.updateMany({ data: { status: 'CANCELLED' } });
+    arrived = 0;
+    const again = new Promise<void>((r) => (release = r));
+    const racing = new EpisodeService({
+      db,
+      projects: {
+        createProject: async (...args) => {
+          if (++arrived === 2) release();
+          await again;
+          return real.createProject(...args);
+        },
+      },
+    });
+    const settled = await Promise.allSettled([racing.pitch(channel.channelId, 'owner'), racing.pitch(channel.channelId, 'owner')]);
+    expect(settled.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((settled.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ httpStatus: 409 });
+    expect(await db.episode.count({ where: { status: 'PITCHING' } })).toBe(1);
+  });
+
+  it('makes time-ordered ids', () => {
+    const a = uuidv7(1_700_000_000_000);
+    const b = uuidv7(1_700_000_000_001);
+    expect(a < b).toBe(true);
+    expect(a.slice(0, 13)).toBe('018bcfe5-6800');
+  });
+});
+
+describe("Gate 1: EpisodeService.decide", () => {
+  it("approves the theme, strikes candidates with their ledger rows in the decision's transaction, and clears a weak pitch's hold", async () => {
+    const channel = await sayWhat();
+    const decided: string[] = [];
+    const s = service({ decided });
+    const ep = await s.pitch('say-what', 'owner');
+    // Not before the pitch is in.
+    await expect(s.decide(ep.id, { decision: 'APPROVE' }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('still being pitched') });
+    await pitched(ep.id, { hold: `${PITCH_HOLD_PREFIX} not enough distinct candidates`, dropped: ['K8'] });
+
+    // A key that is not the episode's, or a candidate that is not pitched: nothing changes.
+    await expect(s.decide(ep.id, { decision: 'APPROVE', strike: ['K7', 'K12'] }, 'owner')).rejects.toMatchObject({ httpStatus: 404 });
+    await expect(s.decide(ep.id, { decision: 'APPROVE', strike: ['K8'] }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('K8 is dropped') });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'PITCHED' });
+    expect(await db.commissioningDecision.count()).toBe(0);
+    expect(decided).toEqual([]);
+
+    const d = await s.decide(ep.id, { decision: 'APPROVE', strike: ['K7', 'K3'], reason: 'K7 is too gruesome for this channel (test).' }, 'owner');
+    expect(d).toMatchObject({ episodeId: ep.id, decision: 'APPROVE', status: 'COMMISSIONING', theme: 'Experiments that went horribly wrong', struck: ['K7', 'K3'], retired: false, reason: 'K7 is too gruesome for this channel (test).', decidedBy: 'owner' });
+    const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    expect(row).toMatchObject({ status: 'COMMISSIONING', themeDecidedBy: 'owner', themeReason: 'K7 is too gruesome for this channel (test).', holdReason: null, heldAt: null });
+    expect(row.themeDecidedAt).toBeInstanceOf(Date);
+    const candidates = await db.episodeCandidate.findMany({ where: { episodeId: ep.id }, orderBy: { rank: 'asc' } });
+    expect(candidates.filter((c) => c.status === 'REJECTED').map((c) => c.candidateKey)).toEqual(['K3', 'K7']);
+    const ledger = await db.commissioningDecision.findMany({ orderBy: { decisionKey: 'asc' } });
+    expect(ledger.map((l) => l.decisionKey)).toEqual([DECISION_KEYS.strike(ep.id, 'K3'), DECISION_KEYS.strike(ep.id, 'K7')]);
+    const k7 = candidates.find((c) => c.candidateKey === 'K7')!;
+    expect(ledger[1]).toMatchObject({ channelId: channel.channelId, episodeId: ep.id, candidateId: k7.id, storyKey: 'story-7', stage: 'PITCH', outcome: 'REJECTED', resolvable: true, retired: false, guideVersion: 1, decidedBy: 'owner', reason: 'Struck at Gate 1 by owner: K7 is too gruesome for this channel (test).' });
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } });
+    expect(event.message).toBe('Gate 1: owner approved the theme "Experiments that went horribly wrong", striking K7, K3: K7 is too gruesome for this channel (test).');
+    expect(decided).toEqual([ep.id]);
+
+    // A second decision is a 409, whatever it says.
+    await expect(s.decide(ep.id, { decision: 'DENY', reason: 'Changed my mind about it (test).' }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: expect.stringContaining('already decided') });
+    await expect(s.decide(ep.id, { decision: 'APPROVE' }, 'owner')).rejects.toMatchObject({ httpStatus: 409 });
+    expect(await db.commissioningDecision.count()).toBe(2);
+    await expect(s.decide('0190a0a0-0000-7000-8000-000000000000', { decision: 'APPROVE' }, 'owner')).rejects.toMatchObject({ httpStatus: 404 });
+  });
+
+  it('retires the struck stories when asked; an escalation hold that is not the pitch’s stays', async () => {
+    await sayWhat();
+    const s = service();
+    const ep = await s.pitch('say-what', 'owner');
+    await pitched(ep.id, { hold: 'COST_OVERRUN: the owner raises the cap (test)' });
+    await s.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], strikeRetire: true }, 'owner');
+    expect(await db.commissioningDecision.findFirstOrThrow({ where: { decisionKey: DECISION_KEYS.strike(ep.id, 'K2') } })).toMatchObject({ resolvable: false, retired: true, reason: 'Struck at Gate 1 by owner and retired' });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'COMMISSIONING', holdReason: 'COST_OVERRUN: the owner raises the cap (test)' });
+  });
+
+  it('denies the theme with a reason (the next pitch’s lesson) and archives the frame; a denial strikes nothing', async () => {
+    const channel = await sayWhat();
+    const decided: string[] = [];
+    const s = service({ decided });
+    const ep = await s.pitch('say-what', 'owner');
+    await pitched(ep.id);
+    await expect(s.decide(ep.id, { decision: 'DENY' }, 'owner')).rejects.toThrow(/a denial needs a reason/);
+    await expect(s.decide(ep.id, { decision: 'DENY', reason: 'Too close to last month (test).', strike: ['K1'] }, 'owner')).rejects.toThrow(/a denial ends the pitch/);
+    const d = await s.decide(ep.id, { decision: 'DENY', reason: 'Too close to last month (test).' }, 'owner');
+    expect(d).toMatchObject({ status: 'DENIED', struck: [], reason: 'Too close to last month (test).' });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'DENIED', themeReason: 'Too close to last month (test).', themeDecidedBy: 'owner' });
+    expect((await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } })).archivedAt).toBeInstanceOf(Date);
+    expect(await db.commissioningDecision.count()).toBe(0);
+    expect(await db.episodeCandidate.count({ where: { status: 'REJECTED' } })).toBe(0);
+    expect(decided).toEqual([ep.id]);
+    // A denied episode is not open: the channel is pitched again.
+    expect(await s.ensurePitched(channel.channelId)).toMatchObject({ outcome: 'PITCHED' });
+  });
+});
