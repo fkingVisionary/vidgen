@@ -88,8 +88,11 @@ export type RiskFlag = (typeof RISK_FLAGS)[number];
 export const RISK_SEVERITIES = ['LOW', 'HIGH'] as const;
 export type RiskSeverity = (typeof RISK_SEVERITIES)[number];
 
-/** What the autopilot did. */
-export const AUTOPILOT_ACTIONS = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'STARTED', 'REGENERATED', 'ADVISED'] as const;
+/**
+ * What the autopilot did. REJECTED: it archived a story the COMMISSION gate did not commission (in reserve, or
+ * rejected: the judgement's commission record says which); never written for a single film.
+ */
+export const AUTOPILOT_ACTIONS = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'STARTED', 'REGENERATED', 'ADVISED', 'REJECTED'] as const;
 export type AutopilotAction = (typeof AUTOPILOT_ACTIONS)[number];
 
 // ── Rubrics ──────────────────────────────────────────────────────────────────

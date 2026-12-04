@@ -1,16 +1,26 @@
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import {
+  EpisodeSettings,
   JUDGE_GATE_LABELS,
   STAGE_LABELS,
   STATUS_DEFINITIONS,
   TransitionError,
+  microsToUsd,
   packSelectionLimits,
+  productionMinutes,
   selectionProblem,
+  usdToMicros,
   type ApprovalGate,
   type AutonomyLevel,
   type AutopilotAction,
   type AutopilotStateView,
+  type ChannelFormat,
+  type EpisodeCandidateStatus,
+  type EpisodeStatus,
   type JudgeFix,
   type JudgeGate,
+  type ProjectKind,
   type ProjectStatus,
 } from '@docengine/core';
 import type { AnimationService } from '@docengine/animation';
@@ -20,8 +30,10 @@ import type { StoryboardService } from '@docengine/storyboard';
 import { familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
-import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
-import { JudgeUnavailableError, type Judge } from './judge.ts';
+import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
+import { shownMean, type CommissionRecord } from './commissioning.ts';
+import { JudgeUnavailableError, commissionRecordFor, type Judge } from './judge.ts';
+import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
 import type { GateFacts } from './verdict.ts';
 
 /**
@@ -55,6 +67,25 @@ import type { GateFacts } from './verdict.ts';
  * are recorded and shown (every finished render's included), nothing is
  * approved, sent back or started. Every
  * action is one log line and one AUTOPILOT_ACTION event.
+ *
+ * One advancer per project (docs/design/ANTHOLOGY_EPISODES.md §1.8): advance() claims the project's lease
+ * (projects.autopilot_lease_owner / _until, 600 s, renewed before each step, released when it is done), so two
+ * processes never make the same Judge call, record two approvals or write two escalations. A process that cannot
+ * claim it returns at once; the holder looks again after every look that did something, so what the other process
+ * was nudged about is seen before the lease is released.
+ *
+ * The members of an anthology episode (§1.5, §1.6, §6.4) follow the same phases with their own rules, each guarded by
+ * the project's kind (a single film's behaviour is unchanged):
+ * - a story (EPISODE_STORY): its research is decided at the COMMISSION gate, by the Judge (PASS: the research
+ *   approval; MORE_RESEARCH: one further round with the decision's brief; REJECT: the project is archived). It holds —
+ *   a planned wait, nothing escalated — at SCRIPT_APPROVED until its episode narrates (and while it is a standby), at
+ *   VOICE_COMPLETE until the episode's measured runtime is checked, and before its render while another story of the
+ *   episode renders. An approved architecture or script under the format's floor starts nothing: the Director
+ *   replaces the story. A render the Judge passes is the story's segment: no packaging, no Gate 2;
+ * - the frame (EPISODE_FRAME): script, narration, then the Director takes over at VOICE_COMPLETE;
+ * - both: names are decided by the pronunciation pass before the narration (§6.6), the budget is the episode's cap
+ *   for the project plus the Director's grants (§11.2), and an archived project is left alone.
+ * What the holds read is the episode's and the candidate's rows as they are now, never anything remembered.
  */
 
 export const JUDGE_ACTOR = 'judge';
@@ -78,11 +109,23 @@ export interface AutopilotDeps {
   animation: AnimationService;
   /** Packages a render the Judge passed (titles, description, thumbnail) before the person sees it. */
   packager?: { package(projectId: string): Promise<unknown> };
+  /**
+   * The pronunciation pass (§6.6), run before an episode member's narration when names block it. Not wired: a member's
+   * blocked narration escalates per project, as a single film's does.
+   */
+  pronunciations?: { resolve(projectId: string, opts?: PronunciationPassOptions): Promise<PronunciationPassResult> };
+  /**
+   * Tells the episode's Director to look at its episode now (the same shape as EpisodeService's onDecided): after a
+   * COMMISSION decision, a story whose research failed or whose runtime is under the floor, a story segment that is
+   * ready, the frame narrated. Never awaited: the Director's advance may itself nudge this autopilot. Not wired: the
+   * Director's sweep sees the same rows a minute later.
+   */
+  nudgeEpisode?: (episodeId: string) => void | Promise<void>;
   config: AutopilotConfig;
   logger?: Logger;
 }
 
-/** The gate each status is decided at (the research dossier is Gate 1: a person's at L1). */
+/** The gate each status of a single film is decided at (the research dossier is Gate 1: a person's at L1). */
 export const GATE_OF_STATUS: Readonly<Partial<Record<ProjectStatus, JudgeGate>>> = {
   RESEARCH_REVIEW: 'RESEARCH',
   STORY_SELECTION: 'STORY_SELECTION',
@@ -90,6 +133,34 @@ export const GATE_OF_STATUS: Readonly<Partial<Record<ProjectStatus, JudgeGate>>>
   SCRIPT_REVIEW: 'SCRIPT',
   VOICE_REVIEW: 'VOICE',
   STORYBOARD_REVIEW: 'STORYBOARD',
+};
+
+/**
+ * The gate a project's status is decided at: a single film's table (GATE_OF_STATUS), except that the research of an
+ * episode's story is decided at COMMISSION (the owner approved the episode's theme at Gate 1; the Judge commissions
+ * each story, §3.2).
+ */
+export function gateOf(status: ProjectStatus, kind: ProjectKind): JudgeGate | undefined {
+  if (kind === 'EPISODE_STORY' && status === 'RESEARCH_REVIEW') return 'COMMISSION';
+  return GATE_OF_STATUS[status];
+}
+
+/**
+ * The approval a gate's PASS records (ProjectService.recordApproval): a commission's is the story's research
+ * approval, every stage gate's is its own. Null: no approval is the autopilot's to record there (the selection starts
+ * the architecture instead; a finished render is Gate 2, a person's; the episode's own gates are its Director's).
+ */
+export const APPROVAL_GATE_OF: Readonly<Record<JudgeGate, ApprovalGate | null>> = {
+  RESEARCH: 'RESEARCH',
+  STORY_SELECTION: null,
+  STORY: 'STORY',
+  SCRIPT: 'SCRIPT',
+  VOICE: 'VOICE',
+  STORYBOARD: 'STORYBOARD',
+  ANIMATION: null,
+  COMMISSION: 'RESEARCH',
+  EPISODE: null,
+  EPISODE_FINAL: null,
 };
 
 /** Gates a person decides at L1. */
@@ -105,10 +176,109 @@ export const effectiveLevel = (level: AutonomyLevel): 'L0' | 'L1' => (level === 
  */
 const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEARCH', STORY_SELECTION: 'STORY', STORY: 'STORY', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'STORYBOARD', ANIMATION: 'STORYBOARD', COMMISSION: 'RESEARCH', EPISODE: 'SCRIPT', EPISODE_FINAL: 'FINAL_VIDEO' };
 
-/** The step a send-back pays for (none yet for the episode's gates: the autopilot has no revision path for them). */
-const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER', COMMISSION: null, EPISODE: null, EPISODE_FINAL: null };
+/**
+ * The step a send-back pays for: a stage's own job, or at COMMISSION the story's further research round (priced with
+ * researchEstimateUsd, not a job step's estimate). None for a film's research (a person's gate) and the episode's own
+ * gates (the Director's).
+ */
+const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | 'RESEARCH' | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER', COMMISSION: 'RESEARCH', EPISODE: null, EPISODE_FINAL: null };
 
-const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED'];
+const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'REJECTED'];
+
+/** How long a project's lease is held without being renewed (seconds): a crashed holder's lease frees itself. */
+export const AUTOPILOT_LEASE_SECONDS = 600;
+/** The most looks one advance takes before it releases the lease (each look is up to 8 steps). */
+const MAX_LOOKS = 4;
+
+/** The frame project's own cap (USD): its script, narration, render and the episode's packaging (§11.2). */
+const FRAME_RESERVE_USD = 6;
+/** The ProjectEvent type of a budget grant, written by the Director on the episode's frame project (§9.5, §11.2). */
+const EPISODE_BUDGET_GRANTED = 'EPISODE_BUDGET_GRANTED';
+
+/** What voice.plan answers when names block a whole narration (the pronunciation list is not decided). */
+const NAMES_BLOCK = /^Decide the pronunciation list\b/;
+
+/** An episode that makes nothing more: its member projects start nothing. */
+const EPISODE_OVER: readonly EpisodeStatus[] = ['DENIED', 'REJECTED', 'CANCELLED'];
+/** Before the running order passed: an approved story script waits (it is narrated once the episode narrates). */
+const BEFORE_NARRATING: readonly EpisodeStatus[] = ['PITCHING', 'PITCHED', 'COMMISSIONING', 'SCRIPTING', 'ORDERING'];
+/** Before the measured runtime is checked: a narrated story waits (no storyboard or render money until then). */
+const BEFORE_PRODUCING: readonly EpisodeStatus[] = [...BEFORE_NARRATING, 'NARRATING'];
+/** A candidate that is not in the episode any more (the Director archives its project). */
+const CANDIDATE_OUT: readonly EpisodeCandidateStatus[] = ['RESERVE', 'REJECTED', 'DROPPED', 'UNUSED'];
+
+/** What the holds read of a member project, its episode and (a story's) candidate. */
+export interface MemberState {
+  kind: ProjectKind;
+  status: ProjectStatus;
+  /** The project's episode row as it is now (null: the project has none, or it is gone). */
+  episode: { status: EpisodeStatus } | null;
+  /** A story's candidate row (null: none). */
+  candidate: { status: EpisodeCandidateStatus } | null;
+}
+
+/**
+ * Why a member project of an episode starts nothing now, as a clause ("…, so nothing starts"), or null. A planned
+ * wait, never an escalation (§6.4): a story's approved script waits until its episode narrates, and while the story is
+ * a standby; a narrated story waits until the episode's measured runtime is checked; a member of an episode that is
+ * over, or a story whose candidate is not in the episode any more, starts nothing. A single film never holds.
+ */
+export function memberHold(m: MemberState): string | null {
+  if (m.kind === 'FILM') return null;
+  if (!m.episode) return 'its episode cannot be found';
+  if (EPISODE_OVER.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}`;
+  if (m.kind !== 'EPISODE_STORY') return null;
+  if (m.candidate && CANDIDATE_OUT.includes(m.candidate.status)) return `its candidate is ${m.candidate.status === 'RESERVE' ? 'in reserve' : m.candidate.status.toLowerCase()}, not in the episode`;
+  if (m.status === 'SCRIPT_APPROVED') {
+    if (BEFORE_NARRATING.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}: stories are narrated once the running order has passed`;
+    if (m.candidate?.status === 'STANDBY') return 'the story is a standby: it is narrated only if the episode needs it';
+  }
+  if (m.status === 'VOICE_COMPLETE' && BEFORE_PRODUCING.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}: the storyboard waits for the measured runtime`;
+  return null;
+}
+
+/** The shortest a story of the format may be estimated at (seconds): 90% of its shortest length (§3.6: 216 s for 4 minutes). */
+export function runtimeFloorSec(format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): number {
+  return productionMinutes(format as ChannelFormat).min * 60 * 0.9;
+}
+
+/**
+ * Whether a story's approved architecture or script is estimated under the format's floor (§3.6): the runtime would
+ * need padding, so the next paid step is not started and the Director replaces the story. Pure. False for anything
+ * but an episode's story, and for an artifact with no estimate (what is not known is not a rejection).
+ */
+export function belowFloor(project: { kind: ProjectKind }, artifact: { estimatedDurationSec: number | null }, format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): boolean {
+  if (project.kind !== 'EPISODE_STORY' || artifact.estimatedDurationSec === null) return false;
+  return artifact.estimatedDurationSec < runtimeFloorSec(format);
+}
+
+/** A member project's own cap (USD) before grants: a story's is its episode's snapshotted cap per story, the frame's its reserve. */
+export function memberCapUsd(kind: ProjectKind, episode: { storyCapUsd: number }): number {
+  return kind === 'EPISODE_FRAME' ? FRAME_RESERVE_USD : episode.storyCapUsd;
+}
+
+/**
+ * The Director's grants to one member project (USD): the EPISODE_BUDGET_GRANTED events on the episode's frame project
+ * that name it ({projectId, usd, reason}, §11.2). A grant whose amount cannot be read adds nothing (the cap stays
+ * lower, never higher).
+ */
+export async function grantedUsd(db: Database, frameProjectId: string, projectId: string): Promise<number> {
+  const events = await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_BUDGET_GRANTED, data: { path: ['projectId'], equals: projectId } }, select: { data: true } });
+  let micros = 0;
+  for (const e of events) {
+    const v = (e.data as { usd?: unknown } | null)?.usd;
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) micros += usdToMicros(v);
+  }
+  return microsToUsd(micros);
+}
+
+/** A commission's score as its activity line shows it: two decimals, never read as a bar it is under (a rejected 7.45 is not "7.5"). */
+function commissionScore(j: Pick<Judgement, 'score'>, record: CommissionRecord | null, artifact: GateArtifact): string | null {
+  const profile = artifact.facts.commission?.profile;
+  const mean = record?.mean ?? j.score;
+  if (mean === null) return null;
+  return shownMean(mean, profile ? [profile.strongAt, profile.reviewAt] : []);
+}
 
 /** The trigger a finished render's job settles with. */
 const RENDER_FINISHED = 'ANIMATION_RENDER succeeded';
@@ -173,11 +343,28 @@ export function beatsOf(fixes: readonly JudgeFix[], beatOfShot: Readonly<Record<
 
 class BudgetRefused extends Error {}
 
+/** The project's episode, as the holds and the budget read it. */
+interface EpisodeCtx {
+  id: string;
+  status: EpisodeStatus;
+  storyCapUsd: number;
+  frameProjectId: string;
+  /** The snapshot taken when the episode was pitched (EpisodeSettings), as stored. */
+  settings: unknown;
+}
+
 interface Ctx {
   project: Project;
   channel: Channel | null;
   level: AutonomyLevel;
+  /** The project's episode row (a story's, the frame's own); null for a single film. */
+  episode: EpisodeCtx | null;
+  /** A story's candidate row. */
+  candidate: { id: string; status: EpisodeCandidateStatus } | null;
 }
+
+/** A paid step the budget is checked for: a job's, the Judge's, packaging, a fact check, or the pronunciation pass's call. */
+type BudgetStep = PaidStep | 'PRONOUNCE';
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
@@ -190,6 +377,12 @@ export class Autopilot {
   private readonly logger: Logger;
   private readonly running = new Map<string, Promise<void>>();
   private readonly again = new Set<string>();
+  /** Who holds a lease this autopilot claims: this process and this instance. */
+  private readonly owner = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+  /** What each project's current advance has done so far (actions recorded, calls made): a look that adds nothing is the last. */
+  private readonly work = new Map<string, number>();
+  /** The artifact the Judge could not judge during a project's current advance: not asked about again before the lease is released. */
+  private readonly unanswered = new Map<string, string>();
 
   constructor(private readonly deps: AutopilotDeps) {
     this.logger = (deps.logger ?? silentLogger).child({ component: 'autopilot' });
@@ -202,6 +395,10 @@ export class Autopilot {
   /**
    * Look at the project and act (never throws). One run per project at a
    * time: a nudge while it runs makes it look once more when it is done.
+   * Across processes the project's lease is the guard (§1.8): a process that
+   * cannot claim it returns at once, and the holder looks again after every
+   * look that did something (at most MAX_LOOKS), so what another process was
+   * nudged about meanwhile is seen before the lease is released.
    */
   advance(projectId: string, trigger = 'nudge'): Promise<void> {
     const current = this.running.get(projectId);
@@ -213,16 +410,68 @@ export class Autopilot {
       try {
         do {
           this.again.delete(projectId);
-          await this.run(projectId, trigger);
+          // Another process is advancing the project: it looks again before it lets go.
+          if (!(await this.claim(projectId))) return;
+          try {
+            await this.looks(projectId, trigger);
+          } finally {
+            await this.release(projectId).catch((err: unknown) => this.logger.error({ projectId, err: err instanceof Error ? err.message : String(err) }, 'the autopilot lease could not be released: it expires on its own'));
+          }
         } while (this.again.has(projectId));
       } catch (err) {
         this.logger.error({ projectId, trigger, err: err instanceof Error ? err.message : String(err) }, 'autopilot failed');
       } finally {
+        this.work.delete(projectId);
+        this.unanswered.delete(projectId);
         this.running.delete(projectId);
       }
     })();
     this.running.set(projectId, run);
     return run;
+  }
+
+  /**
+   * The looks of one lease: again after a nudge in this process (as before the lease), and again after a look that
+   * did something (it may have taken minutes, and a process that could not claim the lease meanwhile returned at
+   * once), until a look does nothing; at most MAX_LOOKS on work alone.
+   */
+  private async looks(projectId: string, trigger: string): Promise<void> {
+    for (let looks = 1; ; looks++) {
+      this.again.delete(projectId);
+      const before = this.work.get(projectId) ?? 0;
+      await this.run(projectId, trigger);
+      if (this.again.has(projectId)) continue;
+      if ((this.work.get(projectId) ?? 0) === before) return;
+      if (looks >= MAX_LOOKS) {
+        this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still finding work on the project: it lets go of it until the next nudge');
+        return;
+      }
+    }
+  }
+
+  /** Claims the project's lease for this autopilot (false: another holds it, or the project does not exist). */
+  private async claim(projectId: string): Promise<boolean> {
+    const rows = await this.deps.db.$queryRaw<{ id: string }[]>`
+      UPDATE projects SET autopilot_lease_owner = ${this.owner}, autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
+       WHERE id = ${projectId}::uuid AND (autopilot_lease_until IS NULL OR autopilot_lease_until < now()) RETURNING id::text AS id`;
+    return rows.length > 0;
+  }
+
+  /** Renews the lease before a step (false: it expired and another took it, so this one stops). */
+  private async renew(projectId: string): Promise<boolean> {
+    const rows = await this.deps.db.$queryRaw<{ id: string }[]>`
+      UPDATE projects SET autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
+       WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner} RETURNING id::text AS id`;
+    return rows.length > 0;
+  }
+
+  private async release(projectId: string): Promise<void> {
+    await this.deps.db.$executeRaw`UPDATE projects SET autopilot_lease_owner = NULL, autopilot_lease_until = NULL WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner}`;
+  }
+
+  /** Counts something done in the project's current advance (an action recorded, a call made). */
+  private worked(projectId: string): void {
+    this.work.set(projectId, (this.work.get(projectId) ?? 0) + 1);
   }
 
   /** Resolves once no project is being advanced (tests, shutdown). */
@@ -233,8 +482,14 @@ export class Autopilot {
   private async run(projectId: string, trigger: string): Promise<void> {
     // Each step that moves the project without queueing a job (an approval) is followed by the next one.
     for (let i = 0; i < 8; i++) {
+      if (!(await this.renew(projectId))) {
+        this.logger.warn({ projectId, trigger }, 'the autopilot lost its lease on the project: another advancer has it');
+        return;
+      }
       const ctx = await this.context(projectId);
       if (!ctx) return;
+      // An archived project (a story that is not in its episode any more) is left alone.
+      if (ctx.project.archivedAt) return;
       // Every finished render is judged, whatever the level: at L0, and at L1 with the kill switch off, as advice the
       // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts).
       const l0 = effectiveLevel(ctx.level) === 'L0';
@@ -245,10 +500,63 @@ export class Autopilot {
   }
 
   private async context(projectId: string): Promise<Ctx | null> {
-    const project = await this.deps.db.project.findUnique({ where: { id: projectId }, include: { channel: true } });
+    const project = await this.deps.db.project.findUnique({
+      where: { id: projectId },
+      include: { channel: true, episode: { select: { id: true, status: true, storyCapUsd: true, frameProjectId: true, settings: true } }, episodeCandidate: { select: { id: true, status: true } } },
+    });
     if (!project) return null;
-    const { channel, ...rest } = project;
-    return { project: rest, channel, level: channel?.autonomyLevel ?? 'L0' };
+    const { channel, episode, episodeCandidate, ...rest } = project;
+    return {
+      project: rest,
+      channel,
+      level: channel?.autonomyLevel ?? 'L0',
+      episode: episode ? { id: episode.id, status: episode.status, storyCapUsd: Number(episode.storyCapUsd), frameProjectId: episode.frameProjectId, settings: episode.settings } : null,
+      candidate: episodeCandidate,
+    };
+  }
+
+  /** Tells the episode's Director to look now (never awaited, never thrown from: the Director may nudge this autopilot back). */
+  private nudge(ctx: Ctx, why: string): void {
+    const episodeId = ctx.project.episodeId;
+    if (!episodeId || !this.deps.nudgeEpisode) return;
+    const failed = (err: unknown) => this.logger.warn({ projectId: ctx.project.id, episodeId, why, err: err instanceof Error ? err.message : String(err) }, "the episode's Director could not be nudged");
+    try {
+      const r = this.deps.nudgeEpisode(episodeId);
+      if (r) void r.catch(failed);
+    } catch (err) {
+      failed(err);
+    }
+    this.logger.debug({ projectId: ctx.project.id, episodeId, why }, "nudged the episode's Director");
+  }
+
+  /** The episode's format, from its settings snapshot (null: the snapshot cannot be read). */
+  private formatOf(ctx: Ctx): ChannelFormat | null {
+    const settings = EpisodeSettings.safeParse(ctx.episode?.settings);
+    return settings.success ? settings.data.format : null;
+  }
+
+  /**
+   * Whether a story's approved architecture (`stage` STORY) or script (SCRIPT) is under the format's floor (§3.6): the
+   * Director is nudged (it records the rejection, archives the project and replaces the story) and nothing starts. A
+   * settings snapshot that cannot be read is escalated once: the floor is never guessed.
+   */
+  private async underFloor(ctx: Ctx, stage: 'STORY' | 'SCRIPT'): Promise<boolean> {
+    const { db } = this.deps;
+    const { project } = ctx;
+    const format = this.formatOf(ctx);
+    if (!format) {
+      await this.escalate(ctx, null, "The episode's settings cannot be read, so the story's runtime floor is unknown: nothing paid starts on it until they are fixed", `settings:${project.status}:${project.phaseSeq}`);
+      return true;
+    }
+    const where = { projectId: project.id, status: 'APPROVED' as const };
+    const artifact =
+      stage === 'STORY'
+        ? await db.storyArchitecture.findFirst({ where, orderBy: { version: 'desc' }, select: { version: true, estimatedDurationSec: true } })
+        : await db.script.findFirst({ where, orderBy: { version: 'desc' }, select: { version: true, estimatedDurationSec: true } });
+    if (!artifact || !belowFloor(project, artifact, format)) return false;
+    this.logger.info({ projectId: project.id, stage, version: artifact.version, estimatedSec: artifact.estimatedDurationSec, floorSec: runtimeFloorSec(format) }, "the story is estimated under the format's floor: nothing starts, its episode's Director decides");
+    this.nudge(ctx, `${stage} under the runtime floor`);
+    return true;
   }
 
   /** One step; true when the project moved and nothing was queued (look again). */
@@ -258,11 +566,17 @@ export class Autopilot {
     const active = await db.job.findFirst({ where: { projectId: project.id, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } });
     if (active) return false;
     if (project.status === 'FAILED') {
+      // A story whose research failed is its episode's Director's: a research quality failure rejects the story and
+      // a replacement is commissioned; the Director escalates any other failure once (§3.2).
+      if (project.kind === 'EPISODE_STORY' && project.failedFromStatus === 'RESEARCHING') {
+        this.nudge(ctx, 'research failed');
+        return false;
+      }
       const job = await db.job.findFirst({ where: { projectId: project.id, status: 'FAILED' }, orderBy: { completedAt: 'desc' }, select: { id: true, type: true, error: true } });
       await this.escalate(ctx, null, `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
       return false;
     }
-    const gate = GATE_OF_STATUS[project.status];
+    const gate = gateOf(project.status, project.kind);
     // The research dossier is the person's gate unless they already approved the idea it came from (Gate 1 is
     // then the idea, and the Judge decides the research like every gate after it).
     if (gate && HUMAN_GATES.includes(gate) && !(gate === 'RESEARCH' && (await this.fromApprovedIdea(project.id)))) return false;
@@ -272,23 +586,40 @@ export class Autopilot {
       if (project.status === 'STORYBOARD_APPROVED' && !trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
       return false;
     }
+    // A member of an episode waits where its episode is not ready for it: a planned wait, nothing escalated.
+    const story = project.kind === 'EPISODE_STORY';
+    const frame = project.kind === 'EPISODE_FRAME';
+    const hold = memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
+    if (hold) {
+      this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
+      return false;
+    }
     try {
       switch (project.status) {
         case 'RESEARCH_COMPLETE':
+          if (frame) return false;
           return await this.start(ctx, 'STORY_MINING', await stepEstimateUsd(db, project.id, 'STORY_MINING'), async () => {
             await this.deps.projects.enqueueJob(project.id, { type: 'STORY_MINING', input: {} }, AUTOPILOT_ACTOR);
             return 'Autopilot started story mining on the approved research dossier';
           });
         case 'STORY_APPROVED':
+          if (frame || (story && (await this.underFloor(ctx, 'STORY')))) return false;
           return await this.start(ctx, 'SCRIPT', await stepEstimateUsd(db, project.id, 'SCRIPT'), async () => {
             await this.deps.projects.generateScript(project.id, {}, AUTOPILOT_ACTOR);
             return 'Autopilot started the script from the approved story architecture';
           });
         case 'SCRIPT_APPROVED':
+          if (story && (await this.underFloor(ctx, 'SCRIPT'))) return false;
           return await this.startNarration(ctx);
         case 'VOICE_COMPLETE':
+          // The frame stops here: its Director renders the connective segments and assembles the episode (§1.6).
+          if (frame) {
+            this.nudge(ctx, 'frame narrated');
+            return false;
+          }
           return await this.startStoryboard(ctx);
         case 'STORYBOARD_APPROVED':
+          if (frame) return false;
           return await this.startRender(ctx);
         default:
           return false;
@@ -314,11 +645,14 @@ export class Autopilot {
       await this.escalate(ctx, gate, `Nothing is under review at the gate for ${JUDGE_GATE_LABELS[gate]} (${project.status}): it is yours to look at`, `none:${gate}:${project.phaseSeq}`);
       return false;
     }
-    const existing = await db.judgement.findFirst({ where: { projectId: project.id, gate, artifactId: artifact.id }, orderBy: { createdAt: 'desc' } });
+    // A commission that only advised (the kill switch was off, or a person asked) is never acted on: its record is
+    // marked advisory and the Director derives nothing from it, so with the autopilot on the story is judged again.
+    const decisive = gate === 'COMMISSION' && this.enabled ? { advisory: false } : {};
+    const existing = await db.judgement.findFirst({ where: { projectId: project.id, gate, artifactId: artifact.id, ...decisive }, orderBy: { createdAt: 'desc' } });
     if (existing) {
       const acted = await this.actionOn(project.id, existing.id);
       if (acted) {
-        if (acted !== 'ESCALATED') await this.escalate(ctx, gate, `${artifact.label} was ${acted === 'APPROVED' ? 'approved by the Judge' : 'sent back'} and is still under review: nothing new came of it, so it is yours now`, `stuck:${existing.id}`);
+        if (acted !== 'ESCALATED') await this.escalate(ctx, gate, `${artifact.label} was ${acted === 'APPROVED' ? 'approved by the Judge' : acted === 'REJECTED' ? 'not commissioned by the Judge' : 'sent back'} and is still under review: nothing new came of it, so it is yours now`, `stuck:${existing.id}`);
         return false;
       }
       if (!this.enabled) return false;
@@ -326,12 +660,16 @@ export class Autopilot {
     let j: Judgement;
     if (existing) j = existing;
     else {
+      // The Judge could not answer about it a moment ago (this advance): it is not asked again before the next nudge.
+      if (this.unanswered.get(project.id) === artifact.id) return false;
       try {
+        this.worked(project.id);
         const r = await judge.judge(project.id, gate, { level: ctx.level, advisory: !this.enabled, capUsd: this.deps.config.capUsd, artifact });
         if (!r) return false;
         j = r.judgement;
       } catch (err) {
         if (!(err instanceof JudgeUnavailableError)) throw err;
+        this.unanswered.set(project.id, artifact.id);
         await this.escalate(ctx, gate, `${err.message}. Ask again from the Judge panel, or decide it yourself`, `unavailable:${artifact.id}`);
         return false;
       }
@@ -344,16 +682,54 @@ export class Autopilot {
   }
 
   private async act(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement): Promise<boolean> {
+    if (gate === 'COMMISSION') return this.actOnCommission(ctx, artifact, j);
+    return this.actOn(ctx, gate, artifact, j, j.verdict, null);
+  }
+
+  /**
+   * A commission is acted on by its record's outcome (what code decided, §3.2), never by the band (the band ignores
+   * hard failures) and never by the model: ACCEPTED approves the research, MORE_RESEARCH is the one further round,
+   * RESERVE and REJECTED archive the project, and a commission with no decision (a pre-check, a record that cannot
+   * be read, an advisory one) is the person's. The Director derives the candidate and the ledger from the same record.
+   */
+  private async actOnCommission(ctx: Ctx, artifact: GateArtifact, j: Judgement): Promise<boolean> {
+    const { project } = ctx;
+    const record = await commissionRecordFor(this.deps.db, j.id);
+    const outcome = record && !record.advisory ? record.outcome : null;
+    try {
+      if (outcome === null) {
+        const why = j.verdict === 'ESCALATE' ? short(j.summary, 600) : `its decision cannot be read (the judgement says ${j.verdict}): ${short(j.summary, 500)}`;
+        await this.record(ctx, 'ESCALATED', 'COMMISSION', j.id, `Judge escalated ${artifact.label} to you: ${why}`);
+        return false;
+      }
+      if (outcome === 'RESERVE' || outcome === 'REJECTED') {
+        // Archived once (the Director sets it too when it derives the candidate, §1.9); the status is left as it is.
+        await this.deps.db.project.updateMany({ where: { id: project.id, archivedAt: null }, data: { archivedAt: new Date() } });
+        const shown = commissionScore(j, record, artifact);
+        await this.record(ctx, 'REJECTED', 'COMMISSION', j.id, `Judge did not commission ${artifact.label}${shown ? ` (${shown}/10)` : ''}: ${outcome === 'RESERVE' ? 'kept in reserve' : 'rejected'} — ${short(record?.reason || j.summary, 600)}. The project is archived.`, { outcome });
+        return false;
+      }
+      return await this.actOn(ctx, 'COMMISSION', artifact, j, outcome === 'ACCEPTED' ? 'PASS' : 'SEND_BACK', record);
+    } finally {
+      // The Director derives the candidate from the judgement: it looks now, not at its next sweep.
+      this.nudge(ctx, 'commission decided');
+    }
+  }
+
+  /** Acts on a verdict (a commission's: its record's outcome as one). */
+  private async actOn(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, verdict: Judgement['verdict'], commission: CommissionRecord | null): Promise<boolean> {
     const { project } = ctx;
     const fixes = (j.fixes ?? []) as unknown as JudgeFix[];
-    if (j.verdict === 'ESCALATE') {
+    // A commission's score is shown with two decimals (a 7.45 under a bar of 7.5 never reads as 7.5); a stage gate's with one, as always.
+    const score = gate === 'COMMISSION' ? commissionScore(j, commission, artifact) : j.score !== null ? j.score.toFixed(1) : null;
+    if (verdict === 'ESCALATE' || verdict === 'REJECT') {
       await this.record(ctx, 'ESCALATED', gate, j.id, `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
       return false;
     }
-    if (j.verdict === 'PASS') {
+    if (verdict === 'PASS') {
       try {
-        const moved = await this.pass(ctx, gate, artifact, j);
-        await this.record(ctx, 'APPROVED', gate, j.id, `Judge approved ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}: ${short(j.summary, 600)}`);
+        const moved = await this.pass(ctx, gate, artifact, j, score);
+        await this.record(ctx, 'APPROVED', gate, j.id, `Judge approved ${artifact.label}${score !== null ? ` (${score}/10)` : ''}: ${short(j.summary, 600)}`);
         return moved;
       } catch (err) {
         if (err instanceof BudgetRefused) {
@@ -372,8 +748,8 @@ export class Autopilot {
       return false;
     }
     try {
-      const how = await this.sendBack(ctx, gate, artifact, j, fixes);
-      await this.record(ctx, 'SENT_BACK', gate, j.id, `Judge sent ${artifact.label} back (${used + 1} of ${limit})${how ? ` for ${how.what}` : ''}: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length, ...(how ? { revision: how.path } : {}) });
+      const how = await this.sendBack(ctx, gate, artifact, j, fixes, commission);
+      await this.record(ctx, 'SENT_BACK', gate, j.id, `Judge sent ${artifact.label} back (${used + 1} of ${limit})${how ? ` for ${how.what}` : ''}: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length, ...(how?.path ? { revision: how.path } : {}) });
       return false;
     } catch (err) {
       const message = err instanceof BudgetRefused ? err.message : err instanceof DomainError || err instanceof TransitionError ? `it could not be sent back: ${err.message}` : null;
@@ -384,7 +760,7 @@ export class Autopilot {
   }
 
   /** The gate's approval as the Judge (true), or the next phase started from the selection (false: a job is queued). */
-  private async pass(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement): Promise<boolean> {
+  private async pass(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, score: string | null): Promise<boolean> {
     const { projects, db } = this.deps;
     const { project } = ctx;
     if (gate === 'STORY_SELECTION') {
@@ -397,16 +773,19 @@ export class Autopilot {
       await projects.enqueueJob(project.id, { type: 'STORY_ARCHITECTURE', input: {} }, AUTOPILOT_ACTOR);
       return false;
     }
-    await projects.recordApproval(project.id, { gate: gate as ApprovalGate, decision: 'APPROVED', notes: `Judge (${j.rubricVersion}${j.score !== null ? `, ${j.score.toFixed(1)}/10` : ''}): ${j.summary}`.slice(0, 5000), artifactId: artifact.id }, JUDGE_ACTOR);
+    const approval = APPROVAL_GATE_OF[gate];
+    if (!approval) throw new DomainError(`${JUDGE_GATE_LABELS[gate]} is not approved by the autopilot`, 409, 'CONFLICT');
+    await projects.recordApproval(project.id, { gate: approval, decision: 'APPROVED', notes: `Judge (${j.rubricVersion}${score !== null ? `, ${score}/10` : ''}): ${j.summary}`.slice(0, 5000), artifactId: artifact.id }, JUDGE_ACTOR);
     return true;
   }
 
   /** The stage's own revision path, with the fixes as its brief (a script's: which path it took, and what was asked for). */
-  private async sendBack(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, fixes: readonly JudgeFix[]): Promise<{ path: ScriptRevisionPath; what: string } | null> {
+  private async sendBack(ctx: Ctx, gate: JudgeGate, artifact: GateArtifact, j: Judgement, fixes: readonly JudgeFix[], commission: CommissionRecord | null = null): Promise<{ path?: ScriptRevisionPath; what: string } | null> {
     const { projects, db, voice, storyboards } = this.deps;
     const { project } = ctx;
     const step = REVISION_STEP[gate];
     if (!step) throw new DomainError(`${JUDGE_GATE_LABELS[gate]} has no revision path for the autopilot`, 409, 'CONFLICT');
+    if (step === 'RESEARCH') return this.moreResearch(ctx, artifact, j, fixes, commission);
     const brief = briefOf(fixes, j.summary);
     const version = artifact.version ?? 1;
     switch (gate) {
@@ -451,6 +830,31 @@ export class Autopilot {
       default:
         throw new DomainError(`${JUDGE_GATE_LABELS[gate]} is a person's gate`, 409, 'CONFLICT');
     }
+  }
+
+  /**
+   * A commission's one further research round (§3.2), within the budget: the decision's brief (the record's, whole —
+   * not the fixes it was split into for the judgement) is appended to the project's editorial brief, which the
+   * research reads without changing what its read cache is keyed on; the research gate is rejected as the Judge,
+   * which takes the project back to RESEARCHING; RESEARCH is queued. Appending is idempotent, and a stop between the
+   * rejection and the job is covered by the Director, which ensures RESEARCH for a RESEARCHING story with no job.
+   */
+  private async moreResearch(ctx: Ctx, artifact: GateArtifact, j: Judgement, fixes: readonly JudgeFix[], commission: CommissionRecord | null): Promise<{ what: string }> {
+    const { projects, db } = this.deps;
+    const { project } = ctx;
+    await this.budget(ctx, 'RESEARCH', await researchEstimateUsd(db, project.id), 'a further research round');
+    const brief = (commission?.brief ?? '').trim() || fixes.map((f) => f.instruction).join(' ').trim() || j.summary;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${project.id}::uuid FOR UPDATE`;
+      const row = await tx.project.findUniqueOrThrow({ where: { id: project.id }, select: { metadata: true } });
+      const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? (row.metadata as Record<string, unknown>) : {};
+      const briefs = Array.isArray(metadata.editorialBrief) ? metadata.editorialBrief.filter((b): b is string => typeof b === 'string') : [];
+      if (briefs.includes(brief)) return;
+      await tx.project.update({ where: { id: project.id }, data: { metadata: { ...metadata, editorialBrief: [...briefs, brief] } as Prisma.InputJsonValue } });
+    });
+    await projects.recordApproval(project.id, { gate: 'RESEARCH', decision: 'REJECTED', notes: `Judge (${j.rubricVersion}): more research — ${brief}`.slice(0, 5000), artifactId: artifact.id }, JUDGE_ACTOR);
+    await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, AUTOPILOT_ACTOR);
+    return { what: 'a further research round' };
   }
 
   // ── Starting the next stage ───────────────────────────────────────────────

@@ -13,7 +13,7 @@ const VERDICT_TONE: Record<JudgeVerdict, string> = {
   REJECT: 'bg-slate-200 text-slate-800',
 };
 const VERDICT_WORDS: Record<JudgeVerdict, string> = { PASS: 'pass', SEND_BACK: 'send back', ESCALATE: 'escalate', REJECT: 'not commissioned' };
-const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SENT_BACK: 'sent back', ESCALATED: 'escalated', STARTED: 'started', REGENERATED: 'new takes', ADVISED: 'advised' };
+const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SENT_BACK: 'sent back', ESCALATED: 'escalated', STARTED: 'started', REGENERATED: 'new takes', ADVISED: 'advised', REJECTED: 'not commissioned' };
 
 /**
  * The project's Judge panel (#judge on the project page): the channel's
