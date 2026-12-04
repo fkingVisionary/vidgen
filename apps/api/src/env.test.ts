@@ -35,6 +35,25 @@ describe('parseEnv', () => {
   });
 });
 
+describe('the publishing client', () => {
+  it('reads YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET', () => {
+    const env = parseEnv({ ...base, YOUTUBE_CLIENT_ID: 'id-a', YOUTUBE_CLIENT_SECRET: 'secret-a' });
+    expect([env.YOUTUBE_CLIENT_ID, env.YOUTUBE_CLIENT_SECRET]).toEqual(['id-a', 'secret-a']);
+  });
+  it('takes YT_CLIENT_ID and YT_CLIENT_SECRET when neither YOUTUBE_ name is set (a client shared with another project)', () => {
+    const env = parseEnv({ ...base, YT_CLIENT_ID: ' id-b ', YT_CLIENT_SECRET: 'secret-b' });
+    expect([env.YOUTUBE_CLIENT_ID, env.YOUTUBE_CLIENT_SECRET]).toEqual(['id-b', 'secret-b']);
+  });
+  it('never mixes the two pairs: one YOUTUBE_ name set keeps the YT_ names out', () => {
+    const env = parseEnv({ ...base, YOUTUBE_CLIENT_ID: 'id-a', YT_CLIENT_ID: 'id-b', YT_CLIENT_SECRET: 'secret-b' });
+    expect([env.YOUTUBE_CLIENT_ID, env.YOUTUBE_CLIENT_SECRET]).toEqual(['id-a', undefined]);
+  });
+  it('leaves publishing off when neither pair is set', () => {
+    const env = parseEnv(base);
+    expect([env.YOUTUBE_CLIENT_ID, env.YOUTUBE_CLIENT_SECRET]).toEqual([undefined, undefined]);
+  });
+});
+
 describe('anthology episodes', () => {
   it('are off by default, and need no QA model while off', () => {
     const env = parseEnv(base);
