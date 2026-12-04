@@ -541,6 +541,7 @@ const KEY_PREFIXES: readonly (readonly [string, EscalationKind])[] = [
   ['render-cap:', 'budget'],
   ['config:', 'config'],
   ['settings:', 'config'],
+  ['grants:', 'config'],
   ['unavailable:', 'judge-unavailable'],
   ['stuck:', 'stuck'],
   ['failed:', 'job-failed'],
