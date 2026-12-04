@@ -402,6 +402,38 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 
 ---
 
+## SW-015: "History & Economics" was Say What?'s placeholder name; its channel is folded into Say What?
+
+- **Date:** 2026-12-04
+- **Decision:** The owner said that "History & Economics" was only the
+  placeholder name for Say What? at the very beginning. They chose to fold
+  the old channel into Say What?:
+  - pause it now;
+  - later, move anything worth keeping under Say What?;
+  - then retire the old channel.
+- **Done on 2026-12-04:** the `history-economics` channel was set from L1
+  to L0 on production, so it no longer generates ideas on its own. Its
+  history stays.
+- **What it holds** (production, 2026-12-04):
+  - One project: Tulip Mania, the test film of the October live runs, in
+    VOICE_REVIEW.
+  - Five pitched ideas, all of them Say What?-shaped stories: the Hunt
+    brothers' silver corner (1979), the Hanoi rat bounty (1902), the
+    Poyais bonds (1822), the Kipper- und Wipperzeit coin crisis (1620s) and
+    Diocletian's price edict (301). These become story candidates for Say
+    What?'s pilot.
+- **What it does not change:**
+  - The code keeps the `history-economics` profile, guide and anchors.
+    They are the single-film pipeline's original configuration, and the
+    look bench and many tests use them. "Single films and History &
+    Economics behave as before" in the work-package briefs protects that
+    pipeline, which Say What?'s stories run on, not a separate brand.
+  - The cap concern from the A4 review (raising the platform ceiling
+    raises the old channel's cap too) is moot: there is no separate brand
+    to protect.
+
+---
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
