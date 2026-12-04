@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lookBenchJudgeEstimate, type LookBenchResult } from '@docengine/animation';
 import { ALL_MOCK, ProviderError, createProviders, type AIProvider, type ProviderSet } from '@docengine/providers';
@@ -10,7 +11,7 @@ import { useTestDatabase } from '../../../../test/helpers.ts';
 import { buildApp } from '../app.ts';
 import { createContainer, type AppContainer } from '../container.ts';
 import { parseEnv } from '../env.ts';
-import { LOOK_BENCH_PREFIX, setLookBenchRunner, type LookBenchRunRequest } from './bench.ts';
+import { LOOK_BENCH_PREFIX, setLookBenchRunner, sweepStaleBenchDirs, type LookBenchRunRequest } from './bench.ts';
 
 /**
  * The look bench trigger with a scripted runner in place of the bench (no
@@ -21,6 +22,8 @@ import { LOOK_BENCH_PREFIX, setLookBenchRunner, type LookBenchRunRequest } from 
 
 const db = useTestDatabase();
 let open: { app: FastifyInstance; c: AppContainer }[] = [];
+/** Each app's own temp parent, so a test never sweeps the machine's temp dir. */
+let temps: string[] = [];
 const PASSWORD = 'a-long-enough-secret';
 const AUTH = { authorization: `Basic ${Buffer.from(`admin:${PASSWORD}`).toString('base64')}` };
 const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
@@ -100,11 +103,13 @@ function pricedAi(rates: [number, number] | null): AIProvider {
   } as AIProvider;
 }
 
-async function start(extraEnv: Record<string, string> = {}, opts: { abandonAfterMs?: number; providers?: ProviderSet } = {}) {
+async function start(extraEnv: Record<string, string> = {}, opts: { abandonAfterMs?: number; providers?: ProviderSet; tempDir?: string } = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ...extraEnv });
   const c = createContainer(env, pino({ level: 'silent' }), { db, ...(opts.providers ? { providers: opts.providers } : {}) });
   const runner = new ScriptedRunner();
-  setLookBenchRunner(c, runner.run, opts.abandonAfterMs === undefined ? {} : { abandonAfterMs: opts.abandonAfterMs });
+  const tempDir = opts.tempDir ?? (await mkdtemp(join(tmpdir(), 'bench-route-test-')));
+  temps.push(tempDir);
+  setLookBenchRunner(c, runner.run, { tempDir, ...(opts.abandonAfterMs === undefined ? {} : { abandonAfterMs: opts.abandonAfterMs }) });
   const app = await buildApp(c);
   open.push({ app, c });
   return { app, c, runner };
@@ -116,6 +121,8 @@ afterEach(async () => {
     await c.close();
   }
   open = [];
+  for (const dir of temps) await rm(dir, { recursive: true, force: true });
+  temps = [];
 });
 
 type View = { runId: string; status: string; files: { path: string; url: string; contentType: string; bytes: number }[]; notes: string[]; [k: string]: unknown };
@@ -398,6 +405,36 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'JUDGE_UNPRICED' });
     expect(unpriced.runner.calls).toHaveLength(0);
+  });
+
+  it("sweeps the temp dirs a crash left behind once they are 6 hours old, at startup and before each run (only the bench's, only dirs)", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'bench-route-sweep-'));
+    temps.push(tempDir);
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 60 * 60_000);
+    const make = async (name: string, hours: number, dir = true) => {
+      const path = join(tempDir, name);
+      if (dir) {
+        await mkdir(join(path, 'frames'), { recursive: true });
+        await writeFile(join(path, 'frames', 'SH001-1.png'), PNG);
+      } else await writeFile(path, PNG);
+      await utimes(path, hoursAgo(hours), hoursAgo(hours));
+    };
+    await make('look-bench-20260101T000000Z-aaaaaa-x1', 7);
+    await make('look-bench-20260101T000000Z-bbbbbb-x2', 1);
+    await make('someone-else-x3', 7);
+    await make('look-bench-a-file', 7, false);
+    expect(await sweepStaleBenchDirs(tempDir, Date.now() - 2 * 60 * 60_000)).toEqual([]);
+
+    // At startup.
+    const { app } = await start({}, { tempDir });
+    for (let i = 0; i < 100 && existsSync(join(tempDir, 'look-bench-20260101T000000Z-aaaaaa-x1')); i++) await new Promise((res) => setTimeout(res, 20));
+    expect((await readdir(tempDir)).sort()).toEqual(['look-bench-20260101T000000Z-bbbbbb-x2', 'look-bench-a-file', 'someone-else-x3']);
+
+    // Before a run.
+    await make('look-bench-20260101T000000Z-cccccc-x4', 6.5);
+    const runId = (await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } })).json<{ runId: string }>().runId;
+    expect((await settled(app, runId)).status).toBe('DONE');
+    expect((await readdir(tempDir)).sort()).toEqual(['look-bench-20260101T000000Z-bbbbbb-x2', 'look-bench-a-file', 'someone-else-x3']);
   });
 
   it('is behind the dashboard auth like every /api route', async () => {

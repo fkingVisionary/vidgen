@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { Dirent } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, relative, sep } from 'node:path';
@@ -34,7 +35,8 @@ import { sendRanged } from '../media.ts';
  * holds the bench until a restart. A record still RUNNING while no run is
  * active in this process is reported INTERRUPTED (the server restarted
  * during it). The run's local files are in a temp dir, uploaded under
- * bench/look/<runId>/ and then removed.
+ * bench/look/<runId>/ and then removed; a temp dir a crash left behind is
+ * swept at startup and before each run once it is 6 hours old.
  */
 
 export const LOOK_BENCH_PREFIX = 'bench/look';
@@ -45,6 +47,9 @@ export const LOOK_BENCH_DEFAULT_COST_USD = 1;
 const STOP_WAIT_MS = 15_000;
 /** The bench renders with this many browser tabs (not ANIMATION_RENDER_CONCURRENCY): it leaves the machine to production. */
 const LOOK_BENCH_RENDER_TABS = 2;
+/** A run's temp dir (look-bench-<runId>-…) left behind by a crash is removed once it is this old. */
+const STALE_TEMP_MS = 6 * 60 * 60_000;
+const TEMP_PREFIX = 'look-bench-';
 /** How long a stopped run has to stop before it is abandoned (recorded INTERRUPTED, the bench free again). */
 const ABANDON_AFTER_MS = 60_000;
 /** Why a run was stopped: its INTERRUPTED record's error. */
@@ -116,7 +121,7 @@ export interface LookBenchRunRequest {
 }
 export type LookBenchRunner = (run: LookBenchRunRequest) => Promise<LookBenchResult>;
 
-const runners = new WeakMap<AppContainer, { runner: LookBenchRunner; abandonAfterMs?: number }>();
+const runners = new WeakMap<AppContainer, { runner: LookBenchRunner; abandonAfterMs?: number; tempDir?: string }>();
 
 /** The run going on in this process (one at a time). */
 interface ActiveRun {
@@ -130,9 +135,36 @@ interface ActiveRun {
   done: Promise<void> | null;
 }
 
-/** Tests: the runner a container's bench routes use instead of the bench itself (set before the app is built), and how soon a stopped run that does not stop is abandoned. */
-export function setLookBenchRunner(c: AppContainer, runner: LookBenchRunner, opts: { abandonAfterMs?: number } = {}): void {
+/** Tests: the runner a container's bench routes use instead of the bench itself (set before the app is built), how soon a stopped run that does not stop is abandoned, and where the runs' temp dirs go (and are swept). */
+export function setLookBenchRunner(c: AppContainer, runner: LookBenchRunner, opts: { abandonAfterMs?: number; tempDir?: string } = {}): void {
   runners.set(c, { runner, ...opts });
+}
+
+/**
+ * Removes the run temp dirs (look-bench-…) under `dir` that are older than
+ * 6 hours: what a crash or a kill left behind (a run removes its own). Only
+ * directories (never a link), and nothing it cannot read; returns their names.
+ */
+export async function sweepStaleBenchDirs(dir: string, now = Date.now()): Promise<string[]> {
+  const removed: string[] = [];
+  let entries: Dirent[];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return removed;
+  }
+  for (const e of entries) {
+    if (!e.isDirectory() || !e.name.startsWith(TEMP_PREFIX)) continue;
+    const path = join(dir, e.name);
+    try {
+      if (now - (await stat(path)).mtimeMs < STALE_TEMP_MS) continue;
+      await rm(path, { recursive: true, force: true });
+      removed.push(e.name);
+    } catch {
+      // Gone already, or not ours to read: left alone.
+    }
+  }
+  return removed;
 }
 
 /** The bench with the container's providers and the ANIMATION_RENDER settings. */
@@ -189,6 +221,13 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
   const scripted = runners.get(c);
   const runner = scripted?.runner ?? benchRunner(c);
   const abandonAfterMs = scripted?.abandonAfterMs ?? ABANDON_AFTER_MS;
+  const tempDir = scripted?.tempDir ?? tmpdir();
+  /** The stale temp dirs a crash left behind, removed (at startup and before each run). */
+  const sweep = async () => {
+    const removed = await sweepStaleBenchDirs(tempDir);
+    if (removed.length) c.logger.info({ removed }, 'look bench: stale temp dirs removed');
+  };
+  void sweep().catch((err: unknown) => c.logger.warn({ err }, 'look bench: the stale temp dirs could not be swept'));
   const maxMinutes = c.env.LOOK_BENCH_MAX_MINUTES;
   const storage = c.providers.storage;
   let active: ActiveRun | null = null;
@@ -281,7 +320,8 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     });
     giveUp.catch(() => undefined);
     try {
-      outDir = await mkdtemp(join(tmpdir(), `look-bench-${record.runId}-`));
+      await sweep().catch((err: unknown) => c.logger.warn({ err }, 'look bench: the stale temp dirs could not be swept'));
+      outDir = await mkdtemp(join(tempDir, `${TEMP_PREFIX}${record.runId}-`));
       const bench = runner({ runId: record.runId, profile: record.profile, maxCostUsd: record.maxCostUsd, fresh: record.fresh, outDir, signal: controller.signal, onProgress: (p) => (progress = p) });
       bench.catch(() => undefined);
       result = await Promise.race([bench, giveUp]);
