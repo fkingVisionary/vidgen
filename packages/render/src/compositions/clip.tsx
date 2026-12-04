@@ -11,6 +11,11 @@ import { msToFrame } from './timing.ts';
  * vignette, with the brand lower third ("COMING UP") on screen for the whole
  * scene, sliding in and out. The clip's own audio is never used: the scene
  * plays under the presenter's narration.
+ *
+ * An episode's frame render skips a connective segment by a hash of its data,
+ * not of this code. A change here that a viewer could see needs a bump of
+ * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
+ * segments already rendered keep the old picture.
  */
 export const ClipScene: FC<{ params: RenderClipParams }> = ({ params }) => {
   const { fps } = useVideoConfig();

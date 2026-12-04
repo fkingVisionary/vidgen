@@ -6,7 +6,7 @@ import { fileStorage } from '@docengine/providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { FrameSegmentAssetMeta } from './frame-render.ts';
-import { CONNECTIVE_TIMING, FRAME_PUBLIC } from './presenter-spec.ts';
+import { CONNECTIVE_TIMING, FRAME_PUBLIC, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
 import { TEST_SIZE, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
 
 /**
@@ -71,7 +71,18 @@ describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real databa
     const t1Spec = s.renderer.specs[2]!;
     const probe = await probeVideo(local, { width: TEST_SIZE.width, height: TEST_SIZE.height, durationMs: t1Spec.durationMs });
     expect(probe.check?.problems).toEqual([]);
-    expect(t1Spec.durationMs).toBe(CONNECTIVE_TIMING.leadMs + (t1Blocks.at(-1)![1].endMs - t1Blocks[0]![1].startMs) + CONNECTIVE_TIMING.stingTailMs);
+    // The fixture has no music, so nothing is heard under a tail: each is shortened until it and the next segment's
+    // lead-in are 1.2 s at most. T1 joins S2, whose narration starts at once; the cold open joins the introduction's 0.4 s lead-in.
+    const t1Narration = t1Blocks.at(-1)![1].endMs - t1Blocks[0]![1].startMs;
+    expect(t1Spec.durationMs).toBe(CONNECTIVE_TIMING.leadMs + t1Narration + MAX_DRY_JOIN_MS);
+    expect(meta.narrationMs).toBe(t1Narration);
+    expect((asset.metadata as { report: { tailMs: number; ownTailMs?: number } }).report).toMatchObject({ tailMs: MAX_DRY_JOIN_MS, ownTailMs: CONNECTIVE_TIMING.stingTailMs });
+    const closer = s.renderer.specs[0]!.scenes.at(-1)!;
+    expect(closer.endMs - closer.startMs).toBe(MAX_DRY_JOIN_MS - CONNECTIVE_TIMING.leadMs);
+    // The conclusion is the last segment: no join follows it, and its tail is its own.
+    const end = s.renderer.specs[3]!;
+    const endMeta = FrameSegmentAssetMeta.parse((await db.mediaAsset.findUniqueOrThrow({ where: { id: done.CONCLUSION!.assetId! } })).metadata);
+    expect(end.durationMs).toBe(CONNECTIVE_TIMING.leadMs + endMeta.narrationMs! + CONNECTIVE_TIMING.tailMs);
 
     // A transition stands over a darkened still of the next story's first shot, with "STORY 2 OF 2" and its title.
     const t1 = t1Spec.scenes[0]!;
@@ -109,13 +120,16 @@ describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real databa
     const again = await segmentsOf(s);
     for (const key of CONNECTIVE) expect(again[key], key).toMatchObject({ assetId: done[key]!.assetId, inputHash: done[key]!.inputHash, status: 'RENDERED' });
 
-    // ── A fix names T1: only T1 is rendered again, with the fix applied.
-    const third = await frameRender(s, { fixes: { T1: ['backdrop: archive', 'expression: excited', 'Make it livelier'] } });
+    // ── A fix names T1: only T1 is rendered again, with the fix applied. A reviewer's sentence about the lower third is
+    // a finding, never the words on screen.
+    const prose = 'Lower third: unreadable against the bright backdrop, please fix';
+    const third = await frameRender(s, { fixes: { T1: ['backdrop: archive', 'expression: excited', 'Make it livelier', prose] } });
     expect(third.status, third.error ?? '').toBe('SUCCEEDED');
     expect(third.result).toMatchObject({ rendered: ['T1'], skipped: ['COLD_OPEN', 'INTRO', 'CONCLUSION'] });
     expect(s.renderer.specs).toHaveLength(5);
-    const fixed = s.renderer.specs[4]!.scenes[0]!.params as { backdrop: { image: string }; track: { expression: string }[] };
+    const fixed = s.renderer.specs[4]!.scenes[0]!.params as { backdrop: { image: string }; track: { expression: string }[]; lowerThird?: { kicker: string; title: string } };
     expect(fixed.backdrop.image).toBe(FRAME_PUBLIC.backdrop('presenter-archive'));
+    expect(fixed.lowerThird).toMatchObject({ kicker: 'STORY 2 OF 2', title: s.frame.stories[1]!.story.title });
     expect(new Set(fixed.track.map((b) => b.expression))).toEqual(new Set(['excited']));
     const after = await segmentsOf(s);
     expect(after.T1!.assetId).not.toBe(done.T1!.assetId);
@@ -123,8 +137,32 @@ describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real databa
     for (const key of ['COLD_OPEN', 'INTRO', 'CONCLUSION']) expect(after[key], key).toMatchObject({ assetId: done[key]!.assetId, inputHash: done[key]!.inputHash });
     // The fix the builder cannot apply is recorded on the asset's report.
     const t1Report = (await db.mediaAsset.findUniqueOrThrow({ where: { id: after.T1!.assetId! } })).metadata as { report: { fixes: string[]; unappliedFixes: string[] } };
-    expect(t1Report.report).toMatchObject({ fixes: ['backdrop: archive', 'expression: excited', 'Make it livelier'], unappliedFixes: ['Make it livelier'] });
+    expect(t1Report.report).toMatchObject({ fixes: ['backdrop: archive', 'expression: excited', 'Make it livelier', prose], unappliedFixes: ['Make it livelier', prose] });
     expect((await db.job.findUniqueOrThrow({ where: { id: third.id } })).checkpoint).toMatchObject({ segments: { T1: { assetId: after.T1!.assetId, inputHash: after.T1!.inputHash } } });
+
+    // ── A later job fixes the introduction and names nothing for T1: T1's fixes stand. It is not rendered again, and
+    // its picture is not put back.
+    const fourth = await frameRender(s, { fixes: { INTRO: ['placement: right', 'lower third title: "That Actually Happened."'] } });
+    expect(fourth.status, fourth.error ?? '').toBe('SUCCEEDED');
+    expect(fourth.result).toMatchObject({ rendered: ['INTRO'], skipped: ['COLD_OPEN', 'T1', 'CONCLUSION'] });
+    expect(s.renderer.specs).toHaveLength(6);
+    const intro = s.renderer.specs[5]!.scenes[0]!.params as { placement: string; lowerThird?: { title: string } };
+    expect([intro.placement, intro.lowerThird?.title]).toEqual(['right', 'That Actually Happened.']);
+    const kept = await segmentsOf(s);
+    expect(kept.T1).toMatchObject({ assetId: after.T1!.assetId, inputHash: after.T1!.inputHash, status: 'RENDERED' });
+
+    // ── A job with no fixes at all changes nothing: both segments keep theirs.
+    const fifth = await frameRender(s);
+    expect(fifth.result).toMatchObject({ rendered: [], skipped: CONNECTIVE });
+
+    // ── A job that names fixes for a segment replaces them: an empty list clears T1's, and T1 is as it first was.
+    const sixth = await frameRender(s, { fixes: { T1: [] } });
+    expect(sixth.status, sixth.error ?? '').toBe('SUCCEEDED');
+    expect(sixth.result).toMatchObject({ rendered: ['T1'], skipped: ['COLD_OPEN', 'INTRO', 'CONCLUSION'] });
+    const cleared = await segmentsOf(s);
+    expect(cleared.T1!.inputHash).toBe(done.T1!.inputHash);
+    expect(cleared.INTRO).toMatchObject({ assetId: kept.INTRO!.assetId, inputHash: kept.INTRO!.inputHash });
+    expect((s.renderer.specs[6]!.scenes[0]!.params as { backdrop: { image: string } }).backdrop.image).toBe(FRAME_PUBLIC.still('T1'));
   });
 
   it('refuses an order whose stories are not all rendered, and leaves a superseded order alone', { timeout: 60_000 }, async () => {

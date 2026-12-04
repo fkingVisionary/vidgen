@@ -33,6 +33,11 @@ import {
  *   (head nods on emphasis, antenna spring sway, arm sway, breathing).
  *
  * Every number is in master units (the master's viewBox 0 0 1000 1400).
+ *
+ * An episode's frame render skips a connective segment by a hash of its data,
+ * not of this code. A change here that a viewer could see needs a bump of
+ * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
+ * segments already rendered keep the old picture.
  */
 
 // ── SVG parsing ──────────────────────────────────────────────────────────────

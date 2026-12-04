@@ -12,16 +12,24 @@ import {
 import { MOUTH_RULE, shiftTimings, timedMouthLevels, type LoudnessEnvelope } from '@docengine/render';
 import {
   CONNECTIVE_TIMING,
+  FRAME_FIX_DIRECTIVES,
   FRAME_PUBLIC,
+  LOWER_THIRD_TEXT,
+  MAX_DRY_JOIN_MS,
+  MIN_TAIL_MS,
+  PRESENTER_SETS,
   buildColdOpenSpec,
   buildPresenterSpec,
   coldOpenSceneSpans,
+  connectiveTailMs,
+  dryTailMs,
   lowerThirdOf,
   lowerThirdSpan,
   lowerThirdWith,
   parseFrameFixes,
   presenterMouthLevels,
   presenterSegmentMs,
+  presenterSetSpec,
   presenterTrack,
   type FrameBlockTiming,
   type PartNarration,
@@ -55,7 +63,7 @@ describe('parseFrameFixes', () => {
     const { overrides, unapplied } = parseFrameFixes([
       'Backdrop: archive\nExpression: Thinking',
       'pose = shrug laugh; darken: 0.9; blur: 4',
-      'lower third: STORY 2 OF 4 · The Great Molasses Flood',
+      'lower third: "STORY 2 OF 4" · "The Great Molasses Flood"',
       'Make it more exciting',
     ]);
     expect(overrides).toEqual({
@@ -70,6 +78,54 @@ describe('parseFrameFixes', () => {
     expect(parseFrameFixes(['lower third: none', 'placement: centre']).overrides).toEqual({ lowerThird: null, placement: 'center' });
     // An unknown value applies nothing.
     expect(parseFrameFixes(['expression: furious'])).toEqual({ overrides: {}, unapplied: ['expression: furious'] });
+  });
+
+  it("never puts a reviewer's or a judge's prose on screen: on-screen text is taken only from its quoted form", () => {
+    // A finding that happens to start with the words "Lower third:" is a finding, not a title.
+    for (const prose of [
+      'Lower third: unreadable against the bright backdrop, please fix',
+      'lower third title: is misspelt',
+      'lower third kicker: should say STORY 2 OF 3',
+      "Lower third: 'Story 2 of 3' is cut off at the right edge",
+      'lower third: STORY 2 OF 4 · The Great Molasses Flood',
+      'lower third: "STORY 2 OF 4" is wrong, it should read "STORY 2 OF 3"',
+      'lower third title: "The Great" Molasses Flood',
+      'lower third title: ""',
+    ])
+      expect(parseFrameFixes([prose]), prose).toEqual({ overrides: {}, unapplied: [prose] });
+
+    // The quoted forms (straight or curly double quotes), whole.
+    expect(parseFrameFixes(['lower third title: "The Great Molasses Flood"']).overrides).toEqual({ lowerThirdTitle: 'The Great Molasses Flood' });
+    expect(parseFrameFixes(['Lower Third Kicker = “STORY 2 OF 3”']).overrides).toEqual({ lowerThirdKicker: 'STORY 2 OF 3' });
+    expect(parseFrameFixes(['lower third: "Tulips · A Crash"']).overrides).toEqual({ lowerThird: { kicker: '', title: 'Tulips · A Crash' } });
+    expect(parseFrameFixes(['lower third: “COMING UP” | “The Tulip Crash”'])).toEqual({ overrides: { lowerThird: { kicker: 'COMING UP', title: 'The Tulip Crash' } }, unapplied: [] });
+
+    // Bounded to what the lower third shows: longer text is refused, never cut off on screen.
+    const title = 'T'.repeat(LOWER_THIRD_TEXT.title);
+    expect(parseFrameFixes([`lower third title: "${title}"`]).overrides).toEqual({ lowerThirdTitle: title });
+    expect(parseFrameFixes([`lower third title: "${title}x"`])).toEqual({ overrides: {}, unapplied: [`lower third title: "${title}x"`] });
+    expect(parseFrameFixes([`lower third kicker: "${'K'.repeat(LOWER_THIRD_TEXT.kicker + 1)}"`]).overrides).toEqual({});
+    expect(LOWER_THIRD_TEXT).toEqual({ kicker: 60, title: 120 });
+
+    // A fix whose text is refused is reported even when another of its directions was applied.
+    const mixed = 'expression: excited; lower third: make it readable';
+    expect(parseFrameFixes([mixed])).toEqual({ overrides: { expression: 'excited' }, unapplied: [mixed] });
+    expect(FRAME_FIX_DIRECTIVES.filter((d) => d.startsWith('lower third'))).toEqual(['lower third: "<kicker>" · "<title>" | "<title>" | none', 'lower third kicker: "<text>"', 'lower third title: "<text>"']);
+  });
+
+  it("describes the studio for the channel it is painted for, in the profile's own words, and names no subject otherwise", () => {
+    const profile = (descriptor: string) => ({ identity: { descriptor } });
+    expect(PRESENTER_SETS.studio.description.startsWith("A cosy illustrated presenter's studio: a warm desk area")).toBe(true);
+    expect(presenterSetSpec('studio', profile('cut-out cartoon history channel'))).toEqual({
+      key: 'presenter-studio',
+      name: "The presenter's studio",
+      description: PRESENTER_SETS.studio.description.replace("studio:", 'studio for a cut-out cartoon history channel:'),
+    });
+    expect(presenterSetSpec('studio', profile('illustrated science channel.')).description.startsWith("A cosy illustrated presenter's studio for an illustrated science channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile(' ')).description).toBe(PRESENTER_SETS.studio.description);
+    // The other sets name no subject, whatever the channel.
+    expect(presenterSetSpec('archive', profile('cut-out cartoon history channel'))).toEqual({ key: 'presenter-archive', name: 'The archive', description: PRESENTER_SETS.archive.description });
+    for (const set of Object.values(PRESENTER_SETS)) expect(set.description).not.toMatch(/history|curiosity/i);
   });
 
   it('changes the lower third as a fix says', () => {
@@ -140,6 +196,46 @@ function transitionNarration(atMs: number): PartNarration {
     timings: { words, characters: null },
   };
 }
+
+describe('a dry join', () => {
+  it('shortens a tail nothing is heard under until it and the next lead-in fit 1.2 s; a tail with music to its end is left', () => {
+    expect([MAX_DRY_JOIN_MS, MIN_TAIL_MS]).toEqual([1200, 500]);
+    expect((['COLD_OPEN', 'INTRO', 'TRANSITION', 'CONCLUSION'] as const).map(connectiveTailMs)).toEqual([1500, 1500, 1500, 700]);
+    const lead = CONNECTIVE_TIMING.leadMs;
+    // The cold open's closing beat before the introduction's lead-in, no music: 1.5 s + 0.4 s becomes 0.8 s + 0.4 s.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: lead })).toBe(800);
+    // Before a story whose narration starts at once: 1.2 s.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: 0 })).toBe(1200);
+    // Music to the segment's end, or to within what the join allows: as it is.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 9_900, nextLeadMs: lead })).toBe(1500);
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 9_100, nextLeadMs: lead })).toBe(1500);
+    // A cue that ends early leaves part of the tail dry: only the excess goes.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_900, nextLeadMs: lead })).toBe(1300);
+    // Never under the least a tail can be, and a tail already that short is not lengthened.
+    expect(dryTailMs({ tailMs: 1500, durationMs: 9_900, soundEndMs: 8_400, nextLeadMs: 2_000 })).toBe(MIN_TAIL_MS);
+    expect(dryTailMs({ tailMs: 300, durationMs: 8_700, soundEndMs: 8_400, nextLeadMs: 2_000 })).toBe(300);
+  });
+
+  it('builds the segment with the shortened tail: the presenter scene, and the cold open\'s closing beat', () => {
+    const narration = transitionNarration(61_000);
+    const lead = CONNECTIVE_TIMING.leadMs;
+    expect(presenterSegmentMs('TRANSITION', narration, 800)).toBe(lead + 2_900 + 800);
+    const durationMs = presenterSegmentMs('INTRO', narration, 800);
+    const built = buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration, envelope: envelopeOf(durationMs, []), backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, lowerThird: null, tailMs: 800 });
+    expect([built.durationMs, built.spec.durationMs, built.spec.scenes[0]!.endMs]).toEqual([durationMs, durationMs, durationMs]);
+    expect(presenterIssues(presenterOf(built.spec), built.durationMs)).toEqual([]);
+
+    const own = coldOpenSceneSpans(narration);
+    const short = coldOpenSceneSpans(narration, 800);
+    expect(short.spans).toEqual(own.spans);
+    expect([own.closer.endMs - own.closer.startMs, short.closer.endMs - short.closer.startMs]).toEqual([CONNECTIVE_TIMING.closerMs, 800]);
+    const cold = buildColdOpenSpec({ ...common, segmentKey: 'COLD_OPEN', narration, envelope: envelopeOf(short.closer.endMs, []), clips: new Map(), backdrop: { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 }, tailMs: 800 });
+    expect(cold.durationMs).toBe(short.closer.endMs);
+    const closer = cold.spec.scenes.at(-1)!;
+    expect([closer.id, closer.endMs - closer.startMs]).toEqual(['COLD_OPEN-logo', 800]);
+    expect(RenderSpec.safeParse(cold.spec).success).toBe(true);
+  });
+});
 
 describe('buildPresenterSpec', () => {
   const lead = CONNECTIVE_TIMING.leadMs;

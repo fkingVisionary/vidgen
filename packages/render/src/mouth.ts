@@ -45,6 +45,11 @@ import { SAMPLE_RATE } from './loudness.ts';
  * 4.2 to 5.3 times a second (loudness alone, with words, with characters),
  * never for less than three frames, and closed on every bilabial when the
  * characters are timed. See mouths/README.md ("Choosing a state").
+ *
+ * An episode's frame render skips a connective segment by a hash of its data,
+ * not of this code. A change here that a viewer could see needs a bump of
+ * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
+ * segments already rendered keep the old picture.
  */
 export interface MouthRule {
   /** Frames per second of the levels. */

@@ -43,9 +43,12 @@ import {
   buildColdOpenSpec,
   buildPresenterSpec,
   coldOpenSceneSpans,
+  connectiveTailMs,
+  dryTailMs,
   lowerThirdOf,
   parseFrameFixes,
   presenterSegmentMs,
+  presenterSetSpec,
   type ColdOpenSceneClip,
   type ConnectiveRole,
   type ConnectiveSpec,
@@ -275,7 +278,12 @@ interface SegmentRow {
   assetId: string | null;
   inputHash: string | null;
   status: string;
+  /** A story's: where its narration starts in its render (the lead-in the segment before it joins). */
+  narrationOffsetMs: number | null;
 }
+
+/** What a segment's current asset records of the fixes it was rendered with (its report). */
+const StandingFixes = z.looseObject({ report: z.looseObject({ fixes: z.array(z.string()) }) });
 
 /** What a connective segment is made from, before it is hashed. */
 interface Prepared {
@@ -283,6 +291,8 @@ interface Prepared {
   part: FramePart;
   role: ConnectiveRole;
   durationMs: number;
+  /** The tail after the narration (the cold open's closing beat): the role's own, or a dry join's shortened one. */
+  tailMs: number;
   overrides: FrameOverrides;
   unapplied: string[];
   fixes: string[];
@@ -317,6 +327,8 @@ class FrameRenderRun {
   private library: CastLibrary | null = null;
   /** Why the last paid call of a presenter set was not made (fitsSet). */
   private refusal: string | null = null;
+  /** The fixes each segment's current asset was rendered with, by segment row (fixesOf). */
+  private readonly standing = new Map<string, string[]>();
 
   constructor(
     private readonly ctx: StageContext,
@@ -356,7 +368,9 @@ class FrameRenderRun {
     const stories = await this.stories(segments);
     const look = renderLookOf(guide.content);
     const tracks = await eligibleTracks(ctx.db, guide);
+    // The renderer's version is an input of every segment's hash: a hash without it would skip a segment a new renderer draws differently.
     const renderer = await rendererVersion();
+    if (!renderer) throw new NonRetryableError("The renderer's version cannot be read (the render package's dependencies): no segment is hashed without it");
     const common = {
       version: FRAME_RENDER_VERSION,
       renderer,
@@ -375,9 +389,15 @@ class FrameRenderRun {
         const role = CONNECTIVE_ROLES.has(segment.role) ? roles.get(partKeyOf(segment)) : undefined;
         return role ? [{ segment, role, part: parts.get(partKeyOf(segment))! }] : [];
       });
+      // The lead-in of the segment that follows each one (none after the last): a connective segment's own, a story's as its render recorded it.
+      const nextLeadMs = (segment: SegmentRow): number | null => {
+        const next = segments.find((s) => s.position > segment.position);
+        if (!next) return null;
+        return CONNECTIVE_ROLES.has(next.role) ? CONNECTIVE_TIMING.leadMs : Math.max(0, next.narrationOffsetMs ?? CONNECTIVE_TIMING.leadMs);
+      };
       const prepareAll = async () => {
         const out: Prepared[] = [];
-        for (const c of connective) out.push(await this.prepare(c.segment, c.role, c.part, { common, guide, episode: { theme: episode.theme, channelName: episode.channel.name }, stories, tracks }));
+        for (const c of connective) out.push(await this.prepare(c.segment, c.role, c.part, { common, guide, episode: { theme: episode.theme, channelName: episode.channel.name }, stories, tracks, nextLeadMs: nextLeadMs(c.segment) }));
         return out;
       };
       const unchanged = async ({ segment, hash }: Prepared) => segment.inputHash === hash && !!segment.assetId && segment.status === 'RENDERED' && (await ctx.db.mediaAsset.count({ where: { id: segment.assetId } })) > 0;
@@ -602,7 +622,7 @@ class FrameRenderRun {
     let item: CastSet;
     this.refusal = null;
     try {
-      item = (await this.library.resumeSet(PRESENTER_SETS[name])).item;
+      item = (await this.library.resumeSet(presenterSetSpec(name, guide.content.profile))).item;
     } catch (err) {
       if (err instanceof Error && err.name === 'CastBudgetError') throw new NonRetryableError(`The presenter set ${key} was not painted: ${this.refusal ?? err.message}`);
       throw err instanceof Error && (SET_REFUSALS.has(err.name) || !isRetryable(err)) ? new NonRetryableError(`The presenter set ${key} could not be had: ${err.message}`) : err;
@@ -621,16 +641,34 @@ class FrameRenderRun {
     return { imageAssetId: asset.id, storageKey: asset.storageKey };
   }
 
+  /**
+   * The fixes a segment is rendered with. They stand: a job that names fixes for the segment replaces them (an empty
+   * list clears them); a job that names none for it carries over the ones its current asset was rendered with, so a
+   * later job for another segment neither undoes them nor renders this one again.
+   */
+  private async fixesOf(segment: SegmentRow): Promise<string[]> {
+    const named = this.input.fixes?.[segment.segmentKey];
+    if (named) return named;
+    if (!segment.assetId) return [];
+    if (!this.standing.has(segment.id)) {
+      const asset = await this.ctx.db.mediaAsset.findUnique({ where: { id: segment.assetId }, select: { metadata: true } });
+      this.standing.set(segment.id, StandingFixes.safeParse(asset?.metadata).data?.report.fixes ?? []);
+    }
+    return this.standing.get(segment.id)!;
+  }
+
   private async prepare(
     segment: SegmentRow,
     role: ConnectiveRole,
     part: FramePart,
-    a: { common: Record<string, unknown>; guide: EffectiveGuide; episode: { theme: string; channelName: string }; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>> },
+    a: { common: Record<string, unknown>; guide: EffectiveGuide; episode: { theme: string; channelName: string }; stories: StoryRender[]; tracks: Awaited<ReturnType<typeof eligibleTracks>>; nextLeadMs: number | null },
   ): Promise<Prepared> {
-    const fixes = this.input.fixes?.[segment.segmentKey] ?? [];
+    const fixes = await this.fixesOf(segment);
     const { overrides, unapplied } = parseFrameFixes(fixes);
     const lead = CONNECTIVE_TIMING.leadMs;
     const rel = (ms: number) => ms - part.startMs;
+    const ownTailMs = connectiveTailMs(role);
+    let tailMs = ownTailMs;
     let durationMs: number;
     let selection: ColdOpenSelection | null = null;
     let spans: Prepared['spans'] = null;
@@ -659,13 +697,29 @@ class FrameRenderRun {
     }
     const lastWordEnd = part.words.length ? lead + rel(Math.max(...part.words.map((w) => w.endMs))) : lead + rel(part.endMs);
     const words = part.words.map((w) => ({ startMs: lead + rel(w.startMs), endMs: lead + rel(w.endMs) }));
-    const plan = planMusicCues({
-      scenes: connectiveCueScenes(role, durationMs, Math.min(durationMs, lastWordEnd), spans?.closer.startMs),
-      words,
-      profile: a.guide.content.musicTone,
-      tracks: a.tracks.map((t) => ({ id: t.id, tones: t.tones, energy: t.energy, durationMs: t.durationMs, enabled: t.enabled, claimStatus: t.claimStatus })),
-      options: { maxCoverage: 1, minCueMs: 1000 },
-    });
+    const planFor = (ms: number, closerStartMs?: number) =>
+      planMusicCues({
+        scenes: connectiveCueScenes(role, ms, Math.min(ms, lastWordEnd), closerStartMs),
+        words,
+        profile: a.guide.content.musicTone,
+        tracks: a.tracks.map((t) => ({ id: t.id, tones: t.tones, energy: t.energy, durationMs: t.durationMs, enabled: t.enabled, claimStatus: t.claimStatus })),
+        options: { maxCoverage: 1, minCueMs: 1000 },
+      });
+    let plan = planFor(durationMs, spans?.closer.startMs);
+    // No join is dry for long: where no music runs to this segment's end, its tail is shortened until the quiet stretch
+    // and the next segment's lead-in fit MAX_DRY_JOIN_MS (QA blocks a silence of 2.0 s). The cues are planned again for
+    // the shorter segment, and it is checked again, as a shorter tail may lose its cue.
+    for (let round = 0; a.nextLeadMs !== null && round < 3; round++) {
+      const soundEndMs = Math.max(lead + rel(part.endMs), ...plan.cues.map((c) => Math.min(c.endMs, durationMs)));
+      const shorter = dryTailMs({ tailMs, durationMs, soundEndMs, nextLeadMs: a.nextLeadMs });
+      if (shorter === tailMs) break;
+      tailMs = shorter;
+      if (role === 'COLD_OPEN') {
+        spans = coldOpenSceneSpans(part, tailMs);
+        durationMs = spans.closer.endMs;
+      } else durationMs = presenterSegmentMs(role, part, tailMs);
+      plan = planFor(durationMs, spans?.closer.startMs);
+    }
     const inputs = {
       ...a.common,
       segment: { key: segment.segmentKey, role },
@@ -680,8 +734,10 @@ class FrameRenderRun {
       clips: selection ? { clips: selection.clips.map((c) => ({ sceneKey: c.sceneKey, renderId: c.renderId, shotKey: c.shotKey, inMs: c.inMs, outMs: c.outMs, title: c.storyTitle })), fallbacks: selection.fallbacks.map((f) => f.sceneKey) } : null,
       music: plan.cues.map((c) => ({ trackId: c.trackId, assetId: a.tracks.find((t) => t.id === c.trackId)?.assetId ?? null, startMs: c.startMs, endMs: c.endMs, offsetMs: c.offsetMs, fadeInMs: c.fadeInMs, fadeOutMs: c.fadeOutMs, role: c.role })),
       fixes,
+      // A dry join's shortened tail makes another picture (a segment with its own tail hashes as before).
+      ...(tailMs !== ownTailMs ? { tailMs } : {}),
     };
-    return { segment, part, role, durationMs, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
+    return { segment, part, role, durationMs, tailMs, overrides, unapplied, fixes, backdrop, lowerThird, selection, spans, cues: plan.cues, inputs, hash: hashOf(inputs) };
   }
 
   private async storyFile(story: Pick<StoryRender, 'renderId' | 'storageKey'>): Promise<string> {
@@ -763,7 +819,7 @@ class FrameRenderRun {
     }
 
     // The spec.
-    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides };
+    const common = { segmentKey: key, narration: p.part, envelope, style: a.style, width: this.width, height: this.height, overrides: p.overrides, tailMs: p.tailMs };
     let built: ConnectiveSpec;
     const clipIds: string[] = [];
     if (p.role === 'COLD_OPEN') {
@@ -846,8 +902,12 @@ class FrameRenderRun {
       clips: p.selection?.clips ?? [],
       clipAssetIds: clipIds,
       fallbacks: p.selection?.fallbacks ?? [],
+      // The fixes the segment was rendered with: they stand for later jobs that name none for it (fixesOf).
       fixes: p.fixes,
       unappliedFixes: p.unapplied,
+      // The tail after the narration, and the role's own when a dry join shortened it.
+      tailMs: p.tailMs,
+      ...(p.tailMs !== connectiveTailMs(p.role) ? { ownTailMs: connectiveTailMs(p.role) } : {}),
       music: { cues: p.cues.map((c) => ({ trackId: c.trackId, startMs: c.startMs, endMs: c.endMs, role: c.role, tone: c.tone })), levels: mix.music, loudness: { integratedLufs: mix.loudness.integratedLufs, truePeakDb: mix.loudness.truePeakDb } },
       render: { frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: Math.round(r.renderMs), bundleMs: Math.round(r.bundleMs) },
     };

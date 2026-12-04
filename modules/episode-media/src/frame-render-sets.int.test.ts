@@ -5,7 +5,7 @@ import { CastLibrary, projectGuide } from '@docengine/animation';
 import { CastQaRecord } from '@docengine/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { PRESENTER_SETS } from './presenter-spec.ts';
+import { PRESENTER_SETS, presenterSetSpec } from './presenter-spec.ts';
 import { SCRIPTED_QA, ScriptedSetQa, pricedImageProvider, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture, type SetQaAnswer } from './testing.ts';
 
 /**
@@ -131,7 +131,7 @@ describe('EPISODE_FRAME_RENDER: what a presenter set may cost (scripted provider
     const { f, image, qa } = await setup(['down']);
     // The channel's library has the studio as a DRAFT already: painted once, its QA did not answer.
     const guide = (await projectGuide(db, f.frame.frameProjectId))!;
-    const seeded = await (await CastLibrary.forChannel({ db, providers: f.providers, guide, qaModel: SCRIPTED_QA.model }, guide.channelId)).ensureSet(PRESENTER_SETS.studio);
+    const seeded = await (await CastLibrary.forChannel({ db, providers: f.providers, guide, qaModel: SCRIPTED_QA.model }, guide.channelId)).ensureSet(presenterSetSpec('studio', guide.content.profile));
     expect(seeded.item.status).toBe('DRAFT');
     expect([image.painted(), qa.calls.length]).toEqual([1, 1]);
 

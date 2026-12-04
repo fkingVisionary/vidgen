@@ -36,8 +36,15 @@ import { frameAt, frameMs } from './tools.ts';
  * at rest, and the face is its approved file exactly.
  */
 
-/** Bumped whenever the builders change what a connective segment looks like: an input of every segment's hash. */
-export const FRAME_RENDER_VERSION = 'episode-frame.1';
+/**
+ * Bumped whenever a connective segment's picture or sound changes for the same inputs: an input of every segment's
+ * hash, so a bump renders every connective segment again. The hash covers a segment's data, not the code that draws
+ * it. Bump it with any visible change to these builders, to CONNECTIVE_TIMING and the constants beside it, or to what
+ * packages/render draws for a presenter or clip scene (compositions/presenter.tsx, clip.tsx, lower-third.tsx,
+ * mascot-rig.ts, timing.ts and mouth.ts). frame-look.test.ts fails when any of those changes until the change is
+ * looked at and its digest recorded again.
+ */
+export const FRAME_RENDER_VERSION = 'episode-frame.2';
 
 /** Where a connective segment's files sit in the render's public directory. */
 export const FRAME_PUBLIC = {
@@ -52,7 +59,7 @@ export const FRAME_PUBLIC = {
   clip: (name: string) => `clips/${name}.mp4`,
 } as const;
 
-/** A connective segment's timing (ms). */
+/** A connective segment's timing (ms). A change here changes every segment: bump FRAME_RENDER_VERSION with it. */
 export const CONNECTIVE_TIMING = {
   /** The narration starts after the boundary's 200 ms fade in from black, and a breath. */
   leadMs: 400,
@@ -68,18 +75,40 @@ export const CONNECTIVE_TIMING = {
   lowerThirdHoldMs: 4500,
 } as const;
 
+/**
+ * The longest a join may be dry: the stretch at a segment's end with neither narration nor music, plus the next
+ * segment's lead-in (ms). QA blocks a silence of 2.0 s; a take's own quiet edges come on top of this, so the margin
+ * is theirs.
+ */
+export const MAX_DRY_JOIN_MS = 1200;
+/** A tail is never shortened below this (ms): a beat after the last word, and the boundary's dip to black. */
+export const MIN_TAIL_MS = 500;
+
+/**
+ * A segment's tail when its end is dry: `tailMs`, less what the dry stretch at the segment's end (after `soundEndMs`:
+ * its narration and its last music cue) plus the next segment's lead-in has over MAX_DRY_JOIN_MS; never under
+ * MIN_TAIL_MS. A tail with music under it to its end is left as it is.
+ */
+export function dryTailMs(a: { tailMs: number; durationMs: number; soundEndMs: number; nextLeadMs: number }): number {
+  const over = Math.max(0, a.durationMs - a.soundEndMs) + a.nextLeadMs - MAX_DRY_JOIN_MS;
+  return over > 0 ? Math.max(Math.min(a.tailMs, MIN_TAIL_MS), Math.round(a.tailMs - over)) : a.tailMs;
+}
+
 /** How dark and soft a transition's backdrop is: a still of the next story's first shot (§7.6). */
 export const TRANSITION_BACKDROP = { darken: 0.4, blurPx: 8 } as const;
 /** A cold-open clip's vignette (0..1). */
 export const CLIP_VIGNETTE = 0.35;
 
-/** The channel library sets the presenter stands in (made once per channel through the cast-set pipeline, §7.6). */
+/**
+ * The channel library sets the presenter stands in (made once per channel through the cast-set pipeline, §7.6). A
+ * description names no channel's subject: presenterSetSpec adds the channel's own where a set is made for one.
+ */
 export const PRESENTER_SETS = {
   studio: {
     key: 'presenter-studio',
     name: "The presenter's studio",
     description:
-      "A cosy illustrated presenter's studio for a curiosity history channel: a warm desk area with shelves of old books, curios and framed maps, a soft spotlight and a clear open space on the left for the host to stand, no people, no text, no logos.",
+      "A cosy illustrated presenter's studio: a warm desk area with shelves of old books, curios and framed maps, a soft spotlight and a clear open space on the left for the host to stand, no people, no text, no logos.",
   },
   archive: {
     key: 'presenter-archive',
@@ -96,6 +125,17 @@ export const PRESENTER_SETS = {
 } as const;
 export type PresenterSetName = keyof typeof PRESENTER_SETS;
 export const PRESENTER_SET_NAMES = Object.keys(PRESENTER_SETS) as PresenterSetName[];
+
+/**
+ * A presenter set as the channel's library makes it: the studio is described for the channel it is painted for, in
+ * the profile's own words for what the channel is (identity.descriptor). The other sets name no subject.
+ */
+export function presenterSetSpec(name: PresenterSetName, profile: { identity: { descriptor: string } }): { key: string; name: string; description: string } {
+  const set = PRESENTER_SETS[name];
+  const subject = profile.identity.descriptor.trim().replace(/[.:;,\s]+$/, '');
+  if (name !== 'studio' || !subject) return { key: set.key, name: set.name, description: set.description };
+  return { key: set.key, name: set.name, description: set.description.replace("presenter's studio:", `presenter's studio for ${/^[aeiou]/i.test(subject) ? 'an' : 'a'} ${subject}:`) };
+}
 
 export type ConnectiveRole = 'COLD_OPEN' | 'INTRO' | 'TRANSITION' | 'CONCLUSION';
 
@@ -143,7 +183,11 @@ export interface FrameOverrides {
   lowerThirdTitle?: string;
 }
 
-/** The directions a visual fix of a connective segment can give, one per line ("key: value"); anything else is recorded but changes nothing. */
+/**
+ * The directions a visual fix of a connective segment can give, one per line ("key: value"); anything else is
+ * recorded but changes nothing. Text that goes on screen is given in double quotes, whole, and only so: a fix is
+ * written from a reviewer's or a judge's prose, and prose is never shown to the viewer.
+ */
 export const FRAME_FIX_DIRECTIVES = [
   'backdrop: studio | archive | map-room',
   'darken: 0–0.6',
@@ -151,13 +195,35 @@ export const FRAME_FIX_DIRECTIVES = [
   `expression: ${PRESENTER_EXPRESSIONS.join(' | ')}`,
   `pose: ${PRESENTER_POSES.join(' | ')}`,
   `placement: ${PRESENTER_PLACEMENTS.join(' | ')}`,
-  'lower third: <kicker> · <title> | none',
-  'lower third kicker: <text>',
-  'lower third title: <text>',
+  'lower third: "<kicker>" · "<title>" | "<title>" | none',
+  'lower third kicker: "<text>"',
+  'lower third title: "<text>"',
 ] as const;
+
+/** What the lower third can show (characters): the template's own bounds (PresenterLowerThird). Longer text is refused, never cut off on screen. */
+export const LOWER_THIRD_TEXT = { kicker: 60, title: 120 } as const;
 
 const norm = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, '');
 const pick = <T extends string>(values: readonly T[], raw: string): T | undefined => values.find((v) => norm(v) === norm(raw));
+
+/** On-screen text from its explicit quoted form: the whole value in double quotes (straight or curly), one line, not empty, at most `max` characters. Anything else is null. */
+function quotedText(raw: string, max: number): string | null {
+  const m = /^(?:"([^"\n]*)"|“([^”\n]*)”)$/.exec(raw.trim());
+  const text = (m?.[1] ?? m?.[2] ?? '').replace(/\s+/g, ' ').trim();
+  return text && text.length <= max ? text : null;
+}
+
+/** A lower third from `"<kicker>" · "<title>"` or `"<title>"` (each quoted, each within its bound); null for anything else. */
+function quotedLowerThird(raw: string): { kicker: string; title: string } | null {
+  const both = /^(".*?"|“.*?”)\s*[·|]\s*(".*"|“.*”)$/.exec(raw.trim());
+  if (both) {
+    const kicker = quotedText(both[1]!, LOWER_THIRD_TEXT.kicker);
+    const title = quotedText(both[2]!, LOWER_THIRD_TEXT.title);
+    if (kicker && title) return { kicker, title };
+  }
+  const title = quotedText(raw, LOWER_THIRD_TEXT.title);
+  return title ? { kicker: '', title } : null;
+}
 
 /**
  * A segment's fixes as overrides of its spec. Each fix is one or more
@@ -165,17 +231,25 @@ const pick = <T extends string>(values: readonly T[], raw: string): T | undefine
  * semicolons, case and spacing ignored). A fix with no direction the builder
  * knows is returned in `unapplied`: it still changes the segment's hash, so
  * the segment is rendered again, but its picture is the same.
+ *
+ * On-screen text is taken only from its quoted form. A lower-third direction
+ * whose text is not wholly in double quotes, or is longer than the lower
+ * third shows, changes nothing, and its fix is returned in `unapplied` (even
+ * when another direction of the same fix was applied): a sentence about the
+ * lower third is a finding, not the words to put on screen.
  */
 export function parseFrameFixes(fixes: readonly string[]): { overrides: FrameOverrides; unapplied: string[] } {
   const overrides: FrameOverrides = {};
   const unapplied: string[] = [];
   for (const fix of fixes) {
     let applied = false;
+    let refused = false;
     for (const line of fix.split(/[\n;]+/)) {
       const m = /^\s*([A-Za-z][A-Za-z _-]*?)\s*[:=]\s*(.+?)\s*$/.exec(line);
       if (!m) continue;
       const key = norm(m[1]!);
-      const value = m[2]!.replace(/^["']|["']$/g, '').trim();
+      const raw = m[2]!;
+      const value = raw.replace(/^["']|["']$/g, '').trim();
       const n = Number(value);
       if (key === 'backdrop' || key === 'set') {
         const set = pick(PRESENTER_SET_NAMES, value.replace(/^presenter[-_ ]?/i, ''));
@@ -200,21 +274,25 @@ export function parseFrameFixes(fixes: readonly string[]): { overrides: FrameOve
         if (p) overrides.placement = p;
         applied ||= !!p;
       } else if (key === 'lowerthird') {
-        if (/^(none|off|no|remove)$/i.test(value)) overrides.lowerThird = null;
-        else {
-          const [kicker, ...title] = value.split(/\s*[·|]\s*/);
-          overrides.lowerThird = title.length ? { kicker: kicker!.slice(0, 60), title: title.join(' · ').slice(0, 120) } : { kicker: '', title: value.slice(0, 120) };
+        if (/^(none|off|no|remove)$/i.test(value)) {
+          overrides.lowerThird = null;
+          applied = true;
+        } else {
+          const lowerThird = quotedLowerThird(raw);
+          if (lowerThird) overrides.lowerThird = lowerThird;
+          applied ||= !!lowerThird;
+          refused ||= !lowerThird;
         }
-        applied = true;
-      } else if (key === 'lowerthirdkicker') {
-        overrides.lowerThirdKicker = value.slice(0, 60);
-        applied = true;
-      } else if (key === 'lowerthirdtitle') {
-        overrides.lowerThirdTitle = value.slice(0, 120);
-        applied = true;
+      } else if (key === 'lowerthirdkicker' || key === 'lowerthirdtitle') {
+        const which = key === 'lowerthirdkicker' ? 'kicker' : 'title';
+        const text = quotedText(raw, LOWER_THIRD_TEXT[which]);
+        if (text && which === 'kicker') overrides.lowerThirdKicker = text;
+        if (text && which === 'title') overrides.lowerThirdTitle = text;
+        applied ||= !!text;
+        refused ||= !text;
       }
     }
-    if (!applied) unapplied.push(fix);
+    if (!applied || refused) unapplied.push(fix);
   }
   return { overrides, unapplied };
 }
@@ -300,6 +378,9 @@ export function lowerThirdWith(base: { kicker: string; title: string } | null, o
 
 // ── The specs ────────────────────────────────────────────────────────────────
 
+/** What a connective segment's render adds around its part's narration, as planned (ms): the lead-in and the role's own tail. */
+export const connectivePaddingMs = (role: ConnectiveRole): number => CONNECTIVE_TIMING.leadMs + connectiveTailMs(role);
+
 /** A connective segment's spec and what the mix needs: its length, the narration's offset (frame narration clock → segment) and its words on the segment's clock. */
 export interface ConnectiveSpec {
   spec: RenderSpec;
@@ -319,6 +400,8 @@ interface SpecCommon {
   width: number;
   height: number;
   overrides?: FrameOverrides;
+  /** The tail after the narration (the cold open's closing beat), when it is not the role's own: a dry join's shortened one (dryTailMs). */
+  tailMs?: number;
 }
 
 export interface PresenterSpecInput extends SpecCommon {
@@ -367,19 +450,18 @@ function presenterParams(
 }
 
 /** What a connective segment's render adds around its part's narration, as planned (ms): the lead-in and the tail (the cold open's closing beat). */
-export const connectivePaddingMs = (role: ConnectiveRole): number =>
-  CONNECTIVE_TIMING.leadMs + (role === 'COLD_OPEN' ? CONNECTIVE_TIMING.closerMs : role === 'CONCLUSION' ? CONNECTIVE_TIMING.tailMs : CONNECTIVE_TIMING.stingTailMs);
+/** A role's own tail after its narration (ms): the cold open's closing beat, a longer tail where the music sting plays, the conclusion's short one. */
+export const connectiveTailMs = (role: ConnectiveRole): number => (role === 'COLD_OPEN' ? CONNECTIVE_TIMING.closerMs : role === 'CONCLUSION' ? CONNECTIVE_TIMING.tailMs : CONNECTIVE_TIMING.stingTailMs);
 
-/** A connective part's length: the lead, its narration, its tail (a longer one where the music sting plays). */
-export function presenterSegmentMs(role: 'INTRO' | 'TRANSITION' | 'CONCLUSION', narration: Pick<PartNarration, 'startMs' | 'endMs'>): number {
-  const tail = role === 'CONCLUSION' ? CONNECTIVE_TIMING.tailMs : CONNECTIVE_TIMING.stingTailMs;
-  return Math.round(CONNECTIVE_TIMING.leadMs + Math.max(0, narration.endMs - narration.startMs) + tail);
+/** A connective part's length: the lead, its narration, its tail (the role's own, or `tailMs`: a dry join's shortened one). */
+export function presenterSegmentMs(role: 'INTRO' | 'TRANSITION' | 'CONCLUSION', narration: Pick<PartNarration, 'startMs' | 'endMs'>, tailMs: number = connectiveTailMs(role)): number {
+  return Math.round(CONNECTIVE_TIMING.leadMs + Math.max(0, narration.endMs - narration.startMs) + tailMs);
 }
 
 /** The introduction, a transition or the conclusion: one presenter scene over the part's narration (§7.6). */
 export function buildPresenterSpec(a: PresenterSpecInput): ConnectiveSpec {
   const overrides = a.overrides ?? {};
-  const durationMs = presenterSegmentMs(a.role, a.narration);
+  const durationMs = presenterSegmentMs(a.role, a.narration, a.tailMs);
   const offsetMs = CONNECTIVE_TIMING.leadMs - a.narration.startMs;
   const params = presenterParams(a, {
     backdrop: a.backdrop,
@@ -399,9 +481,13 @@ export function buildPresenterSpec(a: PresenterSpecInput): ConnectiveSpec {
  * order; the first from 0, under the fade in; each to where the next block
  * starts), then the closing presenter beat. A block too short for a scene of
  * its own is folded into the one before it. The clips are cut to these
- * lengths.
+ * lengths. The closing beat is `closerMs` long (its own length, or a dry
+ * join's shortened one).
  */
-export function coldOpenSceneSpans(narration: Pick<PartNarration, 'startMs' | 'endMs' | 'blocks'>): { spans: { blockKeys: string[]; startMs: number; endMs: number }[]; closer: { startMs: number; endMs: number } } {
+export function coldOpenSceneSpans(
+  narration: Pick<PartNarration, 'startMs' | 'endMs' | 'blocks'>,
+  closerMs: number = CONNECTIVE_TIMING.closerMs,
+): { spans: { blockKeys: string[]; startMs: number; endMs: number }[]; closer: { startMs: number; endMs: number } } {
   const lead = CONNECTIVE_TIMING.leadMs;
   const at = (ms: number) => Math.round(lead + ms - narration.startMs);
   const blocks = [...narration.blocks].sort((x, y) => x.startMs - y.startMs);
@@ -421,7 +507,7 @@ export function coldOpenSceneSpans(narration: Pick<PartNarration, 'startMs' | 'e
   });
   if (!spans.length) spans.push({ blockKeys: [], startMs: 0, endMs: Math.max(end, RENDER_LIMITS.minSceneMs) });
   const closerStart = spans.at(-1)!.endMs;
-  return { spans, closer: { startMs: closerStart, endMs: closerStart + CONNECTIVE_TIMING.closerMs } };
+  return { spans, closer: { startMs: closerStart, endMs: closerStart + Math.max(RENDER_LIMITS.minSceneMs, Math.round(closerMs)) } };
 }
 
 /** A cold-open block's footage, as the clip template plays it. */
@@ -445,7 +531,7 @@ export interface ColdOpenSpecInput extends SpecCommon {
 export function buildColdOpenSpec(a: ColdOpenSpecInput): ConnectiveSpec {
   const overrides = a.overrides ?? {};
   const offsetMs = CONNECTIVE_TIMING.leadMs - a.narration.startMs;
-  const { spans, closer } = coldOpenSceneSpans(a.narration);
+  const { spans, closer } = coldOpenSceneSpans(a.narration, a.tailMs);
   const scenes: RenderScene[] = [];
   const out: ConnectiveSpec['scenes'] = [];
   const blockOf = new Map(a.narration.blocks.map((b) => [b.key, b]));

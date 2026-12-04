@@ -1,0 +1,53 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { CONNECTIVE_BOUNDARY, RENDER_LIMITS, TRANSITION_MS } from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEXT, MAX_DRY_JOIN_MS, MIN_TAIL_MS, TRANSITION_BACKDROP } from './presenter-spec.ts';
+
+/**
+ * EPISODE_FRAME_RENDER skips a connective segment whose input hash is
+ * unchanged. The hash covers the segment's data and FRAME_RENDER_VERSION; it
+ * does not cover the code that draws the segment. This test is the tie
+ * between the two: it fails whenever that code or its timing constants
+ * change, until the change has been looked at.
+ *
+ * When it fails:
+ *  - the change is one a viewer could see (the picture, the motion, the
+ *    timing, the mouth): bump FRAME_RENDER_VERSION, then record the new
+ *    version and digest in RECORDED;
+ *  - it is not (a comment, a rename, a refactor that draws the same frames):
+ *    record the new digest and leave the version.
+ */
+
+/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene. */
+const SOURCES = [
+  '../../../packages/render/src/compositions/presenter.tsx',
+  '../../../packages/render/src/compositions/clip.tsx',
+  '../../../packages/render/src/compositions/lower-third.tsx',
+  '../../../packages/render/src/compositions/mascot-rig.ts',
+  '../../../packages/render/src/compositions/timing.ts',
+  '../../../packages/render/src/mouth.ts',
+  './presenter-spec.ts',
+];
+
+/** The timing and look constants a segment is built with (those of other packages too). */
+const CONSTANTS = { CONNECTIVE_TIMING, TRANSITION_BACKDROP, CLIP_VIGNETTE, MAX_DRY_JOIN_MS, MIN_TAIL_MS, LOWER_THIRD_TEXT, CONNECTIVE_BOUNDARY, TRANSITION_MS, presenter: RENDER_LIMITS.presenter, minSceneMs: RENDER_LIMITS.minSceneMs, fps: RENDER_LIMITS.fps };
+
+const RECORDED = { version: 'episode-frame.2', digest: 'ec0b6f600dae0cfdd7264a0cf9f2e1147aa3ee987cde832bc9b6ad70375b30c1' };
+
+function lookDigest(): string {
+  const hash = createHash('sha256');
+  for (const file of SOURCES) {
+    hash.update(file);
+    hash.update(readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8').replace(/\r\n/g, '\n'));
+  }
+  hash.update(JSON.stringify(CONSTANTS));
+  return hash.digest('hex');
+}
+
+describe('the look of a connective segment', () => {
+  it('does not change without FRAME_RENDER_VERSION being looked at', () => {
+    expect({ version: FRAME_RENDER_VERSION, digest: lookDigest() }, 'The code that draws a connective segment changed: see the note at the top of this file').toEqual(RECORDED);
+  });
+});
