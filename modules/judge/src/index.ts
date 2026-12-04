@@ -203,6 +203,22 @@ export {
   unitDurationViews,
   type DurationsOptions,
 } from './progress/durations.ts';
+// The "Needs you" queue and the activity feed (dashboard S5).
+export {
+  attentionQueue,
+  connectionCard,
+  deriveAttention,
+  ideaCard,
+  loadAttention,
+  productionCard,
+  retryCall,
+  type AttentionConnection,
+  type AttentionFilm,
+  type AttentionHome,
+  type AttentionIdea,
+  type AttentionSources,
+} from './attention.ts';
+export { boardFilms } from './progress/loader.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {

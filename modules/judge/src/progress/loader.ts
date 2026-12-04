@@ -642,6 +642,18 @@ export async function productionsBoard(deps: ProgressDeps, query: BoardQuery = {
   return { serverNow: now.toISOString(), view, counts: boardCounts(all.map((x) => x.card)), channels, items };
 }
 
+/**
+ * Every film the board covers by default (the newest BOARD_MAX_FILMS, archived films and the films of internal or
+ * archived channels left out), each with its snapshot and its progress, read against one clock: the board's own
+ * reading, for the Needs-you queue (dashboard S5), so a film the board counts as "needs you" is exactly a card.
+ */
+export async function boardFilms(deps: ProgressDeps): Promise<{ now: Date; films: { loaded: LoadedProduction; progress: ProductionProgress }[] }> {
+  const loaded = await loadProductionSnapshots(deps.db, { archived: false, internal: false, max: BOARD_MAX_FILMS }, deps.config.videoCapUsd);
+  const now = clock(deps, loaded);
+  const context = await contextFor(deps, now, loaded.map((l) => l.channelId));
+  return { now, films: loaded.map((l) => ({ loaded: l, progress: deriveProgress(l.snapshot, context(l.channelId, false)) })) };
+}
+
 /** One film's progress, with each step's start and end (the detail view). Null: no such film (an episode's story or frame is not one). */
 export async function productionProgress(deps: ProgressDeps, projectId: string): Promise<ProductionProgress | null> {
   const [loaded] = await loadProductionSnapshots(deps.db, { projectIds: [projectId], history: true }, deps.config.videoCapUsd);

@@ -40,6 +40,18 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
   };
 }
 
+const durationTables = new WeakMap<AppContainer, ProgressDurations>();
+
+/** The process's one measured table (the board, the card, the durations route and the inbox's "Needs you" queue read the same). */
+export function progressDurations(c: AppContainer): ProgressDurations {
+  let table = durationTables.get(c);
+  if (!table) {
+    table = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
+    durationTables.set(c, table);
+  }
+  return table;
+}
+
 /**
  * The progress model over HTTP (docs/design/STUDIO_DASHBOARD_AND_CHANNELS.md §4): where each video is, how far along,
  * who or what it is waiting on, since when, and what it has cost. Read-only: nothing here starts, decides or spends.
@@ -53,7 +65,7 @@ export function progressDeps(c: AppContainer, durations?: ProgressDurations): Pr
 export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   // One measured table for the process, kept ten minutes: the board, the card and the durations route share it. When
   // it cannot be measured the board and the card use the seeds (said once in the log); only the durations route fails.
-  const durations = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
+  const durations = progressDurations(c);
   const deps = progressDeps(c, durations);
 
   app.get('/api/productions', async (req): Promise<ProductionsBoardView> => {

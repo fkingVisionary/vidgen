@@ -22,8 +22,10 @@ import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/databa
 import { ConflictError, NotFoundError, assertChannelAllows, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
+import { attentionQueue } from './attention.ts';
 import { channelFramingBlock } from './framing.ts';
 import { toPackageView } from './packaging.ts';
+import type { ProgressDeps } from './progress/loader.ts';
 
 /**
  * The Ideas agent and Gate 1 (STUDIO_PLAN §2–§3). A channel's agent pitches
@@ -551,8 +553,12 @@ export class IdeasService {
     return toIdeaView(row);
   }
 
-  /** The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches, the autonomous channels whose Ideas agent rests. */
-  async inbox(): Promise<InboxView> {
+  /**
+   * The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches, the
+   * autonomous channels whose Ideas agent rests, and the "Needs you" queue (attention.ts), read with `progress` (the
+   * board's own settings, so a film the board counts as "needs you" is exactly one card).
+   */
+  async inbox(progress: ProgressDeps): Promise<InboxView> {
     const { db } = this.deps;
     // Only the owner's open channels: an archived or internal channel's ideas, batches and videos are not in the inbox, nor is an archived film's video.
     const open = { status: { not: 'ARCHIVED' }, internal: false } as const;
@@ -595,6 +601,7 @@ export class IdeasService {
       });
       if (videos.length >= 20) break;
     }
-    return { ideas, videos, batches, ideasPaused };
+    const queue = await attentionQueue(progress, { ideaIds: new Set(ideas.map((i) => i.id)), videoProjectIds: new Set(videos.map((v) => v.projectId)) });
+    return { ideas, videos, batches, ideasPaused, cards: queue.cards, attention: queue.attention };
   }
 }

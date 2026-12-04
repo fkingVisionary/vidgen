@@ -5,6 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { progressDeps, progressDurations } from './productions.ts';
 
 /**
  * Studio routes (STUDIO_PLAN §3, §6): each channel's Ideas agent, Gate 1 (approve or deny an idea; an approval
@@ -19,8 +20,11 @@ const LengthInput = z
   .refine((v) => v.targetMinutesMin <= v.targetMinutesMax, { message: 'targetMinutesMin must be ≤ targetMinutesMax', path: ['targetMinutesMin'] });
 
 export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
-  /** The approvals inbox: ideas waiting for a decision (best first) and finished videos waiting to be watched. */
-  app.get('/api/inbox', async () => c.ideas.inbox());
+  /**
+   * The approvals inbox: ideas waiting for a decision (best first), finished videos waiting to be watched, and the
+   * "Needs you" queue, read with the board's own settings and measured durations (the board and the badge agree).
+   */
+  app.get('/api/inbox', async () => c.ideas.inbox(progressDeps(c, progressDurations(c))));
 
   app.get('/api/ideas', async (req) => c.ideas.list(ListQuery.parse(req.query ?? {})));
 
