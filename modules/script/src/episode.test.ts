@@ -23,6 +23,7 @@ import {
   estimatedPayoffBlockKeys,
   framePrechecks,
   frameReport,
+  frameRulesOf,
   keepRepair,
   lowEnd,
   payoffBlockKeys,
@@ -36,6 +37,7 @@ import {
   type FrameCheckBlock,
   type FrameCheckSection,
   type FrameRules,
+  type FrameRulesContext,
 } from './episode.ts';
 import { DEFAULT_SCRIPT_CONFIG } from './config.ts';
 import type { FactCheckOutput } from './schemas.ts';
@@ -341,6 +343,26 @@ describe('payoff and tease-able claims', () => {
       teaseable: ['C001', 'C002', 'C003'],
       other: ['C004'],
     });
+  });
+});
+
+describe("a frame run's rules (frameRulesOf)", () => {
+  it("names the presenter from the channel profile's presenter and its aliases, among the presenter's own words", () => {
+    const c: FrameRulesContext = {
+      parts: [{ seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] }],
+      stories: [{ key: 'S1', title: 'The Tulip Crash', cited: ['C003', 'C005'], payoff: ['C005'] }],
+      union,
+      episode: { theme: 'Things that refused to behave', logline: 'Three true stories.' },
+      channel: { name: 'Say What?', tagline: 'That Actually Happened.', presenter: { castKey: 'quill', name: 'Professor Quill', aliases: ['the Professor', ' Professor Quill '] } },
+    };
+    const rules = frameRulesOf(c);
+    expect(rules.presenter).toEqual(['Professor Quill', 'the Professor']);
+    expect(rules.ownWords).toEqual(['Say What?', 'That Actually Happened.', 'Professor Quill', 'the Professor', 'Things that refused to behave', 'Three true stories.', 'The Tulip Crash']);
+    expect(rules).toMatchObject({ resolvable: new Set(['S1:C003', 'S1:C005']), payoff: new Set(['S1:C005']), storyCount: 1, evidence: union });
+    // The presenter speaks for themself; a channel with no presenter in its profile has nobody to exempt.
+    const intro = [section('INTRO', 2, [framing('Professor Quill thinks you will love this one.')])];
+    expect(validateFrame(intro, rules)).toEqual([]);
+    expect(validateFrame(intro, frameRulesOf({ ...c, channel: { ...c.channel, presenter: null } })).map((f) => f.kind)).toEqual(['UNSOURCED', 'INTERIORITY']);
   });
 });
 

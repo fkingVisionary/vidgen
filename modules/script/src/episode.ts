@@ -789,6 +789,35 @@ export interface EpisodeFrameContext {
   union: EvidenceBase;
 }
 
+/** What a frame run checks its draft against, from its context (the parts of it the rules read). */
+export interface FrameRulesContext {
+  parts: readonly Pick<FramePart, 'seq' | 'key' | 'words' | 'ahead'>[];
+  stories: readonly Pick<FrameStory, 'key' | 'title' | 'cited' | 'payoff'>[];
+  union: FrameEvidence;
+  episode: Pick<EpisodeFrameContext['episode'], 'theme' | 'logline'>;
+  channel: Pick<EpisodeFrameContext['channel'], 'name' | 'tagline' | 'presenter'>;
+}
+
+/**
+ * The rules a frame run checks its draft against: each part's budget and the stories after it, the claims the stories'
+ * approved scripts cite and their payoffs, the union evidence base, the presenter's names (the channel profile's
+ * presenter and its aliases, who speaks for themself), and what the presenter may say without a claim: the channel's
+ * and the presenter's names, the tagline, the episode's theme and logline, the stories' titles and their number.
+ */
+export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: string[]; presenter: string[] } {
+  const presenter = unique([c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].map((x) => clean(x)).filter(Boolean));
+  const ownWords = unique([c.channel.name, c.channel.tagline, ...presenter, c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
+  return {
+    parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+    resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
+    payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
+    evidence: c.union,
+    ownWords,
+    presenter,
+    storyCount: c.stories.length,
+  };
+}
+
 /** The architecture fields the context reads (the rest of a Story Engine 2.0 architecture is not needed here). */
 const ArchitectureOpening = z.looseObject({ sequences: z.array(z.looseObject({ candidateIds: z.array(z.string()) })) });
 
@@ -1430,19 +1459,8 @@ class FrameRun {
       { mode, sections: [...write], factCheck: [...covered], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
     );
 
-    // What the presenter may say without a claim: the channel's and the presenter's names, the tagline, the episode's
-    // theme and logline, and the stories' titles.
-    const presenter = unique([c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].map((x) => clean(x)).filter(Boolean));
-    const ownWords = unique([c.channel.name, c.channel.tagline, ...presenter, c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
-    const rules: FrameRules = {
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
-      resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
-      payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
-      evidence: c.union,
-      ownWords,
-      presenter,
-      storyCount: c.stories.length,
-    };
+    const rules = frameRulesOf(c);
+    const ownWords = rules.ownWords;
     const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);
     const inWritten = (fs: readonly FrameFinding[]) => fs.filter((f) => f.severity === 'PROBLEM' && (f.section === null || write.has(f.section)));
     const assemble = (written: readonly DraftSection[]): ScriptDraft => ({
