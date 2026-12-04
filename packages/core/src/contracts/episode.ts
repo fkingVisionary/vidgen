@@ -474,6 +474,18 @@ export const RUNTIME_CHECK_STAGES = ['ESTIMATE', 'MEASURED', 'FRAME'] as const;
 export type RuntimeCheckStage = (typeof RUNTIME_CHECK_STAGES)[number];
 
 /**
+ * The ProjectEvent the Director writes on an episode's frame project when it reopens a finished story (its STORY
+ * segment RENDERED) for a fix (§9.5, a REOPEN commitment). Until one exists that is newer than the segment's last
+ * change, the Autopilot starts nothing paid on the story: a person rewinding a finished story does not reopen its
+ * budget.
+ */
+export const EPISODE_STORY_REOPENED = 'EPISODE_STORY_REOPENED';
+
+/** An EPISODE_STORY_REOPENED event's data: the story project reopened, who reopened it, and why. */
+export const EpisodeStoryReopenedData = z.looseObject({ projectId: z.uuid(), by: z.string().min(1), reason: z.string().min(1) });
+export type EpisodeStoryReopenedData = z.infer<typeof EpisodeStoryReopenedData>;
+
+/**
  * What a runtime check did: in the window; commission a standby (near the floor); add a story; promote the standby;
  * tighten the longest story; drop the weakest; escalate with the numbers.
  */

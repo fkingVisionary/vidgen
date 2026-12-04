@@ -1,6 +1,7 @@
-import { ChannelProfile, EpisodeSettings, formatOf, type AutopilotStateView } from '@docengine/core';
+import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
+import { ChannelProfile, EPISODE_STORY_REOPENED, EpisodeSettings, EpisodeStoryReopenedData, formatOf, type AutopilotStateView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
+import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
@@ -9,7 +10,7 @@ import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, storyBlock, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
-import { useTestDatabase } from '../../../test/helpers.ts';
+import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
 
@@ -365,6 +366,104 @@ describe('who the Autopilot acts for', () => {
     await s.autopilot.advance(f.storyId, 'nudge');
     expect(commissions(s.ai)).toBe(1);
     expect((await actions(f.storyId)).map((a) => a.action)).toEqual(['APPROVED', 'STARTED']);
+  });
+
+  it('does nothing at all for a channel that is paused: a finished render is not judged as advice, and no try is used up', async () => {
+    const s = start();
+    // A single film on a paused channel whose row says L1, its render just finished.
+    const { channelId } = await seedAnimationLibrary(db);
+    const film = await s.c.projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
+    await setProjectChannel(db, film.id, channelId);
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1', status: 'PAUSED' } });
+    await db.project.update({ where: { id: film.id }, data: { status: 'STORYBOARD_APPROVED', phaseSeq: 9 } });
+    const script = await db.script.create({ data: { projectId: film.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: film.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    await db.animationRender.create({ data: { projectId: film.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', report: REPORT, maxCostUsd: 3, costUsd: 0.03, checksPassed: true, createdBy: 'editor', finishedAt: new Date() } });
+    const asked = () => db.projectEvent.count({ where: { projectId: film.id, type: RENDER_ADVICE_EVENT } });
+
+    for (const trigger of ['ANIMATION_RENDER succeeded', 'nudge', 'ANIMATION_RENDER succeeded']) await s.autopilot.advance(film.id, trigger);
+    expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
+    expect(await asked()).toBe(0);
+    expect(await actions(film.id)).toEqual([]);
+    expect(await db.judgement.count({ where: { projectId: film.id } })).toBe(0);
+    // Active again, at L0: the advice a person sees beside the video is asked for, as it always was.
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L0', status: 'ACTIVE' } });
+    await s.autopilot.advance(film.id, 'ANIMATION_RENDER succeeded');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    expect((await actions(film.id)).map((a) => [a.action, a.gate])).toEqual([['ADVISED', 'ANIMATION']]);
+  });
+
+  it.each([
+    ['its episode is cancelled', 'cancelled'],
+    ['its episode was denied at Gate 1', 'denied'],
+    ['its candidate is in reserve', 'reserve'],
+    ['its candidate was dropped', 'dropped'],
+    ['its episode cannot be found', 'orphan'],
+  ] as const)('spends nothing at a gate on a member that is out (%s): the Judge is not asked, nothing is sent back or queued', async (_why, how) => {
+    const f = await storyAtCommission();
+    if (how === 'cancelled') await setEpisode(f.episodeId, 'CANCELLED');
+    if (how === 'denied') await setEpisode(f.episodeId, 'DENIED');
+    if (how === 'reserve') await db.episodeCandidate.update({ where: { id: f.candidateId }, data: { status: 'RESERVE' } });
+    if (how === 'dropped') await db.episodeCandidate.update({ where: { id: f.candidateId }, data: { status: 'DROPPED' } });
+    if (how === 'orphan') await db.project.update({ where: { id: f.storyId }, data: { episodeId: null } });
+    // With the autopilot on, and with the kill switch off (where the Judge would only advise): neither pays for a call.
+    for (const enabled of ['true', 'false']) {
+      const s = start({ AUTOPILOT_ENABLED: enabled });
+      // The Judge would ask for more research (a paid round) if it were asked.
+      s.ai.commissions = [{ scores: { evidence: 7 }, moreResearch: BRIEF }];
+      for (const trigger of ['RESEARCH succeeded', 'nudge']) await s.autopilot.advance(f.storyId, trigger);
+      expect(commissions(s.ai)).toBe(0);
+      expect(await db.judgement.count({ where: { projectId: f.storyId } })).toBe(0);
+      expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+      expect((await project(f.storyId)).status).toBe('RESEARCH_REVIEW');
+      // Only the member nothing will ever release is told to a person, once, and only by an autopilot that is on.
+      expect((await actions(f.storyId)).map((a) => [a.action, a.code])).toEqual(how === 'orphan' ? [['ESCALATED', 'hold']] : []);
+      expect(s.nudges).toEqual([]);
+    }
+  });
+
+  it("starts nothing paid on a finished story (its segment rendered), whoever rewound it, until its Director has reopened it", async () => {
+    const requested: string[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 1 }),
+      render: async (projectId: string) => {
+        requested.push(projectId);
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 9 } });
+      },
+    } as unknown as AppContainer['animation'];
+    const s = start({}, { animation });
+    const ep = await episode({ episodeStatus: 'PRODUCING' });
+    const [one, two] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
+    const reopen = (projectId: string, at?: Date) =>
+      db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_STORY_REOPENED, message: 'The Director reopened the story (test).', data: json(EpisodeStoryReopenedData.parse({ projectId, by: 'director', reason: 'A fix after the final check (test).' })), ...(at ? { createdAt: at } : {}) } });
+    // Story one is finished: its segment in the running order in force is rendered. A person then rewinds it to its script gate.
+    await db.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: one.projectId }, data: { status: 'RENDERED' } });
+    await db.script.update({ where: { id: one.scriptId }, data: { status: 'IN_REVIEW' } });
+    await setStatus(one.projectId, 'SCRIPT_REVIEW');
+    // A reopening of another story, and one from before the segment was rendered, do not count.
+    await reopen(two.projectId);
+    await reopen(one.projectId, new Date(Date.now() - 3_600_000));
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(one.projectId, 'nudge');
+    expect(s.ai.judgePrompts.SCRIPT).toBeUndefined();
+    expect(await actions(one.projectId)).toEqual([]);
+    expect(await s.autopilot.state(one.projectId)).toMatchObject<Partial<AutopilotStateView>>({ state: 'WORKING', reason: 'Its segment is rendered and its Director has not reopened it, so nothing starts on it yet.' });
+    // …nor where it would start a step.
+    await db.script.update({ where: { id: one.scriptId }, data: { status: 'APPROVED' } });
+    await storyboarded(one);
+    await s.autopilot.advance(one.projectId, 'nudge');
+    expect(requested).toEqual([]);
+    expect(await actions(one.projectId)).toEqual([]);
+    // A story that is not finished is not held by this.
+    await storyboarded(two);
+    await s.autopilot.advance(two.projectId, 'nudge');
+    expect(requested).toEqual([two.projectId]);
+    await db.job.updateMany({ where: { projectId: two.projectId, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    // Reopened by its Director: it goes on.
+    await new Promise((r) => setTimeout(r, 15));
+    await reopen(one.projectId);
+    await s.autopilot.advance(one.projectId, 'nudge');
+    expect(requested).toEqual([two.projectId, one.projectId]);
+    expect((await actions(one.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
   });
 
   it('tells a person once about a member whose episode cannot be found (code hold): nothing would ever release it', async () => {

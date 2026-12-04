@@ -1,6 +1,6 @@
 import { EPISODE_CANDIDATE_STATUSES, EPISODE_STATUSES, JUDGE_GATES, PROJECT_STATUSES, type EpisodeCandidateStatus, type EpisodeStatus, type ProjectStatus } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, type MemberState } from './autopilot.ts';
+import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, memberOut, type MemberState } from './autopilot.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 
 /**
@@ -99,6 +99,21 @@ describe('memberHold: when a member of an episode starts nothing', () => {
     const out: EpisodeCandidateStatus[] = ['RESERVE', 'REJECTED', 'DROPPED', 'UNUSED'];
     for (const status of out) expect(memberHold(member({ status: 'STORY_APPROVED', candidate: { status } })), status).toMatch(/not in the episode$/);
     for (const status of EPISODE_CANDIDATE_STATUSES.filter((s) => !out.includes(s))) expect(memberHold(member({ status: 'STORY_APPROVED', candidate: { status } })), status).toBeNull();
+  });
+
+  it('memberOut is the part that holds everywhere, at a gate too: an episode that is gone or over, a candidate that is out; never a status', () => {
+    expect(memberOut({ kind: 'FILM', episode: null, candidate: null })).toBeNull();
+    expect(memberOut({ kind: 'EPISODE_STORY', episode: null, candidate: null })).toBe('its episode cannot be found');
+    for (const status of OVER) {
+      expect(memberOut({ kind: 'EPISODE_STORY', episode: { status }, candidate: { status: 'ACCEPTED' } })).toBe(`its episode is ${status.toLowerCase()}`);
+      expect(memberOut({ kind: 'EPISODE_FRAME', episode: { status }, candidate: null })).toBe(`its episode is ${status.toLowerCase()}`);
+    }
+    expect(memberOut({ kind: 'EPISODE_STORY', episode: { status: 'COMMISSIONING' }, candidate: { status: 'RESERVE' } })).toBe('its candidate is in reserve, not in the episode');
+    expect(memberOut({ kind: 'EPISODE_STORY', episode: { status: 'COMMISSIONING' }, candidate: { status: 'DROPPED' } })).toBe('its candidate is dropped, not in the episode');
+    // What waits for its episode is not out: it is judged at its gates like any story.
+    for (const status of EPISODE_STATUSES.filter((x) => !OVER.includes(x))) expect(memberOut({ kind: 'EPISODE_STORY', episode: { status }, candidate: { status: 'STANDBY' } }), status).toBeNull();
+    // memberHold says the same wherever the member stands.
+    for (const status of PROJECT_STATUSES) expect(memberHold(member({ status, episode: { status: 'CANCELLED' } })), status).toBe('its episode is cancelled');
   });
 
   it("never holds the frame for its stories' reasons: its script is narrated as soon as it is approved", () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
+  EPISODE_STORY_REOPENED,
   EpisodeSettings,
   JUDGE_GATE_LABELS,
   STAGE_LABELS,
@@ -256,17 +257,28 @@ export interface MemberState {
 }
 
 /**
- * Why a member project of an episode starts nothing now, as a clause ("…, so nothing starts"), or null. A planned
- * wait, never an escalation (§6.4): a story's approved script waits until its episode narrates, and while the story is
- * a standby; a narrated story waits until the episode's measured runtime is checked; a member of an episode that is
- * over, or a story whose candidate is not in the episode any more, starts nothing. A single film never holds.
+ * Why nothing at all happens on a member project of an episode — at a gate too: no Judge call, no send-back, no start
+ * — as a clause, or null: its episode cannot be found, its episode is over, or (a story) its candidate is not in the
+ * episode any more. Its Director archives it at its next look; until then the Autopilot spends nothing on it. A
+ * single film is never out.
  */
-export function memberHold(m: MemberState): string | null {
+export function memberOut(m: Omit<MemberState, 'status'>): string | null {
   if (m.kind === 'FILM') return null;
   if (!m.episode) return 'its episode cannot be found';
   if (EPISODE_OVER.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}`;
-  if (m.kind !== 'EPISODE_STORY') return null;
-  if (m.candidate && CANDIDATE_OUT.includes(m.candidate.status)) return `its candidate is ${m.candidate.status === 'RESERVE' ? 'in reserve' : m.candidate.status.toLowerCase()}, not in the episode`;
+  if (m.kind === 'EPISODE_STORY' && m.candidate && CANDIDATE_OUT.includes(m.candidate.status)) return `its candidate is ${m.candidate.status === 'RESERVE' ? 'in reserve' : m.candidate.status.toLowerCase()}, not in the episode`;
+  return null;
+}
+
+/**
+ * Why a member project of an episode starts nothing now, as a clause ("…, so nothing starts"), or null. A planned
+ * wait, never an escalation (§6.4): a member that is out (memberOut) starts nothing wherever it stands; a story's
+ * approved script waits until its episode narrates, and while the story is a standby; a narrated story waits until the
+ * episode's measured runtime is checked. A single film never holds.
+ */
+export function memberHold(m: MemberState): string | null {
+  const out = memberOut(m);
+  if (out || m.kind !== 'EPISODE_STORY' || !m.episode) return out;
   if (m.status === 'SCRIPT_APPROVED') {
     if (BEFORE_NARRATING.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}: stories are narrated once the running order has passed`;
     if (m.candidate?.status === 'STANDBY') return 'the story is a standby: it is narrated only if the episode needs it';
@@ -274,6 +286,9 @@ export function memberHold(m: MemberState): string | null {
   if (m.status === 'VOICE_COMPLETE' && BEFORE_PRODUCING.includes(m.episode.status)) return `its episode is ${m.episode.status.toLowerCase()}: the storyboard waits for the measured runtime`;
   return null;
 }
+
+/** Why a finished story starts nothing (a clause): its segment is rendered, and its Director has not reopened it since. */
+const FINISHED_STORY = 'its segment is rendered and its Director has not reopened it';
 
 /** A member project's own cap (USD) before grants: a story's is its episode's snapshotted cap per story, the frame's its reserve. */
 export function memberCapUsd(kind: ProjectKind, episode: { storyCapUsd: number }): number {
@@ -368,6 +383,8 @@ interface EpisodeCtx {
   status: EpisodeStatus;
   storyCapUsd: number;
   frameProjectId: string;
+  /** The running order's version in force (a story's segment is read in it). */
+  orderVersion: number;
   /** The snapshot taken when the episode was pitched (EpisodeSettings), as stored. */
   settings: unknown;
 }
@@ -526,12 +543,15 @@ export class Autopilot {
       }
       const ctx = await this.context(projectId);
       if (!ctx) return;
-      // An archived project (a story that is not in its episode any more) is left alone.
+      // An archived project (a story that is not in its episode any more) is left alone, and so is every project of a
+      // channel that is paused or archived: no Judge call, no advice, no try used up, nothing recorded.
       if (ctx.project.archivedAt) return;
+      if (ctx.channel && ctx.channel.status !== 'ACTIVE') return;
       // Every finished render is judged, whatever the level: at L0, and at L1 with the kill switch off, as advice the
-      // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts).
+      // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts). Never
+      // for a member that is out of its episode, or a finished story: nothing is spent on those.
       const l0 = effectiveLevel(ctx.level) === 'L0';
-      if ((l0 || !this.enabled) && i === 0 && trigger.startsWith(RENDER_FINISHED)) await this.adviseOnRender(ctx);
+      if ((l0 || !this.enabled) && i === 0 && trigger.startsWith(RENDER_FINISHED) && !(await this.out(ctx))) await this.adviseOnRender(ctx);
       if (l0) return;
       if (!(await this.step(ctx, trigger))) return;
     }
@@ -540,7 +560,7 @@ export class Autopilot {
   private async context(projectId: string): Promise<Ctx | null> {
     const project = await this.deps.db.project.findUnique({
       where: { id: projectId },
-      include: { channel: true, episode: { select: { id: true, status: true, storyCapUsd: true, frameProjectId: true, settings: true } }, episodeCandidate: { select: { id: true, status: true } } },
+      include: { channel: true, episode: { select: { id: true, status: true, storyCapUsd: true, frameProjectId: true, orderVersion: true, settings: true } }, episodeCandidate: { select: { id: true, status: true } } },
     });
     if (!project) return null;
     const { channel, episode, episodeCandidate, ...rest } = project;
@@ -549,7 +569,7 @@ export class Autopilot {
       channel,
       // A paused or archived channel never acts on its own, whatever level its row holds.
       level: channel && channel.status === 'ACTIVE' ? channel.autonomyLevel : 'L0',
-      episode: episode ? { id: episode.id, status: episode.status, storyCapUsd: Number(episode.storyCapUsd), frameProjectId: episode.frameProjectId, settings: episode.settings } : null,
+      episode: episode ? { id: episode.id, status: episode.status, storyCapUsd: Number(episode.storyCapUsd), frameProjectId: episode.frameProjectId, orderVersion: episode.orderVersion, settings: episode.settings } : null,
       candidate: episodeCandidate,
     };
   }
@@ -566,6 +586,31 @@ export class Autopilot {
       failed(err);
     }
     this.logger.debug({ projectId: ctx.project.id, episodeId, why }, "nudged the episode's Director");
+  }
+
+  /**
+   * Why nothing at all happens on the project (a clause), or null: a member that is out of its episode (memberOut), or
+   * a story that is finished for it (finishedStory).
+   */
+  private async out(ctx: Ctx): Promise<string | null> {
+    if (ctx.project.kind === 'FILM') return null;
+    return memberOut({ kind: ctx.project.kind, episode: ctx.episode, candidate: ctx.candidate }) ?? (await this.finishedStory(ctx));
+  }
+
+  /**
+   * A story whose STORY segment in the running order in force is RENDERED is finished for its episode: its headroom is
+   * not in the episode's committed cost any more (episodes/budget.ts isOpen), so nothing paid starts on it — whoever
+   * rewound it — until its Director has reopened it: an EPISODE_STORY_REOPENED event on the frame project that names
+   * it, written after the segment last changed.
+   */
+  private async finishedStory(ctx: Ctx): Promise<string | null> {
+    const { db } = this.deps;
+    const { project, episode } = ctx;
+    if (project.kind !== 'EPISODE_STORY' || !episode) return null;
+    const segment = await db.episodeSegment.findFirst({ where: { episodeId: episode.id, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: project.id, status: 'RENDERED' }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } });
+    if (!segment) return null;
+    const reopened = await db.projectEvent.findFirst({ where: { projectId: episode.frameProjectId, type: EPISODE_STORY_REOPENED, createdAt: { gt: segment.updatedAt }, data: { path: ['projectId'], equals: project.id } }, select: { id: true } });
+    return reopened ? null : FINISHED_STORY;
   }
 
   /** The episode's format, from its settings snapshot (null: the snapshot cannot be read). */
@@ -604,6 +649,14 @@ export class Autopilot {
     const { project } = ctx;
     const active = await db.job.findFirst({ where: { projectId: project.id, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } });
     if (active) return false;
+    // A member that is out of its episode, or a finished story: nothing happens on it, at a gate or anywhere else.
+    const out = await this.out(ctx);
+    if (out) {
+      // The one hold that is no planned wait: nothing will ever release it, so a person is told, once.
+      if (!ctx.episode && this.enabled) await this.orphaned(ctx);
+      else this.logger.debug({ projectId: project.id, status: project.status, hold: out }, 'the autopilot holds the episode member');
+      return false;
+    }
     if (project.status === 'FAILED') {
       // A story whose research failed is its episode's Director's: a research quality failure rejects the story and
       // a replacement is commissioned; the Director escalates any other failure once (§3.2).
@@ -630,9 +683,7 @@ export class Autopilot {
     const frame = project.kind === 'EPISODE_FRAME';
     const hold = memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
     if (hold) {
-      // The one hold that is no planned wait: nothing will ever release it, so a person is told, once.
-      if (!ctx.episode) await this.orphaned(ctx);
-      else this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
+      this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
       return false;
     }
     try {
@@ -1433,7 +1484,7 @@ export class Autopilot {
     }
     if (!this.enabled) return waiting(stageOf(project.status), 'The autopilot is off (AUTOPILOT_ENABLED=false): start the next step yourself.');
     // A member of an episode that waits where its episode is not ready for it: nobody's turn, so it is not WAITING.
-    const hold = gate ? null : memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
+    const hold = (await this.out(ctx)) ?? (gate ? null : memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate }));
     return { ...base, state: 'WORKING', stage: gate ? JUDGE_GATE_LABELS[gate] : stageOf(project.status), reason: hold ? `${sentence(hold)}, so nothing starts on it yet.` : null };
   }
 }
