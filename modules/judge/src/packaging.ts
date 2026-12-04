@@ -604,6 +604,8 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 export class Packager {
   private readonly logger: Logger;
+  /** The cuts being packaged by this Packager: a second request for one joins the run in flight. */
+  private readonly packaging = new Map<string, Promise<VideoPackageView>>();
 
   constructor(private readonly deps: PackagerDeps) {
     this.logger = deps.logger ?? silentLogger;
@@ -822,9 +824,24 @@ export class Packager {
    * every option checked by code against the claims the cut says and the failures dropped (§10.4), one repair call when
    * fewer than two titles or no thumbnail are left; the thumbnails composed from frames of the stories' own video, the
    * presenter only from the channel's approved vector files; the chapters and the description from the cut; a proposed
-   * publishing date. Idempotent per cut: the newest package of the cut is returned as it is.
+   * publishing date.
+   *
+   * One package per cut, paid for once: the cut's package is returned as it is; a second request while this Packager
+   * packages the cut joins that run; while another process's call for the cut is in flight (its ledger row RUNNING and
+   * younger than EPISODE_PACKAGING_LEASE_MS) the request is refused (a 409: ask again later); and the package is stored
+   * under a lock on the cut with a second look, so two runs that both got through still leave one package, which both
+   * return.
    */
-  async packageEpisode(episodeId: string, cutId: string): Promise<VideoPackageView> {
+  packageEpisode(episodeId: string, cutId: string): Promise<VideoPackageView> {
+    const key = `${episodeId}:${cutId}`;
+    const running = this.packaging.get(key);
+    if (running) return running;
+    const run = this.packageEpisodeCut(episodeId, cutId).finally(() => this.packaging.delete(key));
+    this.packaging.set(key, run);
+    return run;
+  }
+
+  private async packageEpisodeCut(episodeId: string, cutId: string): Promise<VideoPackageView> {
     const { db, providers } = this.deps;
     const cut = await db.episodeCut.findUnique({ where: { id: cutId }, include: { episode: { include: { channel: { select: { name: true } } } } } });
     if (!cut || cut.episodeId !== episodeId) throw new NotFoundError('Episode cut', cutId);
@@ -840,8 +857,12 @@ export class Packager {
     const rules = { maxWords: profile.thumbnail.maxWords, layouts };
     const call = libraryCaller(db, providers as ProviderSet, { projectId: frameProjectId });
     const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
-    const ask = (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) =>
-      this.askEpisodePackager(call, cut.id, round, profile, {
+    let paid = false;
+    const ask = async (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) => {
+      // Before this run's first call: another process paying for this cut's package right now is never paid for twice.
+      if (!paid) await this.refuseWhilePaid(cut, frameProjectId);
+      paid = true;
+      return this.askEpisodePackager(call, cut.id, round, profile, {
         theme: episode.theme,
         logline: episode.logline,
         channel: episode.channel.name,
@@ -850,6 +871,7 @@ export class Packager {
         recentTitles,
         ...extra,
       });
+    };
 
     // The options: an earlier cut's package's, unless the package was sent back or the stories changed since; else the Packager's.
     const earlier = await this.earlierEpisodePackage(cut, material);
@@ -937,34 +959,58 @@ export class Packager {
     // What was offered: the titles that pay off first (in their order), then everything dropped, each with its claim keys.
     const items = [...[...titles, ...checked.filter((o) => !titles.includes(o))].map((o) => storedOption(o, material.claims)), ...lost.map((o) => storedOption(o, new Map()))];
     const used = variants.find((v) => v.paysOff === true) ?? null;
-    const row = await db.videoPackage.create({
-      data: {
-        projectId: frameProjectId,
-        renderId: cut.id,
-        episodeCutId: cut.id,
-        titles: titles.map((t) => t.text),
-        description,
-        chapters,
-        tags: basis.tags,
-        thumbnailText: used?.text ?? null,
-        thumbnailAssetId: used?.assetId ?? null,
-        thumbnails: variants as unknown as Prisma.InputJsonValue,
-        skippedLayouts: skipped,
-        payOffCheck: {
-          status: 'RAN',
-          items,
-          error: null,
-          providerCallId: basis.callId,
-          // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
-          episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
-        } as unknown as Prisma.InputJsonValue,
-        notes: notes.slice(0, 12),
-        scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
-        providerCallId: basis.callId ?? repairCallId,
-      },
+    // Stored under a lock on the cut, with a second look: of two runs that both got here, the second returns the first's package.
+    const data: Prisma.VideoPackageUncheckedCreateInput = {
+      projectId: frameProjectId,
+      renderId: cut.id,
+      episodeCutId: cut.id,
+      titles: titles.map((t) => t.text),
+      description,
+      chapters,
+      tags: basis.tags,
+      thumbnailText: used?.text ?? null,
+      thumbnailAssetId: used?.assetId ?? null,
+      thumbnails: variants as unknown as Prisma.InputJsonValue,
+      skippedLayouts: skipped,
+      payOffCheck: {
+        status: 'RAN',
+        items,
+        error: null,
+        providerCallId: basis.callId,
+        // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
+        episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
+      } as unknown as Prisma.InputJsonValue,
+      notes: notes.slice(0, 12),
+      scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
+      providerCallId: basis.callId ?? repairCallId,
+    };
+    const stored = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${cut.id}::uuid FOR UPDATE`;
+      const first = await tx.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' } });
+      return first ? { row: first, created: false } : { row: await tx.videoPackage.create({ data }), created: true };
     });
+    const row = stored.row;
+    if (!stored.created) {
+      // Another run stored the cut's package first: its package stands, and this run's thumbnails are removed.
+      for (const v of variants) {
+        const asset = await db.mediaAsset.delete({ where: { id: v.assetId }, select: { storageKey: true } }).catch(() => null);
+        if (asset) await providers.storage.delete(asset.storageKey).catch(() => undefined);
+      }
+      this.logger.warn({ episodeId, cutId, packageId: row.id }, 'the cut was packaged by another run meanwhile: its package is used');
+      return toPackageView(row);
+    }
     this.logger.info({ episodeId, cutId, packageId: row.id, titles: titles.length, thumbnails: variants.length, dropped: checked.filter((o) => !o.paysOff).length + lost.length, reused: !!basis.reusedFrom, repaired: !!repairCallId, short }, 'episode packaged');
     return toPackageView(row);
+  }
+
+  /** Refuses (a 409) while another run's call to the Packager for this cut is in flight: its ledger row RUNNING and younger than the lease. */
+  private async refuseWhilePaid(cut: { id: string; version: number }, frameProjectId: string): Promise<void> {
+    const paying = await this.deps.db.providerCall.findFirst({
+      where: { projectId: frameProjectId, status: { in: ['PENDING', 'RUNNING'] }, startedAt: { gte: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS) }, AND: [{ request: { path: ['task'], equals: EPISODE_PACKAGE_TASK } }, { request: { path: ['episodeCutId'], equals: cut.id } }] },
+      orderBy: { startedAt: 'desc' },
+      select: { startedAt: true },
+    });
+    if (paying) throw new ConflictError(`Cut v${cut.version} is being packaged by another run (its call to the Packager started ${Math.max(0, Math.round((Date.now() - paying.startedAt.getTime()) / 1000))} s ago): ask again once its package is stored`);
   }
 
   /** The Packager's call for an episode (through the ledger). */
@@ -1092,6 +1138,11 @@ const EPISODE_PACKAGE_MAX_TOKENS = 6000;
 export const EPISODE_TITLE_OPTIONS = 5;
 /** Fewer titles than this, or no thumbnail, left after the pays-off check: one repair call, then the FINAL pre-check sends the package back (§9.4). */
 export const EPISODE_MIN_TITLES = 2;
+/**
+ * How long a call to the Packager for a cut keeps another process from paying for the same package (a call answers
+ * well within it; a row left RUNNING by a crash stops counting after it).
+ */
+export const EPISODE_PACKAGING_LEASE_MS = 10 * 60_000;
 /** The research verdicts a title or a thumbnail may sell (SW-005, §10.4 rule 2). */
 export const PAYS_OFF_VERDICTS: readonly string[] = ['ESTABLISHED', 'PROBABLE'];
 /** A story's key art is never taken from its last fifth, where it pays off (the share the frame script's spoiler rule uses). */

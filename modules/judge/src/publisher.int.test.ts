@@ -121,6 +121,8 @@ function watchedStorage(): { storage: StorageProvider; gets: string[] } {
 /** The mock AI with scripted answers per task: queued answers first (one per call), then the fixtures. Records every request. */
 class ScriptedAI extends MockAIProvider {
   readonly requests: ObjectGenerationRequest<unknown>[] = [];
+  /** Awaited when a call starts (its ledger row is RUNNING): holds a call open, or does something while it runs. */
+  onCall: ((task: string) => Promise<void>) | null = null;
   constructor(
     fixtures: Record<string, unknown>,
     private readonly queued: Record<string, unknown[]> = {},
@@ -129,6 +131,7 @@ class ScriptedAI extends MockAIProvider {
   }
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.requests.push(req as ObjectGenerationRequest<unknown>);
+    await this.onCall?.(req.task);
     const next = this.queued[req.task]?.shift();
     return next === undefined ? super.generateObject(req) : new MockAIProvider({ [req.task]: next }).generateObject(req);
   }
@@ -557,6 +560,59 @@ describe("an earlier cut's package under another running order", () => {
     expect(o3.items[0]!.claimRefs).toEqual([{ key: 'S2:C002', claimId: clock!.claimIds.C002, storyProjectId: clock!.projectId }]);
     expect(o3.items[3]!.reason).toMatch(/rested on S2:C001 of cut v2, and S2:C001 is no claim of this cut's stories/);
     expect((o3.row.thumbnails as { text: string; story: string; paysOff: boolean }[]).map((v) => [v.text, v.story, v.paysOff])).toEqual([['THE PARROT REPEATED', 'S1', true]]);
+  });
+});
+
+describe('one package per cut, paid for once', () => {
+  it('joins a run in flight, refuses while another process pays, and stores one package when two runs both get through', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: PACKAGE_ANSWER });
+    const s = studio({ ai, platform });
+    await writeFrame(frame, ai);
+    const v1 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024) });
+
+    // The Packager's call is held open.
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const calling = new Promise<void>((resolve) => (entered = resolve));
+    ai.onCall = async (task) => {
+      if (task !== EPISODE_PACKAGE_TASK) return;
+      entered();
+      await held;
+    };
+    const first = s.packager.packageEpisode(frame.episodeId, v1.id);
+    const joined = s.packager.packageEpisode(frame.episodeId, v1.id);
+    await calling;
+    // Another process (its own Packager on the same database) is refused while that call is in flight, and pays nothing.
+    const other = studio({ ai, platform });
+    const refused = await other.packager.packageEpisode(frame.episodeId, v1.id).catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(ConflictError);
+    expect((refused as Error).message).toMatch(/Cut v1 is being packaged by another run/);
+    release();
+    const [a, b] = await Promise.all([first, joined]);
+    expect(a.id).toBe(b.id);
+    expect(await db.videoPackage.count({ where: { episodeCutId: v1.id } })).toBe(1);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(1);
+    expect(ai.prompts(EPISODE_PACKAGE_TASK)).toHaveLength(1);
+    // Stored: the other process reads it.
+    expect((await other.packager.packageEpisode(frame.episodeId, v1.id)).id).toBe(a.id);
+
+    // Two runs that both got through (the refusal is a look at the ledger, not a lock): another run stores the cut's
+    // package while this one's call is in flight. Under the cut's lock this run finds it and returns it.
+    await db.episodeCut.update({ where: { id: v1.id }, data: { status: 'REJECTED', rejectedBy: 'judge', rejectionReason: 'The titles are flat (test).', rejectionTarget: ['PACKAGE'] } });
+    const v2 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version: 2 });
+    let theirs = '';
+    ai.onCall = async (task) => {
+      if (task === EPISODE_PACKAGE_TASK) theirs = (await db.videoPackage.create({ data: { projectId: frame.frameProjectId, renderId: v2.id, episodeCutId: v2.id, titles: ['Stored first (test)'], description: 'd', chapters: [], tags: [] } })).id;
+    };
+    const mine = await s.packager.packageEpisode(frame.episodeId, v2.id);
+    expect(mine).toMatchObject({ id: theirs, titles: ['Stored first (test)'] });
+    expect(await db.videoPackage.count({ where: { episodeCutId: v2.id } })).toBe(1);
+    // The thumbnails this run composed are removed with it.
+    expect(await db.mediaAsset.count({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: v2.id } } })).toBe(0);
+    expect(await db.mediaAsset.count({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: v1.id } } })).toBeGreaterThan(0);
   });
 });
 
