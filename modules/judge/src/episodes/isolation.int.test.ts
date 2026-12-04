@@ -73,7 +73,7 @@ describe('anthology channel isolation', () => {
     expect(await pinProjectGuide(db, before.id, refuse)).toEqual({ id: ch.sayWhat.guideId, version: 1 });
 
     // An episode's frame is made with the anthology guide; pinned again (here: after losing its pin), it is not refused.
-    const episode = await new EpisodeService({ db, projects }).pitch('say-what', 'owner');
+    const episode = await new EpisodeService({ db, projects, videoCeilingUsd: 15 }).pitch('say-what', 'owner');
     await db.project.update({ where: { id: episode.frameProjectId }, data: { channelGuideId: null } });
     expect(await pinProjectGuide(db, episode.frameProjectId, refuse)).toEqual({ id: ch.sayWhat.guideId, version: 1 });
   });

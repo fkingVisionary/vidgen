@@ -16,7 +16,7 @@ import {
 import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
-import { DEFAULT_VIDEO_CAP_USD, capsFor } from '../budget.ts';
+import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -48,10 +48,11 @@ export interface EpisodeServiceDeps {
   projects: Pick<ProjectService, 'createProject'>;
   logger?: Logger;
   /**
-   * The platform's per-video ceiling (STUDIO_MAX_VIDEO_COST_USD; unset: its default): an episode's story cap is the
-   * channel's videoCapUsd within it, as the Autopilot holds every project to (budget.ts capsFor).
+   * The platform's per-video ceiling (STUDIO_MAX_VIDEO_COST_USD, as the environment sets it): an episode's story cap
+   * is the channel's videoCapUsd within it, as the Autopilot holds every project to (budget.ts capsFor). Required, so
+   * no caller pitches against a default that is not the deployment's.
    */
-  videoCeilingUsd?: number;
+  videoCeilingUsd: number;
   /** The research configuration a format's stories are researched with, snapshotted into settings.research (unset: null). */
   researchFor?: (minutes: MinuteRange) => Record<string, unknown>;
   /** Called once Gate 1's decision is committed: the EpisodeDirector's nudge. */
@@ -101,6 +102,15 @@ export interface ThemeDecision {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const isUniqueViolation = (err: unknown): boolean => !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
+
+/**
+ * Where an episode's story cap came from, as its EPISODE_CREATED event says: the channel's own video cap, or the
+ * platform's ceiling (STUDIO_MAX_VIDEO_COST_USD) when it is below the channel's figure or the channel sets none.
+ */
+export function storyCapNote(source: CapSource, channelVideoCapUsd: number | null): string {
+  if (source === 'channel') return VIDEO_CAP_NAMES.channel;
+  return `${VIDEO_CAP_NAMES.platform}; ${channelVideoCapUsd === null ? 'the channel sets none' : `the channel's own is $${channelVideoCapUsd}`}`;
+}
 
 /** A time-ordered id (UUID version 7), as the schema's own default makes: the episode's id is made before its row. */
 export function uuidv7(now: number = Date.now()): string {
@@ -191,7 +201,9 @@ export class EpisodeService {
     if (stories > format.stories!.max) throw new ConflictError(`${channel.name}'s anthology tells at most ${format.stories!.max} stories: an episode of ${stories} is not pitched`);
     const production = config.profile.production;
     const episodeCapUsd = scaledEpisodeCapUsd(production.episodeCapUsd, format, stories, input.capUsd)!;
-    const storyCapUsd = capsFor(production, { videoUsd: this.deps.videoCeilingUsd ?? DEFAULT_VIDEO_CAP_USD, animationUsd: Number.POSITIVE_INFINITY }).videoUsd;
+    const caps = capsFor(production, { videoUsd: this.deps.videoCeilingUsd, animationUsd: Number.POSITIVE_INFINITY });
+    const storyCapUsd = caps.videoUsd;
+    const channelVideoCapUsd = production.videoCapUsd ?? null;
     const settings = EpisodeSettings.parse({
       format,
       commissioning: config.profile.editorial.commissioning,
@@ -230,8 +242,20 @@ export class EpisodeService {
           data: {
             projectId: frame.id,
             type: EPISODE_EVENTS.CREATED,
-            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${settings.pilot ? ' (a pilot)' : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story and $${episodeCapUsd} the episode (guide v${guide.version})`,
-            data: json({ episodeId: id, actor, storiesTarget: stories, pilot: settings.pilot, runtimeMinutes: settings.runtimeMinutes, storyCapUsd, episodeCapUsd, guideVersion: guide.version }),
+            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${settings.pilot ? ' (a pilot)' : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story (${storyCapNote(caps.video, channelVideoCapUsd)}) and $${episodeCapUsd} the episode (guide v${guide.version})`,
+            data: json({
+              episodeId: id,
+              actor,
+              storiesTarget: stories,
+              pilot: settings.pilot,
+              runtimeMinutes: settings.runtimeMinutes,
+              storyCapUsd,
+              storyCapSource: caps.video,
+              channelVideoCapUsd,
+              videoCeilingUsd: this.deps.videoCeilingUsd,
+              episodeCapUsd,
+              guideVersion: guide.version,
+            }),
           },
         });
         return row;

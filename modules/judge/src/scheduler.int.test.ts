@@ -41,7 +41,7 @@ function scheduler(config: Partial<IdeasSchedulerConfig> = {}, o: { withEpisodes
   const ai = new FakeStudioAI();
   const projects = new ProjectService({ db });
   const ideas = new IdeasService({ db, providers: { ai }, projects });
-  const episodes = new EpisodeService({ db, projects });
+  const episodes = new EpisodeService({ db, projects, videoCeilingUsd: 15 });
   const lines: { level: string; msg: string; obj: object }[] = [];
   const s = new IdeasScheduler(
     { db, ideas, ...(o.withEpisodes === false ? {} : { episodes }), logger: recordingLogger(lines) },

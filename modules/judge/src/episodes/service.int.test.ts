@@ -5,6 +5,7 @@ import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
+import { DEFAULT_VIDEO_CAP_USD } from '../budget.ts';
 import { EPISODE_EVENTS, EpisodeService, PITCH_HOLD_PREFIX, SET_EPISODE_BUDGET, frameSlug, uuidv7 } from './service.ts';
 import { pitchScores } from './testing.ts';
 
@@ -18,11 +19,12 @@ const db = useTestDatabase();
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
+/** The service as the API builds it; the ceiling is STUDIO_MAX_VIDEO_COST_USD's default unless a test names one. */
 function service(o: { videoCeilingUsd?: number; decided?: string[]; projects?: Pick<ProjectService, 'createProject'> } = {}) {
   return new EpisodeService({
     db,
     projects: o.projects ?? new ProjectService({ db }),
-    ...(o.videoCeilingUsd !== undefined ? { videoCeilingUsd: o.videoCeilingUsd } : {}),
+    videoCeilingUsd: o.videoCeilingUsd ?? DEFAULT_VIDEO_CAP_USD,
     researchFor: (minutes) => ({ preset: 'story (test)', minutes }),
     onDecided: (id) => o.decided?.push(id),
   });
@@ -84,15 +86,29 @@ describe('EpisodeService.pitch', () => {
     expect(settings).toMatchObject({ pilot: false, runtimeMinutes: { min: 25, max: 36 }, research: { preset: 'story (test)', minutes: { min: 4, max: 7 } }, estimates: null });
 
     const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: frame.id, type: EPISODE_EVENTS.CREATED } });
-    expect(created.message).toBe('Episode made to be pitched for Say What?: 5 stories, 25–36 minutes, caps $16 a story and $110 the episode (guide v1)');
+    expect(created.message).toBe("Episode made to be pitched for Say What?: 5 stories, 25–36 minutes, caps $16 a story (the channel's video cap) and $110 the episode (guide v1)");
+    expect(created.data).toMatchObject({ storyCapUsd: 16, storyCapSource: 'channel', channelVideoCapUsd: 16, videoCeilingUsd: 20, episodeCapUsd: 110, guideVersion: 1 });
     // Nothing enqueued: the pitch job is the Director's to ensure.
     expect(await db.job.count()).toBe(0);
   });
 
-  it("holds a story to the channel's cap within the platform's ceiling", async () => {
+  it("holds a story to the channel's cap within the platform's ceiling, and says which applied", async () => {
     await sayWhat();
     // The default ceiling ($15) is below Say What?'s $16: the ceiling applies, as it does to every project of the channel.
-    expect((await service().pitch('say-what', 'owner')).storyCapUsd).toBe(15);
+    const ep = await service().pitch('say-what', 'owner');
+    expect(ep.storyCapUsd).toBe(15);
+    const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.CREATED } });
+    expect(created.message).toBe("Episode made to be pitched for Say What?: 5 stories, 25–36 minutes, caps $15 a story (STUDIO_MAX_VIDEO_COST_USD; the channel's own is $16) and $110 the episode (guide v1)");
+    expect(created.data).toMatchObject({ storyCapUsd: 15, storyCapSource: 'platform', channelVideoCapUsd: 16, videoCeilingUsd: 15 });
+
+    // A guide that sets no video cap of its own: the ceiling, and the event says the channel sets none.
+    await db.episode.updateMany({ data: { status: 'CANCELLED' } });
+    await sayWhat({ slug: 'no-cap', name: 'No Cap', profile: { ...copy(SAY_WHAT_PROFILE), production: { ...copy(SAY_WHAT_PROFILE).production, videoCapUsd: null } } });
+    const uncapped = await service({ videoCeilingUsd: 20 }).pitch('no-cap', 'owner');
+    expect(uncapped.storyCapUsd).toBe(20);
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: uncapped.frameProjectId, type: EPISODE_EVENTS.CREATED } });
+    expect(event.message).toContain('caps $20 a story (STUDIO_MAX_VIDEO_COST_USD; the channel sets none)');
+    expect(event.data).toMatchObject({ storyCapUsd: 20, storyCapSource: 'platform', channelVideoCapUsd: null, videoCeilingUsd: 20 });
   });
 
   it('pitches a pilot of fewer stories: its window and cap scaled, a lower cap asked for kept; a count outside 3 to the format maximum refused', async () => {
@@ -178,6 +194,7 @@ describe('EpisodeService.pitch', () => {
     const again = new Promise<void>((r) => (release = r));
     const racing = new EpisodeService({
       db,
+      videoCeilingUsd: DEFAULT_VIDEO_CAP_USD,
       projects: {
         createProject: async (...args) => {
           if (++arrived === 2) release();

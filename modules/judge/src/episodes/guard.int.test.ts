@@ -36,7 +36,7 @@ describe('loadGuardSnapshot', () => {
     const ch = await anthology('say-what', 'Say What?');
     const other = await anthology('elsewhere', 'Elsewhere');
     const projects = new ProjectService({ db });
-    const episodes = new EpisodeService({ db, projects });
+    const episodes = new EpisodeService({ db, projects, videoCeilingUsd: 15 });
     const film = await projects.createProject(tulipInput, 'test');
     const source = await db.source.create({ data: { projectId: film.id, sourceType: 'REPUTABLE_SECONDARY', title: 'The Sky Burned, a Report', url: 'https://example.org/sky-report', citation: 'A report (test).' } });
 
