@@ -31,9 +31,9 @@ import { PILOT_MIN_STORIES, RunningOrder, type ChannelFormat, type EpisodeSegmen
  * programme over the sets of middle stories finds the fewest pairs not kept apart and then the lowest penalty,
  * exactly; among the middles at that lowest it fills each position, first to last, with the story the Judge put
  * earlier (when there is a Judge's order), then the one with the larger commission_score, then the lower candidate
- * key. The best of each opener and closer are then compared as above. A bounded order therefore has the same pairs
- * kept apart and the same penalty the exact search would find, and depends on the input's order no more than it
- * does; it can differ only in which of several equal orders it is, because it settles ties position by position
+ * key. The best of each opener and closer are then compared as above. A bounded order therefore keeps as many
+ * pairs apart, at the same penalty, as the exact search would, and like it never depends on the order the stories
+ * are given in. It can differ only in which of several equal orders it is: it settles ties position by position,
  * where the exact search compares the whole of the Judge's order before any commission_score. Its work is at most
  * 12 × 11 opener and closer pairs × 2^10 sets × 10 × 10 steps: tens of milliseconds. The result says which search
  * was used.
@@ -303,7 +303,7 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : (O
 
 const PRESENT = /\b(?:present(?:[\s-]day)?|today|nowadays|contemporary)\b/g;
 const DESIGNATOR = /\b(?:(b\.?\s?c\.?(?:\s?e\.?)?)|(a\.?\s?d\.?|c\.?\s?e\.?))(?![a-z])/g;
-/** A number, as one number when it is written with thousands separators ("10,000"), and what follows it directly. */
+/** A number (one number when it is written with thousands separators, "10,000") and its suffix: an ordinal's, a decade's. */
 const NUMBER = /(\d{1,3}(?:,\d{3})+|\d+)(st|nd|rd|th|'s|s)?\b/g;
 /** A thousands separator: a comma between a digit and a group of exactly three. */
 const THOUSANDS = /(\d),(?=\d{3}(?!\d))/g;

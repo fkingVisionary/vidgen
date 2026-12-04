@@ -242,6 +242,27 @@ describe('the committed cost (§11.2)', () => {
       expect(budget.committedUsd).toBeLessThanOrEqual(budget.episodeCapUsd);
     });
 
+    it('does not approve repeated grants for free, even to a story whose segment was left RENDERED', async () => {
+      // The rule is that the grant and the segment leaving RENDERED are one transaction. Were a grant ever left on a
+      // RENDERED story, the committed cost would not show it; the next fix is still priced with it, never for free.
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 45 } });
+      const asked: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        const x = commitmentUsd(await fixCommitment(2.75));
+        asked.push(x);
+        if (!(await canCommit(db, ep.episodeId, x)).ok) break;
+        await seedGrant(db, ep, { projectId: k1.projectId, usd: 2.75, reason: 'Fix a shot (test)' });
+        expect(await member()).toMatchObject({ finished: true, open: false, headroomUsd: 0 });
+      }
+      // 34.40 committed under a cap of 45: the first two fit (6.35, then 9.10 with the first grant), the third (11.85) does not.
+      expect(asked).toEqual([6.35, 9.1, 11.85]);
+      // Re-opened at last, the story holds exactly what the last approved fix was priced at.
+      await db.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: k1.projectId }, data: { status: 'PLANNED' } });
+      const budget = await episodeBudget(db, ep.episodeId);
+      expect(budget.committedUsd).toBe(43.5);
+      expect(budget.committedUsd).toBeLessThanOrEqual(budget.episodeCapUsd);
+    });
+
     it('prices the re-opening inside the Director’s transaction as well', async () => {
       await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 40.75 } });
       const after = await db.$transaction(async (tx) => {
