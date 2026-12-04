@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, relative, sep } from 'node:path';
-import { DEFAULT_ANIMATION_RENDER_CONFIG, LOOK_BENCH_PROFILES, lookBenchCapRefusal, runLookBench, type LookBenchProfile, type LookBenchResult } from '@docengine/animation';
+import { DEFAULT_ANIMATION_RENDER_CONFIG, LOOK_BENCH_PROFILES, lookBenchCapRefusal, runLookBench, type LookBenchProfile, type LookBenchProgress, type LookBenchResult } from '@docengine/animation';
 import { roundUsd } from '@docengine/core';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
@@ -110,6 +110,8 @@ export interface LookBenchRunRequest {
   /** A temp dir for the run's files (uploaded, then removed, by the route). */
   outDir: string;
   signal: AbortSignal;
+  /** What the run knows so far (a run that fails, or is stopped, keeps the latest in its record). */
+  onProgress: (progress: LookBenchProgress) => void;
 }
 export type LookBenchRunner = (run: LookBenchRunRequest) => Promise<LookBenchResult>;
 
@@ -145,6 +147,7 @@ const benchRunner =
       runId: run.runId,
       maxCostUsd: run.maxCostUsd,
       signal: run.signal,
+      onProgress: run.onProgress,
       width: DEFAULT_ANIMATION_RENDER_CONFIG.width,
       height: DEFAULT_ANIMATION_RENDER_CONFIG.height,
       threshold: c.env.ANIMATION_LOOK_THRESHOLD,
@@ -247,6 +250,7 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     let error: unknown = null;
     let files: LookBenchFile[] = [];
     let uploadMs = 0;
+    let progress: LookBenchProgress | null = null;
     let abandoned = false;
     let abandonTimer: NodeJS.Timeout | null = null;
     const giveUp = new Promise<never>((_, reject) => {
@@ -263,7 +267,7 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     giveUp.catch(() => undefined);
     try {
       outDir = await mkdtemp(join(tmpdir(), `look-bench-${record.runId}-`));
-      const bench = runner({ runId: record.runId, profile: record.profile, maxCostUsd: record.maxCostUsd, fresh: record.fresh, outDir, signal: controller.signal });
+      const bench = runner({ runId: record.runId, profile: record.profile, maxCostUsd: record.maxCostUsd, fresh: record.fresh, outDir, signal: controller.signal, onProgress: (p) => (progress = p) });
       bench.catch(() => undefined);
       result = await Promise.race([bench, giveUp]);
     } catch (err) {
@@ -284,23 +288,25 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
       uploadMs = Date.now() - u0;
     }
     const ledger = await ledgerOf(record.runId).catch(() => null);
+    // A run that did not finish keeps what it reported last: its spend, anchors, cast and notes so far.
+    const known: LookBenchProgress | null = result ?? progress;
     const final: LookBenchRecord = {
       ...record,
       status: error === null ? 'DONE' : stopped ? 'INTERRUPTED' : 'FAILED',
       finishedAt: new Date().toISOString(),
-      spentUsd: result?.spentUsd ?? null,
+      spentUsd: known?.spentUsd ?? null,
       ledger,
       judged: result?.judged ?? null,
       ok: result?.ok ?? null,
       threshold: result?.threshold ?? null,
-      channel: result?.channel ?? null,
-      guideVersion: result?.guideVersion ?? null,
-      anchors: result?.anchors ?? null,
+      channel: known?.channel ?? null,
+      guideVersion: known?.guideVersion ?? null,
+      anchors: known?.anchors ?? null,
       scores: result?.scenes ?? [],
-      cast: result?.cast ?? [],
+      cast: known?.cast ?? [],
       notes: [
         ...record.notes,
-        ...(result?.notes ?? []),
+        ...(known?.notes ?? []),
         ...(stopped ? [`INTERRUPTED: ${run.stopped === SERVER_STOPPED ? 'the server stopped during the run' : (run.stopped ?? 'stopped')}`] : []),
         ...(abandoned ? [`the run did not stop within ${Math.round(abandonAfterMs / 1000)} s of being stopped: abandoned, so the bench is free (a step it was in may still finish in the background, under its cap)`] : []),
       ],

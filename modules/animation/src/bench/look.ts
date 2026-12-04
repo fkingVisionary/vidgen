@@ -111,7 +111,38 @@ export interface LookBenchOptions {
   mockAiHint?: string;
   /** 'cast': stop once the anchors and the cast are drawn (no render, no judge): the tests, and a cheap look at the cast. */
   until?: 'cast';
+  /** What the run knows so far: after the anchors, after the cast, and when it fails (so a failed run's record keeps it). */
+  onProgress?: (progress: LookBenchProgress) => void;
 }
+
+/** What a run knows so far: what it spent, its anchors, the cast it drew, its notes. */
+export interface LookBenchProgress {
+  spentUsd: number;
+  anchors: Record<AnchorRole, BenchAnchor> | null;
+  cast: LookBenchResult['cast'];
+  notes: string[];
+  channel: string;
+  guideVersion: number | null;
+}
+
+/** A run's state as it goes (live references), for its progress reports. */
+interface Live {
+  channel: string;
+  cap?: BenchCap;
+  anchors?: Record<AnchorRole, BenchAnchor>;
+  cast?: LookBenchResult['cast'];
+  notes?: string[];
+  guideVersion?: number;
+}
+
+const progressOf = (live: Live): LookBenchProgress => ({
+  spentUsd: roundUsd(live.cap?.spent() ?? 0),
+  anchors: live.anchors ?? null,
+  cast: [...(live.cast ?? [])],
+  notes: [...(live.notes ?? [])],
+  channel: live.channel,
+  guideVersion: live.guideVersion ?? null,
+});
 
 /** The style anchor a run's cast was drawn with, where it came from, and what became of the candidate the run painted. */
 export interface BenchAnchor {
@@ -211,6 +242,17 @@ export function lookBenchCapRefusal(a: { providers: Pick<ProviderSet, 'ai'>; pro
 }
 
 export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult> {
+  const live: Live = { channel: LOOK_BENCH[o.profile ?? 'history-economics']?.channel.slug ?? '' };
+  try {
+    return await benchRun(o, live);
+  } catch (err) {
+    // A run that fails (or is stopped) reports what it knew: its record keeps the cast, the anchors and the spend.
+    if (live.cap) o.onProgress?.(progressOf(live));
+    throw err;
+  }
+}
+
+async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResult> {
   const { db, providers, signal } = o;
   const max = o.maxCostUsd ?? 1;
   // A cap that is not a number above 0 (NaN passes every comparison) is refused before anything is done.
@@ -225,6 +267,9 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   const refused = lookBenchCapRefusal({ providers, profile, maxCostUsd: max, ...qaModel, ...(o.until ? { until: o.until } : {}) });
   if (refused) throw refused;
   const cap = benchCap(db, providers, max, o.runId ?? null);
+  live.cap = cap;
+  live.notes = notes;
+  const report = () => o.onProgress?.(progressOf(live));
   const timings: Record<string, number> = {};
   const started = Date.now();
   const timed = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
@@ -254,7 +299,10 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
     source.from === 'candidates'
       ? await timed('anchors', () => anchorCandidates({ db, providers, channelId, cap, deps: { ...deps, period: fixture.period }, candidates: source.candidates, fresh: !!o.fresh, nonce: o.runId ?? new Date().toISOString(), outDir: o.outDir, notes }))
       : await approvedAnchors(db, channelId);
+  live.anchors = anchors;
+  report();
   const guide = await getEffectiveGuide(db, channelId);
+  live.guideVersion = guide.version;
   const cast = await castIndex(db, channelId);
   const plan = derivedCastPlan({ shots: fixture.shots, subjects: fixture.subjects, cast, period: fixture.period, visual: visualPolicy(guide.content.profile) });
   const planned = planScenes({ shots: fixture.shots, subjects: fixture.subjects, words: fixture.words, guide: guide.content, cast, plan }, []);
@@ -271,6 +319,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   const rejected = new Map<string, Uint8Array>();
   const sheet: SheetItem[] = [];
   const castOut: LookBenchResult['cast'] = [];
+  live.cast = castOut;
   const characters = new Map<string, string>();
   const approved = <T extends { status: string }>(row: T | null) => (row?.status === 'APPROVED' ? row : null);
   await timed('cast', async () => {
@@ -324,6 +373,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
       }
     }
   });
+  report();
   // Vision checks the cap refused (anchors and cast): the pictures they were for are DRAFT, unchecked.
   const unchecked = cap.refused().filter((r) => r.slot === 'ai');
   if (unchecked.length) {

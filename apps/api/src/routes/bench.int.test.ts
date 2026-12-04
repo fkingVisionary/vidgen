@@ -26,6 +26,7 @@ const AUTH = { authorization: `Basic ${Buffer.from(`admin:${PASSWORD}`).toString
 const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 const PNG = Buffer.from('scripted png bytes');
 const MP4 = Buffer.from('0123456789abcdefghij');
+const ANCHOR = { source: 'painted' as const, status: 'APPROVED', assetId: 'a1', file: 'anchor-character.png', costUsd: 0.002, reasons: [] };
 
 /** The bench's stand-in: writes a few outputs, waits while held (or until the run is stopped), and returns a result. */
 class ScriptedRunner {
@@ -49,7 +50,11 @@ class ScriptedRunner {
     await writeFile(join(req.outDir, 'frames/SH001-1.png'), PNG);
     await writeFile(join(req.outDir, 'public/cast/characters/the-seamstress/base.png'), PNG);
     await writeFile(join(req.outDir, 'anchor-character.png'), PNG);
-    if (this.fail) throw new Error(this.fail);
+    if (this.fail) {
+      // What a bench that fails has reported by then: its anchors, the cast so far, its spend.
+      req.onProgress({ spentUsd: 0.12, anchors: { character: ANCHOR, set: { ...ANCHOR, assetId: 'a2', file: 'anchor-set.png' } }, cast: [{ kind: 'character', key: 'the-seamstress', status: 'APPROVED', file: 'public/cast/characters/the-seamstress/base.png' }], notes: ['scripted progress'], channel: 'look-bench-say-what', guideVersion: 2 });
+      throw new Error(this.fail);
+    }
     await writeFile(join(req.outDir, 'silent.mp4'), MP4);
     await writeFile(join(req.outDir, 'scores.json'), JSON.stringify({ scripted: true }));
     if (this.stuck) await new Promise(() => undefined);
@@ -62,7 +67,7 @@ class ScriptedRunner {
         }),
       ]);
     }
-    const anchor = { source: 'painted' as const, status: 'APPROVED', assetId: 'a1', file: 'anchor-character.png', costUsd: 0.002, reasons: [] };
+    const anchor = ANCHOR;
     return {
       outDir: req.outDir,
       scenes: [{ id: 'SH001', shotKey: 'SH001', styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, score: 7.6, ok: true, issues: [] }] as unknown as LookBenchResult['scenes'],
@@ -251,12 +256,13 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toMatchObject({ active: null, runs: [{ runId, status: 'INTERRUPTED' }] });
   });
 
-  it('records a failed run as FAILED with its error, with what it left', async () => {
+  it('records a failed run as FAILED with its error, with what it left and what it knew (the cast, the anchors, the spend)', async () => {
     const { app, runner } = await start();
     runner.fail = 'the render failed';
     const runId = (await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'history-economics' } })).json<{ runId: string }>().runId;
     const view = await settled(app, runId);
-    expect(view).toMatchObject({ status: 'FAILED', error: 'the render failed', spentUsd: null, judged: null });
+    expect(view).toMatchObject({ status: 'FAILED', error: 'the render failed', spentUsd: 0.12, judged: null, channel: 'look-bench-say-what', guideVersion: 2, cast: [{ key: 'the-seamstress', status: 'APPROVED' }], anchors: { character: { assetId: 'a1' }, set: { assetId: 'a2' } } });
+    expect(view.notes).toEqual(expect.arrayContaining(['scripted progress']));
     expect(view.files.map((f) => f.path)).toEqual(['anchor-character.png', 'frames/SH001-1.png', 'public/cast/characters/the-seamstress/base.png']);
     expect(existsSync(runner.calls[0]!.outDir)).toBe(false);
   });

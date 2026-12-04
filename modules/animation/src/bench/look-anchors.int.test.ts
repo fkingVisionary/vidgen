@@ -5,7 +5,7 @@ import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIP
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { getEffectiveGuide } from '../channel/service.ts';
-import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
+import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
 
 /**
  * The Say What? bench's anchors and cap across runs, stopped after the cast
@@ -49,6 +49,8 @@ class RecordedImages implements ImageProvider {
   readonly defaults: ImageProvider['defaults'];
   painted: { prompt: string; references: number }[] = [];
   failIf: (prompt: string) => boolean = () => false;
+  /** A crash that is not a provider error (the run fails). */
+  crashIf: (prompt: string) => boolean = () => false;
   /** The provider error a failing call reports (a server stop reports "cancelled"). */
   failWith = 'scripted image failure';
   constructor(
@@ -66,6 +68,7 @@ class RecordedImages implements ImageProvider {
   }
   async generate(req: ImageRequest): Promise<ImageResult> {
     if (this.failIf(req.prompt)) throw new ProviderError('fake-images', this.failWith, true);
+    if (this.crashIf(req.prompt)) throw new Error('scripted crash');
     this.painted.push({ prompt: req.prompt, references: req.referenceImages?.length ?? 0 });
     const r = await this.inner.generate(req);
     if (this.usd === null) return r;
@@ -329,5 +332,23 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     // Nothing else failed: the anchors were checked and set.
     expect(r.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
     expect(r.cast.filter((c) => c.status === 'REJECTED')).toEqual([]);
+  });
+
+  it('a run that fails reports what it knew: its anchors, the cast so far and its spend', { timeout: 120_000 }, async () => {
+    const images = new RecordedImages(0.001);
+    images.crashIf = (p) => p.includes('hired by the town');
+    const reports: LookBenchProgress[] = [];
+    await expect(bench({ ...createProviders(ALL_MOCK), storage: keptStorage(), ai: new ScriptedVision(), image: images }, { runId: 'crash', onProgress: (p) => reports.push(p) })).rejects.toThrow('scripted crash');
+    // After the anchors, then once more as it failed.
+    expect(reports).toHaveLength(2);
+    expect(reports[0]!.cast).toEqual([]);
+    const last = reports[1]!;
+    expect(last).toMatchObject({ channel: SAY_WHAT_BENCH_CHANNEL, guideVersion: 2, anchors: { character: { source: 'painted', status: 'APPROVED' }, set: { source: 'painted', status: 'APPROVED' } } });
+    expect(last.cast.length).toBeGreaterThan(0);
+    expect(last.cast.every((c) => c.status === 'APPROVED')).toBe(true);
+    expect(last.cast.some((c) => c.key === 'the-town-musician')).toBe(false);
+    const recorded = (await ledgerOf('crash')).reduce((n, c) => n + Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0), 0);
+    expect(last.spentUsd).toBeGreaterThanOrEqual(recorded - 1e-6);
+    expect(last.spentUsd).toBeGreaterThan(images.painted.length * 0.001 - 1e-9);
   });
 });
