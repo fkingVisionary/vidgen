@@ -78,7 +78,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, storyId: null, jobId: job.id, notes: 'Keep the intro short (test).' });
     const report = QualityReport.parse(v1.row.qualityReport);
     expect(report.checks.filter((c) => c.status !== 'PASS')).toEqual([]);
-    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.fact-check', 'episode.narration']);
+    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.fact-check', 'episode.narration']);
 
     // One scene per part, numbered 1..N in playback order and keyed by the part; one narration (the frame's master language); blocks "<seq>.<n>".
     const scenes = await db.scene.findMany({ where: { scriptId: v1.row.id }, orderBy: { sortOrder: 'asc' }, include: { narrations: { include: { blocks: { orderBy: { sortOrder: 'asc' } } } } } });

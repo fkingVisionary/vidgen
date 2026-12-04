@@ -59,7 +59,7 @@ Return the parts you are asked to write, each exactly once, in the running order
 export function episodeRepairSystemPrompt(): string {
   return `${episodeWriterSystemPrompt()}
 
-THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.`;
+THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it, a wrong class by changing it (DOCUMENTED on ESTABLISHED claims only, FRAMING citing none), uncertain wording by saying it as its verdict requires, a quotation by quoting the record word for word or dropping the quotation marks, an invented thought or feeling by saying what the record shows or that nobody knows — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.`;
 }
 
 export function episodeFactCheckSystemPrompt(): string {

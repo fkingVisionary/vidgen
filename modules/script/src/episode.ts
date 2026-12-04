@@ -30,7 +30,7 @@ import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, type ReasoningEffort } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, quoteFoundIn, quotedPassages, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
@@ -38,6 +38,7 @@ import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDra
 import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import { withFictionPolicy } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
+import { WORDING, inventedInteriority } from './rules.ts';
 import { FactCheckOutput } from './schemas.ts';
 import { loadById, saveVersion, toDraft } from './store.ts';
 
@@ -132,7 +133,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'UNCHECKED'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -153,6 +154,8 @@ export interface FrameEvidence {
   readonly claims: ReadonlyMap<string, unknown>;
   textFor(keys: readonly string[]): string;
   claim(key: string): { verdict: ClaimVerdict } | undefined;
+  /** A claim's verified quotations (the words a quotation mark may hold). */
+  verifiedQuotes(key: string): string[];
   /** Every word the dossiers use. */
   dossierWords(): { has(word: string): boolean };
 }
@@ -466,19 +469,68 @@ function firstWordName(sentence: string, known: ReadonlySet<string>, names: Read
   return actsLikePerson(words[1]?.toLowerCase()) && !dossier.has(lower) && !/(?:s|ing)$/.test(lower) ? first : null;
 }
 
-/** A DOCUMENTED or UNCERTAIN block cites the claims it states; DOCUMENTED rests on ESTABLISHED claims only (else a warning). */
+/**
+ * Each block's class fits its claims: a DOCUMENTED or UNCERTAIN block cites the claims it states, DOCUMENTED rests on
+ * ESTABLISHED claims only, and a FRAMING block (the presenter's own line) cites none.
+ */
 export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): FrameFinding[] {
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
-    if (b.infoClass === 'FRAMING') return [];
+    if (b.infoClass === 'FRAMING') {
+      return b.claimKeys.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a FRAMING block cites ${b.claimKeys.join(', ')}: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)`)] : [];
+    }
     if (!b.claimKeys.length) return [finding('UNCITED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a ${b.infoClass} block cites no claim: cite the claims it states, or make it a FRAMING line without facts`)];
     if (b.infoClass !== 'DOCUMENTED' || !evidence) return [];
     const weaker = b.claimKeys.flatMap((k) => {
       const verdict = evidence.claim(k)?.verdict;
       return verdict && verdict !== 'ESTABLISHED' ? [`${k} (${verdict})`] : [];
     });
-    return weaker.length ? [finding('CLASS', 'WARNING', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`)] : [];
+    return weaker.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`)] : [];
   });
+}
+
+/**
+ * The words keep to the evidence (SAY_WHAT.md §5), in every block, FRAMING included: each claim that is not ESTABLISHED
+ * worded as its verdict requires (the script rules' WORDING: PROBABLE hedged, DISPUTED contested, UNVERIFIED
+ * unconfirmed, MYTH told as the story people tell, and only in an UNCERTAIN block); every quotation a verified
+ * quotation of a cited claim (or the presenter's own words); and no thought, feeling or motive given to anyone the
+ * sources do not record (the script rules' inventedInteriority: the channel invents none).
+ */
+export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = []): FrameFinding[] {
+  const names = evidenceNames(evidence);
+  return s.blocks.flatMap((b, i) => {
+    const ref = refOf(s, b, i);
+    const at = `${where(s)}, block ${ref}`;
+    const out: FrameFinding[] = [];
+    for (const k of b.claimKeys) {
+      const verdict = evidence.claim(k)?.verdict;
+      const rule = verdict ? WORDING[verdict] : undefined;
+      if (!rule) continue;
+      const mythOutside = verdict === 'MYTH' && b.infoClass !== 'UNCERTAIN';
+      if (mythOutside || !rule.pattern.test(b.text)) out.push(finding('WORDING', 'PROBLEM', s, ref, `${at}: ${k} ${rule.what}${mythOutside ? ` (and a myth is told in an UNCERTAIN block, not ${b.infoClass})` : ''}`));
+    }
+    const verified = b.claimKeys.flatMap((k) => evidence.verifiedQuotes(k));
+    for (const q of quotedPassages(b.text)) {
+      if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
+      out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
+    }
+    const invented = inventedInteriority(b.text, subjectsOf(b.text, names));
+    if (invented) out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
+    return out;
+  });
+}
+
+/** The people (and places) a block names, as the interiority rule reads its subjects: capitalised words inside a sentence, and a known name opening one. */
+function subjectsOf(text: string, names: ReadonlySet<string>): string[] {
+  return unique(
+    sentences(text).flatMap((sentence) =>
+      rawWords(sentence).flatMap((w, i) => {
+        const lower = wordTokens(w)[0];
+        if (!lower || lower.length < 3 || !/^\p{Lu}/u.test(w) || isNumberWord(lower) || MONTH_NAMES.includes(lower)) return [];
+        return i > 0 || names.has(lower) ? [lower] : [];
+      }),
+    ),
+  );
 }
 
 /**
@@ -507,7 +559,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     const words = checkWordBudget(s, part.words);
     if (words) out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
-    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount));
+    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords));
   }
   return out;
 }
@@ -1547,7 +1599,10 @@ const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKi
   { id: 'episode.spoilers', label: 'No payoff before its story', kinds: ['SPOILER'] },
   { id: 'episode.framing-figures', label: 'Framing lines carry no figures', kinds: ['FRAMING_FIGURE'] },
   { id: 'episode.sourcing', label: 'Figures, dates and names are in a cited claim', kinds: ['UNSOURCED'] },
-  { id: 'episode.citations', label: 'Facts cite their claims, worded as their verdicts allow', kinds: ['UNCITED', 'CLASS'] },
+  { id: 'episode.citations', label: "Facts cite their claims, in a class their verdicts allow", kinds: ['UNCITED', 'CLASS'] },
+  { id: 'episode.wording', label: 'Uncertain claims worded as their verdicts require', kinds: ['WORDING'] },
+  { id: 'episode.quotes', label: 'Quotations are verified quotations of the cited claims', kinds: ['QUOTE'] },
+  { id: 'episode.interiority', label: 'No invented thoughts, feelings or motives', kinds: ['INTERIORITY'] },
 ];
 
 /** The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured inputs. */

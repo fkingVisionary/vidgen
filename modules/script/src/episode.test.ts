@@ -15,6 +15,7 @@ import {
   checkSourcing,
   checkSpoilers,
   checkWordBudget,
+  checkWording,
   calendarDates,
   DEFAULT_EPISODE_SCRIPT_CONFIG,
   episodeConfigOf,
@@ -180,13 +181,54 @@ describe('the frame checks', () => {
     expect(keys('It may rain in May.')).toEqual([]);
   });
 
-  it('a fact cites its claims, and DOCUMENTED rests on ESTABLISHED claims only (else a warning)', () => {
-    const t1 = section('T1', 3, [doc('Prices collapsed (test).', []), doc('A bulb was offered for 5,500 guilders.', ['S1:C009']), unc('Reportedly, a bulb was offered for 5,500 guilders.', ['S1:C009']), framing('What a story (test).')]);
+  it('a fact cites its claims; DOCUMENTED rests on ESTABLISHED claims only, and a FRAMING line cites none', () => {
+    const t1 = section('T1', 3, [
+      doc('Prices collapsed (test).', []),
+      doc('A bulb was offered for 5,500 guilders.', ['S1:C009']),
+      unc('Reportedly, a bulb was offered for 5,500 guilders.', ['S1:C009']),
+      framing('What a story (test).'),
+      { text: 'Many people were ruined, and the Dutch economy suffered a severe shock.', infoClass: 'FRAMING', claimKeys: ['S1:C010'] },
+    ]);
     expect(checkCitations(t1, union).map((f) => [f.kind, f.severity, f.ref])).toEqual([
       ['UNCITED', 'PROBLEM', '3.1'],
-      ['CLASS', 'WARNING', '3.2'],
+      ['CLASS', 'PROBLEM', '3.2'],
+      ['CLASS', 'PROBLEM', '3.5'],
     ]);
     expect(checkCitations(t1, union)[1]!.detail).toContain('cites S1:C009 (DISPUTED): say it as its verdict allows, as UNCERTAIN');
+    expect(checkCitations(t1, union)[2]!.detail).toBe("Section 3 (T1), block 3.5: a FRAMING block cites S1:C010: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)");
+    // A DOCUMENTED block on a MYTH claim.
+    expect(checkCitations(section('T1', 3, [doc('A sailor ate a Semper Augustus bulb, thinking it was an onion.', ['S1:C011'])]), union).map((f) => [f.kind, f.severity])).toEqual([['CLASS', 'PROBLEM']]);
+  });
+
+  it("the words keep to the evidence (SAY_WHAT.md §5): uncertainty worded as its verdict requires, quotations verified, no invented thoughts", () => {
+    const found = (b: FrameCheckBlock) => checkWording(section('CONCLUSION', 5, [b]), union, ['Say What?', 'That Actually Happened.']).map((f) => `${f.kind}/${f.severity}: ${f.detail.replace(/^Section 5 \(CONCLUSION\), block 5\.1: /, '')}`);
+    // S1:C009 is DISPUTED, S1:C010 and S1:C011 MYTHs, S1:C008 PROBABLE; S1:C004 is ESTABLISHED, with two verified quotations.
+    expect(found(unc('A single Semper Augustus bulb was offered for 5,500 guilders.', ['S1:C009']))).toEqual(['WORDING/PROBLEM: S1:C009 is DISPUTED but the narration does not say it is disputed']);
+    expect(found(unc('A sailor ate a Semper Augustus bulb, mistaking it for an onion.', ['S1:C011']))).toEqual(['WORDING/PROBLEM: S1:C011 is a MYTH but the narration does not frame it as the popular story or legend']);
+    expect(found(doc('In Alkmaar, the innkeeper Jan Testbroek wrote: "I leave my bulbs to my children, and may they never sell them."', ['S1:C004']))).toEqual([
+      'QUOTE/PROBLEM: "I leave my bulbs to my children, and may they never sell them." is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks',
+    ]);
+    expect(found({ text: 'Many people were ruined, and the Dutch economy suffered a severe shock.', infoClass: 'FRAMING', claimKeys: ['S1:C010'] })).toEqual([
+      'WORDING/PROBLEM: S1:C010 is a MYTH but the narration does not frame it as the popular story or legend (and a myth is told in an UNCERTAIN block, not FRAMING)',
+    ]);
+    expect(found(doc('A sailor ate a Semper Augustus bulb, thinking it was an onion.', ['S1:C011']))).toEqual([
+      'WORDING/PROBLEM: S1:C011 is a MYTH but the narration does not frame it as the popular story or legend (and a myth is told in an UNCERTAIN block, not DOCUMENTED)',
+    ]);
+    expect(found(unc('In court, Cornelis Proefman felt sick with shame, and he regretted every one of those 1,200 guilders.', ['S1:C008']))).toEqual([
+      'WORDING/PROBLEM: S1:C008 is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")',
+      'INTERIORITY/PROBLEM: "In court, Cornelis Proefman felt sick with shame, and he regretted every one of those 1,2…" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows',
+    ]);
+    // Worded as the verdicts allow; a verified quotation, attributed; the presenter's own words; a thought nobody knows.
+    for (const b of [
+      unc('Some say a single Semper Augustus bulb was offered for 5,500 guilders, though historians dispute the figure.', ['S1:C009']),
+      unc('The legend goes that a sailor ate a Semper Augustus bulb, mistaking it for an onion.', ['S1:C011']),
+      unc('Records suggest Cornelis Proefman paid 1,200 guilders, and nobody knows what he thought of it.', ['S1:C008']),
+      doc('The auction notice read: "the estate of Jan Testbroek, innkeeper, for his orphans."', ['S1:C004']),
+      framing('Our story ends the way they all do here: "That Actually Happened."'),
+      framing('Some stories sound made up. This one is on the record.'),
+    ]) {
+      expect(found(b), b.text).toEqual([]);
+    }
   });
 
   it('every part asked for, once; nothing outside the running order', () => {
@@ -444,6 +486,9 @@ describe('the quality report', () => {
       'episode.framing-figures': 'PASS',
       'episode.sourcing': 'PASS',
       'episode.citations': 'PASS',
+      'episode.wording': 'PASS',
+      'episode.quotes': 'PASS',
+      'episode.interiority': 'PASS',
       'episode.fact-check': 'PASS',
       'episode.narration': 'WARN',
     });
