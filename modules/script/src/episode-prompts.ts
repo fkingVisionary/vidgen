@@ -17,10 +17,10 @@ const PARTS = `THE PARTS (one each, in the running order's order; a transition b
 
 const EVIDENCE = `THE EVIDENCE BOUNDARY
 - The stories are finished and approved. Every fact you state is a claim one of their approved scripts cites, cited in the block by its key ("S2:C014": story S2, its claim C014). You add no fact, figure, date, name or quotation that is not in a claim you cite, and you never add what the stories do not establish.
-- A sentence with a figure, a date or a capitalised proper name (a person, a place, a ship, an organisation) cites a claim whose evidence contains it. Write around anything else, or leave it out.
+- A sentence with a number (in digits or in words, however small), a date or a proper name (a person, a place, a ship, an organisation) cites a claim whose evidence contains it. Write around anything else, or leave it out. Your own words need no claim: the channel's name and tagline, your name, the episode's theme and logline, the stories' titles, and how many stories there are.
 - Verdicts are final: a claim's verdict decides how it may be said, whatever you believe about it.
 - Information classes, one per block:
-  FRAMING: the presenter's own lines (the welcome, a question, a turn, a signpost, the sign-off). No facts, no figures, no dates, no names of the stories' people or places, no claims.
+  FRAMING: the presenter's own lines (the welcome, a question, a turn, a signpost, the sign-off). No facts, no figures or numbers (but how many stories there are), no dates, no names of the stories' people or places, no claims.
   DOCUMENTED: said plainly; it cites ESTABLISHED claims only.
   UNCERTAIN: PROBABLE, DISPUTED, UNVERIFIED or MYTH claims, and the words carry the uncertainty — PROBABLE hedged ("probably", "the records suggest"), DISPUTED contested ("historians disagree"), UNVERIFIED unconfirmed ("reportedly", "nobody can confirm it"), MYTH told as the version people tell ("the story goes"), never as fact.
 - No invented dialogue, thoughts, motives or feelings for anyone. Quotation marks only around a verified quotation of a cited claim.`;

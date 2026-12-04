@@ -15,6 +15,7 @@ import {
   checkSourcing,
   checkSpoilers,
   checkWordBudget,
+  calendarDates,
   DEFAULT_EPISODE_SCRIPT_CONFIG,
   episodeConfigOf,
   episodeJobInput,
@@ -26,6 +27,7 @@ import {
   refuseFrameInput,
   runEpisodeScript,
   sectionWordCount,
+  spokenNumbers,
   storyClaimSets,
   validateFrame,
   wordBudget,
@@ -106,7 +108,7 @@ describe('the frame checks', () => {
   it("a figure without a claim: a figure, a date or a name is in the evidence of a claim its block cites", () => {
     expect(checkSourcing(section('CONCLUSION', 5, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), union)).toEqual([]);
     const loose = checkSourcing(section('CONCLUSION', 5, [doc('In Alkmaar, in 1637, the bulbs sold for 95,000 guilders.', ['S1:C003'])]), union);
-    expect(loose).toEqual([{ kind: 'UNSOURCED', severity: 'PROBLEM', section: 5, part: 'CONCLUSION', ref: '5.1', detail: 'Section 5 (CONCLUSION), block 5.1: "95000" is in no claim the block cites ("In Alkmaar, in 1637, the bulbs sold for 95,000 guilders.")' }]);
+    expect(loose).toEqual([{ kind: 'UNSOURCED', severity: 'PROBLEM', section: 5, part: 'CONCLUSION', ref: '5.1', detail: 'Section 5 (CONCLUSION), block 5.1: "95,000" is in no claim the block cites ("In Alkmaar, in 1637, the bulbs sold for 95,000 guilders.")' }]);
     // The right figure from another claim is still unsourced: it must be a claim the block cites.
     expect(checkSourcing(section('T1', 3, [doc('The bulbs sold for 90,000 guilders.', ['S1:C001'])]), union).map((f) => f.kind)).toEqual(['UNSOURCED']);
     // A name no cited claim gives; the presenter's own words (the channel's name, its tagline) need none.
@@ -116,15 +118,66 @@ describe('the frame checks', () => {
     expect(checkSourcing(section('INTRO', 2, [framing('Hello, and welcome to Say What?')]), union, ['Say What?'])).toEqual([]);
   });
 
-  it('FRAMING with a figure: the presenter\'s own lines carry no figures', () => {
+  it("FRAMING with a figure: the presenter's own lines carry no figures, numbers or dates, but the story count", () => {
     const intro = section('INTRO', 2, [framing('Welcome back (test).'), framing('Tonight: 90,000 guilders for a flower, in 1637.')]);
     expect(checkFramingFigures(intro)).toEqual([
-      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90000", "1637": framing carries no figures (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)' },
+      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90,000", "1637": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)' },
     ]);
-    // Small numbers are words, not figures; a cited block's figures are the sourcing check's.
-    expect(checkFramingFigures(section('INTRO', 2, [framing('Three stories and 5 surprises.'), doc('It sold for 90,000 guilders.', ['S1:C003'])]))).toEqual([]);
+    // Every number, small or spelled out, and every date; the number of stories is the presenter's own.
+    const said = (text: string, storyCount?: number) => checkFramingFigures(section('INTRO', 2, [framing(text)]), [], storyCount).map((f) => f.detail.replace(/^.*a FRAMING block says (.*): framing.*$/, '$1'));
+    expect(said('On 3 May, nineteen florists met in 7 taverns.', 3)).toEqual(['"3 May", "nineteen", "7"']);
+    expect(said('Three stories and 5 surprises.', 3)).toEqual(['"5"']);
+    expect(said('Three stories tonight.', 3)).toEqual([]);
+    expect(said('Three stories tonight.')).toEqual(['"Three"']);
+    expect(said('Our first story is one of the strangest I know.', 3)).toEqual([]);
+    // A cited block's figures are the sourcing check's.
+    expect(checkFramingFigures(section('INTRO', 2, [doc('It sold for 90,000 guilders.', ['S1:C003'])]))).toEqual([]);
     // Sourcing does not report a FRAMING block's figures again.
     expect(checkSourcing(intro, union)).toEqual([]);
+  });
+
+  it('sourcing reads every number, date and name a frame says: digits of any size, spelled-out numbers, dates, and a name that opens a sentence', () => {
+    const own = ['Say What?', 'That Actually Happened.', 'Things that refused to behave', 'Three true stories of things that refused to behave.', 'The Clock That Ran Backwards'];
+    const found = (b: FrameCheckBlock) => checkSourcing(section('T1', 3, [b]), union, own, 3).map((f) => f.detail.replace(/^Section 3 \(T1\), block 3\.1: /, ''));
+    // S1:C002 (trading in taverns, florists' colleges) gives no name, number or date.
+    expect(found(doc('Rembrandt bought a bulb in a tavern.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.")']);
+    expect(found(doc('In a tavern, Rembrandt bought a bulb.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("In a tavern, Rembrandt bought a bulb.")']);
+    expect(found(doc('On 3 May, trading moved into the taverns.', ['S1:C002']))).toEqual(['"3 May" is in no claim the block cites ("On 3 May, trading moved into the taverns.")']);
+    expect(found(doc('Nineteen colleges met in 7 taverns.', ['S1:C002']))).toEqual(['"Nineteen", "7" are in no claim the block cites ("Nineteen colleges met in 7 taverns.")']);
+    // A name another claim gives (S1:C004's innkeeper), opening a sentence.
+    expect(found(doc('Testbroek kept a tavern.', ['S1:C002']))).toEqual(['the name "Testbroek" is in no claim the block cites ("Testbroek kept a tavern.")']);
+    // The cited claims' numbers, dates and names, in digits or in words; the presenter's own words.
+    expect(found(doc('In Alkmaar, on 5 February 1637, the bulbs fetched ninety thousand guilders.', ['S1:C003']))).toEqual([]);
+    expect(found(doc('Prices rose sharply between November 1636 and January 1637.', ['S1:C020']))).toEqual([]);
+    expect(found(doc('Jan Testbroek kept a tavern.', ['S1:C004']))).toEqual([]);
+    expect(found(doc('On 5 May 1637, the bulbs fetched 90,000 guilders.', ['S1:C003']))).toEqual(['"5 May 1637" is in no claim the block cites ("On 5 May 1637, the bulbs fetched 90,000 guilders.")']);
+    for (const line of ['Three stories tonight.', 'Our first story begins in a tavern.', 'It is one of the strangest stories I know.', "Tonight's theme: Things that refused to behave.", 'Our first story is called The Clock That Ran Backwards.', 'Hello, and welcome to Say What? That Actually Happened.']) {
+      expect(found(framing(line)), line).toEqual([]);
+    }
+  });
+
+  it('numbers as they are said: digits of any size, spelled-out numbers, but not a lone "one", an ordinal or a fraction', () => {
+    const values = (text: string) => spokenNumbers(text).map((n) => [n.text, n.value]);
+    expect(values('7 taverns, 5,500 guilders and 5.500 more')).toEqual([['7', 7], ['5,500', 5500], ['5.500', 5500]]);
+    expect(values('Nineteen colleges and forty-one days')).toEqual([['Nineteen', 19], ['forty-one', 41]]);
+    expect(values('a hundred and twenty bulbs, ninety thousand guilders, five thousand five hundred more')).toEqual([['a hundred and twenty', 120], ['ninety thousand', 90000], ['five thousand five hundred', 5500]]);
+    expect(values('one of the strangest, no one, the first half, one hundred')).toEqual([['one hundred', 100]]);
+    expect(values('two three, two and three')).toEqual([['two', 2], ['three', 3], ['two', 2], ['three', 3]]);
+  });
+
+  it('dates as they are said: a day and a month, a month and a year, or all three', () => {
+    const keys = (text: string) => calendarDates(text).map((d) => [d.text, d.keys]);
+    expect(keys('On 3 May, on the 3rd of May 1637, on May 3, 1637')).toEqual([
+      ['3 May', ['3 may']],
+      ['3rd of May 1637', ['3 may', 'may 1637']],
+      ['May 3, 1637', ['3 may', 'may 1637']],
+    ]);
+    expect(keys('In the first week of February 1637, and on 5 Feb 1637')).toEqual([
+      ['February 1637', ['february 1637']],
+      ['5 Feb 1637', ['5 february', 'february 1637']],
+    ]);
+    // "may" is a verb; a month needs its capital and a day or a year.
+    expect(keys('It may rain in May.')).toEqual([]);
   });
 
   it('a fact cites its claims, and DOCUMENTED rests on ESTABLISHED claims only (else a warning)', () => {
@@ -220,6 +273,7 @@ describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
       { key: 'S1', projectId: 'p1', scriptId: 's1', scriptVersion: 2, voiceAssemblyId: 'a1', cited: ['C001', 'C005'], payoff: ['C005'] },
       { key: 'S2', projectId: 'p2', scriptId: 's2', scriptVersion: 1, voiceAssemblyId: null, cited: ['C001'], payoff: [] },
     ],
+    ownWords: ['Say What?'],
   };
   const sections = [
     section('COLD_OPEN', 1, [doc('A tease that gives the whole ending away.', ['S1:C005'])]),
@@ -243,6 +297,12 @@ describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
       [4, 'PROBLEM', 'Section 4 (CONCLUSION): no fact check that answered has covered it: approval waits until a fact check of this version answers (run a fact check, or make a new version)'],
     ]);
     expect(framePrechecks({ ...meta, unchecked: [] }, sections).filter((f) => f.kind === 'UNCHECKED')).toEqual([]);
+  });
+
+  it("reads a framing line's numbers against the version's own words and number of stories", () => {
+    const framed = (text: string) => framePrechecks(meta, [section('INTRO', 2, [framing(text)])]).filter((f) => f.kind === 'FRAMING_FIGURE').map((f) => f.ref);
+    expect(framed('Two stories tonight, on Say What?')).toEqual([]);
+    expect(framed('Three stories tonight.')).toEqual(['2.1']);
   });
 
   it('a budget missed by more than 15%, a missing part included', () => {

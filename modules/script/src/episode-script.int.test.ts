@@ -127,6 +127,17 @@ describe('episode script writer (mock AI, real database)', () => {
         { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 }, ahead: [] },
       ],
       stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'] })),
+      // The presenter's own words: the channel's and the presenter's names, the tagline, the theme, the logline, the titles.
+      ownWords: [
+        'Say What?',
+        'That Actually Happened.',
+        'The Say What? presenter',
+        'the Say What? mascot',
+        'retro television presenter',
+        'Things that refused to behave',
+        'three true stories of things that refused to behave, and of the people who lived with them.',
+        ...frame.stories.map((x) => x.story.title),
+      ],
       unchecked: [],
     });
     expect(content.provenance).toMatchObject({ origin: 'DRAFT', baseVersion: null, sections: [1, 2, 3, 4, 5], brief: 'Keep the intro short (test).', requestedBy: 'editor', guide: { id: frame.channel.guideId, version: 1 } });
@@ -142,6 +153,20 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('Other claims its script cites');
     expect(prompt).toContain('Its own opening line (DOCUMENTED): "The keeper had gone, the island was empty, and the light kept turning."');
     expect(prompt).toContain("# The director's brief (answer it; it never overrides the evidence)\nKeep the intro short (test).");
+  });
+
+  it('the scripted frame passes every check for two to five stories (the fixture J builds its episodes with)', async () => {
+    for (const stories of [2, 4, 5]) {
+      const frame = await seedEpisodeFrame(db, { stories });
+      const s = setup(frameMockFixtures(frame.stories));
+      const job = await runJob(s, frame);
+      expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+      const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+      const report = QualityReport.parse(v1.row.qualityReport);
+      expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => `${c.id}: ${c.detail}`), `${stories} stories`).toEqual([]);
+      expect(v1.row.stats, `${stories} stories`).toMatchObject({ repaired: false, problemsLeft: 0 });
+      expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.factCheck]);
+    }
   });
 
   it('never lets a part spoil the payoff of a story still to come: a draft that does gets one repair, told the problem by section', async () => {

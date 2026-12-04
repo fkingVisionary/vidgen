@@ -228,8 +228,8 @@ export const HARROW: SyntheticStory = {
   frame: {
     tease: line('DOCUMENTED', ['C001', 'C002'], 'In 1868, the towns of Harrow and Barrow each built half of one road, and the halves missed each other by twelve metres.'),
     hook: line('DOCUMENTED', ['C001'], 'In 1868, the towns of Harrow and Barrow each set out to build half of one road.'),
-    afterglow: line('FRAMING', [], 'Two towns, one gap, and a bridge to fix it.'),
-    landing: line('DOCUMENTED', ['C005'], 'And in 1871, the gap between the two halves of the road was closed by a short wooden bridge that both towns paid for.'),
+    afterglow: line('FRAMING', [], 'Neighbours, a gap, and a bridge to close it.'),
+    landing: line('DOCUMENTED', ['C005'], 'And in 1871, the gap in the road was closed by a short wooden bridge that both towns paid for.'),
     surprise: line('UNCERTAIN', ['C004'], "And one last thing. Historians still disagree on which town's surveyor made the mistake."),
   },
 };

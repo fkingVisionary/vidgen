@@ -271,6 +271,11 @@ export const EpisodeScriptMeta = z.object({
     }),
   ),
   /**
+   * What the presenter may say without citing a claim: the channel's name and tagline, the presenter's names, the
+   * episode's theme and logline, and the stories' titles (with the number of stories, the frame's own words).
+   */
+  ownWords: z.array(z.string()),
+  /**
    * The parts (section numbers) no fact check that answered has covered (fail closed): a version's fact check covers
    * the parts it rewrote and those its base left unchecked, and when it does not answer they stay unchecked. Approval
    * waits until a fact check of a later version (a revision, or a fact check alone) covers them. Absent or empty:

@@ -30,7 +30,7 @@ import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, type ReasoningEffort } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, extractFigures, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
@@ -149,9 +149,12 @@ export interface FrameFinding {
 
 /** The evidence the sourcing and class checks read (an EvidenceBase union satisfies it). */
 export interface FrameEvidence {
-  figuresFor(keys: readonly string[]): Set<string>;
+  /** Every claim, by its (prefixed) key. */
+  readonly claims: ReadonlyMap<string, unknown>;
   textFor(keys: readonly string[]): string;
   claim(key: string): { verdict: ClaimVerdict } | undefined;
+  /** Every word the dossiers use. */
+  dossierWords(): { has(word: string): boolean };
 }
 
 /** What a frame script is checked against. */
@@ -164,8 +167,13 @@ export interface FrameRules {
   payoff: ReadonlySet<string>;
   /** For the sourcing and class checks; without it they are not run. */
   evidence?: FrameEvidence;
-  /** Words the presenter may say without a claim: the channel's name, its tagline, the presenter's names. */
+  /**
+   * Words the presenter may say without a claim: the channel's name and tagline, the presenter's names, the episode's
+   * theme and logline, and the stories' titles.
+   */
   ownWords?: readonly string[];
+  /** How many stories the episode tells: a number the presenter may say without a claim ("three stories tonight"). */
+  storyCount?: number;
 }
 
 const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
@@ -219,34 +227,243 @@ export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>,
   });
 }
 
-/** A FRAMING block (the presenter's own line) carries no figure. */
-export function checkFramingFigures(s: FrameCheckSection): FrameFinding[] {
+/** A FRAMING block (the presenter's own line) says no figure, number or date: only the presenter's own numbers (the story count). */
+export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
+  const own = ownTextOf(ownWords, storyCount);
   return s.blocks.flatMap((b, i) => {
     if (b.infoClass !== 'FRAMING') return [];
-    const figures = extractFigures(b.text);
-    return figures.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${figures.map((f) => `"${f}"`).join(', ')}: framing carries no figures (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`)] : [];
+    const dates = calendarDates(b.text);
+    const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(b.text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
+    return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`)] : [];
   });
 }
 
 /**
- * Factual text is sourced: a figure, a date or a capitalised proper name in a sentence is in the evidence of a claim
- * its block cites. A FRAMING block's figures are FRAMING_FIGURE findings, not repeated here.
+ * Factual text is sourced: every number (in digits, any size, or spelled out), calendar date and proper name in a
+ * sentence is in the evidence of a claim its block cites — a name at the start of a sentence too, when it is one (see
+ * firstWordName). The presenter's own words and the story count need none. A FRAMING block's numbers and dates are
+ * FRAMING_FIGURE findings, not repeated here.
  */
-export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = []): FrameFinding[] {
-  const own = new Set(ownWords.flatMap((w) => wordTokens(w)));
+export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
+  const own = ownTextOf(ownWords, storyCount);
+  const names = evidenceNames(evidence);
+  const dossier = evidence.dossierWords();
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
-    const figures = evidence.figuresFor(b.claimKeys);
-    const known = new Set([...own, ...wordTokens(evidence.textFor(b.claimKeys))]);
+    const cited = evidence.textFor(b.claimKeys);
+    const numbers = new Set(spokenNumbers(cited).map((n) => n.value));
+    const dates = new Set(calendarDates(cited).flatMap((d) => d.keys));
+    const known = new Set([...own.tokens, ...wordTokens(cited)]);
     const out: FrameFinding[] = [];
     for (const sentence of sentences(b.text)) {
-      const loose = b.infoClass === 'FRAMING' ? [] : extractFigures(sentence).filter((f) => !figures.has(f));
-      const names = unknownProperNouns(sentence, known);
-      if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${loose.map((f) => `"${f}"`).join(', ')} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ("${clip(sentence, 90)}")`));
-      if (names.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${names.length > 1 ? 's' : ''} ${names.map((n) => `"${n}"`).join(', ')} ${names.length > 1 ? 'are' : 'is'} in no claim the block cites ("${clip(sentence, 90)}")`));
+      const where_ = `("${clip(sentence, 90)}")`;
+      if (b.infoClass !== 'FRAMING') {
+        const said = calendarDates(sentence);
+        const loose = unique([
+          ...said.filter((d) => !d.keys.every((k) => dates.has(k))).map((d) => d.text),
+          ...spokenNumbers(withoutDates(sentence, said))
+            .filter((n) => !numbers.has(n.value) && !own.numbers.has(n.value))
+            .map((n) => n.text),
+        ]);
+        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
+      }
+      const first = firstWordName(sentence, known, names, dossier);
+      const unknown = unique([...(first ? [first] : []), ...unknownProperNouns(sentence, known)]);
+      if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
     }
     return out;
   });
+}
+
+// ── Numbers, dates and names the presenter says (frame-only) ─────────────────
+// The shared helpers (the story engine's text.ts) check figures of 10 and more and read a sentence's first word as a
+// name only before a present-tense person verb. A frame part is a few short lines spoken to camera, where "seven
+// taverns", "On 3 May" or "Rembrandt bought" is as much a fact as "90,000 guilders": each needs a claim.
+
+const unique = <T>(xs: readonly T[]): T[] => [...new Set(xs)];
+const quoted = (xs: readonly string[]) => xs.map((x) => `"${x}"`).join(', ');
+
+const UNITS: Readonly<Record<string, number>> = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+const TENS: Readonly<Record<string, number>> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const SCALES: Readonly<Record<string, number>> = { thousand: 1_000, million: 1_000_000, billion: 1_000_000_000 };
+const isNumberWord = (w: string) => w in UNITS || w in TENS || w === 'hundred' || w in SCALES;
+/** Figures in digits: "5,500" and "5.500" are 5500 (as the shared extractFigures reads them), "1630s" is 1630. */
+const DIGITS = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
+
+/** A number a text says, as written, where, and as a value. */
+export interface SpokenNumber {
+  text: string;
+  at: number;
+  value: number;
+}
+
+/**
+ * Every number a text says: in digits, of any size ("7", "5,500"), and spelled out ("nineteen", "forty-one", "a
+ * hundred and twenty", "ninety thousand"). A lone "one" ("one of the strangest", "no one") is a word, not a number;
+ * ordinals ("first") and fractions ("half") are not numbers here.
+ */
+export function spokenNumbers(text: string): SpokenNumber[] {
+  const out: SpokenNumber[] = [];
+  for (const m of text.matchAll(DIGITS)) {
+    const raw = m[0];
+    const value = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    if (Number.isFinite(value)) out.push({ text: raw, at: m.index, value });
+  }
+  type Token = { at: number; end: number; parts: string[] };
+  const tokens: Token[] = [...text.matchAll(/\p{L}+(?:[-‐]\p{L}+)*/gu)].map((m) => ({ at: m.index, end: m.index + m[0].length, parts: m[0].toLowerCase().split(/[-‐]/) }));
+  const numeric = (t?: Token) => !!t && t.parts.every(isNumberWord);
+  const single = (t?: Token) => (t && t.parts.length === 1 ? t.parts[0] : undefined);
+  const scale = (w?: string) => w === 'hundred' || (w !== undefined && w in SCALES);
+  let i = 0;
+  while (i < tokens.length) {
+    // "a hundred", "a thousand": the article is the number's one.
+    const article = single(tokens[i]) === 'a' && numeric(tokens[i + 1]) && scale(tokens[i + 1]!.parts[0]);
+    if (!article && !numeric(tokens[i])) {
+      i += 1;
+      continue;
+    }
+    const from = i;
+    let total = 0;
+    let current = article ? 1 : 0;
+    let words = 0;
+    let end = tokens[i]!.end;
+    let j = article ? i + 1 : i;
+    run: for (; j < tokens.length; j++) {
+      const t = tokens[j]!;
+      // "and" inside a number: after a hundred or a scale word ("a hundred and twenty").
+      if (single(t) === 'and' && j > from && scale(tokens[j - 1]!.parts.at(-1)) && numeric(tokens[j + 1])) continue;
+      if (!numeric(t)) break;
+      let [tTotal, tCurrent] = [total, current];
+      for (const w of t.parts) {
+        if (w === 'hundred') tCurrent = (tCurrent || 1) * 100;
+        else if (w in SCALES) [tTotal, tCurrent] = [tTotal + (tCurrent || 1) * SCALES[w]!, 0];
+        else {
+          const v = UNITS[w] ?? TENS[w]!;
+          const rest = tCurrent % 100;
+          // A second number starts where this one cannot go on ("two three", "nineteen eleven").
+          if (v >= 10 ? rest !== 0 : rest !== 0 && (rest < 20 || rest % 10 !== 0)) break run;
+          tCurrent += v;
+        }
+      }
+      [total, current, end] = [tTotal, tCurrent, t.end];
+      words += t.parts.length;
+    }
+    const lone = words === 1 && !article && single(tokens[from]) === 'one';
+    if (words > 0 && !lone) out.push({ text: text.slice(tokens[from]!.at, end), at: tokens[from]!.at, value: total + current });
+    i = Math.max(j, from + 1);
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const MONTH = String.raw`(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?`;
+const DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
+const YEAR = String.raw`(\d{3,4})(?!\d)`;
+const DAY_MONTH = new RegExp(String.raw`\b${DAY}(?:\s+of)?\s+${MONTH}(?![\p{L}])(?:,?\s+${YEAR})?`, 'gu');
+const MONTH_DAY = new RegExp(String.raw`\b${MONTH}\s+${DAY}\b(?!\s*\d)(?:,?\s+${YEAR})?`, 'gu');
+const MONTH_YEAR = new RegExp(String.raw`\b${MONTH}\s+${YEAR}`, 'gu');
+const monthOf = (m: string) => MONTH_NAMES.find((x) => x.startsWith(m.toLowerCase().replace(/\.$/, '').slice(0, 3)))!;
+
+/** A calendar date a text says, as written, with its keys: "3 may" for a day and a month, "may 1637" for a month and a year. */
+export interface CalendarDate {
+  text: string;
+  at: number;
+  keys: string[];
+}
+
+/**
+ * The calendar dates a text says: a day and a month ("3 May", "the 3rd of May", "May 3"), a month and a year ("May
+ * 1637"), or all three. A month counts only with a capital and next to a day or a year ("may" is a verb; a season is
+ * not a date: its year is a number).
+ */
+export function calendarDates(text: string): CalendarDate[] {
+  const out: CalendarDate[] = [];
+  const taken = (at: number, end: number) => out.some((d) => at < d.at + d.text.length && d.at < end);
+  const add = (m: RegExpMatchArray, keys: string[]) => {
+    const at = m.index!;
+    if (!taken(at, at + m[0].length)) out.push({ text: m[0].replace(/[,\s]+$/, ''), at, keys });
+  };
+  for (const m of text.matchAll(DAY_MONTH)) {
+    const day = Number(m[1]);
+    if (day >= 1 && day <= 31) add(m, [`${day} ${monthOf(m[2]!)}`, ...(m[3] ? [`${monthOf(m[2]!)} ${m[3]}`] : [])]);
+  }
+  for (const m of text.matchAll(MONTH_DAY)) {
+    const day = Number(m[2]);
+    if (day >= 1 && day <= 31) add(m, [`${day} ${monthOf(m[1]!)}`, ...(m[3] ? [`${monthOf(m[1]!)} ${m[3]}`] : [])]);
+  }
+  for (const m of text.matchAll(MONTH_YEAR)) add(m, [`${monthOf(m[1]!)} ${m[2]}`]);
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/** A text with its dates blanked out (their days and years are the dates' to source, not numbers of their own). */
+function withoutDates(text: string, dates: readonly CalendarDate[]): string {
+  let out = text;
+  for (const d of dates) out = `${out.slice(0, d.at)}${' '.repeat(d.text.length)}${out.slice(d.at + d.text.length)}`;
+  return out;
+}
+
+/** The presenter's own words as tokens, and the numbers they say (with the story count). */
+function ownTextOf(ownWords: readonly string[], storyCount?: number): { tokens: Set<string>; numbers: Set<number> } {
+  return {
+    tokens: new Set(ownWords.flatMap((w) => wordTokens(w))),
+    numbers: new Set([...ownWords.flatMap((w) => spokenNumbers(w).map((n) => n.value)), ...(storyCount === undefined ? [] : [storyCount])]),
+  };
+}
+
+/** Words as a sentence writes them (letters and digits, possessive "'s" dropped), as the shared name check reads them. */
+const rawWords = (sentence: string) => [...sentence.matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)].map((m) => m[0].replace(/['’]s$/u, ''));
+
+const namesCache = new WeakMap<FrameEvidence, Set<string>>();
+/** The names the dossiers know: words they capitalise inside a sentence (people, places, ships, organisations). */
+function evidenceNames(evidence: FrameEvidence): Set<string> {
+  let names = namesCache.get(evidence);
+  if (!names) {
+    names = new Set();
+    for (const key of evidence.claims.keys()) {
+      for (const sentence of sentences(evidence.textFor([key]))) {
+        for (const w of rawWords(sentence).slice(1)) {
+          const lower = wordTokens(w)[0];
+          if (/^\p{Lu}/u.test(w) && lower && lower.length >= 3 && !isNumberWord(lower) && !MONTH_NAMES.includes(lower)) names.add(lower);
+        }
+      }
+    }
+    namesCache.set(evidence, names);
+  }
+  return names;
+}
+
+/** Past forms of the verbs that make a word act like a person (the shared lists hold present forms only). */
+const PERSON_PAST = new Set(
+  'said spoke told gave took shook bought sold paid met thought felt ran sat stood left kept wrote fought won lost stole hid swore chose fled brought caught taught heard saw knew came went got made found sent spent led built became began held hung wore rode sang slept threw drew drove ate drank fell flew grew wept'.split(' '),
+);
+/** Base forms of the shared lists' person verbs (theirs are base and third-person forms), and of a person's expressions. */
+const PERSON_BASE = new Set([
+  ...INTERACTION_VERBS,
+  ...[...MENTAL_VERBS].map((v) => v.replace(/ies$/, 'y').replace(/s$/, '')),
+  ...'smile laugh nod frown sigh shrug grin cry weep hesitate'.split(' '),
+]);
+const actsLikePerson = (verb: string | undefined): boolean => {
+  if (!verb) return false;
+  if (PERSON_PAST.has(verb)) return true;
+  const stems = [verb, verb.replace(/s$/, ''), verb.replace(/es$/, ''), verb.replace(/ies$/, 'y'), verb.replace(/ed$/, ''), verb.replace(/d$/, ''), verb.replace(/ied$/, 'y'), verb.replace(/(.)\1ed$/, '$1')];
+  return stems.some((x) => x !== '' && PERSON_BASE.has(x));
+};
+
+/**
+ * A sentence's first word when it is a name, for the sourcing check (the shared check reads a first word as a name
+ * only before a present-tense person verb, since sentences start with capitals anyway): a word the dossiers know as a
+ * name, or one that acts like a person (a person's verb follows it, in any tense: "Rembrandt bought") and is no word of
+ * the dossiers, no plural and no -ing form. Calendar words, pronouns and the known words are never names (the shared
+ * check decides that, reading the word as it reads one inside a sentence), nor is a number word.
+ */
+function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }): string | null {
+  const words = rawWords(sentence);
+  const first = words[0];
+  const lower = first ? wordTokens(first)[0] : undefined;
+  if (!first || !lower || !/^\p{Lu}/u.test(first) || isNumberWord(lower)) return null;
+  if (!unknownProperNouns(`and ${sentence}`, known).includes(first)) return null;
+  if (names.has(lower)) return first;
+  return actsLikePerson(words[1]?.toLowerCase()) && !dossier.has(lower) && !/(?:s|ing)$/.test(lower) ? first : null;
 }
 
 /** A DOCUMENTED or UNCERTAIN block cites the claims it states; DOCUMENTED rests on ESTABLISHED claims only (else a warning). */
@@ -289,8 +506,8 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     if (!s) continue;
     const words = checkWordBudget(s, part.words);
     if (words) out.push(words);
-    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s), ...checkCitations(s, rules.evidence));
-    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords));
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
+    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount));
   }
   return out;
 }
@@ -301,6 +518,8 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
     parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
     resolvable: new Set(meta.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
     payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
+    ownWords: meta.ownWords,
+    storyCount: meta.stories.length,
   };
 }
 
@@ -317,7 +536,7 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
     const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
     const words = checkWordBudget(s, part.words);
     if (words?.severity === 'PROBLEM') out.push(words);
-    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s));
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount));
   }
   for (const seq of meta.unchecked ?? []) {
     const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
@@ -1040,12 +1259,16 @@ class FrameRun {
       { mode, sections: [...write], factCheck: [...covered], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
     );
 
+    // What the presenter may say without a claim: the channel's and the presenter's names, the tagline, the episode's
+    // theme and logline, and the stories' titles.
+    const ownWords = unique([c.channel.name, c.channel.tagline, c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? []), c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
     const rules: FrameRules = {
       parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
       resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
       payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
       evidence: c.union,
-      ownWords: [c.channel.name, c.channel.tagline, c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].filter((x): x is string => !!x),
+      ownWords,
+      storyCount: c.stories.length,
     };
     const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);
     const inWritten = (fs: readonly FrameFinding[]) => fs.filter((f) => f.severity === 'PROBLEM' && (f.section === null || write.has(f.section)));
@@ -1143,6 +1366,7 @@ class FrameRun {
       orderVersion: c.episode.orderVersion,
       parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff })),
+      ownWords,
       unchecked,
     };
     const content: ScriptContent = {
