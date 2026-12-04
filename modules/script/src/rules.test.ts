@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type DraftBlock, type ScriptDraft } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
 import { DISPUTED_PATTERN, EPISODE_REFERENCE_PATTERN, MYTH_PATTERN, SCRIPT_BLOCKING, UNVERIFIED_PATTERN, checkScript, episodeReference, type ScriptFindingKind } from './rules.ts';
+import type { ScriptScope } from './scope.ts';
 import { fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
 import { allBlocks } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
@@ -338,7 +339,7 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
 describe("a story of an anthology episode stands on its own (the story-script lint)", () => {
   const story = { ...scope, episodeStory: true };
   const at = (text: string) => withBlock(2, 1, { text, infoClass: 'DOCUMENTED', beatIds: ['2.2'], claimKeys: ['C007'] });
-  const found = (text: string, sc = story) => checkScript(at(text), sc, { target }).filter((f) => f.kind === 'EPISODE_REFERENCE');
+  const found = (text: string, sc: ScriptScope = story) => checkScript(at(text), sc, { target }).filter((f) => f.kind === 'EPISODE_REFERENCE');
 
   it('is the pattern the design gives, word for word', () => {
     expect(EPISODE_REFERENCE_PATTERN.source).toBe(String.raw`\b(welcome back|next (story|up)|this episode|previous story|subscribe|like and)\b`);
