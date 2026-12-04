@@ -1,6 +1,6 @@
 import { PROGRESS_UNITS, PROGRESS_UNIT_DEFINITIONS, SEED_DURATIONS, seedDuration, unitMeasuredFrom, type DurationRowView, type DurationScope } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { DURATION_CACHE_MS, DURATION_MIN_SAMPLES, DURATION_WINDOW_DAYS, ProgressDurations, toUnitDurations, unitDurationViews } from './durations.ts';
+import { DURATION_CACHE_MS, DURATION_MIN_SAMPLES, DURATION_WINDOW_DAYS, ProgressDurations, SLOW_MEDIANS, slowAfter, toUnitDurations, unitDurationViews } from './durations.ts';
 import type { ProgressDb } from './loader.ts';
 
 /**
@@ -105,6 +105,20 @@ describe('where a unit’s expected time comes from', () => {
     expect(v).toMatchObject({ lowSec: 1, midSec: 1, highSec: 62, slowSec: 62 });
   });
 
+  it('calls a job slow past its 90th percentile, no later than three medians, and never before its 75th', () => {
+    const r = (p50Sec: number, p75Sec: number, p90Sec: number): DurationRowView => ({ type: 'ANIMATION_RENDER', scope: 'TYPE', kind: null, channelId: null, samples: 3, p25Sec: p50Sec * 0.9, p50Sec, p75Sec, p90Sec });
+    // The usual case: the 90th percentile is within three medians.
+    expect(slowAfter(r(700, 800, 1000))).toBe(1000);
+    // A long tail: three medians, not the tail.
+    expect(slowAfter(r(700, 1000, 14_540))).toBe(2100);
+    // Three runs of 600, 700 and 18,000 s: percentile_cont gives 650, 700, 9,350, 14,540. One run of five hours must not
+    // set the bar at four hours: it is the 75th percentile (2 h 36 min), the floor.
+    expect(slowAfter(r(700, 9350, 14_540))).toBe(9350);
+    const render = of(unitDurationViews([{ ...r(700, 9350, 14_540), p25Sec: 650 }], 'FILM', null), 'RENDER');
+    expect(render).toMatchObject({ source: 'MEASURED', lowSec: 650, midSec: 700, highSec: 9350, slowSec: 9350 });
+    expect(SLOW_MEDIANS).toBe(3);
+  });
+
   it('gives deriveProgress every unit', () => {
     const durations = toUnitDurations(unitDurationViews([row('RESEARCH', 'TYPE', 3, 200)], 'FILM', null));
     expect(Object.keys(durations).sort()).toEqual([...PROGRESS_UNITS].sort());
@@ -176,16 +190,29 @@ describe('the cache in front of the measurement', () => {
     expect(b.RESEARCH.midSec).toBe(250);
   });
 
-  it('does not keep a failed measurement', async () => {
+  it('answers with the seeds while measuring fails, says so once, and measures again at the next ask', async () => {
     let fail = true;
     const f = fake(() => {
       if (fail) throw new Error('connection lost');
       return measured;
     });
-    const durations = new ProgressDurations(f.db);
-    await expect(durations.unitsFor(CHANNEL_A)).rejects.toThrow('connection lost');
+    const warned: string[] = [];
+    const durations = new ProgressDurations(f.db, { warn: (message, err) => warned.push(`${message}: ${(err as Error).message}`) });
+    // A card's durations never reject: three boards while it fails are three boards on the seeds, and one line in the log.
+    for (let i = 0; i < 3; i++) expect(await durations.unitsFor(CHANNEL_A)).toEqual(SEED_DURATIONS);
+    expect(f.asked()).toBe(3);
+    expect(warned).toEqual(['The run times could not be measured: the progress estimates use the seeds until they can: connection lost']);
+    // The page that shows where the estimates come from does say that it cannot.
+    await expect(durations.view(null)).rejects.toThrow('connection lost');
+    await expect(durations.rows()).rejects.toThrow('connection lost');
+
     fail = false;
     expect((await durations.unitsFor(CHANNEL_A)).RESEARCH.basis).toBe('MEASURED');
-    expect(f.asked()).toBe(2);
+    // It fails again later (the table is asked for again once it is forgotten): said again, once.
+    fail = true;
+    durations.forget();
+    expect(await durations.unitsFor(CHANNEL_B)).toEqual(SEED_DURATIONS);
+    expect(await durations.unitsFor(CHANNEL_B)).toEqual(SEED_DURATIONS);
+    expect(warned).toHaveLength(2);
   });
 });

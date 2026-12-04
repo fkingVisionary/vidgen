@@ -2,7 +2,7 @@ import type { JobStatus, JobType, JudgeGate } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
-import { ProgressDurations, measureDurations, unitDurationViews } from './durations.ts';
+import { PARTIAL_RUNS, ProgressDurations, measureDurations, unitDurationViews } from './durations.ts';
 import { productionsBoard, resetProgressCaches, type ProgressDb, type ProgressDeps } from './loader.ts';
 
 /**
@@ -159,6 +159,59 @@ describe('what is measured', () => {
     const units = unitDurationViews(rows, 'FILM', null);
     expect(units.find((u) => u.unit === 'RENDER')).toMatchObject({ source: 'MEASURED', midSec: 3_600, lowSec: 3_300, highSec: 3_900 });
     expect(units.find((u) => u.unit === 'NARRATION')).toMatchObject({ source: 'MEASURED', midSec: 300 });
+  });
+
+  it('measures whole units only: a job that does part of a unit under the same type is left out', async () => {
+    const film = await project();
+    // The whole of each unit, three times.
+    await narrated(film.id, 'FULL', 280, 1);
+    await narrated(film.id, 'FULL', 300, 2);
+    await narrated(film.id, 'FULL', 340, 3);
+    const wholeRun = await db.voiceRun.findFirstOrThrow({ where: { projectId: film.id, kind: 'FULL' } });
+    for (const seconds of [1_000, 1_100, 1_200]) await ran(film.id, 'VISUAL_PLAN', seconds, { input: { mode: 'GENERATE', narration: { runId: wholeRun.id } } });
+    // A first draft (no revise), a whole rewrite to a brief (revise with no sections), and a job queued with no input.
+    await ran(film.id, 'SCRIPT', 600);
+    await ran(film.id, 'SCRIPT', 640, { input: { notes: 'Tighter', revise: { baseVersion: 1, sections: [] } } });
+    await ran(film.id, 'SCRIPT', 700, { input: {} });
+
+    // Each shape of PARTIAL_RUNS, as its service queues it: several short runs that would drag every figure down.
+    const partial: Record<string, { type: 'VOICE' | 'VISUAL_PLAN' | 'SCRIPT'; inputs: unknown[] }> = {
+      'new takes of some passages of a narration': { type: 'VOICE', inputs: [{ runIds: [wholeRun.id], generationIds: ['g1', 'g2'] }] },
+      're-plan of some beats of a storyboard': { type: 'VISUAL_PLAN', inputs: [{ mode: 'BEATS', beatKeys: ['1.2'], base: { version: 1 } }, { mode: 'APPROACH', base: { version: 1 } }] },
+      'rewrite of some sections of a script': { type: 'SCRIPT', inputs: [{ notes: 'Section 2 drags', revise: { baseVersion: 1, sections: ['2'] } }] },
+      'fact check of a script as it stands': { type: 'SCRIPT', inputs: [{ revise: { baseVersion: 1, sections: [], factCheck: true } }] },
+      'refinement or narration pass over a written script': { type: 'SCRIPT', inputs: [{ revise: { baseVersion: 1, sections: [], refine: true } }, { revise: { baseVersion: 1, sections: [], refine: false, narration: true } }] },
+    };
+    // Every shape the table names has an example here, and the other way round.
+    expect(Object.keys(partial).sort()).toEqual(PARTIAL_RUNS.map((p) => p.what).sort());
+    for (const p of PARTIAL_RUNS) expect(partial[p.what]!.type, p.what).toBe(p.type);
+
+    const figures = async () => {
+      const rows = await measureDurations(db, NOW);
+      const of = (type: string) => rows.find((r) => r.type === type && r.scope === 'TYPE');
+      return { VOICE: [of('VOICE')?.samples, of('VOICE')?.p50Sec], VISUAL_PLAN: [of('VISUAL_PLAN')?.samples, of('VISUAL_PLAN')?.p50Sec], SCRIPT: [of('SCRIPT')?.samples, of('SCRIPT')?.p50Sec] };
+    };
+    const whole = { VOICE: [3, 300], VISUAL_PLAN: [3, 1_100], SCRIPT: [3, 640] };
+    expect(await figures()).toEqual(whole);
+    for (const [what, { type, inputs }] of Object.entries(partial)) {
+      for (const input of inputs) for (let i = 0; i < 4; i++) await ran(film.id, type, 20, { input });
+      expect(await figures(), what).toEqual(whole);
+    }
+    const units = unitDurationViews(await measureDurations(db, NOW), 'FILM', null);
+    expect(units.find((u) => u.unit === 'NARRATION')).toMatchObject({ source: 'MEASURED', samples: 3, midSec: 300 });
+    expect(units.find((u) => u.unit === 'STORYBOARD')).toMatchObject({ source: 'MEASURED', samples: 3, midSec: 1_100 });
+    expect(units.find((u) => u.unit === 'SCRIPT')).toMatchObject({ source: 'MEASURED', samples: 3, midSec: 640 });
+  });
+
+  it('does not let one run of five hours set the slow mark at four hours', async () => {
+    const film = await project();
+    await rendered(film.id, 'FULL', 600, 1);
+    await rendered(film.id, 'FULL', 700, 2);
+    await rendered(film.id, 'FULL', 18_000, 3);
+    const rows = await measureDurations(db, NOW);
+    expect(rows.find((r) => r.type === 'ANIMATION_RENDER' && r.scope === 'TYPE')).toMatchObject({ samples: 3, p25Sec: 650, p50Sec: 700, p75Sec: 9350, p90Sec: 14_540 });
+    // max(p75, min(p90, 3 × median)) = max(9,350, min(14,540, 2,100)): the 75th percentile, not the 90th.
+    expect(unitDurationViews(rows, 'FILM', null).find((u) => u.unit === 'RENDER')).toMatchObject({ source: 'MEASURED', midSec: 700, highSec: 9350, slowSec: 9350 });
   });
 
   it('times the Judge by its own call at each gate', async () => {
