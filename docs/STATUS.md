@@ -109,14 +109,30 @@ within the approved budget (PRODUCTION_READINESS).
     wording, quotations and invented thoughts, as for stories. Its fact
     check fails closed: approval waits until a fact check of the version
     answers. Films and stories are unchanged.
-- Under way:
-  - A3 (commissioning): built; its independent review is next.
-  - A4 (the themed pitch and Gate 1).
+- Under way (2026-12-04, 07:30 UTC):
+  - A3 (commissioning) and A4 (the themed pitch and Gate 1): built,
+    independently reviewed, in their fix rounds.
+    - A3's review: a criterion scored twice let the first score win.
+    - A4's review: made-up "new evidence" could bring back a rejected
+      story, and guard audit rows could mask the decision they repeat.
+  - B4's follow-ups:
+    - sound presenter lines like "Greed won." were flagged as unsourced
+      names;
+    - an unchecked frame needs its own check id, so it is fact-checked
+      again rather than rewritten.
   - B5 (episode media: the member variant, the presenter segments with the
-    timed talking mouths, the cold open, assembly and final QA).
+    timed talking mouths, the cold open, assembly and final QA): building.
+  - B6 (episode packaging and publishing: titles, thumbnails with the
+    vector mascot, the "pays off" check, the schedule, the streamed upload
+    behind Gate 2): building.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
-    image generation from the pilot budget).
+    image generation from the pilot budget). It has been built and
+    reviewed, and is in its fix round. The review found one waste: a full
+    cast redraw while an anchor candidate kept failing.
+- "History & Economics" was Say What?'s placeholder name (SW-015). Its
+  channel is paused at L0 on production and will be folded into Say What?.
+  Its five pitched ideas become pilot story candidates.
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
