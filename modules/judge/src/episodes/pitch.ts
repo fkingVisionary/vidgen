@@ -23,7 +23,7 @@ import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, repeats } from '../ideas.ts';
 import { GUARD_RULES, confirmNewEvidence, foundCitation, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type ThemeProblem } from './guard.ts';
-import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
+import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.ts';
 
 /**
  * The themed pitch, EPISODE_PITCH (docs/design/ANTHOLOGY_EPISODES.md §3.1): the pitch writer (the Ideas agent's role,
@@ -39,6 +39,9 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
  * A TOP_UP (the Director's repitch, §3.7) asks for more stories for the theme as it stands and adds them after the
  * episode's own, without the variety check. Every paid step is saved on the job (jobs.checkpoint): a retry pays for
  * no call or search again, and the result is saved with the pitch itself, so a job that ran is answered from it.
+ * Stories are created, never overwritten: a second run of the same job that overlapped the first returns the result
+ * the first wrote, and a pitch that another pitch of the episode beat to its write (two repitches at once) fails
+ * retryably and, retried, keys its stories after those from what it saved.
  *
  * The guard's drops are in the job's result. The Director writes an audit row (`guard:<episodeId>:<key>`) for those
  * whose rule is in GUARD_LEDGER_RULES (retired, rejected, no new evidence), never for a story made or open in another
@@ -69,6 +72,16 @@ export const THEME_REPEAT_HOLD = `${PITCH_HOLD_PREFIX} the theme repeats an open
 
 /** A repitch adds stories while the episode is commissioning or making its stories; never before Gate 1 or once it is over. */
 export const TOP_UP_STATUSES: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING'];
+
+/**
+ * Another pitch of the episode wrote stories after this one read the episode's own (two repitches at once): nothing
+ * of this one is written, and the job is retried (the runner retries any error not marked otherwise), keying its
+ * stories after those from its saved answer and searches, so it pays for nothing again.
+ */
+export class PitchRaceError extends Error {
+  override readonly name = 'PitchRaceError';
+  readonly retryable = true;
+}
 
 export interface EpisodePitchStageDeps {
   /** The pitch writer's model (IDEAS_MODEL; unset: the provider's default). */
@@ -138,7 +151,7 @@ export const EpisodePitchResult = z.object({
   admittedOver: z.array(z.object({ key: z.string(), storyKey: z.string(), over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']), priorDecisionId: z.string().nullable(), source: z.string().nullable() })),
   /** Stories the writer pitched twice (or that repeat one of the episode's own): not kept. */
   duplicates: z.array(z.string()),
-  /** Model calls the pitch used (1, or 2 with its top-up), and probe searches. */
+  /** Model calls the pitch used (1, or 2 with its top-up), and probe searches; a pitch skipped at its write: those it had made. */
   calls: z.number().int(),
   searches: z.number().int(),
   /** The one top-up inside the job: why it was asked for, how many stories, and what was missing. */
@@ -461,13 +474,13 @@ class PitchRun {
       const current = existing.map((c) => ({ line: `${c.candidateKey} "${c.title}" (${c.subjectKey}) — ${c.era}, ${c.region}, ${c.tone.toLowerCase()}; ${c.status.toLowerCase()}` }));
       const out = await this.call<PitchTopUpOutput>(0, 'TOP_UP', criteria, system, pitchPrompt({ ...base, ask: { kind: 'TOP_UP', count: asked, theme: episode.theme, logline: episode.logline, current, lacks: [], firstStories: null } }));
       const known = existing.map((c) => ({ storyKey: c.storyKey, texts: [c.title, c.subjectKey] }));
-      const firstNumber = Math.max(0, ...existing.map((c) => keyNumber(c.candidateKey))) + 1;
-      const { keyed, duplicates } = keyStories(out.candidates, firstNumber, known);
+      // Keyed and ranked after the episode's own as read here; the write checks that they are still the last (lastOf).
+      const after = lastOf(existing);
+      const { keyed, duplicates } = keyStories(out.candidates, after.key + 1, known);
       const assessed = await this.assess(keyed, snapshot, criteria, preferred, episode.id);
-      const after = Math.max(0, ...existing.map((c) => c.rank));
-      const ranked = ordered(assessed, after);
+      const ranked = ordered(assessed, after.rank);
       const result = this.result(episode, 'TOP_UP', 'TOPPED_UP', ranked, duplicates, null, null, null, episode.theme, episode.themeKey);
-      return this.persist(episode, result, ranked, null);
+      return this.persist(episode, result, ranked, null, after);
     }
 
     // INITIAL: the theme and its stories, a new theme once if it repeats an open or recently denied one.
@@ -503,7 +516,7 @@ class PitchRun {
     }
     const hold = themeProblem ? THEME_REPEAT_HOLD : variety.ok ? null : WEAK_PITCH_HOLD;
     const result = this.result(episode, 'INITIAL', 'PITCHED', ranked, duplicates, topUp, variety, hold, pitch.theme, themeKeyOf(pitch.theme));
-    return this.persist(episode, result, ranked, { theme: pitch.theme, themeKey: themeKeyOf(pitch.theme), logline: pitch.logline, whyItWorks: pitch.whyItWorks, hold });
+    return this.persist(episode, result, ranked, { theme: pitch.theme, themeKey: themeKeyOf(pitch.theme), logline: pitch.logline, whyItWorks: pitch.whyItWorks, hold }, { key: 0, rank: 0 });
   }
 
   /** Why the job has nothing to pitch: an INITIAL pitch is for an episode still being pitched, a repitch for one whose theme was approved and is not over. */
@@ -665,61 +678,87 @@ class PitchRun {
   }
 
   /**
-   * Writes the pitch in one transaction (the frame's row, then the episode's): the stories upserted by key, an INITIAL
+   * Writes the pitch in one transaction (the frame's row, then the episode's): the stories created by key, an INITIAL
    * pitch's theme with the episode PITCHED (held when weak), the event, and the result in the checkpoint, so a re-run
-   * returns it. An episode that left the state the job pitches for meanwhile is skipped.
+   * returns it. Under the locks, before anything is written: a run of this same job that wrote first has its result
+   * returned; an episode that left the state the job pitches for meanwhile is skipped (reporting what was paid for);
+   * stories keyed `after` the episode's own that another pitch has since added to are not written (PitchRaceError).
+   * A story is never overwritten: a key another pitch wrote fails the create, and the job is retried the same way.
    */
-  private async persist(episode: Loaded, result: EpisodePitchResult, ranked: readonly Assessed[], initial: { theme: string; themeKey: string; logline: string; whyItWorks: string; hold: string | null } | null): Promise<EpisodePitchResult> {
+  private async persist(
+    episode: Loaded,
+    result: EpisodePitchResult,
+    ranked: readonly Assessed[],
+    initial: { theme: string; themeKey: string; logline: string; whyItWorks: string; hold: string | null } | null,
+    after: { key: number; rank: number },
+  ): Promise<EpisodePitchResult> {
     const { ctx } = this;
     await this.saving;
-    const written = await ctx.db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${episode.frameProjectId}::uuid FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episode.id}::uuid FOR UPDATE`;
-      const now = await tx.episode.findUniqueOrThrow({ where: { id: episode.id } });
-      const skip = this.skipReason({ ...episode, status: now.status }, result.mode);
-      if (skip) return { ...emptyResult(episode, result.mode), outcome: 'SKIPPED' as const, reason: skip, resumed: this.resumed };
-      for (const a of ranked) {
-        const data = {
-          storyKey: a.storyKey,
-          status: a.dropped ? ('DROPPED' as const) : ('PITCHED' as const),
-          title: a.c.title,
-          subjectKey: a.c.subjectKey,
-          hook: a.c.hook,
-          premise: a.c.premise,
-          angle: a.c.angle,
-          evidenceNotes: a.c.evidenceNotes,
-          subject: a.c.subject,
-          era: a.c.era,
-          region: a.c.region,
-          tone: a.c.tone,
-          newEvidence: a.c.newEvidence?.trim() || null,
-          risks: json(a.c.risks),
-          pitchScores: json(a.c.scores),
-          pitchScore: a.pitchScore,
-          probe: json(a.probe),
-          rank: a.rank,
-        };
-        await tx.episodeCandidate.upsert({ where: { episodeId_candidateKey: { episodeId: episode.id, candidateKey: a.key } }, create: { episodeId: episode.id, candidateKey: a.key, ...data }, update: data });
-      }
-      const at = new Date();
-      if (initial) {
-        await tx.episode.update({
-          where: { id: episode.id },
-          data: { status: 'PITCHED', theme: initial.theme, themeKey: initial.themeKey, logline: initial.logline, whyItWorks: initial.whyItWorks, ...(initial.hold ? { holdReason: initial.hold, heldAt: at } : {}) },
-        });
-      }
-      const kept = result.candidates.filter((c) => c.status === 'PITCHED').length;
-      const probeDrops = result.candidates.filter((c) => c.dropped === 'PROBE').length;
-      const message = initial
-        ? `Pitched "${initial.theme}": ${kept} candidate ${kept === 1 ? 'story' : 'stories'}${result.guardDrops.length ? `, ${result.guardDrops.length} dropped by the resurfacing guard` : ''}${probeDrops ? `, ${probeDrops} the web could not find` : ''}${initial.hold ? `. A weak pitch (${initial.hold.slice(PITCH_HOLD_PREFIX.length).trim()}): the owner sees it at Gate 1` : ''}`
-        : `More stories for "${episode.theme}": ${kept} added${result.guardDrops.length ? `, ${result.guardDrops.length} dropped by the resurfacing guard` : ''}${probeDrops ? `, ${probeDrops} the web could not find` : ''}`;
-      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, jobId: ctx.job.id, type: EPISODE_EVENTS.PITCHED, message, data: json({ episodeId: episode.id, mode: result.mode, theme: result.theme, kept, guardDrops: result.guardDrops.map((d) => d.key), probeDrops, hold: result.hold, topUp: result.topUp }) } });
-      this.cp = { ...this.cp, done: result };
-      await tx.job.update({ where: { id: ctx.job.id }, data: { checkpoint: json(this.cp) } });
-      return result;
-    });
-    ctx.logger.info({ episodeId: episode.id, mode: written.mode, outcome: written.outcome, candidates: written.candidates.length, guardDrops: written.guardDrops.length, hold: written.hold }, 'episode pitch written');
-    return written;
+    const raced = (now: { key: number; rank: number }) =>
+      new PitchRaceError(`Another pitch of episode ${episode.id} wrote stories after this one read them (its last is now K${now.key}, rank ${now.rank}; this one keyed after K${after.key}, rank ${after.rank}): retried, it keys its stories after those`);
+    let written: { result: EpisodePitchResult; by: 'THIS_RUN' | 'EARLIER_RUN' | 'NONE' };
+    try {
+      written = await ctx.db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM projects WHERE id = ${episode.frameProjectId}::uuid FOR UPDATE`;
+        await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episode.id}::uuid FOR UPDATE`;
+        // A run of this same job that overlapped this one wrote the pitch first: its result is the job's.
+        const job = await tx.job.findUnique({ where: { id: ctx.job.id }, select: { checkpoint: true } });
+        const first = EpisodePitchResult.safeParse((job?.checkpoint as { done?: unknown } | null)?.done);
+        if (first.success) return { result: first.data, by: 'EARLIER_RUN' as const };
+        const now = await tx.episode.findUniqueOrThrow({ where: { id: episode.id } });
+        const skip = this.skipReason({ ...episode, status: now.status }, result.mode);
+        if (skip) return { result: { ...emptyResult(episode, result.mode), outcome: 'SKIPPED' as const, reason: skip, calls: result.calls, searches: result.searches, resumed: this.resumed }, by: 'NONE' as const };
+        const last = lastOf(await tx.episodeCandidate.findMany({ where: { episodeId: episode.id }, select: { candidateKey: true, rank: true } }));
+        if (last.key !== after.key || last.rank !== after.rank) throw raced(last);
+        for (const a of ranked) {
+          const data = {
+            storyKey: a.storyKey,
+            status: a.dropped ? ('DROPPED' as const) : ('PITCHED' as const),
+            title: a.c.title,
+            subjectKey: a.c.subjectKey,
+            hook: a.c.hook,
+            premise: a.c.premise,
+            angle: a.c.angle,
+            evidenceNotes: a.c.evidenceNotes,
+            subject: a.c.subject,
+            era: a.c.era,
+            region: a.c.region,
+            tone: a.c.tone,
+            newEvidence: a.c.newEvidence?.trim() || null,
+            risks: json(a.c.risks),
+            pitchScores: json(a.c.scores),
+            pitchScore: a.pitchScore,
+            probe: json(a.probe),
+            rank: a.rank,
+          };
+          await tx.episodeCandidate.create({ data: { episodeId: episode.id, candidateKey: a.key, ...data } });
+        }
+        const at = new Date();
+        if (initial) {
+          await tx.episode.update({
+            where: { id: episode.id },
+            data: { status: 'PITCHED', theme: initial.theme, themeKey: initial.themeKey, logline: initial.logline, whyItWorks: initial.whyItWorks, ...(initial.hold ? { holdReason: initial.hold, heldAt: at } : {}) },
+          });
+        }
+        const kept = result.candidates.filter((c) => c.status === 'PITCHED').length;
+        const probeDrops = result.candidates.filter((c) => c.dropped === 'PROBE').length;
+        const message = initial
+          ? `Pitched "${initial.theme}": ${kept} candidate ${kept === 1 ? 'story' : 'stories'}${result.guardDrops.length ? `, ${result.guardDrops.length} dropped by the resurfacing guard` : ''}${probeDrops ? `, ${probeDrops} the web could not find` : ''}${initial.hold ? `. A weak pitch (${initial.hold.slice(PITCH_HOLD_PREFIX.length).trim()}): the owner sees it at Gate 1` : ''}`
+          : `More stories for "${episode.theme}": ${kept} added${result.guardDrops.length ? `, ${result.guardDrops.length} dropped by the resurfacing guard` : ''}${probeDrops ? `, ${probeDrops} the web could not find` : ''}`;
+        await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, jobId: ctx.job.id, type: EPISODE_EVENTS.PITCHED, message, data: json({ episodeId: episode.id, mode: result.mode, theme: result.theme, kept, guardDrops: result.guardDrops.map((d) => d.key), probeDrops, hold: result.hold, topUp: result.topUp }) } });
+        this.cp = { ...this.cp, done: result };
+        await tx.job.update({ where: { id: ctx.job.id }, data: { checkpoint: json(this.cp) } });
+        return { result, by: 'THIS_RUN' as const };
+      });
+    } catch (err) {
+      // A story key another pitch wrote (a writer outside these locks): never overwritten, the job is retried.
+      if (isUniqueViolation(err)) throw raced(lastOf(await ctx.db.episodeCandidate.findMany({ where: { episodeId: episode.id }, select: { candidateKey: true, rank: true } })));
+      throw err;
+    }
+    const r = written.result;
+    const what = written.by === 'THIS_RUN' ? 'episode pitch written' : written.by === 'EARLIER_RUN' ? 'episode pitch already written by an earlier run of this job' : 'episode pitch skipped';
+    ctx.logger.info({ episodeId: episode.id, mode: r.mode, outcome: r.outcome, candidates: r.candidates.length, guardDrops: r.guardDrops.length, hold: r.hold, ...(r.reason ? { reason: r.reason } : {}) }, what);
+    return r;
   }
 
   private async loadCheckpoint(episodeId: string, mode: 'INITIAL' | 'TOP_UP'): Promise<void> {
@@ -740,12 +779,25 @@ class PitchRun {
     this.cp = { ...fresh, outputs, probes, done: raw.done ?? null };
   }
 
-  /** Saves the checkpoint (one write at a time, each with everything known then). */
+  /**
+   * Saves the checkpoint (one write at a time, each with everything known then), never over one that holds the job's
+   * result: a run of the same job that overlapped this one and wrote the pitch keeps it (`done`), so this one, at its
+   * write, returns that result instead of finding the episode pitched and skipping.
+   */
   private save(): Promise<void> {
     const { ctx } = this;
-    this.saving = this.saving.then(() => ctx.db.job.update({ where: { id: ctx.job.id }, data: { checkpoint: json(this.cp) } }).then(() => undefined));
+    this.saving = this.saving.then(async () => {
+      await ctx.db.$executeRaw`
+        UPDATE jobs SET checkpoint = ${JSON.stringify(this.cp)}::jsonb, updated_at = now()
+         WHERE id = ${ctx.job.id}::uuid AND COALESCE(jsonb_typeof(checkpoint -> 'done'), 'null') = 'null'`;
+    });
     return this.saving;
   }
+}
+
+/** The last key number and rank of an episode's stories (0 and 0 for none): a pitch's own are keyed and ranked after them. */
+function lastOf(stories: readonly { candidateKey: string; rank: number }[]): { key: number; rank: number } {
+  return { key: Math.max(0, ...stories.map((c) => keyNumber(c.candidateKey))), rank: Math.max(0, ...stories.map((c) => c.rank)) };
 }
 
 function emptyResult(episode: Pick<Episode, 'id' | 'theme' | 'themeKey'>, mode: 'INITIAL' | 'TOP_UP'): EpisodePitchResult {

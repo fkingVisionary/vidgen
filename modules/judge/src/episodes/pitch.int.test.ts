@@ -1,12 +1,13 @@
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import type { PitchCandidate } from '@docengine/core';
-import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, createStageContext, silentLogger } from '@docengine/pipeline';
-import { ALL_MOCK, ProviderError, createProviders, type ProviderSet } from '@docengine/providers';
+import type { Job } from '@docengine/database';
+import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, createStageContext, isRetryable, silentLogger } from '@docengine/pipeline';
+import { ALL_MOCK, ProviderError, createProviders, type ObjectGenerationRequest, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { criterionKeysIn } from '../testing.ts';
-import { EPISODE_PITCH_TASK, EpisodePitchResult, THEME_REPEAT_HOLD, WEAK_PITCH_HOLD, createEpisodePitchStage } from './pitch.ts';
+import { EPISODE_PITCH_TASK, EpisodePitchResult, PitchRaceError, THEME_REPEAT_HOLD, WEAK_PITCH_HOLD, createEpisodePitchStage } from './pitch.ts';
 import { EPISODE_EVENTS, EpisodeService } from './service.ts';
 import { CountingSearch, FakePitchAI, SAY_WHAT_CRITERIA, experimentsPitch, pitchStory, themedPitch } from './testing.ts';
 
@@ -370,6 +371,125 @@ describe('EPISODE_PITCH', () => {
     const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
     expect(row).toMatchObject({ status: 'COMMISSIONING', theme: 'Experiments that went horribly wrong' });
     expect(await db.episodeCandidate.count({ where: { episodeId: ep.id } })).toBe(11);
+  });
+
+  it('a second run of the same job that overlapped the first returns the pitch the first wrote: nothing written twice, the result kept', async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    s.ai.queue(experimentsPitch());
+    const job = await s.projects.enqueueJob(ep.frameProjectId, { type: 'EPISODE_PITCH', input: { episodeId: ep.id, mode: 'INITIAL', want: 8 } }, 'test');
+    const project = await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } });
+    const languageVersion = await db.languageVersion.findFirstOrThrow({ where: { projectId: project.id } });
+    const run = (providers: ProviderSet) => s.stage.run(createStageContext({ job, project, languageVersion, db, providers, logger: silentLogger, signal: new AbortController().signal }));
+
+    // The first run (a worker whose lock was taken over) asks the writer, then waits in its first search.
+    const held = new CountingSearch();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let searching!: () => void;
+    const inSearch = new Promise<void>((r) => (searching = r));
+    held.before = async () => {
+      searching();
+      await gate;
+    };
+    const stale = run({ ...s.providers, research: held });
+    await inSearch;
+    // The second run takes the first's saved answer (the writer is not asked again) and writes the pitch.
+    const second = await run(s.providers);
+    expect(second).toMatchObject({ outcome: 'PITCHED', calls: 1, resumed: true });
+    expect(s.ai.requests).toHaveLength(1);
+
+    // The first run goes on: its saves keep the second's result, and at its write it returns that result, not SKIPPED.
+    release();
+    expect(await stale).toEqual(second);
+    const row = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect((row.checkpoint as { done?: unknown }).done).toEqual(second);
+    expect(await db.episodeCandidate.count({ where: { episodeId: ep.id } })).toBe(8);
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(1);
+    // Every search either run paid for is on the job.
+    expect(held.count).toBeGreaterThan(0);
+    expect(await db.providerCall.count({ where: { jobId: job.id, kind: 'RESEARCH' } })).toBe(held.count + s.search.count);
+  });
+
+  it('two repitches at once never overwrite a story: the second to write is retried and keys its stories after the first’s, paying for nothing again', async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    s.ai.queue(experimentsPitch());
+    await runPitch(s, ep);
+    await s.episodes.decide(ep.id, { decision: 'APPROVE' }, 'owner');
+    const project = await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } });
+    const languageVersion = await db.languageVersion.findFirstOrThrow({ where: { projectId: project.id } });
+    const enqueue = (want: number) => s.projects.enqueueJob(ep.frameProjectId, { type: 'EPISODE_PITCH', input: { episodeId: ep.id, mode: 'TOP_UP', want } }, 'test');
+    // The queue holds one pitch job per phase run of the frame: a job still running from an earlier phase run (the
+    // project moved on meanwhile) is what overlaps a new one.
+    const a = await enqueue(2);
+    await db.job.update({ where: { id: a.id }, data: { phaseSeq: { decrement: 1 }, status: 'RUNNING' } });
+    const b = await enqueue(3);
+    const run = (job: Job, providers: ProviderSet) => s.stage.run(createStageContext({ job, project, languageVersion, db, providers, logger: silentLogger, signal: new AbortController().signal }));
+
+    // A is asked for two stories and B for three, one of them A's own.
+    const radium = story('The Radium Girls', 'Radium Girls poisoning, 1917', '1910s', 'United States, New Jersey', 'TRAGEDY', 8);
+    let bAsked!: () => void;
+    const asked = new Promise<void>((r) => (bAsked = r));
+    const answer = (req: ObjectGenerationRequest<unknown>) => {
+      if (req.messages.some((m) => m.content.includes('Pitch 2 more candidate stories'))) {
+        return { candidates: [radium, story('The Kite That Caught Lightning', 'Franklin kite experiment, 1752', '18th century', 'British America', 'WONDER', 8.5)] };
+      }
+      bAsked();
+      return { candidates: [story('The Mars Probe Lost to Inches', 'Mars Climate Orbiter loss, 1999', '1990s', 'Space', 'ABSURD', 7), radium, story('The Smoking Beagles', 'Tobacco beagle experiments, 1970', '1970s', 'United States, Virginia', 'TRAGEDY', 7.5)] };
+    };
+    s.ai.queue(answer, answer);
+
+    // Both read the episode's eight stories before either writes: A searches once B has asked its writer, and B once A
+    // has written.
+    s.search.before = () => asked;
+    const searchB = new CountingSearch();
+    let aWrote!: () => void;
+    const written = new Promise<void>((r) => (aWrote = r));
+    searchB.before = () => written;
+    const runA = run(a, s.providers);
+    const runB = run(b, { ...s.providers, research: searchB }).then(
+      (r) => ({ ok: true as const, r }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+    const resultA = EpisodePitchResult.parse(await runA);
+    aWrote();
+    expect(resultA).toMatchObject({ outcome: 'TOPPED_UP', duplicates: [] });
+    expect(resultA.candidates.map((c) => [c.key, c.title, c.rank])).toEqual([
+      ['K9', 'The Radium Girls', 10],
+      ['K10', 'The Kite That Caught Lightning', 9],
+    ]);
+    const ofA = await db.episodeCandidate.findMany({ where: { episodeId: ep.id, candidateKey: { in: ['K9', 'K10'] } }, orderBy: { candidateKey: 'asc' } });
+
+    // B keyed its stories K9–K11 after the same eight: none is written, and its error is one the runner retries.
+    const firstB = await runB;
+    expect(firstB.ok).toBe(false);
+    const err = (firstB as { err: unknown }).err;
+    expect(err).toBeInstanceOf(PitchRaceError);
+    expect(isRetryable(err)).toBe(true);
+    expect((err as Error).message).toContain('its last is now K10, rank 10; this one keyed after K8, rank 8');
+    expect(await db.episodeCandidate.count({ where: { episodeId: ep.id } })).toBe(10);
+    const paidB = searchB.count;
+    expect(paidB).toBe(6);
+
+    // Retried, B keys its stories after A's from its saved answer and searches: its copy of A's story is not kept.
+    const retried = EpisodePitchResult.parse(await run(b, { ...s.providers, research: searchB }));
+    expect(retried).toMatchObject({ outcome: 'TOPPED_UP', calls: 1, resumed: true, duplicates: ['The Radium Girls'] });
+    expect(retried.candidates.map((c) => [c.key, c.title, c.rank])).toEqual([
+      ['K11', 'The Mars Probe Lost to Inches', 12],
+      ['K12', 'The Smoking Beagles', 11],
+    ]);
+    expect(s.ai.requests).toHaveLength(3);
+    expect(searchB.count).toBe(paidB);
+
+    // A's stories are as A wrote them; every story has its own key and rank.
+    expect(await db.episodeCandidate.findMany({ where: { episodeId: ep.id, candidateKey: { in: ['K9', 'K10'] } }, orderBy: { candidateKey: 'asc' } })).toEqual(ofA);
+    const all = await db.episodeCandidate.findMany({ where: { episodeId: ep.id } });
+    expect(all).toHaveLength(12);
+    expect(new Set(all.map((c) => c.rank)).size).toBe(12);
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(3);
   });
 
   it('an initial pitch for an episode no longer being pitched is skipped, writing nothing', async () => {
