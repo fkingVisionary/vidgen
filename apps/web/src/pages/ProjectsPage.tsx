@@ -1,11 +1,11 @@
-import { DEFAULT_TARGET_MINUTES, LANGUAGE_CODES, SUPPORTED_LANGUAGES, type LanguageCode } from '@docengine/core';
+import { DEFAULT_TARGET_MINUTES, LANGUAGE_CODES, PROGRESS_WORDS, SUPPORTED_LANGUAGES, type LanguageCode, type ProductionProgress } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api, lifecycleApi } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { ArchivedToggle } from '../components/lifecycle.tsx';
-import { ProgressBar } from '../components/StagePipeline.tsx';
+import { useBoard } from '../components/progress.tsx';
 import { formatDate, formatRuntime } from '../format.ts';
 import { pickable } from '../lifecycle-plan.ts';
 import { ownMinutes } from '../project-minutes.ts';
@@ -17,6 +17,9 @@ export function ProjectsPage() {
   const projects = { ...listed, data: listed.data?.items };
   const archived = showArchived ? (listed.data?.items.filter((p) => p.archivedAt).length ?? 0) : (listed.data?.hiddenArchived ?? 0);
   const [showForm, setShowForm] = useState(false);
+  // The same percentage and waiting-on as the Making board (GET /api/productions), not the old nine-stage count.
+  const board = useBoard().query;
+  const byId = new Map((board.data?.items ?? []).map((x) => [x.id, x]));
 
   return (
     <div className="space-y-4">
@@ -62,7 +65,7 @@ export function ProjectsPage() {
                     <StatusBadge status={p.status} />
                   </td>
                   <td className="px-4 py-3">
-                    <ProgressBar value={p.progress} />
+                    <BoardProgress p={byId.get(p.id)} />
                   </td>
                   <td className="px-4 py-3 text-stone-600">{formatRuntime(p)}</td>
                   <td className="px-4 py-3 text-stone-600">{formatDate(p.createdAt)}</td>
@@ -174,5 +177,23 @@ function NewProjectForm() {
         {create.isError && <span className="text-sm text-red-700">{create.error.message}</span>}
       </div>
     </form>
+  );
+}
+
+/** The board's percentage and who it waits on; a dash when the board does not carry the film (yet). */
+function BoardProgress({ p }: { p: ProductionProgress | undefined }) {
+  if (!p) return <span className="text-stone-500">—</span>;
+  return (
+    <div className="min-w-40 space-y-1">
+      <div className="flex items-center gap-2">
+        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-stone-200" aria-hidden="true">
+          <div className="h-full bg-stone-700" style={{ width: `${p.percent}%` }} />
+        </div>
+        <span className="text-xs text-stone-700 tabular-nums">{p.percent}%</span>
+      </div>
+      <p className="text-xs break-words text-stone-600">
+        <span className="font-medium text-stone-800">{PROGRESS_WORDS.who[p.waitingOn.who]}:</span> {p.waitingOn.reason}
+      </p>
+    </div>
   );
 }

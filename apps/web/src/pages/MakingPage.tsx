@@ -1,0 +1,107 @@
+import { useMemo } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { ProductionCard, useBoard, useServerNow } from '../components/progress.tsx';
+import { BOARD_FILTERS, NO_CHANNEL, channelChips, channelKey, filterCounts, groupByChannel, matchesFilter, orderForBoard, parseFilter, type BoardFilter } from '../making-plan.ts';
+
+const chip = 'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium whitespace-nowrap';
+const chipOn = `${chip} bg-stone-900 text-white`;
+const chipOff = `${chip} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`;
+
+/**
+ * Making: every production as a card, grouped by channel. What waits on you first, then what failed, then what is
+ * running, then the rest by most recent change. /making?filter=needs-you&channel=say-what
+ */
+export function MakingPage() {
+  const { query: board, offset } = useBoard();
+  const now = useServerNow(offset);
+  const [params, setParams] = useSearchParams();
+  const filter = parseFilter(params.get('filter'));
+  const channelParam = params.get('channel');
+
+  const set = (key: 'filter' | 'channel', value: string | null) => {
+    const next = new URLSearchParams(params);
+    if (value === null || (key === 'filter' && value === 'all')) next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
+  };
+
+  const d = board.data;
+  const chips = useMemo(() => (d ? channelChips(d) : []), [d]);
+  const showChips = chips.length > 1;
+  const channel = showChips && channelParam !== null && chips.some((c) => c.key === channelParam) ? channelParam : null;
+  const inChannel = useMemo(() => (d ? orderForBoard(d.items.filter((p) => channel === null || channelKey(p) === channel)) : []), [d, channel]);
+  const counts = filterCounts(inChannel);
+  const shown = inChannel.filter((p) => matchesFilter(p, filter));
+  const groups = d ? groupByChannel(d.channels, shown, true) : [];
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-end justify-between gap-3">
+        <h1 className="text-2xl font-semibold">Making</h1>
+        <Link to="/projects" className="inline-flex min-h-11 items-center text-sm text-stone-600 underline hover:text-stone-900">
+          See as a table
+        </Link>
+      </div>
+
+      {board.isPending && <p className="text-sm text-stone-500">Loading what is being made…</p>}
+      {board.isError && <p className="text-sm break-words text-red-700">Could not load what is being made: {board.error.message}</p>}
+      {d && d.items.length === 0 && <p className="text-sm text-stone-600">Nothing is being made yet.</p>}
+
+      {d && d.items.length > 0 && (
+        <>
+          {showChips && (
+            <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1" aria-label="Channel">
+              <button type="button" className={channel === null ? chipOn : chipOff} aria-pressed={channel === null} onClick={() => set('channel', null)}>
+                All channels
+              </button>
+              {chips.map((c) => (
+                <button key={c.key} type="button" className={channel === c.key ? chipOn : chipOff} aria-pressed={channel === c.key} onClick={() => set('channel', c.key)}>
+                  {c.name}
+                  <span className={`text-xs tabular-nums ${channel === c.key ? 'text-stone-300' : 'text-stone-600'}`}>{c.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-4 gap-1 rounded-lg bg-stone-100 p-1" role="group" aria-label="Show">
+            {BOARD_FILTERS.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                aria-pressed={filter === f.key}
+                onClick={() => set('filter', f.key satisfies BoardFilter)}
+                className={`flex min-h-11 min-w-0 flex-col items-center justify-center rounded-md px-1 text-xs leading-tight font-medium sm:flex-row sm:gap-1.5 sm:text-sm ${filter === f.key ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600'}`}
+              >
+                <span className="truncate">{f.label}</span>
+                <span className={`tabular-nums ${f.key === 'needs-you' && counts[f.key] > 0 ? 'font-semibold text-amber-800' : 'text-stone-600'}`}>{counts[f.key]}</span>
+              </button>
+            ))}
+          </div>
+
+          {shown.length === 0 && <p className="text-sm text-stone-600">Nothing to show under this filter.</p>}
+
+          {groups.map((g) => (
+            <section key={g.key} className="space-y-2" data-channel={g.key || 'none'}>
+              <h2 className="flex flex-wrap items-center gap-x-2 text-lg font-semibold">
+                {g.channel ? (
+                  <Link to={`/channels/${g.channel.slug}`} className="inline-flex min-h-11 items-center hover:underline">
+                    {g.channel.name}
+                  </Link>
+                ) : (
+                  NO_CHANNEL
+                )}
+                {g.channel && g.channel.status !== 'ACTIVE' && <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-medium text-stone-700">{g.channel.status.toLowerCase()}</span>}
+                <span className="text-sm font-normal text-stone-500 tabular-nums">{g.items.length}</span>
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {g.items.map((p) => (
+                  <ProductionCard key={p.id} p={p} now={now} />
+                ))}
+              </div>
+            </section>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
