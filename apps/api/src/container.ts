@@ -290,11 +290,13 @@ export function createContainer(
   if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
   const episodes = env.EPISODES_ENABLED ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId) }) : null;
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), ...(env.EPISODES_ENABLED ? { episodesEnabled: true } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
-  // With episodes on, an anthology channel is pitched episodes (never single-film ideas) whenever the autopilot is on.
+  // With episodes on, an anthology channel gets no single-film ideas. It is pitched episodes by the scheduler only with
+  // EPISODES_AUTOPITCH (default off: the owner pitches; the scheduler is given no episode service, so it pitches none).
+  const autopitch = episodes !== null && env.EPISODES_AUTOPITCH;
   const ideasScheduler = new IdeasScheduler(
-    { db, ideas, logger, ...(episodes ? { episodes } : {}) },
+    { db, ideas, logger, ...(autopitch && episodes ? { episodes } : {}) },
     {
-      enabled: env.AUTOPILOT_ENABLED && (env.IDEAS_AUTOGENERATE || env.EPISODES_ENABLED),
+      enabled: env.AUTOPILOT_ENABLED && (env.IDEAS_AUTOGENERATE || autopitch),
       intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000,
       minWaiting: env.IDEAS_MIN_WAITING,
       batchSize: 5,

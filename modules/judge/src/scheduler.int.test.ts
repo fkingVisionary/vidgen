@@ -114,13 +114,19 @@ describe('the ideas scheduler with anthology episodes', () => {
     expect(await db.project.count({ where: { kind: 'EPISODE_FRAME' } })).toBe(1);
   });
 
-  it('on, without an episode service wired: the anthology channel is skipped with a warning, never given ideas', async () => {
+  it('on, without an episode service wired (auto-pitch off): the anthology channel is skipped with a debug line, never given ideas, and its owner can pitch', async () => {
     const ch = await channels();
     const { s, ideas, lines } = scheduler({ episodes: true }, { withEpisodes: false });
     expect(await s.tick()).toEqual(['history-economics']);
+    expect(await s.tick()).toEqual([]);
     await ideas.settled();
     expect(await batchesOf(ch.sayWhat.channelId)).toBe(0);
     expect(await db.episode.count()).toBe(0);
-    expect(lines.filter((l) => l.level === 'warn').map((l) => (l.obj as { channel: string }).channel).sort()).toEqual(['no-budget', 'say-what']);
+    // Not a warning at every tick: auto-pitch is off on purpose.
+    expect(lines.filter((l) => l.level === 'warn')).toEqual([]);
+    expect(lines.filter((l) => l.level === 'debug' && l.msg.includes('auto-pitch is off')).map((l) => (l.obj as { channel: string }).channel).sort()).toEqual(['no-budget', 'no-budget', 'say-what', 'say-what']);
+    // The owner's pilot is not refused by an episode the scheduler pitched.
+    const episodes = new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 15 });
+    expect(await episodes.pitch('say-what', 'owner', { stories: 3 })).toMatchObject({ storiesTarget: 3, pilot: true, createdBy: 'owner' });
   });
 });

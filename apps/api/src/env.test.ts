@@ -62,6 +62,12 @@ describe('anthology episodes', () => {
     expect(parseEnv({ ...base, EPISODES_ENABLED: 'false', QA_MODEL: env.AI_MODEL }).QA_MODEL).toBe(env.AI_MODEL);
   });
 
+  it('pitch no episode on their own unless EPISODES_AUTOPITCH is on (default off)', () => {
+    expect(parseEnv(base).EPISODES_AUTOPITCH).toBe(false);
+    expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model' }).EPISODES_AUTOPITCH).toBe(false);
+    expect(parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model', EPISODES_AUTOPITCH: 'true' }).EPISODES_AUTOPITCH).toBe(true);
+  });
+
   it('refuse to start without a QA model when enabled', () => {
     expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true' })).toThrow(/QA_MODEL: QA_MODEL is required when EPISODES_ENABLED=true/);
     expect(() => parseEnv({ ...base, EPISODES_ENABLED: 'true', QA_MODEL: '' })).toThrow(/QA_MODEL is required/);

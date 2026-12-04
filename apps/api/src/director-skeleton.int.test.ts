@@ -153,6 +153,30 @@ describe('what EPISODES_ENABLED builds', () => {
     for (const type of ['EPISODE_PITCH', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA'] as const) expect(c.realStages).not.toContain(type);
   });
 
+  it("with the flag on and EPISODES_AUTOPITCH off (the default), the scheduler pitches no episode and the owner's pilot goes through; with it on, the scheduler pitches its own", async () => {
+    const off = start();
+    expect(off.c.env.EPISODES_AUTOPITCH).toBe(false);
+    const channel = await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+    await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+    // A tick with an L1 Say What? channel: no episode, and no single-film ideas either.
+    expect(await off.c.ideasScheduler.tick()).toEqual([]);
+    expect(await db.episode.count()).toBe(0);
+    expect(await db.ideaBatch.count()).toBe(0);
+    // The owner's three-story pilot is pitched.
+    const pilot = await off.episodes.pitch('say-what', 'owner', { stories: 3, brief: 'A three-story pilot (test).' });
+    expect(pilot).toMatchObject({ storiesTarget: 3, pilot: true, createdBy: 'owner', status: 'PITCHING' });
+    expect(await off.c.ideasScheduler.tick()).toEqual([]);
+    expect(await db.episode.count()).toBe(1);
+
+    // On: today's behaviour. The scheduler pitches the format's five stories, and the owner's pitch waits for it.
+    await db.episode.update({ where: { id: pilot.id }, data: { status: 'DENIED' } });
+    const on = start({ EPISODES_AUTOPITCH: 'true' });
+    expect(await on.c.ideasScheduler.tick()).toEqual(['say-what']);
+    const pitched = await db.episode.findFirstOrThrow({ where: { status: 'PITCHING' } });
+    expect(pitched).toMatchObject({ storiesTarget: 5, createdBy: 'scheduler' });
+    await expect(on.episodes.pitch('say-what', 'owner', { stories: 3 })).rejects.toThrow(/already has an episode being pitched/);
+  });
+
   it('runs the sweep only with the flag on and only where the job runner runs', () => {
     const table = [
       [false, false, 'server', false],

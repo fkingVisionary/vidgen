@@ -16,9 +16,11 @@ import { ideasPause, type IdeasService } from './ideas.ts';
  *
  * With anthology episodes on (`episodes`: AUTOPILOT_ENABLED and
  * EPISODES_ENABLED; docs/design/ANTHOLOGY_EPISODES.md §3.1), a channel whose
- * newest guide makes anthology episodes gets no single-film ideas: it is
- * pitched an episode instead whenever it has none being pitched or waiting
- * for Gate 1 (EpisodeService.ensurePitched). Every other channel is looked at
+ * newest guide makes anthology episodes gets no single-film ideas. With an
+ * episode service wired (EPISODES_AUTOPITCH), it is pitched an episode instead
+ * whenever it has none being pitched or waiting for Gate 1
+ * (EpisodeService.ensurePitched); without one, auto-pitch is off and only its
+ * owner pitches (a debug line, nothing else). Every other channel is looked at
  * as before. With episodes off, nothing changes and no episode is pitched.
  */
 export interface IdeasSchedulerConfig {
@@ -27,7 +29,7 @@ export interface IdeasSchedulerConfig {
   /** Ideas waiting below which a channel gets a new batch. */
   minWaiting: number;
   batchSize: number;
-  /** Anthology episodes are on: anthology channels are pitched episodes, never single-film ideas (default off). */
+  /** Anthology episodes are on: anthology channels get no single-film ideas, and are pitched episodes when an episode service is wired (default off). */
   episodes?: boolean;
   /** Single-film ideas are generated (IDEAS_AUTOGENERATE; default on). Off with episodes on: only episodes are pitched. */
   ideas?: boolean;
@@ -98,10 +100,10 @@ export class IdeasScheduler {
     }
   }
 
-  /** Pitches the anthology channel an episode unless one is open; true when one was pitched. */
+  /** Pitches the anthology channel an episode unless one is open; true when one was pitched. No episode service: auto-pitch is off. */
   private async pitchEpisode(c: { id: string; slug: string }): Promise<boolean> {
     if (!this.deps.episodes) {
-      this.logger.warn({ channel: c.slug }, 'ideas scheduler: anthology episodes are on but no episode service is wired; the channel is skipped');
+      this.logger.debug({ channel: c.slug }, 'ideas scheduler: episode auto-pitch is off (EPISODES_AUTOPITCH); the anthology channel is pitched by its owner');
       return false;
     }
     try {
