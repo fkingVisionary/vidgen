@@ -1,0 +1,334 @@
+import type { ApprovalDecision, ApprovalGate, JobType, ProjectStatus } from './enums.ts';
+import { GATE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS } from './labels.ts';
+import { classifyEscalation, type ProgressActionKey, type SnapshotAction, type WaitingCode } from './production-progress.ts';
+import { ATTENTION_GROUPS, type ActivityActor, type ActivityKind, type AttentionCard, type AttentionGroup, type AttentionKind } from './contracts/studio.ts';
+import type { ChannelStatus } from './contracts/channel.ts';
+import type { JudgeVerdict } from './contracts/judge.ts';
+
+/**
+ * The "Needs you" queue and the activity feed (dashboard S5): which card a production's answer makes, how urgent each
+ * card is, the queue's one order, and every word the two pages show. A production's card is read from the progress
+ * model (deriveProgress, needsOwner): this file adds no second reading of a film, only the card's kind and frame.
+ */
+
+// ── A production's card kind, from the progress model's waiting code ─────────────────────────────────────────────
+
+/**
+ * The card a production waiting on the owner makes, by the progress model's code. Null: the code never waits on the
+ * owner (`needsOwner` is false for it), so it makes no card. One code that does is mapped to a kind of its own or to
+ * ESCALATION; BUDGET_STOP is told apart by the escalation's key (attentionKindOf).
+ */
+export const ATTENTION_KIND_OF_CODE: Readonly<Record<WaitingCode, AttentionKind | null>> = {
+  PUBLISHED: null,
+  ARCHIVED: null,
+  JOB_FAILED: 'JOB_FAILED',
+  RENDER_FAILED: 'RENDER_FAILED',
+  UPLOAD_FAILED: 'UPLOAD_FAILED',
+  BUDGET_STOP: 'BUDGET_STOP',
+  GATE_RESEARCH: 'STAGE_GATE',
+  GATE_STORY_SELECTION: 'STAGE_GATE',
+  GATE_STORY: 'STAGE_GATE',
+  GATE_SCRIPT: 'STAGE_GATE',
+  GATE_VOICE: 'STAGE_GATE',
+  GATE_STORYBOARD: 'STAGE_GATE',
+  GATE_VISUALS: 'STAGE_GATE',
+  GATE_2: 'GATE_2_FILM',
+  GATE_2_UNPACKAGED: 'GATE_2_FILM',
+  GATE_2_UNJUDGED: 'GATE_2_FILM',
+  GATE_2_SENT_BACK: 'GATE_2_FILM',
+  GATE_2_ESCALATED: 'GATE_2_FILM',
+  START: 'NEXT_STEP',
+  RESTART: 'NEXT_STEP',
+  AUTOPILOT_OFF_GATE: 'STAGE_GATE',
+  AUTOPILOT_OFF_START: 'NEXT_STEP',
+  JUDGE_ESCALATED: 'JUDGE_ESCALATED',
+  SEND_BACK_LIMIT: 'SEND_BACK_LIMIT',
+  JUDGE_UNAVAILABLE: 'JUDGE_UNAVAILABLE',
+  CONFIG: 'CONFIG',
+  DECISION_STUCK: 'STUCK',
+  NOTHING_TO_JUDGE: 'ESCALATION',
+  CANNOT_START: 'CANNOT_START',
+  CANNOT_APPROVE: 'ESCALATION',
+  CANNOT_SEND_BACK: 'ESCALATION',
+  PRONUNCIATION: 'ESCALATION',
+  NARRATION_BLOCKED: 'ESCALATION',
+  NO_NARRATION: 'NEXT_STEP',
+  RENDER_BLOCKED: 'ESCALATION',
+  HELD: 'ESCALATION',
+  ESCALATED: 'ESCALATION',
+  CHANNEL_PAUSED: null,
+  RUNNING: null,
+  SLOW: null,
+  WORKER_SILENT: null,
+  UPLOADING: null,
+  QUEUED_NEXT: null,
+  QUEUED_BEHIND_ONE: null,
+  QUEUED_BEHIND: null,
+  RETRY: null,
+  UPLOAD_QUEUED: null,
+  JUDGING: null,
+  STARTING: null,
+  REDOING: null,
+  EPISODE_HOLD: null,
+  GOES_PUBLIC: null,
+  UPLOAD_WAITING: null,
+  IDLE: 'STALLED',
+  NO_WORKER: 'STALLED',
+  WORKER_GONE: 'STALLED',
+  UPLOAD_STUCK: 'STALLED',
+};
+
+/**
+ * Which cap a budget escalation names, by its key: core's classification reads both prefixes as `budget`, and the
+ * key says which cap. An escalation with no key (the Judge's pass or send-back the budget then refused, or the Judge's
+ * own cost risk) cannot be told: it stays BUDGET_STOP (KNOWN_ISSUES KI-220).
+ */
+const BUDGET_KEYS: readonly (readonly [string, AttentionKind])[] = [
+  ['budget:', 'COST_OVERRUN'],
+  ['render-cap:', 'RENDER_CAP'],
+];
+
+/**
+ * The card kind of a production waiting on the owner: by its waiting code, and for a budget stop by the escalation
+ * the progress model read it from (the snapshot's last action). Null: the code makes no card.
+ */
+export function attentionKindOf(code: WaitingCode, escalation: Pick<SnapshotAction, 'code' | 'key' | 'judgementId' | 'message'> | null = null): AttentionKind | null {
+  const kind = ATTENTION_KIND_OF_CODE[code];
+  if (kind !== 'BUDGET_STOP' || !escalation?.key || classifyEscalation(escalation) !== 'budget') return kind;
+  return BUDGET_KEYS.find(([prefix]) => escalation.key!.startsWith(prefix))?.[1] ?? kind;
+}
+
+// ── Urgency and the queue's one order ────────────────────────────────────────────────────────────────────────────
+
+/** Failures first, then what is stopped (a cap, the configuration, a step that would not start), then what was passed to the owner, then the decisions. */
+export const ATTENTION_GROUP_OF: Readonly<Record<AttentionKind, AttentionGroup>> = {
+  JOB_FAILED: 'FAILED',
+  RENDER_FAILED: 'FAILED',
+  UPLOAD_FAILED: 'FAILED',
+  STALLED: 'FAILED',
+  CHANNEL_ERROR: 'FAILED',
+  COST_OVERRUN: 'STOPPED',
+  RENDER_CAP: 'STOPPED',
+  BUDGET_STOP: 'STOPPED',
+  CONFIG: 'STOPPED',
+  CANNOT_START: 'STOPPED',
+  STUCK: 'STOPPED',
+  JUDGE_ESCALATED: 'ESCALATED',
+  SEND_BACK_LIMIT: 'ESCALATED',
+  JUDGE_UNAVAILABLE: 'ESCALATED',
+  ESCALATION: 'ESCALATED',
+  EPISODE_PRONUNCIATION: 'ESCALATED',
+  EPISODE_HOLD: 'ESCALATED',
+  STAGE_GATE: 'DECISION',
+  NEXT_STEP: 'DECISION',
+  GATE_2_FILM: 'DECISION',
+  GATE_1_IDEA: 'DECISION',
+  GATE_1_EPISODE: 'DECISION',
+  GATE_2_EPISODE: 'DECISION',
+};
+
+const at = (iso: string) => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? 0 : t;
+};
+
+/**
+ * THE QUEUE'S ORDER, stated once: the most urgent group first (ATTENTION_GROUPS: failed, stopped, passed to you,
+ * decisions), and inside a group what has waited longest first; equal times by the card's id, so the order never
+ * flickers between two refreshes. The server sorts with it and the web keeps the server's order.
+ */
+export function compareAttention(a: Pick<AttentionCard, 'group' | 'since' | 'id'>, b: Pick<AttentionCard, 'group' | 'since' | 'id'>): number {
+  const g = ATTENTION_GROUPS.indexOf(a.group) - ATTENTION_GROUPS.indexOf(b.group);
+  if (g !== 0) return g;
+  return at(a.since) - at(b.since) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/**
+ * Where on a project page each decision is made: the anchors the stage pages already carry (the web's making-plan
+ * links the board's buttons to the same ones; a test keeps the two equal).
+ */
+export const PROGRESS_ACTION_ANCHORS: Readonly<Partial<Record<ProgressActionKey, string>>> = {
+  REVIEW_VOICE: 'narration-gate',
+  REVIEW_STORYBOARD: 'decision',
+  RENDER_AGAIN: 'render',
+  NUDGE: 'judge',
+};
+
+/** Where on Home an idea and a video wait to be decided (the ids of their places in the lists below the queue). */
+export const HOME_ANCHORS = {
+  idea: (id: string) => `idea-${id}`,
+  video: (projectId: string) => `video-${projectId}`,
+} as const;
+
+// ── The words ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** {words} in braces are filled in (fillWords). */
+export function fillWords(template: string, vars: Readonly<Record<string, string | number>>): string {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));
+}
+
+/**
+ * Every word of the "Needs you" queue that is not the progress model's own (a production card's sentence is
+ * PROGRESS_WORDS.reasons, its button PROGRESS_WORDS.actions). Plain and short, written for a phone.
+ */
+export const ATTENTION_WORDS = {
+  title: 'Needs you',
+  /** What waits, in a few words: the card's label. */
+  kinds: {
+    GATE_1_IDEA: 'Gate 1: a new idea',
+    GATE_2_FILM: 'Gate 2: a finished video',
+    STAGE_GATE: 'Your call',
+    NEXT_STEP: 'Next step',
+    JUDGE_ESCALATED: 'Passed to you by the Judge',
+    SEND_BACK_LIMIT: 'Send-back limit reached',
+    COST_OVERRUN: 'Over its budget',
+    RENDER_CAP: 'Render above its cap',
+    BUDGET_STOP: 'Stopped at a budget cap',
+    JUDGE_UNAVAILABLE: 'The Judge could not answer',
+    CONFIG: 'Configuration problem',
+    STUCK: 'Stuck after a decision',
+    CANNOT_START: 'Could not start',
+    ESCALATION: 'Escalated to you',
+    JOB_FAILED: 'A step failed',
+    RENDER_FAILED: 'The render failed',
+    UPLOAD_FAILED: 'The upload failed',
+    STALLED: 'Stalled',
+    CHANNEL_ERROR: 'Publishing account error',
+    GATE_1_EPISODE: 'Gate 1: a new episode',
+    EPISODE_PRONUNCIATION: 'Names to pronounce',
+    EPISODE_HOLD: 'An episode on hold',
+    GATE_2_EPISODE: 'Gate 2: a finished episode',
+  } satisfies Record<AttentionKind, string>,
+  /** The queue's headings, most urgent first. */
+  groups: {
+    FAILED: 'Failed',
+    STOPPED: 'Stopped',
+    ESCALATED: 'Passed to you',
+    DECISION: 'Your decisions',
+  } satisfies Record<AttentionGroup, string>,
+  /** The sentence of a card that is not a production's (a production's is the progress model's reason). */
+  sentences: {
+    GATE_1_IDEA: 'Approve it to start its research, or deny it',
+    CHANNEL_ERROR: 'Its publishing account must be connected again. Nothing of it can be uploaded until then',
+  },
+  /** Buttons that are not the progress model's. */
+  actions: {
+    DECIDE_IDEA: 'Decide',
+  },
+  /** What a call may spend, beside its button. */
+  price: 'May spend about {usd}',
+  /** Since when a card has waited ({span}: "3 h", "2 d 4 h"). */
+  since: 'for {span}',
+  /** The empty queue, in one plain sentence with what the machine is doing. */
+  empty: 'Nothing needs you.',
+  running: {
+    none: 'Nothing is running.',
+    one: '1 production is running.',
+    many: '{n} productions are running.',
+  },
+  /** A retry that was refused (the server says why). */
+  callFailed: 'That did not work: {reason}',
+  /** The two lists below the queue, and why they are there: a decision is made in them. */
+  ideasTitle: 'Ideas waiting',
+  ideasNote: 'Each Gate 1 card above opens its idea here, where it is approved or denied.',
+  videosTitle: 'Videos to watch',
+  videosNote: 'Each Gate 2 card above opens its video here, where it is watched and approved for publishing.',
+  /** The badge's title (the count is beside it). */
+  badge: '{n} things need you',
+  activityLink: 'Activity',
+  activityHint: 'What the studio did, newest first',
+} as const;
+
+/** The empty queue's second sentence: how many productions the machine is working on now. */
+export function runningWords(n: number): string {
+  if (n <= 0) return ATTENTION_WORDS.running.none;
+  if (n === 1) return ATTENTION_WORDS.running.one;
+  return fillWords(ATTENTION_WORDS.running.many, { n });
+}
+
+// ── The activity feed's words ────────────────────────────────────────────────────────────────────────────────────
+
+const DECISION_WORDS: Readonly<Record<ApprovalDecision, string>> = { APPROVED: 'Approved', REJECTED: 'Rejected', FLAGGED: 'Flagged' };
+const VERDICT_WORDS: Readonly<Record<JudgeVerdict, string>> = { PASS: 'passed', SEND_BACK: 'sent back', ESCALATE: 'passed to you', REJECT: 'rejected' };
+const CHANNEL_STATUS_WORDS: Readonly<Record<ChannelStatus, string>> = { ACTIVE: 'Resumed the channel', PAUSED: 'Paused the channel', ARCHIVED: 'Archived the channel' };
+
+export const ACTIVITY_WORDS = {
+  title: 'Activity',
+  intro: 'What the studio did, newest first. Read from what is stored: changes made outside a film (settings, levels, connections) are not here yet.',
+  kinds: {
+    APPROVAL: 'Approvals',
+    AUTOPILOT: 'Autopilot',
+    JUDGEMENT: 'The Judge',
+    JOB_FAILED: 'Failures',
+    JOB_DONE: 'Finished steps',
+    PUBLICATION: 'Publishing',
+    STATUS: 'Status changes',
+    IDEAS: 'Ideas',
+    CHANNEL: 'Channels',
+  } satisfies Record<ActivityKind, string>,
+  who: {
+    OWNER: 'You',
+    JUDGE: 'The Judge',
+    AUTOPILOT: 'The Autopilot',
+    SCHEDULER: 'The scheduler',
+    SYSTEM: 'The studio',
+  } satisfies Record<ActivityActor, string>,
+  lines: {
+    status: 'Moved from {from} to {to}',
+    approval: '{decision}: {gate}',
+    judgement: 'Judged {thing}: {verdict}',
+    jobFailed: '{job} failed: {error}',
+    jobDone: '{job} finished',
+    archived: 'Archived the film',
+    unarchived: 'Brought the film back',
+    published: 'Approved for publishing',
+    uploaded: 'Uploaded',
+    uploadFailed: 'The upload failed: {error}',
+    ideasAsked: 'Asked for {n} ideas',
+    ideasPitched: 'Pitched {pitched} ideas ({rejected} rejected by the channel guide, {duplicates} repeats)',
+    ideasFailed: 'The ideas batch failed: {error}',
+    ideaApproved: 'Approved the idea "{title}"',
+    ideaDenied: 'Denied the idea "{title}"',
+    ideaRejected: 'The channel guide rejected the idea "{title}"',
+    ideaExpired: 'The idea "{title}" expired',
+  },
+  cost: '{usd}',
+  noChannel: 'No channel',
+  allChannels: 'All channels',
+  empty: 'Nothing has happened yet.',
+  older: 'Show older',
+  loading: 'Loading…',
+} as const;
+
+/** "Moved from Script review to Script approved". */
+export const statusChangeWords = (from: ProjectStatus, to: ProjectStatus) => fillWords(ACTIVITY_WORDS.lines.status, { from: STATUS_LABELS[from] ?? from, to: STATUS_LABELS[to] ?? to });
+/** "Approved: Script". */
+export const approvalWords = (gate: ApprovalGate, decision: ApprovalDecision) => fillWords(ACTIVITY_WORDS.lines.approval, { decision: DECISION_WORDS[decision] ?? decision, gate: GATE_LABELS[gate] ?? gate });
+/** "Script failed: the error's first line". */
+export const jobFailedWords = (type: JobType, error: string) => fillWords(ACTIVITY_WORDS.lines.jobFailed, { job: JOB_TYPE_LABELS[type] ?? type, error });
+export const jobDoneWords = (type: JobType) => fillWords(ACTIVITY_WORDS.lines.jobDone, { job: JOB_TYPE_LABELS[type] ?? type });
+export const verdictWords = (verdict: JudgeVerdict) => VERDICT_WORDS[verdict] ?? verdict;
+export const channelStatusWords = (to: ChannelStatus) => CHANNEL_STATUS_WORDS[to] ?? to;
+
+/**
+ * Who did it, from the actor a row records: the Judge and the Autopilot by their names, the ideas scheduler, the
+ * pipeline itself ("system", the commissioning's own rejection) as the studio, and anyone else (a signed-in user, the
+ * dashboard) as the owner.
+ */
+export function activityActorOf(actor: string | null | undefined): ActivityActor {
+  switch ((actor ?? '').trim().toLowerCase()) {
+    case 'judge':
+      return 'JUDGE';
+    case 'autopilot':
+      return 'AUTOPILOT';
+    case 'scheduler':
+      return 'SCHEDULER';
+    case '':
+    case 'system':
+    case 'commissioning':
+    case 'worker':
+      return 'SYSTEM';
+    default:
+      return 'OWNER';
+  }
+}

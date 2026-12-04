@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PROGRESS_ACTIONS, type ProductionKind, type WaitingCode } from '../production-progress.ts';
 import type { ChannelStatus } from './channel.ts';
 
 /**
@@ -141,6 +142,187 @@ export interface InboxView {
   batches: IdeaBatchView[];
   /** Autonomous channels whose Ideas agent is resting, and why. */
   ideasPaused: IdeasPauseView[];
+  /**
+   * The "Needs you" queue: one card for everything waiting on the owner, in the queue's order (compareAttention). The
+   * lists above stay as they were; a Gate 1 or Gate 2 card points at its idea or video in them.
+   */
+  cards: AttentionCard[];
+  /** The counts beside the queue: the Home badge, and what the board's "Needs you" counts of the same films. */
+  attention: AttentionSummary;
+}
+
+// ── The "Needs you" queue (dashboard S5: owner-controls OC-1; episodes-dashboard E5) ──────────────────────────────
+
+/**
+ * What a card is about. Every kind has its own label (ATTENTION_WORDS.kinds) and its urgency group
+ * (ATTENTION_GROUP_OF). A production's card is the progress model's answer for it: a film waiting on the owner (core's
+ * `needsOwner`) is exactly one card, so the queue and the board's "Needs you" agree on films.
+ *
+ * The four episode kinds (E5) are reserved: no card of theirs is made yet. An episode's card is the same shape with
+ * `production.kind` EPISODE (or a story's own, EPISODE_STORY) and `episode` set; its actions are links or safe calls.
+ */
+export const ATTENTION_KINDS = [
+  // Decisions at the gates.
+  /** An idea its channel's Ideas agent pitched: approve it (its research starts) or deny it. */
+  'GATE_1_IDEA',
+  /** A finished film to watch and approve for publishing (or not). */
+  'GATE_2_FILM',
+  /** A stage gate the owner decides: every gate at L0, the research at L1, any gate with the Autopilot off. */
+  'STAGE_GATE',
+  /** A step only the owner starts (L0, the Autopilot off), one to start again, or the whole-script narration. */
+  'NEXT_STEP',
+  // Escalations, by their kind.
+  'JUDGE_ESCALATED',
+  'SEND_BACK_LIMIT',
+  /** The next paid step would pass the film's cap per video (an escalation keyed `budget:`). */
+  'COST_OVERRUN',
+  /** A render's estimate is above the cap per render (keyed `render-cap:`). */
+  'RENDER_CAP',
+  /** Stopped at a cap the escalation does not name (a Judge's pass or send-back the budget refused: no key). */
+  'BUDGET_STOP',
+  'JUDGE_UNAVAILABLE',
+  /** The channel's configuration cannot be read: nothing paid starts. */
+  'CONFIG',
+  /** A decision was made and nothing came of it. */
+  'STUCK',
+  /** The next step was refused when it was started. */
+  'CANNOT_START',
+  /** Any other escalation (its sentence is the progress model's own; its kind has no card of its own). */
+  'ESCALATION',
+  // Failures.
+  /** A failed film and the job that failed it. */
+  'JOB_FAILED',
+  'RENDER_FAILED',
+  /** The upload of an approved film failed (Gate 2 is open again). */
+  'UPLOAD_FAILED',
+  /** Nothing is moving and nothing says why: the Autopilot idle, no worker, a worker gone, an upload stuck. */
+  'STALLED',
+  /** A channel's publishing account answers with an error: nothing of it can be uploaded until it is signed in again. */
+  'CHANNEL_ERROR',
+  // Reserved for anthology episodes (E5): in the type only, nothing makes them yet.
+  'GATE_1_EPISODE',
+  'EPISODE_PRONUNCIATION',
+  'EPISODE_HOLD',
+  'GATE_2_EPISODE',
+] as const;
+export type AttentionKind = (typeof ATTENTION_KINDS)[number];
+
+/** The kinds kept for episodes (E5): typed, never made by this version. */
+export const RESERVED_ATTENTION_KINDS: readonly AttentionKind[] = ['GATE_1_EPISODE', 'EPISODE_PRONUNCIATION', 'EPISODE_HOLD', 'GATE_2_EPISODE'];
+
+/** How urgent a card is, most urgent first: failures and stops before what was passed to the owner, before the gates. */
+export const ATTENTION_GROUPS = ['FAILED', 'STOPPED', 'ESCALATED', 'DECISION'] as const;
+export type AttentionGroup = (typeof ATTENTION_GROUPS)[number];
+
+/** A card's actions: the progress model's own, and opening an idea on Home. */
+export const ATTENTION_ACTIONS = [...PROGRESS_ACTIONS, 'DECIDE_IDEA'] as const;
+export type AttentionActionKey = (typeof ATTENTION_ACTIONS)[number];
+
+/**
+ * One thing a card offers. A link to the dashboard page (and part of it) where it is decided, or, only for a call the
+ * server already allows and that is safe to repeat (Retry of the failed job), a POST of `post` with an empty body. A
+ * call that spends says its estimate in `priceUsd`. No card publishes, approves, or spends without its price.
+ */
+export interface AttentionAction {
+  key: AttentionActionKey;
+  /** From core's words (PROGRESS_WORDS.actions, ATTENTION_WORDS.actions). */
+  label: string;
+  /** The dashboard path, with the part of the page where it is decided (`/projects/x/voice#narration-gate`, `/#idea-<id>`). */
+  href: string;
+  /** Set only for a call: the API path to POST (empty body). Null: a link. */
+  post: string | null;
+  /** What the call may spend, USD (an estimate; null: it spends nothing, or it is a link). */
+  priceUsd: number | null;
+}
+
+/** What a card is about: a film (later an episode or one of its stories), an idea, or a channel. */
+export interface AttentionSubject {
+  type: 'PRODUCTION' | 'IDEA' | 'CHANNEL';
+  id: string;
+  title: string;
+  /** Its own page. */
+  href: string;
+}
+
+export interface AttentionCard {
+  /** Stable while the same thing waits: "<kind>:<subject id>". */
+  id: string;
+  kind: AttentionKind;
+  group: AttentionGroup;
+  subject: AttentionSubject;
+  /** The production it is about (a film today); null for an idea or a channel. */
+  production: { kind: ProductionKind; id: string; slug: string; title: string; href: string } | null;
+  /** The episode it belongs to (reserved for E5: absent for a film). */
+  episode?: { id: string; title: string; href: string } | null;
+  /** The channel it is about or belongs to (null: a film in no channel). */
+  channel: { id: string; slug: string; name: string } | null;
+  /** What waits, in a few words (ATTENTION_WORDS.kinds). */
+  label: string;
+  /** Why, in a sentence: the progress model's reason for a production, ATTENTION_WORDS for an idea or a channel. */
+  sentence: string;
+  /** The specifics as recorded (an error's first line, the Judge's or the Autopilot's sentence); null: none. */
+  detail: string | null;
+  /** Since when it has waited (ISO): the queue's order inside a group, oldest first. */
+  since: string;
+  /** The progress model's waiting code it was made from (null: an idea or a channel). */
+  code: WaitingCode | null;
+  /** The first is the card's one action; a second, when there is one, is a quieter link. */
+  actions: AttentionAction[];
+  /** Made by mock providers: a placeholder, not real work. */
+  mock: boolean;
+}
+
+export interface AttentionSummary {
+  /** The Home badge: the number of cards. */
+  count: number;
+  /** Cards about productions: the board's "Needs you" over the same films (the newest 500 the board covers). */
+  productions: number;
+  /** Productions the machine is working on now (a job, the queue, the Judge, the Autopilot): the empty queue says so. */
+  running: number;
+  /** The clock the cards were read against (the database's): the browser ticks "for 3 h" from it. */
+  serverNow: string;
+}
+
+// ── The activity feed (dashboard S5: owner-controls OC-6) ─────────────────────────────────────────────────────────
+
+/**
+ * What a line of the activity feed is. Read from what is already stored: project events (approvals, the Autopilot's
+ * actions, the Judge's judgements, failed and finished jobs, status changes, archives), publications, idea batches and
+ * Gate 1 decisions, and channel status changes.
+ */
+export const ACTIVITY_KINDS = ['APPROVAL', 'AUTOPILOT', 'JUDGEMENT', 'JOB_FAILED', 'JOB_DONE', 'PUBLICATION', 'STATUS', 'IDEAS', 'CHANNEL'] as const;
+export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
+/** What the feed shows when no kind is asked for: everything but finished jobs (one line per job; their cost is in the Money page). */
+export const DEFAULT_ACTIVITY_KINDS: readonly ActivityKind[] = ['APPROVAL', 'AUTOPILOT', 'JUDGEMENT', 'JOB_FAILED', 'PUBLICATION', 'STATUS', 'IDEAS', 'CHANNEL'];
+
+/** Who did it. SYSTEM: the pipeline itself (a job finished or failed, the publisher's upload, the commissioning's own rejection). */
+export const ACTIVITY_ACTORS = ['OWNER', 'JUDGE', 'AUTOPILOT', 'SCHEDULER', 'SYSTEM'] as const;
+export type ActivityActor = (typeof ACTIVITY_ACTORS)[number];
+
+export interface ActivityLine {
+  /** "<source>:<row id>": unique in the feed, and the order's tie-break. */
+  id: string;
+  /** When, ISO. */
+  at: string;
+  kind: ActivityKind;
+  channel: { id: string; slug: string; name: string } | null;
+  production: { id: string; slug: string; title: string; kind: string; href: string } | null;
+  who: ActivityActor;
+  /** What happened, in a sentence: as recorded, or from ACTIVITY_WORDS. */
+  what: string;
+  /** What it cost, USD, when known (a judgement, a job's calls, an idea batch); null: nothing recorded. */
+  costUsd: number | null;
+  /** Done by mock providers. */
+  mock: boolean;
+}
+
+/** GET /api/activity: one page, newest first. */
+export interface ActivityView {
+  serverNow: string;
+  kinds: ActivityKind[];
+  lines: ActivityLine[];
+  /** Pass as `before` for the next (older) page; null: there is none. */
+  next: string | null;
 }
 
 /** A finished video's YouTube package: what the person sees beside the video at Gate 2. */
