@@ -8,6 +8,7 @@ import type { StageWord } from './types.ts';
 
 const he = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
 const illustrated: ChannelStyleGuideContent = { ...he, profile: ChannelProfile.parse(DRAMATIC_LOOK_PROFILE_V1) };
+const sayWhat: ChannelStyleGuideContent = { ...he, profile: ChannelProfile.parse(SAY_WHAT_PROFILE_V1) };
 /** A guide whose profile burns no captions into the picture. */
 const captionsOff = (g: ChannelStyleGuideContent): ChannelStyleGuideContent => ({ ...g, profile: ChannelProfile.parse({ ...g.profile, visual: { ...g.profile.visual, burnInCaptions: false } }) });
 
