@@ -173,10 +173,21 @@ export async function forVision(bytes: Uint8Array, side = 512): Promise<ChatImag
  * which left scenes empty. The key-out itself is checked by code, the style by
  * the contact-sheet review and the look judge.
  */
+/**
+ * A set whose right-place check got no answer (null, or the key missing) where
+ * the anchors are style only: the one guard against the anchor's place being
+ * copied was not made, so the set is unchecked (DRAFT), never used as passed.
+ * Only `true` passes; `false` rejects (visionPassed).
+ */
+export function placeUnanswered(v: QaVerdict, kind: QaKind, guide: Pick<ChannelStyleGuideContent, 'profile'>): boolean {
+  return kind === 'set' && anchorIsStyleOnly(visualPolicy(guide.profile)) && v.rightPlace !== true && v.rightPlace !== false;
+}
+
 export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean {
   // A generated look-alike of the channel's presenter (drawn only from its own master) fails whatever its kind.
   if (v.resemblesPresenter === true) return false;
   // A set that shows the style anchor's place instead of its own is another place on screen (where the anchors are style only).
+  // No answer at all is not a pass either: placeUnanswered leaves such a set unchecked.
   if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;

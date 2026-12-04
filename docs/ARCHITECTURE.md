@@ -2976,17 +2976,25 @@ byte.
   checked only on this look), a prop that still hangs over the place is
   left out, and both are written in the scene's notes. A prop in a thought
   bubble, one riding a shape and one that leaves the frame are allowed.
-- **Never blank.** A set the asset QA rejects is painted again with the
-  QA's reasons (`CastLibrary.ensureSetAgain`: up to three pictures in a
-  run, and the next run starts from the stored reasons). When it still
-  fails, every shot staged in it is unshowable (`stage/never-blank.ts`:
-  `unshowableShots`, `NeverBlankError`), as is a scene with no set at all
-  and a MOCK placeholder picture in a real run. A run whose image provider
-  is not a mock then stops before anything is rendered, naming each shot
-  and the reasons: the render job fails without a retry, the look bench
-  throws. This holds for every channel. A mock run carries on and notes
-  what would have failed. A set missing for another reason (the cost
-  ceiling, a provider failure) still borrows the nearest scene's set.
+- **Never blank** (`stage/never-blank.ts`: `unshowableShots`,
+  `NeverBlankError`). Before anything is rendered, a render and the look
+  bench list the shots they cannot show. On every channel: a scene with no
+  set at all, and a MOCK placeholder picture in a real run. Only where the
+  anchors are style only (`ownPlaceOnly`: Say What?, whose places are each
+  story's own): a shot whose own set could not be had for any reason (it
+  failed the asset QA, it was never checked, the cost ceiling, a provider
+  failure), and an insert card whose object could not be had. Such a shot
+  is never shown in another shot's place. A run whose image provider is
+  not a mock then stops, naming each shot and the reason: the render job
+  fails without a retry, the look bench throws. A mock run carries on and
+  notes what would have failed. On such a channel a set the QA rejected is
+  painted again with the QA's reasons (`CastLibrary.ensureSetAgain`: up to
+  three pictures in a run, and the next run starts from the stored
+  reasons), and a set that is not APPROVED (DRAFT: unchecked) is not put
+  on the stage. History & Economics is as it always was:
+  `ensureSetAgain` is `ensureSet` there (a set rejected under a guide is
+  never painted again under it), and a scene whose set is missing borrows
+  the nearest scene's set, else the channel's own set anchor.
 - **The anchor gives style, not content** (`anchorIsStyleOnly`: a channel
   whose places and people change with each story). A set is asked for as
   ONE place, described first, with the reference named as a different
@@ -2994,9 +3002,13 @@ byte.
   and props are told the same about the reference. The set painter gets a
   square swatch cut from the middle of the anchor (`styleSwatch`,
   `cast/anchors.ts`) as its only reference, not the whole anchor at the
-  set's own shape. The asset QA answers `rightPlace` for a set and rejects
-  one that shows the reference's place (`cast/qa.ts`). The anchor set is
-  never a stand-in set for such a channel.
+  set's own shape. The asset QA answers `rightPlace` for a set
+  (`cast/qa.ts`): only `true` passes, `false` rejects the picture (it
+  shows the reference's place), and no answer (null, or the key missing)
+  leaves the set unchecked (DRAFT, `placeUnanswered`), to be painted and
+  checked again by the next run. A pose, whose first reference is the
+  character and whose second is the anchor, is told the second is for
+  style only. The anchor set is never a stand-in set for such a channel.
 
 ### Look bench
 
@@ -3062,7 +3074,10 @@ from `sayWhatGuide()`). Both use the cartoon look's approved anchor files.
   the route, 409 `JUDGE_UNPRICED` when the judge has no price). What the
   cap refuses: a picture is OVER_BUDGET (not painted); a vision check is not
   made, and the picture it was for stays DRAFT (unchecked), with a note
-  counting them. A call that failed with a provider error is FAILED; a
+  counting them. On the `say-what` profile a real run whose cap leaves a
+  shot's set unpainted or unchecked therefore stops before rendering
+  (never blank, above), with the shots and "over the run's cap": give the
+  run a cap that covers its cast. A call that failed with a provider error is FAILED; a
   failed vision check leaves its picture DRAFT, with a note.
 - **No spending of their own.** Each run pins the bench channel PAUSED at
   L0, and it has no projects: the ideas scheduler, idea generation and the

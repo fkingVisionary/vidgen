@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { getEffectiveGuide } from '../channel/service.ts';
-import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
+import { NeverBlankError } from '../stage/never-blank.ts';
+import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
 
 /**
  * The Say What? look bench: the Dancing Plague fixture on its own bench
@@ -244,23 +245,31 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(await channelState(SAY_WHAT_CHANNEL.slug)).toEqual(before);
   });
 
-  it('holds the look judge back from the start: at a tight cap the cast stops at what is left, and the run is still judged', { timeout: 300_000 }, async () => {
+  it("holds the look judge back from the start; at a tight cap the cast stops at what is left, and the run stops before rendering: a shot whose set could not be paid for is never shown in another shot's place", { timeout: 300_000 }, async () => {
     // A picture costs $0.001 and a vision check about $0.01, and the judge's estimate is held back: $0.03 is left.
     // The first sets and their checks fit; then the checks do not (pictures DRAFT, unchecked), then the pictures do
-    // not (OVER_BUDGET; a pose whose character was never painted is MISSING); the sets' surfaces are not read
-    // (objects rest on the floor line); the judge still runs, on what was held back for it.
+    // not (OVER_BUDGET; a pose whose character was never painted is MISSING). Say What?'s places are each story's
+    // own, so the shots whose set was not painted and checked fail the run, with the reason; nothing is rendered,
+    // and what was held back for the judge is not spent.
     const ai = new ScriptedVision(1e-6, 5e-6);
     const price = 0.001;
     const images = new RecordedImages(price);
     const judge = lookBenchJudgeEstimate({ providers: { ai }, profile: 'say-what' }).usd!;
     expect(judge).toBeGreaterThan(0.02);
     const cap = Math.ceil((judge + 0.03) * 1e4) / 1e4;
-    const { r } = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap });
-    expect(r.anchors.character).toMatchObject({ source: 'approved', status: 'APPROVED' });
+    const reports: LookBenchProgress[] = [];
+    const failure = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap, onProgress: (p) => reports.push(p) }).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    expect(failure).toBeInstanceOf(NeverBlankError);
+    const r = reports.at(-1)!;
+    expect(r.anchors!.character).toMatchObject({ source: 'approved', status: 'APPROVED' });
     const tasks = ai.calls.map((c) => c.task);
     const checks = tasks.filter((t) => t === 'animation.cast-qa').length;
     expect(checks).toBeGreaterThan(0);
-    expect(tasks).toEqual([...Array.from({ length: checks }, () => 'animation.cast-qa'), 'animation.look-judge', 'animation.look-judge']);
+    // Only the cast was checked: no surfaces call, and the judge was never asked (nothing was rendered).
+    expect(tasks).toEqual(Array.from({ length: checks }, () => 'animation.cast-qa'));
     const statuses = r.cast.map((c) => c.status);
     const draft = statuses.indexOf('DRAFT');
     const first = statuses.indexOf('OVER_BUDGET');
@@ -271,18 +280,26 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     // Once the cast is refused, nothing more is painted: every item after the first refusal is refused too.
     expect(statuses.slice(first).every((s) => s === 'OVER_BUDGET' || s === 'MISSING')).toBe(true);
     expect(images.painted).toHaveLength(first);
+    // The shots that cannot be shown: each one whose own set is not painted and checked, and the insert card without its clog.
+    const statusOf = (kind: string, key: string) => r.cast.find((c) => c.kind === kind && c.key === key)?.status ?? 'MISSING';
+    const setOf: Record<string, string> = { SH001: 'set-a-town-square-of-half-timbered-houses', SH003: 'set-the-empty-chapel-of-a-saint-s', SH004: 'set-a-physician-s-study', SH005: 'set-a-wooden-stage-in-the-town' };
+    const expected = SAY_WHAT_BENCH_SHOTS.map((x) => x.key).filter((id) => (id === 'SH002' ? !['APPROVED', 'DRAFT'].includes(statusOf('prop', 'lost-wooden-clog')) : statusOf('set', setOf[id]!) !== 'APPROVED'));
+    expect(expected.length).toBeGreaterThan(0);
+    const shots = (failure as NeverBlankError).shots;
+    expect(shots.map((x) => x.id)).toEqual(expected);
+    for (const shot of shots) expect(shot.why).toMatch(/could not be had \(.+\), and a shot is never shown in another shot's place$/);
+    expect(shots.some((x) => x.why.includes(`over the run's cap of $${cap}`))).toBe(true);
+    expect(shots.filter((x) => x.id !== 'SH002' && statusOf('set', setOf[x.id]!) === 'DRAFT').every((x) => x.why.includes('its picture was not checked by the asset QA'))).toBe(true);
     expect(r.notes).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^the look judge's estimate \(\$[\d.]+\) was held back from the start/),
         expect.stringMatching(/vision check\(s\) of the anchors and cast were not made, so the pictures they were for are DRAFT: OVER_BUDGET/),
         expect.stringContaining('OVER_BUDGET, not painted'),
-        expect.stringMatching(/^cast\/sets\/.*: its surfaces were not read \(over the bench ceiling of \$/),
+        (failure as NeverBlankError).message,
       ]),
     );
-    expect(r.notes.some((n) => n.includes('not judged'))).toBe(false);
-    expect(r.judged).toBe(true);
-    expect(r.scenes.map((s) => s.id)).toEqual(SAY_WHAT_BENCH_SHOTS.map((s) => s.key));
-    expect(r.spentUsd).toBeLessThanOrEqual(cap);
+    // What was held back for the judge was not spent on the cast.
+    expect(r.spentUsd).toBeLessThanOrEqual(cap - judge + 1e-9);
     // No call past the cap: what the ledger recorded, in order, never passes it.
     const calls = await ledgerOf('capped');
     let total = 0;

@@ -256,8 +256,9 @@ class RenderRun {
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
     let built = this.build(plan.scenes, cast.available, maxHold, inputs);
-    // Never blank: a shot whose own set failed the asset QA, a scene with no set at all, or a MOCK placeholder in a
-    // render that paints for real stops the render here, before anything is rendered, with every reason.
+    // Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
+    // channel's anchors are style only) a shot whose own set or insert-card object could not be had, stop the render
+    // here, before anything is rendered, with every reason. Elsewhere such a shot borrows a set, as it always did.
     const unshowable = this.unshowable(built, cast);
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     const specHashOf = (spec: unknown) => sha(spec);
@@ -582,9 +583,21 @@ class RenderRun {
     return this.guideContent && anchorIsStyleOnly(visualPolicy(this.guideContent.profile)) ? null : this.anchors.set;
   }
 
+  /** The channel's places change with each story (its anchors are style only): a shot is shown in its own place or not at all. */
+  private get ownPlaceOnly(): boolean {
+    return !!this.guideContent && anchorIsStyleOnly(visualPolicy(this.guideContent.profile));
+  }
+
   /** Never blank: the shots this build cannot show (see never-blank.ts). */
   private unshowable(built: Pick<ReturnType<RenderRun['build']>, 'planned' | 'final' | 'reports'>, cast: CastState): UnshowableShot[] {
-    return unshowableShots({ planned: built.planned, built: { final: built.final, reports: built.reports.filter((r) => r.id !== 'title') }, rejectedSets: cast.rejectedSets, mockPictures: cast.mockPictures });
+    return unshowableShots({
+      planned: built.planned,
+      built: { final: built.final, reports: built.reports.filter((r) => r.id !== 'title') },
+      ownPlaceOnly: this.ownPlaceOnly,
+      rejectedSets: cast.rejectedSets,
+      missing: new Map(cast.missing.map((m) => [`${m.kind}:${m.key}`, m.reason])),
+      mockPictures: cast.mockPictures,
+    });
   }
 
   /** A silent render of a spec, checkpointed in storage as `step`. */
@@ -800,6 +813,12 @@ class RenderRun {
             return null;
           }
           if (kind === 'set') state.rejectedSets.delete(key);
+          // Where a shot must be shown in its own place, a set that was not checked (DRAFT: the check was not made, failed,
+          // or did not say whether the picture shows the right place) is not used as passed; the next render paints it again.
+          if (kind === 'set' && this.ownPlaceOnly && r.item.status !== 'APPROVED') {
+            miss(kind, key, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
+            return null;
+          }
           return r.item;
         } catch (err) {
           if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
@@ -845,7 +864,8 @@ class RenderRun {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
         const row = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
-        // A set an earlier render left rejected is painted again, told why (bounded); still rejected, its shot fails (never blank).
+        // Where the anchors are style only, a set an earlier render left rejected is painted again, told why (bounded); still
+        // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
         const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
         if (!row && requested?.kind !== 'set') miss('set', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);

@@ -91,6 +91,62 @@ describe('the anchor gives style, not content', () => {
     expect(requests[3]!.prompt).toContain('given only for its drawing style: draw nothing that is in it');
   });
 
+  it('Say What? (never blank): a set an earlier run left rejected is painted again, told why, in one more bounded round; ensureSet still refuses it', async () => {
+    const WHY = 'the walls are house fronts from the reference street';
+    const WRONG = "shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described";
+    const ai = new ScriptedVision([{ resemblesPresenter: false, rightPlace: false, issues: [WHY] }]);
+    const { set, requests } = providers(ai);
+    const seeded = await seedSayWhat(db, set.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const cast = await CastLibrary.forChannel({ db, providers: set, period: 'Strasbourg, 1518' }, SAY_WHAT_CHANNEL.slug);
+    const STUDY = { key: 'study', name: 'Study', description: "a physician's study with a desk and shelves of jars" };
+    // Run 1: three attempts, the second and third told what the one before was rejected for.
+    const first = await cast.ensureSetAgain(STUDY);
+    expect(first.item.status).toBe('REJECTED');
+    expect(first.qa!.attempts).toHaveLength(3);
+    expect(requests).toHaveLength(3);
+    expect(requests[0]!.prompt).not.toContain('rejected because');
+    for (const r of requests.slice(1)) expect(r.prompt).toContain(`The previous attempt was rejected because: ${WRONG}; ${WHY}. Avoid that this time`);
+    // ensureSet (what every other caller uses) still does not paint it again under the same guide.
+    await expect(cast.ensureSet(STUDY)).rejects.toMatchObject({ name: 'CastRejectedError', reasons: [WRONG, WHY] });
+    expect(requests).toHaveLength(3);
+    // Run 2: one more bounded round, its first attempt told the stored reasons; still rejected, it stays REJECTED with its record.
+    const second = await cast.ensureSetAgain(STUDY);
+    expect(second.item).toMatchObject({ id: first.item.id, status: 'REJECTED' });
+    expect(requests).toHaveLength(6);
+    expect(requests[3]!.prompt).toContain(`. Fix: ${WRONG}; ${WHY}`);
+    expect(second.qa!.reviewNotes).toEqual([WRONG, WHY]);
+    // Run 3: the QA passes the second attempt: APPROVED, the same row, and nothing is painted after that.
+    ai.verdicts = [{ resemblesPresenter: false, rightPlace: false, issues: ['still a street'] }, { resemblesPresenter: false, rightPlace: true }];
+    const third = await cast.ensureSetAgain(STUDY);
+    expect(third.item).toMatchObject({ id: first.item.id, status: 'APPROVED' });
+    expect(requests).toHaveLength(8);
+    expect((await cast.ensureSetAgain(STUDY)).created).toBe(false);
+    expect(requests).toHaveLength(8);
+  });
+
+  it('Say What?: a set whose right-place check got no answer is unchecked (DRAFT), never used as passed; the next run paints and checks it again', async () => {
+    const ai = new ScriptedVision([{ resemblesPresenter: false, rightPlace: null }]);
+    const { set, requests } = providers(ai);
+    const seeded = await seedSayWhat(db, set.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const cast = await CastLibrary.forChannel({ db, providers: set, period: 'Strasbourg, 1518' }, SAY_WHAT_CHANNEL.slug);
+    // Everything else about the picture is fine, but the QA did not say it shows the chapel: one picture, not approved.
+    const made = await cast.ensureSet(CHAPEL);
+    expect(made.item.status).toBe('DRAFT');
+    expect(made.qa).toMatchObject({ status: 'UNCHECKED', attempts: [{ passed: true, reasons: [], vision: { rightPlace: null } }] });
+    expect(requests).toHaveLength(1);
+    // A sprite is not asked the question: null is its answer, and it passes.
+    const prop = await cast.ensureProp({ key: 'red-shoes', name: 'Red shoes', description: 'a pair of small red shoes' });
+    expect(prop.item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(2);
+    // The next run does not reuse the unchecked set: it is painted again, and passes once the QA answers true.
+    ai.verdicts = [{ resemblesPresenter: false, rightPlace: true }];
+    const again = await cast.ensureSetAgain(CHAPEL);
+    expect(again.item).toMatchObject({ id: made.item.id, status: 'APPROVED' });
+    expect(requests).toHaveLength(3);
+  });
+
   it('History & Economics: the same anchors, asked and checked exactly as before (the whole set anchor, its frozen wording, no right-place check)', async () => {
     const ai = new ScriptedVision([{}]);
     const { set, requests } = providers(ai);

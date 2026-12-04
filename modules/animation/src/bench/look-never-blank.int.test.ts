@@ -15,13 +15,20 @@ import { runLookBench, type LookBenchOptions, type LookBenchProgress, type LookB
  * provider) the set is painted three times, each attempt told why the last
  * one failed, and then the run stops before anything is rendered, naming the
  * shot and the reasons; the next run paints it again, told the stored
- * reasons. A mock run carries on and says what would have failed. No paid call.
+ * reasons. A mock run carries on and says what would have failed. The same
+ * holds for a set that could not be had for any other reason (the provider
+ * failed, its place was never checked) and for an insert card whose object
+ * failed: Say What?'s places are each story's own, so a shot is never shown
+ * in another shot's place. No paid call.
  */
 
 const db = useTestDatabase();
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const STUDY = 'set-a-physician-s-study';
+const CHAPEL = 'set-the-empty-chapel-of-a-saint-s';
+const STAGE = 'set-a-wooden-stage-in-the-town';
+const CLOG = 'lost-wooden-clog';
 const WHY = 'the walls are house fronts copied from the reference street';
 /** What the QA's right-place check says in words (the anchors are style only). */
 const WRONG_PLACE = "shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described";
@@ -30,18 +37,25 @@ const WRONG_PLACE = "shows the style reference's own place (its room, buildings,
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'] = { kind: 'AI', name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS', usdPerUnit: 1e-7 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-7 }] };
   rejectStudy = true;
+  /** The clog is drawn with a face (a prop's hard failure), every time. */
+  rejectClog = false;
+  /** The QA does not say whether the wooden stage shows its own place (null). */
+  noAnswerForStage = false;
   async generateText(): Promise<never> {
     throw new ProviderError('fake-vision', 'not used', false);
   }
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     const user = req.messages.map((m) => m.content).join('\n');
-    const reject = this.rejectStudy && req.task === 'animation.cast-qa' && /physician's study/i.test(user);
+    const qa = req.task === 'animation.cast-qa';
+    const reject = this.rejectStudy && qa && /physician's study/i.test(user);
+    const clog = this.rejectClog && qa && /lost wooden clog/i.test(user);
+    const unanswered = this.noAnswerForStage && qa && /A wooden stage in the town square/i.test(user);
     const object =
       req.task === 'animation.look-judge'
         ? { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 7, legibility: 8, composition: 7, onBrief: 8, physics: 8, issues: [] })) }
         : req.task === 'animation.set-surfaces'
           ? { floorY: 0.9, surfaces: [] }
-          : { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: !reject, issues: reject ? [WHY] : [] };
+          : { singleFigure: !clog, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: unanswered ? null : !reject, issues: reject ? [WHY] : clog ? ['the clog has eyes and a mouth'] : [] };
     return { object: req.schema.parse(object), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 3000 }, { unit: 'OUTPUT_TOKENS', quantity: 100 }] } };
   }
 }
@@ -52,6 +66,8 @@ class RecordedImages implements ImageProvider {
   readonly info: ImageProvider['info'];
   readonly defaults: ImageProvider['defaults'];
   prompts: string[] = [];
+  /** Prompts the provider refuses (a failure that a retry would not mend). */
+  failOn: RegExp | null = null;
   constructor(private readonly usd: number | null) {
     this.info = usd === null ? this.inner.info : { kind: 'IMAGE', name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES', usdPerUnit: usd }] };
     this.defaults = usd === null ? this.inner.defaults : { model: 'fake' };
@@ -64,6 +80,7 @@ class RecordedImages implements ImageProvider {
   }
   async generate(req: ImageRequest): Promise<ImageResult> {
     this.prompts.push(req.prompt);
+    if (this.failOn?.test(req.prompt)) throw new ProviderError('fake-images', 'the picture service refused the request', false);
     const r = await this.inner.generate(req);
     return this.usd === null ? r : { ...r, costUsd: this.usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: this.usd } };
   }
@@ -138,6 +155,51 @@ describe('never blank in the look bench', () => {
     expect(images.prompts[before]).toContain(`. Fix: ${WRONG_PLACE}; ${WHY}`);
     expect(two.r!.cast.every((c) => c.status === 'APPROVED')).toBe(true);
     expect(two.files).toContain(`public/cast/sets/${STUDY}.png`);
+  });
+
+  it("a set the provider failed on, a set whose place was never checked and an insert card whose object failed each fail their shot: none is shown in another shot's place", { timeout: 120_000 }, async () => {
+    const ai = new ScriptedVision();
+    ai.rejectStudy = false;
+    ai.rejectClog = true;
+    ai.noAnswerForStage = true;
+    const images = new RecordedImages(0.001);
+    images.failOn = /chapel of a saint's shrine/i;
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: images };
+    const reports: LookBenchProgress[] = [];
+
+    const one = await bench(providers, { runId: 'elsewhere-1', onProgress: (p) => reports.push(p) });
+    expect(one.r).toBeNull();
+    expect(one.error).toBeInstanceOf(NeverBlankError);
+    const elsewhere = "a shot is never shown in another shot's place";
+    expect((one.error as NeverBlankError).shots).toEqual([
+      { id: 'SH002', shotKey: 'SH002', why: `the object of its insert card (${CLOG}) could not be had (failed the asset QA (not a single figure; the clog has eyes and a mouth)), and ${elsewhere}` },
+      { id: 'SH003', shotKey: 'SH003', why: `its set ${CHAPEL} could not be had (the provider failed ([fake-images] the picture service refused the request)), and ${elsewhere}` },
+      { id: 'SH005', shotKey: 'SH005', why: `its set ${STAGE} could not be had (its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)), and ${elsewhere}` },
+    ]);
+    // Nothing was rendered; what was painted is kept for review, apart from the stage.
+    expect(one.files.some((f) => f === 'silent.mp4' || f === 'spec.json' || f.startsWith('frames/'))).toBe(false);
+    expect(one.files).toContain(`rejected/cast/props/${CLOG}.png`);
+    expect(one.files).toContain(`not-used/cast/sets/${STAGE}.png`);
+    expect(one.files.some((f) => f.startsWith('public/') && (f.includes(STAGE) || f.includes(CLOG) || f.includes(CHAPEL)))).toBe(false);
+    const last = reports.at(-1)!;
+    expect(last.cast.filter((c) => c.status !== 'APPROVED').map((c) => [c.kind, c.key, c.status])).toEqual(expect.arrayContaining([['set', CHAPEL, 'FAILED'], ['set', STAGE, 'DRAFT'], ['prop', CLOG, 'REJECTED']]));
+    expect(last.notes).toContain(`set ${STAGE}: DRAFT, not checked for the place it shows, so it is not used (the next run paints it again)`);
+    expect(last.notes).toContain((one.error as NeverBlankError).message);
+    // The unchecked stage was painted once (an unanswered check is not a rejection: no repaint in the run).
+    expect(images.prompts.filter((p) => /A wooden stage in the town square/i.test(p))).toHaveLength(1);
+
+    // The next run, once the provider and the QA answer: the chapel and the stage are painted again; the clog, rejected
+    // under this guide, is not (an object has no forced round), so its shot still fails, alone.
+    images.failOn = null;
+    ai.noAnswerForStage = false;
+    const before = images.prompts.length;
+    const two = await bench(providers, { runId: 'elsewhere-2' });
+    expect(two.error).toBeInstanceOf(NeverBlankError);
+    expect((two.error as NeverBlankError).shots.map((x) => x.id)).toEqual(['SH002']);
+    const again = images.prompts.slice(before);
+    expect(again.filter((p) => /chapel of a saint's shrine/i.test(p))).toHaveLength(1);
+    expect(again.filter((p) => /A wooden stage in the town square/i.test(p))).toHaveLength(1);
+    expect(again.filter((p) => /lost wooden clog/i.test(p))).toHaveLength(0);
   });
 
   it('a mock run carries on (its pictures are placeholders anyway), stands the shot in the nearest set and says what would have failed', { timeout: 120_000 }, async () => {

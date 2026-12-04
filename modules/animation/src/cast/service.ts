@@ -23,7 +23,7 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -399,7 +399,8 @@ export class CastLibrary {
   }
 
   /**
-   * A set for a shot that cannot be shown without it (never blank): as
+   * A set for a shot that cannot be shown without it (never blank), where the
+   * channel's anchors are style only; on any other channel this is ensureSet. As
    * ensureSet, but a set an earlier run left REJECTED under this same guide
    * version gets one more bounded round (1 + CAST_QA_MAX_REGENERATIONS
    * attempts, under the same ceiling), told what it was rejected for. Within a
@@ -414,6 +415,9 @@ export class CastLibrary {
       return await this.ensureSet(input);
     } catch (err) {
       if (!(err instanceof CastRejectedError)) throw err;
+      // Only where the anchors are style only (the channel's places change with each story, so a shot cannot stand in
+      // another shot's place). Elsewhere a rejected set is never painted again under the same guide: its scene borrows.
+      if (!anchorIsStyleOnly(visualPolicy((await this.guide()).content.profile))) throw err;
       const spec = CastSetSpec.parse(input);
       const row = await this.deps.db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } } });
       if (!row || row.status !== 'REJECTED' || row.styleGuideId !== (await this.guide()).guideId) throw err;
@@ -541,6 +545,8 @@ export class CastLibrary {
         else {
           vision = v;
           if (!visionPassed(v, a.kind)) reasons.push(...visionReasons(v, a.kind));
+          // A set the QA did not say shows its own place (where the anchors are style only) was not checked for it.
+          else if (placeUnanswered(v, a.kind, (await this.guide()).content)) unchecked = true;
         }
       }
       const passed = reasons.length === 0;

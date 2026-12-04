@@ -356,10 +356,15 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   const castOut: LookBenchResult['cast'] = [];
   live.cast = castOut;
   const characters = new Map<string, string>();
-  // Never blank: the sets the asset QA rejected (a shot whose own set is one fails with these reasons), and the MOCK
-  // placeholder pictures a run with a real image provider must not show.
+  // Never blank: the MOCK placeholder pictures a run with a real image provider must not show; and, where the channel's
+  // anchors are style only (a shot is shown in its own place or not at all), the sets the asset QA rejected and why
+  // every other set or object could not be had.
+  const ownPlaceOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
   const rejectedSets = new Map<string, RejectedSet>();
+  const missing = new Map<string, string>();
+  const unused = new Map<string, Uint8Array>();
   const mockPictures = new Set<string>();
+  const failedQa = (reasons: readonly string[]) => `failed the asset QA (${reasons.slice(0, 6).join('; ') || 'no reason was recorded'})`;
   const approved = <T extends { status: string }>(row: T | null) => (row?.status === 'APPROVED' ? row : null);
   await timed('cast', async () => {
     for (const { path, need } of wanted) {
@@ -370,8 +375,10 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       try {
         let asset: string | null = null;
         let status = 'MISSING';
+        let qa: unknown = null;
         if (need.kind === 'set') {
-          // A set an earlier run left rejected is painted again, told why (bounded); still rejected, its shot fails below.
+          // Where the anchors are style only, a set an earlier run left rejected is painted again, told why (bounded);
+          // still rejected, its shot fails below. On any other channel ensureSetAgain is ensureSet.
           const item = n?.kind === 'set' ? (await lib.ensureSetAgain(n.spec)).item : approved(await db.castSet.findUnique({ where }));
           if (item) ({ asset, status } = { asset: item.imageAssetId, status: item.status });
           if (item?.status === 'REJECTED') {
@@ -386,7 +393,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
           }
         } else if (need.kind === 'prop') {
           const item = n?.kind === 'prop' ? (await lib.ensureProp(n.spec)).item : approved(await db.castProp.findUnique({ where }));
-          if (item) ({ asset, status } = { asset: item.spriteAssetId, status: item.status });
+          if (item) ({ asset, status, qa } = { asset: item.spriteAssetId, status: item.status, qa: item.qa });
         } else if (need.kind === 'pose') {
           const [character, pose] = need.key.split('/') as [string, string];
           const id = characters.get(character);
@@ -398,7 +405,16 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
         const checkFailed = cap.failures().slice(failed0).filter((f) => f.slot === 'ai').at(-1);
         if (checkFailed && status === 'DRAFT') notes.push(`${need.kind} ${need.key}: DRAFT, its vision check failed (${checkFailed.message})`);
-        if (asset && status !== 'REJECTED') {
+        // Where a shot must be shown in its own place, a set that was not checked (DRAFT) is not used as passed.
+        const uncheckedSet = need.kind === 'set' && ownPlaceOnly && !!asset && status !== 'APPROVED' && status !== 'REJECTED';
+        if (!asset) missing.set(`${need.kind}:${need.key}`, 'not an approved library item and not requested');
+        else if (status === 'REJECTED') missing.set(`${need.kind}:${need.key}`, failedQa(rejectionReasons(qa)));
+        if (uncheckedSet && asset) {
+          missing.set(`set:${need.key}`, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
+          notes.push(`set ${need.key}: ${status}, not checked for the place it shows, so it is not used (the next run paints it again)`);
+          unused.set(path, await bytesOf(asset));
+          entry.file = `not-used/${path}`;
+        } else if (asset && status !== 'REJECTED') {
           const bytes = await bytesOf(asset);
           if (!providers.image.info.mock && (await db.mediaAsset.findUnique({ where: { id: asset }, select: { isMock: true } }))?.isMock) mockPictures.add(path);
           files.set(path, bytes);
@@ -416,6 +432,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         // A call that failed (a provider error) is FAILED, as the anchors' are; REJECTED is only what failed its QA.
         const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : err instanceof ProviderError ? 'FAILED' : 'REJECTED';
         if (need.kind === 'set' && err instanceof CastRejectedError) rejectedSets.set(need.key, { attempts: 0, reasons: err.reasons });
+        const why = err instanceof CastBudgetError ? `over the run's cap of $${max}` : err instanceof ProviderError ? `the provider failed (${err.message})` : err instanceof CastRejectedError ? failedQa(err.reasons) : err.message;
+        missing.set(`${need.kind}:${need.key}`, why);
         castOut.push({ kind: need.kind, key: need.key, status });
         notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : err instanceof ProviderError ? `${need.kind} ${need.key}: FAILED (${err.message})` : `${need.kind} ${need.key}: ${err.message}`);
       }
@@ -430,7 +448,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
       : `OVER_BUDGET: the run's cap of $${max} would be passed (about $${roundUsd(Math.max(...unchecked.map((r) => r.usd ?? 0)))} a check${o.qaModel ? '' : ', estimated at the dearest listed rates while no QA model is set'})`;
     notes.push(`${unchecked.length} vision check(s) of the anchors and cast were not made, so the pictures they were for are DRAFT: ${why}`);
   }
-  for (const [dir, map] of [['public', files], ['rejected', rejected]] as const) {
+  for (const [dir, map] of [['public', files], ['rejected', rejected], ['not-used', unused]] as const) {
     for (const [path, bytes] of map) {
       await mkdir(join(o.outDir, dir, path, '..'), { recursive: true });
       await writeFile(join(o.outDir, dir, path), bytes);
@@ -527,10 +545,11 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   notes.push(...built.notes);
   // The prop precheck: what would have hung in mid-air over a place, or been too large, and what was done about it.
   notes.push(...built.caught.flatMap((c) => c.notes.map((n) => `${c.shotKey ?? c.id}: ${n}`)));
-  // Never blank: a shot whose own set failed the asset QA, a scene with no set at all, or a MOCK placeholder in a real
-  // run stops the run here, before anything is rendered, with every reason (the cast and what was rejected stay in
-  // the run's files). A mock run carries on (its pictures are placeholders anyway) and says so.
-  const unshowable = unshowableShots({ planned: planned.scenes, built, rejectedSets, mockPictures });
+  // Never blank: a scene with no set at all or a MOCK placeholder in a real run, and (where the anchors are style only)
+  // a shot whose own set or insert-card object could not be had, stop the run here, before anything is rendered, with
+  // every reason (the cast and what was rejected stay in the run's files). A mock run carries on (its pictures are
+  // placeholders anyway) and says so.
+  const unshowable = unshowableShots({ planned: planned.scenes, built, ownPlaceOnly, rejectedSets, missing, mockPictures });
   if (unshowable.length) {
     const failure = new NeverBlankError(unshowable);
     if (!providers.image.info.mock) {

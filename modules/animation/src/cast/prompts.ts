@@ -104,6 +104,8 @@ const styleOnly = (s: PromptStyle): boolean => s.anchored && anchorIsStyleOnly(p
 /** What a character's reference is for, on a channel whose anchors are style only. */
 const DIFFERENT_PERSON = 'The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours';
 /** What a set's reference is for, on a channel whose anchors are style only. */
+/** The same for a pose, whose first reference is the character itself and whose second is the style anchor. */
+const SECOND_IS_STYLE_ONLY = 'the second reference image shows ONLY the drawing style: it is another person, so copy nothing of its face, hair, hat, clothes or colours';
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
@@ -195,7 +197,7 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
