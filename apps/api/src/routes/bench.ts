@@ -63,6 +63,7 @@ const StartBody = z
   .strict();
 
 export type LookBenchStatus = 'RUNNING' | 'DONE' | 'FAILED' | 'INTERRUPTED';
+const STATUSES: readonly string[] = ['RUNNING', 'DONE', 'FAILED', 'INTERRUPTED'] satisfies LookBenchStatus[];
 
 export interface LookBenchFile {
   /** Relative to the run (frames/SH001-1.png, public/cast/sets/…png, silent.mp4). */
@@ -199,19 +200,33 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
   };
 
   const writeRecord = (r: LookBenchRecord) => storage.put(`${runPrefix(r.runId)}/run.json`, JSON.stringify(r, null, 2), { contentType: 'application/json' });
+  /** A run's stored record (null: none); one that cannot be read (not JSON, not this run's, no known status) is a 409. */
   const readRecord = async (runId: string): Promise<LookBenchRecord | null> => {
     const key = `${runPrefix(runId)}/run.json`;
     if (!(await storage.head(key))) return null;
-    return JSON.parse(Buffer.from(await storage.get(key)).toString('utf8')) as LookBenchRecord;
+    const malformed = (why: string) => new ConflictError(`The record of look bench run ${runId} cannot be read (${why})`);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(Buffer.from(await storage.get(key)).toString('utf8'));
+    } catch (err) {
+      throw malformed(`run.json is not JSON: ${message(err)}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw malformed('run.json is not an object');
+    const r = parsed as Partial<LookBenchRecord>;
+    if (r.runId !== runId) throw malformed("run.json is not this run's");
+    if (typeof r.status !== 'string' || !STATUSES.includes(r.status)) throw malformed(`run.json has no known status (${String(r.status).slice(0, 40)})`);
+    return r as LookBenchRecord;
   };
-  /** The stored record as the API shows it: INTERRUPTED when it says RUNNING and no run is active here; a URL per file. */
+  /** The stored record as the API shows it: INTERRUPTED when it says RUNNING and no run is active here; a URL per file (none listed: none). */
   const view = (r: LookBenchRecord) => {
     const lost = r.status === 'RUNNING' && active?.runId !== r.runId;
+    const notes = Array.isArray(r.notes) ? r.notes : [];
+    const files = Array.isArray(r.files) ? r.files : [];
     return {
       ...r,
       status: lost ? ('INTERRUPTED' as const) : r.status,
-      notes: lost ? [...r.notes, 'INTERRUPTED: no run is active in this process (the server stopped or restarted during it); its record still says RUNNING'] : r.notes,
-      files: r.files.map((f) => ({ ...f, url: fileUrl(r.runId, f.path) })),
+      notes: lost ? [...notes, 'INTERRUPTED: no run is active in this process (the server stopped or restarted during it); its record still says RUNNING'] : notes,
+      files: files.map((f) => ({ ...f, url: fileUrl(r.runId, f.path) })),
     };
   };
   const ledgerOf = async (runId: string): Promise<LookBenchRecord['ledger']> => {
@@ -408,16 +423,26 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     return reply.code(202).send({ runId, profile: body.profile, maxCostUsd: body.maxCostUsd, fresh: body.fresh, startedAt: record.startedAt, url: `/api/animation/look-bench/${runId}` });
   });
 
-  /** The recent runs, newest first, and the one running now. */
+  /** The recent runs, newest first, and the one running now; a run whose record cannot be read is skipped, with a note. */
   app.get('/api/animation/look-bench', async () => {
     const ids = [...new Set((await storage.list(`${LOOK_BENCH_PREFIX}/`)).map((o) => o.key.slice(LOOK_BENCH_PREFIX.length + 1).split('/')[0]!))]
       .filter((id) => RUN_ID.test(id))
       .sort()
       .reverse()
       .slice(0, RECENT);
-    const runs = (await Promise.all(ids.map(readRecord))).filter((r): r is LookBenchRecord => r !== null).map(view);
+    const notes: string[] = [];
+    const read = await Promise.all(
+      ids.map((id) =>
+        readRecord(id).catch((err: unknown) => {
+          notes.push(`run ${id} skipped: ${message(err)}`);
+          return null;
+        }),
+      ),
+    );
+    const runs = read.filter((r): r is LookBenchRecord => r !== null).map(view);
     return {
       active: active ? { runId: active.runId } : null,
+      notes,
       runs: runs.map((r) => ({ runId: r.runId, status: r.status, profile: r.profile, maxCostUsd: r.maxCostUsd, fresh: r.fresh, startedAt: r.startedAt, finishedAt: r.finishedAt, spentUsd: r.spentUsd, judged: r.judged, ok: r.ok, url: `/api/animation/look-bench/${r.runId}` })),
     };
   });
@@ -450,7 +475,7 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
     if (!isRunFilePath(path)) throw new DomainError(`Not a path inside a run: "${path.slice(0, 200)}"`, 400, 'BAD_PATH');
     const record = RUN_ID.test(runId) ? await readRecord(runId) : null;
     if (!record) throw new NotFoundError('Look bench run', runId);
-    const file = record.files.find((f) => f.path === path);
+    const file = (Array.isArray(record.files) ? record.files : []).find((f) => f.path === path);
     if (!file) throw new NotFoundError(`File of look bench run ${runId}`, path);
     let bytes: Uint8Array;
     try {

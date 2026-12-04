@@ -196,7 +196,7 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
       expect(res.json()).toMatchObject({ error: 'VALIDATION_ERROR' });
     }
     expect(runner.calls).toHaveLength(0);
-    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, runs: [] });
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, notes: [], runs: [] });
   });
 
   it("streams a run's files with their content types (the MP4 with byte ranges) and never a path outside the run", async () => {
@@ -254,6 +254,32 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect(view.status).toBe('INTERRUPTED');
     expect(view.notes).toEqual([expect.stringContaining('no run is active in this process')]);
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toMatchObject({ active: null, runs: [{ runId, status: 'INTERRUPTED' }] });
+  });
+
+  it('skips a run whose record cannot be read in the list (with a note), 409s it on its own, and reads a record without files or notes', async () => {
+    const { app, c } = await start();
+    const put = (runId: string, body: string) => c.providers.storage.put(`${LOOK_BENCH_PREFIX}/${runId}/run.json`, body, { contentType: 'application/json' });
+    await put('20260101T000001Z-aaaaaa', '{"runId": "20260101T000001Z-aaaaaa", "status": "DO');
+    await put('20260101T000002Z-bbbbbb', JSON.stringify({ runId: '20260101T000009Z-ffffff', status: 'DONE' }));
+    await put('20260101T000003Z-cccccc', JSON.stringify(['not', 'a', 'record']));
+    await put('20260101T000004Z-dddddd', JSON.stringify({ runId: '20260101T000004Z-dddddd', status: 'DONE', profile: 'say-what' }));
+    const list = (await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json<{ runs: { runId: string; status: string }[]; notes: string[] }>();
+    expect(list.runs).toEqual([expect.objectContaining({ runId: '20260101T000004Z-dddddd', status: 'DONE' })]);
+    expect(list.notes).toHaveLength(3);
+    expect(list.notes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^run 20260101T000001Z-aaaaaa skipped: .*run\.json is not JSON/),
+        expect.stringMatching(/^run 20260101T000002Z-bbbbbb skipped: .*not this run's/),
+        expect.stringMatching(/^run 20260101T000003Z-cccccc skipped: .*not an object/),
+      ]),
+    );
+    const bad = await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000001Z-aaaaaa' });
+    expect(bad.statusCode).toBe(409);
+    expect(bad.json()).toMatchObject({ error: 'CONFLICT', message: expect.stringContaining('cannot be read') });
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000001Z-aaaaaa/files/silent.mp4' })).statusCode).toBe(409);
+    const bare = (await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000004Z-dddddd' })).json<View>();
+    expect(bare).toMatchObject({ runId: '20260101T000004Z-dddddd', status: 'DONE', files: [], notes: [] });
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000004Z-dddddd/files/silent.mp4' })).statusCode).toBe(404);
   });
 
   it('records a failed run as FAILED with its error, with what it left and what it knew (the cast, the anchors, the spend)', async () => {
@@ -337,7 +363,7 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect(refused.statusCode).toBe(409);
     expect(refused.json()).toMatchObject({ error: 'RENDER_RUNNING', message: expect.stringContaining(`A production render is running (job ${job.id})`) });
     expect(runner.calls).toHaveLength(0);
-    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, runs: [] });
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, notes: [], runs: [] });
 
     // A render whose worker died (no heartbeat within the lock timeout) is not running; nor is a finished one.
     await db.job.update({ where: { id: job.id }, data: { lockedAt: new Date(Date.now() - 60 * 60_000) } });
@@ -361,7 +387,7 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect(low.statusCode).toBe(400);
     expect(low.json()).toMatchObject({ error: 'CAP_TOO_LOW', message: expect.stringContaining(`the cap must be at least $${minimum}`) });
     expect(runner.calls).toHaveLength(0);
-    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, runs: [] });
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, notes: [], runs: [] });
     // A cap that covers it starts.
     const ok = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: minimum } });
     expect(ok.statusCode).toBe(202);
