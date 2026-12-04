@@ -1,7 +1,7 @@
-import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageCameraEase, type StageCameraKey, type StageMotion } from '@docengine/core';
-import { cameraAt, longestStillMs } from '@docengine/render';
+import { RENDER_LIMITS, RenderStageParams, stageIssues, type StageActor, type StageCameraEase, type StageCameraKey, type StageMotion, type StagePop } from '@docengine/core';
+import { STAGE_MOTION, cameraAt, longestStillMs } from '@docengine/render';
 import type { PlannedScene } from './plan.ts';
-import { halfWidth, isInsertCard } from './rules.ts';
+import { FRAME_ASPECT, halfWidth, isInsertCard } from './rules.ts';
 import { needOfPath } from './types.ts';
 
 /**
@@ -177,34 +177,83 @@ export function bareScenes(scenes: readonly { id: string; template: string; para
 
 /** Room left on each side of the outermost figure when the camera frames the actors. */
 const FRAME_MARGIN = 0.03;
+/** Room left over the heads and under the feet. */
+const FRAME_MARGIN_Y = 0.02;
+/** A name label over an actor's head takes about this much of the frame's height. */
+const LABEL_ROOM = 0.06;
+
+/** A sprite's width against its height (the picture's own shape) by its public-dir path; null: unknown. */
+export type SpriteAspect = (path: string) => number | null | undefined;
 
 /**
- * Nobody is cut off by the camera (figures clipped at the frame edge in every
- * render so far): at each camera key, the visible window (centre 0.5 + x,
- * width 1/zoom) must hold every actor's figure with a margin. Where it cannot,
- * the zoom is lowered until it does (never below 1), then the window is slid to
- * cover the actors and kept inside the set.
+ * Half of an actor's width across the frame. With the pictures' own shapes it is that of its widest pose (a dancer
+ * with both arms flung wide is as wide as tall, nearly twice the standing figure the staging rules reckon with),
+ * never less than the standing figure's; without them, the standing figure's.
  */
-export function keepActorsInFrame(p: RenderStageParams): { params: RenderStageParams; changed: number } {
-  if (!p.actors.length) return { params: p, changed: 0 };
-  const lo = Math.max(0, Math.min(...p.actors.map((a) => a.x - halfWidth(a))) - FRAME_MARGIN);
-  const hi = Math.min(1, Math.max(...p.actors.map((a) => a.x + halfWidth(a))) + FRAME_MARGIN);
+export function actorHalfWidth(a: Pick<StageActor, 'height' | 'poses'>, aspect?: SpriteAspect): number {
+  const standing = halfWidth(a);
+  if (!aspect) return standing;
+  const widest = Math.max(0, ...a.poses.map((p) => aspect(p.sprite) ?? 0));
+  return Math.max(standing, (a.height * widest) / FRAME_ASPECT / 2);
+}
+
+/** The top of an actor's figure (0..1 of the frame): its head, the height of its hops over it, its name label. */
+const topOf = (a: StageActor): number => a.y - a.height * (1 + (a.hops.length ? STAGE_MOTION.hopLift : 0)) - (a.label ? LABEL_ROOM : 0);
+/** The top of a pop's text: its size is in px of a 1080-line frame, its y its middle (a little more for its outline and wobble). */
+const popTop = (p: StagePop): number => p.y - (p.size / 1080) * 0.6;
+
+/**
+ * Nobody is cut off (figures clipped at the frame edge in every render so far; in the second live look test a
+ * dancer's flung arm at the left edge and a seamstress's legs under the bottom one).
+ *
+ * - An actor whose widest pose would reach past the set's edge stands further in (only when the pictures' shapes are
+ *   known: `aspect`).
+ * - At each camera key the visible window (centre 0.5 + x, 0.5 + y; 1/zoom wide and tall) holds every actor's
+ *   figure with a margin, across and from head to feet. Where it cannot, the zoom is lowered until it does (never
+ *   below 1), then the window is slid to cover the actors and kept inside the set. The feet stand near the bottom of
+ *   the set, so a camera that pushes in also looks down: before, only the width was kept and any zoom cut the feet.
+ * - Looking down must not push what is drawn over the actors out at the top: the window's height also holds the
+ *   scene's pops and thought bubbles.
+ */
+export function keepActorsInFrame(p: RenderStageParams, aspect?: SpriteAspect): { params: RenderStageParams; changed: number; moved: number } {
+  if (!p.actors.length) return { params: p, changed: 0, moved: 0 };
+  let moved = 0;
+  const actors = aspect
+    ? p.actors.map((a) => {
+        const hw = actorHalfWidth(a, aspect);
+        const room = hw + FRAME_MARGIN;
+        // A figure wider than the set has nowhere to stand whole: it is left where it is.
+        const x = room <= 1 - room ? Math.round(Math.max(room, Math.min(1 - room, a.x)) * 1000) / 1000 : a.x;
+        if (x === a.x) return a;
+        moved++;
+        return { ...a, x };
+      })
+    : p.actors;
+  const lo = Math.max(0, Math.min(...actors.map((a) => a.x - actorHalfWidth(a, aspect))) - FRAME_MARGIN);
+  const hi = Math.min(1, Math.max(...actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN);
+  const overhead = [...p.pops.map(popTop), ...p.shapes.filter((sh) => sh.kind === 'bubble').map((sh) => sh.y - sh.h / 2)];
+  const top = Math.max(0, Math.min(...actors.map(topOf), ...overhead) - FRAME_MARGIN_Y);
+  const bottom = Math.min(1, Math.max(...actors.map((a) => a.y)) + FRAME_MARGIN_Y);
   let changed = 0;
-  const keys = p.camera.keys.map((k) => {
-    const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6)));
-    const half = 0.5 / zoom;
-    let centre = 0.5 + k.x;
-    centre = Math.min(centre, lo + half);
-    centre = Math.max(centre, hi - half);
+  /** A window's centre along one axis: slid to cover [from, to], kept inside the set; then as the key's offset inside the room its zoom leaves. */
+  const slide = (offset: number, from: number, to: number, half: number, room: number): number => {
+    let centre = 0.5 + offset;
+    centre = Math.min(centre, from + half);
+    centre = Math.max(centre, to - half);
     centre = Math.max(half, Math.min(1 - half, centre));
-    const z = Math.round(zoom * 1000) / 1000;
     // Rounded toward the centre, inside the room the zoom leaves (rounding up once looked 0.0001 past the set).
+    return Math.max(-room, Math.min(room, Math.trunc((centre - 0.5) * 1000) / 1000));
+  };
+  const keys = p.camera.keys.map((k) => {
+    const zoom = Math.max(1, Math.min(k.zoom, 1 / Math.max(hi - lo, 1e-6), 1 / Math.max(bottom - top, 1e-6)));
+    const half = 0.5 / zoom;
+    const z = Math.round(zoom * 1000) / 1000;
     const room = Math.max(0, Math.floor((0.5 - 0.5 / z) * 1000) / 1000);
-    const x = Math.max(-room, Math.min(room, Math.trunc((centre - 0.5) * 1000) / 1000));
-    const y = Math.max(-room, Math.min(room, k.y));
+    const x = slide(k.x, lo, hi, half, room);
+    const y = slide(k.y, top, bottom, half, room);
     if (z === k.zoom && x === k.x && y === k.y) return k;
     changed++;
     return { ...k, zoom: z, x, y };
   });
-  return { params: changed ? { ...p, camera: { keys } } : p, changed };
+  return { params: changed || moved ? { ...p, actors, camera: { keys } } : p, changed, moved };
 }

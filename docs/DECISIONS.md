@@ -5,7 +5,7 @@ This is the log of significant decisions for the Say What? build mandate (mandat
 gets a new entry that names the one it replaces.
 
 Earlier decisions stay where they are:
-- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §19](ARCHITECTURE.md#19-decisions).
+- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §20](ARCHITECTURE.md#20-decisions).
 - **A1–A14 and Revisions 1–4** (animation): [ANIMATION_ENGINE.md](ANIMATION_ENGINE.md).
 - **The studio** (agent teams, gates, autonomy levels): [STUDIO_PLAN.md](STUDIO_PLAN.md).
 
@@ -625,6 +625,49 @@ Date: 2026-12-04. Decided by: the owner ("Yes fold them").
   (SW-015), and its Tulip Mania film is archived. Nothing was deleted: the
   rows stay readable and both can be brought back.
 
+## SW-027: The narrator's on-screen defaults
+
+Date: 2026-12-04. Decided by: the technical lead. The design of the
+narrator on screen (PRES, after SW-024) put nine questions to the owner.
+The lead adopted every recommendation as the default, so the build does not
+wait. The owner may change any of them later.
+
+- Corner and size: bottom-left, the figure 0.42 of the frame height, facing
+  into the picture and never mirrored.
+- How much: a target of 75% of each story, with a 60% floor.
+- The climax: he steps aside so the reveal plays full frame, then returns
+  with the shocked reaction.
+- Somber stories: the thinking face is his rest face, never the grin.
+- Gestures: at most one pose change per shot, at least 6 s apart.
+- The stage: story figures are kept entirely clear of him (x ≥ 0.27).
+- The cold open: re-rendered with the corner narrator speaking its lines.
+- The longest time away: 15 s.
+- Stories made before the switch-on: Say What? stories rendered before it
+  and not yet published are rendered again (CPU only).
+- The height, the target, the floor and the longest time away are values of
+  the channel's profile, so the owner can change them without new code.
+- For comparison, today he is on screen 0% of a single film and about 8% of
+  an anthology episode.
+
+## SW-028: One start-to-finish path; Start is the go-ahead; nothing starts on its own before the pilot
+
+Date: 2026-12-04. Decided by: the owner ("1 yes 2 sure 3 sure for now"),
+on the journey design (phone mockups) and its three questions.
+
+- The dashboard gives each video one path: New video, the video's own page
+  (six plain steps, a lane per story, one "now" sentence, the cost against
+  its cap), one card when it needs the owner, then Watch and approve. The
+  sixteen steps and the stage pages stay one tap away ("All the details").
+  It is built as packages V1 to V7, which reorder dashboard wave 2.
+- Picking the stories and tapping Start is the Gate 1 go-ahead. A card
+  asks again only if a check drops or swaps a story.
+- Nothing starts on its own until the pilot is published: no automatic
+  pitching, even at L1 (`EPISODES_AUTOPITCH` stays off); suggestions appear
+  only when the owner opens New video. To be decided again after the pilot.
+- Approve for the pilot sends it out private on the proposed date. From
+  episode 2, Approve means public at the proposed time. "For now": the owner
+  may revisit it.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
@@ -637,4 +680,4 @@ changes it.
 | The YouTube Publisher uses raw REST outside the provider registry, and writes `publications` outside the status machine | `modules/judge/src/youtube.ts`; `modules/judge/src/publisher.ts:235` |
 | Refresh tokens are sealed with `TOKEN_ENCRYPTION_KEY`, else with a key derived from `DASHBOARD_PASSWORD`, else from a constant | `modules/judge/src/youtube.ts:133-140` |
 | The ANIMATED_EXPLAINER script style relaxes four findings | `packages/core/src/contracts/script-style.ts:94` |
-| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261208100000_publisher`) | `packages/database/prisma/migrations/` |
+| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261213090000_channel_lifecycle` at `3c5adba`) | `packages/database/prisma/migrations/` |

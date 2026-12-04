@@ -157,6 +157,81 @@ export function runStorageContract(name: string, factory: Factory<StorageProvide
       });
     });
 
+    /** Everything a range's body streams, read to its end. */
+    const drain = async (body: AsyncIterable<Uint8Array>) => {
+      const parts: Uint8Array[] = [];
+      for await (const chunk of body) parts.push(chunk);
+      return Buffer.concat(parts);
+    };
+
+    it('reads a byte range, both ends inclusive, as a stream: the first bytes, the middle, the last byte, the whole; an end past the object reads to its last byte', async () => {
+      const s = await factory();
+      // Several reads of the stream, and bytes no text conversion would survive.
+      const bytes = randomBytes(150_000);
+      const key = `${prefix}/ranged/master.mp4`;
+      await s.put(key, bytes, { contentType: 'video/mp4' });
+      const size = (await s.head(key))!.size;
+      expect(size).toBe(bytes.length);
+      for (const [start, end] of [
+        [0, 1],
+        [0, 0],
+        [70_000, 120_000],
+        [size - 1, size - 1],
+        [0, size - 1],
+      ] as const) {
+        const r = await s.getRange(key, start, end);
+        expect([start, end, r.start, r.end, r.size, r.contentType]).toEqual([start, end, start, end, size, 'video/mp4']);
+        expect((await drain(r.body)).equals(bytes.subarray(start, end + 1))).toBe(true);
+      }
+      const clamped = await s.getRange(key, size - 10, size + 1000);
+      expect([clamped.start, clamped.end, clamped.size]).toEqual([size - 10, size - 1, size]);
+      expect((await drain(clamped.body)).equals(bytes.subarray(size - 10))).toBe(true);
+      // A text object reads the same way.
+      await s.put(`${prefix}/ranged/captions.vtt`, 'WEBVTT\n\n00:00.000 --> 00:01.000\nTulpen € ✓\n', { contentType: 'text/vtt' });
+      const vtt = await s.getRange(`${prefix}/ranged/captions.vtt`, 0, 5);
+      expect([new TextDecoder().decode(await drain(vtt.body)), vtt.contentType]).toEqual(['WEBVTT', 'text/vtt']);
+    });
+
+    it('refuses a range that starts past the end, any range of an empty object, and one that is no range (status 416), and a missing object as get does (404); none retryable', async () => {
+      const s = await factory();
+      const key = `${prefix}/ranged/ten.bin`;
+      await s.put(key, new Uint8Array(10), { contentType: 'application/octet-stream' });
+      await s.put(`${prefix}/ranged/empty.vtt`, '', { contentType: 'text/vtt' });
+      const refused = { name: 'ProviderError', status: 416, retryable: false };
+      await expect(s.getRange(key, 10, 20)).rejects.toMatchObject(refused);
+      await expect(s.getRange(`${prefix}/ranged/empty.vtt`, 0, 0)).rejects.toMatchObject(refused);
+      for (const [start, end] of [
+        [5, 4],
+        [-1, 3],
+        [0.5, 3],
+        [0, Number.NaN],
+      ]) {
+        await expect(s.getRange(key, start!, end!)).rejects.toMatchObject(refused);
+      }
+      await expect(s.getRange(`${prefix}/ranged/missing.bin`, 0, 10)).rejects.toMatchObject({ name: 'ProviderError', status: 404, retryable: false });
+      // Cancelled before it starts, as the other transfers.
+      const stop = new AbortController();
+      stop.abort();
+      await expect(s.getRange(key, 0, 9, { signal: stop.signal })).rejects.toMatchObject({ name: 'ProviderError', retryable: false, message: expect.stringContaining('cancelled') });
+    });
+
+    it('a reader may stop a range early: destroying its body ends the read, and the store answers the next one', async () => {
+      const s = await factory();
+      const bytes = randomBytes(150_000);
+      const key = `${prefix}/ranged/stopped.mp4`;
+      await s.put(key, bytes, { contentType: 'video/mp4' });
+      const r = await s.getRange(key, 0, bytes.length - 1);
+      const closed = new Promise((resolve) => r.body.once('close', resolve));
+      for await (const chunk of r.body) {
+        expect(chunk.byteLength).toBeGreaterThan(0);
+        break;
+      }
+      await closed;
+      expect(r.body.destroyed).toBe(true);
+      const next = await s.getRange(key, 100, 199);
+      expect((await drain(next.body)).equals(bytes.subarray(100, 200))).toBe(true);
+    });
+
     it('getToFile of a missing object rejects as get does (status 404, not retryable) and writes nothing', async () => {
       const s = fileStorage(await factory());
       await withDir(async (dir) => {

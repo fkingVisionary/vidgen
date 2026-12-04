@@ -133,4 +133,69 @@ describe('stage template render', () => {
     // The camera is still: the top-left corner of the set is unchanged (encoder noise only).
     expect(diff(early, late, 0, 0, 80, 50)).toBeLessThan(1.5);
   });
+
+  it('a grade darkens the scene under the pops, and the tag label sits on a dark tag', { timeout: 300_000 }, async () => {
+    // Three one-second scenes on a plain white set with one white pop: a tint
+    // over everything (as it always was), the same tint as a grade that keeps
+    // the pops, and no tint at all.
+    const night = { colour: '#3d4f9e', opacity: 0.8 };
+    const scene = (id: string, shotKey: string, startMs: number, tint: { colour: string; opacity: number; keepPops?: boolean } | null, labelStyle?: 'tag'): RenderSpec['scenes'][number] => ({
+      id,
+      shotKey,
+      startMs,
+      endMs: startMs + 1000,
+      transitionIn: 'cut',
+      transitionOut: 'cut',
+      template: 'stage',
+      params: {
+        set: { colour: '#ffffff', pattern: 'none', ...(tint ? { tint } : {}) },
+        actors: [],
+        props: [],
+        pops: [{ atMs: 0, x: 0.5, y: 0.55, text: 'MM', size: 200, colour: '#ffffff', rotation: 0 }],
+        shapes: [],
+        camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] },
+        effects: [],
+        label: 'Illustration',
+        ...(labelStyle ? { labelStyle } : {}),
+      },
+    });
+    const graded: RenderSpec = {
+      ...spec,
+      durationMs: 3000,
+      scenes: [scene('over', 'SH001', 0, night), scene('under', 'SH002', 1000, { ...night, keepPops: true }, 'tag'), scene('day', 'SH003', 2000, null, 'tag')],
+      captions: { style: 'bold', words: [] },
+    };
+    const video = join(dir, 'graded.mp4');
+    const rendered = await renderVideo(graded, { outFile: video, publicDir: dir, browserExecutable, concurrency: 2 });
+    expect(rendered).toMatchObject({ width: W, height: H, frames: 90 });
+
+    const [over, under, day] = [0.8, 1.8, 2.8].map((sec) => grab(video, sec)) as [Buffer, Buffer, Buffer];
+    const mean = (f: Buffer, x0: number, y0: number, x1: number, y1: number) => {
+      let sum = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) sum += f[y * W + x]!;
+      return sum / ((x1 - x0) * (y1 - y0));
+    };
+    const brightest = (f: Buffer, x0: number, y0: number, x1: number, y1: number) => {
+      let max = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) max = Math.max(max, f[y * W + x]!);
+      return max;
+    };
+    // The set: white by day, well down under either tint (a corner far from the pop and the label).
+    const corner = [W - 120, H - 60, W - 10, H - 10] as const;
+    expect(mean(day, ...corner)).toBeGreaterThan(225);
+    expect(mean(over, ...corner)).toBeLessThan(140);
+    expect(Math.abs(mean(under, ...corner) - mean(over, ...corner))).toBeLessThan(4);
+    // The pop: dimmed with the set under a tint over everything, as bright as by day under a grade.
+    const pop = [W * 0.3, H * 0.4, W * 0.7, H * 0.7] as const;
+    expect(brightest(over, ...pop)).toBeLessThan(150);
+    expect(brightest(under, ...pop)).toBeGreaterThan(225);
+    expect(brightest(day, ...pop)).toBeGreaterThan(225);
+    // The label, by day on a white set: plain white italics are lost; the tag is a dark block with bright letters in it.
+    const tag = [24, 18, 84, 32] as const;
+    expect(mean(day, ...tag)).toBeLessThan(150);
+    expect(brightest(day, ...tag)).toBeGreaterThan(200);
+    // Under the grade the tag is still a dark block with bright letters (the label is drawn over the grade).
+    expect(brightest(under, ...tag)).toBeGreaterThan(200);
+    expect(mean(under, ...tag)).toBeLessThan(150);
+  });
 });

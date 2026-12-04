@@ -8,6 +8,7 @@ import { ClipScene } from './clip.tsx';
 import { DocumentScene } from './document.tsx';
 import { MapScene } from './map.tsx';
 import { MotionScene } from './motion.tsx';
+import { NarratorOverlay } from './narrator-overlay.tsx';
 import { PaintedScene } from './painted.tsx';
 import { PresenterScene } from './presenter.tsx';
 import { StageScene } from './stage.tsx';
@@ -56,9 +57,11 @@ const Boundary: FC<{ spec: RenderSpec }> = ({ spec }) => {
 /**
  * Renders any RenderSpec (its input props): the scenes in order (a later
  * scene above an earlier one, so cross-fades lie on top), the grade, the
- * captions, the grain and the spec's own boundary fades, in the style pack's
- * fonts (loaded first; a family that cannot be had cancels the render).
- * Silent: audio is mixed and muxed afterwards.
+ * narrator in his corner (spec.narrator: over the grade, so his colours stay
+ * exact, and under the rest, so he fades with the boundary), the captions,
+ * the grain and the spec's own boundary fades, in the style pack's fonts
+ * (loaded first; a family that cannot be had cancels the render). Silent:
+ * audio is mixed and muxed afterwards.
  */
 export const Episode: FC<RenderSpec> = (spec) => {
   useStyleFonts(spec.style);
@@ -80,7 +83,8 @@ export const Episode: FC<RenderSpec> = (spec) => {
           );
         })}
         <Grade />
-        {spec.captions && <CaptionLayer captions={spec.captions} />}
+        <NarratorOverlay narrator={spec.narrator} />
+        {spec.captions && <CaptionLayer captions={spec.captions} narrator={spec.narrator} />}
         <Grain />
         <Boundary spec={spec} />
       </AbsoluteFill>

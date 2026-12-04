@@ -2,8 +2,9 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type TransferOptions } from '../storage.ts';
+import { assertValidKey, rangeRefusal, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type StoredRange, type TransferOptions } from '../storage.ts';
 import { ProviderError, type ProviderInfo } from '../types.ts';
 
 /**
@@ -309,6 +310,88 @@ export class S3StorageProvider implements StorageProvider {
     const res = await this.send('GET', key);
     if (!res.ok) await this.fail(res, `GET ${key}`);
     return new Uint8Array(await this.read(res, `GET ${key}`, (r) => r.arrayBuffer()));
+  }
+
+  /**
+   * One GET with a signed Range header, its body handed on as it arrives (never held whole). The store must answer
+   * 206 with the range asked (its Content-Range is checked); a store that ignores the header (200) is refused rather
+   * than streamed whole. Waiting on the store longer than the timeout cuts the read off; a reader that is slow to take
+   * the bytes does not count as waiting. Destroying the body aborts the request.
+   */
+  async getRange(key: string, start: number, end: number, opts: TransferOptions = {}): Promise<StoredRange> {
+    assertValidKey(key);
+    const what = `GET ${key} bytes ${start}-${end}`;
+    const refused = rangeRefusal('s3', key, start, end);
+    if (refused) throw refused;
+    if (opts.signal?.aborted) throw cancelled(what, opts.signal.reason);
+    const idle = idleTimeout(this.timeoutMs);
+    const stop = new AbortController();
+    const signal = AbortSignal.any([stop.signal, idle.signal, ...(opts.signal ? [opts.signal] : [])]);
+    let handedOn = false;
+    try {
+      const res = await this.send('GET', key, { headers: { range: `bytes=${start}-${end}` }, signal, ...(opts.signal ? { cancel: opts.signal } : {}) });
+      if (res.status !== 206) {
+        // An empty object has no byte to send: a store may answer its range with 200 and nothing.
+        if (res.status === 200 && res.headers.get('content-length') === '0') {
+          await res.body?.cancel();
+          throw rangeRefusal('s3', key, start, end, 0)!;
+        }
+        if (!res.ok) await this.fail(res, what);
+        await res.body?.cancel();
+        throw new ProviderError('s3', `${what}: HTTP ${res.status}, not 206: the store ignored the range`, false, { status: res.status });
+      }
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('content-range') ?? '');
+      const sent = range ? { start: Number(range[1]), end: Number(range[2]), size: Number(range[3]) } : null;
+      if (!sent || sent.start !== start || sent.end !== Math.min(end, sent.size - 1)) {
+        await res.body?.cancel();
+        throw new ProviderError('s3', `${what}: HTTP 206 with Content-Range "${res.headers.get('content-range') ?? ''}", not the range asked`, true, { status: 206 });
+      }
+      const length = sent.end - sent.start + 1;
+      const source: AsyncIterable<Uint8Array> = res.body ?? (async function* () {})();
+      async function* bytes() {
+        let read = 0;
+        try {
+          idle.touch();
+          for await (const chunk of source) {
+            idle.stop();
+            read += chunk.byteLength;
+            if (read > length) throw new Error(`the body ran past the ${length} bytes of the range`);
+            yield chunk;
+            idle.touch();
+          }
+          if (read !== length) throw new Error(`the body ended after ${read} of ${length} bytes`);
+        } catch (err) {
+          if (opts.signal?.aborted) throw cancelled(what, err);
+          throw new ProviderError('s3', `${what}: HTTP 206, then reading the response failed: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err, status: 206 });
+        } finally {
+          idle.stop();
+        }
+      }
+      const chunks = bytes();
+      const body = new Readable({
+        read() {
+          chunks.next().then(
+            (next) => this.push(next.done ? null : next.value),
+            (err: Error) => this.destroy(err),
+          );
+        },
+        // A reader that stops early (a player seeking elsewhere) ends the request at once, even mid-wait.
+        destroy(err, callback) {
+          stop.abort();
+          chunks.return(undefined).then(
+            () => callback(err),
+            () => callback(err),
+          );
+        },
+      });
+      handedOn = true;
+      return { body, start: sent.start, end: sent.end, size: sent.size, contentType: res.headers.get('content-type') ?? 'application/octet-stream' };
+    } finally {
+      if (!handedOn) {
+        idle.stop();
+        stop.abort();
+      }
+    }
   }
 
   async head(key: string): Promise<StoredObject | null> {

@@ -101,6 +101,19 @@ describe('the S3 storage provider (fake endpoint, no network)', () => {
     await expect(s3.get(key)).rejects.toMatchObject({ status: 404, retryable: false });
   });
 
+  it('a ranged read sends a signed Range header, and refuses a store that ignores it (200) rather than stream the whole object', async () => {
+    const key = 'projects/p1/en/render/r1.mp4';
+    await s3.put(key, new Uint8Array([1, 2, 3, 4, 5]), { contentType: 'video/mp4' });
+    // This endpoint answers every GET whole, as a store that does not do ranges would.
+    await expect(s3.getRange(key, 1, 2)).rejects.toMatchObject({ name: 'ProviderError', status: 200, retryable: false, message: expect.stringContaining('the store ignored the range') });
+    expect(calls.at(-1)).toMatchObject({ method: 'GET', url: `https://media-abc123.t3.storageapi.dev/${key}` });
+    expect(calls.at(-1)!.auth).toMatch(/SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/);
+    // A range that is no range is refused before any request.
+    const before = calls.length;
+    await expect(s3.getRange(key, 3, 2)).rejects.toMatchObject({ status: 416, retryable: false });
+    expect(calls.length).toBe(before);
+  });
+
   it('turns a body that breaks off after the headers into a retryable ProviderError, not a raw DOMException', async () => {
     const broken = () =>
       new Response(
@@ -241,6 +254,62 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
     const before = fake.puts.length;
     await expect(s3.putFile('episodes/c1/none.mp4', join(dir, 'nope.mp4'), { contentType: 'video/mp4' })).rejects.toMatchObject({ code: 'ENOENT' });
     expect(fake.puts.length).toBe(before);
+  });
+
+  it('getRange asks the store for exactly the range (Range: bytes=start-end) and streams it back', async () => {
+    const r = await s3.getRange('episodes/c1/master.mp4', 1_000_000, 2_000_000);
+    expect([r.start, r.end, r.size, r.contentType]).toEqual([1_000_000, 2_000_000, bytes.length, 'video/mp4']);
+    let received = 0;
+    let chunks = 0;
+    const h = createHash('sha256');
+    for await (const chunk of r.body) {
+      received += (chunk as Buffer).length;
+      chunks++;
+      h.update(chunk as Buffer);
+    }
+    expect([received, h.digest('hex')]).toEqual([1_000_001, sha256(bytes.subarray(1_000_000, 2_000_001))]);
+    // Streamed: it arrived in pieces, not as one buffer.
+    expect(chunks).toBeGreaterThan(1);
+    expect(fake.ranges.at(-1)).toEqual({ key: 'episodes/c1/master.mp4', range: 'bytes=1000000-2000000' });
+  });
+
+  it('a ranged read that breaks off fails retryable; one that goes quiet is cut off after the idle timeout', async () => {
+    await s3.putFile('episodes/c1/range-cut.mp4', file, { contentType: 'video/mp4' });
+    fake.cutOff.add('episodes/c1/range-cut.mp4');
+    const cut = await s3.getRange('episodes/c1/range-cut.mp4', 0, 999_999);
+    await expect(cut.body.toArray()).rejects.toMatchObject({ name: 'ProviderError', status: 206, retryable: true, message: expect.stringContaining('GET episodes/c1/range-cut.mp4 bytes 0-999999: HTTP 206, then reading the response failed') });
+
+    await s3.putFile('episodes/c1/range-stall.mp4', file, { contentType: 'video/mp4' });
+    fake.stall.add('episodes/c1/range-stall.mp4');
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const started = Date.now();
+    const stalled = await quick.getRange('episodes/c1/range-stall.mp4', 0, 999_999);
+    await expect(stalled.body.toArray()).rejects.toMatchObject({ name: 'ProviderError', retryable: true, message: expect.stringContaining('no data moved for 300 ms') });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('a reader that waits does not count against the idle timeout: only the store going quiet does', async () => {
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const r = await quick.getRange('episodes/c1/master.mp4', 0, bytes.length - 1);
+    let received = 0;
+    for await (const chunk of r.body) {
+      // The first chunk read, then a pause longer than the timeout, as a paused player's would be.
+      if (received === 0) await new Promise((resolve) => setTimeout(resolve, 600));
+      received += (chunk as Buffer).length;
+    }
+    expect(received).toBe(bytes.length);
+  });
+
+  it('destroying a ranged read midway aborts the request at once, even while the store is quiet', async () => {
+    await s3.putFile('episodes/c1/range-abandon.mp4', file, { contentType: 'video/mp4' });
+    fake.stall.add('episodes/c1/range-abandon.mp4');
+    const r = await s3.getRange('episodes/c1/range-abandon.mp4', 0, bytes.length - 1);
+    r.body.resume();
+    setTimeout(() => r.body.destroy(), 200);
+    const started = Date.now();
+    await new Promise((resolve) => r.body.once('close', resolve));
+    // Well before the idle timeout (2 s) would have cut it off.
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 
   it('an empty file round-trips', async () => {

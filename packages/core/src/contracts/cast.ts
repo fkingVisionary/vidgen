@@ -113,6 +113,11 @@ export const CastQaRecord = z.object({
   attempts: z.array(CastQaAttempt).max(6),
   /** The contact-sheet review's notes it was regenerated with, if any. */
   reviewNotes: z.array(z.string()).max(8).default([]),
+  /**
+   * Drawing defects the look judge saw in this picture on screen, in a later render (two pupils in one eye): the next
+   * render that uses the item draws it again once, told them, and the mark goes with that redraw. Absent: none.
+   */
+  lookDefects: z.array(z.string()).max(8).optional(),
   checkedAt: z.iso.datetime(),
 });
 export type CastQaRecord = z.infer<typeof CastQaRecord>;

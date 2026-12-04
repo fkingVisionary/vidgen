@@ -26,6 +26,7 @@ import {
 import { formatDate, formatLength } from '../format.ts';
 import { pickable } from '../lifecycle-plan.ts';
 import { ANCHORS } from '../next-step.ts';
+import { VideoPlayer } from './player.tsx';
 import { ReviewNoteItem, useChannelChange } from './review-notes.tsx';
 import { input, pill, primary, secondary } from './ui.ts';
 
@@ -424,12 +425,8 @@ export function RenderDetail({ render: r, channel }: { render: AnimationRenderVi
           The render failed: {plainReason(r.error)}. Render it again with the form above (images and choreography already paid for are reused).
         </p>
       )}
-      {r.videoUrl && (
-        // The MP4 from the same-origin media route, which answers byte ranges (seeking without downloading it all).
-        <video controls playsInline preload="metadata" src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video>
-          Your browser cannot play this video.
-        </video>
-      )}
+      {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}
+      {r.videoUrl && <VideoPlayer src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video />}
       {r.report ? <Report report={r.report} /> : r.status === 'SUCCEEDED' && <p className="text-sm text-stone-500">This render has no report.</p>}
       {r.status === 'SUCCEEDED' && <RenderJudge render={r} />}
       <RenderNotes render={r} channel={channel} />

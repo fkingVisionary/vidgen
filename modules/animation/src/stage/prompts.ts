@@ -12,7 +12,7 @@ import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, prese
  * whenever a prompt or the output schema changes: saved progress from
  * another version is not reused.
  */
-export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.5-2026-12-07';
+export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.6-2026-12-08';
 
 /**
  * How the stage translates film language, taught by examples: the cut-out
@@ -26,7 +26,7 @@ function translation(v: VisualPolicy): string {
   const way = `TRANSLATE each shot into characters acting it out in a set, the way ${withArticle(v.medium)} would.`;
   if (guideInEveryScene(v)) return `${way} A page of an old text → the guide holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the guide stands in it and looks around; a legend → the guide tells it with a doubtful shrug.`;
   if (cartoonWithoutGuide(v))
-    return `TRANSLATE each shot into characters acting it out in a set, the way a comedic cut-out cartoon would. A crowd that cannot stop dancing → three dancers mid-step, arms flung up, dazed faces, hopping on the beat; a musician → drawn sawing at his fiddle, one foot tapping; a sale going wrong → the auctioneer raises his hammer, then the same man in tears; a page of an old text → a character of the shot holds up a small paper and squints at it, a pop names it; hands passing an object → two characters, one hands it to the other; a thought or a wish → a thought bubble holding the thing; someone asleep or waiting → "z z z" pops; a price or a comparison → the two things side by side (a balance scale between them when the cast has one), a big "!!" on the heavy one; a lone object → it rests on a table or the floor of the set at its real size, or alone on an INSERT CARD with a pop naming it; an empty street at night → the street itself, the camera moving across it, "?" pops; a legend → its figures act it out under a "${LEGEND_POP}" pop.`;
+    return `TRANSLATE each shot into characters acting it out in a set, the way a comedic cut-out cartoon would. A crowd that cannot stop dancing → three dancers mid-step, arms flung up, dazed faces, hopping on the beat; a musician → drawn sawing at his fiddle, one foot tapping; a sale going wrong → the auctioneer raises his hammer, then the same man in tears; a page of an old text → a character of the shot holds up a small paper and squints at it, a pop names it; hands passing an object → two characters, one hands it to the other; a thought or a wish → a thought bubble holding the thing, over the head of the person who thinks it (code draws its tail to them; never a bubble in a scene with nobody: there a pop alone); someone asleep or waiting → "z z z" pops; a price or a comparison → the two things side by side (a balance scale between them when the cast has one), a big "!!" on the heavy one; a lone object → it rests on a table or the floor of the set at its real size, or alone on an INSERT CARD with a pop naming it; an empty street at night → the street itself, the camera moving across it, "?" pops; a legend → its figures act it out under a "${LEGEND_POP}" pop.`;
   return `${way} A page of an old text → a character of the shot holds up a small paper and reads it; hands passing an object → two characters, one hands it to the other; an empty street at night → the street itself, the camera moving slowly across it; a legend → its figures act it out while the narration carries the doubt.`;
 }
 

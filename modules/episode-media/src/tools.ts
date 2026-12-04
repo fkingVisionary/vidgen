@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { BlockMeter, MOUTH_RULE, SAMPLE_RATE, type LoudnessEnvelope } from '@docengine/render';
+import { MOUTH_RULE } from '@docengine/render';
 
 /**
  * Small helpers the episode stages share: running ffmpeg (argument arrays,
@@ -70,32 +70,8 @@ export const frameAt = (ms: number, fps: number = MOUTH_RULE.fps) => Math.round(
 /** A frame's start time (ms, unrounded). */
 export const frameMs = (frame: number, fps: number = MOUTH_RULE.fps) => (frame * 1000) / fps;
 
-/**
- * A narration file metered into K-weighted block energies, one block per
- * video frame (MOUTH_RULE.blockSamples at 48 kHz): the envelope the
- * presenter's mouth reads, on the file's own clock.
- */
-export const meterFrames = (file: string, signal?: AbortSignal): Promise<LoudnessEnvelope> =>
-  new Promise((res, rej) => {
-    const args = ['-hide_banner', '-nostats', '-v', 'error', '-i', file, '-f', 'f32le', '-acodec', 'pcm_f32le', '-ar', String(SAMPLE_RATE), '-ac', '2', '-'];
-    const child = spawn(ffmpegBin(), args, { stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) });
-    const meter = new BlockMeter(MOUTH_RULE.blockSamples);
-    let rest = Buffer.alloc(0);
-    let stderr = '';
-    child.stdout.on('data', (d: Buffer) => {
-      const buf = rest.length ? Buffer.concat([rest, d]) : d;
-      const whole = buf.length - (buf.length % 8);
-      const aligned = Buffer.from(buf.subarray(0, whole));
-      meter.push(new Float32Array(aligned.buffer, aligned.byteOffset, whole / 4));
-      rest = Buffer.from(buf.subarray(whole));
-    });
-    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', rej);
-    child.on('close', (code) => {
-      if (code === 0) res({ energies: meter.energies(), blockMs: 1000 / MOUTH_RULE.fps });
-      else rej(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
-    });
-  });
+/** A narration metered one block per video frame (the presenter's mouth): it lives in the render package, which meters a story's narrator too. */
+export { meterFrames } from '@docengine/render';
 
 /** Bytes written to a file atomically (a partial file never passes for a whole one). */
 export async function writeAtomic(path: string, bytes: Uint8Array): Promise<void> {

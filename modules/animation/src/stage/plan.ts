@@ -430,8 +430,8 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   }
   if (!insert && !known('sets', set.key)) needs.unshift(set);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
-  // Dramatic light is drawn into the set: no tint over the stage.
-  const tint = dramaticLight(v) ? null : shotTint(shot);
+  // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
+  const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
   const params: RenderStageParams = {
     set: insert ? { colour: INSERT_CARD.colour, pattern: 'sunburst' } : { background: spritePath.set(set.key), colour: DEFAULT_SET_COLOUR, ...(tint ? { tint } : {}) },
     actors,
@@ -440,7 +440,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
     shapes: [],
     camera: { keys: camera },
     effects: [],
-    ...(label ? { label } : {}),
+    ...(label ? { label, ...(cartoonWithoutGuide(v) ? { labelStyle: 'tag' as const } : {}) } : {}),
   };
   return { params, needs };
 }
@@ -851,6 +851,14 @@ export function stageFromChoreography(
     placed.map((p) => p.actor),
     notes,
   );
+  // A thought bubble needs a thinker (the cut-out cartoon without a guide): in a scene with nobody it is not drawn, and
+  // what it held stays as it is (the second live look test hung a "?" bubble in an empty chapel: "no speaker"). With
+  // people on stage its tail trails to the head of the one nearest to it.
+  if (cartoonWithoutGuide(v)) {
+    const thought = thoughtBubbles(shapes, actors, notes);
+    shapes.length = 0;
+    shapes.push(...thought);
+  }
   // Pops never print over each other ("A TAVERN" over "CREDIT: 1637 SATIRE"): a later one is moved below, else dropped.
   const separated = separatePops(pops, sceneMs, notes);
   pops.length = 0;
@@ -874,8 +882,8 @@ export function stageFromChoreography(
   }
   if (!actors.length && cameraKeys.length < 2) cameraKeys = insert ? cameraPush(sceneMs) : panAcross(sceneMs);
   const label = sceneLabel(shot, document && !shot.sourcedImage);
-  // Dramatic light is drawn into the set: no tint over the stage.
-  const tint = dramaticLight(v) ? null : shotTint(shot);
+  // Dramatic light is drawn into the set: no tint over the stage. The cartoon without a guide grades the scene (a tint seen at a glance).
+  const tint = dramaticLight(v) ? null : shotTint(shot, cartoonWithoutGuide(v));
   const params = {
     set: insert ? { colour: hex(scene.colour, INSERT_CARD.colour), pattern: 'sunburst' as const } : { ...(background ? { background } : {}), colour: hex(scene.colour, DEFAULT_SET_COLOUR), ...(tint ? { tint } : {}) },
     actors,
@@ -884,7 +892,7 @@ export function stageFromChoreography(
     shapes,
     camera: { keys: cameraKeys },
     effects: [],
-    ...(label ? { label } : {}),
+    ...(label ? { label, ...(cartoonWithoutGuide(v) ? { labelStyle: 'tag' as const } : {}) } : {}),
   };
   const parsed = RenderStageParams.safeParse(params);
   if (!parsed.success) return { ok: false, reasons: parsed.error.issues.slice(0, 4).map((i) => `${i.path.join('.')}: ${i.message}`), notes };
@@ -894,6 +902,22 @@ export function stageFromChoreography(
   const meaningful = parsed.data.actors.filter((x) => x.id !== 'guide').length + parsed.data.props.length + parsed.data.shapes.length;
   if (!meaningful && !absence && !background) return { ok: false, reasons: ['nothing of the choreography could be staged'], notes };
   return { ok: true, params: parsed.data, needs: [...needs.values()], notes };
+}
+
+/**
+ * The scene's thought bubbles once its actors are known: none without a thinker (each is dropped and noted; the pop
+ * or prop it held is not touched), else each with its tail trailing to just over the head of the actor nearest to it.
+ */
+export function thoughtBubbles(shapes: readonly StageShape[], actors: readonly StageActor[], notes: string[]): StageShape[] {
+  return shapes.flatMap((sh) => {
+    if (sh.kind !== 'bubble') return [sh];
+    if (!actors.length) {
+      notes.push(`shape "${sh.id}" dropped: a thought bubble with nobody on stage to think it (what it held stays)`);
+      return [];
+    }
+    const thinker = [...actors].sort((a, b) => Math.abs(a.x - sh.x) - Math.abs(b.x - sh.x))[0]!;
+    return [{ ...sh, tail: { x: thinker.x, y: round3(Math.max(0, thinker.y - thinker.height * 1.02)) } }];
+  });
 }
 
 /** Where pops and actors may stand: a punch-in (zoom up to 1.25) crops about a tenth off each edge, captions take the bottom. */

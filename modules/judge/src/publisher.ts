@@ -227,7 +227,7 @@ export class Publisher {
   }
 
   private yt(): YouTubeClient {
-    if (!this.deps.youtube) throw new ConflictError('Publishing is not set up on this server: set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET (a Google Cloud OAuth client with the YouTube Data API enabled)');
+    if (!this.deps.youtube) throw new ConflictError('Publishing is not set up on this server: set YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET, or YT_CLIENT_ID and YT_CLIENT_SECRET (a Google Cloud OAuth client with the YouTube Data API enabled)');
     return this.deps.youtube;
   }
 
