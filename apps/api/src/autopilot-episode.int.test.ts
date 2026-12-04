@@ -750,6 +750,52 @@ describe("a story's render: one at a time in its episode, and a story segment at
     expect((await actions(waiting)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
   });
 
+  it('never waits for the render turn: while another story of the episode is asking for its render, the story holds at once and its Director is told', async () => {
+    const requested: string[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 1 }),
+      render: async (projectId: string) => {
+        requested.push(projectId);
+        const p = await project(projectId);
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: p.phaseSeq } });
+      },
+    } as unknown as AppContainer['animation'];
+    const s = start({}, { animation });
+    const ep = await episode({ episodeStatus: 'PRODUCING', stories: 2 });
+    const story = ep.stories[0]!;
+    await storyboarded(story);
+
+    // Another process holds the episode's render turn (it is between its look and its request).
+    let letGo!: () => void;
+    const asking = new Promise<void>((resolve) => (letGo = resolve));
+    let taken!: () => void;
+    const held = new Promise<void>((resolve) => (taken = resolve));
+    const other = db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`episode-render:${ep.episodeId}`}, 0))`;
+        taken();
+        await asking;
+      },
+      { timeout: 30_000 },
+    );
+    await held;
+    const before = Date.now();
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(story.projectId, 'nudge');
+    // Held at once (the lock used to be waited for, for as long as the other's transaction ran), with nothing recorded.
+    expect(Date.now() - before).toBeLessThan(5000);
+    expect(requested).toEqual([]);
+    expect(await actions(story.projectId)).toEqual([]);
+    expect(s.nudges.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(s.nudges)).toEqual(new Set([ep.episodeId]));
+
+    // The other let the turn go without a render (it was refused, say): the next look takes it.
+    letGo();
+    await other;
+    await s.autopilot.advance(story.projectId, 'nudge');
+    expect(requested).toEqual([story.projectId]);
+    expect((await actions(story.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
+  });
+
   it("a render the Judge sends back waits its turn too: it is judged once, and rendered again only when no other story of its episode renders", async () => {
     const requested: { projectId: string; fixes: unknown }[] = [];
     const animation = {

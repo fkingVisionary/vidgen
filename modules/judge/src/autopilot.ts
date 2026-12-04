@@ -1138,12 +1138,20 @@ export class Autopilot {
         await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
         return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
       });
-    if (!episodeId) return request();
-    // The episode's render turn: looked at again and requested under one lock, held only for the request itself.
-    return db.$transaction(
+    return episodeId ? this.inRenderTurn(ctx, episodeId, request) : request();
+  }
+
+  /**
+   * The episode's render turn: looked at again and requested under one lock, held only for the request itself. The
+   * lock is tried, never waited for: a story that finds it taken (another story of the episode is asking for its render
+   * at this moment) holds its render like one that finds a render running, so no connection is kept while it waits.
+   */
+  private inRenderTurn(ctx: Ctx, episodeId: string, request: () => Promise<false>): Promise<false> {
+    return this.deps.db.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`episode-render:${episodeId}`}, 0))`;
-        if (await this.renderingStory(episodeId, project.id)) return this.holdRender(ctx);
+        const [turn] = await tx.$queryRaw<{ free: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`episode-render:${episodeId}`}, 0)) AS free`;
+        if (!turn?.free) return this.holdRender(ctx, true);
+        if (await this.renderingStory(episodeId, ctx.project.id)) return this.holdRender(ctx);
         return request();
       },
       { maxWait: 20_000, timeout: 60_000 },
@@ -1159,8 +1167,10 @@ export class Autopilot {
     return job?.projectId ?? null;
   }
 
-  private holdRender(ctx: Ctx): false {
-    this.logger.debug({ projectId: ctx.project.id, episodeId: ctx.project.episodeId }, "another story of the episode is rendering: this story's render waits its turn");
+  private holdRender(ctx: Ctx, asking = false): false {
+    this.logger.debug({ projectId: ctx.project.id, episodeId: ctx.project.episodeId, asking }, `another story of the episode is ${asking ? 'asking for its render' : 'rendering'}: this story's render waits its turn`);
+    // The other story may not get its render after all (its budget, say): the Director is told, and looks at its stories again.
+    if (asking) this.nudge(ctx, 'the render turn was taken');
     return false;
   }
 
@@ -1326,16 +1336,8 @@ export class Autopilot {
       await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
       return false;
     };
-    if (!episodeId) return again();
-    // The episode's render turn (startRender): looked at again and requested under one lock.
-    return db.$transaction(
-      async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`episode-render:${episodeId}`}, 0))`;
-        if (await this.renderingStory(episodeId, project.id)) return this.holdRender(ctx);
-        return again();
-      },
-      { maxWait: 20_000, timeout: 60_000 },
-    );
+    // The episode's render turn, as a first render takes it (startRender).
+    return episodeId ? this.inRenderTurn(ctx, episodeId, again) : again();
   }
 
   /** VOICE_REVIEW: every current take that passes voice QA approved as the Judge (false: nothing to approve, it was escalated). */
