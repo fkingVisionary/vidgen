@@ -105,7 +105,12 @@ import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg,
  * renders nothing spends nothing), and before anything is rendered with it
  * its owed QA is made (CastLibrary.resumeSet). A picture that fails is painted
  * again only while the set's row counts fewer than three attempts, across
- * every run; after the last the set is REJECTED and the job fails.
+ * every run; after the last the set is REJECTED and the job fails. Only a
+ * failed last attempt rejects a set: when a ceiling refuses the next picture,
+ * the set stays a DRAFT with its attempts, the job fails for good, and a later
+ * run with room paints the next. A picture is counted on the set's row as
+ * soon as it is painted, so a run that fails before storing it does not paint
+ * that attempt again.
  */
 
 /** What one frame render (a job, every attempt of it) may spend on presenter sets, in USD: three sets at their first attempt cost a small part of it. */
@@ -627,11 +632,14 @@ class FrameRenderRun {
       if (err instanceof Error && err.name === 'CastBudgetError') throw new NonRetryableError(`The presenter set ${key} was not painted: ${this.refusal ?? err.message}`);
       throw err instanceof Error && (SET_REFUSALS.has(err.name) || !isRetryable(err)) ? new NonRetryableError(`The presenter set ${key} could not be had: ${err.message}`) : err;
     }
-    if (item.status === 'REJECTED') {
-      const reasons = [...new Set(CastQaRecord.safeParse(item.qa).data?.attempts.flatMap((a) => a.reasons) ?? [])].slice(0, 3);
-      throw new NonRetryableError(`The presenter set ${key} failed its asset QA${reasons.length ? `: ${reasons.join('; ')}` : ''}${this.refusal ? ` (no further attempt: ${this.refusal})` : ''}`);
-    }
+    const attempts = CastQaRecord.safeParse(item.qa).data?.attempts ?? [];
+    const reasons = [...new Set(attempts.flatMap((a) => a.reasons))].slice(0, 3);
+    if (item.status === 'REJECTED') throw new NonRetryableError(`The presenter set ${key} failed its asset QA${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
     if (item.status !== 'APPROVED') {
+      // A DRAFT whose last picture failed its QA is never shown: its next attempt did not fit, and a later run with room paints it.
+      if (attempts.length && !attempts.at(-1)!.passed) {
+        throw new NonRetryableError(`The presenter set ${key} failed its asset QA${reasons.length ? ` (${reasons.join('; ')})` : ''}, and attempt ${attempts.length + 1} was not painted${this.refusal ? `: ${this.refusal}` : ''}`);
+      }
       if (this.refusal) throw new NonRetryableError(`The presenter set ${key}'s asset QA is owed and was not made: ${this.refusal}`);
       const why = 'its asset QA was asked for and did not answer';
       this.unchecked.set(name, why);

@@ -163,4 +163,79 @@ describe('EPISODE_FRAME_RENDER: what a presenter set may cost (scripted provider
     expect([image.painted(), qa.calls.length, await paidCalls(f)]).toEqual([3, 4, calls]);
     expect(f.renderer.specs).toHaveLength(0);
   });
+
+  it('leaves a set whose next attempt did not fit the ceiling a DRAFT with its attempts, never REJECTED: a later run with room paints the next', { timeout: 120_000 }, async () => {
+    const { f, image, qa } = await setup(['fail']);
+
+    // No set yet. The ceiling has room for one picture and its QA ($0.0287), and none for a second after them ($0.009 booked).
+    const stopped = await renderFrame(db, f, {}, { ...QA_MODEL, maxSetCostUsd: 0.035 }, { maxAttempts: 2 });
+    expect(stopped.status).toBe('FAILED');
+    expect(stopped.attempts).toBe(1);
+    expect(stopped.error).toContain(`The presenter set ${STUDIO} failed its asset QA (has text in it; a sign with letters on the wall (test)), and attempt 2 was not painted: a picture and its asset QA are estimated at $0.0287, and this frame render has spent $0.0090 of the $0.0350 it may spend on presenter sets`);
+    expect([image.painted(), qa.calls.length]).toEqual([1, 1]);
+    // One attempt of three was made: the budget rejects nothing.
+    const draft = await studio(f);
+    expect(draft).toMatchObject({ status: 'DRAFT' });
+    expect(CastQaRecord.parse(draft!.qa).status).toBe('UNCHECKED');
+    expect(attemptsOf(draft!.qa)).toEqual([false]);
+    expect(f.renderer.specs).toHaveLength(0);
+
+    // The next run, at the default ceiling: the first verdict is not paid for again, the second attempt is painted and passes.
+    qa.answers = ['pass'];
+    const made = await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 2 });
+    expect(made.status, made.error ?? '').toBe('SUCCEEDED');
+    expect(made.result).toMatchObject({ rendered: CONNECTIVE, uncheckedSets: [] });
+    expect([image.painted(), qa.calls.length]).toEqual([2, 2]);
+    const approved = await studio(f);
+    expect(approved).toMatchObject({ status: 'APPROVED' });
+    expect(approved!.imageAssetId).not.toBe(draft!.imageAssetId);
+    expect(attemptsOf(approved!.qa)).toEqual([false, true]);
+  });
+
+  it('counts a picture on the set\'s row as soon as it is painted: a run that fails before storing it does not paint that attempt again', { timeout: 120_000 }, async () => {
+    const { f, image, qa } = await setup(['fail']);
+    // The studio is a DRAFT with one failed attempt (the ceiling stopped the second).
+    await renderFrame(db, f, {}, { ...QA_MODEL, maxSetCostUsd: 0.035 }, { maxAttempts: 1 });
+    const draft = await studio(f);
+    expect(attemptsOf(draft!.qa)).toEqual([false]);
+    expect(image.painted()).toBe(1);
+
+    // The second attempt is painted and passes its QA, and the library's storage fails before it is stored.
+    qa.answers = ['pass'];
+    const storage = f.providers.storage;
+    let down = true;
+    f.providers = {
+      ...f.providers,
+      storage: new Proxy(storage, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key, target);
+          if (key === 'put') {
+            return async (...args: Parameters<typeof storage.put>) => {
+              if (down && (args[2]?.metadata as { library?: string } | undefined)?.library) throw new Error('the library storage is down (test)');
+              return storage.put(...args);
+            };
+          }
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        },
+      }),
+    };
+    const lost = await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 1 });
+    expect(lost.status).toBe('FAILED');
+    expect(lost.error).toContain('the library storage is down (test)');
+    expect([image.painted(), qa.calls.length]).toEqual([2, 2]);
+    // The lost picture is counted; the row still shows the picture before it.
+    const counted = await studio(f);
+    expect(counted).toMatchObject({ status: 'DRAFT', imageAssetId: draft!.imageAssetId });
+    expect(attemptsOf(counted!.qa)).toEqual([false, false]);
+
+    // The next run paints the third attempt, the last: not the second again.
+    down = false;
+    qa.answers = ['fail'];
+    const rejected = await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 1 });
+    expect(rejected.status).toBe('FAILED');
+    expect(rejected.error).toContain(`The presenter set ${STUDIO} failed its asset QA`);
+    expect([image.painted(), qa.calls.length]).toEqual([3, 3]);
+    expect(await studio(f)).toMatchObject({ status: 'REJECTED' });
+    expect(attemptsOf((await studio(f))!.qa)).toEqual([false, false, false]);
+  });
 });

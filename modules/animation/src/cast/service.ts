@@ -326,7 +326,11 @@ export class CastLibrary {
 
   /** A set (background): painted at 1920×1088 from the set anchor with no characters, people or text, cropped to 1920×1080. */
   async ensureSet(input: CastSetSpec, opts: EnsureOptions = {}): Promise<Ensured<CastSet>> {
-    const spec = CastSetSpec.parse(input);
+    return this.ensureSetAs(CastSetSpec.parse(input), opts, false);
+  }
+
+  /** ensureSet; `resumable` (resumeSet only): a retry the budget refuses after a failed attempt leaves the set a DRAFT, its attempts kept. */
+  private async ensureSetAs(spec: CastSetSpec, opts: EnsureOptions, resumable: boolean): Promise<Ensured<CastSet>> {
     const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where });
@@ -335,7 +339,7 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const p = withNotes(setPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide), ...(resumable ? { draftOnBudget: true } : {}) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);
@@ -380,14 +384,23 @@ export class CastLibrary {
    * the count is kept on the row, so it holds across runs, and the set is REJECTED after the last. A DRAFT whose
    * check still cannot be made (over the ceiling, a refused or failed call) is returned as it is, unpainted.
    *
-   * Any other set (none yet, APPROVED, REJECTED, retired, a draft made before the QA existed) is ensured as usual.
+   * Only a failed last attempt rejects a set here, never the budget: when the budget refuses the next picture after
+   * one that failed, the set is left a DRAFT with its attempts (QA status UNCHECKED), and a later run with room
+   * paints the next. A caller must not show a DRAFT whose last attempt failed.
+   *
+   * A picture is counted on the row as soon as it is painted, before it is judged or stored, so a run that fails
+   * between the two does not paint that attempt again. (A set with no row yet has nowhere to count its first
+   * picture until it is saved: the row needs its picture.)
+   *
+   * Any other set (none yet, APPROVED, REJECTED, retired, a draft made before the QA existed) is ensured as usual,
+   * with the same rule for a refusing budget.
    */
   async resumeSet(input: CastSetSpec): Promise<Ensured<CastSet>> {
     const spec = CastSetSpec.parse(input);
     const { db, providers } = this.deps;
     const existing = await db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } }, include: { originalAsset: { select: { storageKey: true } } } });
     const record = existing?.status === 'DRAFT' ? CastQaRecord.safeParse(existing.qa) : null;
-    if (!existing || !record?.success || !record.data.attempts.length) return this.ensureSet(spec);
+    if (!existing || !record?.success || !record.data.attempts.length) return this.ensureSetAs(spec, {}, true);
     const guide = await this.guide();
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
@@ -408,8 +421,13 @@ export class CastLibrary {
     if (attempts.length > CAST_QA_MAX_REGENERATIONS) return mark('REJECTED');
     // The verdict is kept before anything is painted, so a run that stops here does not pay for the same check again.
     await mark('DRAFT');
+    // A picture just painted is counted on the row before anything else can fail (the row still shows the one before it).
+    const counted = async (all: readonly CastQaAttempt[]) => {
+      const qa: CastQaRecord = { ...record.data, status: 'UNCHECKED', attempts: [...all], checkedAt: new Date().toISOString() };
+      await db.castSet.update({ where: { id: existing.id }, data: { qa: json(qa), status: 'DRAFT' } });
+    };
     const p = setPrompt(promptStyleOf(guide, !!anchor), spec.description);
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts });
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts, draftOnBudget: true, onPainted: counted });
     return this.saveSet(spec, guide, p, done, existing);
   }
 
@@ -461,10 +479,15 @@ export class CastLibrary {
     model?: string | null;
     /** The attempts an earlier run already made (resumeSet): this one goes on from their count, never from the start. */
     earlier?: readonly CastQaAttempt[];
+    /** resumeSet only: a retry the budget refuses after a failed attempt ends as a DRAFT with its attempts kept, not as REJECTED (a later run goes on from their count). */
+    draftOnBudget?: boolean;
+    /** resumeSet only: called when a picture has been painted, with every attempt so far and that picture's (counted as failed until it is judged). */
+    onPainted?: (attempts: readonly CastQaAttempt[]) => Promise<void>;
   }): Promise<Passed> {
     const attempts: CastQaAttempt[] = [...(a.earlier ?? [])];
     let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
     let unchecked = false;
+    let refused = false;
     const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
     for (let n = attempts.length; n <= CAST_QA_MAX_REGENERATIONS; n++) {
       const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
@@ -474,6 +497,7 @@ export class CastLibrary {
       if (price.usd === null && !image.info.mock) throw new CastUnpricedError(a.item, a.model ?? image.defaults.model, price.source);
       const usd = price.usd;
       if (this.deps.budget && !(await this.deps.budget('image', usd))) {
+        refused = true;
         if (last) break; // keep what was painted: judged below as it stands
         throw new CastBudgetError(a.item);
       }
@@ -481,6 +505,7 @@ export class CastLibrary {
       const before = attempts.at(-1);
       const prompt = before && before.reasons.length ? retryPrompt(a.prompt, before.reasons) : a.prompt;
       const painted = await this.paint(prompt, seed, a.size, a.references, { item: a.item, attempt: n }, a.model ?? null);
+      await a.onPainted?.([...attempts, { seed, passed: false, vision: null, keyout: null, reasons: [] }]);
       let key: KeyoutResult | null = null;
       let keyout: CastQaKeyout | null = null;
       if (a.kind !== 'set') {
@@ -508,7 +533,8 @@ export class CastLibrary {
       if (passed) break;
     }
     const final = attempts.at(-1)!;
-    const status: Passed['status'] = final.passed ? (unchecked && !this.deps.providers.ai.info.mock ? 'DRAFT' : 'APPROVED') : 'REJECTED';
+    // A failed last attempt rejects the item, unless the budget alone stopped the retries of a resumable set.
+    const status: Passed['status'] = final.passed ? (unchecked && !this.deps.providers.ai.info.mock ? 'DRAFT' : 'APPROVED') : refused && a.draftOnBudget ? 'DRAFT' : 'REJECTED';
     const qa: CastQaRecord = {
       status: status === 'APPROVED' ? 'APPROVED' : status === 'REJECTED' ? 'REJECTED' : 'UNCHECKED',
       anchors: anchorIds,
