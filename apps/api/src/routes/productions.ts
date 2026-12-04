@@ -1,0 +1,82 @@
+import { findChannel } from '@docengine/animation';
+import type { ProductionProgress, ProductionsBoardView, ProgressDurationsView } from '@docengine/core';
+import { BOARD_VIEWS, ProgressDurations, productionProgress, productionsBoard, type ProgressDeps } from '@docengine/judge';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { AppContainer } from '../container.ts';
+import { findProject } from '../views.ts';
+
+const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
+const Flag = z.enum(['true', 'false']).optional();
+
+const BoardQuery = z.object({
+  /** Only this channel's films (its slug or id). A channel that does not exist is 404, never an empty board. */
+  channel: z.string().trim().min(1).max(100).optional(),
+  view: z.enum(BOARD_VIEWS).default('all'),
+  /** Include archived films. */
+  archived: Flag,
+  /** Include the films of internal and archived channels. */
+  internal: Flag,
+  limit: z.coerce.number().int().min(1).max(500).default(50),
+});
+
+const DurationsQuery = z.object({
+  /** Resolve each unit for this channel's films (its slug or id). Absent: for films in no channel. */
+  channel: z.string().trim().min(1).max(100).optional(),
+});
+
+/**
+ * What the progress routes read of the container: raw reads and four settings. No stage, no provider. With
+ * `durations`, a card's weights, its estimate of the work left and its "slower than usual" flag use the measured run
+ * times; without, the seeds.
+ */
+export function progressDeps(c: AppContainer, durations?: ProgressDurations): ProgressDeps {
+  return {
+    db: c.db,
+    config: { videoCapUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, autopilotEnabled: c.env.AUTOPILOT_ENABLED, workerConcurrency: c.env.WORKER_CONCURRENCY, lockTimeoutMs: c.env.JOB_LOCK_TIMEOUT_MS },
+    ...(durations ? { durations: (channelId: string | null) => durations.unitsFor(channelId) } : {}),
+    warn: (message, err) => c.logger.warn({ err }, message),
+  };
+}
+
+/**
+ * The progress model over HTTP (docs/design/STUDIO_DASHBOARD_AND_CHANNELS.md §4): where each video is, how far along,
+ * who or what it is waiting on, since when, and what it has cost. Read-only: nothing here starts, decides or spends.
+ *
+ * - GET /api/productions: the board. Every film with its progress, in the board's order, with the counts of all of
+ *   them (how many need the owner) and the same per channel.
+ * - GET /api/projects/:id/progress: one film's card, with each step's start and end.
+ * - GET /api/progress/durations: where the estimates come from. Each unit of machine work with the time expected of
+ *   it, marked MEASURED (from how many real runs, of which channel or of every film) or SEED, and every measured row.
+ */
+export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
+  // One measured table for the process, kept ten minutes: the board, the card and the durations route share it. When
+  // it cannot be measured the board and the card use the seeds (said once in the log); only the durations route fails.
+  const durations = new ProgressDurations(c.db, { warn: (message, err) => c.logger.warn({ err }, message) });
+  const deps = progressDeps(c, durations);
+
+  app.get('/api/productions', async (req): Promise<ProductionsBoardView> => {
+    const q = BoardQuery.parse(req.query ?? {});
+    // A misspelt channel is not "nothing needs you": it is no such channel (404, as the durations route answers).
+    const channel = q.channel ? await findChannel(c.db, q.channel) : null;
+    return productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+  });
+
+  app.get('/api/projects/:id/progress', async (req): Promise<ProductionProgress> => {
+    const { id } = ProjectParams.parse(req.params);
+    const project = await findProject(c.db, id);
+    if (!project) throw new NotFoundError('Project', id);
+    // An episode's story or frame is part of its episode's card, which is not built yet.
+    if (project.kind !== 'FILM') throw new ConflictError(`${project.title} is part of an anthology episode: its progress is shown on its episode, which is not built yet`);
+    const progress = await productionProgress(deps, project.id);
+    if (!progress) throw new NotFoundError('Project', id);
+    return progress;
+  });
+
+  app.get('/api/progress/durations', async (req): Promise<ProgressDurationsView> => {
+    const q = DurationsQuery.parse(req.query ?? {});
+    const channel = q.channel ? await findChannel(c.db, q.channel) : null;
+    return durations.view(channel ? { id: channel.id, slug: channel.slug, name: channel.name } : null);
+  });
+}

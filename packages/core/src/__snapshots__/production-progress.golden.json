@@ -1,0 +1,1157 @@
+{
+  "production's shape: VOICE_REVIEW, a preview rendered and packaged, over the cap": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/tulip-mania",
+    "title": "Tulip Mania",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L0"
+    },
+    "percent": 41,
+    "finished": false,
+    "step": "NARRATE",
+    "phase": "VOICE",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "WAITING",
+        "percent": 0
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "VOICE",
+        "status": "WAITING",
+        "percent": 0
+      },
+      {
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "activity": null,
+    "waitingOn": {
+      "who": "OWNER",
+      "code": "NO_NARRATION",
+      "reason": "There is no narration of the whole script yet",
+      "detail": null,
+      "since": "2026-10-31T17:20:00.000Z",
+      "until": null,
+      "action": {
+        "key": "NARRATE",
+        "label": "Narrate the script",
+        "href": "/projects/tulip-mania/voice",
+        "post": null
+      }
+    },
+    "health": "ATTENTION",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-10-31T17:20:00.000Z",
+      "slow": false,
+      "left": {
+        "lowSec": 2530,
+        "midSec": 5060,
+        "highSec": 7590,
+        "basis": "SEEDED"
+      },
+      "publishesAt": null,
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 7.22,
+      "capUsd": 5,
+      "capSource": "channel",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 11.67,
+      "over": true,
+      "enforced": false,
+      "includesEstimates": true,
+      "unpricedCalls": 2
+    },
+    "rework": [],
+    "preview": {
+      "renders": 11,
+      "status": "SUCCEEDED",
+      "finishedAt": "2026-11-01T10:16:00.000Z",
+      "judge": "SEND_BACK",
+      "packaged": true
+    },
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  },
+  "SCRIPT_DRAFT: the job runs": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/the-great-emu-war",
+    "title": "The Great Emu War",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L1"
+    },
+    "percent": 39,
+    "finished": false,
+    "step": "SCRIPT",
+    "phase": "WORDS",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "ACTIVE",
+        "percent": 94
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "ACTIVE",
+        "percent": 94
+      },
+      {
+        "phase": "VOICE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "activity": {
+      "text": "Working on: Script",
+      "since": "2026-11-03T11:52:00.000Z",
+      "jobType": "SCRIPT",
+      "fraction": null,
+      "attempt": 1,
+      "maxAttempts": 3
+    },
+    "waitingOn": {
+      "who": "WORKER",
+      "code": "RUNNING",
+      "reason": "Working on: Script",
+      "detail": null,
+      "since": "2026-11-03T11:52:00.000Z",
+      "until": null,
+      "action": {
+        "key": "WATCH",
+        "label": "Watch",
+        "href": "/projects/the-great-emu-war",
+        "post": null
+      }
+    },
+    "health": "OK",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-11-03T11:55:00.000Z",
+      "slow": false,
+      "left": {
+        "lowSec": 2700,
+        "midSec": 5400,
+        "highSec": 8100,
+        "basis": "SEEDED"
+      },
+      "publishesAt": null,
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 0,
+      "capUsd": 15,
+      "capSource": "platform",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 6.9,
+      "over": false,
+      "enforced": true,
+      "includesEstimates": false,
+      "unpricedCalls": 0
+    },
+    "rework": [],
+    "preview": null,
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  },
+  "render running: 60% of the frames": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/the-great-emu-war",
+    "title": "The Great Emu War",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L1"
+    },
+    "percent": 84,
+    "finished": false,
+    "step": "RENDER",
+    "phase": "PICTURE",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "ACTIVE",
+        "percent": 35
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "PICTURE",
+        "status": "ACTIVE",
+        "percent": 76
+      },
+      {
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "activity": {
+      "text": "Rendering: 60% (2166/3384 frames)",
+      "since": "2026-11-03T11:30:00.000Z",
+      "jobType": "ANIMATION_RENDER",
+      "fraction": 0.6,
+      "attempt": 1,
+      "maxAttempts": 3
+    },
+    "waitingOn": {
+      "who": "WORKER",
+      "code": "RUNNING",
+      "reason": "Working on: Render",
+      "detail": null,
+      "since": "2026-11-03T11:30:00.000Z",
+      "until": null,
+      "action": {
+        "key": "WATCH",
+        "label": "Watch",
+        "href": "/projects/the-great-emu-war",
+        "post": null
+      }
+    },
+    "health": "OK",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-11-03T10:40:00.000Z",
+      "slow": false,
+      "left": {
+        "lowSec": 708,
+        "midSec": 1416,
+        "highSec": 2124,
+        "basis": "SEEDED"
+      },
+      "publishesAt": null,
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 9.4,
+      "capUsd": 15,
+      "capSource": "platform",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 10.85,
+      "over": false,
+      "enforced": true,
+      "includesEstimates": false,
+      "unpricedCalls": 0
+    },
+    "rework": [],
+    "preview": null,
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  },
+  "at Gate 2: rendered, passed and packaged": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/the-great-emu-war",
+    "title": "The Great Emu War",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L1"
+    },
+    "percent": 98,
+    "finished": false,
+    "step": "GATE_2",
+    "phase": "RELEASE",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "WAITING",
+        "percent": 0
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "RELEASE",
+        "status": "WAITING",
+        "percent": 50
+      }
+    ],
+    "activity": null,
+    "waitingOn": {
+      "who": "OWNER",
+      "code": "GATE_2",
+      "reason": "Watch the video and approve it",
+      "detail": null,
+      "since": "2026-11-03T11:50:00.000Z",
+      "until": null,
+      "action": {
+        "key": "WATCH_VIDEO",
+        "label": "Watch the video",
+        "href": "/inbox",
+        "post": null
+      }
+    },
+    "health": "ATTENTION",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-11-03T10:40:00.000Z",
+      "slow": false,
+      "left": {
+        "lowSec": 90,
+        "midSec": 180,
+        "highSec": 270,
+        "basis": "SEEDED"
+      },
+      "publishesAt": null,
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 9.4,
+      "capUsd": 15,
+      "capSource": "platform",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 9.4,
+      "over": false,
+      "enforced": true,
+      "includesEstimates": false,
+      "unpricedCalls": 0
+    },
+    "rework": [],
+    "preview": null,
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  },
+  "failed for good: the research": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/the-great-emu-war",
+    "title": "The Great Emu War",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L1"
+    },
+    "percent": 0,
+    "finished": false,
+    "step": "RESEARCH",
+    "phase": "WORDS",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "BLOCKED",
+        "percent": 0
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "BLOCKED",
+        "percent": 0
+      },
+      {
+        "phase": "VOICE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "phase": "PICTURE",
+        "status": "TODO",
+        "percent": 0
+      },
+      {
+        "phase": "RELEASE",
+        "status": "TODO",
+        "percent": 0
+      }
+    ],
+    "activity": null,
+    "waitingOn": {
+      "who": "FAILURE",
+      "code": "JOB_FAILED",
+      "reason": "Research failed after 3 tries",
+      "detail": "The research provider answered 503 three times",
+      "since": "2026-11-03T11:55:00.000Z",
+      "until": null,
+      "action": {
+        "key": "RETRY",
+        "label": "Retry",
+        "href": "/projects/the-great-emu-war",
+        "post": null
+      }
+    },
+    "health": "STUCK",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-11-03T11:55:00.000Z",
+      "slow": false,
+      "left": {
+        "lowSec": 4480,
+        "midSec": 8960,
+        "highSec": 13440,
+        "basis": "SEEDED"
+      },
+      "publishesAt": null,
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 0,
+      "capUsd": 15,
+      "capSource": "platform",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 14.7,
+      "over": false,
+      "enforced": true,
+      "includesEstimates": false,
+      "unpricedCalls": 0
+    },
+    "rework": [],
+    "preview": null,
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  },
+  "scheduled: uploaded, goes public tomorrow": {
+    "kind": "FILM",
+    "id": "0193b3c0-0000-7000-8000-000000000001",
+    "href": "/projects/the-great-emu-war",
+    "title": "The Great Emu War",
+    "channel": {
+      "id": "0193b3c0-0000-7000-8000-0000000000c1",
+      "slug": "odd-history",
+      "name": "Odd History",
+      "autonomyLevel": "L1"
+    },
+    "percent": 99,
+    "finished": false,
+    "step": "PUBLISH",
+    "phase": "RELEASE",
+    "steps": [
+      {
+        "step": "DISCOVER",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_1",
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RESEARCH",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EVALUATE",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "COMMISSION",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "SCRIPT_QA",
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "NARRATE",
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PLAN_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GENERATE_VISUALS",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "EDIT",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "RENDER",
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "INDEPENDENT_QA",
+        "phase": "RELEASE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PACKAGE",
+        "phase": "RELEASE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "GATE_2",
+        "phase": "RELEASE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "step": "PUBLISH",
+        "phase": "RELEASE",
+        "status": "WAITING",
+        "percent": 99
+      }
+    ],
+    "phases": [
+      {
+        "phase": "IDEA",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "WORDS",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "VOICE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "PICTURE",
+        "status": "DONE",
+        "percent": 100
+      },
+      {
+        "phase": "RELEASE",
+        "status": "WAITING",
+        "percent": 99
+      }
+    ],
+    "activity": null,
+    "waitingOn": {
+      "who": "SCHEDULE",
+      "code": "GOES_PUBLIC",
+      "reason": "Uploaded. It goes public at the set time",
+      "detail": null,
+      "since": "2026-11-03T11:57:00.000Z",
+      "until": "2026-11-04T06:00:00.000Z",
+      "action": {
+        "key": "OPEN",
+        "label": "Open",
+        "href": "/projects/the-great-emu-war",
+        "post": null
+      }
+    },
+    "health": "OK",
+    "timing": {
+      "startedAt": "2026-11-03T02:00:00.000Z",
+      "statusSince": "2026-11-03T10:40:00.000Z",
+      "slow": false,
+      "left": null,
+      "publishesAt": "2026-11-04T06:00:00.000Z",
+      "finishedAt": null
+    },
+    "cost": {
+      "spentUsd": 9.4,
+      "capUsd": 15,
+      "capSource": "platform",
+      "capError": null,
+      "committedUsd": null,
+      "expectedTotalUsd": 9.4,
+      "over": false,
+      "enforced": true,
+      "includesEstimates": false,
+      "unpricedCalls": 0
+    },
+    "rework": [],
+    "preview": null,
+    "flags": {
+      "mock": false,
+      "autopilotOff": false,
+      "archived": false,
+      "channelPaused": false
+    }
+  }
+}

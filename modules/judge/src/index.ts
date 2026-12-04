@@ -142,6 +142,33 @@ export {
   type ProjectGrants,
 } from './episodes/budget.ts';
 export { EXPECTED_THINKING_TOKENS, FRAME_LABEL, episodeCostReport, freezeCostReport, frozenCostReport, judgeStage } from './episodes/costs.ts';
+export {
+  BOARD_MAX_FILMS,
+  BOARD_VIEWS,
+  PROGRESS_CYCLE_GATE,
+  PROGRESS_UNIT_COSTS_USD,
+  loadProductionSnapshots,
+  productionProgress,
+  productionsBoard,
+  resetProgressCaches,
+  type BoardQuery,
+  type BoardView,
+  type LoadedProduction,
+  type ProgressDb,
+  type ProgressDeps,
+  type SnapshotFilter,
+} from './progress/loader.ts';
+export {
+  DURATION_CACHE_MS,
+  DURATION_MIN_RUN_SECONDS,
+  DURATION_MIN_SAMPLES,
+  DURATION_WINDOW_DAYS,
+  ProgressDurations,
+  measureDurations,
+  toUnitDurations,
+  unitDurationViews,
+  type DurationsOptions,
+} from './progress/durations.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {

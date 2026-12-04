@@ -97,6 +97,9 @@ import type {
   IdeaView,
   InboxView,
   VideoPackageView,
+  ProductionProgress,
+  ProductionsBoardView,
+  ProgressDurationsView,
 } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
@@ -432,4 +435,12 @@ export const api = {
   // ── The brand board ──────────────────────────────────────────────────────
   /** A channel's brand set, read-only: its files by group with their approval, its colours, fonts and tagline. */
   channelBrand: (ref: string) => request<import('@docengine/core').ChannelBrandView>('GET', `/api/channels/${encodeURIComponent(ref)}/brand`),
+  // ── Progress: where each video is, how far along, who has it, since when, at what cost ──
+  /** The board: every film with its progress, in the board's order, with the counts (how many need you) and the same per channel. */
+  productions: (q: { channel?: string; view?: ProductionsBoardView['view']; archived?: boolean; internal?: boolean; limit?: number } = {}) =>
+    request<ProductionsBoardView>('GET', `/api/productions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== false).map(([k, v]) => [k, String(v)])).toString()}`),
+  /** One film's progress, with each step's start and end. */
+  projectProgress: (id: string) => request<ProductionProgress>('GET', `/api/projects/${encodeURIComponent(id)}/progress`),
+  /** Where the estimates come from: the measured run times, and the seeds still in use (marked as seeds). */
+  progressDurations: (channel?: string) => request<ProgressDurationsView>('GET', `/api/progress/durations${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
 };
