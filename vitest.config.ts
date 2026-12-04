@@ -14,6 +14,9 @@ export default defineConfig({
           include: ['packages/*/src/**/*.test.ts', 'modules/*/src/**/*.test.ts', 'apps/api/src/**/*.test.ts', 'apps/web/src/**/*.test.ts'],
           exclude: ['**/*.int.test.ts', '**/node_modules/**'],
           environment: 'node',
+          // Several unit tests are exhaustive (every combination of a small space, full-size thumbnails): on a
+          // machine that is also running other suites they pass the default five seconds without being stuck.
+          testTimeout: 20_000,
         },
       },
       {
