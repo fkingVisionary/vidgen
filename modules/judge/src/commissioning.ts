@@ -152,13 +152,13 @@ export interface CommissionContext {
 export interface CommissionDecision {
   /** ACCEPTED, MORE_RESEARCH, RESERVE or REJECTED; null: not decided (a person decides: `reason` says why). */
   outcome: CommissioningOutcome | null;
-  /** From the profile's strongAt and reviewAt and the floors; null when the profile has no bands or a criterion is unscored. */
+  /** From the profile's strongAt and reviewAt and the floors; null when the profile has no bands or a criterion is unscored or scored more than once. */
   band: CommissionBand | null;
   /** The weighted mean (weightedScore: two decimals), as recorded. */
   score: number | null;
   /** The weighted mean unrounded (float noise removed), as the bands compare it. */
   mean: number | null;
-  /** The model's scores for the profile's criteria, in the profile's order. */
+  /** The model's scores for the profile's criteria, in the profile's order (a criterion scored more than once has none). */
   scores: JudgeScore[];
   /** Criteria under their floor, fatal or not. */
   belowFloor: { criterion: string; score: number; floor: number }[];
@@ -173,7 +173,7 @@ export interface CommissionDecision {
   risks: JudgeRisk[];
   /** Why, in a sentence: the ledger's reason. */
   reason: string;
-  /** What code set aside from the answer (a hard failure number the profile does not list, a score for a criterion it does not have). */
+  /** What code set aside from the answer (a criterion scored more than once, a hard failure number the profile does not list, a score for a criterion it does not have). */
   notes: string[];
   /** The claims and sources the flagged hard failures rest on (each source as named, not by its digest label). */
   evidence: { claimKeys: string[]; sourceIds: string[] };
@@ -207,8 +207,8 @@ const MAX_BRIEF = 2000;
  * The commission as code decides it (§3.2), from the profile, the Judge's answer and the rounds used. In order:
  * - any hard failure (one the Judge flagged from the profile's list, the rights screen's, a fatal floor) rejects the
  *   story whatever it scores: REJECTED, resolvable only as the Judge says and never with a rights failure;
- * - a criterion left unscored, a legal question the Judge cannot decide (needsCounsel), or a profile with no bands:
- *   not decided (a person decides);
+ * - a criterion scored more than once (none of its scores counts) or left unscored, a legal question the Judge cannot
+ *   decide (needsCounsel), or a profile with no bands: not decided (a person decides);
  * - the band: STRONG from strongAt with every floor met, REVIEW from reviewAt, else REJECT (the unrounded mean);
  * - STRONG: ACCEPTED; REVIEW, resolvable, with a more-research round left (EPISODE_LOOPS.moreResearch): MORE_RESEARCH
  *   with the Judge's brief (else the weak criteria's reasons); REVIEW otherwise: RESERVE; REJECT: REJECTED.
@@ -217,10 +217,15 @@ export function decideCommission(profile: CommissioningProfile, out: CommissionO
   const rubric = commissionRubric(profile, null);
   const notes: string[] = [];
   const keys = new Set(profile.criteria.map((c) => c.key));
-  const scores = profile.criteria.flatMap((c) => out.scores.filter((s) => s.criterion === c.key).slice(0, 1));
+  // A criterion scored more than once has no score code can use (taking either would let the answer's order decide):
+  // it counts for nothing, and the commission is not decided unless a hard failure already rejects it.
+  const given = profile.criteria.map((c) => ({ key: c.key, all: out.scores.filter((s) => s.criterion === c.key) }));
+  const scores = given.flatMap((g) => (g.all.length === 1 ? g.all : []));
+  const twice = given.filter((g) => g.all.length > 1);
+  for (const g of twice) notes.push(`${g.key} was scored ${g.all.length} times (${g.all.map((s) => s.score).join(', ')}): none of its scores counts`);
   const unknown = [...new Set(out.scores.filter((s) => !keys.has(s.criterion)).map((s) => s.criterion))];
   if (unknown.length) notes.push(`scores for criteria the profile does not have were set aside: ${unknown.join(', ')}`);
-  const missing = profile.criteria.filter((c) => !scores.some((s) => s.criterion === c.key)).map((c) => c.key);
+  const missing = given.filter((g) => g.all.length === 0).map((g) => g.key);
   const score = weightedScore(rubric, scores);
   const mean = bandMean(rubric, scores);
   const scored = (key: string) => scores.find((s) => s.criterion === key);
@@ -260,7 +265,7 @@ export function decideCommission(profile: CommissioningProfile, out: CommissionO
     return s !== undefined && s.score < floorOf(c.key) ? [{ criterion: c.key, score: s.score, floor: floorOf(c.key) }] : [];
   });
   const { strongAt, reviewAt } = profile;
-  const band: CommissionBand | null = strongAt === null || reviewAt === null || mean === null || missing.length ? null : mean >= strongAt && !belowFloor.length ? 'STRONG' : mean >= reviewAt ? 'REVIEW' : 'REJECT';
+  const band: CommissionBand | null = strongAt === null || reviewAt === null || mean === null || missing.length || twice.length ? null : mean >= strongAt && !belowFloor.length ? 'STRONG' : mean >= reviewAt ? 'REVIEW' : 'REJECT';
 
   const base = { band, score, mean, scores, belowFloor, hardFailures, rightsFailure, resolvable, risks: rightsRisks(out.rights), notes, evidence: { claimKeys: [...claimKeys], sourceIds: [...sourceIds] } };
   const decide = (outcome: CommissioningOutcome | null, reason: string, brief: string | null = null): CommissionDecision => ({ ...base, outcome, brief, reason: reason.slice(0, 1000) });
@@ -269,6 +274,7 @@ export function decideCommission(profile: CommissioningProfile, out: CommissionO
     const failures = [...new Set(hardFailures.map((h) => h.failure))];
     return decide('REJECTED', `Rejected: ${hardFailures.length === 1 ? 'a hard failure applies' : `${hardFailures.length} hard failures apply`}: ${failures.join('; ')}`);
   }
+  if (twice.length) return decide(null, `Not decided: the Judge scored ${twice.map((g) => g.key).join(', ')} more than once`);
   if (missing.length) return decide(null, `Not decided: the Judge did not score ${missing.join(', ')}`);
   if (out.rights.needsCounsel) return decide(null, 'Not decided: a rights or legal question needs counsel, so the owner decides it');
   if (band === null || strongAt === null || reviewAt === null || mean === null) return decide(null, "Not decided: the channel's commissioning sets no bars (strongAt and reviewAt), so a person decides");

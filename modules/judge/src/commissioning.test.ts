@@ -24,7 +24,7 @@ import {
   rightsRisks,
   type CommissionFacts,
 } from './commissioning.ts';
-import { weightedScore } from './verdict.ts';
+import { finalizeJudgement, weightedScore } from './verdict.ts';
 
 /**
  * The commissioning core (§3.2, §3.5, §3.7): the Judge scores a researched story on the channel's commissioning
@@ -84,6 +84,8 @@ function answer(scores: Scores, over: Partial<Omit<CommissionOutput, 'scores'>> 
   });
 }
 const decide = (scores: Scores, over: Partial<Omit<CommissionOutput, 'scores'>> = {}, used = 0, profile = SAY_WHAT) => decideCommission(profile, answer(scores, over), { moreResearchUsed: used });
+/** The commissioning facts of a story on Say What?'s profile (what finalizeJudgement decides with). */
+const facts = (used = 0): CommissionFacts => ({ profile: SAY_WHAT, problem: null, guideVersion: 1, moreResearchUsed: used, sources: {}, runtime: null, jobId: null, candidate: null });
 
 describe('the floors', () => {
   it('are integers: evidence 8, runtime 7, every other criterion 6; fatal at evidence 5 and runtime 4', () => {
@@ -354,10 +356,33 @@ describe('decideCommission: what the profile lacks', () => {
     expect(d.notes).toEqual(['scores for criteria the profile does not have were set aside: surprise']);
   });
 
-  it('keeps the first score of a criterion scored twice', () => {
+  it('does not decide when a criterion is scored more than once, whichever score comes first', () => {
     const out = answer(allTen());
-    const twice = CommissionOutput.parse({ ...out, scores: [...out.scores, { criterion: 'evidence', score: 1, reason: 'again' }] });
-    expect(decideCommission(SAY_WHAT, twice, { moreResearchUsed: 0 })).toMatchObject({ outcome: 'ACCEPTED', hardFailures: [] });
+    const again = { criterion: 'evidence', score: 3, reason: 'again' };
+    const later = CommissionOutput.parse({ ...out, scores: [...out.scores, again] });
+    const first = CommissionOutput.parse({ ...out, scores: [again, ...out.scores] });
+    for (const twice of [later, first]) {
+      const d = decideCommission(SAY_WHAT, twice, { moreResearchUsed: 0 });
+      // Neither the 10 nor the fatal 3 counts: the answer's order never decides, and a person looks.
+      expect(d).toMatchObject({ outcome: null, band: null, hardFailures: [], brief: null });
+      expect(d.reason).toBe('Not decided: the Judge scored evidence more than once');
+      expect(d.notes).toEqual([expect.stringMatching(/^evidence was scored 2 times \((10, 3|3, 10)\): none of its scores counts$/)]);
+      expect(d.scores.map((x) => x.criterion)).toEqual(KEYS.filter((k) => k !== 'evidence'));
+      const v = finalizeJudgement(commissionRubric(SAY_WHAT, null), twice, facts());
+      expect(v).toMatchObject({ verdict: 'ESCALATE', fixes: [] });
+      expect(v.overrides).toContain('Not decided: the Judge scored evidence more than once');
+    }
+    // The same score twice is still two answers for one criterion.
+    const same = CommissionOutput.parse({ ...out, scores: [...out.scores, { criterion: 'runtime', score: 10, reason: 'again' }] });
+    expect(decideCommission(SAY_WHAT, same, { moreResearchUsed: 0 })).toMatchObject({ outcome: null, reason: 'Not decided: the Judge scored runtime more than once' });
+  });
+
+  it('still rejects on a hard failure when a criterion is scored more than once', () => {
+    const out = answer(allTen({ runtime: 2 }));
+    const twice = CommissionOutput.parse({ ...out, scores: [...out.scores, { criterion: 'evidence', score: 9, reason: 'again' }] });
+    expect(decideCommission(SAY_WHAT, twice, { moreResearchUsed: 0 })).toMatchObject({ outcome: 'REJECTED', hardFailures: [{ failure: 'floor:runtime' }] });
+    const rights = CommissionOutput.parse({ ...twice, scores: [...answer(allTen()).scores, { criterion: 'evidence', score: 9, reason: 'again' }], rights: { ...CLEAR, minorsIdentified: true } });
+    expect(decideCommission(SAY_WHAT, rights, { moreResearchUsed: 0 })).toMatchObject({ outcome: 'REJECTED', rightsFailure: true, resolvable: false });
   });
 
   it('does not decide when a criterion is unscored (a person decides), unless a hard failure already rejects', () => {
