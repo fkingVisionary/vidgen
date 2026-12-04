@@ -1,6 +1,12 @@
-import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
-import { YouTubeClient, classify, readState, seal, signState, tokenKey, unseal } from './youtube.ts';
+import { createHash, randomBytes } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { PublishError, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal } from './youtube.ts';
 
 const key = randomBytes(32);
 
@@ -54,5 +60,177 @@ describe('the publishing account', () => {
     // Scheduled: private until publishAt, then public by itself; synthetic media declared.
     expect(meta.status).toMatchObject({ privacyStatus: 'private', publishAt: at.toISOString(), containsSyntheticMedia: true });
     expect((init.init.headers as Record<string, string>)['x-upload-content-length']).toBe('3');
+  });
+});
+
+// ── The upload body ──────────────────────────────────────────────────────────
+
+const RESUMABLE = 'uploadType=resumable';
+
+/** A local server standing in for the upload session: it hashes what it receives as it arrives (never holding it) and answers with a video id. */
+async function sessionServer(answer: { status: number; body: string } = { status: 200, body: JSON.stringify({ id: 'vid-streamed' }) }) {
+  const received: { method: string; headers: IncomingHttpHeaders; bytes: number; chunks: number; sha256: string }[] = [];
+  const server = createServer((req, res) => {
+    const hash = createHash('sha256');
+    let bytes = 0;
+    let chunks = 0;
+    req.on('data', (c: Buffer) => {
+      hash.update(c);
+      bytes += c.length;
+      chunks++;
+    });
+    req.on('end', () => {
+      received.push({ method: req.method ?? '', headers: req.headers, bytes, chunks, sha256: hash.digest('hex') });
+      res.writeHead(answer.status, { 'content-type': 'application/json' }).end(answer.body);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload/session`;
+  return { url, received, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+/** A client whose resumable session points at `location`; every request it makes is recorded (the session's PUT goes over the wire). */
+function clientTo(location: string) {
+  const calls: { url: string; init: RequestInit & { duplex?: string } }[] = [];
+  const f = (async (url: string, init: RequestInit = {}) => {
+    calls.push({ url, init });
+    if (url.includes(RESUMABLE)) return new Response('', { status: 200, headers: { location } });
+    return fetch(url, init);
+  }) as unknown as typeof fetch;
+  return { yt: new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: f }), calls };
+}
+
+const details = { title: 'Five Bubbles', description: 'd', tags: ['history'], privacy: 'private' as const, publishAt: null };
+
+describe('the upload body', () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+  });
+  async function file(size: number): Promise<{ path: string; size: number; sha256: string }> {
+    const dir = await mkdtemp(join(tmpdir(), 'yt-upload-'));
+    dirs.push(dir);
+    const path = join(dir, 'master.mp4');
+    const bytes = randomBytes(size);
+    await writeFile(path, bytes);
+    return { path, size, sha256: createHash('sha256').update(bytes).digest('hex') };
+  }
+
+  it('sends bytes exactly as before: their length in the session, then one PUT of the same bytes', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.includes(RESUMABLE)) return new Response('', { status: 200, headers: { location: 'https://upload.example/session' } });
+      return new Response(JSON.stringify({ id: 'vid-bytes' }));
+    }) as unknown as typeof fetch;
+    const yt = new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake });
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    expect(await yt.upload('at', { ...details, bytes })).toBe('vid-bytes');
+    expect(calls).toHaveLength(2);
+    expect((calls[0]!.init.headers as Record<string, string>)['x-upload-content-length']).toBe('5');
+    const put = calls[1]!;
+    expect(put.url).toBe('https://upload.example/session');
+    // The same request as before streaming existed: method, headers and the bytes themselves, nothing else.
+    expect(Object.keys(put.init)).toEqual(['method', 'headers', 'body']);
+    expect(put.init).toMatchObject({ method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': '5' } });
+    expect(put.init.body).toBe(bytes);
+  });
+
+  it('streams a file from disk in the one PUT, with its content-length (never chunked, never a buffer)', async () => {
+    const server = await sessionServer();
+    try {
+      const master = await file(6 * 1024 * 1024 + 17);
+      const { yt, calls } = clientTo(server.url);
+      expect(await yt.upload('at', { ...details, file: { path: master.path, size: master.size } })).toBe('vid-streamed');
+      // The session announces the file's size.
+      const init = calls.find((c) => c.url.includes(RESUMABLE))!;
+      expect((init.init.headers as Record<string, string>)['x-upload-content-length']).toBe(String(master.size));
+      // The PUT's body is a stream read from disk, half-duplex, redirects refused (a redirect would tee it into memory).
+      const put = calls.find((c) => c.url === server.url)!;
+      expect(put.init.body).not.toBeInstanceOf(Uint8Array);
+      expect(typeof put.init.body).not.toBe('string');
+      expect(Symbol.asyncIterator in (put.init.body as object)).toBe(true);
+      expect(put.init).toMatchObject({ method: 'PUT', duplex: 'half', redirect: 'error', headers: { 'content-type': 'video/mp4', 'content-length': String(master.size) } });
+      // On the wire: one PUT with a content-length (no chunked transfer), every byte, arriving in pieces.
+      expect(server.received).toHaveLength(1);
+      const got = server.received[0]!;
+      expect(got.method).toBe('PUT');
+      expect(got.headers['content-length']).toBe(String(master.size));
+      expect(got.headers['transfer-encoding']).toBeUndefined();
+      expect(got.bytes).toBe(master.size);
+      expect(got.sha256).toBe(master.sha256);
+      expect(got.chunks).toBeGreaterThan(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('classifies a refused streamed upload as before', async () => {
+    const server = await sessionServer({ status: 503, body: 'busy' });
+    try {
+      const master = await file(64 * 1024);
+      const { yt } = clientTo(server.url);
+      const err = await yt.upload('at', { ...details, file: master }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PublishError);
+      expect((err as PublishError).kind).toBe('TRANSIENT');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('refuses to follow a redirect with a streamed body', async () => {
+    const redirecting = createServer((req, res) => {
+      req.resume();
+      req.on('end', () => res.writeHead(308, { location: 'http://127.0.0.1:9/elsewhere' }).end());
+    });
+    await new Promise<void>((r) => redirecting.listen(0, '127.0.0.1', r));
+    try {
+      const master = await file(128 * 1024);
+      const { yt } = clientTo(`http://127.0.0.1:${(redirecting.address() as AddressInfo).port}/session`);
+      await expect(yt.upload('at', { ...details, file: master })).rejects.toThrow();
+    } finally {
+      await new Promise<void>((r) => redirecting.close(() => r()));
+    }
+  });
+
+  // A large master (LARGE_IO=1, as the storage's large-file test): memory stays far below the file's size.
+  it.skipIf(!process.env.LARGE_IO)('streams a large master with memory bounded far below its size', { timeout: 300_000 }, async () => {
+    const MiB = 1024 * 1024;
+    const SIZE = 300 * MiB;
+    const dir = await mkdtemp(join(tmpdir(), 'yt-large-'));
+    dirs.push(dir);
+    const path = join(dir, 'master.mp4');
+    await new Promise<void>((resolve, reject) => {
+      const out = createWriteStream(path);
+      const chunk = randomBytes(MiB);
+      let written = 0;
+      const more = () => {
+        while (written < SIZE) {
+          written += MiB;
+          if (!out.write(chunk)) return void out.once('drain', more);
+        }
+        out.end(resolve);
+      };
+      out.on('error', reject);
+      more();
+    });
+    const server = await sessionServer();
+    try {
+      const { yt } = clientTo(server.url);
+      global.gc?.();
+      const baseline = process.memoryUsage().rss;
+      let peak = baseline;
+      const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 10);
+      try {
+        expect(await yt.upload('at', { ...details, file: { path, size: (await stat(path)).size } })).toBe('vid-streamed');
+      } finally {
+        clearInterval(sampler);
+      }
+      expect(server.received[0]!.bytes).toBe(SIZE);
+      console.log(`rss grew ${((peak - baseline) / MiB).toFixed(1)} MB streaming ${SIZE / MiB} MB`);
+      expect(peak - baseline).toBeLessThan(SIZE / 4);
+    } finally {
+      await server.close();
+    }
   });
 });

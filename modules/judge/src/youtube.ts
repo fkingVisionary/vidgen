@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 
 /**
@@ -41,8 +42,14 @@ export interface YouTubeConfig {
   fetch?: typeof fetch;
 }
 
-export interface UploadRequest {
-  bytes: Uint8Array;
+/** A local file sent as an upload's body, streamed from disk as it is sent (never read into memory): its path and its size in bytes. */
+export interface UploadFile {
+  path: string;
+  size: number;
+}
+
+/** What goes with the video. */
+export interface UploadDetails {
   title: string;
   description: string;
   tags: string[];
@@ -54,6 +61,12 @@ export interface UploadRequest {
   language?: string;
   madeForKids?: boolean;
 }
+
+/**
+ * An upload: the video in memory (`bytes`, a film's render, sent as before) or a local file streamed from disk
+ * (`file`, an episode's master, too big to hold in memory).
+ */
+export type UploadRequest = UploadDetails & ({ bytes: Uint8Array; file?: undefined } | { file: UploadFile; bytes?: undefined });
 
 export class YouTubeClient {
   private readonly f: typeof fetch;
@@ -99,7 +112,10 @@ export class YouTubeClient {
     return { id: c.id, title: c.snippet?.title ?? c.id, longUploads: c.status?.longUploadsStatus ?? null };
   }
 
-  /** A resumable session, then the whole file in one PUT (a failure retries the whole upload later). */
+  /**
+   * A resumable session, then the whole file in one PUT (a failure retries the whole upload later). A `file` is streamed
+   * from disk in that PUT with its content-length; `bytes` are sent as they always were.
+   */
   async upload(accessToken: string, v: UploadRequest): Promise<string> {
     // Unset: the default profile's category, language and made-for-kids flag.
     const defaults = { ...HISTORY_ECONOMICS_PROFILE.publishing, language: HISTORY_ECONOMICS_PROFILE.identity.language };
@@ -111,18 +127,33 @@ export class YouTubeClient {
     };
     const init = await this.f(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(v.bytes.byteLength) },
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(v.file ? v.file.size : v.bytes.byteLength) },
       body: JSON.stringify(meta),
     });
     if (!init.ok) throw classify(init.status, await init.text());
     const location = init.headers.get('location');
     if (!location) throw new PublishError('TRANSIENT', 'the upload session came back without a location');
-    const put = await this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(v.bytes.byteLength) }, body: v.bytes as unknown as RequestInit["body"] });
+    const put = v.file ? await this.putStreamed(location, v.file) : await this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(v.bytes.byteLength) }, body: v.bytes as unknown as RequestInit["body"] });
     const text = await put.text();
     if (!put.ok) throw classify(put.status, text);
     const id = (JSON.parse(text) as { id?: string }).id;
     if (!id) throw new PublishError('TRANSIENT', 'the upload finished without a video id');
     return id;
+  }
+
+  /**
+   * The session's one PUT with the file as a stream: the bytes are read from disk as they are sent, with the file's
+   * content-length. Redirects are refused: to follow one, fetch would first copy the request, teeing the streamed body
+   * into a buffer nobody reads, and the whole master would end up in memory.
+   */
+  private async putStreamed(location: string, file: UploadFile): Promise<Response> {
+    const body = createReadStream(file.path);
+    try {
+      const init = { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(file.size) }, body, duplex: 'half', redirect: 'error' };
+      return await this.f(location, init as unknown as RequestInit);
+    } finally {
+      body.destroy();
+    }
   }
 
   /** The custom thumbnail (a 403 means the account is not phone-verified). */
