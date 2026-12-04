@@ -160,12 +160,14 @@ export interface LookBenchResult {
 
 export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult> {
   const { db, providers, signal } = o;
+  const max = o.maxCostUsd ?? 1;
+  // A cap that is not a number above 0 (NaN passes every comparison) is refused before anything is done.
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) throw new Error(`The look bench's cap must be a number of dollars above 0 (maxCostUsd is ${String(o.maxCostUsd)})`);
   const profile = o.profile ?? 'history-economics';
   const bench = LOOK_BENCH[profile];
   if (!bench) throw new Error(`Unknown look bench profile "${String(profile)}" (one of ${LOOK_BENCH_PROFILES.join(', ')})`);
   const { fixture } = bench;
   const notes: string[] = [];
-  const max = o.maxCostUsd ?? 1;
   const cap = benchCap(db, providers, max, o.runId ?? null);
   const timings: Record<string, number> = {};
   const started = Date.now();

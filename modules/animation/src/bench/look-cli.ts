@@ -18,7 +18,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDatabase } from '@docengine/database';
 import { ALL_MOCK, createProviders, type ProviderSelection } from '@docengine/providers';
-import { LOOK_BENCH_PROFILES, runLookBench, type LookBenchProfile } from './look.ts';
+import { lookCliOptions } from './cli-options.ts';
+import { runLookBench } from './look.ts';
 
 for (const f of ['.env', '../../.env']) {
   if (existsSync(f)) {
@@ -27,13 +28,11 @@ for (const f of ['.env', '../../.env']) {
   }
 }
 
-const real = process.env.BENCH_REAL === '1';
-const url = process.env.DATABASE_URL;
-if (!url) throw new Error('DATABASE_URL is not set');
 const env = process.env;
-const profile = (env.BENCH_PROFILE || 'history-economics') as LookBenchProfile;
-if (!LOOK_BENCH_PROFILES.includes(profile)) throw new Error(`BENCH_PROFILE must be one of ${LOOK_BENCH_PROFILES.join(', ')} (it is "${profile}")`);
-const fresh = env.BENCH_FRESH === '1';
+// The profile and the cap are checked before anything else (a cap that is not a number is refused).
+const { profile, fresh, maxCostUsd, real } = lookCliOptions(env);
+const url = env.DATABASE_URL;
+if (!url) throw new Error('DATABASE_URL is not set');
 const selection: ProviderSelection = real
   ? { ...ALL_MOCK, ai: env.AI_PROVIDER ?? 'anthropic', image: env.IMAGE_PROVIDER ?? 'runware', storage: env.STORAGE_PROVIDER ?? 'mock' }
   : ALL_MOCK;
@@ -64,7 +63,7 @@ try {
     profile,
     fresh,
     runId: `cli-${stamp}`,
-    maxCostUsd: Number(env.BENCH_MAX_COST_USD ?? 1),
+    maxCostUsd,
     ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
     ...(env.ANIMATION_LOOK_THRESHOLD ? { threshold: Number(env.ANIMATION_LOOK_THRESHOLD) } : {}),
     ...(env.REMOTION_BROWSER_EXECUTABLE ? { browserExecutable: env.REMOTION_BROWSER_EXECUTABLE } : {}),
