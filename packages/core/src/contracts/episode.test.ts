@@ -132,6 +132,12 @@ describe('Gate 2: the finished episode', () => {
     // An approval always names its cut.
     expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE' }).success).toBe(false);
     expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId: 'the newest' }).success).toBe(false);
+    // The owner's word that the channel holds no copy, for a second upload of a cut: a boolean, never required here
+    // (the publisher asks for it when an earlier upload may have left a video), and the cut id may be in capitals.
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'APPROVE', cutId, checkedNoCopy: true })).toEqual({ decision: 'APPROVE', cutId, checkedNoCopy: true });
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId, checkedNoCopy: 'yes' }).success).toBe(false);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId: cutId.toUpperCase() }).success).toBe(true);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', reason: 'The second story drags in its middle.', target: ['S2'], checkedNoCopy: true }).success).toBe(false);
   });
 
   it('rejects with a reason and a target: segments (by kind), the package only, or the whole episode', () => {

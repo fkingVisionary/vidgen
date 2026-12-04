@@ -192,6 +192,13 @@ export const EpisodeApproveInput = z.strictObject({
    * as the upload ends. Gate 2 sends the proposed date, or the owner's, explicitly.
    */
   publishAt: z.iso.datetime({ offset: true }).optional(),
+  /**
+   * The owner's word that they looked at the channel and it holds no copy of this episode (or they removed it). Needed,
+   * as true, only to approve a cut again after an upload of it may have left a video on the platform (it was
+   * interrupted, it ended without the platform naming a video, or its publication failed holding a video id): without
+   * it that approval is refused (a 409 saying why, with the video id where one is known). Recorded with who gave it.
+   */
+  checkedNoCopy: z.boolean().optional(),
 });
 export type EpisodeApproveInput = z.infer<typeof EpisodeApproveInput>;
 
