@@ -1,0 +1,359 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join, relative, sep } from 'node:path';
+import { DEFAULT_ANIMATION_RENDER_CONFIG, LOOK_BENCH_PROFILES, runLookBench, type LookBenchProfile, type LookBenchResult } from '@docengine/animation';
+import { roundUsd } from '@docengine/core';
+import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { actorOf } from '../auth.ts';
+import type { AppContainer } from '../container.ts';
+import { sendRanged } from '../media.ts';
+
+/**
+ * The look bench in production: the bench (modules/animation/src/bench)
+ * run inside the API process, where the providers are, triggered over the
+ * authenticated API with a hard cap, its outputs read back through the same
+ * API. It uses the container's providers and the ANIMATION_RENDER settings
+ * (ANIMATION_QA_MODEL, ANIMATION_LOOK_THRESHOLD, ANIMATION_RENDER_CONCURRENCY,
+ * the render's browser and frame size).
+ *
+ *   POST /api/animation/look-bench                  { profile, maxCostUsd?, fresh? } → 202 { runId, … }
+ *   GET  /api/animation/look-bench                  the recent runs
+ *   GET  /api/animation/look-bench/:runId           run.json, with a URL for each file
+ *   GET  /api/animation/look-bench/:runId/files/*   one file of the run (the MP4 with byte ranges)
+ *
+ * One run at a time, in the background; its state is only in storage
+ * (bench/look/<runId>/run.json: RUNNING at the start, DONE or FAILED at the
+ * end, INTERRUPTED when the server stops it) and an in-process flag. A
+ * record still RUNNING while no run is active in this process is reported
+ * INTERRUPTED (the server restarted during it). The run's local files are
+ * in a temp dir, uploaded under bench/look/<runId>/ and then removed.
+ */
+
+export const LOOK_BENCH_PREFIX = 'bench/look';
+/** The most one run may spend (USD), and what it may spend when the request does not say. */
+export const LOOK_BENCH_MAX_COST_USD = 5;
+export const LOOK_BENCH_DEFAULT_COST_USD = 1;
+/** How long a server that is stopping waits for the run it interrupts to write its record. */
+const STOP_WAIT_MS = 15_000;
+const RUN_ID = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
+const FILE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const RECENT = 20;
+
+const StartBody = z
+  .object({
+    profile: z.enum(LOOK_BENCH_PROFILES),
+    maxCostUsd: z.number().positive().max(LOOK_BENCH_MAX_COST_USD).default(LOOK_BENCH_DEFAULT_COST_USD),
+    fresh: z.boolean().default(false),
+  })
+  .strict();
+
+export type LookBenchStatus = 'RUNNING' | 'DONE' | 'FAILED' | 'INTERRUPTED';
+
+export interface LookBenchFile {
+  /** Relative to the run (frames/SH001-1.png, public/cast/sets/…png, silent.mp4). */
+  path: string;
+  bytes: number;
+  contentType: string;
+}
+
+/** run.json: a run as it is stored. */
+export interface LookBenchRecord {
+  runId: string;
+  status: LookBenchStatus;
+  profile: LookBenchProfile;
+  maxCostUsd: number;
+  fresh: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  startedBy: string;
+  /** MOCK providers: their pictures are placeholders, a MOCK AI checks and judges nothing, MOCK storage is lost on a restart. */
+  mock: { image: boolean; ai: boolean; storage: boolean };
+  /** What the cap counted (estimates, the recorded cost where higher), USD. */
+  spentUsd: number | null;
+  /** What the provider_calls ledger recorded for the run's calls, USD. */
+  ledger: { calls: number; usd: number; imageUsd: number; aiUsd: number } | null;
+  judged: boolean | null;
+  ok: boolean | null;
+  threshold: number | null;
+  channel: string | null;
+  guideVersion: number | null;
+  anchors: LookBenchResult['anchors'] | null;
+  scores: LookBenchResult['scenes'];
+  cast: LookBenchResult['cast'];
+  notes: string[];
+  /** Wall time of each step, ms. */
+  timings: Record<string, number>;
+  error: string | null;
+  files: LookBenchFile[];
+}
+
+export interface LookBenchRunRequest {
+  runId: string;
+  profile: LookBenchProfile;
+  maxCostUsd: number;
+  fresh: boolean;
+  /** A temp dir for the run's files (uploaded, then removed, by the route). */
+  outDir: string;
+  signal: AbortSignal;
+}
+export type LookBenchRunner = (run: LookBenchRunRequest) => Promise<LookBenchResult>;
+
+const runners = new WeakMap<AppContainer, LookBenchRunner>();
+
+/** The run going on in this process (one at a time). */
+interface ActiveRun {
+  runId: string;
+  controller: AbortController;
+  /** Settles once its final record is written. */
+  done: Promise<void> | null;
+}
+
+/** Tests: the runner a container's bench routes use instead of the bench itself (set before the app is built). */
+export function setLookBenchRunner(c: AppContainer, runner: LookBenchRunner): void {
+  runners.set(c, runner);
+}
+
+/** The bench with the container's providers and the ANIMATION_RENDER settings. */
+const benchRunner =
+  (c: AppContainer): LookBenchRunner =>
+  (run) =>
+    runLookBench({
+      db: c.db,
+      providers: c.providers,
+      outDir: run.outDir,
+      profile: run.profile,
+      fresh: run.fresh,
+      runId: run.runId,
+      maxCostUsd: run.maxCostUsd,
+      signal: run.signal,
+      width: DEFAULT_ANIMATION_RENDER_CONFIG.width,
+      height: DEFAULT_ANIMATION_RENDER_CONFIG.height,
+      threshold: c.env.ANIMATION_LOOK_THRESHOLD,
+      ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}),
+      ...(c.env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: c.env.ANIMATION_RENDER_CONCURRENCY } : {}),
+      mockAiHint: '',
+    });
+
+const CONTENT_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.mp4': 'video/mp4', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' };
+const contentTypeOf = (path: string) => CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream';
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const newRunId = () => `${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${randomBytes(3).toString('hex')}`;
+const runPrefix = (runId: string) => `${LOOK_BENCH_PREFIX}/${runId}`;
+const fileUrl = (runId: string, path: string) => `/api/animation/look-bench/${runId}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+/** A path inside a run: relative, plain segments only (no "..", ".", empty, absolute, backslash or still-encoded part). */
+export function isRunFilePath(path: string): boolean {
+  return path.length > 0 && path.length <= 512 && FILE_PATH.test(path) && path.split('/').every((s) => s !== '.' && s !== '..');
+}
+
+function mockNotes(mock: LookBenchRecord['mock']): string[] {
+  return [
+    ...(mock.image ? ['MOCK images: the image provider is MOCK, so every picture is a placeholder'] : []),
+    ...(mock.ai ? ['MOCK AI: the AI provider is MOCK, so no vision check or look judge runs'] : []),
+    ...(mock.storage ? ["MOCK storage: the run's files are in this process's memory and are lost on a restart"] : []),
+  ];
+}
+
+async function filesIn(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/'))
+    .sort();
+}
+
+export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
+  const runner = runners.get(c) ?? benchRunner(c);
+  const storage = c.providers.storage;
+  let active: ActiveRun | null = null;
+
+  const writeRecord = (r: LookBenchRecord) => storage.put(`${runPrefix(r.runId)}/run.json`, JSON.stringify(r, null, 2), { contentType: 'application/json' });
+  const readRecord = async (runId: string): Promise<LookBenchRecord | null> => {
+    const key = `${runPrefix(runId)}/run.json`;
+    if (!(await storage.head(key))) return null;
+    return JSON.parse(Buffer.from(await storage.get(key)).toString('utf8')) as LookBenchRecord;
+  };
+  /** The stored record as the API shows it: INTERRUPTED when it says RUNNING and no run is active here; a URL per file. */
+  const view = (r: LookBenchRecord) => {
+    const lost = r.status === 'RUNNING' && active?.runId !== r.runId;
+    return {
+      ...r,
+      status: lost ? ('INTERRUPTED' as const) : r.status,
+      notes: lost ? [...r.notes, 'INTERRUPTED: no run is active in this process (the server stopped or restarted during it); its record still says RUNNING'] : r.notes,
+      files: r.files.map((f) => ({ ...f, url: fileUrl(r.runId, f.path) })),
+    };
+  };
+  const ledgerOf = async (runId: string): Promise<LookBenchRecord['ledger']> => {
+    const rows = await c.db.providerCall.findMany({ where: { request: { path: ['lookBench'], equals: runId } }, select: { kind: true, actualCostUsd: true, estimatedCostUsd: true } });
+    const cost = (r: (typeof rows)[number]) => Number(r.actualCostUsd ?? r.estimatedCostUsd ?? 0);
+    const sum = (kind?: string) => roundUsd(rows.filter((r) => !kind || r.kind === kind).reduce((n, r) => n + cost(r), 0));
+    return { calls: rows.length, usd: sum(), imageUsd: sum('IMAGE'), aiUsd: sum('AI') };
+  };
+  /** The run's files, uploaded under its prefix (streamed where the storage can). */
+  const upload = async (runId: string, dir: string): Promise<LookBenchFile[]> => {
+    const out: LookBenchFile[] = [];
+    for (const path of await filesIn(dir)) {
+      if (!isRunFilePath(path) || path === 'run.json') continue;
+      const local = join(dir, path);
+      const key = `${runPrefix(runId)}/${path}`;
+      const contentType = contentTypeOf(path);
+      if (storage.putFile) await storage.putFile(key, local, { contentType });
+      else await storage.put(key, new Uint8Array(await readFile(local)), { contentType });
+      out.push({ path, bytes: (await stat(local)).size, contentType });
+    }
+    return out;
+  };
+
+  /** One run, in the background: the bench, the upload, the final record; the temp dir removed. */
+  const execute = async (record: LookBenchRecord, controller: AbortController): Promise<void> => {
+    const t0 = Date.now();
+    let outDir: string | null = null;
+    let result: LookBenchResult | null = null;
+    let error: unknown = null;
+    let files: LookBenchFile[] = [];
+    let uploadMs = 0;
+    try {
+      outDir = await mkdtemp(join(tmpdir(), `look-bench-${record.runId}-`));
+      result = await runner({ runId: record.runId, profile: record.profile, maxCostUsd: record.maxCostUsd, fresh: record.fresh, outDir, signal: controller.signal });
+    } catch (err) {
+      error = err;
+    }
+    const stopped = controller.signal.aborted;
+    // What a failed run left is uploaded too (the cast pictures of a run whose render failed); a stopped one is not.
+    if (outDir && !stopped) {
+      const u0 = Date.now();
+      try {
+        files = await upload(record.runId, outDir);
+      } catch (err) {
+        error ??= err;
+      }
+      uploadMs = Date.now() - u0;
+    }
+    const ledger = await ledgerOf(record.runId).catch(() => null);
+    const final: LookBenchRecord = {
+      ...record,
+      status: error === null ? 'DONE' : stopped ? 'INTERRUPTED' : 'FAILED',
+      finishedAt: new Date().toISOString(),
+      spentUsd: result?.spentUsd ?? null,
+      ledger,
+      judged: result?.judged ?? null,
+      ok: result?.ok ?? null,
+      threshold: result?.threshold ?? null,
+      channel: result?.channel ?? null,
+      guideVersion: result?.guideVersion ?? null,
+      anchors: result?.anchors ?? null,
+      scores: result?.scenes ?? [],
+      cast: result?.cast ?? [],
+      notes: [...record.notes, ...(result?.notes ?? []), ...(stopped ? ['INTERRUPTED: the server stopped during the run'] : [])],
+      timings: { ...(result?.timings ?? {}), ...(outDir && !stopped ? { upload: uploadMs } : {}), run: Date.now() - t0 },
+      error: error === null ? null : message(error),
+      files,
+    };
+    try {
+      await writeRecord(final);
+    } catch (err) {
+      c.logger.error({ err, runId: record.runId }, 'look bench: the final run record could not be stored');
+    }
+    if (outDir) await rm(outDir, { recursive: true, force: true }).catch(() => undefined);
+    c.logger.info({ runId: record.runId, status: final.status, spentUsd: final.spentUsd, ledgerUsd: ledger?.usd ?? null, judged: final.judged, ok: final.ok, error: final.error }, 'look bench finished');
+  };
+
+  // A server that stops interrupts the run (its record says so) and waits a little for it to write that.
+  app.addHook('onClose', async () => {
+    const run = active;
+    if (!run) return;
+    run.controller.abort(new Error('the server stopped'));
+    await Promise.race([run.done, new Promise((res) => setTimeout(res, STOP_WAIT_MS).unref())]);
+  });
+
+  /** Start a run: 202 at once, the run in the background (409 while one is running). */
+  app.post('/api/animation/look-bench', async (req, reply) => {
+    const body = StartBody.parse(req.body ?? {});
+    if (active) throw new ConflictError(`A look bench run is already running (${active.runId}): one at a time`);
+    const controller = new AbortController();
+    const runId = newRunId();
+    // Taken before anything is awaited: a second request at the same moment gets the 409.
+    const run: ActiveRun = { runId, controller, done: null };
+    active = run;
+    const mock = { image: c.providers.image.info.mock, ai: c.providers.ai.info.mock, storage: storage.info.mock };
+    const record: LookBenchRecord = {
+      runId,
+      status: 'RUNNING',
+      profile: body.profile,
+      maxCostUsd: body.maxCostUsd,
+      fresh: body.fresh,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      startedBy: actorOf(req),
+      mock,
+      spentUsd: null,
+      ledger: null,
+      judged: null,
+      ok: null,
+      threshold: null,
+      channel: null,
+      guideVersion: null,
+      anchors: null,
+      scores: [],
+      cast: [],
+      notes: mockNotes(mock),
+      timings: {},
+      error: null,
+      files: [],
+    };
+    try {
+      await writeRecord(record);
+    } catch (err) {
+      active = null;
+      throw new DomainError(`The run's record could not be stored, so nothing was started: ${message(err)}`, 503, 'STORAGE_UNAVAILABLE');
+    }
+    req.log.info({ runId, profile: body.profile, maxCostUsd: body.maxCostUsd, fresh: body.fresh, actor: record.startedBy, mock }, 'look bench started');
+    run.done = execute(record, controller).finally(() => {
+      if (active === run) active = null;
+    });
+    return reply.code(202).send({ runId, profile: body.profile, maxCostUsd: body.maxCostUsd, fresh: body.fresh, startedAt: record.startedAt, url: `/api/animation/look-bench/${runId}` });
+  });
+
+  /** The recent runs, newest first, and the one running now. */
+  app.get('/api/animation/look-bench', async () => {
+    const ids = [...new Set((await storage.list(`${LOOK_BENCH_PREFIX}/`)).map((o) => o.key.slice(LOOK_BENCH_PREFIX.length + 1).split('/')[0]!))]
+      .filter((id) => RUN_ID.test(id))
+      .sort()
+      .reverse()
+      .slice(0, RECENT);
+    const runs = (await Promise.all(ids.map(readRecord))).filter((r): r is LookBenchRecord => r !== null).map(view);
+    return {
+      active: active ? { runId: active.runId } : null,
+      runs: runs.map((r) => ({ runId: r.runId, status: r.status, profile: r.profile, maxCostUsd: r.maxCostUsd, fresh: r.fresh, startedAt: r.startedAt, finishedAt: r.finishedAt, spentUsd: r.spentUsd, judged: r.judged, ok: r.ok, url: `/api/animation/look-bench/${r.runId}` })),
+    };
+  });
+
+  /** A run: its run.json, with a same-origin URL for each file. */
+  app.get('/api/animation/look-bench/:runId', async (req) => {
+    const { runId } = req.params as { runId: string };
+    const record = RUN_ID.test(runId) ? await readRecord(runId) : null;
+    if (!record) throw new NotFoundError('Look bench run', runId);
+    return view(record);
+  });
+
+  /** One file of a run, by its path in the run (only files the run lists; nothing outside its prefix). */
+  app.get('/api/animation/look-bench/:runId/files/*', async (req, reply) => {
+    const { runId, '*': path } = req.params as { runId: string; '*': string };
+    if (!isRunFilePath(path)) throw new DomainError(`Not a path inside a run: "${path.slice(0, 200)}"`, 400, 'BAD_PATH');
+    const record = RUN_ID.test(runId) ? await readRecord(runId) : null;
+    if (!record) throw new NotFoundError('Look bench run', runId);
+    const file = record.files.find((f) => f.path === path);
+    if (!file) throw new NotFoundError(`File of look bench run ${runId}`, path);
+    let bytes: Uint8Array;
+    try {
+      bytes = await storage.get(`${runPrefix(runId)}/${path}`);
+    } catch (err) {
+      throw new ConflictError(`The file is not in storage (${message(err)})${storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
+    }
+    if (file.contentType === 'video/mp4') return sendRanged(req, reply, bytes, file.contentType, { mock: record.mock.image });
+    return reply.header('cache-control', 'private, max-age=3600').type(file.contentType).send(Buffer.from(bytes));
+  });
+}

@@ -68,3 +68,5 @@ export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stag
 export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
 export { DEFAULT_ANIMATION_RENDER_CONFIG, createAnimationRenderStage, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';
+// The look bench: one channel's look on a fixed fixture, on its own bench channel, under one cap per run.
+export { BENCH_CHANNEL, LOOK_BENCH_PROFILES, SAY_WHAT_BENCH_CHANNEL, runLookBench, type BenchAnchor, type LookBenchOptions, type LookBenchProfile, type LookBenchResult } from './bench/look.ts';
