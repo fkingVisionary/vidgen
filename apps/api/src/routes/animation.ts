@@ -67,6 +67,12 @@ const brandFileType = (asset: { kind: string; mimeType: string; channelId: strin
   return allowed && isBrandRegistryAsset(asset) ? type : null;
 };
 /**
+ * The media route's one rule: the content type an asset is served with, or null when the route refuses it. The route
+ * answers by it and the brand board lists by it (routes/brand.ts), so the board names no file this route refuses.
+ */
+export const servedMediaType = (asset: { kind: string; mimeType: string; channelId: string | null; projectId: string | null; metadata: unknown }): string | null =>
+  SERVED_KINDS.has(asset.kind) ? asset.mimeType : brandFileType(asset);
+/**
  * What an SVG is served with, in place of the dashboard's policy: opened on its own it is a document, and this lets it
  * load nothing, run nothing (the sandbox) and keep only its own inline styles. In a picture element a browser runs no
  * script either way.
@@ -418,14 +424,14 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   app.get('/api/media/:id', { onSend: lockDownSvg }, async (req, reply) => {
     const { id } = IdParams.parse(req.params);
     const asset = await c.db.mediaAsset.findUnique({ where: { id } });
-    const brandType = asset ? brandFileType(asset) : null;
-    if (!asset || (!SERVED_KINDS.has(asset.kind) && !brandType)) throw new NotFoundError('Media', id);
+    const type = asset ? servedMediaType(asset) : null;
+    if (!asset || type === null) throw new NotFoundError('Media', id);
     let bytes: Uint8Array;
     try {
       bytes = await c.providers.storage.get(asset.storageKey);
     } catch (err) {
       throw new ConflictError(`The file is not in storage (${err instanceof Error ? err.message : String(err)})${c.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
     }
-    return sendRanged(req, reply, bytes, brandType ?? asset.mimeType, { mock: asset.isMock });
+    return sendRanged(req, reply, bytes, type, { mock: asset.isMock });
   });
 }

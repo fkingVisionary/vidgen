@@ -17,8 +17,11 @@ import { parseEnv } from '../env.ts';
  * media route, against a real database and MOCK storage: a seeded Say What?
  * lists its files by group with their approval; a channel without a brand
  * set gets the empty view and an unknown one a 404; a brand vector and a
- * brand font are served, the vector locked down; every other vector or font,
- * and every kind refused before, stays refused; and nothing here writes.
+ * brand font are served, the vector locked down (on every kind of answer, and
+ * any SVG the route serves); every other vector or font, and every kind
+ * refused before, stays refused; a newer version that waits is shown beside
+ * the approved one; the board lists only what the media route serves; and
+ * nothing here writes.
  */
 
 const db = useTestDatabase();
@@ -55,7 +58,7 @@ describe('the brand board', () => {
       const view = res.json<ChannelBrandView>();
       expect(view.channel).toEqual({ id: seeded.channelId, slug: 'say-what', name: 'Say What?' });
       expect(view.guideVersion).toBe(1);
-      expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: 0 });
+      expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013', 'SW-014'], notes: [] });
       expect(view.tagline).toBe('That Actually Happened.');
 
       // Every registered file once, in its group, in the order the profile names them.
@@ -85,8 +88,10 @@ describe('the brand board', () => {
       // The approval record: the set with SW-013, the mouths on their own with SW-014.
       expect(fileOf(view, 'mascot.master')).toMatchObject({ label: 'Front', kind: 'VECTOR', mimeType: 'image/svg+xml', size: { width: 1000, height: 1400, unit: 'viewBox' }, viewBox: '0 0 1000 1400', approval: { status: 'approved', by: 'owner', decision: 'SW-013', date: '2026-12-03' } });
       expect(fileOf(view, 'mascot.mouth.excited_half').approval).toEqual({ status: 'approved', by: 'owner', decision: 'SW-014', date: '2026-12-03' });
-      expect(byGroup('mascot').approval).toEqual({ approved: 1, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013'] });
-      expect(byGroup('mouths').approval).toEqual({ approved: 18, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-014'] });
+      expect(byGroup('mascot').approval).toEqual({ approved: 1, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013'], notes: [] });
+      expect(byGroup('mouths').approval).toEqual({ approved: 18, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-014'], notes: [] });
+      // Every file is approved, so none carries a version that waits.
+      expect(all.every((f) => f.waiting === null)).toBe(true);
 
       // The mouths by expression, each beside its face: the expression's head, or the master's screen for its own face.
       const mouths = byGroup('mouths');
@@ -170,6 +175,91 @@ describe('the brand board', () => {
   });
 });
 
+describe('a brand file that waits, and a row the media route refuses', () => {
+  it('shows the approved version of a role with the waiting one beside it, and the same master as the cast library', async () => {
+    const { c, app } = await start();
+    try {
+      const seeded = await seedBrand(c);
+      const before = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
+      // A second version of two files, registered ahead of the owner's approval.
+      const register = async (role: string, extra: Record<string, unknown> = {}) => {
+        const storageKey = `test/v2/${role}.svg`;
+        await c.providers.storage.put(storageKey, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>', { contentType: 'image/svg+xml' });
+        return db.mediaAsset.create({ data: { kind: 'VECTOR', channelId: seeded.channelId, storageKey, mimeType: 'image/svg+xml', width: 10, height: 10, metadata: json({ registry: BRAND_REGISTRY, role, brandSet: 'say-what', version: 2, approval: 'awaiting-owner', viewBox: '0 0 10 10', ...extra }) } });
+      };
+      const shocked2 = await register('mascot.head.shocked');
+      const master2 = await register('mascot.master');
+      const view = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
+
+      expect(view.set).toMatchObject({ version: 1, files: 47, approved: 45, awaitingOwner: 2 });
+      expect(view.groups.reduce((n, g) => n + g.approval.approved + g.approval.awaitingOwner, 0)).toBe(47);
+      // The same roles in the same order as before: the waiting files took no approved file's place.
+      expect(view.groups.map((g) => g.files.map((f) => f.assetId))).toEqual(before.groups.map((g) => g.files.map((f) => f.assetId)));
+      const shocked = fileOf(view, 'mascot.head.shocked');
+      expect(shocked).toMatchObject({ assetId: fileOf(before, 'mascot.head.shocked').assetId, version: 1, approval: { status: 'approved', decision: 'SW-013' } });
+      expect(shocked.waiting).toMatchObject({ assetId: shocked2.id, role: 'mascot.head.shocked', label: 'Shocked', version: 2, url: `/api/media/${shocked2.id}`, approval: { status: 'awaiting-owner', by: null, decision: null, date: null } });
+      expect(view.groups.find((g) => g.key === 'expressions')!.approval).toMatchObject({ approved: 6, awaitingOwner: 1 });
+      expect(view.groups.flatMap((g) => g.files).filter((f) => f.waiting).map((f) => f.role).sort()).toEqual(['mascot.head.shocked', 'mascot.master']);
+
+      // The board's mascot, the face of its default mouths and the cast library's presenter are one file: the approved master.
+      const master = fileOf(view, 'mascot.master');
+      expect(master).toMatchObject({ assetId: fileOf(before, 'mascot.master').assetId, approval: { status: 'approved' }, waiting: { assetId: master2.id } });
+      expect(view.groups.find((g) => g.key === 'mouths')!.sets[0]!.face).toMatchObject({ assetId: master.assetId });
+      const cast = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/cast` })).json<{ characters: { spriteUrl: string }[] }>();
+      expect(cast.characters[0]!.spriteUrl).toBe(master.url);
+
+      // A waiting file is served (the owner must see it to approve it), locked down like every other.
+      const waiting = await app.inject({ method: 'GET', url: shocked.waiting!.url });
+      expect([waiting.statusCode, waiting.headers['content-type'], waiting.headers['content-security-policy']]).toEqual([200, 'image/svg+xml', SVG_CSP]);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('lists only the registry rows the media route serves, each with the type it is served with', async () => {
+    const { c, app } = await start();
+    try {
+      const seeded = await seedBrand(c);
+      const row = async (key: string, data: Omit<Prisma.MediaAssetUncheckedCreateInput, 'storageKey' | 'channelId'>, role: unknown) => {
+        await c.providers.storage.put(key, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>', { contentType: data.mimeType });
+        return db.mediaAsset.create({ data: { ...data, channelId: seeded.channelId, storageKey: key, metadata: json({ registry: BRAND_REGISTRY, role, brandSet: 'say-what', version: 1, approval: 'approved' }) } });
+      };
+      // Marked as brand files, but the media route refuses each by rule.
+      const refused = [
+        await row('test/list/doc.pdf', { kind: 'DOCUMENT', mimeType: 'application/pdf' }, 'template.contract'),
+        await row('test/list/page.svg', { kind: 'VECTOR', mimeType: 'text/html' }, 'logo.page'),
+        await row('test/list/script.ttf', { kind: 'FONT', mimeType: 'text/javascript' }, 'font.script-400'),
+        await row('test/list/blank.svg', { kind: 'VECTOR', mimeType: 'image/svg+xml' }, '  '),
+        await row('test/list/empty.svg', { kind: 'VECTOR', mimeType: 'image/svg+xml' }, ''),
+      ];
+      // Marked as brand files and served: a picture of a kind the route always served, and a vector typed loosely.
+      const photo = await row('test/list/photo.png', { kind: 'IMAGE', mimeType: 'image/png', width: 640, height: 480 }, 'photo.owner');
+      const loose = await row('test/list/loose.svg', { kind: 'VECTOR', mimeType: 'IMAGE/SVG+XML; charset=utf-8' }, 'template.end_card');
+
+      const view = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
+      const listed = view.groups.flatMap((g) => g.files);
+      for (const r of refused) {
+        expect(listed.some((f) => f.assetId === r.id)).toBe(false);
+        expect((await app.inject({ method: 'GET', url: `/api/media/${r.id}` })).statusCode).toBe(404);
+      }
+      expect(view.set).toMatchObject({ files: SAY_WHAT_BRAND_FILES.length + 2 });
+      expect(view.groups.find((g) => g.key === 'other')!.files.map((f) => [f.assetId, f.role, f.label, f.mimeType])).toEqual([
+        [photo.id, 'photo.owner', 'Photo owner', 'image/png'],
+        [loose.id, 'template.end_card', 'Template end card', 'image/svg+xml'],
+      ]);
+      // No tile has a URL the route refuses, and each answers with the type the view states.
+      for (const f of listed) {
+        const r = await app.inject({ method: 'HEAD', url: f.url });
+        expect([f.role, r.statusCode, r.headers['content-type']]).toEqual([f.role, 200, f.mimeType]);
+      }
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+});
+
 describe('brand files on the media route', () => {
   it('serves a brand vector as a locked-down SVG and a brand font with its own type, and the presenter cast picture with them', async () => {
     const { c, app } = await start();
@@ -211,6 +301,25 @@ describe('brand files on the media route', () => {
       expect(cast.characters[0]!.spriteUrl).toBe(master.url);
       const sprite = await app.inject({ method: 'GET', url: cast.characters[0]!.spriteUrl });
       expect([sprite.statusCode, sprite.headers['content-type'], sprite.headers['content-security-policy']]).toEqual([200, 'image/svg+xml', SVG_CSP]);
+
+      // The lock holds on every kind of answer, not only on the file itself: a HEAD, and a range past the end.
+      const locked = (r: { headers: Record<string, unknown> }) => [r.headers['content-type'], r.headers['x-content-type-options'], r.headers['content-security-policy'], r.headers['x-frame-options']];
+      const LOCKED = ['image/svg+xml', 'nosniff', SVG_CSP, 'DENY'];
+      const head = await app.inject({ method: 'HEAD', url: master.url });
+      expect(head.statusCode).toBe(200);
+      expect(head.rawPayload.byteLength).toBe(0);
+      expect(locked(head)).toEqual(LOCKED);
+      const past = await app.inject({ method: 'GET', url: master.url, headers: { range: `bytes=${onDisk.byteLength + 10}-` } });
+      expect(past.statusCode).toBe(416);
+      expect(locked(past)).toEqual(LOCKED);
+
+      // It is the route's, not the brand files': any SVG this route serves is locked down, here a picture of a kind
+      // served before that happens to be typed as an SVG.
+      const drawn = await db.mediaAsset.create({ data: { kind: 'IMAGE', storageKey: 'test/drawn.svg', mimeType: 'image/svg+xml' } });
+      await c.providers.storage.put(drawn.storageKey, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script></svg>', { contentType: 'image/svg+xml' });
+      const other = await app.inject({ method: 'GET', url: `/api/media/${drawn.id}` });
+      expect(other.statusCode).toBe(200);
+      expect(locked(other)).toEqual(LOCKED);
 
       // What was served before keeps the dashboard's own policy.
       const png = await db.mediaAsset.create({ data: { kind: 'IMAGE', storageKey: 'test/picture.png', mimeType: 'image/png' } });

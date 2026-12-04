@@ -70,12 +70,12 @@ const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'obje
 
 /**
  * Whether a media asset row is a registered brand file: a library asset of a channel (no project) that carries the
- * registry marker and a role, exactly the rows channelBrandAssets reads. The media route serves a VECTOR or FONT asset
- * only when this holds.
+ * registry marker and a role that says something (a blank role names nothing). The media route serves a VECTOR or FONT
+ * asset only when this holds, and the brand board lists no other row.
  */
 export function isBrandRegistryAsset(row: { channelId: string | null; projectId: string | null; metadata: unknown }): boolean {
   const m = record(row.metadata);
-  return row.channelId !== null && row.projectId === null && m.registry === BRAND_REGISTRY && typeof m.role === 'string';
+  return row.channelId !== null && row.projectId === null && m.registry === BRAND_REGISTRY && typeof m.role === 'string' && m.role.trim() !== '';
 }
 
 /**
