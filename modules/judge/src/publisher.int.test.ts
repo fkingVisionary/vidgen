@@ -1156,9 +1156,18 @@ describe('Gate 2 is absolute: an approved cut is uploaded only while the decisio
     await refused(/the episode is CANCELLED, no longer approved for publishing/, episodeStatus('CANCELLED'), episodeStatus('APPROVED'));
     await refused(/the episode is REJECTED, no longer approved/, episodeStatus('REJECTED'), episodeStatus('APPROVED'));
     await refused(/the episode is AWAITING_APPROVAL, no longer approved/, episodeStatus('AWAITING_APPROVAL'), episodeStatus('APPROVED'));
-    // Its frame project is archived.
+    // Its frame project is archived: the publication is not taken up while it is (an archive can be undone, so it waits
+    // rather than fails), and nothing is sent.
     const archived = (archivedAt: Date | null) => () => db.project.update({ where: { id: e.frame.id }, data: { archivedAt } });
-    await refused(/the episode's frame project is archived/, archived(new Date()), archived(null));
+    await dueNow(id);
+    const waiting = (await row()).status;
+    await archived(new Date())();
+    resetPlatform();
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await row()).toMatchObject({ status: waiting, externalVideoId: null });
+    expect(platform.requests).toEqual([]);
+    await archived(null)();
     // A newer cut exists: the approved one is no longer the episode's newest.
     await refused(/cut v1 is no longer the episode's newest \(v2 is\)/, () => db.episodeCut.create({ data: { episodeId: e.episode.id, version: 2, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, chapters: [] } }), () => db.episodeCut.deleteMany({ where: { episodeId: e.episode.id, version: 2 } }));
     // The publication names another channel (connected too): its account is never asked.
@@ -1220,7 +1229,7 @@ describe('Gate 2 is absolute: an approved cut is uploaded only while the decisio
     resetPlatform();
     await s.publisher.tick();
     await s.publisher.settled();
-    expect(refusals).toBe(24);
+    expect(refusals).toBe(23);
     expect(await row()).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', thumbnailSet: true, attempts: 1 + refusals + 1 });
     expect(platform.refreshTokens).toEqual(['refresh-A', 'refresh-A']);
     expect(platform.received).toHaveLength(1);
