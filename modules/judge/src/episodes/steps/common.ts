@@ -11,7 +11,7 @@ export const CONTINUE: EpisodeHoldChoice = { action: 'CONTINUE', label: 'Go on: 
 
 /** Nothing new can start on the episode's projects (a channel paused or archived, a project archived): the owner's. */
 export function cannotStartHold(why: string, what: string): HoldSpec {
-  return { kind: 'config', code: 'config', key: `cannot-start:${what}:${why.slice(0, 120)}`, message: `The Director cannot start ${what}: ${why}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can start now' }] };
+  return { kind: 'config', code: 'cannot-start', key: `cannot-start:${what}:${why.slice(0, 120)}`, message: `The Director cannot start ${what}: ${why}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can start now' }] };
 }
 
 /** The episode's budget cannot be read (a grant on its frame project does not read as one): nothing is committed until it is repaired. */

@@ -319,11 +319,56 @@ export {
   frameSlug,
   uuidv7,
   type EnsurePitchedResult,
+  type EpisodeResumption,
   type EpisodeServiceDeps,
   type PitchRefusalCode,
   type PitchedEpisode,
   type ThemeDecision,
 } from './episodes/service.ts';
+// A5b1: the EpisodeDirector (ANTHOLOGY_EPISODES §1.8): its loop, lease and sweep, the context its handlers act through,
+// the ledger's derivations, the replacement rule and the handlers' dispatch table.
+export { DIRECTOR_AGAIN_MS, DIRECTOR_SWEEP_MS, EpisodeDirector, isClosed, type AdvanceResult, type DirectorOutcome, type EpisodeDirectorDeps } from './episodes/director.ts';
+export {
+  DIRECTOR_ACTOR,
+  DirectorCtx,
+  loadSnapshot,
+  lockEpisode,
+  startRefusal,
+  type Applied,
+  type BudgetSnap,
+  type CandidateSnap,
+  type CommissionSnap,
+  type Decision,
+  type DirectorDeps,
+  type EnsuredJob,
+  type EpisodeSnapshot,
+  type EscalationSnap,
+  type Handler,
+  type HoldSpec,
+  type MemberSnap,
+  type PitchJobSnap,
+  type ResumeSnap,
+} from './episodes/director-ctx.ts';
+export { recordEpisodeStatus } from './episodes/status-events.ts';
+export {
+  applyReconciles,
+  commissionRow,
+  pendingGuardRows,
+  pendingReconciles,
+  reconcileMember,
+  researchFailedRow,
+  researchFailureOf,
+  runtimeFailureOf,
+  runtimeRow,
+  writeLedger,
+  type LedgerRow,
+  type MemberReconcile,
+} from './episodes/ledger.ts';
+export { REACTIVATE_DAYS, acceptedCommissions, heldStories, loopAllowance, nextByRank, pickReplacement, repeatsSpread, spreadOf, type ReplacementPick } from './episodes/replacements.ts';
+export { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './episodes/steps/index.ts';
+export { CONTINUE, cannotStartHold, channelRefusal, resumedSince, unreadableBudgetHold } from './episodes/steps/common.ts';
+export { initialPitchWant } from './episodes/steps/pitching.ts';
+export { EPISODE_STORY_COMMISSIONED, REPITCH_WANT, budgetHold, liveStories } from './episodes/steps/commissioning.ts';
 // B6: an anthology episode's packaging and publishing (ANTHOLOGY_EPISODES §10): Packager.packageEpisode and
 // Publisher.approveEpisode, with the pays-off check, the episode thumbnails, the chapters, the proposed date and the
 // streamed upload.

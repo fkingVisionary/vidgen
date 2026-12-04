@@ -80,6 +80,8 @@ export interface MemberSnap {
   failedFromStatus: ProjectStatus | null;
   archived: boolean;
   phaseSeq: number;
+  /** Its Autopilot holds its lease now (it is acting on the project: a send-back between its approval and its job, say). */
+  autopilotBusy: boolean;
   /** Job types QUEUED or RUNNING on it. */
   activeJobs: JobType[];
   /** Its newest RESEARCH job. */
@@ -177,7 +179,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   const frameJobs = await db.job.findMany({ where: { projectId: e.frameProjectId }, select: { id: true, type: true, status: true, input: true, error: true, result: true, createdAt: true, completedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const candidates = await db.episodeCandidate.findMany({ where: { episodeId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }] });
   candidates.sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
-  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true } });
+  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true, autopilotLeaseUntil: true } });
   const ids = projects.map((p) => p.id);
   const jobs = ids.length ? await db.job.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, type: true, status: true, error: true, completedAt: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
   const judgements = ids.length ? await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'COMMISSION', advisory: false }, select: { id: true, projectId: true, createdAt: true, artifactVersion: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
@@ -258,6 +260,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         failedFromStatus: p.failedFromStatus,
         archived: p.archivedAt !== null,
         phaseSeq: p.phaseSeq,
+        autopilotBusy: !!p.autopilotLeaseUntil && p.autopilotLeaseUntil > now,
         activeJobs: own.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type),
         lastResearchJob: research ? { id: research.id, status: research.status, error: research.error, completedAt: research.completedAt } : null,
         commissions: judgements
@@ -332,10 +335,30 @@ export interface DirectorDeps {
   projects: Pick<ProjectService, 'createProject' | 'enqueueJob' | 'jobQueued' | 'retryJob'>;
   logger?: Logger;
   clock?: () => Date;
+  /**
+   * Nudges a member project's Autopilot (never awaited by the Director; errors are logged). The Director calls it for
+   * the episode's open member projects when the episode's status changes (what a member may start depends on it:
+   * memberHold) and for a story it re-activates.
+   */
+  nudgeMember?: (projectId: string) => void | Promise<void>;
 }
 
 /** What ensureJob did: found a live job of the type and key, queued one, or was refused (why, in a sentence). */
 export type EnsuredJob = { job: Pick<Job, 'id' | 'type' | 'status'>; created: boolean } | { refused: string };
+
+/**
+ * Locks the episode's frame project, then the episode (the order EpisodeService and the pitch job take them in: an
+ * event inserted on the frame project takes a key-share lock on its row, so a writer that held the episode first and
+ * then wrote an event could deadlock with one that holds the frame), and reads the episode as it now stands (null: it
+ * does not exist).
+ */
+export async function lockEpisode(tx: Tx, episodeId: string) {
+  const found = await tx.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+  if (!found) return null;
+  await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+  return tx.episode.findUniqueOrThrow({ where: { id: episodeId } });
+}
 
 /** Why nothing new starts on a project now (its channel is paused or archived, or it is archived itself), or null. */
 export async function startRefusal(db: Db, projectId: string): Promise<string | null> {
@@ -373,6 +396,20 @@ export class DirectorCtx {
     return loadSnapshot(this.db, this.episodeId, this.now());
   }
 
+  /** Nudges the Autopilot of each project (fire-and-forget: a failure is logged, never thrown). */
+  nudgeMembers(projectIds: readonly string[], why: string): void {
+    const nudge = this.deps.nudgeMember;
+    if (!nudge) return;
+    for (const projectId of projectIds) {
+      const failed = (err: unknown) => this.logger.warn({ episodeId: this.episodeId, projectId, why, err: err instanceof Error ? err.message : String(err) }, "a member project's autopilot could not be nudged");
+      try {
+        void Promise.resolve(nudge(projectId)).catch(failed);
+      } catch (err) {
+        failed(err);
+      }
+    }
+  }
+
   /**
    * A job of `type` on the project for `key` (input fields that name what it is for: an orderVersion, a cutId, a
    * mode), QUEUED or RUNNING, whatever its phaseSeq (a frame transition cancels older queued jobs, and insertJob
@@ -401,10 +438,10 @@ export class DirectorCtx {
    */
   async setStatus(from: EpisodeStatus, to: EpisodeStatus, reason: string, tx?: Tx): Promise<boolean> {
     const run = async (t: Tx) => {
-      const moved = await t.episode.updateMany({ where: { id: this.episodeId, status: from }, data: { status: to } });
-      if (moved.count === 0) return false;
-      const { frameProjectId } = await t.episode.findUniqueOrThrow({ where: { id: this.episodeId }, select: { frameProjectId: true } });
-      await recordEpisodeStatus(t, { frameProjectId, episodeId: this.episodeId, from, to, reason, by: DIRECTOR_ACTOR });
+      const e = await lockEpisode(t, this.episodeId);
+      if (!e || e.status !== from) return false;
+      await t.episode.update({ where: { id: this.episodeId }, data: { status: to } });
+      await recordEpisodeStatus(t, { frameProjectId: e.frameProjectId, episodeId: this.episodeId, from, to, reason, by: DIRECTOR_ACTOR });
       return true;
     };
     const moved = tx ? await run(tx) : await this.db.$transaction(run);
@@ -413,27 +450,25 @@ export class DirectorCtx {
   }
 
   /**
-   * Holds the episode for the owner (an escalation): hold_reason `<kind>: <sentence>`, held_at, and an
+   * Holds the episode for the owner (an escalation): hold_reason `<kind>: <sentence>`, held_at (the event's time), and an
    * EPISODE_ESCALATED event with the kind, code, key, choices and numbers. The status never changes. Nothing is
    * written when the episode is held already, when its status is not `status` any more, or when the same key was
    * escalated since the owner last cleared a hold (false).
    */
   async escalate(hold: HoldSpec, status: EpisodeStatus): Promise<boolean> {
     const done = await this.db.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<{ status: EpisodeStatus; hold_reason: string | null; frame_project_id: string }[]>`
-        SELECT status::text AS status, hold_reason, frame_project_id::text AS frame_project_id FROM episodes WHERE id = ${this.episodeId}::uuid FOR UPDATE`;
-      const e = rows[0];
-      if (!e || e.hold_reason !== null || e.status !== status) return false;
-      const resumed = await tx.projectEvent.findFirst({ where: { projectId: e.frame_project_id, type: EPISODE_RESUMED }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+      const e = await lockEpisode(tx, this.episodeId);
+      if (!e || e.holdReason !== null || e.status !== status) return false;
+      const resumed = await tx.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: EPISODE_RESUMED }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
       const again = await tx.projectEvent.findFirst({
-        where: { projectId: e.frame_project_id, type: EPISODE_ESCALATED, data: { path: ['key'], equals: hold.key }, ...(resumed ? { createdAt: { gt: resumed.createdAt } } : {}) },
+        where: { projectId: e.frameProjectId, type: EPISODE_ESCALATED, data: { path: ['key'], equals: hold.key }, ...(resumed ? { createdAt: { gt: resumed.createdAt } } : {}) },
         select: { id: true },
       });
       if (again) return false;
-      const at = this.now();
-      await tx.episode.update({ where: { id: this.episodeId }, data: { holdReason: holdReasonOf(hold.kind, hold.message), heldAt: at } });
       const data = EpisodeEscalatedData.parse({ episodeId: this.episodeId, kind: hold.kind, code: hold.code, key: hold.key, status, message: hold.message, choices: hold.choices, ...(hold.numbers ? { numbers: hold.numbers } : {}) });
-      await tx.projectEvent.create({ data: { projectId: e.frame_project_id, type: EPISODE_ESCALATED, message: `The Director needs you (${hold.kind}): ${hold.message}`.slice(0, 2000), data: json(data) } });
+      const ev = await tx.projectEvent.create({ data: { projectId: e.frameProjectId, type: EPISODE_ESCALATED, message: `The Director needs you (${hold.kind}): ${hold.message}`.slice(0, 2000), data: json(data) }, select: { createdAt: true } });
+      // held_at is the escalation's own time: EpisodeService.resume finds the escalation it answers by it.
+      await tx.episode.update({ where: { id: this.episodeId }, data: { holdReason: holdReasonOf(hold.kind, hold.message), heldAt: ev.createdAt } });
       return true;
     });
     if (done) this.logger.warn({ episodeId: this.episodeId, kind: hold.kind, code: hold.code, key: hold.key }, 'episode escalated to its owner');

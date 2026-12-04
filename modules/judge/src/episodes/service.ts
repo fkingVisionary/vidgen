@@ -1,15 +1,24 @@
 import { randomBytes } from 'node:crypto';
 import {
   DECISION_KEYS,
+  EPISODE_ESCALATED,
+  EPISODE_RESUMED,
   EpisodeDecisionInput,
+  EpisodeEscalatedData,
+  EpisodeResumedData,
+  EpisodeResumeInput,
   EpisodePitchInput,
   EpisodeSettings,
   formatOf,
   formatStoryCount,
+  holdKindOf,
+  PILOT_MIN_STORIES,
   productionMinutes,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
   type ChannelFormat,
+  type EpisodeHoldKind,
+  type EpisodeResumeAction,
   type EpisodeStatus,
   type MinuteRange,
 } from '@docengine/core';
@@ -57,10 +66,28 @@ export interface EpisodeServiceDeps {
   /** The research configuration a format's stories are researched with, snapshotted into settings.research (unset: null). */
   researchFor?: (minutes: MinuteRange) => Record<string, unknown>;
   /**
-   * Called once Gate 1's decision is committed: the EpisodeDirector's nudge. Its failure (a throw, or a promise it
-   * returns that rejects) is logged, never the decision's: the Director's own tick finds the decided episode anyway.
+   * Called once Gate 1's decision, or the owner's answer to a hold (resume), is committed: the EpisodeDirector's
+   * nudge. Its failure (a throw, or a promise it returns that rejects) is logged, never the decision's: the Director's
+   * own sweep finds the episode anyway.
    */
   onDecided?: (episodeId: string) => void;
+}
+
+/** What came of the owner's answer to a hold (EpisodeService.resume). */
+export interface EpisodeResumption {
+  episodeId: string;
+  action: EpisodeResumeAction;
+  /** The hold it cleared: its kind and code (null: a hold written before kinds). */
+  kind: EpisodeHoldKind | null;
+  code: string | null;
+  status: EpisodeStatus;
+  /** The stories the episode tells now (PROCEED may lower it). */
+  storiesTarget: number;
+  /** REPLACE: the story taken out. */
+  replaced: string | null;
+  resumedBy: string;
+  /** The EPISODE_RESUMED event. */
+  eventId: string;
 }
 
 /** Why a channel is not pitched an episode. */
@@ -400,6 +427,96 @@ export class EpisodeService {
       return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString() } satisfies ThemeDecision;
     });
     this.logger.info({ episodeId, decision: result.decision, struck: result.struck, ...(result.first.length ? { first: result.first } : {}) }, 'Gate 1 decided');
+    this.nudge(episodeId);
+    return result;
+  }
+
+  /**
+   * The owner clears the episode's hold with one of the choices its escalation offered (EPISODE_ESCALATED's
+   * `choices`; anything else is a 409 naming them). The hold must be one the Director set: a weak pitch's hold
+   * (`pitch:`, no escalation) is decided at Gate 1, and an episode that is not held is a 409. What the choice does:
+   *   - CONTINUE: nothing more; the Director looks again (after a fix made elsewhere: the cap raised, a channel resumed).
+   *     A story whose research failed for another reason than its evidence is retried by the Director.
+   *   - REPITCH: one more repitch and a fresh round of replacements for the episode (replacements.ts loopAllowance).
+   *   - PROCEED: the episode tells the stories at hand (accepted, or still in research), never fewer than
+   *     PILOT_MIN_STORIES: storiesTarget is lowered to that count (never raised).
+   *   - REPLACE: the named story is taken out (candidate REJECTED, its project archived, ledger `replace:`), and the
+   *     Director commissions its replacement.
+   * One transaction under the frame project's lock, then the episode's: the hold is cleared and EPISODE_RESUMED is
+   * written (its kind, code and the escalation it answers). Then the Director is nudged (onDecided).
+   */
+  async resume(episodeId: string, raw: EpisodeResumeInput, actor: string): Promise<EpisodeResumption> {
+    const input = EpisodeResumeInput.parse(raw);
+    const { db } = this.deps;
+    const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+    if (!found) throw new NotFoundError('Episode', episodeId);
+    const note = input.note?.trim() || null;
+    const result = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
+      const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } } } });
+      if (!episode.holdReason || !episode.heldAt) throw new ConflictError(`Episode ${episodeId} is not held: there is nothing to resume`);
+      const escalation = await tx.projectEvent.findFirst({ where: { projectId: episode.frameProjectId, type: EPISODE_ESCALATED, createdAt: episode.heldAt }, orderBy: { id: 'desc' } });
+      const held = EpisodeEscalatedData.safeParse(escalation?.data);
+      if (!escalation || !held.success) {
+        throw new ConflictError(
+          episode.holdReason.startsWith(PITCH_HOLD_PREFIX) ? `Episode ${episodeId} is held for its pitch: Gate 1 decides it (approve the theme, or deny it)` : `Episode ${episodeId} is held (${episode.holdReason}), but not by the Director: there is no choice to make here`,
+        );
+      }
+      const choice = held.data.choices.find((c) => c.action === input.action && (input.action !== 'REPLACE' || c.candidateKey === input.candidateKey));
+      if (!choice) {
+        const offered = held.data.choices.map((c) => (c.candidateKey ? `${c.action} ${c.candidateKey}` : c.action)).join(', ') || 'none';
+        throw new ConflictError(`The hold on episode ${episodeId} offers ${offered}, not ${input.action}${input.candidateKey ? ` ${input.candidateKey}` : ''}`);
+      }
+      let storiesTarget = episode.storiesTarget;
+      if (input.action === 'PROCEED') {
+        const live = await tx.episodeCandidate.count({ where: { episodeId, status: { in: ['ACCEPTED', 'RESEARCHING'] }, project: { archivedAt: null } } });
+        if (live < PILOT_MIN_STORIES) throw new ConflictError(`Episode ${episodeId} has ${live} stories at hand: an episode tells at least ${PILOT_MIN_STORIES}`);
+        storiesTarget = Math.min(episode.storiesTarget, live);
+      }
+      const now = new Date();
+      await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null, storiesTarget } });
+      const data = EpisodeResumedData.parse({ episodeId, action: input.action, candidateKey: input.candidateKey ?? null, note, kind: held.data.kind, code: held.data.code, escalationId: escalation.id, by: actor });
+      const event = await tx.projectEvent.create({
+        data: {
+          projectId: episode.frameProjectId,
+          type: EPISODE_RESUMED,
+          message: `${actor} cleared the hold (${held.data.kind}): ${choice.label}${storiesTarget !== episode.storiesTarget ? ` (the episode tells ${storiesTarget} stories)` : ''}${note ? `: ${note}` : ''}`.slice(0, 2000),
+          data: json(data),
+        },
+        select: { id: true },
+      });
+      let replaced: string | null = null;
+      if (input.action === 'REPLACE') {
+        const c = await tx.episodeCandidate.findUnique({ where: { episodeId_candidateKey: { episodeId, candidateKey: input.candidateKey! } } });
+        if (!c) throw new NotFoundError('Candidate', `${input.candidateKey} of episode ${episodeId}`);
+        if (!['RESEARCHING', 'ACCEPTED', 'STANDBY'].includes(c.status)) throw new ConflictError(`Candidate ${c.candidateKey} is ${c.status.toLowerCase()}: only a story in the episode is replaced`);
+        await tx.episodeCandidate.update({ where: { id: c.id }, data: { status: 'REJECTED' } });
+        if (c.projectId) await tx.project.updateMany({ where: { id: c.projectId, archivedAt: null }, data: { archivedAt: now } });
+        await tx.commissioningDecision.createMany({
+          data: [
+            {
+              decisionKey: DECISION_KEYS.replace(event.id, c.candidateKey),
+              channelId: episode.channelId,
+              episodeId,
+              candidateId: c.id,
+              projectId: c.projectId,
+              storyKey: c.storyKey,
+              stage: c.status === 'RESEARCHING' ? 'RESEARCH' : 'SCRIPT',
+              outcome: 'REJECTED',
+              reason: `Replaced by ${actor} when they cleared a hold (${held.data.kind})${note ? `: ${note}` : ''}`.slice(0, 2000),
+              resolvable: true,
+              guideVersion: episode.channelGuide.version,
+              decidedBy: actor,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        replaced = c.candidateKey;
+      }
+      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: episode.status, storiesTarget, replaced, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
+    });
+    this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
     return result;
   }

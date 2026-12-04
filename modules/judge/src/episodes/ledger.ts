@@ -235,15 +235,19 @@ export function pendingReconciles(snap: EpisodeSnapshot): MemberReconcile[] {
 /**
  * Writes the reconciles in one transaction: the rows (ON CONFLICT DO NOTHING), each candidate's status only if it is
  * still what it was decided on (a conditional update), and each project's archive only if it is not archived yet.
- * Running it twice writes nothing the second time. Returns the rows that were new.
+ * Running it twice writes nothing the second time. Returns what was written: the new rows, the candidates moved and
+ * the projects archived (all 0: someone else wrote it first).
  */
-export async function applyReconciles(tx: Tx, reconciles: readonly MemberReconcile[], now: Date): Promise<number> {
-  const written = await writeLedger(tx, reconciles.flatMap((r) => r.rows));
+export async function applyReconciles(tx: Tx, reconciles: readonly MemberReconcile[], now: Date): Promise<{ rows: number; candidates: number; archived: number }> {
+  const rows = await writeLedger(tx, reconciles.flatMap((r) => r.rows));
+  let candidates = 0;
+  let archived = 0;
   for (const r of reconciles) {
     if (r.candidate && r.candidateId) {
-      await tx.episodeCandidate.updateMany({ where: { id: r.candidateId, status: r.candidate.from }, data: { status: r.candidate.to, commissionScore: r.candidate.commissionScore, band: r.candidate.band } });
+      const moved = await tx.episodeCandidate.updateMany({ where: { id: r.candidateId, status: r.candidate.from }, data: { status: r.candidate.to, commissionScore: r.candidate.commissionScore, band: r.candidate.band } });
+      candidates += moved.count;
     }
-    if (r.archive) await tx.project.updateMany({ where: { id: r.projectId, archivedAt: null }, data: { archivedAt: now } });
+    if (r.archive) archived += (await tx.project.updateMany({ where: { id: r.projectId, archivedAt: null }, data: { archivedAt: now } })).count;
   }
-  return written;
+  return { rows, candidates, archived };
 }
