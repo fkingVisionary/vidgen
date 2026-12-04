@@ -24,6 +24,19 @@ import { PILOT_MIN_STORIES, RunningOrder, type ChannelFormat, type EpisodeSegmen
  * Pairs to keep apart (§5.4) come before the penalty: an order that keeps them apart always beats one that does
  * not. When no order allowed by rules 1 and 2 can keep them apart, the best one that cannot is returned, and its
  * orderProblems say so.
+ *
+ * The search. Up to EXACT_SEARCH_MAX_STORIES (8) stories every arrangement is tried, as above (EXACT). A format may
+ * tell up to MAX_ORDER_STORIES (12), where trying every arrangement of tied stories is factorial work, so above
+ * eight the search is BOUNDED: for each opener rule 1 allows and each closer rule 2 allows after it, a dynamic
+ * programme over the sets of middle stories finds the fewest pairs not kept apart and then the lowest penalty,
+ * exactly; among the middles at that lowest it fills each position, first to last, with the story the Judge put
+ * earlier (when there is a Judge's order), then the one with the larger commission_score, then the lower candidate
+ * key. The best of each opener and closer are then compared as above. A bounded order therefore has the same pairs
+ * kept apart and the same penalty the exact search would find, and depends on the input's order no more than it
+ * does; it can differ only in which of several equal orders it is, because it settles ties position by position
+ * where the exact search compares the whole of the Judge's order before any commission_score. Its work is at most
+ * 12 × 11 opener and closer pairs × 2^10 sets × 10 × 10 steps: tens of milliseconds. The result says which search
+ * was used.
  */
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
@@ -53,11 +66,23 @@ export interface OrderStory {
 export interface RunningOrderOptions {
   /** The version the order is written as (the episode's order_version + 1). Default 1. */
   orderVersion?: number;
-  /** Pairs of candidate keys that must not be adjacent: an orderProblem's pair, forbidden when code re-proposes (§5.4). */
+  /**
+   * Pairs of candidate keys that must not be adjacent: an orderProblem's pair, forbidden when code re-proposes (§5.4).
+   * A pair naming a story that is not among the stories given (one dropped or replaced since the pair was recorded)
+   * is ignored: there is nothing to keep apart.
+   */
   forbiddenPairs?: readonly (readonly [string, string])[];
   /** A Judge's proposed order (candidate keys, first to last; unnamed stories after them): the tiebreak (§5.5). */
   preference?: readonly string[];
 }
+
+/** Up to this many stories the search tries every arrangement (EXACT); above it, it is BOUNDED. */
+export const EXACT_SEARCH_MAX_STORIES = 8;
+/** The most stories a running order tells: the format contract's bound on stories.max. */
+export const MAX_ORDER_STORIES = 12;
+
+/** How an order was searched for: every arrangement tried, or the bounded method for more than eight stories. */
+export type OrderSearch = 'EXACT' | 'BOUNDED';
 
 // ── Penalties ────────────────────────────────────────────────────────────────
 
@@ -155,25 +180,41 @@ export function connectiveMidpointsSec(format: Pick<ChannelFormat, 'parts'>, sto
 
 // ── The proposal ─────────────────────────────────────────────────────────────
 
+/** Code's proposal: the running order, and how it was searched for. */
+export interface RunningOrderProposal {
+  order: RunningOrder;
+  /** BOUNDED for more than EXACT_SEARCH_MAX_STORIES stories: the lowest penalty still, with coarser tie-breaks. */
+  search: OrderSearch;
+}
+
 /**
- * The running order code proposes for these stories (§5.2 rules 1–5), for any number of stories from three (a
- * pilot, §5.7, has one story between its opener and its closer): segments COLD_OPEN, INTRO, S1, T1, S2, …, Sn,
+ * The running order code proposes for these stories (§5.2 rules 1–5), for three stories (a pilot, §5.7, has one
+ * story between its opener and its closer) up to MAX_ORDER_STORIES: segments COLD_OPEN, INTRO, S1, T1, S2, …, Sn,
  * CONCLUSION with each part's planned length from the format, the estimated runtime, the order's penalty and its
- * problems. The result depends only on the stories, never on the order they are given in.
+ * problems. The result depends only on the stories, never on the order they are given in. `search` says whether
+ * every arrangement was tried or, above eight stories, the bounded method was used.
  */
-export function proposeRunningOrder(stories: readonly OrderStory[], format: ChannelFormat, opts: RunningOrderOptions = {}): RunningOrder {
+export function proposeRunningOrder(stories: readonly OrderStory[], format: ChannelFormat, opts: RunningOrderOptions = {}): RunningOrderProposal {
   const prepared = prepare(stories, format);
   const ctx = searchContext(prepared, opts);
   const { openers, allTragedies } = openersOf(prepared);
+  const search: OrderSearch = prepared.length <= EXACT_SEARCH_MAX_STORIES ? 'EXACT' : 'BOUNDED';
   let best: Scored | null = null;
   for (const opener of openers) {
     const rest = prepared.filter((p) => p !== opener);
-    for (const closer of closersOf(rest)) best = bestMiddle(ctx, opener, closer, rest.filter((p) => p !== closer), best);
+    for (const closer of closersOf(rest)) {
+      const middle = rest.filter((p) => p !== closer);
+      if (search === 'EXACT') best = bestMiddle(ctx, opener, closer, middle, best);
+      else {
+        const found = boundedMiddle(ctx, opener, closer, middle);
+        if (!best || compareScored(ctx, found, best) < 0) best = found;
+      }
+    }
   }
   const sequence = best!.sequence;
   const problems = orderProblems(ctx, sequence);
   if (allTragedies) problems.unshift('Every story is a tragedy, so the opener is one too (an opener is never a tragedy when another story can open)');
-  return buildOrder(sequence, format, opts.orderVersion ?? 1, best!.penalty, problems);
+  return { order: buildOrder(sequence, format, opts.orderVersion ?? 1, best!.penalty, problems), search };
 }
 
 /** What became of a Judge's proposed order (§5.5). */
@@ -181,6 +222,8 @@ export interface OrderProposalResult {
   /** ACCEPTED: the Judge's order satisfies rules 1–4 and is the new order. FALLBACK: code's proposal, with the Judge's order as the tiebreak. */
   outcome: 'ACCEPTED' | 'FALLBACK';
   order: RunningOrder;
+  /** How code's order was searched for (FALLBACK); null when the Judge's order was accepted, which needs no search. */
+  search: OrderSearch | null;
   /** The Judge's order as candidate keys, as far as it could be read. */
   proposed: string[];
   /** Why the proposal was not accepted (empty when it was). */
@@ -189,10 +232,15 @@ export interface OrderProposalResult {
 
 /**
  * A Judge's proposed order (§5.5), written as positions of the current order ("S3,S1,S2,S5,S4"; candidate keys such
- * as "K4" are read too). `stories` are the current order's stories in its order: S1 is stories[0]. The proposal is
- * accepted only when it names every story once and satisfies rules 1–4: its opener is one rule 1 allows, its closer
- * is one rule 2 allows after that opener, no pair to keep apart is adjacent, and no adjacent pair is at a penalty of
- * 3 or more. Its middle may be any arrangement. Otherwise code proposes the order, with the Judge's as the tiebreak.
+ * as "K4" are read too). `stories` are the current order's stories in its order: S1 is stories[0]. The order may
+ * come with words around it: it is the first run of as many S or K tokens as there are stories, with only
+ * punctuation and spaces between them, that names every story once, so "Move S4 up: S1,S4,S2,S3,S5." reads as
+ * S1,S4,S2,S3,S5. When the text holds no such run, all its tokens together are read as the order.
+ *
+ * The proposal is accepted only when it names every story once and satisfies rules 1–4: its opener is one rule 1
+ * allows, its closer is one rule 2 allows after that opener, no pair to keep apart is adjacent, and no adjacent pair
+ * is at a penalty of 3 or more. Its middle may be any arrangement. Otherwise code proposes the order, with the
+ * Judge's as the tiebreak (`search` then says how code searched for it).
  */
 export function validateOrderProposal(proposal: string, stories: readonly OrderStory[], format: ChannelFormat, opts: Omit<RunningOrderOptions, 'preference'> = {}): OrderProposalResult {
   const prepared = prepare(stories, format);
@@ -215,10 +263,10 @@ export function validateOrderProposal(proposal: string, stories: readonly OrderS
     }
     if (!problems.length) {
       const penalty = sequence.slice(1).reduce((n, b, i) => n + ctx.costs[sequence[i]!.index]![b.index]!.penalty, 0);
-      return { outcome: 'ACCEPTED', order: buildOrder(sequence, format, opts.orderVersion ?? 1, penalty, []), proposed: parsed.keys, problems: [] };
+      return { outcome: 'ACCEPTED', order: buildOrder(sequence, format, opts.orderVersion ?? 1, penalty, []), search: null, proposed: parsed.keys, problems: [] };
     }
   }
-  return { outcome: 'FALLBACK', order: proposeRunningOrder(stories, format, { ...opts, preference: parsed.keys }), proposed: parsed.keys, problems: problems.map(cap) };
+  return { outcome: 'FALLBACK', ...proposeRunningOrder(stories, format, { ...opts, preference: parsed.keys }), proposed: parsed.keys, problems: problems.map(cap) };
 }
 
 // ── Internals ────────────────────────────────────────────────────────────────
@@ -238,6 +286,8 @@ interface PairCost extends PairPenalty {
 
 interface SearchContext {
   costs: PairCost[][];
+  /** What one pair not kept apart weighs in the bounded search: more than the penalties of a whole order. */
+  forbiddenWeight: number;
   /** The Judge's rank of each story by index (unnamed: after every named one), or null without a preference. */
   rank: number[] | null;
 }
@@ -322,6 +372,7 @@ function penaltyOf(a: Prepared, b: Prepared): PairPenalty {
 function prepare(stories: readonly OrderStory[], format: ChannelFormat): Prepared[] {
   if (!format.stories) throw new Error(`The ${format.key} format tells one story: only an anthology has a running order`);
   if (stories.length < PILOT_MIN_STORIES) throw new RangeError(`A running order needs at least ${PILOT_MIN_STORIES} stories, not ${stories.length}`);
+  if (stories.length > MAX_ORDER_STORIES) throw new RangeError(`A running order tells at most ${MAX_ORDER_STORIES} stories, not ${stories.length}`);
   const keys = new Set<string>();
   for (const s of stories) {
     if (keys.has(s.candidateKey)) throw new Error(`Candidate ${s.candidateKey} is given twice`);
@@ -339,10 +390,12 @@ function searchContext(prepared: readonly Prepared[], opts: Pick<RunningOrderOpt
   for (const [a, b] of opts.forbiddenPairs ?? []) {
     const pa = byKey.get(a);
     const pb = byKey.get(b);
-    if (!pa || !pb) throw new Error(`A pair to keep apart names a story the order does not tell: ${a}, ${b}`);
+    // A pair naming a story the order does not tell (dropped or replaced since) has nothing to keep apart.
+    if (!pa || !pb || pa === pb) continue;
     forbidden.add(`${pa.index}:${pb.index}`).add(`${pb.index}:${pa.index}`);
   }
   const costs = prepared.map((a) => prepared.map((b) => ({ ...penaltyOf(a, b), forbidden: forbidden.has(`${a.index}:${b.index}`) })));
+  const forbiddenWeight = 1 + (prepared.length - 1) * Math.max(...costs.flat().map((c) => c.penalty));
   let rank: number[] | null = null;
   if (opts.preference?.length) {
     const named = [...new Set(opts.preference.filter((k) => byKey.has(k)))];
@@ -351,7 +404,7 @@ function searchContext(prepared: readonly Prepared[], opts: Pick<RunningOrderOpt
       return at < 0 ? named.length : at;
     });
   }
-  return { costs, rank };
+  return { costs, forbiddenWeight, rank };
 }
 
 /** Rule 1: the stories tied for the highest curiosity, then preferredHits, among those that are not tragedies (all of them, when every one is). */
@@ -393,6 +446,65 @@ function bestMiddle(ctx: SearchContext, opener: Prepared, closer: Prepared, midd
   };
   visit(0, 0);
   return best;
+}
+
+/**
+ * The best arrangement of `middle` between `opener` and `closer` by the bounded method, for more than
+ * EXACT_SEARCH_MAX_STORIES stories (so `middle` holds seven to ten): a dynamic programme over the sets of middle
+ * stories told so far and the last of them finds the fewest pairs not kept apart, then the lowest penalty; the order
+ * is then read off first to last, each position taking the first story, in the order of byPreference, from which
+ * that lowest can still be reached.
+ */
+function boundedMiddle(ctx: SearchContext, opener: Prepared, closer: Prepared, middle: readonly Prepared[]): Scored {
+  const stories = byPreference(ctx, middle);
+  const m = stories.length;
+  const weight = (a: Prepared, b: Prepared) => {
+    const cost = ctx.costs[a.index]![b.index]!;
+    return (cost.forbidden ? ctx.forbiddenWeight : 0) + cost.penalty;
+  };
+  const step = stories.map((a) => stories.map((b) => weight(a, b)));
+  const first = stories.map((s) => weight(opener, s));
+  const full = (1 << m) - 1;
+  // after[told * m + last]: the least weight of what follows `last` once the stories in the set `told` are told: the
+  // stories not in it, in their best arrangement, then the closer.
+  const after = new Int32Array((full + 1) * m);
+  for (let told = full; told > 0; told--) {
+    for (let last = 0; last < m; last++) {
+      if (!(told & (1 << last))) continue;
+      let least = told === full ? weight(stories[last]!, closer) : Number.MAX_SAFE_INTEGER;
+      for (let next = 0; next < m; next++) {
+        if (told & (1 << next)) continue;
+        const w = step[last]![next]! + after[(told | (1 << next)) * m + next]!;
+        if (w < least) least = w;
+      }
+      after[told * m + last] = least;
+    }
+  }
+  const total = Math.min(...stories.map((_, i) => first[i]! + after[(1 << i) * m + i]!));
+  const sequence: Prepared[] = [opener];
+  let told = 0;
+  let last = -1;
+  let left = total;
+  for (let position = 0; position < m; position++) {
+    for (let next = 0; next < m; next++) {
+      if (told & (1 << next)) continue;
+      const w = last < 0 ? first[next]! : step[last]![next]!;
+      if (w + after[(told | (1 << next)) * m + next]! !== left) continue;
+      sequence.push(stories[next]!);
+      told |= 1 << next;
+      last = next;
+      left -= w;
+      break;
+    }
+  }
+  sequence.push(closer);
+  return { sequence, forbidden: Math.floor(total / ctx.forbiddenWeight), penalty: total % ctx.forbiddenWeight };
+}
+
+/** Stories in the order the bounded search prefers them at a position: the Judge's earlier, the larger commission_score, the lower key. */
+function byPreference(ctx: SearchContext, stories: readonly Prepared[]): Prepared[] {
+  const rank = ctx.rank;
+  return [...stories].sort((a, b) => (rank ? rank[a.index]! - rank[b.index]! : 0) || b.s.commissionScore - a.s.commissionScore || compareCandidateKeys(a.s.candidateKey, b.s.candidateKey));
 }
 
 /** The comparison of two whole orders: kept apart, penalty, the Judge's order, the larger commission_score earlier, the keys. */
@@ -476,13 +588,31 @@ function openerRule(prepared: readonly Prepared[], openers: readonly Prepared[])
   return `the opener has the highest curiosity score (the probe's preferred hits breaking a tie) and is not a tragedy when another story can open (${openers.map((o) => label(prepared, o)).join(' or ')})`;
 }
 
-/** The stories a proposal names, in its order, and what is wrong with it as a whole order. */
+/**
+ * The stories a proposal names, in its order, and what is wrong with it as a whole order. The order is the first run
+ * of as many tokens as there are stories, with only punctuation and spaces between them, that names every story
+ * once; failing that, every token of the text, in the order it first names each story.
+ */
 function parseProposal(proposal: string, prepared: readonly Prepared[]): { keys: string[]; problems: string[] } {
-  const keys: string[] = [];
-  const problems: string[] = [];
-  for (const m of proposal.toUpperCase().matchAll(/\b([SK])([1-9]\d?)\b/g)) {
+  const text = proposal.toUpperCase();
+  const lists: { token: string; story: Prepared | undefined }[][] = [];
+  let end = -1;
+  for (const m of text.matchAll(/\b([SK])([1-9]\d?)\b/g)) {
     const token = `${m[1]}${m[2]}`;
     const story = m[1] === 'S' ? prepared[Number(m[2]) - 1] : prepared.find((p) => p.s.candidateKey.toUpperCase() === token);
+    if (end < 0 || /[\p{L}\p{N}]/u.test(text.slice(end, m.index))) lists.push([]);
+    lists.at(-1)!.push({ token, story });
+    end = m.index + m[0].length;
+  }
+  for (const list of lists) {
+    for (let from = 0; from + prepared.length <= list.length; from++) {
+      const run = list.slice(from, from + prepared.length);
+      if (run.every((t) => t.story) && new Set(run.map((t) => t.story)).size === prepared.length) return { keys: run.map((t) => t.story!.s.candidateKey), problems: [] };
+    }
+  }
+  const keys: string[] = [];
+  const problems: string[] = [];
+  for (const { token, story } of lists.flat()) {
     if (!story) problems.push(`the proposal names ${token}, which is not a story of this order`);
     else if (keys.includes(story.s.candidateKey)) problems.push(`the proposal names ${label(prepared, story)} twice`);
     else keys.push(story.s.candidateKey);
