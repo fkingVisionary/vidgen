@@ -252,6 +252,7 @@ const commissionFacts = (over: Partial<CommissionFacts> = {}): CommissionFacts =
   problem: null,
   guideVersion: 4,
   moreResearchUsed: 0,
+  rerun: false,
   sources: { S1: 'https://example.org/archive/letter', S2: 'A Short History of the Affair' },
   runtime: commissionRuntime(7, { min: 4, max: 7 }),
   jobId: null,

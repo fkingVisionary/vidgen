@@ -320,6 +320,8 @@ export interface CommissionFacts {
   /** The digest's source labels and the source each names. */
   sources: Record<string, string>;
   runtime: CommissionRuntime | null;
+  /** A re-run on an existing dossier (§3.7): no further research round can follow (moreResearchUsed is held at its limit). */
+  rerun: boolean;
   /** The research run that made the dossier judged. */
   jobId: string | null;
   candidate: { id: string; key: string; storyKey: string } | null;
@@ -356,6 +358,8 @@ export const CommissionRecord = z.looseObject({
   evidence: z.object({ claimKeys: z.array(z.string()), sourceIds: z.array(z.string()) }),
   runtime: CommissionRuntimeRecord.nullable(),
   moreResearchUsed: z.number().int().min(0),
+  /** A re-run on an existing dossier (§3.7): never MORE_RESEARCH; anything but ACCEPTED leaves the story in reserve. */
+  rerun: z.boolean(),
   guideVersion: z.number().int().nullable(),
   /** The research run judged (the ledger's jobId). */
   jobId: z.string().nullable(),
@@ -381,6 +385,7 @@ export function commissionRecord(d: CommissionDecision, out: Pick<CommissionOutp
     evidence: d.evidence,
     runtime: facts.runtime,
     moreResearchUsed: facts.moreResearchUsed,
+    rerun: facts.rerun,
     guideVersion: facts.guideVersion,
     jobId: facts.jobId,
     candidateId: facts.candidate?.id ?? null,

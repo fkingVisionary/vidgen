@@ -85,7 +85,7 @@ function answer(scores: Scores, over: Partial<Omit<CommissionOutput, 'scores'>> 
 }
 const decide = (scores: Scores, over: Partial<Omit<CommissionOutput, 'scores'>> = {}, used = 0, profile = SAY_WHAT) => decideCommission(profile, answer(scores, over), { moreResearchUsed: used });
 /** The commissioning facts of a story on Say What?'s profile (what finalizeJudgement decides with). */
-const facts = (used = 0): CommissionFacts => ({ profile: SAY_WHAT, problem: null, guideVersion: 1, moreResearchUsed: used, sources: {}, runtime: null, jobId: null, candidate: null });
+const facts = (used = 0): CommissionFacts => ({ profile: SAY_WHAT, problem: null, guideVersion: 1, moreResearchUsed: used, rerun: false, sources: {}, runtime: null, jobId: null, candidate: null });
 
 describe('the floors', () => {
   it('are integers: evidence 8, runtime 7, every other criterion 6; fatal at evidence 5 and runtime 4', () => {
@@ -435,13 +435,14 @@ describe('the runtime model and the record', () => {
       problem: null,
       guideVersion: 4,
       moreResearchUsed: 0,
+      rerun: false,
       sources: {},
       runtime: commissionRuntime(8, { min: 4, max: 7 }),
       jobId: '0190a0a0-0000-7000-8000-000000000001',
       candidate: { id: '0190a0a0-0000-7000-8000-000000000002', key: 'K3', storyKey: 'the-dancing-plague' },
     };
     const record = commissionRecord(d, out, facts);
-    expect(record).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', score: 9.4, brief: 'Find the log.', guideVersion: 4, storyKey: 'the-dancing-plague', candidateId: facts.candidate!.id, jobId: facts.jobId });
+    expect(record).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', score: 9.4, brief: 'Find the log.', rerun: false, guideVersion: 4, storyKey: 'the-dancing-plague', candidateId: facts.candidate!.id, jobId: facts.jobId });
     expect(record.scores).toEqual({ curiosity: 10, 'narrative-depth': 10, evidence: 7, 'visual-potential': 10, originality: 10, runtime: 10 });
     expect(record.notes).toEqual([]);
     expect(commissionRecord(decideCommission(SAY_WHAT, answer({ ...allTen(), surprise: 3 }), { moreResearchUsed: 0 }), out, facts).notes).toEqual(['scores for criteria the profile does not have were set aside: surprise']);

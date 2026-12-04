@@ -1,4 +1,4 @@
-import { DURATION_MODEL, EpisodeSettings, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import type { Database } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
@@ -357,7 +357,7 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
     case 'ANIMATION':
       return finishedRender(d.db, projectId);
     case 'COMMISSION':
-      return commission(d.db, projectId);
+      return loadCommission(d.db, projectId);
     // The episode's own gates: nothing of theirs is loaded per project (the EpisodeDirector judges them).
     case 'EPISODE':
     case 'EPISODE_FINAL':
@@ -423,13 +423,25 @@ async function commissioningOf(
   }
 }
 
+/** How a COMMISSION artifact is loaded: the story's research under review (the default), or a re-run (§3.7). */
+export interface CommissionLoad {
+  /**
+   * A re-run of a story's commission on an existing dossier (§3.7: an ACCEPTED reserve story whose COMMISSION
+   * judgement is older than 30 days is judged again before it is re-activated): the named dossier version, under review
+   * or approved. A re-run never sends the story back for more research (its rounds are held at their limit), so
+   * anything but PASS leaves it in reserve.
+   */
+  rerun?: { dossierVersion: number };
+}
+
 /**
- * A researched story candidate under review (kind EPISODE_STORY, its newest dossier IN_REVIEW): the dossier summary,
- * its key claims with their verdicts and source tiers, the quality report, the candidate as pitched (its pitch
- * estimate labelled so the Judge does not copy it), the probe counts, the channel's catalogue titles for originality,
- * and the runtime model by code. The facts carry what code decides with.
+ * A researched story candidate under review (kind EPISODE_STORY, its newest dossier IN_REVIEW; a re-run: the named
+ * version): the dossier summary, its key claims with their verdicts and source tiers, the quality report, the candidate
+ * as pitched (its pitch estimate labelled so the Judge does not copy it), the probe counts, the channel's catalogue
+ * titles for originality, and the runtime model by code. The facts carry what code decides with. The Judge loads the
+ * default itself; a re-run is passed to it (JudgeOptions.artifact).
  */
-async function commission(db: Database, projectId: string): Promise<GateArtifact | null> {
+export async function loadCommission(db: Database, projectId: string, load: CommissionLoad = {}): Promise<GateArtifact | null> {
   const project = await db.project.findUnique({
     where: { id: projectId },
     select: {
@@ -441,7 +453,9 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
     },
   });
   if (!project || project.kind !== 'EPISODE_STORY') return null;
-  const d = await db.researchDossier.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' } });
+  const d = load.rerun
+    ? await db.researchDossier.findFirst({ where: { projectId, version: load.rerun.dossierVersion, status: { in: ['IN_REVIEW', 'APPROVED'] } } })
+    : await db.researchDossier.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' } });
   if (!d) return null;
   const claims = await db.researchClaim.findMany({
     where: { dossierId: d.id },
@@ -481,7 +495,8 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
     profile: 'problem' in applies ? null : applies.profile,
     problem: 'problem' in applies ? applies.problem : null,
     guideVersion: 'problem' in applies ? null : applies.guideVersion,
-    moreResearchUsed: await moreResearchRounds(db, projectId, d.version),
+    moreResearchUsed: load.rerun ? EPISODE_LOOPS.moreResearch : await moreResearchRounds(db, projectId, d.version),
+    rerun: load.rerun !== undefined,
     sources,
     runtime,
     jobId: d.jobId,
@@ -493,7 +508,7 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
     kind: 'research_dossier',
     id: d.id,
     version: d.version,
-    label: `the commission of "${excerpt(title, 120)}" (research dossier v${d.version})`,
+    label: `the commission of "${excerpt(title, 120)}" (research dossier v${d.version}${load.rerun ? ', a re-run' : ''})`,
     digest: bounded([
       section(
         'The candidate as pitched',

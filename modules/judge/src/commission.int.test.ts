@@ -3,7 +3,7 @@ import type { Prisma } from '@docengine/database';
 import { EVENT, ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
+import { loadCommission, loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
 import { researchEstimateUsd } from './budget.ts';
 import { RIGHTS_HARD_FAILURE, commissionRecordOf } from './commissioning.ts';
 import { Judge, commissionRecordFor } from './judge.ts';
@@ -183,6 +183,7 @@ describe('the COMMISSION gate', () => {
       candidateId: s.candidate.id,
       storyKey: 'great-emu-war-1932',
       moreResearchUsed: 0,
+      rerun: false,
       runtime: { keyClaims: 2, estimatedSec: 105, minutes: { min: 4, max: 7 }, fit: 'SHORT' },
       rights: CLEAR_RIGHTS,
     });
@@ -264,6 +265,33 @@ describe('the COMMISSION gate', () => {
     ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
     const acted = (await judge.judge(s.story.id, 'COMMISSION', options))!;
     expect(await commissionRecordFor(db, acted.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', moreResearchUsed: 0 });
+  });
+
+  it("re-runs an accepted story's commission on its approved dossier (§3.7): never more research, anything but PASS stays in reserve", async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    const judge = new Judge(deps(ai));
+    expect((await judge.judge(s.story.id, 'COMMISSION', options))!.judgement.verdict).toBe('PASS');
+    // The PASS was applied: the research is approved (so the rounds' window starts again), its dossier with it.
+    await db.researchDossier.update({ where: { id: s.dossier.id }, data: { status: 'APPROVED' } });
+    await db.approval.create({ data: { projectId: s.story.id, gate: 'RESEARCH', decision: 'APPROVED', decidedBy: 'judge', projectStatus: 'RESEARCH_REVIEW', dossierId: s.dossier.id } });
+
+    // Nothing is under review any more; a re-run names its dossier version.
+    expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, s.story.id, 'COMMISSION')).toBeNull();
+    expect(await loadCommission(db, s.story.id, { rerun: { dossierVersion: 2 } })).toBeNull();
+    const rerun = (await loadCommission(db, s.story.id, { rerun: { dossierVersion: 1 } }))!;
+    expect(rerun).toMatchObject({ id: s.dossier.id, version: 1, label: 'the commission of "The Great Emu War" (research dossier v1, a re-run)', facts: { commission: { moreResearchUsed: 1, rerun: true } } });
+
+    // In the review band and resolvable, it is never sent back for more research: it stays in reserve.
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const review = (await judge.judge(s.story.id, 'COMMISSION', { ...options, artifact: rerun }))!;
+    expect(review.judgement).toMatchObject({ verdict: 'REJECT', artifactId: s.dossier.id, artifactVersion: 1, fixes: [] });
+    expect(await commissionRecordFor(db, review.judgement.id)).toMatchObject({ outcome: 'RESERVE', band: 'REVIEW', brief: null, rerun: true, moreResearchUsed: 1 });
+
+    // Still strong: PASS (the Director may re-activate it).
+    const strong = (await judge.judge(s.story.id, 'COMMISSION', { ...options, artifact: (await loadCommission(db, s.story.id, { rerun: { dossierVersion: 1 } }))! }))!;
+    expect(strong.judgement.verdict).toBe('PASS');
+    expect(await commissionRecordFor(db, strong.judgement.id)).toMatchObject({ outcome: 'ACCEPTED', rerun: true });
   });
 
   it('rejects a story whose rights cannot be resolved, whatever it scores', async () => {
