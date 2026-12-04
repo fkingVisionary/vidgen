@@ -8,7 +8,7 @@ import { commissionRubric, commissionRuntime, type CommissionFacts } from './com
 import { COMMISSION_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
 import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
 import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
-import { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type FrameFinding } from './verdict.ts';
+import { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type FrameFinding, type PrecheckResult } from './verdict.ts';
 
 const guide = { version: 3, content: historyEconomicsGuide('2026-11-30T00:00:00.000Z') };
 
@@ -389,6 +389,14 @@ describe('REJECT is code’s alone', () => {
 });
 
 describe('pre-checks of the new gates', () => {
+  it('never REJECT: a pre-check gives a verdict the model could, less PASS (the compiler holds it: REJECT is code\'s decision at COMMISSION)', () => {
+    // @ts-expect-error REJECT is written only by code's decision at COMMISSION (finalizeJudgement), never by a pre-check.
+    const rejected: PrecheckResult['verdict'] = 'REJECT';
+    const allowed: PrecheckResult['verdict'][] = MODEL_VERDICTS.filter((v) => v !== 'PASS');
+    expect(allowed).toEqual(['SEND_BACK', 'ESCALATE']);
+    expect(allowed).not.toContain(rejected);
+  });
+
   it('COMMISSION: none on the content; a commission with nothing to decide on escalates before any model call', () => {
     expect(precheck({ gate: 'COMMISSION', commission: commissionFacts() })).toBeNull();
     expect(precheck({ gate: 'COMMISSION' })).toMatchObject({ verdict: 'ESCALATE' });

@@ -1,4 +1,4 @@
-import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
@@ -63,7 +63,8 @@ export interface RenderFacts {
 }
 
 export interface PrecheckResult {
-  verdict: Exclude<JudgeVerdict, 'PASS'>;
+  /** Never REJECT: only code's decision at COMMISSION writes it (finalizeJudgement), never a pre-check. */
+  verdict: Exclude<ModelVerdict, 'PASS'>;
   summary: string;
   fixes: JudgeFix[];
   risks: JudgeRisk[];
