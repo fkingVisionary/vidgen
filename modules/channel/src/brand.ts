@@ -69,6 +69,16 @@ export interface BrandAssetMetadata {
 const record = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /**
+ * Whether a media asset row is a registered brand file: a library asset of a channel (no project) that carries the
+ * registry marker and a role, exactly the rows channelBrandAssets reads. The media route serves a VECTOR or FONT asset
+ * only when this holds.
+ */
+export function isBrandRegistryAsset(row: { channelId: string | null; projectId: string | null; metadata: unknown }): boolean {
+  const m = record(row.metadata);
+  return row.channelId !== null && row.projectId === null && m.registry === BRAND_REGISTRY && typeof m.role === 'string';
+}
+
+/**
  * The channel's registered brand assets by role: for a role registered more than once (a later brand set version), the
  * newest version, then the newest row.
  */

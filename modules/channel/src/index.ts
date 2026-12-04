@@ -5,12 +5,14 @@
  * version only when a person asks. Depends on core and the database only, so
  * every stage module can use it. Also (Stage 3): the brand asset registry's
  * reader (a channel's registered brand files by role) and the canonical
- * Say What? configuration its seed writes.
+ * Say What? configuration its seed writes; and the brand board's read-only
+ * view of that registry (brand-view.ts).
  */
 export { ChannelConfigError } from './errors.ts';
 export { guideContent, type GuideRow } from './guide.ts';
 export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, anthologyFilmRefusal, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type PinOptions, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
-export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBrandAssets, presenterMascotAssets, type BrandAssetMetadata, type BrandFileRef, type PresenterMascotAssets, type RegisteredBrandAsset } from './brand.ts';
+export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBrandAssets, isBrandRegistryAsset, presenterMascotAssets, type BrandAssetMetadata, type BrandFileRef, type PresenterMascotAssets, type RegisteredBrandAsset } from './brand.ts';
+export { brandView, channelBrandRecords, channelBrandView, type BrandRecord, type BrandViewInput } from './brand-view.ts';
 export {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,

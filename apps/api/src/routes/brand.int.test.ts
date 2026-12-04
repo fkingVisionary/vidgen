@@ -1,0 +1,270 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HISTORY_ECONOMICS_CHANNEL, type BrandFileView, type ChannelBrandView } from '@docengine/core';
+import { brandRoot, seedAnimationLibrary, seedSayWhat } from '@docengine/animation';
+import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES, SAY_WHAT_CHANNEL, sayWhatBrandFile } from '@docengine/channel';
+import type { Prisma } from '@docengine/database';
+import { pino } from 'pino';
+import { describe, expect, it } from 'vitest';
+import { useTestDatabase } from '../../../../test/helpers.ts';
+import { buildApp } from '../app.ts';
+import { createContainer } from '../container.ts';
+import { parseEnv } from '../env.ts';
+
+/**
+ * The brand board (GET /api/channels/:ref/brand) and the brand files on the
+ * media route, against a real database and MOCK storage: a seeded Say What?
+ * lists its files by group with their approval; a channel without a brand
+ * set gets the empty view and an unknown one a 404; a brand vector and a
+ * brand font are served, the vector locked down; every other vector or font,
+ * and every kind refused before, stays refused; and nothing here writes.
+ */
+
+const db = useTestDatabase();
+const ROOT = brandRoot();
+const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+
+async function start() {
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent' });
+  const c = createContainer(env, pino({ level: 'silent' }), { db });
+  return { c, app: await buildApp(c) };
+}
+
+/** Say What? as a deploy seeds it, its brand files in the app's own (MOCK) storage. */
+async function seedBrand(c: Awaited<ReturnType<typeof start>>['c']) {
+  const r = await seedSayWhat(db, c.providers.storage, { voice: { model: 'test-voice-model', outputFormat: 'mp3_44100_128' } });
+  if (r.skipped) throw new Error(`The seed was skipped: ${r.reason}`);
+  return r;
+}
+
+const fileOf = (view: ChannelBrandView, role: string): BrandFileView => {
+  const f = view.groups.flatMap((g) => g.files).find((x) => x.role === role);
+  if (!f) throw new Error(`The view has no file with the role ${role}`);
+  return f;
+};
+
+describe('the brand board', () => {
+  it('lists the seeded Say What? set by group, each file with its media URL, size and approval, and the palette, fonts and tagline of its profile', async () => {
+    const { c, app } = await start();
+    try {
+      const seeded = await seedBrand(c);
+      const res = await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` });
+      expect(res.statusCode).toBe(200);
+      const view = res.json<ChannelBrandView>();
+      expect(view.channel).toEqual({ id: seeded.channelId, slug: 'say-what', name: 'Say What?' });
+      expect(view.guideVersion).toBe(1);
+      expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: 0 });
+      expect(view.tagline).toBe('That Actually Happened.');
+
+      // Every registered file once, in its group, in the order the profile names them.
+      expect(view.groups.map((g) => [g.key, g.label, g.files.length])).toEqual([
+        ['logos', 'Logo', 9],
+        ['mascot', 'Mascot', 1],
+        ['expressions', 'Expressions', 6],
+        ['poses', 'Poses', 5],
+        ['views', 'Other views', 3],
+        ['mouths', 'Talking mouths', 18],
+        ['fonts', 'Fonts', 3],
+      ]);
+      const all = view.groups.flatMap((g) => g.files);
+      expect(all.map((f) => f.role).sort()).toEqual(SAY_WHAT_BRAND_FILES.map((f) => f.role).sort());
+      const rows = new Map((await db.mediaAsset.findMany({ where: { channelId: seeded.channelId } })).map((a) => [a.id, a]));
+      for (const f of all) {
+        const row = rows.get(f.assetId)!;
+        expect(f).toMatchObject({ kind: row.kind, mimeType: row.mimeType, url: `/api/media/${f.assetId}`, version: 1, sizeBytes: Number(row.sizeBytes) });
+        expect((row.metadata as { role: string }).role).toBe(f.role);
+      }
+      const byGroup = (key: string) => view.groups.find((g) => g.key === key)!;
+      expect(byGroup('expressions').files.map((f) => f.label)).toEqual(['Neutral', 'Thinking', 'Shocked', 'Excited', 'Skeptical', 'Investigating']);
+      expect(byGroup('poses').files.map((f) => f.label)).toEqual(['Presenting', 'Investigating', 'Reading question', 'Shocked', 'Shrug laugh']);
+      expect(byGroup('views').files.map((f) => f.label)).toEqual(['Three quarter', 'Side', 'Back']);
+      expect(byGroup('logos').files.map((f) => f.label)).toEqual(['Stacked', 'Horizontal', 'Wordmark tagline', 'App icon', 'Profile icon', 'Mono icon', 'Stacked, outlined', 'Horizontal, outlined', 'Wordmark tagline, outlined']);
+
+      // The approval record: the set with SW-013, the mouths on their own with SW-014.
+      expect(fileOf(view, 'mascot.master')).toMatchObject({ label: 'Front', kind: 'VECTOR', mimeType: 'image/svg+xml', size: { width: 1000, height: 1400, unit: 'viewBox' }, viewBox: '0 0 1000 1400', approval: { status: 'approved', by: 'owner', decision: 'SW-013', date: '2026-12-03' } });
+      expect(fileOf(view, 'mascot.mouth.excited_half').approval).toEqual({ status: 'approved', by: 'owner', decision: 'SW-014', date: '2026-12-03' });
+      expect(byGroup('mascot').approval).toEqual({ approved: 1, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013'] });
+      expect(byGroup('mouths').approval).toEqual({ approved: 18, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-014'] });
+
+      // The mouths by expression, each beside its face: the expression's head, or the master's screen for its own face.
+      const mouths = byGroup('mouths');
+      expect(mouths.sets.map((s) => [s.key, s.label, s.files.map((f) => f.label)])).toEqual(
+        ['default', 'excited', 'shocked', 'thinking', 'investigating', 'skeptical'].map((e) => [e, e[0]!.toUpperCase() + e.slice(1), ['Closed', 'Half open', 'Open']]),
+      );
+      expect(mouths.sets[0]).toMatchObject({ face: { role: 'mascot.master' }, faceRegion: { x: 282, y: 317, width: 498, height: 393 } });
+      expect(mouths.sets[1]).toMatchObject({ face: { role: 'mascot.head.excited' }, faceRegion: null });
+
+      // A logo with live text is drawn from its outlined copy; an icon, which has none, from itself.
+      const stacked = fileOf(view, 'logo.stacked');
+      const outlined = fileOf(view, 'logo.outlined.stacked');
+      expect(stacked).toMatchObject({ previewUrl: outlined.url, outlineOf: null });
+      expect(outlined).toMatchObject({ previewUrl: outlined.url, outlineOf: 'logo.stacked' });
+      expect(fileOf(view, 'logo.icon_app')).toMatchObject({ previewUrl: fileOf(view, 'logo.icon_app').url, outlineOf: null });
+
+      // The palette and the fonts as the profile states them, each font with its registered file.
+      expect(view.palette).toEqual([
+        { token: 'primary-yellow', name: 'Primary yellow', hex: '#FFD700' },
+        { token: 'white', name: 'White', hex: '#FFFFFF' },
+        { token: 'near-black', name: 'Near black', hex: '#0B0B0E' },
+        { token: 'accent-red', name: 'Accent red', hex: '#E53935' },
+        { token: 'yellow-cel-shade', name: 'Yellow cel shade', hex: '#F2AE00' },
+        { token: 'white-cel-shade', name: 'White cel shade', hex: '#D4DEE8' },
+      ]);
+      expect(view.fonts).toMatchObject([
+        { family: 'Bebas Neue', weights: [400], uses: [{ key: 'titles', label: 'Titles', weights: [400] }], licence: 'SIL Open Font License 1.1', files: [{ role: 'font.bebas-neue-400', label: 'Bebas Neue 400', kind: 'FONT', mimeType: 'font/ttf', previewUrl: null, style: 'normal', weightRange: '400' }] },
+        {
+          family: 'Montserrat',
+          weights: [400, 500, 800],
+          uses: [{ key: 'headlines', label: 'Headlines', weights: [800] }, { key: 'support', label: 'Support', weights: [400, 500] }],
+          files: [{ role: 'font.montserrat-100-900', label: 'Montserrat 100–900', style: 'normal', weightRange: '100 900' }, { role: 'font.montserrat-italic-100-900', label: 'Montserrat Italic 100–900', style: 'italic', weightRange: '100 900' }],
+        },
+      ]);
+      expect(view.fonts).toHaveLength(2);
+
+      // By id as by slug.
+      expect((await app.inject({ method: 'GET', url: `/api/channels/${seeded.channelId}/brand` })).json()).toEqual(view);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('gives a channel with no brand set an empty, well-formed view, and an unknown channel a 404', async () => {
+    const { c, app } = await start();
+    try {
+      await seedAnimationLibrary(db);
+      const res = await app.inject({ method: 'GET', url: `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/brand` });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ channel: { id: expect.any(String), slug: HISTORY_ECONOMICS_CHANNEL.slug, name: 'History & Economics' }, guideVersion: expect.any(Number), set: null, tagline: null, palette: [], fonts: [], groups: [] });
+
+      const unknown = await app.inject({ method: 'GET', url: '/api/channels/no-such-channel/brand' });
+      expect(unknown.statusCode).toBe(404);
+      expect(unknown.json()).toMatchObject({ error: 'NOT_FOUND' });
+      expect((await app.inject({ method: 'GET', url: '/api/channels/01900000-0000-7000-8000-000000000000/brand' })).statusCode).toBe(404);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('is read-only: the brand path takes no write, and reading it changes nothing', async () => {
+    const { c, app } = await start();
+    try {
+      await seedBrand(c);
+      const before = { assets: await db.mediaAsset.count(), guides: await db.channelStyleGuide.count() };
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+        expect((await app.inject({ method, url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand`, payload: {} })).statusCode).toBe(404);
+      }
+      const view = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
+      const master = fileOf(view, 'mascot.master');
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+        expect((await app.inject({ method, url: master.url, payload: {} })).statusCode).toBe(404);
+      }
+      expect({ assets: await db.mediaAsset.count(), guides: await db.channelStyleGuide.count() }).toEqual(before);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+});
+
+describe('brand files on the media route', () => {
+  it('serves a brand vector as a locked-down SVG and a brand font with its own type, and the presenter cast picture with them', async () => {
+    const { c, app } = await start();
+    try {
+      await seedBrand(c);
+      const view = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
+
+      const master = fileOf(view, 'mascot.master');
+      const svg = await app.inject({ method: 'GET', url: master.url });
+      expect(svg.statusCode).toBe(200);
+      expect(svg.headers['content-type']).toBe('image/svg+xml');
+      expect(svg.headers['x-content-type-options']).toBe('nosniff');
+      expect(svg.headers['content-security-policy']).toBe(SVG_CSP);
+      expect(svg.headers['x-frame-options']).toBe('DENY');
+      const onDisk = readFileSync(join(ROOT, sayWhatBrandFile('mascot.master').path));
+      expect(svg.rawPayload.equals(onDisk)).toBe(true);
+      // A part of it (a range) is locked down as the whole is.
+      const part = await app.inject({ method: 'GET', url: master.url, headers: { range: 'bytes=0-99' } });
+      expect(part.statusCode).toBe(206);
+      expect(part.headers['content-type']).toBe('image/svg+xml');
+      expect(part.headers['content-security-policy']).toBe(SVG_CSP);
+
+      const font = view.fonts[0]!.files[0]!;
+      const ttf = await app.inject({ method: 'GET', url: font.url });
+      expect(ttf.statusCode).toBe(200);
+      expect(ttf.headers['content-type']).toBe('font/ttf');
+      expect(ttf.headers['x-content-type-options']).toBe('nosniff');
+      expect(createHash('sha256').update(ttf.rawPayload).digest('hex')).toBe(createHash('sha256').update(readFileSync(join(ROOT, sayWhatBrandFile('font.bebas-neue-400').path))).digest('hex'));
+
+      // Every file the board names is served, a picture as an SVG.
+      for (const f of view.groups.flatMap((g) => g.files)) {
+        const r = await app.inject({ method: 'GET', url: f.url });
+        expect([f.role, r.statusCode, r.headers['content-type']]).toEqual([f.role, 200, f.mimeType]);
+      }
+
+      // The presenter's cast picture is the vector master: it was a 404, and is the same locked-down SVG now.
+      const cast = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/cast` })).json<{ characters: { key: string; spriteUrl: string }[] }>();
+      expect(cast.characters).toHaveLength(1);
+      expect(cast.characters[0]!.spriteUrl).toBe(master.url);
+      const sprite = await app.inject({ method: 'GET', url: cast.characters[0]!.spriteUrl });
+      expect([sprite.statusCode, sprite.headers['content-type'], sprite.headers['content-security-policy']]).toEqual([200, 'image/svg+xml', SVG_CSP]);
+
+      // What was served before keeps the dashboard's own policy.
+      const png = await db.mediaAsset.create({ data: { kind: 'IMAGE', storageKey: 'test/picture.png', mimeType: 'image/png' } });
+      await c.providers.storage.put(png.storageKey, new Uint8Array([137, 80, 78, 71]), { contentType: 'image/png' });
+      const picture = await app.inject({ method: 'GET', url: `/api/media/${png.id}` });
+      expect(picture.statusCode).toBe(200);
+      expect(picture.headers['content-type']).toBe('image/png');
+      expect(picture.headers['content-security-policy']).toMatch(/^default-src 'self'/);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('refuses every vector or font that is not a registered brand file, and every kind refused before', async () => {
+    const { c, app } = await start();
+    try {
+      const seeded = await seedBrand(c);
+      const put = async (key: string, type: string) => {
+        await c.providers.storage.put(key, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>', { contentType: type });
+        return key;
+      };
+      const brand = { registry: BRAND_REGISTRY, role: 'logo.test', brandSet: 'say-what', version: 1, approval: 'approved' };
+      const refused: [string, Prisma.MediaAssetUncheckedCreateInput][] = [
+        // A vector and a font of the channel's library that the registry does not hold.
+        ['a vector outside the brand set', { kind: 'VECTOR', channelId: seeded.channelId, storageKey: await put('test/plain.svg', 'image/svg+xml'), mimeType: 'image/svg+xml' }],
+        ['a font outside the brand set', { kind: 'FONT', channelId: seeded.channelId, storageKey: await put('test/plain.ttf', 'font/ttf'), mimeType: 'font/ttf' }],
+        // The marker alone is not a registration: the registry is a channel's library.
+        ['a marked vector of no channel', { kind: 'VECTOR', storageKey: await put('test/no-channel.svg', 'image/svg+xml'), mimeType: 'image/svg+xml', metadata: json(brand) }],
+        ['a marked vector with no role', { kind: 'VECTOR', channelId: seeded.channelId, storageKey: await put('test/no-role.svg', 'image/svg+xml'), mimeType: 'image/svg+xml', metadata: json({ registry: BRAND_REGISTRY }) }],
+        ['a vector marked for another registry', { kind: 'VECTOR', channelId: seeded.channelId, storageKey: await put('test/other.svg', 'image/svg+xml'), mimeType: 'image/svg+xml', metadata: json({ ...brand, registry: 'cast' }) }],
+        // A registered row of a brand kind is served only as that kind's own type.
+        ['a brand vector stored as a page', { kind: 'VECTOR', channelId: seeded.channelId, storageKey: await put('test/page.svg', 'text/html'), mimeType: 'text/html', metadata: json(brand) }],
+        ['a brand font stored as a script', { kind: 'FONT', channelId: seeded.channelId, storageKey: await put('test/script.ttf', 'text/javascript'), mimeType: 'text/javascript', metadata: json({ ...brand, role: 'font.test-400' }) }],
+        // The kinds refused before, the marker or not.
+        ['narration', { kind: 'NARRATION_AUDIO', storageKey: await put('test/narration.wav', 'audio/wav'), mimeType: 'audio/wav' }],
+        ['a document marked as a brand file', { kind: 'DOCUMENT', channelId: seeded.channelId, storageKey: await put('test/doc.pdf', 'application/pdf'), mimeType: 'application/pdf', metadata: json(brand) }],
+        ['subtitles', { kind: 'SUBTITLE', storageKey: await put('test/subs.srt', 'text/plain'), mimeType: 'text/plain' }],
+        ['an infographic', { kind: 'INFOGRAPHIC', storageKey: await put('test/info.svg', 'image/svg+xml'), mimeType: 'image/svg+xml' }],
+        ['another file', { kind: 'OTHER', storageKey: await put('test/other.bin', 'application/octet-stream'), mimeType: 'application/octet-stream' }],
+      ];
+      for (const [what, data] of refused) {
+        const asset = await db.mediaAsset.create({ data });
+        const r = await app.inject({ method: 'GET', url: `/api/media/${asset.id}` });
+        expect([what, r.statusCode]).toEqual([what, 404]);
+        expect(r.headers['content-type']).toMatch(/^application\/json/);
+      }
+      // A vector of a project (not the library) that carries the marker.
+      const project = await db.project.create({ data: { slug: 'brand-test', title: 'Brand test', topic: 'A test', channelId: seeded.channelId } });
+      const inProject = await db.mediaAsset.create({ data: { kind: 'VECTOR', channelId: seeded.channelId, projectId: project.id, storageKey: await put('test/project.svg', 'image/svg+xml'), mimeType: 'image/svg+xml', metadata: json(brand) } });
+      expect((await app.inject({ method: 'GET', url: `/api/media/${inProject.id}` })).statusCode).toBe(404);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+});
