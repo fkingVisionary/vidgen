@@ -156,11 +156,11 @@ export interface FrameEvidence {
 
 /** What a frame script is checked against. */
 export interface FrameRules {
-  /** The running order's parts in playback order, with their budgets. */
-  parts: readonly { seq: number; key: string; words: WordBudget }[];
+  /** The running order's parts in playback order, with their budgets and the stories that play after each. */
+  parts: readonly { seq: number; key: string; words: WordBudget; ahead: readonly string[] }[];
   /** The claims the frame may cite (prefixed): those the stories' approved scripts cite. */
   resolvable: ReadonlySet<string>;
-  /** The stories' payoff claims (prefixed): never in the cold open. */
+  /** The stories' payoff claims (prefixed): never in a part that plays before their story. */
   payoff: ReadonlySet<string>;
   /** For the sourcing and class checks; without it they are not run. */
   evidence?: FrameEvidence;
@@ -201,12 +201,21 @@ export function checkClaimKeys(s: FrameCheckSection, resolvable: ReadonlySet<str
   );
 }
 
-/** The spoiler rule: a cold open block never cites a story's payoff claim. */
-export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>): FrameFinding[] {
-  if (s.key !== 'COLD_OPEN') return [];
+/** The story a prefixed claim key belongs to ("S2:C005": S2). */
+const storyOfKey = (key: string) => /^([^:]+):/.exec(key)?.[1] ?? '';
+
+/**
+ * The spoiler rule: no part cites the payoff claims of a story that plays after it (`ahead`) — not the cold open, the
+ * introduction, or any transition up to and including the one into that story. The conclusion may cite any payoff.
+ */
+export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>, ahead: readonly string[]): FrameFinding[] {
+  const later = new Set(ahead);
   return s.blocks.flatMap((b, i) => {
-    const spoiled = b.claimKeys.filter((k) => payoff.has(k));
-    return spoiled.length ? [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, a story's payoff (told in the last 20% of its narration): tease without giving it away`)] : [];
+    const spoiled = b.claimKeys.filter((k) => payoff.has(k) && later.has(storyOfKey(k)));
+    if (!spoiled.length) return [];
+    const stories = [...new Set(spoiled.map(storyOfKey))];
+    const of = stories.length > 1 ? `the payoffs of ${stories.join(' and ')}` : `${stories[0]}'s payoff`;
+    return [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, ${of} (told in the last 20% of its narration), before the story plays: tease without giving it away`)];
   });
 }
 
@@ -280,7 +289,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     if (!s) continue;
     const words = checkWordBudget(s, part.words);
     if (words) out.push(words);
-    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff), ...checkFramingFigures(s), ...checkCitations(s, rules.evidence));
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s), ...checkCitations(s, rules.evidence));
     if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords));
   }
   return out;
@@ -289,7 +298,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
 /** The claim sets a version's `content.episode` records, prefixed as the frame's blocks cite them. */
 export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
   return {
-    parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+    parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
     resolvable: new Set(meta.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
     payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
   };
@@ -297,7 +306,7 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
 
 /**
  * The SCRIPT gate's code pre-checks for a frame script (§7.4), run on a saved version: a word budget missed by more
- * than 15%, an unresolved claim key, a payoff in the cold open, a FRAMING block with a figure, and a part no fact
+ * than 15%, an unresolved claim key, a payoff before its story, a FRAMING block with a figure, and a part no fact
  * check has covered (fail closed: the version's `unchecked`). Each is a problem with the section it concerns, so a
  * send-back names the section to rewrite; none needs a model call.
  */
@@ -308,7 +317,7 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
     const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
     const words = checkWordBudget(s, part.words);
     if (words?.severity === 'PROBLEM') out.push(words);
-    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff), ...checkFramingFigures(s));
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s));
   }
   for (const seq of meta.unchecked ?? []) {
     const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
@@ -350,7 +359,7 @@ export function estimatedPayoffBlockKeys(blocks: readonly { key: string; estimat
 }
 
 /**
- * A story's claims as the frame may use them: its payoff claims (cited by a payoff block: never in the cold open), its
+ * A story's claims as the frame may use them: its payoff claims (cited by a payoff block: never before the story plays), its
  * tease-able claims (cited elsewhere only, ESTABLISHED or PROBABLE), and the rest it cites.
  */
 export function storyClaimSets(blocks: readonly { key: string; claimKeys: readonly string[] }[], payoffBlocks: ReadonlySet<string>, verdictOf: (key: string) => ClaimVerdict | undefined): { cited: string[]; payoff: string[]; teaseable: string[]; other: string[] } {
@@ -376,6 +385,8 @@ export interface FramePart {
   aim: number;
   /** A transition: the story before it and the story after it. */
   between: [string, string] | null;
+  /** The stories that play after this part, in playback order: their payoff claims never appear in it. */
+  ahead: string[];
   title: string;
 }
 
@@ -483,7 +494,8 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
       if (!before || !after) throw new NonRetryableError(`Transition ${seg.segmentKey} is not between two stories in running order v${ref.orderVersion}`);
       between = [before.segmentKey, after.segmentKey];
     }
-    return { seq: i + 1, key: seg.segmentKey, role, seconds: { min: seconds.min, max: seconds.max }, words: wordBudget(seconds), between };
+    const ahead = segments.filter((s) => s.role === 'STORY' && s.position > seg.position).map((s) => s.segmentKey);
+    return { seq: i + 1, key: seg.segmentKey, role, seconds: { min: seconds.min, max: seconds.max }, words: wordBudget(seconds), between, ahead };
   });
   const frameTargetSec = round1(draftParts.reduce((n, p) => n + p.words.target / FRAME_WORDS_PER_SECOND, 0));
   const window = { minSec: windowMinutes.min * 60, maxSec: windowMinutes.max * 60 };
@@ -648,7 +660,7 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
       ...s.ending.map((b) => renderStoryBlock(s.key, b)),
       `Tease-able claims (may be teased in the cold open; ${s.measured ? 'cited before the last 20% of its narration' : 'cited before the last 20% of its estimated narration'}):`,
       renderClaims(c.union, prefixed(s.teaseable)) || '  (none)',
-      'Payoff claims (cited in the last 20% of its narration): NEVER in the cold open:',
+      `Payoff claims (cited in the last 20% of its narration): NEVER before ${s.key} plays (${c.parts.filter((p) => p.ahead.includes(s.key)).map((p) => p.key).join(', ')}); the conclusion may land them:`,
       renderClaims(c.union, prefixed(s.payoff)) || '  (none)',
       ...(s.other.length ? ['Other claims its script cites (for transitions and the conclusion, worded as their verdicts allow; not for teasing):', c.union.renderClaimList(prefixed(s.other))] : []),
     );
@@ -1029,7 +1041,7 @@ class FrameRun {
     );
 
     const rules: FrameRules = {
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
       resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
       payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
       evidence: c.union,
@@ -1129,7 +1141,7 @@ class FrameRun {
     const meta: EpisodeScriptMeta = {
       episodeId: c.episode.id,
       orderVersion: c.episode.orderVersion,
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words })),
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff })),
       unchecked,
     };
@@ -1308,7 +1320,7 @@ const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKi
   { id: 'episode.parts', label: 'Every part of the running order, once', kinds: ['PARTS'] },
   { id: 'episode.words', label: 'Word budgets', kinds: ['WORDS'] },
   { id: 'episode.claim-keys', label: 'Claim keys resolve to the stories\' approved claims', kinds: ['CLAIM_KEY'] },
-  { id: 'episode.spoilers', label: 'No payoff in the cold open', kinds: ['SPOILER'] },
+  { id: 'episode.spoilers', label: 'No payoff before its story', kinds: ['SPOILER'] },
   { id: 'episode.framing-figures', label: 'Framing lines carry no figures', kinds: ['FRAMING_FIGURE'] },
   { id: 'episode.sourcing', label: 'Figures, dates and names are in a cited claim', kinds: ['UNSOURCED'] },
   { id: 'episode.citations', label: 'Facts cite their claims, worded as their verdicts allow', kinds: ['UNCITED', 'CLASS'] },

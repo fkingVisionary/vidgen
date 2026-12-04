@@ -120,11 +120,11 @@ describe('episode script writer (mock AI, real database)', () => {
       episodeId: frame.episodeId,
       orderVersion: 1,
       parts: [
-        { seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 } },
-        { seq: 2, key: 'INTRO', words: { min: 50, max: 100, target: 75 } },
-        { seq: 3, key: 'T1', words: { min: 12, max: 37, target: 25 } },
-        { seq: 4, key: 'T2', words: { min: 12, max: 37, target: 25 } },
-        { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 } },
+        { seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 }, ahead: ['S1', 'S2', 'S3'] },
+        { seq: 2, key: 'INTRO', words: { min: 50, max: 100, target: 75 }, ahead: ['S1', 'S2', 'S3'] },
+        { seq: 3, key: 'T1', words: { min: 12, max: 37, target: 25 }, ahead: ['S2', 'S3'] },
+        { seq: 4, key: 'T2', words: { min: 12, max: 37, target: 25 }, ahead: ['S3'] },
+        { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 }, ahead: [] },
       ],
       stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'] })),
       unchecked: [],
@@ -137,25 +137,30 @@ describe('episode script writer (mock AI, real database)', () => {
     // The writer saw each story's tease-able and payoff claims, and each part's budget.
     const prompt = s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[0]!;
     expect(prompt).toContain('3. T1 — T1 (S1 → S2): 12–37 words, aim for about 25 (5–15 s)');
-    expect(prompt).toContain('Payoff claims (cited in the last 20% of its narration): NEVER in the cold open:\nS2:C005 [ESTABLISHED · HIGH]');
+    expect(prompt).toContain('Payoff claims (cited in the last 20% of its narration): NEVER before S2 plays (COLD_OPEN, INTRO, T1); the conclusion may land them:\nS2:C005 [ESTABLISHED · HIGH]');
     expect(prompt).toMatch(/Tease-able claims[^\n]*\nS1:C001 \[ESTABLISHED · HIGH\][^\n]*\n(?:[^\n]*\n)*?S1:C003 \[PROBABLE · MEDIUM\]/);
     expect(prompt).toContain('Other claims its script cites');
     expect(prompt).toContain('Its own opening line (DOCUMENTED): "The keeper had gone, the island was empty, and the light kept turning."');
     expect(prompt).toContain("# The director's brief (answer it; it never overrides the evidence)\nKeep the intro short (test).");
   });
 
-  it('never lets the cold open spoil a payoff: a draft that does gets one repair, told the problem by section', async () => {
+  it('never lets a part spoil the payoff of a story still to come: a draft that does gets one repair, told the problem by section', async () => {
     const frame = await seedEpisodeFrame(db, { stories: 2 });
     const good = frameWriterOutput(frame.stories);
     const spoiled = structuredClone(good);
     spoiled.parts[0]!.blocks.splice(2, 0, storyBlock('S1', frame.stories[0]!.story.frame.landing));
+    // The transition into S2 gives S2's ending away too; the one landing S1's ending (its own story played) does not.
+    spoiled.parts[2]!.blocks.splice(1, 0, storyBlock('S2', { infoClass: 'DOCUMENTED', claimKeys: ['C005'], text: 'Maren Holt had stayed behind.' }));
+    spoiled.parts[2]!.blocks.splice(0, 0, storyBlock('S1', { infoClass: 'DOCUMENTED', claimKeys: ['C005'], text: 'Anselm Brask confessed it.' }));
     const s = setup({ [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: good, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
 
     const job = await runJob(s, frame);
     expect(job.status, job.error ?? '').toBe('SUCCEEDED');
     const [repairPrompt, ...more] = s.ai.prompts(EPISODE_SCRIPT_TASKS.repair);
     expect(more).toEqual([]);
-    expect(repairPrompt).toContain("- Section 1 (COLD_OPEN), block 1.3: cites S1:C005, a story's payoff (told in the last 20% of its narration): tease without giving it away [SPOILER]");
+    expect(repairPrompt).toContain("- Section 1 (COLD_OPEN), block 1.3: cites S1:C005, S1's payoff (told in the last 20% of its narration), before the story plays: tease without giving it away [SPOILER]");
+    expect(repairPrompt).toContain("- Section 3 (T1), block 3.3: cites S2:C005, S2's payoff (told in the last 20% of its narration), before the story plays: tease without giving it away [SPOILER]");
+    expect(repairPrompt).not.toMatch(/block 3\.1: [^\n]*\[SPOILER\]/);
     expect(repairPrompt).toContain('# Your draft\n## 1. COLD_OPEN — Cold open');
 
     const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;

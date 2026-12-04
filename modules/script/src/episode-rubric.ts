@@ -7,7 +7,8 @@ import type { Rubric, RubricCriterion } from '@docengine/core';
  * the rubric asks for fixes by section number, so a send-back reads them like any script's.
  *
  * The code pre-checks that decide the gate without a model call (a word budget missed by more than 15%, an unresolved
- * claim key, a spoiler in the cold open, a framing line with a figure) are `framePrechecks` in episode.ts.
+ * claim key, a payoff before its story, a framing line with a figure, a part no fact check has covered) are
+ * `framePrechecks` in episode.ts.
  */
 
 const c = (id: string, label: string, question: string, weight: number, passAt: number): RubricCriterion => ({ id, label, question, weight, passAt });

@@ -6,13 +6,14 @@ import { PRESENTER_EXPRESSIONS, PRESENTER_POSES } from '@docengine/core';
  * The channel's script style and fiction policy are appended by the caller, as for every script prompt.
  */
 
-export const EPISODE_PROMPT_VERSION = 'episode-script-1.0-2026-12-03';
+export const EPISODE_PROMPT_VERSION = 'episode-script-1.1-2026-12-04';
 
 const PARTS = `THE PARTS (one each, in the running order's order; a transition between every two stories)
-- COLD_OPEN: the episode's opening lines, before any greeting. Tease the episode's most arresting verified moments, a few stories at most, so the viewer must stay to find out how they come out. Tease with the stories' tease-able claims; never give away a payoff. A payoff claim never appears in the cold open, and neither does the outcome it reveals: raise the question, keep the answer.
+- COLD_OPEN: the episode's opening lines, before any greeting. Tease the episode's most arresting verified moments, a few stories at most, so the viewer must stay to find out how they come out. Tease with the stories' tease-able claims; never give away a payoff: raise the question, keep the answer.
 - INTRO: short. The presenter says hello in the first person, says the channel's tagline, and promises what is coming (the theme, how many stories, why they belong together). Nothing else.
 - Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, into the next story's hook in a sentence or two. A transition is a bridge, not a summary and not a trailer. Never "next up", "our next story", "moving on", "but first", "stay tuned", "coming up", "without further ado", "speaking of".
-- CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise — a verified claim the episode has not used, or a connection between two stories the viewer did not see coming — and sign off as the presenter, with the tagline.`;
+- CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise — a verified claim the episode has not used, or a connection between two stories the viewer did not see coming — and sign off as the presenter, with the tagline.
+- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.`;
 
 const EVIDENCE = `THE EVIDENCE BOUNDARY
 - The stories are finished and approved. Every fact you state is a claim one of their approved scripts cites, cited in the block by its key ("S2:C014": story S2, its claim C014). You add no fact, figure, date, name or quotation that is not in a claim you cite, and you never add what the stories do not establish.
@@ -58,7 +59,7 @@ Return the parts you are asked to write, each exactly once, in the running order
 export function episodeRepairSystemPrompt(): string {
   return `${episodeWriterSystemPrompt()}
 
-THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff in the cold open by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.`;
+THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.`;
 }
 
 export function episodeFactCheckSystemPrompt(): string {

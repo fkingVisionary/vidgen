@@ -241,18 +241,22 @@ export type ScriptReviewChange = z.infer<typeof ScriptReviewChange>;
 export const EpisodeScriptMeta = z.object({
   episodeId: z.string(),
   orderVersion: z.number().int().min(1),
-  /** The parts in playback order: section number, segment key, and the word budget the part was written to. */
+  /**
+   * The parts in playback order: section number, segment key, the word budget the part was written to, and the stories
+   * that play after it (whose payoff claims it never cites).
+   */
   parts: z.array(
     z.object({
       seq: z.number().int().min(1),
       key: SegmentKey,
       words: z.object({ min: z.number().int().min(0), max: z.number().int().min(0), target: z.number().int().min(0) }),
+      ahead: z.array(SegmentKey),
     }),
   ),
   /**
    * The stories the frame bridges, in playback order (key S1…): the approved script version and the narration it was
    * written against, the claims that script cites, and its payoff claims (cited in the last 20% of the measured
-   * narration: never in the cold open). Claim keys are the story's own ("C014"); the frame's blocks cite them
+   * narration: never in a part that plays before the story). Claim keys are the story's own ("C014"); the frame's blocks cite them
    * prefixed with the story key ("S2:C014").
    */
   stories: z.array(

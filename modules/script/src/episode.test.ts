@@ -74,14 +74,22 @@ describe('word budgets', () => {
 });
 
 describe('the frame checks', () => {
-  it("the spoiler rule: a cold open block never cites a story's payoff claim; the other parts may", () => {
-    const payoff = new Set(['S2:C005']);
+  it("the spoiler rule: no part that plays before a story cites its payoff claim; the conclusion may cite any", () => {
+    // COLD_OPEN · INTRO · S1 · T1 · S2 · T2 · S3 · CONCLUSION: the stories that play after each part.
+    const payoff = new Set(['S1:C005', 'S2:C005']);
     const cold = section('COLD_OPEN', 1, [doc('A tease (test).', ['S2:C001']), doc('The answer (test).', ['S2:C001', 'S2:C005'])]);
-    expect(checkSpoilers(cold, payoff)).toEqual([
-      { kind: 'SPOILER', severity: 'PROBLEM', section: 1, part: 'COLD_OPEN', ref: '1.2', detail: "Section 1 (COLD_OPEN), block 1.2: cites S2:C005, a story's payoff (told in the last 20% of its narration): tease without giving it away" },
+    expect(checkSpoilers(cold, payoff, ['S1', 'S2', 'S3'])).toEqual([
+      { kind: 'SPOILER', severity: 'PROBLEM', section: 1, part: 'COLD_OPEN', ref: '1.2', detail: "Section 1 (COLD_OPEN), block 1.2: cites S2:C005, S2's payoff (told in the last 20% of its narration), before the story plays: tease without giving it away" },
     ]);
-    expect(checkSpoilers(section('T1', 3, [doc('The answer (test).', ['S2:C005'])]), payoff)).toEqual([]);
-    expect(checkSpoilers(section('CONCLUSION', 5, [doc('The answer (test).', ['S2:C005'])]), payoff)).toEqual([]);
+    const answer = (key: string, seq: number, claimKeys: string[]) => section(key, seq, [doc('The answer (test).', claimKeys)]);
+    // The introduction, and every transition up to and including the one into S2 (T1: S1 → S2), play before S2.
+    expect(checkSpoilers(answer('INTRO', 2, ['S2:C005']), payoff, ['S1', 'S2', 'S3']).map((f) => [f.kind, f.ref])).toEqual([['SPOILER', '2.1']]);
+    expect(checkSpoilers(answer('T1', 3, ['S2:C005']), payoff, ['S2', 'S3']).map((f) => [f.kind, f.ref])).toEqual([['SPOILER', '3.1']]);
+    expect(checkSpoilers(answer('INTRO', 2, ['S1:C005', 'S2:C005']), payoff, ['S1', 'S2', 'S3'])[0]!.detail).toContain('cites S1:C005, S2:C005, the payoffs of S1 and S2 (told');
+    // Once a story has played, a transition may carry its payoff (T1 lands S1's; T2, S2's); the conclusion, any.
+    expect(checkSpoilers(answer('T1', 3, ['S1:C005']), payoff, ['S2', 'S3'])).toEqual([]);
+    expect(checkSpoilers(answer('T2', 4, ['S2:C005']), payoff, ['S3'])).toEqual([]);
+    expect(checkSpoilers(answer('CONCLUSION', 5, ['S1:C005', 'S2:C005']), payoff, [])).toEqual([]);
   });
 
   it("an unresolved claim key: every key names a claim its story's approved script cites", () => {
@@ -144,8 +152,8 @@ describe('the frame checks', () => {
   it('validateFrame runs every check on the parts of the order it is given', () => {
     const rules: FrameRules = {
       parts: [
-        { seq: 1, key: 'COLD_OPEN', words: { min: 3, max: 40, target: 20 } },
-        { seq: 2, key: 'INTRO', words: { min: 3, max: 40, target: 20 } },
+        { seq: 1, key: 'COLD_OPEN', words: { min: 3, max: 40, target: 20 }, ahead: ['S1'] },
+        { seq: 2, key: 'INTRO', words: { min: 3, max: 40, target: 20 }, ahead: ['S1'] },
       ],
       resolvable: new Set(['S1:C003', 'S1:C005']),
       payoff: new Set(['S1:C005']),
@@ -203,10 +211,10 @@ describe("the SCRIPT gate's pre-checks (framePrechecks)", () => {
     episodeId: 'episode-test',
     orderVersion: 1,
     parts: [
-      { seq: 1, key: 'COLD_OPEN', words: { min: 5, max: 30, target: 15 } },
-      { seq: 2, key: 'INTRO', words: { min: 5, max: 30, target: 15 } },
-      { seq: 3, key: 'T1', words: { min: 5, max: 10, target: 8 } },
-      { seq: 4, key: 'CONCLUSION', words: { min: 5, max: 30, target: 15 } },
+      { seq: 1, key: 'COLD_OPEN', words: { min: 5, max: 30, target: 15 }, ahead: ['S1', 'S2'] },
+      { seq: 2, key: 'INTRO', words: { min: 5, max: 30, target: 15 }, ahead: ['S1', 'S2'] },
+      { seq: 3, key: 'T1', words: { min: 5, max: 10, target: 8 }, ahead: ['S2'] },
+      { seq: 4, key: 'CONCLUSION', words: { min: 5, max: 30, target: 15 }, ahead: [] },
     ],
     stories: [
       { key: 'S1', projectId: 'p1', scriptId: 's1', scriptVersion: 2, voiceAssemblyId: 'a1', cited: ['C001', 'C005'], payoff: ['C005'] },
@@ -276,8 +284,8 @@ describe("the fact checker's patch on a frame", () => {
   };
   const rules: FrameRules = {
     parts: [
-      { seq: 1, key: 'COLD_OPEN', words: { min: 1, max: 60, target: 20 } },
-      { seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 } },
+      { seq: 1, key: 'COLD_OPEN', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] },
+      { seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] },
     ],
     resolvable: new Set(['S1:C003', 'S1:C005']),
     payoff: new Set(['S1:C005']),
@@ -316,7 +324,7 @@ describe("the fact checker's patch on a frame", () => {
 
   it('knows a problem by its kind and its block or part, not its wording: a part that already misses its budget may be corrected', () => {
     // A 15-word cold open for a budget of 75–150: a problem before the fact check, and after either correction.
-    const tight: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 } }] };
+    const tight: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 }, ahead: ['S1'] }] };
     const short: ScriptDraft = { ...draft, sections: [part(1, 'COLD_OPEN', [block('1.1', 'FRAMING', [], 'Some stories sound made up.'), draft.sections[0]!.blocks[1]!])] };
     expect(sectionWordCount({ seq: 1, key: 'COLD_OPEN', blocks: short.sections[0]!.blocks })).toBe(15);
     const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), tight);
@@ -334,7 +342,7 @@ describe("the fact checker's patch on a frame", () => {
 
   it('a change that moves a part from within 15% of its budget to outside it adds a problem; one that keeps it within adds none', () => {
     // 1.1 and 1.2 speak 6 + 10 words, within a budget of 14–18: "in all" makes it 18, "at a single auction" 22 (22% over).
-    const sized: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 14, max: 18, target: 16 } }] };
+    const sized: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 14, max: 18, target: 16 }, ahead: ['S1'] }] };
     const short: ScriptDraft = { ...draft, sections: [draft.sections[0]!] };
     const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), sized);
     expect(check(short).filter((f) => f.kind === 'WORDS')).toEqual([]);
@@ -452,10 +460,10 @@ describe('the rubric and the prompts', () => {
     expect(EPISODE_SCRIPT_RUBRIC.artifact).toContain('by its section number');
   });
 
-  it("tell the writer every presenter expression and pose, the spoiler rule and the evidence boundary", () => {
+  it('tell the writer every presenter expression and pose, the spoiler rule and the evidence boundary', () => {
     const writer = episodeWriterSystemPrompt();
     for (const x of [...PRESENTER_EXPRESSIONS, ...PRESENTER_POSES]) expect(writer).toContain(x);
-    expect(writer).toContain('A payoff claim never appears in the cold open');
+    expect(writer).toContain("NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story.");
     expect(writer).toContain('cited in the block by its key ("S2:C014"');
     expect(episodeRepairSystemPrompt().startsWith(writer)).toBe(true);
     expect(episodeFactCheckSystemPrompt()).toContain('Propose no insertions');
