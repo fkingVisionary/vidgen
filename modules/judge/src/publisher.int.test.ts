@@ -61,8 +61,8 @@ class FakePlatform {
   dropAnswers = 0;
   /** The next upload PUTs answer 200 without a video id. */
   noIdAnswers = 0;
-  /** How long the answer to an upload's PUT takes (a slow upload). */
-  answerDelayMs = 0;
+  /** Awaited once an upload's whole body has arrived, before it is answered (a slow answer; a look at the database meanwhile). */
+  onReceived: (() => void | Promise<void>) | null = null;
   /** Called as each request arrives, before it is answered. */
   onRequest: ((kind: RequestKind) => void | Promise<void>) | null = null;
   private server: Server | null = null;
@@ -80,16 +80,17 @@ class FakePlatform {
       });
       req.on('end', () => {
         this.received.push({ bytes, sha256: hash.digest('hex'), chunks, headers: req.headers });
-        if (this.dropAnswers > 0) {
-          this.dropAnswers--;
-          req.socket.destroy();
-          return;
-        }
-        const answer = this.noIdAnswers > 0 ? (this.noIdAnswers--, '{}') : JSON.stringify({ id: `video-${this.received.length}` });
-        setTimeout(() => {
+        void (async () => {
+          await this.onReceived?.();
+          if (this.dropAnswers > 0) {
+            this.dropAnswers--;
+            req.socket.destroy();
+            return;
+          }
+          const answer = this.noIdAnswers > 0 ? (this.noIdAnswers--, '{}') : JSON.stringify({ id: `video-${this.received.length}` });
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(answer);
-        }, this.answerDelayMs);
+        })();
       });
     });
     await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
@@ -212,7 +213,7 @@ function resetPlatform() {
   platform.quotaSessions = 0;
   platform.dropAnswers = 0;
   platform.noIdAnswers = 0;
-  platform.answerDelayMs = 0;
+  platform.onReceived = null;
   platform.onRequest = null;
 }
 
@@ -229,16 +230,23 @@ async function storedAsset(s: Studio, o: { projectId: string; kind: 'RENDER' | '
   return db.mediaAsset.create({ data: { id, projectId: o.projectId, kind: o.kind, storageKey, mimeType: o.mimeType, sizeBytes: BigInt(o.bytes.byteLength), durationMs: o.durationMs ?? null, isMock: true } });
 }
 
-/** The channel's approved vector poses, registered as the brand seed registers them (checksum of the stored bytes). */
-async function registerPoses(s: Studio, channelId: string, poses: readonly string[]) {
+/**
+ * The channel's vector poses, registered as the brand seed registers them: approved, with the checksum of the stored
+ * bytes, unless `o` says otherwise (a file registered ahead of the owner's approval; a checksum of other bytes).
+ * Returns their storage keys.
+ */
+async function registerPoses(s: Studio, channelId: string, poses: readonly string[], o: { approval?: string; checksum?: string } = {}) {
+  const keys: string[] = [];
   for (const pose of poses) {
     const svg = readFileSync(`brand/say-what/mascot/poses/pose_${pose}.svg`);
     const storageKey = `brand/test-${uid()}/pose_${pose}.svg`;
     await s.storage.put(storageKey, svg, { contentType: 'image/svg+xml' });
     await db.mediaAsset.create({
-      data: { channelId, kind: 'VECTOR', storageKey, mimeType: 'image/svg+xml', sizeBytes: BigInt(svg.byteLength), checksumSha256: sha256(svg), metadata: json({ registry: 'brand', role: `mascot.pose.${pose}`, brandSet: 'say-what-test', version: 1, licence: 'owner', source: `brand/say-what/mascot/poses/pose_${pose}.svg`, approval: 'approved' }) },
+      data: { channelId, kind: 'VECTOR', storageKey, mimeType: 'image/svg+xml', sizeBytes: BigInt(svg.byteLength), checksumSha256: o.checksum ?? sha256(svg), metadata: json({ registry: 'brand', role: `mascot.pose.${pose}`, brandSet: 'say-what-test', version: 1, licence: 'owner', source: `brand/say-what/mascot/poses/pose_${pose}.svg`, approval: o.approval ?? 'approved' }) },
     });
+    keys.push(storageKey);
   }
+  return keys;
 }
 
 /** Each story segment rendered: its video (a real MP4), its render (with the narration it was made from and a look review), the segment RENDERED. */
@@ -580,6 +588,37 @@ describe('an episode from its packaged cut to the platform', () => {
   });
 });
 
+describe("the presenter on an episode's thumbnails", () => {
+  it("is drawn only from the channel's own approved, unaltered vector files: never one awaiting approval, one whose bytes changed, or another channel's", async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const honest = { ...PACKAGE_ANSWER, thumbnails: [PACKAGE_ANSWER.thumbnails[0]!, PACKAGE_ANSWER.thumbnails[1]!, { layout: 'character-side', text: 'THE PARROT REPEATED', claimKeys: ['S3:C002'], story: 'S3', mascotPose: 'presenting' }] };
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: honest });
+    const s = studio({ ai, platform });
+    await writeFrame(frame, ai);
+    // The channel's own files: "shocked" registered ahead of the owner's approval; "presenting" stored with other bytes than were registered.
+    await registerPoses(s, frame.channel.channelId, ['shocked'], { approval: 'awaiting-owner' });
+    await registerPoses(s, frame.channel.channelId, ['presenting'], { checksum: sha256(Buffer.from('the bytes that were registered')) });
+    // Another channel has both poses approved and intact: they are that channel's, not this one's.
+    const elsewhere = await seedSayWhatChannel(db);
+    const theirs = await registerPoses(s, elsewhere.channelId, ['shocked', 'presenting']);
+    const cut = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), chapters: cutChapters(frame) });
+
+    const pkg = await s.packager.packageEpisode(frame.episodeId, cut.id);
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+    // The layout that is the presenter is not drawn at all; the one that only adds the presenter is drawn without it.
+    expect((row.thumbnails as { layout: string; mascotPose: string | null; paysOff: boolean }[]).map((v) => [v.layout, v.mascotPose, v.paysOff])).toEqual([
+      ['subject-dominant', null, true],
+      ['character-side', null, true],
+    ]);
+    expect(row.skippedLayouts).toEqual([{ layout: 'mascot-reaction', reason: 'The "shocked" pose awaits the owner\'s approval' }]);
+    expect((row.notes as string[]).join('\n')).toContain('The character-side thumbnail is drawn without the presenter: The "presenting" pose\'s stored file does not match its registered checksum, so it is not drawn');
+    for (const key of theirs) expect(s.gets).not.toContain(key);
+    const drawn = await db.mediaAsset.findMany({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: cut.id } } });
+    expect(drawn.map((a) => (a.metadata as { mascotPose: string | null }).mascotPose)).toEqual([null, null]);
+  });
+});
+
 describe("an earlier cut's package under another running order", () => {
   it('is never read by its keys: other stories are packaged afresh, the same stories in another order are found again by their claims', async () => {
     resetPlatform();
@@ -775,6 +814,17 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     await refused({ thumbnail: 'character-side' }, /failed the pays-off check/);
     await refused({ thumbnail: 'split-screen' }, /no "split-screen" thumbnail/);
     await refused({ publishAt: new Date(Date.now() - 60_000).toISOString() }, /in the past/);
+    // The approval is of the cut the owner saw: never of a cut made meanwhile, nor of a cut that is not this episode's.
+    await refused({}, /Cut v1 is no longer the episode's newest \(v2 is\): look at cut v2/, () => db.episodeCut.create({ data: { episodeId: e.episode.id, version: 2, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, chapters: [] } }), () => db.episodeCut.deleteMany({ where: { episodeId: e.episode.id, version: 2 } }));
+    await refused({ cutId: randomUUID() }, /names a cut that is not this episode's: its newest is cut v1/);
+    await expect(approve({ cutId: undefined })).rejects.toThrow();
+    // A cut whose duration is not on record counts as long: an episode always runs over 15 minutes.
+    const noDuration = async (durationMs: number | null, longUploads: string | null) => {
+      await db.episodeCut.update({ where: { id: e.cut.id }, data: { durationMs } });
+      await db.mediaAsset.update({ where: { id: e.cut.assetId! }, data: { durationMs } });
+      await db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { longUploads } });
+    };
+    await refused({}, /duration is not on record \(an episode runs over 15 minutes\) and the account is not allowed long uploads/, () => noDuration(null, null), () => noDuration(EPISODE_MS, 'allowed'));
     const pkg = await db.videoPackage.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
     await refused({}, /No thumbnail paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[2]!.assetId } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[0]!.assetId } }));
     await refused({}, /No title paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: [] } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: ['The town that lived 41 days backwards'] } }));
@@ -782,6 +832,7 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
 
     expect(await db.approval.count()).toBe(0);
     expect(await db.publication.count()).toBe(0);
+    expect(await db.projectEvent.count({ where: { type: EPISODE_PUBLICATION_APPROVED } })).toBe(0);
     expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('READY');
     expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('AWAITING_APPROVAL');
     expect(platform.requests).toEqual([]);
@@ -807,6 +858,11 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     // The platform refused it: FAILED. The decision stands; the cut and the episode stay APPROVED.
     const failed = await db.publication.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
     expect(failed).toMatchObject({ status: 'FAILED', privacy: 'private', title: 'The town that lived 41 days backwards', error: expect.stringContaining('refused') });
+    // No publish time was given: the approval and the record say that it uploads now.
+    const uploadsNow = 'no publish time given: it uploads now and is private as soon as the upload ends';
+    expect((await db.approval.findFirstOrThrow({ where: { episodeCutId: e.cut.id } })).notes).toBe(`Approved for publishing: "The town that lived 41 days backwards", the subject-dominant thumbnail, private, ${uploadsNow}`);
+    expect(await approvedEpisodePublication(db, failed)).toMatchObject({ publicationId: failed.id, title: 'The town that lived 41 days backwards', privacy: 'private', publishAt: null, thumbnail: { layout: 'subject-dominant', assetId: e.variants[0]!.assetId } });
+    expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: e.frame.id, type: EPISODE_PUBLICATION_APPROVED } })).message).toBe(`Cut v1: Approved for publishing: "The town that lived 41 days backwards", the subject-dominant thumbnail, private, ${uploadsNow}`);
     expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('APPROVED');
     expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('APPROVED');
 
@@ -815,12 +871,44 @@ describe('Gate 2 for an episode (approveEpisode)', () => {
     await s.publisher.settled();
     expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
     expect(await db.publication.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'PUBLISHED', title: 'Three Things That Refused to Behave', externalVideoId: 'video-1', thumbnailSet: true });
+    // Each publication has its own record of what was approved for it.
+    expect(await approvedEpisodePublication(db, { id: again.id, projectId: e.frame.id })).toMatchObject({ publicationId: again.id, title: 'Three Things That Refused to Behave', publishAt: null });
+    expect(await db.projectEvent.count({ where: { projectId: e.frame.id, type: EPISODE_PUBLICATION_APPROVED } })).toBe(2);
     expect(platform.received[0]).toMatchObject({ bytes: e.master.byteLength, sha256: sha256(e.master) });
     // The default thumbnail (the first that paid off) was set.
     expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[0]!.assetId)))).toBe(true);
 
     // Published: a further approval is a 409.
     await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(/already published/);
+  });
+
+  it('uploads what the owner approved, whatever becomes of the package afterwards', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const pkg = await db.videoPackage.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
+    // Before Gate 2 the owner may choose among what paid off; a thumbnail the pays-off check dropped is never chosen.
+    await expect(s.packager.chooseThumbnail(pkg.id, 'character-side')).rejects.toThrow(/"character-side" thumbnail's words failed the pays-off check \(It cites S2:C006, which the episode never says\): an episode is never published with it/);
+    expect(await s.packager.chooseThumbnail(pkg.id, 'mascot-reaction')).toMatchObject({ chosenThumbnail: 'mascot-reaction', thumbnailText: '41 DAYS BACKWARDS' });
+    expect((await s.packager.chooseTitle(pkg.id, 'Who kept the Saltrock light burning?')).chosenTitle).toBe('Who kept the Saltrock light burning?');
+
+    // Approved, the upload held back (the platform's quota): the package's own routes change nothing any more.
+    const id = await approvedAndWaiting(s, e);
+    await expect(s.packager.chooseThumbnail(pkg.id, 'subject-dominant')).rejects.toThrow(/Cut v1 is approved for publishing, and its package is as Gate 2 approved it/);
+    await expect(s.packager.chooseTitle(pkg.id, 'Another title altogether')).rejects.toThrow(/Cut v1 is approved for publishing/);
+    // Whatever else changes it while the publication waits (a row written past those routes, a package made later for
+    // the cut): the upload sends the title, the description, the tags and the thumbnail that were approved.
+    await db.videoPackage.update({ where: { id: pkg.id }, data: { chosenThumbnail: 'character-side', thumbnailAssetId: e.variants[2]!.assetId, thumbnailText: 'KEEPER VANISHED', chosenTitle: 'Changed after the approval', description: 'Changed after the approval (test).', tags: ['changed'] } });
+    await db.videoPackage.create({ data: { projectId: e.frame.id, renderId: e.cut.id, episodeCutId: e.cut.id, titles: ['A package made later (test)'], description: 'Made later (test).', chapters: [], tags: ['later'], thumbnails: json([e.variants[2]]), thumbnailAssetId: e.variants[2]!.assetId } });
+    await dueNow(id);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', thumbnailSet: true, title: 'Who kept the Saltrock light burning?', packageId: pkg.id });
+    expect(platform.sessions()).toHaveLength(1);
+    expect(platform.sessions()[0]!.snippet).toMatchObject({ title: 'Who kept the Saltrock light burning?', description: 'Three true stories (test).', tags: ['true stories'] });
+    expect(platform.thumbnails).toHaveLength(1);
+    expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[1]!.assetId)))).toBe(true);
+    expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[2]!.assetId)))).toBe(false);
   });
 
   it('the Gate 2 service may record the decision just before: the publication follows it, without a second one', async () => {
@@ -850,9 +938,12 @@ describe('Gate 2 is absolute: every path to an upload goes through approveEpisod
     const render = await db.animationRender.create({ data: { projectId: story.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', assetId: storyVideo.id, maxCostUsd: 3, checksPassed: true } });
     await db.videoPackage.create({ data: { projectId: story.id, renderId: render.id, titles: ['The Clock That Ran Backwards'], description: 'd', chapters: [], tags: [] } });
 
-    // The film's Gate 2 refuses both of the episode's projects.
+    // The film's Gate 2 refuses both of the episode's projects, and the film's Packager packages neither (nothing is paid).
     await expect(s.publisher.approve(story.id, {}, 'owner')).rejects.toThrow(ConflictError);
     await expect(s.publisher.approve(e.frame.id, {}, 'owner')).rejects.toThrow(/only as the whole episode/);
+    await expect(s.packager.package(story.id)).rejects.toThrow(/packaged only as the whole episode/);
+    await expect(s.packager.package(e.frame.id)).rejects.toThrow(/packaged only as the whole episode/);
+    expect(await db.providerCall.count()).toBe(0);
 
     // Publications written past Gate 2 (as a bug or a stale writer might): each fails at the upload, nothing is sent.
     const base = { channelId: e.channel.channelId, title: 'Not approved (test)', approvedBy: 'nobody', notBefore: new Date() };
@@ -860,9 +951,13 @@ describe('Gate 2 is absolute: every path to an upload goes through approveEpisod
     const noCut = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: e.cut.id } });
     const storyAlone = await db.publication.create({ data: { ...base, projectId: story.id, renderId: render.id } });
     const otherRender = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: render.id, episodeCutId: e.cut.id } });
+    // A film's publication that names the story's render: a film publishes a render of its own project only.
+    const film = await db.project.create({ data: { slug: `film-${uid()}`, title: 'A film (test)', topic: 'A film (test)', status: 'STORYBOARD_APPROVED', channelId: e.channel.channelId, channelGuideId: e.channel.guideId } });
+    const filmWithStoryRender = await db.publication.create({ data: { ...base, projectId: film.id, renderId: render.id } });
     await s.publisher.tick();
     await s.publisher.settled();
     const after = async (id: string) => db.publication.findUniqueOrThrow({ where: { id } });
+    expect(await after(filmWithStoryRender.id)).toMatchObject({ status: 'FAILED', externalVideoId: null, error: expect.stringContaining('not a render of its project') });
     expect(await after(unapproved.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('cut v1 has no Gate 2 approval') });
     expect(await after(noCut.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('names no cut') });
     expect(await after(storyAlone.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('names no cut') });
@@ -884,6 +979,247 @@ describe('Gate 2 is absolute: every path to an upload goes through approveEpisod
 
     expect(platform.requests).toEqual([]);
     expect((await db.channelConnection.findUniqueOrThrow({ where: { channelId: e.channel.channelId } })).status).toBe('CONNECTED');
+  });
+});
+
+describe('Gate 2 is absolute: an approved cut is uploaded only while the decision stands, on its channel, once', () => {
+  it('refuses, before anything is sent, a publication whose episode, cut, channel or approved content is no longer what the owner approved', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    // Two channels, both connected, each to its own account.
+    const e = await gate2Episode(s, { refreshToken: 'refresh-A' });
+    const channelB = await seedSayWhatChannel(db);
+    await connect(channelB.channelId, 'allowed', 'refresh-B');
+    const id = await approvedAndWaiting(s, e, { privacy: 'public' });
+    const row = () => db.publication.findUniqueOrThrow({ where: { id } });
+    const approvedRow = await row();
+
+    /** The waiting publication comes due under `arrange`: it fails for that reason, with no request to the platform. */
+    const refused = async (why: RegExp, arrange: () => Promise<unknown>, undo: () => Promise<unknown>) => {
+      await dueNow(id);
+      await arrange();
+      resetPlatform();
+      await s.publisher.tick();
+      await s.publisher.settled();
+      const p = await row();
+      expect(p.error ?? '', String(why)).toMatch(why);
+      expect(p, String(why)).toMatchObject({ status: 'FAILED', externalVideoId: null });
+      expect(platform.requests, String(why)).toEqual([]);
+      await undo();
+    };
+    const episodeStatus = (status: 'APPROVED' | 'CANCELLED' | 'REJECTED' | 'AWAITING_APPROVAL') => () => db.episode.update({ where: { id: e.episode.id }, data: { status } });
+    const set = (data: Prisma.PublicationUncheckedUpdateInput) => () => db.publication.update({ where: { id }, data });
+    /** Another publication of the same cut, as a stale writer or a second process would leave one. */
+    const another = (data: { status: string; externalVideoId?: string }) => () => db.publication.create({ data: { projectId: e.frame.id, channelId: e.channel.channelId, renderId: e.cut.id, episodeCutId: e.cut.id, title: 'Another (test)', approvedBy: 'nobody', ...data } });
+    const noOther = () => db.publication.deleteMany({ where: { episodeCutId: e.cut.id, id: { not: id } } });
+
+    // The episode is no longer approved (cancelled, rejected, or back at Gate 2).
+    await refused(/the episode is CANCELLED, no longer approved for publishing/, episodeStatus('CANCELLED'), episodeStatus('APPROVED'));
+    await refused(/the episode is REJECTED, no longer approved/, episodeStatus('REJECTED'), episodeStatus('APPROVED'));
+    await refused(/the episode is AWAITING_APPROVAL, no longer approved/, episodeStatus('AWAITING_APPROVAL'), episodeStatus('APPROVED'));
+    // Its frame project is archived.
+    const archived = (archivedAt: Date | null) => () => db.project.update({ where: { id: e.frame.id }, data: { archivedAt } });
+    await refused(/the episode's frame project is archived/, archived(new Date()), archived(null));
+    // A newer cut exists: the approved one is no longer the episode's newest.
+    await refused(/cut v1 is no longer the episode's newest \(v2 is\)/, () => db.episodeCut.create({ data: { episodeId: e.episode.id, version: 2, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, chapters: [] } }), () => db.episodeCut.deleteMany({ where: { episodeId: e.episode.id, version: 2 } }));
+    // The publication names another channel (connected too): its account is never asked.
+    await refused(/names another channel than the episode's/, set({ channelId: channelB.channelId }), set({ channelId: e.channel.channelId }));
+    // Another publication of the cut is uploading, is published, or holds a video on the platform.
+    await refused(/another publication of cut v1 is uploading/, another({ status: 'UPLOADING' }), noOther);
+    await refused(/another publication of cut v1 is published/, another({ status: 'PUBLISHED', externalVideoId: 'video-other' }), noOther);
+    await refused(/another publication of cut v1 holds a video on the platform \(video-other\)/, another({ status: 'FAILED', externalVideoId: 'video-other' }), noOther);
+    // Gate 2 has no record of what was approved for it, or the publication no longer says what the record says.
+    const record = (type: string) => () => db.projectEvent.updateMany({ where: { projectId: e.frame.id, data: { path: ['publicationId'], equals: id } }, data: { type } });
+    await refused(/Gate 2 has no record of what was approved for this publication/, record('SOMETHING_ELSE'), record(EPISODE_PUBLICATION_APPROVED));
+    const asApproved = set({ title: approvedRow.title, privacy: approvedRow.privacy, publishAt: approvedRow.publishAt, packageId: approvedRow.packageId });
+    await refused(/no longer says what Gate 2 approved for it/, set({ title: 'A title nobody approved' }), asApproved);
+    await refused(/no longer says what Gate 2 approved for it/, set({ privacy: 'unlisted' }), asApproved);
+    await refused(/no longer says what Gate 2 approved for it/, set({ publishAt: new Date(Date.now() + 3_600_000) }), asApproved);
+    await refused(/no longer says what Gate 2 approved for it/, set({ packageId: randomUUID() }), asApproved);
+
+    // All of it holds again: the upload goes out, once, on the episode's channel, as approved.
+    await dueNow(id);
+    resetPlatform();
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await row()).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', thumbnailSet: true, attempts: 16 });
+    expect(platform.refreshTokens).toEqual(['refresh-A', 'refresh-A']);
+    expect(platform.received).toHaveLength(1);
+    expect(platform.received[0]).toMatchObject({ bytes: e.master.byteLength, sha256: sha256(e.master) });
+    expect(platform.sessions()[0]!.status).toMatchObject({ privacyStatus: 'public' });
+
+    // Published: a further publication of the cut, on either channel, with or without the published one's title, sends nothing.
+    resetPlatform();
+    const strayB = await db.publication.create({ data: { projectId: e.frame.id, channelId: channelB.channelId, renderId: e.cut.id, episodeCutId: e.cut.id, packageId: approvedRow.packageId, title: approvedRow.title, privacy: 'public', approvedBy: 'nobody', notBefore: new Date() } });
+    const strayA = await db.publication.create({ data: { projectId: e.frame.id, channelId: e.channel.channelId, renderId: e.cut.id, episodeCutId: e.cut.id, packageId: approvedRow.packageId, title: approvedRow.title, privacy: 'public', approvedBy: 'nobody', notBefore: new Date() } });
+    // Even with a record of its own (as a writer that copied everything would leave), the cut is published already.
+    const copied = (await approvedEpisodePublication(db, approvedRow))!;
+    await db.projectEvent.create({ data: { projectId: e.frame.id, type: EPISODE_PUBLICATION_APPROVED, message: 'copied (test)', data: json({ ...copied, publicationId: strayA.id }) } });
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id: strayB.id } })).toMatchObject({ status: 'FAILED', externalVideoId: null, error: expect.stringContaining("another channel than the episode's") });
+    expect(await db.publication.findUniqueOrThrow({ where: { id: strayA.id } })).toMatchObject({ status: 'FAILED', externalVideoId: null, error: expect.stringContaining('another publication of cut v1 is published') });
+    expect(platform.requests).toEqual([]);
+    expect((await db.channelConnection.findUniqueOrThrow({ where: { channelId: channelB.channelId } })).status).toBe('CONNECTED');
+  });
+});
+
+describe('an interrupted or unanswered upload never blocks the owner, and is never sent twice by itself', () => {
+  it('fails a publication left UPLOADING with no sign of life, with a warning to look for a copy; approving again publishes it, with no second decision', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    const row = () => db.publication.findUniqueOrThrow({ where: { id } });
+    /** The server stopped during the upload: the publication is left UPLOADING, last heard of so many minutes ago. */
+    const left = (minutesAgo: number) => db.publication.update({ where: { id }, data: { status: 'UPLOADING', notBefore: null, updatedAt: new Date(Date.now() - minutesAgo * 60_000) } });
+    const staleMinutes = UPLOAD_STALE_MS / 60_000;
+    expect(staleMinutes).toBe(30);
+
+    // Heard of within the bound: it may still be running. Nothing is sent, and it still stands in the way.
+    await left(staleMinutes - 5);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect((await row()).status).toBe('UPLOADING');
+    await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(/Cut v1 is already approved for publishing/);
+    expect(platform.requests).toEqual([]);
+
+    // Silent for longer than the bound: the loop fails it for the owner, and sends nothing again by itself.
+    await left(staleMinutes + 1);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    const failed = await row();
+    expect(failed).toMatchObject({ status: 'FAILED', externalVideoId: null, notBefore: null });
+    expect(failed.error).toMatch(/^The upload was interrupted: the server stopped or restarted while it ran, and nothing was heard from it for over 30 minutes\./);
+    expect(failed.error).toContain(CHECK_FOR_A_COPY);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(platform.requests).toEqual([]);
+
+    // The owner looked at the channel and approves again: published, with the one decision on record.
+    const again = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner');
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1' });
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    expect(platform.received).toHaveLength(1);
+  });
+
+  it('approving again does not wait for the loop: the approval itself fails the interrupted upload first', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    await db.publication.update({ where: { id }, data: { status: 'UPLOADING', notBefore: null, updatedAt: new Date(Date.now() - UPLOAD_STALE_MS - 60_000) } });
+    const again = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id, { title: 'Three things that refused to behave' }), 'owner');
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'FAILED', error: expect.stringContaining(CHECK_FOR_A_COPY) });
+    expect(await db.publication.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'PUBLISHED', title: 'Three things that refused to behave' });
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    expect(platform.received).toHaveLength(1);
+  });
+
+  it('finishes an interrupted upload whose video the platform stored, sending no video again; the cut is not approved a second time', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    // The upload went through and its id was saved; the server stopped before the thumbnail.
+    await db.publication.update({ where: { id }, data: { status: 'UPLOADING', notBefore: null, externalVideoId: 'video-kept', url: 'https://www.youtube.com/watch?v=video-kept', updatedAt: new Date(Date.now() - UPLOAD_STALE_MS - 60_000) } });
+    await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(/Cut v1 is already approved for publishing/);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await db.publication.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-kept', thumbnailSet: true });
+    expect(platform.requests.map((r) => r.kind)).toEqual(['token', 'thumbnail']);
+    expect(platform.received).toEqual([]);
+    expect(platform.thumbnails[0]!.videoId).toBe('video-kept');
+    expect(await db.publication.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+
+    // A publication that failed after the platform stored its video: the cut is on the platform, and is never uploaded again.
+    await db.publication.update({ where: { id }, data: { status: 'FAILED', error: 'the last step failed (test)' } });
+    await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(/Cut v1 is already on the platform \(video video-kept\), though its publication failed \(the last step failed \(test\)\)/);
+    expect(await db.publication.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+  });
+
+  it('a running upload gives signs of life, so it is not taken for an interrupted one', async () => {
+    resetPlatform();
+    const s = studio({ platform, uploadHeartbeatMs: 15 });
+    const e = await gate2Episode(s);
+    const seen: { at: string; status: string; updatedAt: Date }[] = [];
+    const look = async (at: string) => {
+      const p = await db.publication.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
+      seen.push({ at, status: p.status, updatedAt: p.updatedAt });
+    };
+    platform.onRequest = (kind) => (kind === 'session' ? look('session') : undefined);
+    // The platform has the whole master and takes its time to answer.
+    platform.onReceived = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await look('received');
+    };
+    await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner');
+    await s.publisher.settled();
+    expect(seen.map((x) => [x.at, x.status])).toEqual([['session', 'UPLOADING'], ['received', 'UPLOADING']]);
+    // Nothing else writes the row between the claim and the answer: the later time is the upload's own sign of life.
+    expect(seen[1]!.updatedAt.getTime()).toBeGreaterThan(seen[0]!.updatedAt.getTime());
+    expect(await db.publication.findFirstOrThrow({ where: { episodeCutId: e.cut.id } })).toMatchObject({ status: 'PUBLISHED' });
+  });
+
+  it('records a lost or id-less answer after the whole master was sent as FAILED with the warning, and never sends the master again by itself', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const approve = async () => {
+      const view = await s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner');
+      await s.publisher.settled();
+      return db.publication.findUniqueOrThrow({ where: { id: view.id } });
+    };
+
+    // The platform read the whole master, and the connection dropped before its answer.
+    platform.dropAnswers = 1;
+    const lost = await approve();
+    expect(lost).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null, notBefore: null });
+    expect(lost.error).toMatch(/^the whole video was sent, and the platform's answer was lost \(.*\)\. /);
+    expect(lost.error).toContain(CHECK_FOR_A_COPY);
+    expect(platform.received).toHaveLength(1);
+    expect(platform.received[0]).toMatchObject({ bytes: e.master.byteLength, sha256: sha256(e.master) });
+    // The loop does not try again: a second upload would leave a second video nobody knows of.
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(platform.received).toHaveLength(1);
+    expect((await db.channelConnection.findUniqueOrThrow({ where: { channelId: e.channel.channelId } })).status).toBe('CONNECTED');
+
+    // The owner looked, and approves again: this time the platform answers 200 without a video id.
+    platform.noIdAnswers = 1;
+    const noId = await approve();
+    expect(noId).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null });
+    expect(noId.error).toMatch(/^the whole video was sent, and the platform's answer named no video\. /);
+    expect(noId.error).toContain(CHECK_FOR_A_COPY);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(platform.received).toHaveLength(2);
+
+    // And again: published. One decision on record throughout; each publication has its own record of what was approved.
+    expect(await approve()).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-3' });
+    expect(platform.received).toHaveLength(3);
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    expect(await db.projectEvent.count({ where: { projectId: e.frame.id, type: EPISODE_PUBLICATION_APPROVED } })).toBe(3);
+  });
+
+  it('removes the copies interrupted uploads left on disk, and none that gave a sign of life within the bound', async () => {
+    const s = studio({ platform });
+    const leftover = mkdtempSync(join(tmpdir(), 'episode-upload-'));
+    const running = mkdtempSync(join(tmpdir(), 'episode-upload-'));
+    const unrelated = mkdtempSync(join(tmpdir(), 'publisher-int-other-'));
+    try {
+      const longAgo = new Date(Date.now() - UPLOAD_STALE_MS - 60_000);
+      utimesSync(leftover, longAgo, longAgo);
+      utimesSync(unrelated, longAgo, longAgo);
+      expect(await s.publisher.sweepUploadDirs()).toBeGreaterThanOrEqual(1);
+      expect(existsSync(leftover)).toBe(false);
+      expect(existsSync(running)).toBe(true);
+      expect(existsSync(unrelated)).toBe(true);
+    } finally {
+      for (const dir of [leftover, running, unrelated]) rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
