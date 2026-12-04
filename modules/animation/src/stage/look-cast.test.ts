@@ -130,6 +130,14 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
     const both: LookScene = { id: 'SH009', shotKey: 'SH009', startMs: 0, endMs: 3000, brief: '', cast: [['character the-physician'], ['pose the-physician/shrugging']] };
     expect(castDefectsOf(both, { id: 'SH009', ...scored, castDefects: [{ item: 'the-physician/shrugging in frame 2', defect: 'a melted hand' }] }).defects).toEqual([{ scene: 'SH009', kind: 'pose', key: 'the-physician/shrugging', defect: 'a melted hand' }]);
     expect(castDefectsOf(both, { id: 'SH009', ...scored, castDefects: [{ item: 'character the-physician', defect: 'a melted hand' }] }).defects).toEqual([{ scene: 'SH009', kind: 'character', key: 'the-physician', defect: 'a melted hand' }]);
+    // A pose that is not on screen is not taken for its character (whose redraw would cost every pose), nor a longer key for a shorter one.
+    const base: LookScene = { id: 'SH010', shotKey: 'SH010', startMs: 0, endMs: 3000, brief: '', cast: [['character the-physician'], ['character the-physician']] };
+    for (const item of ['pose the-physician/holding-paper', 'the-physician-s-apprentice', 'old-the-physician']) {
+      const found = castDefectsOf(base, { id: 'SH010', ...scored, castDefects: [{ item, defect: 'a melted hand' }] });
+      expect(found.defects, item).toEqual([]);
+      expect(found.notes, item).toHaveLength(1);
+    }
+    expect(castDefectsOf(base, { id: 'SH010', ...scored, castDefects: [{ item: 'the figure the-physician, at the desk', defect: 'a melted hand' }] }).defects).toHaveLength(1);
   });
 
   it('what cannot be mapped is not marked: it is a note with the item it most likely belongs to', () => {

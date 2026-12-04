@@ -256,10 +256,22 @@ export interface LookCastDefect {
 /** An issue that reads like a drawing defect of a figure rather than a staging fault (a count or a deformity of a body part). */
 const DEFECT_WORDS = /\b(?:two|double|doubled|extra|second|third|three|four|missing|melted|merged|fused|deformed|malformed|mangled|distorted|garbled|broken)\b[^.;]*\b(?:pupils?|eyes?|eyebrows?|arms?|legs?|hands?|fingers?|thumbs?|heads?|mouths?|noses?|faces?|outlines?)\b/i;
 
+/** Whether a text holds a cast key as a whole key (not as the start, the end or the middle of a longer one). */
+function holdsKey(text: string, key: string): boolean {
+  const KEY_CHAR = /[a-z0-9/-]/;
+  for (let at = text.indexOf(key); at >= 0; at = text.indexOf(key, at + 1)) {
+    const before = text[at - 1];
+    const after = text[at + key.length];
+    if (!(before && KEY_CHAR.test(before)) && !(after && KEY_CHAR.test(after))) return true;
+  }
+  return false;
+}
+
 /**
  * The drawing defects of cast pictures in one scene's answer, each mapped to a cast item that is on screen in that
- * scene: by the item's line exactly, else by its key, else by the one on-screen key the judge's words contain (the
- * longest, so a pose is not taken for its character). What cannot be mapped is not marked: it becomes a note that
+ * scene: by the item's line exactly, else by its key, else by the one on-screen key the judge's words contain as a
+ * whole key (the longest; "the-physician/shrugging" does not contain the key "the-physician", so a pose that is not
+ * on screen is never taken for its character). What cannot be mapped is not marked: it becomes a note that
  * names the item it most likely belongs to. An issue that reads like a drawing defect where the judge named no cast
  * item is noted the same way.
  */
@@ -273,7 +285,7 @@ export function castDefectsOf(s: LookScene, answer: LookJudgeAnswer | undefined)
   const notes: string[] = [];
   for (const d of answer?.castDefects ?? []) {
     const named = norm(d.item);
-    const contained = onScreen.filter((i) => named.includes(keyOf(i))).sort((a, b) => keyOf(b).length - keyOf(a).length);
+    const contained = onScreen.filter((i) => holdsKey(named, keyOf(i))).sort((a, b) => keyOf(b).length - keyOf(a).length);
     const hit = onScreen.find((i) => i === named) ?? onScreen.find((i) => keyOf(i) === named) ?? (contained.length && (contained.length === 1 || keyOf(contained[0]!).length > keyOf(contained[1]!).length) ? contained[0] : undefined);
     if (!hit) {
       notes.push(`${s.id}: the judge saw a drawing defect ("${d.defect}") in "${d.item}", which is no cast picture on screen in this scene${likely}: nothing was marked`);
