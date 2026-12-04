@@ -258,6 +258,29 @@ export type ChannelVoice = z.infer<typeof ChannelVoice>;
 
 // ── Visual style ─────────────────────────────────────────────────────────────
 
+/**
+ * The presenter as the story's narrator on screen (SW-024): a small cut-out
+ * in the bottom-left corner of the story scenes (the master faces right, into
+ * the picture, and is never mirrored), talking with the narration and
+ * reacting, stepping aside where a shot needs the whole frame. The renderer
+ * draws it as its own layer: presence stays 'presenter-only' (never painted
+ * or cast into a story scene). The four numbers are the owner's to change;
+ * every other rule of the narrator is a constant of contracts/narrator.ts.
+ */
+export const ChannelNarrator = z
+  .strictObject({
+    /** Share of a story render he should be on screen; the planner steers to it (NARRATOR_TIMING.coverageSlack). */
+    targetCoverage: z.number().min(0.3).max(0.95),
+    /** Below this the render's 'presenter' check fails. */
+    minCoverage: z.number().min(0).max(0.95),
+    /** Figure height, a fraction of the frame's height. */
+    height: z.number().min(0.3).max(0.5),
+    /** Longest run away (ms); optional step-asides give way to it. */
+    maxAwayMs: z.number().int().min(4000).max(60000),
+  })
+  .refine((n) => n.minCoverage <= n.targetCoverage, { message: 'minCoverage is above targetCoverage', path: ['minCoverage'] });
+export type ChannelNarrator = z.infer<typeof ChannelNarrator>;
+
 export const ChannelVisual = z.strictObject({
   /** The picture medium the prompts name. */
   medium: Text(80).default('cut-out cartoon'),
@@ -273,6 +296,12 @@ export const ChannelVisual = z.strictObject({
   shading: z.enum(['none', 'cel']).default('none'),
   /** Who is on stage: characters acting in every scene, only the presenter, or no recurring figure. */
   presence: z.enum(['every-scene', 'presenter-only', 'none']).default('every-scene'),
+  /**
+   * The presenter as the story's narrator on screen (needs presence 'presenter-only' and identity.presenter).
+   * Absent: the presenter is on screen only in its own segments (History & Economics, and every version stored
+   * before it).
+   */
+  narrator: ChannelNarrator.optional(),
   /** Characters always wear the costume of their period. */
   periodCostume: z.boolean().default(true),
   /** The visual style profile family (the storyboard library's) the channel's storyboards use (null: each project's own choice). */
@@ -439,10 +468,13 @@ export const ChannelProfile = z.strictObject(PROFILE_SHAPE).superRefine((p, ctx)
   const t = p.thumbnail;
   const needsPresenter: [boolean, (string | number)[], string][] = [
     [p.visual.presence === 'presenter-only', ['visual', 'presence'], 'a presenter-only stage'],
+    [p.visual.narrator !== undefined, ['visual', 'narrator'], 'the narrator on screen'],
     [t.mascot !== 'none', ['thumbnail', 'mascot'], `a thumbnail mascot ("${t.mascot}")`],
     [t.layouts.includes('mascot-reaction'), ['thumbnail', 'layouts'], 'the mascot-reaction layout'],
   ];
   for (const [needed, path, what] of needsPresenter) if (needed && !p.identity.presenter) ctx.addIssue({ code: 'custom', message: `${what} needs identity.presenter`, path });
+  // The narrator is the presenter drawn over the story scenes, never cast into them: only a presenter-only stage has one.
+  if (p.visual.narrator && p.visual.presence !== 'presenter-only') ctx.addIssue({ code: 'custom', message: `the narrator on screen needs visual.presence "presenter-only" (not "${p.visual.presence}")`, path: ['visual', 'narrator'] });
   if (t.layouts.includes('mascot-reaction') && t.mascot === 'none') ctx.addIssue({ code: 'custom', message: 'the mascot-reaction layout needs thumbnail.mascot other than "none"', path: ['thumbnail', 'mascot'] });
 
   const colors = p.brand.colors;
