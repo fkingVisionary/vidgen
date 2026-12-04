@@ -5,7 +5,7 @@ import type { Job } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, createStageContext, isRetryable, silentLogger } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, type ObjectGenerationRequest, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { useTestDatabase } from '../../../../test/helpers.ts';
+import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { criterionKeysIn } from '../testing.ts';
 import { EPISODE_PITCH_TASK, EpisodePitchResult, PitchRaceError, THEME_REPEAT_HOLD, WEAK_PITCH_HOLD, createEpisodePitchStage } from './pitch.ts';
 import { EPISODE_EVENTS, EpisodeService } from './service.ts';
@@ -146,7 +146,7 @@ describe('EPISODE_PITCH', () => {
     expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).message).toBe('Pitched "Experiments that went horribly wrong": 7 candidate stories, 1 the web could not find');
   });
 
-  it('a rejected story comes back only on a source a search finds: a made-up source or a date alone does not, and a struck story never does', async () => {
+  it('a rejected story comes back only on a source a search shows as found and published after the decision: a made-up source or a date alone does not, and a struck story never does', async () => {
     const s = setup();
     const ch = await channel();
     const decided = new Date(Date.now() - 30 * 86_400_000);
@@ -161,31 +161,38 @@ describe('EPISODE_PITCH', () => {
     const ep = await s.episodes.pitch('say-what', 'owner');
     const pitch = experimentsPitch();
     const cite = (i: number, newEvidence: string) => (pitch.candidates[i]!.newEvidence = newEvidence);
-    cite(0, 'Newly published: https://www.jstor.org/stable/1'); // the probe's own results show it
-    cite(1, 'A new history, "The Boston Molasses Disaster Revisited"'); // one more search finds it
+    cite(0, 'Newly published: https://www.jstor.org/stable/nyos-gas-survey'); // the probe's own results show it, published since the decision
+    cite(1, 'A new history, "The Boston Molasses Disaster Revisited"'); // one more search finds it, published since the decision
     cite(2, 'See https://mouse-utopia-archive.org/files/universe-25'); // made up: no search finds it
-    cite(3, `Records released on ${since}: https://www.jstor.org/stable/2`); // struck at Gate 1: nothing brings it back, a source the probe would find included
+    cite(3, `Records released on ${since}: https://www.jstor.org/stable/demon-core-records`); // struck at Gate 1: nothing brings it back, a real source published since included
     cite(4, `Records were released on ${since}, and more in ${new Date().getUTCFullYear()}.`); // a date since the decision, and no source: nothing new
     s.ai.queue(pitch);
-    const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' };
-    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses Disaster Revisited"') ? [revisited] : []);
+    // What the web has, each published since the decisions: the survey and the records among what a search for the
+    // story shows, the history once it is searched for by its title.
+    const survey = { title: 'Lake Nyos: the gas survey', url: 'https://www.jstor.org/stable/nyos-gas-survey', snippet: 'test page', publishedDate: since };
+    const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page', publishedDate: since };
+    const records = { title: 'The demon core records', url: 'https://www.jstor.org/stable/demon-core-records', snippet: 'test page', publishedDate: since };
+    s.search.pages = (q) => (q.query === '"Lake Nyos disaster, 1986"' ? [survey] : q.query.startsWith('"The Boston Molasses Disaster Revisited"') ? [revisited] : q.query.includes('Demon core') || q.query.includes('demon-core-records') ? [records] : []);
     const { job, result } = await runPitch(s, ep);
-    expect(job.status).toBe('SUCCEEDED');
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
 
+    // Each admission records the source cited and the search result that showed it published after the decision.
     expect(result!.admittedOver).toEqual([
-      { key: 'K1', storyKey: 'lake-nyos-disaster-1986', over: 'NEW_EVIDENCE', priorDecisionId: nyos.id, source: 'https://www.jstor.org/stable/1' },
-      { key: 'K2', storyKey: 'great-molasses-flood-1919', over: 'NEW_EVIDENCE', priorDecisionId: molasses.id, source: 'The Boston Molasses Disaster Revisited' },
+      { key: 'K1', storyKey: 'lake-nyos-disaster-1986', over: 'NEW_EVIDENCE', priorDecisionId: nyos.id, source: survey.url, found: { url: survey.url, publishedDate: since } },
+      { key: 'K2', storyKey: 'great-molasses-flood-1919', over: 'NEW_EVIDENCE', priorDecisionId: molasses.id, source: 'The Boston Molasses Disaster Revisited', found: { url: revisited.url, publishedDate: since } },
     ]);
     expect(result!.guardDrops.map((d) => [d.key, d.rule, d.priorDecisionId, d.reason])).toEqual([
       ['K3', 'NO_NEW_EVIDENCE', mice.id, `resurfaced: the new evidence it names could not be found (ledger ${mice.id})`],
       ['K4', 'STRUCK', core.id, `resurfaced: the owner struck it at Gate 1, and only the owner lifts a strike (ledger ${core.id})`],
       ['K5', 'NO_NEW_EVIDENCE', crater.id, `resurfaced without new evidence (ledger ${crater.id})`],
     ]);
-    // K1 two searches, K2 three (one for its source), K3 two (its source not found: no coverage search), K4 and K5 none.
+    // K1 two searches, K2 three (one for its source), K3 two (its source not found: no coverage search), K4 and K5 none:
+    // nothing is searched for a struck story, so no source it names can lift the strike.
     const probes = Object.fromEntries(result!.candidates.map((c) => [c.key, [c.status, c.dropped, c.probe.searches]]));
     expect(probes).toEqual({ K1: ['PITCHED', null, 2], K2: ['PITCHED', null, 3], K3: ['DROPPED', 'GUARD', 2], K4: ['DROPPED', 'GUARD', 0], K5: ['DROPPED', 'GUARD', 0], K6: ['PITCHED', null, 2], K7: ['PITCHED', null, 2], K8: ['PITCHED', null, 2] });
     expect(result).toMatchObject({ searches: 13, hold: null, topUp: null });
     expect(s.search.count).toBe(13);
+    expect(s.search.queries.some((q) => /demon core/i.test(q.query))).toBe(false);
     const evidence = s.search.queries.filter((q) => q.query === '"The Boston Molasses Disaster Revisited" Great Molasses Flood, 1919' || q.query === 'https://mouse-utopia-archive.org/files/universe-25');
     expect(evidence.map((q) => [q.depth, q.excludeDomains?.includes('youtube.com')])).toEqual([
       ['basic', true],
@@ -193,12 +200,109 @@ describe('EPISODE_PITCH', () => {
     ]);
     const calls = await db.providerCall.findMany({ where: { jobId: job.id, kind: 'RESEARCH' }, select: { request: true } });
     expect(calls.map((c) => c.request as { purpose: string; candidateKey: string }).filter((r) => r.purpose === 'episode-probe:evidence').map((r) => r.candidateKey).sort()).toEqual(['K2', 'K3']);
+    // The admitted stories keep what they cited.
+    expect(await db.episodeCandidate.findFirstOrThrow({ where: { episodeId: ep.id, candidateKey: 'K1' } })).toMatchObject({ status: 'PITCHED', newEvidence: 'Newly published: https://www.jstor.org/stable/nyos-gas-survey' });
     // The writer was told how a rejected story comes back, and that a struck one does not.
-    expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found drops the story):\n- ');
+    expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found, or is not new, drops the story):\n- ');
     expect(s.ai.requests[0]!.prompt).toContain('- demon-core-criticality-accidents-1945 — demon-core-criticality-accidents-1945: the evidence is thin (test)');
     expect(s.ai.requests[0]!.prompt).not.toContain('struck needs a source');
     expect(s.ai.requests[0]!.system).toContain('Never invent a source or a title; a date alone, or a planned or future event, is not evidence.');
+    expect(s.ai.requests[0]!.system).toContain('the story is dropped unless a search finds the source and shows it published after the decision; a source the channel already has on the story is not new.');
     expect(`${s.ai.requests[0]!.system}\n${s.ai.requests[0]!.prompt}`).not.toMatch(/event (?:that has happened|dated) since the decision/);
+  });
+
+  it("the story's best-known pages never bring it back, and a cited source does only when a search dates it after the decision (the reviewer's cases)", async () => {
+    const s = setup();
+    const ch = await channel();
+    const decided = new Date(Date.now() - 30 * 86_400_000);
+    const day = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+    const research = async (title: string, sources: { title: string; url: string }[]) => {
+      const project = await s.projects.createProject({ ...tulipInput, title }, 'test');
+      const rows = [];
+      for (const src of sources) rows.push(await db.source.create({ data: { projectId: project.id, sourceType: 'REPUTABLE_SECONDARY', title: src.title, url: src.url, normalizedUrl: src.url, citation: `${src.title} (test).` } }));
+      return { project, sources: rows };
+    };
+    const reject = (n: number, storyKey: string, o: { projectId?: string; sourceIds?: string[] } = {}) =>
+      db.commissioningDecision.create({
+        data: { decisionKey: `commission:test-${n}`, channelId: ch.channelId, projectId: o.projectId ?? null, storyKey, stage: 'RESEARCH', outcome: 'REJECTED', reason: `${storyKey}: the evidence is thin (test)`, resolvable: true, retired: false, guideVersion: 1, decidedBy: 'judge', evidence: { claimKeys: [], sourceIds: o.sourceIds ?? [] }, createdAt: decided },
+      });
+    // Eight stories the Judge rejected at COMMISSION thirty days ago, as more research could resolve. The Demon Core's
+    // rejection rests on two stored sources; the Philadelphia Experiment was researched in a project that holds one.
+    const coreResearch = await research('Demon core, research', [
+      { title: 'The Demon Core and the Strange Death of Louis Slotin', url: 'https://www.newyorker.com/tech/demon-core' },
+      { title: 'Los Alamos criticality accident report', url: 'https://www.osti.gov/biblio/demon-core-report' },
+    ]);
+    const shipResearch = await research('Philadelphia Experiment, research', [{ title: 'The Ship Logbook of 1943', url: 'https://www.navy-records.org/logbook' }]);
+    const nyos = await reject(1, 'lake-nyos-disaster-1986');
+    const molasses = await reject(2, 'great-molasses-flood-1919');
+    const mice = await reject(3, 'universe-25-experiment-1968');
+    const core = await reject(4, 'demon-core-criticality-accidents-1945', { sourceIds: coreResearch.sources.map((x) => x.id) });
+    const crater = await reject(5, 'darvaza-gas-crater-1971');
+    const whale = await reject(6, 'florence-exploding-whale-1970');
+    const plague = await reject(7, 'dancing-plague-1518');
+    const ship = await reject(8, 'philadelphia-experiment-1943', { projectId: shipResearch.project.id });
+
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    const pitch = experimentsPitch();
+    const cite = (i: number, newEvidence: string) => (pitch.candidates[i]!.newEvidence = newEvidence);
+    // The four ways a story's best-known pages were passed off as new: a search for the story always returns them.
+    cite(0, 'See https://en.wikipedia.org/wiki/Lake_Nyos_disaster'); // the story's encyclopedia page
+    cite(1, 'The "Great Molasses Flood" is documented.'); // the story's own name in quotes
+    cite(2, 'Smithsonian\'s "The Doomed Mouse Utopia That Inspired the Rats of NIMH"'); // a real, old article title
+    cite(3, 'See https://en.wikipedia.org/wiki/Demon_core'); // an encyclopedia page that is not among the stored sources
+    // One kind of source, three ways a search shows it: published after the decision, with no date, published before it.
+    cite(4, 'A new survey: https://www.jstor.org/stable/darvaza-survey');
+    cite(5, 'A new report: https://www.jstor.org/stable/whale-report');
+    cite(6, 'A new study: https://www.jstor.org/stable/plague-study');
+    // A source of the rejected story's own research.
+    cite(7, 'See http://navy-records.org/logbook/?utm_source=pitch');
+    // One survivor of eight: the pitch's one top-up is asked for.
+    s.ai.queue(pitch, varied(7));
+    const page = (title: string, url: string, publishedDate?: string) => ({ title, url, snippet: 'test page', ...(publishedDate ? { publishedDate } : {}) });
+    const web: Record<string, ReturnType<typeof page>[]> = {
+      // What a search for each story shows first, as a search gives it: undated, or as old as it is.
+      '"Lake Nyos disaster, 1986"': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster'), page('Lake Nyos disaster | Britannica', 'https://www.britannica.com/event/Lake-Nyos-disaster')],
+      '"Great Molasses Flood, 1919"': [page('Great Molasses Flood - Wikipedia', 'https://en.wikipedia.org/wiki/Great_Molasses_Flood')],
+      '"Universe 25 experiment, 1968"': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
+      '"Demon core criticality accidents, 1945"': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core')],
+      // And what the one search for the cited source shows.
+      'https://en.wikipedia.org/wiki/Lake_Nyos_disaster': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster')],
+      '"Great Molasses Flood" Great Molasses Flood, 1919': [page('Great Molasses Flood - Wikipedia', 'https://en.wikipedia.org/wiki/Great_Molasses_Flood')],
+      '"The Doomed Mouse Utopia That Inspired the Rats of NIMH" Universe 25 experiment, 1968': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
+      'https://en.wikipedia.org/wiki/Demon_core': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core')],
+      'https://www.jstor.org/stable/darvaza-survey': [page('Darvaza: the crater survey', 'https://www.jstor.org/stable/darvaza-survey', day(5))],
+      'https://www.jstor.org/stable/whale-report': [page('The whale report', 'https://www.jstor.org/stable/whale-report')],
+      'https://www.jstor.org/stable/plague-study': [page('The dancing plague, a study', 'https://www.jstor.org/stable/plague-study', day(45))],
+    };
+    s.search.pages = (q) => web[q.query] ?? [];
+    const { job, result } = await runPitch(s, ep);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+
+    const on = day(30);
+    const undated = (id: string) => `resurfaced: the source it names is not shown to be new: the search gives no date it was published, and only a source published after the decision of ${on} brings the story back (ledger ${id})`;
+    const old = (published: string, id: string) => `resurfaced: the source it names is not new: it was published on ${published}, not after the decision of ${on} (ledger ${id})`;
+    expect(result!.guardDrops.map((d) => [d.key, d.rule, d.reason])).toEqual([
+      ['K1', 'NO_NEW_EVIDENCE', undated(nyos.id)],
+      ['K2', 'NO_NEW_EVIDENCE', undated(molasses.id)],
+      ['K3', 'NO_NEW_EVIDENCE', old('2015-02-26', mice.id)],
+      ['K4', 'NO_NEW_EVIDENCE', undated(core.id)],
+      ['K6', 'NO_NEW_EVIDENCE', undated(whale.id)],
+      ['K7', 'NO_NEW_EVIDENCE', old(day(45), plague.id)],
+      ['K8', 'NO_NEW_EVIDENCE', `resurfaced without new evidence (ledger ${ship.id})`],
+    ]);
+    // The one story admitted: its source was found, and the search dates it after the decision. Both are recorded.
+    const survey = 'https://www.jstor.org/stable/darvaza-survey';
+    expect(result!.admittedOver).toEqual([{ key: 'K5', storyKey: 'darvaza-gas-crater-1971', over: 'NEW_EVIDENCE', priorDecisionId: crater.id, source: survey, found: { url: survey, publishedDate: day(5) } }]);
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).result).toMatchObject({ admittedOver: [{ key: 'K5', source: survey, found: { url: survey, publishedDate: day(5) } }] });
+    // Each cited source was searched for once (the story's own search did not show it as new), and a story dropped so
+    // is not searched for its coverage; a source of the story's own research is not searched for at all.
+    const probes = Object.fromEntries(result!.candidates.slice(0, 8).map((c) => [c.key, [c.status, c.dropped, c.probe.searches]]));
+    expect(probes).toEqual({ K1: ['DROPPED', 'GUARD', 2], K2: ['DROPPED', 'GUARD', 2], K3: ['DROPPED', 'GUARD', 2], K4: ['DROPPED', 'GUARD', 2], K5: ['PITCHED', null, 3], K6: ['DROPPED', 'GUARD', 2], K7: ['DROPPED', 'GUARD', 2], K8: ['DROPPED', 'GUARD', 0] });
+    expect(s.search.queries.some((q) => q.query.includes('Philadelphia') || q.query.includes('navy-records'))).toBe(false);
+    expect(await db.episodeCandidate.findMany({ where: { episodeId: ep.id, candidateKey: { in: ['K1', 'K5'] } }, orderBy: { candidateKey: 'asc' }, select: { candidateKey: true, status: true, newEvidence: true } })).toEqual([
+      { candidateKey: 'K1', status: 'DROPPED', newEvidence: 'See https://en.wikipedia.org/wiki/Lake_Nyos_disaster' },
+      { candidateKey: 'K5', status: 'PITCHED', newEvidence: 'A new survey: https://www.jstor.org/stable/darvaza-survey' },
+    ]);
   });
 
   it('a retry after the search for a cited source failed searches for nothing else twice', async () => {
@@ -216,7 +320,7 @@ describe('EPISODE_PITCH', () => {
         throw new ProviderError('fake-search', 'timeout (test)', true);
       }
     };
-    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses') ? [{ title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' }] : []);
+    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses') ? [{ title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page', publishedDate: new Date().toISOString() }] : []);
     const { job, result } = await runPitch(s, ep);
     expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
     // Two searches a story, and one more for K2's source.

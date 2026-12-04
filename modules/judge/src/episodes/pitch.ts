@@ -22,7 +22,7 @@ import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@do
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, repeats } from '../ideas.ts';
-import { GUARD_RULES, confirmNewEvidence, foundCitation, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
+import { GUARD_RULES, citationIn, confirmNewEvidence, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
 import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.ts';
 
 /**
@@ -31,10 +31,12 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.
  * Code keys each story (storyKeyOf), drops the stories the channel must not see again (the resurfacing guard, §3.4)
  * and a theme it has open or denied lately (one more call asks for another), runs the discovery probe (two basic
  * searches per story: one finds it at all, one counts its existing video coverage) and drops a story the web cannot
- * find. A story brought back over a rejection by a source it cites is admitted only once a search finds that source
- * (the probe's own results, or one more search for it). Code then weighs the scores with the channel's weights, ranks
- * the stories and checks the variety of the first ones: when it falls short, one more call asks for what is missing,
- * and after that the pitch is what it is (a weak pitch is held for the owner to see at Gate 1). The pitch never loops.
+ * find. A story brought back over a rejection by a source it cites is admitted only once a search shows that source
+ * as found and new: published after the decision, and none of the sources the channel has on the story (the probe's
+ * own results, or one more search for it). A story the owner struck is never brought back. Code then weighs the
+ * scores with the channel's weights, ranks the stories and checks the variety of the first ones: when it falls short,
+ * one more call asks for what is missing, and after that the pitch is what it is (a weak pitch is held for the owner
+ * to see at Gate 1). The pitch never loops.
  *
  * A TOP_UP (the Director's repitch, §3.7) asks for more stories for the theme as it stands and adds them after the
  * episode's own, without the variety check. Every paid step is saved on the job (jobs.checkpoint): a retry pays for
@@ -44,12 +46,12 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.
  * retryably and, retried, keys its stories after those from what it saved.
  *
  * The guard's drops are in the job's result. The Director writes an audit row (`guard:<episodeId>:<key>`) for those
- * whose rule is in GUARD_LEDGER_RULES (retired, rejected, no new evidence), never for a story made or open in another
- * episode; the guard never reads those rows back.
+ * whose rule is in GUARD_LEDGER_RULES (retired, rejected, struck, no new evidence), never for a story made or open in
+ * another episode; the guard never reads those rows back.
  */
 
 export const EPISODE_PITCH_TASK = 'episode.pitch';
-export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.1-2026-12-04';
+export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.2-2026-12-04';
 const PITCH_MAX_TOKENS = 16_000;
 /** Results asked of each probe search (a basic search costs one credit whatever it returns, up to 20). */
 export const PROBE_RESULTS = 10;
@@ -145,10 +147,20 @@ export const EpisodePitchResult = z.object({
   candidates: z.array(PitchResultCandidate),
   guardDrops: z.array(PitchGuardDrop),
   /**
-   * Stories admitted over a prior decision: rejected as resolvable and now with new evidence (`source`: the cited source
-   * a search found), or made and now with a new angle (`source` null).
+   * Stories admitted over a prior decision: rejected as resolvable and now with new evidence (`source`: the cited source,
+   * its URL or title; `found`: the search result that showed it published after the decision), or made and now with a
+   * new angle (both null).
    */
-  admittedOver: z.array(z.object({ key: z.string(), storyKey: z.string(), over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']), priorDecisionId: z.string().nullable(), source: z.string().nullable() })),
+  admittedOver: z.array(
+    z.object({
+      key: z.string(),
+      storyKey: z.string(),
+      over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']),
+      priorDecisionId: z.string().nullable(),
+      source: z.string().nullable(),
+      found: z.object({ url: z.string(), publishedDate: z.string() }).nullable().default(null),
+    }),
+  ),
   /** Stories the writer pitched twice (or that repeat one of the episode's own): not kept. */
   duplicates: z.array(z.string()),
   /** Model calls the pitch used (1, or 2 with its top-up), and probe searches; a pitch skipped at its write: those it had made. */
@@ -184,7 +196,7 @@ WHAT MAKES A GOOD STORY
 - A turn a viewer feels in the first seconds, a development, and a payoff the record supports.
 - It fits the theme and one of the channel's subjects (subject).
 - Variety: the stories together cover at least three eras (a decade or a century: "1950s", "17th century", "present"), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
-- Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story). Never invent a source or a title; a date alone, or a planned or future event, is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
+- Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source published since the decision, by its URL or its exact title in quotes. It is searched for, and the story is dropped unless a search finds the source and shows it published after the decision; a source the channel already has on the story is not new. Never invent a source or a title; a date alone, or a planned or future event, is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare): your estimate of how the story will fare once researched
 ${commissioning.criteria.map(criterionLine).join('\n')}
@@ -232,7 +244,7 @@ export function pitchPrompt(a: PitchPromptInput): string {
     '',
     list("THE CHANNEL'S THEMES (newest first; never repeat one; learn from the owner's reasons):", a.themes.map((t) => `"${t.theme}" — ${t.outcome}`)),
     list('STORIES NEVER TO PITCH (retired, rejected for good, or struck by the owner):', a.doNotPitch.map((s) => `${s.story} — ${s.why}`), '- none'),
-    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, said in newEvidence; a source that cannot be found drops the story):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
+    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source published since the decision, by its URL or exact title in quotes, said in newEvidence; a source that cannot be found, or is not new, drops the story):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
     list('STORIES THE CHANNEL HAS MADE (never again, unless with a genuinely new angle said in newEvidence):', a.made),
     a.openElsewhere.length ? list("STORIES IN THE CHANNEL'S OTHER OPEN EPISODES (do not pitch):", a.openElsewhere) : null,
     '',
@@ -374,7 +386,7 @@ export function probeCounts(found: readonly { url: string }[], coverage: readonl
 
 const NOT_PROBED: PitchProbe = { searches: 0, results: 0, preferredHits: 0, coverageHits: 0 };
 
-/** The one search for a cited source the probe's results did not show: its title in quotes with the story's name, else its URL. */
+/** The one search for a cited source the probe's results did not show as new: its title in quotes with the story's name, else its URL. */
 export function evidenceQuery(check: Pick<EvidenceCheck, 'urls' | 'titles'>, subjectKey: string): string {
   const title = check.titles[0];
   return title ? `"${title.replace(/"/g, '')}" ${subjectKey.replace(/"/g, '')}` : check.urls[0]!;
@@ -382,7 +394,7 @@ export function evidenceQuery(check: Pick<EvidenceCheck, 'urls' | 'titles'>, sub
 
 // ── The checkpoint ───────────────────────────────────────────────────────────
 
-const CHECKPOINT_VERSION = 2;
+const CHECKPOINT_VERSION = 3;
 
 /** A model call's output as saved: which schema it answered (the first pitch, a new theme, or more stories). */
 interface SavedOutput {
@@ -390,8 +402,8 @@ interface SavedOutput {
   object: unknown;
 }
 
-/** A search result as saved: what the counts and the evidence check read. */
-const Hit = z.object({ url: z.string(), title: z.string() });
+/** A search result as saved: what the counts and the evidence check read (its date of publication, when the search gives one). */
+const Hit = z.object({ url: z.string(), title: z.string(), publishedDate: z.string().optional() });
 type Hit = z.infer<typeof Hit>;
 /** One story's searches as saved, each once made: it finds the story, then a cited source (if needed), then its coverage. */
 const SavedSearches = z.object({ find: z.array(Hit).optional(), evidence: z.array(Hit).optional(), coverage: z.array(Hit).optional() });
@@ -612,8 +624,9 @@ class PitchRun {
   /**
    * The discovery probe of one story (§3.1 step 4), with the search for the new evidence it cites (§3.4): it finds the
    * story at all (a story the web cannot find is not searched further); a source it cites that those results do not
-   * show is searched for once (not found: the guard drops it); then its existing coverage is counted. Each search is
-   * saved once made, so a retry never pays for one again.
+   * show as new (found, published after the decision, none of the known sources) is searched for once, and one no
+   * result shows as new drops the story; then its existing coverage is counted. Each search is saved once made, so a
+   * retry never pays for one again.
    */
   private async probe(a: Assessed, preferred: readonly string[], episodeId: string): Promise<{ probe: PitchProbe; verdict: GuardVerdict | null }> {
     const { ctx } = this;
@@ -630,7 +643,7 @@ class PitchRun {
         request: { query, purpose: `episode-probe:${step}`, episodeId, candidateKey: a.key },
         summarize: (x) => ({ results: x.results.length }),
       });
-      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '' }));
+      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
       saved[step] = hits;
       this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: { ...saved } } };
       await this.save();
@@ -641,7 +654,7 @@ class PitchRun {
     let verdict = a.verdict;
     let evidence: Hit[] | null = null;
     if (find.length && verdict && verdict.verify.length) {
-      const missing = verdict.verify.find((check) => foundCitation(check, find) === null);
+      const missing = verdict.verify.find((check) => citationIn(check, find).status !== 'NEW');
       if (missing) evidence = await search('evidence', evidenceQuery(missing, a.c.subjectKey), EXCLUDED_DOMAINS);
       verdict = confirmNewEvidence(verdict, [...find, ...(evidence ?? [])]);
     }

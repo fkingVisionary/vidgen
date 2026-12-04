@@ -194,6 +194,7 @@ describe('the prompts', () => {
       reason: o.reason ?? 'The evidence is insufficient',
       createdAt: at(o.at ?? '2026-11-01T00:00:00Z'),
       evidence: { sourceIds: [], sources: [] },
+      dossierSources: [],
     });
     const snapshot: GuardSnapshot = {
       stories: [
