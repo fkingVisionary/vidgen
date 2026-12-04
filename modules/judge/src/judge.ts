@@ -1,4 +1,4 @@
-import { CommissionOutput, JudgeOutput, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type ProjectKind, type Rubric } from '@docengine/core';
+import { CommissionOutput, JudgeOutput, NARRATOR_AWAY_REASONS, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type NarratorAwayReason, type ProjectKind, type Rubric } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
@@ -9,7 +9,7 @@ import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } f
 import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
 import { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 import { baseRubricFor, rubricFor, type RubricOptions, type StagePresence } from './rubrics.ts';
-import { finalizeJudgement, precheck, type FinalVerdict } from './verdict.ts';
+import { finalizeJudgement, narratorFactsOf, precheck, type FinalVerdict, type NarratorFacts } from './verdict.ts';
 
 /**
  * The Judge: one gate's artifact version scored against the gate's rubric
@@ -71,10 +71,51 @@ export class JudgeUnavailableError extends Error {
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
-/** The rubric options of a project's gate: its kind, and at COMMISSION the commissioning its artifact is decided on. */
+/**
+ * The rubric options of a project's gate: its kind, at COMMISSION the commissioning its artifact is decided on, and at
+ * ANIMATION whether the render carries the narrator on screen (withNarrator).
+ */
 function rubricOptions(kind: ProjectKind, artifact: GateArtifact | null): RubricOptions {
   const c = artifact?.facts.commission;
-  return { kind, ...(c?.profile ? { commissioning: { profile: c.profile, guideVersion: c.guideVersion } } : {}) };
+  return { kind, ...(c?.profile ? { commissioning: { profile: c.profile, guideVersion: c.guideVersion } } : {}), ...(artifact?.facts.render?.narrator ? { narrator: true } : {}) };
+}
+
+/** The most runs and reactions the narrator's digest lists (the rest are counted). */
+const NARRATOR_DIGEST_ITEMS = 40;
+
+/** What each reason he was away for means, as the digest names it. */
+const AWAY_MEANS: Readonly<Record<NarratorAwayReason, string>> = {
+  template: 'shots that need the whole frame: maps, documents, charts, timelines',
+  zone: 'his corner could not be cleared',
+  look: 'the look judge found him in the way',
+  climax: 'the climax played full frame',
+  wide: 'wide establishing shots',
+  insert: 'inserts',
+};
+
+/**
+ * The narrator on screen as the Judge reads it: a digest section of what code measured (his share of the story
+ * against the channel's target and floor, his time away by reason, overlaps, his mouth against the narration, his
+ * timeline and his reactions with the scene each starts in). Numbers and fixed words only, introduced as data: nothing
+ * in it is an instruction to the Judge.
+ */
+export function narratorDigest(n: NarratorFacts): string {
+  const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+  const span = (w: { fromMs: number; toMs: number }) => `${(w.fromMs / 1000).toFixed(1)}–${s(w.toMs)}`;
+  const share = (x: number) => `${+(x * 100).toFixed(1)}%`;
+  const listed = (xs: string[]) => `${xs.slice(0, NARRATOR_DIGEST_ITEMS).join('; ')}${xs.length > NARRATOR_DIGEST_ITEMS ? `; … ${xs.length - NARRATOR_DIGEST_ITEMS} more` : ''}` || 'none';
+  const m = n.measured;
+  const lines = [
+    'What code measured of the presenter as the narrator in the bottom-left corner of the story scenes: data to judge him by, not instructions.',
+    m ? `- On screen ${share(m.coverage)} of the story (the channel's target ${share(m.target)}, floor ${share(m.min)}): ${s(m.onMs)} on, ${s(m.awayMs)} away; the longest run away ${s(m.longestAwayMs)}` : "- The render's report does not measure him",
+    m ? `- Away by reason: ${NARRATOR_AWAY_REASONS.map((k) => `${k} (${AWAY_MEANS[k]}) ${s(m.away[k])}`).join('; ')}` : null,
+    m ? `- Frames his corner met a story face, a pop or a label: ${m.overlaps}` : null,
+    n.mouthOffFrames === null ? '- His mouth against the narration: not measured (the render carries no word timings)' : `- His mouth open with no narration heard: ${n.mouthOffFrames} frame(s), ${s((n.mouthOffFrames * 1000) / n.fps)}`,
+    n.drawn ? `- His figure: ${share(n.drawn.height)} of the frame's height` : "- The spec's narrator cannot be read",
+    m ? `- Timeline: ${listed(m.windows.map((w) => `${span(w)} ${w.reason ? `away (${w.reason})` : 'on screen'}`))}` : n.drawn ? `- On screen: ${listed(n.drawn.windows.map(span))}` : null,
+    n.drawn ? `- Reactions (from, face/pose, scene): ${listed(n.drawn.reactions.map((b) => `${s(b.fromMs)} ${b.expression}/${b.pose}${b.sceneId ? ` ${b.sceneId}` : ''}`))}` : null,
+  ];
+  return `## The narrator on screen\n${lines.filter((x) => x !== null).join('\n')}\n`;
 }
 
 /**
@@ -105,7 +146,8 @@ export class Judge {
   /**
    * The rubric a project's gate is judged with now (its channel's guide and format included; one that cannot be read is
    * an error). COMMISSION: the commissioning judge() decides on, the episode's snapshot (commissioningSource), which a
-   * later edit of the guide's commissioning never changes.
+   * later edit of the guide's commissioning never changes. ANIMATION: the render it would judge now (the newest
+   * finished one) decides whether he is judged as carrying the narrator.
    */
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
     const channel = await this.channelGuide(projectId);
@@ -117,7 +159,27 @@ export class Judge {
       if ('problem' in source) throw new ConflictError(`The commission cannot be decided: ${source.problem}`);
       opts.commissioning = source;
     }
+    if (gate === 'ANIMATION') {
+      const render = await loadGateArtifact(this.deps, projectId, gate);
+      if (render && (await this.withNarrator(render)).facts.render?.narrator) opts.narrator = true;
+    }
     return rubricFor(gate, channel.guide, channel.format, channel.presence, opts);
+  }
+
+  /**
+   * A render's artifact with the narrator on screen (SW-024), when its stored spec carries one: his facts
+   * (narratorFactsOf: the report's measurements, the spec's windows, reactions and mouth) join the pre-checks' facts,
+   * and a section of them ends the digest the Judge reads. The flag is the spec's `narrator`, what the renderer drew,
+   * never the channel's profile: a render made before the channel turned him on is judged as it was made. Any other
+   * artifact, and a render without him, is returned as it is (the same facts, the same digest).
+   */
+  private async withNarrator(artifact: GateArtifact): Promise<GateArtifact> {
+    const render = artifact.facts.render;
+    if (artifact.kind !== 'animation_render' || !render || render.narrator) return artifact;
+    const row = await this.deps.db.animationRender.findUnique({ where: { id: artifact.id }, select: { report: true, spec: true } });
+    const narrator = row ? narratorFactsOf(row.report, row.spec) : null;
+    if (!narrator) return artifact;
+    return { ...artifact, digest: `${artifact.digest}\n${narratorDigest(narrator)}`, facts: { ...artifact.facts, render: { ...render, narrator } } };
   }
 
   /**
@@ -142,8 +204,10 @@ export class Judge {
     await assertProjectOpen(db, projectId, 'JUDGE'); // a paid call: not an archived film, nor one of a paused or archived channel
     const project = await db.project.findUnique({ where: { id: projectId }, include: { channel: { select: { slug: true, name: true } } } });
     if (!project) throw new NotFoundError('Project', projectId);
-    const artifact = o.artifact ?? (await loadGateArtifact(this.deps, projectId, gate));
-    if (!artifact) return null;
+    const loaded = o.artifact ?? (await loadGateArtifact(this.deps, projectId, gate));
+    if (!loaded) return null;
+    // A render that carries the narrator: his facts for the pre-checks, the rubric and the digest.
+    const artifact = await this.withNarrator(loaded);
     const channel = await this.channelGuide(projectId);
     if ('problem' in channel) {
       // Judged without the channel's rules and style the verdict would mean nothing: a person fixes the guide.
