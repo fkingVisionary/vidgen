@@ -36,7 +36,7 @@ import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDra
 import { EPISODE_PROMPT_VERSION, FRAME_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import { withFictionPolicy } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
-import { WORDING, inventedInteriority } from './rules.ts';
+import { WORDING, inventedInteriorities } from './rules.ts';
 import { FactCheckOutput } from './schemas.ts';
 import { loadById, saveVersion, toDraft } from './store.ts';
 
@@ -144,6 +144,11 @@ export interface FrameFinding {
   /** The block it concerns ("3.2"), if one. */
   ref: string | null;
   detail: string;
+  /**
+   * How many things it reports, when more than one (figures, names or claims): a fact-check change that adds one to a
+   * block already flagged for the kind adds a problem. Absent: one.
+   */
+  count?: number;
 }
 
 /** The evidence the sourcing and class checks read (an EvidenceBase union satisfies it). */
@@ -182,7 +187,15 @@ const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
 const AWAITS_FACT_CHECK = 'approval waits until a fact check of this version answers (run a fact check, or make a new version)';
 const refOf = (s: FrameCheckSection, b: FrameCheckBlock, i: number) => b.key ?? `${s.seq}.${i + 1}`;
 const pct = (n: number) => `${Math.round(n * 100)}%`;
-const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string): FrameFinding => ({ kind, severity, section: s?.seq ?? null, part: s?.key ?? null, ref, detail });
+const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string, count = 1): FrameFinding => ({
+  kind,
+  severity,
+  section: s?.seq ?? null,
+  part: s?.key ?? null,
+  ref,
+  detail,
+  ...(count > 1 ? { count } : {}),
+});
 
 /** Spoken words of a part (a figure counts as it is read aloud). */
 export const sectionWordCount = (s: FrameCheckSection) => s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
@@ -224,7 +237,7 @@ export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>,
     if (!spoiled.length) return [];
     const stories = [...new Set(spoiled.map(storyOfKey))];
     const of = stories.length > 1 ? `the payoffs of ${stories.join(' and ')}` : `${stories[0]}'s payoff`;
-    return [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, ${of} (told in the last 20% of its narration), before the story plays: tease without giving it away`)];
+    return [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, ${of} (told in the last 20% of its narration), before the story plays: tease without giving it away`, spoiled.length)];
   });
 }
 
@@ -235,7 +248,7 @@ export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly str
     if (b.infoClass !== 'FRAMING') return [];
     const dates = calendarDates(b.text);
     const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(b.text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
-    return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`)] : [];
+    return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`, said.length)] : [];
   });
 }
 
@@ -266,7 +279,7 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
             .filter((n) => !numbers.has(n.value) && !own.numbers.has(n.value))
             .map((n) => n.text),
         ]);
-        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
+        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, loose.length));
       }
       // A sentence's first word is firstWordName's to read (the shared check would read it as a name before any
       // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
@@ -274,7 +287,7 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
       const inside = unknownProperNouns(sentence, known).filter((w) => w !== words[0] || words.indexOf(w, 1) > 0);
       const first = firstWordName(sentence, known, names, dossier, b.infoClass !== 'FRAMING');
       const unknown = unique([...(first ? [first] : []), ...inside]);
-      if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
+      if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
     return out;
   });
@@ -492,7 +505,7 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     if (b.infoClass === 'FRAMING') {
-      return b.claimKeys.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a FRAMING block cites ${b.claimKeys.join(', ')}: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)`)] : [];
+      return b.claimKeys.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a FRAMING block cites ${b.claimKeys.join(', ')}: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)`, b.claimKeys.length)] : [];
     }
     if (!b.claimKeys.length) return [finding('UNCITED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a ${b.infoClass} block cites no claim: cite the claims it states, or make it a FRAMING line without facts`)];
     if (b.infoClass !== 'DOCUMENTED' || !evidence) return [];
@@ -500,7 +513,7 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
       const verdict = evidence.claim(k)?.verdict;
       return verdict && verdict !== 'ESTABLISHED' ? [`${k} (${verdict})`] : [];
     });
-    return weaker.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`)] : [];
+    return weaker.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`, weaker.length)] : [];
   });
 }
 
@@ -529,8 +542,9 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
     }
-    const invented = inventedInteriority(b.text, subjectsOf(b.text, names));
-    if (invented) out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
+    for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names))) {
+      out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
+    }
     return out;
   });
 }
@@ -1109,7 +1123,21 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
     const block = f.ref ? d.sections.flatMap((s) => s.blocks).find((b) => b.key === f.ref) : undefined;
     return `${f.kind}|${block ? `block ${uids.get(block)}` : f.section !== null ? `part ${f.section}` : 'script'}`;
   };
-  const judge = (d: ScriptDraft) => new Map(problems(d).filter((f) => f.severity === 'PROBLEM').map((f) => [keyOf(f, d), f] as const));
+  // Counted per key, finding by finding and item by item: a change that adds a sentence, figure, name or claim to a
+  // block already flagged for the kind adds a problem.
+  type Judged = Map<string, { n: number; fs: FrameFinding[] }>;
+  const judge = (d: ScriptDraft): Judged => {
+    const out: Judged = new Map();
+    for (const f of problems(d).filter((x) => x.severity === 'PROBLEM')) {
+      const k = keyOf(f, d);
+      const at = out.get(k) ?? { n: 0, fs: [] };
+      out.set(k, { n: at.n + (f.count ?? 1), fs: [...at.fs, f] });
+    }
+    return out;
+  };
+  // The problems `after` has more of than `before`: each told by a finding `before` has not, else by its first.
+  const added = (before: Judged, after: Judged) =>
+    [...after].filter(([k, v]) => v.n > (before.get(k)?.n ?? 0)).map(([k, v]) => v.fs.find((f) => !before.get(k)?.fs.some((g) => g.detail === f.detail)) ?? v.fs[0]!);
   const renumbered = (d: ScriptDraft): ScriptDraft => ({
     ...d,
     sections: d.sections.map((s) => ({
@@ -1137,12 +1165,12 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
     }
     const next = renumbered(tried.draft);
     const after = judge(next);
-    const introduced = [...after].filter(([k]) => !current.has(k)).map(([, f]) => f);
+    const introduced = added(current, after);
     if (introduced.length) {
       changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'REJECTED', rulesImpacted: [...new Set(introduced.map((f) => f.kind))], rejectionReason: `Adds a problem the checks find — ${introduced[0]!.detail} [${introduced[0]!.kind}]${introduced.length > 1 ? ` (and ${introduced.length - 1} more)` : ''}` });
       continue;
     }
-    const resolved = [...current].filter(([k]) => !after.has(k)).map(([, f]) => `resolves ${f.kind}`);
+    const resolved = added(after, current).map((f) => `resolves ${f.kind}`);
     changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'ACCEPTED', rulesImpacted: [...new Set(resolved)], rejectionReason: null });
     kept.set(c.id, tried.uid);
     work = next;
@@ -1150,7 +1178,7 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
   }
 
   // The kept changes together add no problem either.
-  const broken = [...current].filter(([k]) => !start.has(k)).map(([, f]) => f);
+  const broken = added(start, current);
   if (broken.length && changes.some((c) => c.status === 'ACCEPTED')) {
     for (const c of changes) if (c.status === 'ACCEPTED') Object.assign(c, { status: 'REJECTED', rulesImpacted: [...new Set(broken.map((f) => f.kind))], rejectionReason: `Final validation: the kept changes together add a problem — ${broken[0]!.detail}` });
     work = draft;

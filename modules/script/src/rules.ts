@@ -198,7 +198,13 @@ const PERSON_PRONOUNS = new Set(['he', 'she']);
  * for itself: a letter quoted in one sentence does not put on the record what the next one invents.
  */
 export function inventedInteriority(text: string, subjects: readonly string[]): string | null {
-  if (subjects.length === 0) return null;
+  return inventedInteriorities(text, subjects)[0] ?? null;
+}
+
+/** Every such sentence, in order (the episode's frame counts them). */
+export function inventedInteriorities(text: string, subjects: readonly string[]): string[] {
+  const out: string[] = [];
+  if (subjects.length === 0) return out;
   let named = false;
   for (const s of sentences(text)) {
     const words = wordTokens(s);
@@ -212,9 +218,9 @@ export function inventedInteriority(text: string, subjects: readonly string[]): 
       if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
       gives = true;
     }
-    if (gives && !HEDGE_PATTERN.test(s) && !NOT_KNOWN.test(s) && !ON_RECORD.test(s)) return s;
+    if (gives && !HEDGE_PATTERN.test(s) && !NOT_KNOWN.test(s) && !ON_RECORD.test(s)) out.push(s);
   }
-  return null;
+  return out;
 }
 
 /** How each verdict that is not ESTABLISHED must be worded (the episode's frame reads it too). */

@@ -123,7 +123,7 @@ describe('the frame checks', () => {
   it("FRAMING with a figure: the presenter's own lines carry no figures, numbers or dates, but the story count", () => {
     const intro = section('INTRO', 2, [framing('Welcome back (test).'), framing('Tonight: 90,000 guilders for a flower, in 1637.')]);
     expect(checkFramingFigures(intro)).toEqual([
-      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90,000", "1637": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)' },
+      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90,000", "1637": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)', count: 2 },
     ]);
     // Every number, small or spelled out, and every date; the number of stories is the presenter's own.
     const said = (text: string, storyCount?: number) => checkFramingFigures(section('INTRO', 2, [framing(text)]), [], storyCount).map((f) => f.detail.replace(/^.*a FRAMING block says (.*): framing.*$/, '$1'));
@@ -459,6 +459,27 @@ describe("the fact checker's patch on a frame", () => {
       expect(out.changes.map((c) => [c.status, c.rejectionReason]), text).toEqual([['ACCEPTED', null]]);
       expect(check(out.draft).map((f) => f.kind)).toEqual(['WORDS']);
     }
+  });
+
+  it('counts the problems of a kind in a block: a change that adds a figure, a name or a thought to a block already flagged for the kind adds a problem', () => {
+    // 1.2's "95,000" is in no claim it cites (S1:C003 gives 90,000): flagged before the fact check.
+    const tried = (d: ScriptDraft, text: string, check = problems) => applyFramePatch(d, { verdict: 'test', issues: [], edits: [edit('1.2', text)], removals: [], insertions: [] }, new Set([1]), check).changes.map((c) => [c.status, c.rejectionReason]);
+    const at = 'Adds a problem the checks find — Section 1 (COLD_OPEN), block 1.2:';
+    // A second sentence with a figure no claim gives; a second figure in the same sentence; a name no claim gives.
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. A single bulb fetched 5,200.')).toEqual([['REJECTED', `${at} "5,200" is in no claim the block cites ("A single bulb fetched 5,200.") [UNSOURCED]`]]);
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.')).toEqual([['REJECTED', `${at} "95,000", "400" are in no claim the block cites ("In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.") [UNSOURCED]`]]);
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. Rembrandt bought one.')).toEqual([['REJECTED', `${at} the name "Rembrandt" is in no claim the block cites ("Rembrandt bought one.") [UNSOURCED]`]]);
+    // As many as before, or fewer: no problem added.
+    expect(tried(draft, 'In Alkmaar, all the bulbs sold for 95,000 guilders.')).toEqual([['ACCEPTED', null]]);
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 90,000 guilders. A single bulb fetched 5,200.')).toEqual([['ACCEPTED', null]]);
+    // A second thought nobody recorded, in a block that already gives one.
+    const felt: ScriptDraft = { ...draft, sections: [part(1, 'COLD_OPEN', [draft.sections[0]!.blocks[0]!, block('1.2', 'DOCUMENTED', ['S1:C004'], 'Jan Testbroek kept a tavern. He feared the worst.')])] };
+    const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), { ...rules, resolvable: new Set(['S1:C004']) });
+    expect(check(felt).map((f) => [f.kind, f.ref])).toEqual([['INTERIORITY', '1.2']]);
+    expect(tried(felt, 'Jan Testbroek kept a tavern. He feared the worst. He regretted every bulb.', check)).toEqual([
+      ['REJECTED', `${at} "He regretted every bulb." gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows [INTERIORITY]`],
+    ]);
+    expect(tried(felt, 'Jan Testbroek kept a tavern. Nobody knows what he feared.', check)).toEqual([['ACCEPTED', null]]);
   });
 
   it('a change that moves a part from within 15% of its budget to outside it adds a problem; one that keeps it within adds none', () => {
