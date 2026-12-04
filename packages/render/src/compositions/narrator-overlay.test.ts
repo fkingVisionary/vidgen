@@ -1,4 +1,5 @@
 import {
+  decodeMouthLevels,
   encodeMouthLevels,
   MOUTH_LEVEL,
   MOUTH_STATES,
@@ -11,7 +12,7 @@ import {
 } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import * as renderIndex from '../index.ts';
-import { FIGURE_BOX, HALO, MASCOT_CANVAS, needsHalo, presenterFrame } from './mascot-rig.ts';
+import { FIGURE_BOX, HALO, MASCOT_CANVAS, needsHalo, presenterFrame, presenterTimeline } from './mascot-rig.ts';
 import {
   narratorBox,
   narratorOffstage,
@@ -21,6 +22,7 @@ import {
   narratorTimeline,
   narratorWindowAt,
   narratorWindowFrames,
+  settleAtEntries,
 } from './narrator-overlay.tsx';
 
 /**
@@ -178,7 +180,7 @@ describe('his face, pose and mouth', () => {
     ],
     mouth: { levels: encodeMouthLevels(levels) },
   });
-  const tl = narratorTimeline(n, 60, 30);
+  const tl = narratorTimeline(n, narratorWindowFrames(n.windows, 30), 60, 30);
 
   it("follow the spec's levels frame by frame on the video's clock, rest past them", () => {
     for (let f = 0; f < 60; f++) {
@@ -196,6 +198,39 @@ describe('his face, pose and mouth', () => {
     expect(tl.motion).toHaveLength(60);
     expect(tl.motion[0]).toMatchObject({ head: 0, breath: 1 });
     expect(tl.motion[15]!.breath).toBeGreaterThan(1);
+  });
+});
+
+describe('coming on', () => {
+  const n = narrator({
+    windows: [window(0, 2000, 'cut', 'slide'), window(4000, 8000)],
+    track: [
+      { fromMs: 0, expression: 'default', pose: 'front' },
+      { fromMs: 4000, expression: 'shocked', pose: 'shocked' },
+      { fromMs: 5000, expression: 'thinking', pose: 'front' },
+    ],
+  });
+  const windows = narratorWindowFrames(n.windows, 30);
+  const tl = narratorTimeline(n, windows, 300, 30);
+
+  it("he is in his window's pose and face from its first frame, never mid-dissolve from one nobody saw", () => {
+    // The reaction on the window's first frame (120) changed while he was away, so it has settled when he comes on.
+    expect(tl.beats.map((b) => b.from)).toEqual([0, 114, 150]);
+    expect(presenterFrame(tl, 120)).toMatchObject({ poses: [{ pose: 'shocked', opacity: 1 }], faces: [{ expression: 'shocked', opacity: 1 }] });
+    // The presenter's own timeline would dissolve on his first frames, while he slides in.
+    const raw = presenterTimeline(n.track, decodeMouthLevels(n.mouth.levels), 300, 30);
+    expect(presenterFrame(raw, 120).poses).toHaveLength(2);
+    // A change inside the window dissolves as the presenter's do.
+    expect(presenterFrame(tl, 151).poses).toHaveLength(2);
+    expect(presenterFrame(tl, 156).poses).toEqual([{ pose: 'front', opacity: 1 }]);
+  });
+
+  it('never moves a change into the window before, onto the beat before, or from further off', () => {
+    const beat = (from: number, pose: 'front' | 'shocked' | 'presenting') => ({ from, face: 'default' as const, pose });
+    const touching = narratorWindowFrames([window(0, 2000, 'cut', 'cut'), window(2000, 4000, 'cut', 'cut')], 30);
+    expect(settleAtEntries([beat(0, 'front'), beat(60, 'shocked')], touching).map((b) => b.from)).toEqual([0, 60]);
+    expect(settleAtEntries([beat(0, 'front'), beat(118, 'presenting'), beat(121, 'shocked')], windows).map((b) => b.from)).toEqual([0, 114, 115]);
+    expect(settleAtEntries([beat(0, 'front'), beat(100, 'presenting'), beat(127, 'shocked')], windows).map((b) => b.from)).toEqual([0, 100, 127]);
   });
 });
 

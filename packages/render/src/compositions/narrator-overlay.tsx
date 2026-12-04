@@ -1,7 +1,7 @@
 import { decodeMouthLevels, NARRATOR_LIMITS, narratorZone, type RenderNarrator, type RenderNarratorWindow } from '@docengine/core';
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
-import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, presenterTimeline, type PresenterTimeline } from './mascot-rig.ts';
+import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, PRESENTER_MOTION, presenterTimeline, type PresenterTimeline, type TimelineBeat } from './mascot-rig.ts';
 import { Mascot, useMascotRig } from './presenter.tsx';
 import { useTheme } from './theme.tsx';
 import { msToFrame } from './timing.ts';
@@ -22,7 +22,9 @@ import { msToFrame } from './timing.ts';
  * - Face, pose, mouth and motion are the presenter's own rig and drawing
  *   (presenter.tsx), over one timeline for the whole video: the track's beats
  *   and the mouth levels count from its frame 0, and so do the breathing,
- *   the antenna sway and the nods, which carry on while he is away.
+ *   the antenna sway and the nods, which carry on while he is away. He comes
+ *   on in his window's pose and face, never mid-dissolve from one nobody saw
+ *   (settleAtEntries).
  * - The halo is the window's own (decided at plan time from the set behind
  *   his corner).
  *
@@ -94,9 +96,39 @@ export const narratorShown = (windows: readonly NarratorWindowFrames[], box: Nar
   return { box, dx: k < 1 ? -(1 - k) * narratorOffstage(box) : 0, halo: w.window.halo };
 };
 
-/** His faces, poses, mouth and motion over a video of `frames` frames, from the track and the mouth levels (both from its frame 0; frames past the levels are rest). */
-export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth'>, frames: number, fps: number): PresenterTimeline =>
-  presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps);
+/** The longest change of the rig (frames): a pose's dissolve or a face's cross-fade. */
+const CHANGE_FRAMES = Math.max(PRESENTER_MOTION.poseDissolveFrames, PRESENTER_MOTION.faceFadeFrames);
+
+/**
+ * The beats with every change that would still be dissolving on a window's
+ * first frames moved to before the window, while he is away (never into an
+ * earlier window, nor onto the beat before it): he comes on already in the
+ * new pose and face, never mid-dissolve from a pose nobody saw. The planner
+ * puts a window's handover or climax reaction on its first frame. Changes
+ * inside a window dissolve as the presenter's do.
+ */
+export const settleAtEntries = (beats: readonly TimelineBeat[], windows: readonly NarratorWindowFrames[]): TimelineBeat[] => {
+  const out = beats.map((b) => ({ ...b }));
+  windows.forEach((w, j) => {
+    const floor = j > 0 ? windows[j - 1]!.to : 0;
+    for (let i = 1; i < out.length; i++) {
+      const b = out[i]!;
+      if (b.from < w.from - CHANGE_FRAMES || b.from >= w.from + CHANGE_FRAMES) continue;
+      b.from = Math.min(b.from, Math.max(floor, out[i - 1]!.from + 1, w.from - CHANGE_FRAMES));
+    }
+  });
+  return out;
+};
+
+/**
+ * His faces, poses, mouth and motion over a video of `frames` frames, from
+ * the track and the mouth levels (both from its frame 0; frames past the
+ * levels are rest), settled at his windows' entries.
+ */
+export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth'>, windows: readonly NarratorWindowFrames[], frames: number, fps: number): PresenterTimeline => {
+  const tl = presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps);
+  return { ...tl, beats: settleAtEntries(tl.beats, windows) };
+};
 
 /** A stable id prefix for his inline SVG (React ids carry characters an SVG reference would have to escape). */
 const useNamespace = () => `n${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
@@ -107,8 +139,8 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   const { width, height } = useTheme();
   const { rig, release } = useMascotRig(narrator.files);
   const ns = useNamespace();
-  const tl = useMemo(() => narratorTimeline(narrator, durationInFrames, fps), [narrator, durationInFrames, fps]);
   const windows = useMemo(() => narratorWindowFrames(narrator.windows, fps), [narrator.windows, fps]);
+  const tl = useMemo(() => narratorTimeline(narrator, windows, durationInFrames, fps), [narrator, windows, durationInFrames, fps]);
   const box = useMemo(() => narratorBox(narrator.height, width, height), [narrator.height, width, height]);
   // Every frame is held until the vector set is parsed (once per tab), whether he is on screen in it or not.
   useLayoutEffect(() => {
