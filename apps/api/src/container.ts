@@ -1,7 +1,7 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
 import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
-import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
+import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
 import { createResearchStage, type ResearchConfig } from '@docengine/research';
@@ -221,8 +221,13 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    // A settled job is where a project at L1 moves on: the autopilot looks at it then.
-    onJobSettled: (job) => autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`),
+    // A settled job is where a project at L1 moves on: the autopilot looks at it then. Not at a held project (an
+    // archived film, or a film of a channel that is paused or archived): the job that was running finished and its
+    // result is kept, and nothing follows on its own, the Judge's advice on a finished render included.
+    onJobSettled: async (job) => {
+      if (await projectHold(db, job.projectId, 'JUDGE')) return;
+      await autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`);
+    },
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);

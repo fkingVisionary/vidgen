@@ -29,6 +29,17 @@ export {
   type ProfileReferenceProblems,
   type ProfileSet,
 } from './channel/service.ts';
+export {
+  CHANNEL_LIST_INCLUDE,
+  archiveBlockers,
+  assertAutonomyAllowed,
+  channelListFilter,
+  loadChannelView,
+  setChannelStatus,
+  toChannelListItem,
+  type ChannelListFilter,
+  type ChannelStatusSet,
+} from './channel/lifecycle.ts';
 export { seedAnimationLibrary } from './channel/seed.ts';
 export { SAY_WHAT_SEED_ACTOR, SAY_WHAT_VISUAL_PRESET, brandRoot, seedSayWhat, type SayWhatSeeded, type SayWhatSeedResult, type SayWhatSkipped, type SeedSayWhatOptions } from './channel/say-what-seed.ts';
 export { CastPromptError, castSeed, characterPrompt, defaultLikenessRule, isCorePose, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt } from './cast/prompts.ts';

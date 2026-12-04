@@ -19,7 +19,7 @@ import {
 import { libraryCaller, setProjectChannel } from '@docengine/animation';
 import { ChannelConfigError, channelConfigById, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { channelFramingBlock } from './framing.ts';
@@ -366,6 +366,8 @@ export class IdeasService {
     const input = GenerateIdeasInput.parse(raw ?? {});
     const { db } = this.deps;
     const channel = await this.channel(channelRef);
+    // A channel that is paused or archived asks for no new ideas (a batch already running finishes).
+    await assertChannelAllows(db, channel.id, 'IDEAS_BATCH');
     if (this.deps.episodesEnabled === true) {
       const config = await channelConfigById(db, channel.id);
       if (config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY') {
@@ -503,6 +505,8 @@ export class IdeasService {
       const row = await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'DENIED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() }, include: { channel: channelSelect } });
       return toIdeaView(row);
     }
+    // Approving starts paid research: not in a channel that is paused or archived (denying, above, is always allowed).
+    await assertChannelAllows(db, idea.channelId, 'IDEA_APPROVAL');
     // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
     const config = await channelConfigById(db, idea.channelId);
     // Channel isolation: a channel whose guide makes anthology episodes makes nothing else (an idea pitched before its guide changed included).
@@ -540,12 +544,14 @@ export class IdeasService {
   /** The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches, the autonomous channels whose Ideas agent rests. */
   async inbox(): Promise<InboxView> {
     const { db } = this.deps;
-    const ideas = (await db.channelIdea.findMany({ where: { status: 'PITCHED' }, orderBy: [{ score: 'desc' }, { createdAt: 'desc' }], take: 100, include: { channel: channelSelect } })).map(toIdeaView);
-    const batches = (await db.ideaBatch.findMany({ orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
+    // Only the owner's open channels: an archived or internal channel's ideas, batches and videos are not in the inbox, nor is an archived film's video.
+    const open = { status: { not: 'ARCHIVED' }, internal: false } as const;
+    const ideas = (await db.channelIdea.findMany({ where: { status: 'PITCHED', channel: open }, orderBy: [{ score: 'desc' }, { createdAt: 'desc' }], take: 100, include: { channel: channelSelect } })).map(toIdeaView);
+    const batches = (await db.ideaBatch.findMany({ where: { channel: open }, orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
     const autonomous = await db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true }, orderBy: { name: 'asc' } });
     const ideasPaused = (await Promise.all(autonomous.map((c) => ideasPause(db, c)))).filter((p): p is IdeasPauseView => p !== null);
     // Gate 2: each project's newest finished render that no approval of a later phase has passed.
-    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
+    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED', project: { NOT: { kind: 'FILM', archivedAt: { not: null } }, OR: [{ channelId: null }, { channel: open }] } }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
     const seen = new Set<string>();
     const videos: InboxVideoView[] = [];
     for (const r of renders) {

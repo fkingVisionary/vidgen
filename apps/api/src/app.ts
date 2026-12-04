@@ -11,6 +11,7 @@ import { ZodError } from 'zod';
 import { registerBasicAuth } from './auth.ts';
 import type { AppContainer } from './container.ts';
 import { animationRoutes } from './routes/animation.ts';
+import { channelRoutes } from './routes/channels.ts';
 import { benchRoutes } from './routes/bench.ts';
 import { healthRoutes } from './routes/health.ts';
 import { jobRoutes } from './routes/jobs.ts';
@@ -91,6 +92,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await visualRoutes(app, c);
   await writingRoutes(app, c);
   await animationRoutes(app, c);
+  await channelRoutes(app, c);
   await benchRoutes(app, c);
   await judgeRoutes(app, c);
   await studioRoutes(app, c);

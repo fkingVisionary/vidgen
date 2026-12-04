@@ -1,4 +1,5 @@
 import {
+  ArchiveProjectInput,
   CandidateOverrides,
   ChannelProfile,
   CreateProjectInput,
@@ -15,6 +16,8 @@ import {
   STATUS_DEFINITIONS,
   StoryExplorationContent,
   StoryboardJobInput,
+  OPEN_PUBLICATION_STATUSES,
+  UnarchiveProjectInput,
   UpdateContentOpportunityInput,
   UpdateStoryCandidateInput,
   assertTransition,
@@ -44,6 +47,7 @@ import {
 import type { Approval, ContentOpportunity, Database, Job, Prisma, Project, StoryCandidate, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { EVENT } from './events.ts';
+import { assertChannelAllows, assertProjectAllows } from './holds.ts';
 import { silentLogger, type Logger } from './logger.ts';
 
 /**
@@ -335,6 +339,8 @@ export class ProjectService {
     const guide = await tx.channelStyleGuide.findUnique({ where: { id: extra.channelGuideId }, select: { id: true, channelId: true, version: true, profile: true, channel: { select: { id: true, slug: true, name: true } } } });
     if (!guide) throw new NotFoundError('Channel guide version', extra.channelGuideId);
     if (guide.channelId !== extra.channelId) throw new ConflictError(`Guide v${guide.version} is another channel's: a project is pinned to a version of its own channel's guide`);
+    // A channel that is paused or archived takes no new project.
+    await assertChannelAllows(tx, guide.channelId, 'PROJECT_JOIN', { lock: true });
     const profile = ChannelProfile.safeParse(guide.profile);
     if (!profile.success) {
       throw new ConflictError(`${guide.channel.name}'s guide v${guide.version} cannot be read (${profile.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'value'}: ${i.message}`).join('; ')}): no project is pinned to it`);
@@ -422,6 +428,9 @@ export class ProjectService {
     if (input.gate === 'SCRIPT' && input.decision === 'APPROVED' && this.scriptRecheck) await this.db.$transaction((tx) => this.scriptRecheck!(tx, projectId));
     return this.db.$transaction(async (tx) => {
       let project = await this.lockProject(tx, projectId);
+      // Approving moves the project onward: not an archived film, nor a film of a channel that is paused or archived.
+      // A rejection or a flag starts nothing and is always taken.
+      if (input.decision === 'APPROVED') await assertProjectAllows(tx, project, 'STAGE_WORK', { lock: true });
       const complete = await this.phaseJobsComplete(tx, project);
       const resolution = resolveApproval(project.status, input.gate, input.decision, { phaseJobsComplete: complete });
       if (!resolution.ok) throw new ConflictError(resolution.reason);
@@ -1218,6 +1227,44 @@ export class ProjectService {
     });
   }
 
+  /**
+   * Archive a film: it starts nothing (lockToChange refuses it, and the paid paths that do not lock ask
+   * assertProjectOpen) and is left out of the default lists, until a person brings it back. Every row is kept.
+   * Refused while it has a queued or running job, or a publication that is approved and not yet uploaded: those
+   * finish, or are dealt with, first. Only a FILM: an episode's projects are archived by their episode. A film
+   * already archived is returned as it is (no second event).
+   */
+  async archiveProject(projectId: string, raw: ArchiveProjectInput, actor: Actor): Promise<Project> {
+    const input = ArchiveProjectInput.parse(raw);
+    return this.db.$transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.kind !== 'FILM') throw new ConflictError(`"${project.title}" is one of an episode's projects: only a film is archived here (its episode archives it)`);
+      if (project.archivedAt) return project;
+      const active = await tx.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'asc' }, select: { type: true, status: true } });
+      if (active) throw new ConflictError(`"${project.title}" cannot be archived yet: a ${active.type} job is ${active.status.toLowerCase()}. Wait for it to finish, then archive it.`);
+      const open = await tx.publication.findFirst({ where: { projectId, status: { in: [...OPEN_PUBLICATION_STATUSES] } }, select: { status: true } });
+      if (open) throw new ConflictError(`"${project.title}" cannot be archived yet: a video of it is approved for publishing and not uploaded yet. Wait for the upload, then archive it.`);
+      const updated = await tx.project.update({ where: { id: projectId }, data: { archivedAt: new Date() } });
+      await this.event(tx, projectId, EVENT.PROJECT_ARCHIVED, `Archived by ${actor}: ${input.reason}`, { actor, reason: input.reason });
+      this.logger.info({ projectId, actor }, 'film archived');
+      return updated;
+    });
+  }
+
+  /** Bring an archived film back: it behaves as before it was archived. One that is not archived is returned as it is. */
+  async unarchiveProject(projectId: string, raw: UnarchiveProjectInput, actor: Actor): Promise<Project> {
+    const input = UnarchiveProjectInput.parse(raw ?? {});
+    return this.db.$transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.kind !== 'FILM') throw new ConflictError(`"${project.title}" is one of an episode's projects: only a film is brought back here`);
+      if (!project.archivedAt) return project;
+      const updated = await tx.project.update({ where: { id: projectId }, data: { archivedAt: null } });
+      await this.event(tx, projectId, EVENT.PROJECT_UNARCHIVED, `Brought back by ${actor}${input.reason ? `: ${input.reason}` : ''}`, { actor, reason: input.reason ?? null, archivedAt: project.archivedAt.toISOString() });
+      this.logger.info({ projectId, actor }, 'film brought back');
+      return updated;
+    });
+  }
+
   // ── Worker callbacks (called inside the runner's transaction) ─────────────
 
   /** A job succeeded: advance the project if this completed its phase. */
@@ -1285,12 +1332,18 @@ export class ProjectService {
    * cancelled, all final) starts nothing and is rewound nowhere again; nor are the episode's own jobs run on it, since
    * its episode has none left to run. An archived story follows the film paths here: its Autopilot and Director hold
    * it, and may make it active again.
+   *
+   * The channel lifecycle's holds are asked here too: an archived film starts nothing until a person brings it back,
+   * and a project of a channel that is paused or archived starts nothing until the channel is active again. A job's
+   * completion never comes here (onJobSucceeded and onJobFailed take the plain row lock), so work that was running
+   * when its channel was paused finishes, stores its result and moves the project to where that result is reviewed.
    */
   private async lockToChange(tx: Tx, projectId: string): Promise<Project> {
     const project = await this.lockProject(tx, projectId);
     if (project.kind === 'EPISODE_FRAME' && project.archivedAt) {
       throw new ConflictError(`Frame project ${project.slug} is archived (its episode was denied, rejected or cancelled): nothing is started on it or rewound again`);
     }
+    await assertProjectAllows(tx, project, 'STAGE_WORK', { lock: true });
     return project;
   }
 

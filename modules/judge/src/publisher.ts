@@ -1,7 +1,7 @@
 import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
 import type { VideoPackageView } from '@docengine/core';
 import type { Database, Publication } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
@@ -121,6 +121,7 @@ export class Publisher {
   // ── The connection ────────────────────────────────────────────────────────
 
   async connectUrl(channelRef: string, redirectUri: string): Promise<string> {
+    await assertChannelAllows(this.deps.db, channelRef, 'SIGN_IN'); // an archived channel connects no account
     const channel = await this.channel(channelRef);
     return this.yt().consentUrl(redirectUri, signState(this.deps.key, { channelId: channel.id, redirectUri, at: Date.now() }));
   }
@@ -129,6 +130,7 @@ export class Publisher {
   async completeConnect(code: string, state: string, actor: string): Promise<string> {
     const { db, key } = this.deps;
     const s = readState(key, state);
+    await assertChannelAllows(db, s.channelId, 'SIGN_IN'); // archived since the sign-in was started
     const yt = this.yt();
     const t = await yt.exchangeCode(code, s.redirectUri);
     const me = await yt.myChannel(t.accessToken);
@@ -159,6 +161,7 @@ export class Publisher {
   async approve(projectId: string, raw: ApprovePublishInput, actor: string): Promise<PublicationView> {
     const input = ApprovePublishInput.parse(raw ?? {});
     const { db } = this.deps;
+    await assertProjectOpen(db, projectId, 'PUBLISH'); // not an archived film, nor one of a paused or archived channel
     const project = await db.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundError('Project', projectId);
     if (!project.channelId) throw new ConflictError('The project belongs to no channel: nothing to publish it to');
@@ -231,7 +234,8 @@ export class Publisher {
     this.busy = (async () => {
       try {
         for (let i = 0; i < 5; i++) {
-          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
+          // An upload not started yet waits while its channel is paused (one in progress finishes); it goes out once the channel is active again.
+          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, channel: { status: 'ACTIVE' }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
           if (!due) break;
           await this.upload(due);
         }

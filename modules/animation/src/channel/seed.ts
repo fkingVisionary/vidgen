@@ -38,10 +38,15 @@ export const HISTORY_ECONOMICS_ANCHOR_FILES = {
   set: anchorFile('set-anchor.png'),
 } as const;
 
-export async function seedAnimationLibrary(db: Database, storage?: StorageProvider): Promise<{ channelId: string; created: boolean; anchorsSet: boolean }> {
+/**
+ * `archived` (only when true): the channel exists and a person archived it, so the seed left it completely alone: no
+ * rule, no anchor, no new guide version. A fresh database still gets the channel ACTIVE.
+ */
+export async function seedAnimationLibrary(db: Database, storage?: StorageProvider): Promise<{ channelId: string; created: boolean; anchorsSet: boolean; archived?: true }> {
   let channelId: string;
   let created = false;
-  const existing = await db.channel.findUnique({ where: { slug: HISTORY_ECONOMICS_CHANNEL.slug }, select: { id: true } });
+  const existing = await db.channel.findUnique({ where: { slug: HISTORY_ECONOMICS_CHANNEL.slug }, select: { id: true, status: true } });
+  if (existing?.status === 'ARCHIVED') return { channelId: existing.id, created: false, anchorsSet: false, archived: true };
   if (existing) channelId = existing.id;
   else {
     try {

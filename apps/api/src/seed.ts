@@ -41,11 +41,17 @@ async function main() {
     );
     const storage = seedStorage();
     const library = await seedAnimationLibrary(db, storage.kind === 'durable' ? storage.storage : undefined);
-    console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
+    if (library.archived) console.log(`Channel "History & Economics" is archived (${library.channelId}): left as it is (no rule, no anchor, no new guide version)`);
+    else console.log(library.created ? `Seeded channel "History & Economics" (${library.channelId})` : `Channel "History & Economics" already exists (${library.channelId}); left unchanged`);
     if (library.anchorsSet) console.log('Imported the approved style anchors of "History & Economics" and set them on its style guide');
     // Tulip Mania is a History & Economics video: put it in the channel once (a channel chosen since is left as it is),
-    // pinned to the channel's newest guide version like every project put in a channel.
-    const placed = await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } });
+    // pinned to the channel's newest guide version like every project put in a channel. A channel that is paused or
+    // archived takes no project: the film is left where it is.
+    const channel = await db.channel.findUniqueOrThrow({ where: { id: library.channelId }, select: { status: true } });
+    const placed = channel.status === 'ACTIVE' ? await db.project.updateMany({ where: { id: result.projectId, channelId: null }, data: { channelId: library.channelId } }) : { count: 0 };
+    if (channel.status !== 'ACTIVE' && (await db.project.count({ where: { id: result.projectId, channelId: null } }))) {
+      console.log(`"Tulip Mania" is not put in the channel "History & Economics": the channel is ${channel.status.toLowerCase()}`);
+    }
     if (placed.count) {
       const pinned = await pinProjectGuide(db, result.projectId);
       console.log(`Put "Tulip Mania" in the channel "History & Economics" (made with its guide v${pinned?.version ?? '-'})`);
@@ -92,6 +98,7 @@ function sayWhatSkipped(reason: string): void {
 
 /** What the Say What? seed did, one line per change, then what it found and left as it is. */
 function logSayWhat(r: SayWhatSeedResult): void {
+  if (r.skipped && r.archived) return console.log('Channel "Say What?" is archived: left as it is (nothing registered, no new guide version)');
   if (r.skipped) return sayWhatSkipped(r.reason);
   if (r.created) {
     console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the illustrated-documentary visual profile (${r.visualProfileFamilyId})`);
