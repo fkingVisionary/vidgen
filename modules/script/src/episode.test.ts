@@ -166,17 +166,26 @@ describe('the frame checks', () => {
     }
   });
 
-  it("a sentence's first word: a name the dossiers know, in any block; a person's verb makes one only where facts are stated, and never of a common noun", () => {
+  it("a sentence's first word, in any block, a presenter's line included: a name the dossiers know, or one a person's verb follows; never a common noun", () => {
     const found = (b: FrameCheckBlock) => checkSourcing(section('CONCLUSION', 5, [b]), union).map((f) => f.detail.replace(/^Section 5 \(CONCLUSION\), block 5\.1: /, ''));
     // Sound presenter lines, whatever verb follows the noun (S1:C002 gives no name, number or date).
     for (const line of ['Greed won.', 'Luck ran out.', 'Fortune smiled on nobody.', 'Nature took its course.', 'Word got out.', 'Trouble began with a flower.', 'History made fools of them.', 'Money talks.', 'Reason left the room.']) {
       expect(found(framing(line)), line).toEqual([]);
       expect(found(doc(line, ['S1:C002'])), line).toEqual([]);
     }
-    // A real unsourced name still fails where facts are stated, in any tense, and a name the dossiers know (S1:C004's
-    // innkeeper) fails in a presenter's line too.
+    // A real unsourced name fails in any tense and in any block: where facts are stated, and in a presenter's line,
+    // where code is all that judges a fact checker's own edit (applyFramePatch); a name the dossiers know (S1:C004's
+    // innkeeper) too.
     expect(found(doc('Rembrandt bought a bulb in a tavern.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.")']);
     expect(found(unc('Rembrandt walks into a tavern, reportedly.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt walks into a tavern, reportedly.")']);
+    for (const [line, name] of [
+      ['Rembrandt bought a bulb in a tavern.', 'Rembrandt'],
+      ['Rembrandt walks into a tavern.', 'Rembrandt'],
+      ['Rembrandt feared the worst.', 'Rembrandt'],
+      ['Vermeer lost everything.', 'Vermeer'],
+    ] as const) {
+      expect(found(framing(line)), line).toEqual([`the name "${name}" is in no claim the block cites ("${line}")`]);
+    }
     expect(found(framing('Testbroek kept a tavern.'))).toEqual(['the name "Testbroek" is in no claim the block cites ("Testbroek kept a tavern.")']);
     // Inside a sentence, a capitalised word is a name in any block.
     expect(found(framing('Then Pieter Graanhout won.'))).toEqual(['the names "Pieter", "Graanhout" are in no claim the block cites ("Then Pieter Graanhout won.")']);
@@ -496,6 +505,14 @@ describe("the fact checker's patch on a frame", () => {
       ['REJECTED', `${at} "He regretted every bulb." gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows [INTERIORITY]`],
     ]);
     expect(tried(felt, 'Jan Testbroek kept a tavern. Nobody knows what he feared.', check)).toEqual([['ACCEPTED', null]]);
+  });
+
+  it("rejects a fact checker's edit that puts a real person's unsourced name at the start of a presenter's line", () => {
+    const out = applyFramePatch(draft, { verdict: 'test', issues: [], edits: [edit('1.1', 'Some stories sound made up (test). Rembrandt bought a bulb in a tavern.')], removals: [], insertions: [] }, new Set([1]), problems);
+    expect(out.changes.map((c) => [c.status, c.rulesImpacted, c.rejectionReason])).toEqual([
+      ['REJECTED', ['UNSOURCED'], 'Adds a problem the checks find — Section 1 (COLD_OPEN), block 1.1: the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.") [UNSOURCED]'],
+    ]);
+    expect(out.draft.sections[0]!.blocks[0]!.text).toBe('Some stories sound made up (test).');
   });
 
   it('a change that moves a part from within 15% of its budget to outside it adds a problem; one that keeps it within adds none', () => {

@@ -294,7 +294,7 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
       // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
       const words = rawWords(sentence);
       const inside = unknownProperNouns(sentence, known).filter((w) => w !== words[0] || words.indexOf(w, 1) > 0);
-      const first = firstWordName(sentence, known, names, dossier, b.infoClass !== 'FRAMING');
+      const first = firstWordName(sentence, known, names, dossier);
       const unknown = unique([...(first ? [first] : []), ...inside]);
       if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
@@ -517,21 +517,22 @@ const COMMON_SUBJECTS = new Set(
 );
 
 /**
- * A sentence's first word when it is a name, for the sourcing check (sentences start with capitals anyway): a word the
- * dossiers know as a name, in any block; or, in a block that states facts (DOCUMENTED, UNCERTAIN), one that acts like a
- * person — a person's verb follows it, in any tense ("Rembrandt bought", "Rembrandt walks in") — and is no common noun,
- * no word of the dossiers, no plural and no -ing form. A presenter's line may open on "Greed won." or "Luck ran out."
- * Calendar words, pronouns and the known words are never names (the shared check decides that, reading the word as it
- * reads one inside a sentence), nor is a number word.
+ * A sentence's first word when it is a name, for the sourcing check (sentences start with capitals anyway), in every
+ * block, a presenter's FRAMING line included: a word the dossiers know as a name; or one that acts like a person — a
+ * person's verb follows it, in any tense ("Rembrandt bought", "Rembrandt walks in", "Vermeer lost") — and is no common
+ * noun, no word of the dossiers, no plural and no -ing form, so a presenter's line may open on "Greed won." or "Luck ran
+ * out." but not on "Rembrandt bought a bulb in a tavern." Calendar words, pronouns and the known words (the presenter's
+ * own among them) are never names (the shared check decides that, reading the word as it reads one inside a
+ * sentence), nor is a number word.
  */
-function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }, statesFacts: boolean): string | null {
+function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }): string | null {
   const words = rawWords(sentence);
   const first = words[0];
   const lower = first ? wordTokens(first)[0] : undefined;
   if (!first || !lower || !/^\p{Lu}/u.test(first) || isNumberWord(lower)) return null;
   if (!unknownProperNouns(`and ${sentence}`, known).includes(first)) return null;
   if (names.has(lower)) return first;
-  if (!statesFacts || COMMON_SUBJECTS.has(lower) || dossier.has(lower) || /(?:s|ing)$/.test(lower)) return null;
+  if (COMMON_SUBJECTS.has(lower) || dossier.has(lower) || /(?:s|ing)$/.test(lower)) return null;
   // A person's verb in any tense; the shared check's reading of a first word (a present-tense person verb) included.
   return actsLikePerson(words[1]?.toLowerCase()) || unknownProperNouns(sentence, known).includes(first) ? first : null;
 }
