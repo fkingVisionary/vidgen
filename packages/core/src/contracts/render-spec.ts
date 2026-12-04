@@ -96,6 +96,13 @@ export const RENDER_LIMITS = {
   maxBoundaryMs: 2000,
 } as const;
 
+/**
+ * The transition a story's render spec sets (its scenes' fades and dips). An anthology episode's story segment (the
+ * member variant) fades in from black and out to black over it, so the segment runs 2 × TRANSITION_MS longer than
+ * its narration: the episode writer counts that in each story's length.
+ */
+export const TRANSITION_MS = 400;
+
 // ── Primitives ───────────────────────────────────────────────────────────────
 
 /** An http(s) URL, or a relative path inside the render's public directory (no "..", no leading "/"). */

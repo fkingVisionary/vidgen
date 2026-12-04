@@ -755,17 +755,32 @@ export class ProjectService {
    * fixes judged like any reviewer's (no writer, no narration pass, the
    * delivery kept). How a critical fact issue is settled once the editor has
    * changed the block's narration. The base is kept; every version is kept.
+   * An episode's frame script is fact-checked over every part by the episode
+   * writer (how parts a fact check could not cover get checked), for the
+   * episode and running order of the version (its `content.episode`), which
+   * must still be the episode's current order.
    */
   async factCheckScript(projectId: string, raw: FactCheckScriptInput, actor: Actor): Promise<Job> {
     const input = FactCheckScriptInput.parse(raw);
-    const forFilms = filmsOnly("A frame project's script is written by the episode writer, which checks its facts in every version: a fact check on its own is for films (rewrite the sections instead)");
-    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, forFilms, async (tx) => {
-      const approved = await this.requireApprovedArchitecture(tx, projectId);
-      const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true } });
+    return this.scriptJob(projectId, actor, `Fact check of script v${input.baseVersion}`, anyProject, async (tx, project) => {
+      const frame = project.kind === 'EPISODE_FRAME';
+      const approved = frame ? null : await this.requireApprovedArchitecture(tx, projectId);
+      const base = await tx.script.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { version: true, storyId: true, content: true } });
       if (!base) throw new NotFoundError('Script', `v${input.baseVersion}`);
-      if (base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      if (approved && base.storyId !== approved.id) throw new ConflictError(`Script v${base.version} tells an architecture that is no longer the approved one (v${approved.version}): write a new draft instead`);
+      let episodeFrame: EpisodeFrameRef | null = null;
+      if (frame) {
+        const written = frameOfScript(base.content);
+        if (!written) throw new ConflictError(`Script v${base.version} names no episode running order it was written for: write the frame's script again`);
+        episodeFrame = await this.requireFrameOrder(
+          tx,
+          project,
+          written,
+          (current) => `Script v${base.version} was written for running order v${written.orderVersion}, and the episode's running order is now v${current}: write the frame's script again for it (a fact check checks a version as it stands)`,
+        );
+      }
       await this.event(tx, projectId, EVENT.SCRIPT_REVISION_REQUESTED, `v${base.version} to be fact-checked again as it stands`, { actor, baseVersion: base.version, kind: 'FACT_CHECK' });
-      return { revise: { baseVersion: base.version, sections: [], factCheck: true } };
+      return { revise: { baseVersion: base.version, sections: [], factCheck: true }, ...(episodeFrame ? { episodeFrame } : {}) };
     });
   }
 

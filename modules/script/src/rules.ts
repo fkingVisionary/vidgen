@@ -197,7 +197,7 @@ const PERSON_PRONOUNS = new Set(['he', 'she']);
  * feeling or motive, and neither hedges it, admits not knowing it, nor puts it on the record. Each sentence answers
  * for itself: a letter quoted in one sentence does not put on the record what the next one invents.
  */
-function inventedInteriority(text: string, subjects: readonly string[]): string | null {
+export function inventedInteriority(text: string, subjects: readonly string[]): string | null {
   if (subjects.length === 0) return null;
   let named = false;
   for (const s of sentences(text)) {
@@ -217,7 +217,8 @@ function inventedInteriority(text: string, subjects: readonly string[]): string 
   return null;
 }
 
-const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
+/** How each verdict that is not ESTABLISHED must be worded (the episode's frame reads it too). */
+export const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
   PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
   DISPUTED: { pattern: DISPUTED_PATTERN, kind: 'DISPUTED_AS_FACT', what: 'is DISPUTED but the narration does not say it is disputed' },
   UNVERIFIED: { pattern: UNVERIFIED_PATTERN, kind: 'UNVERIFIED_AS_FACT', what: 'is UNVERIFIED but the narration does not say it cannot be confirmed' },
