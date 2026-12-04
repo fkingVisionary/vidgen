@@ -95,7 +95,7 @@ export const loadMascotRig = (files: PresenterMascotFiles): Promise<MascotRig> =
  * releases it (once the mascot is drawn) or unmounts; a bad file fails the
  * render.
  */
-const useMascotRig = (files: PresenterMascotFiles): { rig: MascotRig | null; release: () => void } => {
+export const useMascotRig = (files: PresenterMascotFiles): { rig: MascotRig | null; release: () => void } => {
   const key = JSON.stringify(files);
   const [handle] = useState(() => delayRender('Loading the mascot vector set', { timeoutInMilliseconds: LOAD_TIMEOUT_MS }));
   const [rig, setRig] = useState<MascotRig | null>(null);
@@ -186,7 +186,7 @@ const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string): Rea
 type Box = ReturnType<typeof mascotBox>;
 
 /** The sticker halo (SW-013) as an SVG filter in master units: the figure's alpha grown round, flooded white, under the figure. */
-const HaloFilter: FC<{ id: string }> = ({ id }) => {
+export const HaloFilter: FC<{ id: string }> = ({ id }) => {
   const blur = HALO.widthUnits * HALO.blurOfWidth;
   return (
     <filter id={id} x="-10%" y="-10%" width="120%" height="120%" colorInterpolationFilters="sRGB">
@@ -233,7 +233,8 @@ const PoseDrawing: FC<{
   );
 };
 
-const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean }> = ({ rig, tl, frame, box, ns, halo }) => {
+/** The mascot at a frame of its timeline, its master canvas in `box` (px): a presenter scene's, and the story's narrator (narrator-overlay.tsx). */
+export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean }> = ({ rig, tl, frame, box, ns, halo }) => {
   const shown = presenterFrame(tl, frame);
   const t = frame / tl.fps;
   return (
