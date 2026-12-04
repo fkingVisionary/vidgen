@@ -13,6 +13,7 @@ import { LowerThird } from './lower-third.tsx';
 import {
   buildMascotRig,
   type FaceLayer,
+  faceTree,
   FIGURE_BOX,
   HALO,
   mascotBox,
@@ -23,7 +24,6 @@ import {
   meanLuma,
   needsHalo,
   rigTransforms,
-  type SvgElement,
   type SvgNode,
 } from './mascot-rig.ts';
 import { assetSrc, clamp, useSceneFrames, useTheme } from './theme.tsx';
@@ -143,8 +143,6 @@ interface DrawContext {
   transforms?: Partial<Record<string, string>>;
   /** Drawn in place of the element with id "face". */
   face?: ReactNode;
-  /** Drawn in place of the element with id "mouth". */
-  mouth?: SvgElement | null;
 }
 
 const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode => {
@@ -153,7 +151,6 @@ const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode =>
   if (SKIPPED.has(node.tag)) return null;
   const id = node.attrs.id;
   if (id === 'face' && c.face !== undefined) return <Fragment key={key}>{c.face}</Fragment>;
-  if (id === 'mouth' && c.mouth) return draw(c.mouth, { ...c, mouth: null }, key);
   const props: Record<string, unknown> = svgProps(node.attrs, c.ns);
   const transform = id ? c.transforms?.[id] : undefined;
   // A moving group carries no transform of its own (buildMascotRig refuses one), so the rig's replaces nothing.
@@ -165,12 +162,9 @@ const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode =>
 /** Two layers dissolved exactly: the outgoing at its opacity, the incoming added on top (plus-lighter) inside an isolated group. */
 const ADDED: CSSProperties = { mixBlendMode: 'plus-lighter' };
 
-/** The face layers: the expression's #face with the talking mouth in place of its own while the narration speaks. */
+/** The face layers: the expression's #face as its file draws it at rest, with the talking mouth in place of its own while the narration speaks (faceTree). */
 const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string): ReactNode => {
-  const one = (f: FaceLayer, key: string) => {
-    const mouth = f.mouth && f.expression !== 'neutral' ? rig.mouths[f.expression][f.mouth].group : null;
-    return draw(rig.faces[f.expression].group, { ns, mouth }, key);
-  };
+  const one = (f: FaceLayer, key: string) => draw(faceTree(rig, f), { ns }, key);
   if (faces.length === 1) return one(faces[0]!, 'face');
   return (
     <g style={{ isolation: 'isolate' }}>

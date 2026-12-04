@@ -34,9 +34,10 @@ Each prints `ALL CHECKS PASS` or lists the failures and exits non-zero. They che
 1.1, the required layer ids, palette-only colours, the byte-identical shared head, faces and locked
 body groups, the head tilt in poses, canvas margins and the floor line (measured from renders).
 `verify_mouths.mjs` checks the talking mouths (`../mouths/README.md`): the 18 files, their markup, ids
-and line weights, the approved state byte-identical to the approved mouth, the rebuild, and, measured
-from renders in master units, the centring, the shared corners and width of the three states, their
-clearance from the eyes, brows, screen outline and props, and that the states differ at 64 px.
+and line weights, the approved state byte-identical to the approved mouth (skeptical has none: its
+approved face is mouthless, SW-014), the rebuild, and, measured from renders in master units, the
+centring, the shared corners and width of the three states, their clearance from the eyes, brows,
+screen outline and props, and that the states differ at 64 px.
 
 The repository's unit tests (`pnpm test` at the root) cover the same ground for every SVG in
 `../` and `../../logo/`, logos included, in

@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { EPISODE_JOB_TYPES } from './contracts/episode.ts';
-import { JOB_TYPES, PROJECT_STATUSES, type ProjectStatus } from './enums.ts';
+import { JOB_TYPES, PROJECT_STATUSES, type ProjectKind, type ProjectStatus } from './enums.ts';
 import {
   ARTIFACT_SIDE_JOBS,
+  FRAME_JOBS,
+  FRAME_NEXT,
+  FRAME_STATUSES,
   SIDE_JOBS,
   STATUS_DEFINITIONS,
   assertTransition,
   canTransition,
   forwardStatus,
+  frameJobRefusal,
   getAvailableActions,
   getTransitionKind,
   isSideJob,
@@ -16,6 +20,7 @@ import {
   resolveEnqueue,
   startsNewPhaseRun,
   statusIndex,
+  type AvailableActions,
 } from './pipeline.ts';
 
 const HAPPY_PATH: ProjectStatus[] = PROJECT_STATUSES.filter((s) => s !== 'FAILED');
@@ -289,6 +294,184 @@ describe('resolveApproval', () => {
     });
     // Rejecting does not need QA to have run.
     expect(resolveApproval('QA', 'FINAL_VIDEO', 'REJECTED', { phaseJobsComplete: false }).ok).toBe(true);
+  });
+});
+
+/**
+ * The whole pipeline as data, for a project of `projectKind` (absent: as every caller passed it before projects had a
+ * kind): the transition kind of every status pair (FAILED once for each status it can have failed from),
+ * resolveEnqueue for every status and job type, and the actions offered in every status. The film table was
+ * snapshotted before anthology episodes taught the pipeline a project kind: the file stays byte for byte as it is,
+ * which is the proof that films are untouched.
+ */
+function pipelineTable(projectKind?: ProjectKind): string {
+  const ctx = projectKind ? { projectKind } : {};
+  const lines = ['# getTransitionKind(from, to): every legal pair (a pair not listed is illegal)'];
+  for (const from of PROJECT_STATUSES) {
+    for (const to of PROJECT_STATUSES) {
+      const kind = getTransitionKind(from, to, ctx);
+      if (kind) lines.push(`${from} → ${to}: ${kind}`);
+    }
+  }
+  lines.push('', '# getTransitionKind(FAILED, to, { failedFrom }): every legal pair (a pair not listed is illegal)');
+  for (const failedFrom of PROJECT_STATUSES) {
+    for (const to of PROJECT_STATUSES) {
+      const kind = getTransitionKind('FAILED', to, { ...ctx, failedFrom });
+      if (kind) lines.push(`FAILED (from ${failedFrom}) → ${to}: ${kind}`);
+    }
+  }
+  lines.push('', '# resolveEnqueue(status, type): every status and job type');
+  for (const status of PROJECT_STATUSES) {
+    for (const type of JOB_TYPES) {
+      const r = resolveEnqueue(status, type, ctx);
+      lines.push(`${status} + ${type}: ${r.ok ? `ok${r.enterStatus ? ` → ${r.enterStatus}` : ''}` : `refused: ${r.reason}`}`);
+    }
+  }
+  lines.push('', '# getAvailableActions(status), and FAILED with each status it can have failed from');
+  for (const status of PROJECT_STATUSES) lines.push(`${status}: ${JSON.stringify(getAvailableActions(status, ctx))}`);
+  for (const failedFrom of PROJECT_STATUSES) lines.push(`FAILED (from ${failedFrom}): ${JSON.stringify(getAvailableActions('FAILED', { ...ctx, failedFrom }))}`);
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * A row of the film table as an episode's frame project has it ([] where it has none), rule by rule: the frame keeps
+ * to its own statuses (FRAME_STATUSES) and jobs (FRAME_JOBS), and its IDEA starts its script. Every row these rules
+ * do not name is the film's row as it is.
+ */
+function asFrameRow(row: string): string[] {
+  const inFrame = (status: string) => (FRAME_STATUSES as readonly string[]).includes(status);
+  const runsOnFrame = (type: string) => (FRAME_JOBS as readonly string[]).includes(type);
+  // 1. Its IDEA starts its script, not research.
+  if (row === 'IDEA → RESEARCHING: START') return ['IDEA → SCRIPT_DRAFT: START'];
+  // 2. It never moves into a status outside its own: no start, rewind or recovery there.
+  const move = /^(?:\w+|FAILED \(from \w+\)) → (\w+): \w+$/.exec(row);
+  if (move) return inFrame(move[1]!) ? [row] : [];
+  const enqueue = /^(\w+) \+ (\w+): /.exec(row);
+  if (enqueue) {
+    const [, status, type] = enqueue;
+    // 3. It refuses every job but its script, its narration and the episode's own, in every status.
+    if (!runsOnFrame(type!)) return [`${status} + ${type}: refused: ${type} does not run on an episode's frame project: it runs only its script (SCRIPT), its narration (VOICE) and the episode's own jobs`];
+    // 4. Its IDEA starts its script, and nothing else of its own.
+    if (status === 'IDEA' && type === 'SCRIPT') return ['IDEA + SCRIPT: ok → SCRIPT_DRAFT'];
+    if (status === 'IDEA' && type === 'VOICE') return ["IDEA + VOICE: refused: An episode's frame project starts with its script (SCRIPT_DRAFT): VOICE jobs run in VOICE_GENERATING; the project is in IDEA"];
+    return [row];
+  }
+  const offered = /^(\w+(?: \(from \w+\))?): (\{.*\})$/.exec(row);
+  if (offered) {
+    const [, status, json] = offered;
+    const film = JSON.parse(json!) as AvailableActions;
+    // 5. It is offered only its own jobs, phases and rewinds; at IDEA, its script.
+    const atIdea = status === 'IDEA';
+    const frame: AvailableActions = {
+      runnableJobs: atIdea ? ['SCRIPT'] : film.runnableJobs.filter(runsOnFrame),
+      sideJobs: film.sideJobs.filter(runsOnFrame),
+      startsPhase: atIdea ? 'SCRIPT_DRAFT' : film.startsPhase && inFrame(film.startsPhase) ? film.startsPhase : null,
+      gate: film.gate,
+      rewindTargets: film.rewindTargets.filter(inFrame),
+    };
+    return [`${status}: ${JSON.stringify(frame)}`];
+  }
+  return [row]; // the section headings and the blank lines between them
+}
+
+describe('the film pipeline', () => {
+  it('is byte for byte the table it was before projects had a kind', async () => {
+    await expect(pipelineTable()).toMatchFileSnapshot('./__snapshots__/pipeline.film-table.txt');
+  });
+
+  it("is the table of a project whose kind is FILM, and of an episode's story", () => {
+    const film = pipelineTable();
+    expect(pipelineTable('FILM')).toBe(film);
+    expect(pipelineTable('EPISODE_STORY')).toBe(film);
+  });
+});
+
+describe("an anthology episode's frame project", () => {
+  const frame = { projectKind: 'EPISODE_FRAME' } as const;
+
+  it('starts its script from IDEA (FRAME_START): IDEA → SCRIPT_DRAFT is START only for EPISODE_FRAME', () => {
+    expect(FRAME_NEXT).toEqual({ IDEA: 'SCRIPT_DRAFT' });
+    expect(getTransitionKind('IDEA', 'SCRIPT_DRAFT', frame)).toBe('START');
+    expect(resolveEnqueue('IDEA', 'SCRIPT', frame)).toEqual({ ok: true, enterStatus: 'SCRIPT_DRAFT' });
+    expect(getAvailableActions('IDEA', frame)).toEqual({ runnableJobs: ['SCRIPT'], sideJobs: [], startsPhase: 'SCRIPT_DRAFT', gate: null, rewindTargets: [] });
+    for (const ctx of [undefined, {}, { projectKind: 'FILM' }, { projectKind: 'EPISODE_STORY' }] as const) {
+      expect(getTransitionKind('IDEA', 'SCRIPT_DRAFT', ctx)).toBeNull();
+      expect(resolveEnqueue('IDEA', 'SCRIPT', ctx)).toEqual({ ok: false, reason: 'SCRIPT jobs run in SCRIPT_DRAFT; the project is in IDEA' });
+    }
+  });
+
+  it('moves only through its script and narration, and runs only its script, its narration and the episode jobs', () => {
+    expect(FRAME_STATUSES).toEqual(['IDEA', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE', 'FAILED']);
+    expect(FRAME_JOBS).toEqual(['SCRIPT', 'VOICE', ...EPISODE_JOB_TYPES]);
+    // Its happy path ends at VOICE_COMPLETE (its pictures are the episode's own jobs); a film's goes on.
+    const walked: ProjectStatus[] = ['IDEA'];
+    let current: ProjectStatus | null = 'IDEA';
+    while ((current = forwardStatus(current, frame)) !== null) walked.push(current);
+    expect(walked).toEqual(FRAME_STATUSES.filter((s) => s !== 'FAILED'));
+    for (const ctx of [undefined, {}, { projectKind: 'FILM' }, { projectKind: 'EPISODE_STORY' }] as const) {
+      expect(forwardStatus('IDEA', ctx)).toBe('RESEARCHING');
+      expect(forwardStatus('VOICE_COMPLETE', ctx)).toBe('VISUAL_PLANNING');
+    }
+  });
+
+  it('never researches: its IDEA starts nothing else', () => {
+    expect(getTransitionKind('IDEA', 'RESEARCHING', frame)).toBeNull();
+    expect(resolveEnqueue('IDEA', 'RESEARCH', frame)).toEqual({ ok: false, reason: "RESEARCH does not run on an episode's frame project: it runs only its script (SCRIPT), its narration (VOICE) and the episode's own jobs" });
+    expect(resolveEnqueue('IDEA', 'VOICE', frame)).toEqual({ ok: false, reason: "An episode's frame project starts with its script (SCRIPT_DRAFT): VOICE jobs run in VOICE_GENERATING; the project is in IDEA" });
+  });
+
+  it('stops at VOICE_COMPLETE: no visual plan, storyboard preview or animation, and no way back into research or story', () => {
+    // Its narration complete, it starts nothing and is offered only rewinds within its script and narration.
+    expect(getTransitionKind('VOICE_COMPLETE', 'VISUAL_PLANNING', frame)).toBeNull();
+    expect(getAvailableActions('VOICE_COMPLETE', frame)).toEqual({ runnableJobs: [], sideJobs: [], startsPhase: null, gate: null, rewindTargets: ['IDEA', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'] });
+    expect(getAvailableActions('VOICE_REVIEW', frame)).toMatchObject({ runnableJobs: [], sideJobs: [], gate: { gate: 'VOICE' } });
+    // Each of these runs on a film; none runs on a frame, whatever its status.
+    const filmOnly = [['VOICE_COMPLETE', 'VISUAL_PLAN'], ['VOICE_REVIEW', 'STORYBOARD_PREVIEW'], ['VOICE_COMPLETE', 'STORYBOARD_PREVIEW'], ['VOICE_COMPLETE', 'ANIMATION_RENDER'], ['RESEARCHING', 'RESEARCH'], ['STORY_MINING', 'STORY_MINING']] as const;
+    for (const [status, type] of filmOnly) {
+      expect(resolveEnqueue(status, type).ok, `${status} + ${type} on a film`).toBe(true);
+      expect(resolveEnqueue(status, type, frame), `${status} + ${type}`).toEqual({ ok: false, reason: frameJobRefusal(type, frame) });
+    }
+    expect(frameJobRefusal('VISUAL_PLAN', frame)).toBe("VISUAL_PLAN does not run on an episode's frame project: it runs only its script (SCRIPT), its narration (VOICE) and the episode's own jobs");
+    for (const ctx of [undefined, { projectKind: 'FILM' }, { projectKind: 'EPISODE_STORY' }] as const) {
+      for (const type of JOB_TYPES) expect(frameJobRefusal(type, ctx)).toBeNull();
+    }
+    // Neither a rewind nor a recovery takes it into research or story, or past its narration.
+    for (const to of PROJECT_STATUSES.filter((s) => !FRAME_STATUSES.includes(s))) {
+      expect(getTransitionKind('VOICE_COMPLETE', to, frame), `VOICE_COMPLETE → ${to}`).toBeNull();
+      expect(getTransitionKind('FAILED', to, { ...frame, failedFrom: 'VOICE_GENERATING' }), `FAILED → ${to}`).toBeNull();
+    }
+    expect(getTransitionKind('VOICE_COMPLETE', 'RESEARCHING')).toBe('REWIND');
+    expect(getTransitionKind('VOICE_COMPLETE', 'STORY_APPROVED')).toBe('REWIND');
+    expect(getTransitionKind('FAILED', 'SCRIPT_APPROVED', { ...frame, failedFrom: 'VOICE_GENERATING' })).toBe('REWIND');
+  });
+
+  it('narrates its script through the existing gates, and rewinds from VOICE_COMPLETE for a word fix', () => {
+    const path: [ProjectStatus, ProjectStatus, string][] = [
+      ['IDEA', 'SCRIPT_DRAFT', 'START'],
+      ['SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'COMPLETE'],
+      ['SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'APPROVE'],
+      ['SCRIPT_REVIEW', 'SCRIPT_DRAFT', 'REJECT'],
+      ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'START'],
+      ['VOICE_GENERATING', 'VOICE_REVIEW', 'COMPLETE'],
+      ['VOICE_REVIEW', 'VOICE_COMPLETE', 'APPROVE'],
+      ['VOICE_COMPLETE', 'SCRIPT_DRAFT', 'REWIND'],
+      ['SCRIPT_DRAFT', 'FAILED', 'FAIL'],
+    ];
+    for (const [from, to, kind] of path) expect(getTransitionKind(from, to, frame), `${from} → ${to}`).toBe(kind);
+    expect(getTransitionKind('FAILED', 'SCRIPT_DRAFT', { ...frame, failedFrom: 'SCRIPT_DRAFT' })).toBe('RECOVER');
+    expect(resolveEnqueue('SCRIPT_APPROVED', 'VOICE', frame)).toEqual({ ok: true, enterStatus: 'VOICE_GENERATING' });
+  });
+
+  it("runs an episode's jobs in every status, never moving it (as on every project: the jobs route refuses them)", () => {
+    for (const type of EPISODE_JOB_TYPES) {
+      for (const s of PROJECT_STATUSES) expect(resolveEnqueue(s, type, frame), `${s} ${type}`).toEqual({ ok: true, enterStatus: null });
+    }
+  });
+
+  it('differs from the film table exactly in the rows its own statuses, its own jobs and its IDEA change (asFrameRow)', () => {
+    const film = pipelineTable().split('\n');
+    const framed = pipelineTable('EPISODE_FRAME').split('\n');
+    expect(framed).toEqual(film.flatMap(asFrameRow));
   });
 });
 

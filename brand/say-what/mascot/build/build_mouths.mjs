@@ -3,9 +3,11 @@
 //
 // The approved mouth of each expression is copied byte for byte from its approved file (the master for
 // the default face, heads/head_<expr>.svg otherwise): its <g id="mouth"> and its clipPath, ids included.
-// That copy is the expression's approved state, so a frame at rest shows the approved art. The other two
+// That copy is the expression's approved state, so a frame at rest shows the approved art. The other
 // states are new, hand-written path data below (absolute M/L/C/Z, master units, the coordinate system of
-// every #face). This script only templates them, as build.mjs does.
+// every #face). This script only templates them, as build.mjs does. The skeptical face is mouthless, so
+// all three of its states are new and its rest is the face's own empty mouth (SW-014). The owner
+// approved the new states on 2026-12-03 (SW-014).
 //
 // Style (SPEC §5, §6): closed mouths are 16 u ink lines with round caps, like the approved thinking and
 // investigating mouths; open mouths are an ink cavity, a red tongue clipped to it and a 12 u ink rim,
@@ -72,9 +74,11 @@ const NEW = {
       tongue: 'M 488 648 C 494 624, 510 612, 530 612 C 550 612, 566 624, 572 648 Z',
     },
   },
-  // Approved: no mouth (as in the library), so closed is the empty group and the mouth shows only
-  // while speaking: a small flat-topped mouth under the "T T" eyes.
+  // Approved: no mouth (as in the library). The face keeps its empty mouth at rest, so none of these
+  // states is the approved mouth. While it talks: a small flat-topped mouth under the "T T" eyes, and
+  // between words a short flat line along the mouth's top edge, corner to corner (SW-014, option (b)).
   skeptical: {
+    closed: { line: 'M 490 604 L 570 604' },
     half: {
       cavity: 'M 490 604 L 570 604 C 577 613, 573 628, 560 628 L 500 628 C 487 628, 483 613, 490 604 Z',
       tongue: 'M 500 638 C 505 620, 516 612, 530 612 C 544 612, 555 620, 560 638 Z',
@@ -109,8 +113,10 @@ function file(expr, state) {
   const m = approved ? approvedMouth(expr) : newMouth(expr, state);
   const what = approved
     ? `the approved mouth of ${SPEAKING[expr].source}, copied byte for byte (ids included)`
-    : 'a new drawing in the style of the approved mouths (awaiting the owner\'s approval)';
-  const shown = expr === 'skeptical' && state === 'closed' ? ' The approved skeptical face has no mouth, so this state is empty.' : '';
+    : 'a new drawing in the style of the approved mouths, approved by the owner on 2026-12-03 (SW-014)';
+  const shown = SPEAKING[expr].approved === null && state === 'closed'
+    ? ` The approved ${expr} face has no mouth and keeps none at rest: this short flat line shows only between words while it talks.`
+    : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="${VIEWBOX}">
   <title>Say What? TV mascot talking mouth - ${expr}, ${state}</title>

@@ -231,3 +231,36 @@ describe('a critical fact issue across versions: a new version carries it while 
     expect(await factCheckState(projectId, 3)).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Block 5\.2: its narration changed after the fact checker found .* in v1; run a fact check/) });
   });
 });
+
+describe('a section revision of a version the fact checker never reviewed', () => {
+  it('has the whole script fact-checked, so the sections it did not rewrite cannot pass unchecked; a checked base keeps the check to the rewritten section', async () => {
+    const s = setup();
+    const scriptHeading = (prompt: string) => prompt.split('\n').find((l) => l.startsWith('# The script'));
+    const factChecked = async (v: number) => QualityReport.parse((await version(projectId, v)).row.qualityReport).checks.find((c) => c.id === 'fact_checked')?.status;
+    s.ai.brokenTask = 'script.factCheck';
+    const projectId = await scripted(s);
+    expect(ScriptContent.parse((await version(projectId, 1)).row.content).factCheck).toBeNull();
+    expect(await factChecked(1)).toBe('FAIL');
+
+    // The checker still does not answer: the revision is as unchecked as its base.
+    await s.projects.reviseScript(projectId, { baseVersion: 1, sections: [1], brief: 'Open on the auction itself, not the tavern (test).' }, 'editor');
+    await s.runner.drain();
+    expect(ScriptContent.parse((await version(projectId, 2)).row.content).factCheck).toBeNull();
+    expect(await factChecked(2)).toBe('FAIL');
+
+    // It answers again, and one section is sent back: the fact checker reviews the whole script, not section 2 alone,
+    // because no answering fact check has seen the other sections.
+    s.ai.brokenTask = null;
+    await s.projects.reviseScript(projectId, { baseVersion: 2, sections: [2], brief: 'A sharper turn into the crash (test).' }, 'editor');
+    await s.runner.drain();
+    expect(scriptHeading(s.ai.prompts['script.factCheck']!.at(-1)!)).toBe('# The script');
+    expect(ScriptContent.parse((await version(projectId, 3)).row.content).factCheck).toEqual({ verdict: 'Every block matches its evidence (test).', issues: [] });
+    expect(await factChecked(3)).toBe('PASS');
+
+    // A checked base: the next section revision has only the rewritten section checked, as before.
+    await s.projects.reviseScript(projectId, { baseVersion: 3, sections: [1], brief: 'Tighter still, the auction first (test).' }, 'editor');
+    await s.runner.drain();
+    expect(scriptHeading(s.ai.prompts['script.factCheck']!.at(-1)!)).toBe('# The script — review and change only section 1');
+    expect(await factChecked(4)).toBe('PASS');
+  });
+});
