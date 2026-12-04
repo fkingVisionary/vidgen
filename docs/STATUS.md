@@ -127,15 +127,33 @@ within the approved budget (PRODUCTION_READINESS).
     The approval names the cut the owner saw (`EpisodeApproveInput.cutId`,
     required) and records exactly what was approved; the upload sends that,
     and only while the decision still stands on that one cut, on the
-    episode's channel. An upload that is interrupted, or whose answer is
-    lost, is failed for the owner with a warning to look for a copy, and
-    is never sent twice by itself (KI-110).
+    episode's channel. An upload that is interrupted, or that gets no
+    video id once the whole master was sent, is failed for the owner with
+    a warning to look for a copy, and is never sent twice by itself
+    (KI-110).
+    After the second verification: everything is looked at again after
+    the master is downloaded and before the first request (the decision,
+    the account the channel is connected to now, the master's size and
+    checksum, the upload's own claim on the row). Once the platform has
+    named a video, nothing sends it again, whatever fails afterwards. A
+    cut whose earlier upload may have left a video is approved again only
+    with the owner's word that the channel holds no copy
+    (`EpisodeApproveInput.checkedNoCopy`).
     For A5 and A7: Gate 2's APPROVE goes through `approveEpisode` with the
     cut id; the Gate 2 card reads `Packager.forEpisodeCut` (the package
     with the date proposed as of the reading) and always sends
-    `publishAt`, since without one the episode uploads at once. A Gate 2
-    rejection must lock the cut's row before it writes its decision, and
-    withdrawing an approval must first fail the cut's open publication.
+    `publishAt`, since without one the episode uploads at once. When
+    `approveEpisode` answers 409 because an earlier upload may have left a
+    video, the card shows the reason (it names the video when known) and
+    sends `checkedNoCopy: true` only after the owner has said so.
+    A Gate 2 rejection of an approved cut, or the withdrawal of its
+    approval, first calls `Publisher.withdrawEpisodePublication(cutId,
+    reason, tx)` in its own transaction, after locking the cut's row: it
+    fails a SCHEDULED or WAITING publication, so nothing of it is sent.
+    UPLOADING is the point of no return: while a publication is uploading
+    the call is refused with a 409 in plain words (the upload cannot be
+    recalled; the owner can set the video private afterwards), and the
+    rejection is not recorded. A published cut is refused the same way.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
     image generation from the pilot budget).

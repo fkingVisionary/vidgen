@@ -184,10 +184,14 @@ episodes: `Packager.packageEpisode` (chapters from the cut, a transition
 folded into the next story; the package with a proposed date) and
 `Publisher.approveEpisode` with the streamed upload of the master. Stage 5
 #5's chunked, resumable upload is still to do (KI-110): until then an
-interrupted or unanswered episode upload is failed for the owner, never
-resumed or sent twice by itself. A column for what Gate 2 approved
-(KI-113) and the same handling for a film's lost answer (KI-114) belong
-to the same stage.
+interrupted episode upload, or one that gets no video id after the whole
+master was sent, is failed for the owner, never resumed or sent twice by
+itself, and the cut is approved again only with the owner's word that the
+channel holds no copy (`checkedNoCopy`). Asking the platform for that
+instead of the owner belongs to the same item. `withdrawEpisodePublication`
+is the service check the Gate 2 rejection (A5) calls. A column for what
+Gate 2 approved (KI-113) and the same handling for a film's upload
+(KI-114) belong to the same stage.
 
 The gap mapping:
 
