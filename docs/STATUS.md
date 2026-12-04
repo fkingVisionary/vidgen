@@ -1,8 +1,8 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04 (late, UTC), at `3c5adba` for code: Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the
-cartoon look) and dashboard S1 to S4 merged, with the merge fixes and an Autopilot race fix. Production runs
-`3c5adba` once its current deploy finishes.
+Last updated: 2026-12-04 (late, UTC), at `e361283` for code: since `3c5adba`, LOOK3 (the cartoon look
+polished), PRES-1 (the narrator's contracts) and the YouTube client alias are merged. Production runs
+`e361283` once its current deploy finishes.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -22,7 +22,7 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 **Production.**
 - Railway: one app service and PostgreSQL, behind Basic auth. It runs
-  `3c5adba` once the current deploy finishes.
+  `e361283` once the current deploy finishes.
 - Episodes are off (`EPISODES_ENABLED` false). No anthology code runs
   there.
 - Say What? is seeded (Stage 3) and at autonomy L0, so nothing spends on its
@@ -37,9 +37,12 @@ still describes V1 (KNOWN_ISSUES KI-96).
   `ANIMATION_MAX_COST_USD` is 5. `VOICE_MAX_CHARACTERS` is unchanged at
   12000.
 
-**Health at `3c5adba`.** Run by hand; there is no CI and no lint.
+**Health at `e361283`.** Run by hand; there is no CI and no lint.
 - The serial typecheck is clean.
-- 3576 unit tests pass, in 185 files (5 skipped).
+- 3638 unit tests pass, in 189 files (5 skipped).
+- LOOK3's and PRES-1's integration files pass, run one at a time. One test
+  fake (the episode media's scripted set check) lacked LOOK3's new figure
+  checks; it was fixed at the merge (`5014db9`).
 - The dashboard builds.
 - The last full integration run was at the A6 merge (`4c8c910`): 811
   passed, 6 failed and 1 skipped, in 97 files. All six failures were test
@@ -48,10 +51,20 @@ still describes V1 (KNOWN_ISSUES KI-96).
   integration run is recorded.
 
 **Owner actions outstanding.** The owner will do these later:
-- add `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` as Railway variables,
-  with the redirect
-  `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`;
-- verify the YouTube channel, so it may upload videos longer than 15
+- The YouTube client is on Railway as `YT_CLIENT_ID` and `YT_CLIENT_SECRET`
+  (a Google app shared with another project). From `e361283` the app reads
+  those names as well as `YOUTUBE_CLIENT_*`, as a pair, never mixed.
+- In the Google app: add the redirect
+  `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`,
+  enable the YouTube Data API v3 and the YouTube Analytics API, and set the
+  consent screen to "In production" (in testing, Google's grant lapses
+  after 7 days).
+- Add `TOKEN_ENCRYPTION_KEY` before connecting, so the stored grant is
+  encrypted.
+- Connect: Channels, Say What?, "Connect the publishing account", and choose
+  the YouTube channel. Each studio channel holds its own grant, so one
+  Google app serves several channels and projects.
+- Verify the YouTube channel, so it may upload videos longer than 15
   minutes.
 
 Until then nothing can be uploaded. Nothing is ever published without the
@@ -131,11 +144,16 @@ is unmeasured (KI-60).
     object lands at its planned size. Open: KI-180 to KI-186.
   - The cartoon look's second live bench run scored 7, 8, 6, 5 and 5
     against the bar of 6: two shots under.
-  - LOOK3 (building) fixes what that run showed: chunky limbs, crops at the
-    frame's edge, the night and dusk tints, a floating drum, a thought
-    bubble with no thinker, and small drawing defects such as two pupils in
-    one eye, which it catches and has painted again automatically
-    (SW-025). A third bench run follows.
+  - LOOK3 (merged at `fc6b9b3`, live with `e361283`) fixes what that run
+    showed: chunky limbs (the stick build, checked against the anchor's
+    proportions), crops at the frame's edge (actors whole in frame on every
+    channel), the night and dusk tints (time-of-day grades that keep the
+    pops), a floating drum (props held in the hand), a thought bubble with
+    no thinker, the honesty tag on labels, and small drawing defects such as
+    two pupils in one eye, which the cast check and the look judge catch,
+    with the face enlarged, and have painted again automatically (SW-025).
+    Open: KI-187 to KI-189 and KI-195 to KI-199. A third bench run, fresh so
+    the cast is repainted, follows the deploy.
 - **Stage 4, the anthology.** Everything below is behind `EPISODES_ENABLED`,
   tested on mock providers and scripted fakes only. Single films are
   unchanged. Merged:
@@ -205,10 +223,18 @@ is unmeasured (KI-60).
   the flag on. Nothing nudges the Director yet (KI-122).
 - **The narrator on screen** (SW-024, SW-027). The owner wants the presenter
   on screen most of the time. The design is done and its defaults are set
-  (SW-027); nothing draws him in a story yet. Today he is on screen 0% of a
+  (SW-027). PRES-1 (merged) adds the contracts: the channel's narrator
+  settings, the render spec's narrator block with its windows, and the
+  zone, coverage and timing rules, in core (the presenter's render parts
+  moved to a leaf module to break an import cycle). Nothing draws him in a
+  story yet. Today he is on screen 0% of a
   single film and about 8% of an anthology episode.
-- **Building now:** A5b1 (the EpisodeDirector's skeleton), LOOK3, and PRES-1
-  (the narrator on screen: core contracts only).
+- **Building now:** A5b1 (the EpisodeDirector's skeleton, to ORDERING): built
+  and independently reviewed; the review confirmed the owner's three pilot
+  stories reach Gate 1 and are commissioned as asked, and found one
+  must-fix (with episodes on, the scheduler would pitch its own 5-story
+  episode and block the owner's pitch: an off-by-default auto-pitch flag).
+  A fix round is running. PRES-2 (the renderer draws the narrator).
 - **Planned:** A5b2, A5b3, A7 and J (the end-to-end test), then the
   three-story pilot (SW-017): the Hanoi rat bounty (1902), Diocletian's
   price edict (301 AD) and the Kipper- und Wipperzeit (1620s). PRES-2 to
@@ -233,9 +259,17 @@ SW-019). Wave 1 is merged:
   project page's step strip in place of the nine-stage grid; every page
   loaded lazily (KI-95 closed). Money and More are first versions. Open:
   KI-190 to KI-194.
-- Wave 2 is planned: S5 (Needs-you), S6 (the story bank and the pitch
-  form), S7 (the episode page), S8 (Gate 2 and Published), S9 (stops and
-  holds), S10 (Money), then S11 to S13.
+- Wave 2: S5 (Needs-you on Home) and S11 (media a phone can play: ranged
+  reads, a streaming media route, captions, one player) are building; S11
+  is under review. Then S6 (the story bank and the pitch form), S7 (the
+  episode page), S8 (Gate 2 and Published), S9 (stops and holds), S10
+  (Money), S12 and S13.
+- The owner found the system overwhelming and asked for one visual path
+  from start to finish. A design with phone mockups is done (not built):
+  Home, New video, the video's own page (six plain steps, a lane per story,
+  one "now" sentence, the cost against its cap), one step-in card, watch and
+  approve, and the Making board. Its build packages (V1 to V7) reorder
+  wave 2; they wait for the owner's yes and three decisions.
 
 **Not verified live:** apart from the look bench runs above (paid image and
 vision calls inside a hard cap), nothing built after the storyboard preview
@@ -248,6 +282,7 @@ anthology episode has run on production.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 (night) | LOOK3 (the cartoon look polished, drawing defects caught and repainted), PRES-1 (the narrator's contracts) and the YouTube client alias merged at `e361283`. A5b1 reviewed. The simple start-to-finish journey designed as phone mockups for the owner |
 | 2026-12-04 (late) | Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the cut-out cartoon look) and dashboard S1 to S4 merged at `3c5adba`. The fold done on production; the owner raised two ceilings. The cartoon look's second live bench run (7, 8, 6, 5, 5; LOOK3 begun). The narrator-on-screen design and its defaults (SW-027) |
 | 2026-12-04 | Stage 4's commissioning core (A3), pitch, guard and Gate 1 (A4) and the look bench merged and deployed at `5686021`. The first live look test (failed the bar; LOOK2 begun). The dashboard and many-channels design, with eight audits |
 | 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up). Stage 4's episode script writer (B4), merged and deployed at `14ff851` |

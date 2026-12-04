@@ -1,7 +1,7 @@
 # Implementation plan: Say What? on the platform
 
 Last updated: 2026-12-04, at `3c5adba` (Stage 4's A1 to A4, A4b, A5a, A6 and B1 to B6, LOOK2 and dashboard
-S1 to S4 merged; A5b1, LOOK3 and PRES-1 building). First written after the Stage 1 audit at HEAD `fe2d081`.
+S1 to S4 merged; LOOK3, PRES-1 and the YouTube client alias merged at `e361283`; A5b1 in its fix round; PRES-2, S5 and S11 building). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -283,7 +283,7 @@ The gap mapping:
 | 11 | A publishing package with a scheduling proposal | `publishing-metadata-and-scheduling-proposals` | `modules/judge/src/publisher.ts:25-32`; `apps/web/src/components/publish.tsx:10-28`; `schema.prisma:2886-2915` |
 | 12 | Long-form Judge: one judgement per section, merged in code, instead of truncated digests; a digest that has to be cut escalates | `long-form-judge-digests`, `judge-digest-truncation-long-form` | `modules/judge/src/artifacts.ts:36,60-63,80,123,136-147,162`, `verdict.ts:170-205` |
 
-## Say What?'s look (IN PROGRESS: LOOK2 done; LOOK3 building)
+## Say What?'s look (IN PROGRESS: LOOK2 and LOOK3 done; third bench run next)
 
 The owner chose the jovial cut-out cartoon of the old channel's test render
 (SW-021), after the first live look test failed on a realistic look.
@@ -291,10 +291,10 @@ The owner chose the jovial cut-out cartoon of the old channel's test render
 | Package | Status | What it is |
 |---|---|---|
 | LOOK2 | DONE (`8a25860`) | The cartoon look as Say What?'s guide v2, with its two anchors used for style only (a set is asked for as its own place and checked for it); poses, pops and the insert card; never a blank frame; lone objects that land at their size |
-| LOOK3 | IN PROGRESS | The faults of the cartoon look's second live bench run (7, 8, 6, 5 and 5 against a bar of 6): chunky limbs, crops at the frame's edge, the night and dusk tints, a floating drum, a thought bubble with no thinker, and small drawing defects (such as two pupils in one eye) caught and painted again automatically (SW-025) |
-| Third bench run | PLANNED, after LOOK3 | Live, on production's look bench, inside its cost cap |
+| LOOK3 | DONE (`fc6b9b3`, live with `e361283`) | The faults of the cartoon look's second live bench run (7, 8, 6, 5 and 5 against a bar of 6): chunky limbs, crops at the frame's edge, the night and dusk tints, a floating drum, a thought bubble with no thinker, and small drawing defects (such as two pupils in one eye) caught and painted again automatically (SW-025) |
+| Third bench run | NEXT, after the deploy (fresh, so the cast is repainted) | Live, on production's look bench, inside its cost cap |
 
-## The narrator on screen (IN PROGRESS: PRES-1 building)
+## The narrator on screen (IN PROGRESS: PRES-1 done; PRES-2 building)
 
 The owner wants the presenter on screen most of the time (SW-024). Full-frame
 presenter segments stay as they are; in story scenes he becomes a small
@@ -309,9 +309,9 @@ PRES-5, and PRES-6 last.
 
 | Package | Status | What it is |
 |---|---|---|
-| PRES-1 | IN PROGRESS | Core contracts: the profile's narrator setting, the narrator spec, his corner and coverage, the report fields. Nothing draws him yet |
+| PRES-1 | DONE (`6df1db8`) | Core contracts: the profile's narrator setting, the narrator spec, his corner and coverage, the report fields. Nothing draws him yet |
 | PRES-2 | PLANNED | The renderer: the narrator overlay and caption insets |
-| PRES-3 | PLANNED, after LOOK3 | The animation planner: his windows on screen, step-asides, reactions, the stage kept clear of his corner |
+| PRES-3 | PLANNED (LOOK3 is merged) | The animation planner: his windows on screen, step-asides, reactions, the stage kept clear of his corner |
 | PRES-4 | PLANNED | The Judge: rubrics and pre-checks that know he is there |
 | PRES-5 | PLANNED | Episode media: the cold open with the corner narrator, QA of his coverage (behind `EPISODES_ENABLED`) |
 | PRES-6 | PLANNED, last | The switch-on: Say What?'s profile and a new guide version; unpublished Say What? stories rendered again (CPU only) |
@@ -371,7 +371,7 @@ channel or in pinned productions.
 | ~~The approved ElevenLabs voice~~ | — | **Supplied 2026-12-03:** Jarnathan (`c6SfcYrb2t09NHXiT80T`). The Stage 3 seed binds it through Say What?'s own voice profile family (SW-011) |
 | ~~The episode budget~~ | — | **Chosen 2026-12-03: a three-story pilot first** (design §5.7), five-story episodes after it. ESTIMATE in US dollars (design §11.3): pilot ≈ $45 expected, cap ≈ $66; five stories ≈ $69–76. The owner confirmed the AUD equivalent (≈ A$65 expected, cap ≈ A$95, at ≈ 1.45 AUD per USD). **Ceilings raised 2026-12-04** with the owner's approval: `STUDIO_MAX_VIDEO_COST_USD` 16 (Say What?'s $16 story cap now applies) and `ANIMATION_MAX_COST_USD` 5 on production; `VOICE_MAX_CHARACTERS` unchanged at 12000 |
 | The separate branding document | Completing the brand profile in Stage 3 | Not in the uploads |
-| The YouTube OAuth client | Publishing | The owner will add `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` as Railway variables later, with the redirect URI `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`. The consent screen must be in production |
+| The YouTube OAuth client | Publishing | The client is on Railway as `YT_CLIENT_ID` and `YT_CLIENT_SECRET` (a Google app shared with another project; read from `e361283`). Left for the owner, in the Google app: the redirect URI `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`, the YouTube Data API v3 and YouTube Analytics API enabled, the consent screen in production; then `TOKEN_ENCRYPTION_KEY`, and connect each channel from its page |
 | YouTube channel verification | Uploads longer than 15 minutes, which a full Say What? episode is | The owner will verify the channel later. Nothing is published without the owner at Gate 2 |
 | ~~Visual approval of the mascot master~~ | — | **Approved 2026-12-03** with every listed approximation (SW-013) |
 
