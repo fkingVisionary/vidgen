@@ -197,13 +197,45 @@ export type StagePresence = ChannelVisual['presence'];
 const FRAMING = 'the framing segments (the opening, the introduction, the transitions, the close)';
 
 /**
+ * The render rubric of a presenter-only channel's story render that carries the narrator on screen (SW-024,
+ * contracts/narrator.ts): the presenter stands small in the bottom-left corner of the story's scenes as its narrator,
+ * talking with the narration and reacting to it, and steps aside where a shot needs the whole frame. Who is on screen
+ * is the story's own people with him only in his corner (he is never drawn into a scene as a character), and he is
+ * judged on his share of the story, his step-asides, keeping clear of faces, words and the scene's object, his mouth
+ * and his reactions. What code measured of him (coverage against the channel's target and floor, his timeline with the
+ * reason for every run away, overlaps, his mouth against the narration, his reactions) is in the digest as facts; a
+ * render below the floor, over a face or with a mouth out of time never reaches the model (renderPrecheck). A render
+ * without him keeps 'animation-presenter.1' word for word.
+ */
+export const NARRATOR_ANIMATION_RUBRIC: Rubric = {
+  ...BASE_RUBRICS.ANIMATION,
+  version: 'animation-presenter-narrator.1',
+  artifact: "The finished animated render under review: its automatic checks, the look judge's score per scene, the cast it used and what was missing, what code changed in each scene, and what code measured of the narrator (his share, his runs away and why, overlaps, his mouth, his reactions).",
+  criteria: [
+    ...BASE_RUBRICS.ANIMATION.criteria.map((x) =>
+      x.id === 'characters'
+        ? c('on-screen', 'Who is on screen', "Does every story scene show the story's own people and places acting on the narration, each person always looking the same, with the presenter only as the small narrator in the bottom-left corner and never drawn into a scene as a character (no missing cast, no blank scenes)?", 3, 7)
+        : x,
+    ),
+    c('narrator-share', "The narrator's share", "Is the narrator on screen for his share of the story, near the channel's target and above its floor (the coverage is a measured fact), rather than gone for long stretches?", 2, 6),
+    c('narrator-steps-aside', 'Steps aside for the frame', 'Does the narrator step aside where the story needs the whole frame (maps, documents, charts, timelines, the climax, wide establishing shots) and come back after, every run away having its reason in the measured timeline?', 1, 6),
+    c('narrator-clear', 'Never in the way', "Does the narrator never cover a story character's face, the words on the picture or the object a scene is about (the overlaps are a measured fact)?", 2, 7),
+    c('narrator-mouth', 'Talks with the narration', 'Does his mouth move only while the narration speaks, and rest while it is silent (the measured mouth facts)?', 1, 6),
+    c('narrator-reactions', 'Reacts to the story', 'Do his face and pose fit each beat (shocked at a reveal, skeptical at a doubtful claim, thoughtful in a somber story, never grinning over a death)?', 1, 6),
+  ],
+};
+
+/**
  * The picture gates' rubrics (STORYBOARD, ANIMATION) for a channel whose stage is not filled with characters in
  * every scene. Presenter-only (Say What?): the presenter appears only in the framing segments and the story's scenes
  * show the story's own people and places; no recurring figure: the scenes show the story's people and places, with
  * no presenter or guide. The render's "characters on stage in every scene" gives way to who is on screen, and the
  * storyboard is judged on it too. Every scene filled with characters (the default) keeps the base rubrics.
+ * `narrator`: the render under review carries the narrator on screen; presenter-only, its render rubric is
+ * NARRATOR_ANIMATION_RUBRIC (the storyboard's is unchanged: he is never planned into a shot). No recurring figure has
+ * no narrator, and ignores it.
  */
-export function stagePresenceRubrics(presence: Exclude<StagePresence, 'every-scene'>): Readonly<Partial<Record<JudgeGate, Rubric>>> {
+export function stagePresenceRubrics(presence: Exclude<StagePresence, 'every-scene'>, narrator = false): Readonly<Partial<Record<JudgeGate, Rubric>>> {
   const base = BASE_RUBRICS;
   const presenter = presence === 'presenter-only';
   const tag = presenter ? 'presenter' : 'no-figure';
@@ -215,7 +247,7 @@ export function stagePresenceRubrics(presence: Exclude<StagePresence, 'every-sce
     : c('no-recurring-figure', 'No recurring figure', 'Does every shot show the people, places and things the narration is about, with no recurring presenter or guide figure?', 2, 6);
   return {
     STORYBOARD: { ...base.STORYBOARD, version: `storyboard-${tag}.1`, criteria: [...base.STORYBOARD.criteria, planned] },
-    ANIMATION: { ...base.ANIMATION, version: `animation-${tag}.1`, criteria: base.ANIMATION.criteria.map((x) => (x.id === 'characters' ? onScreen : x)) },
+    ANIMATION: presenter && narrator ? NARRATOR_ANIMATION_RUBRIC : { ...base.ANIMATION, version: `animation-${tag}.1`, criteria: base.ANIMATION.criteria.map((x) => (x.id === 'characters' ? onScreen : x)) },
   };
 }
 
@@ -239,12 +271,13 @@ export const FRAME_SCRIPT_RUBRIC: Rubric = EPISODE_SCRIPT_RUBRIC;
  * The base rubric of a gate for a production's format and its channel's stage: an anthology's story is judged as a
  * story, everything else as a single film; a stage with only the presenter, or no recurring figure, is judged on who
  * is on screen (stagePresenceRubrics) rather than on characters in every scene. An episode's frame (kind
- * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC).
+ * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC). `narrator`: the render under review carries
+ * the narrator on screen (a presenter-only stage's render is judged on him too).
  */
-export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM'): Rubric {
+export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM', narrator = false): Rubric {
   if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return FRAME_SCRIPT_RUBRIC;
   const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
-  const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence)[gate] : undefined;
+  const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence, narrator)[gate] : undefined;
   return story ?? staged ?? BASE_RUBRICS[gate];
 }
 
@@ -276,6 +309,12 @@ export interface RubricOptions {
    * profile, else the defaults (BASE_RUBRICS.COMMISSION).
    */
   commissioning?: CommissioningSource | null;
+  /**
+   * ANIMATION: the render under review carries the narrator on screen (SW-024: its stored spec's `narrator`, what the
+   * renderer drew; never the channel's profile, so a render made before the channel turned him on is judged as it was
+   * made). With a presenter-only stage it is judged with NARRATOR_ANIMATION_RUBRIC; false or absent: as before.
+   */
+  narrator?: boolean;
 }
 
 /**
@@ -298,7 +337,7 @@ export function rubricFor(
     const own = opts.commissioning ?? (guide?.content.profile ? { profile: guide.content.profile.editorial.commissioning, guideVersion: guide.version } : null);
     return own ? commissionRubric(own.profile, own.guideVersion) : BASE_RUBRICS.COMMISSION;
   }
-  const base = baseRubricFor(gate, format, presence, opts.kind);
+  const base = baseRubricFor(gate, format, presence, opts.kind, opts.narrator);
   if (!guide) return base;
   const areas = GATE_AREAS[gate];
   const rules = guide.content.rules.filter((r) => areas.includes(r.area));

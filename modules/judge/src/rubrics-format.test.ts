@@ -2,7 +2,7 @@ import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, Rubric, history
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { judgePrompt } from './prompts.ts';
-import { BASE_RUBRICS, anthologyStoryRubrics, baseRubricFor, rubricFor, stagePresenceRubrics } from './rubrics.ts';
+import { BASE_RUBRICS, NARRATOR_ANIMATION_RUBRIC, anthologyStoryRubrics, baseRubricFor, rubricFor, stagePresenceRubrics } from './rubrics.ts';
 import { DEFAULT_PROFILE_SNAPSHOT as snapshot } from './fixtures/snapshot.ts';
 
 /**
@@ -129,5 +129,92 @@ describe("the picture gates follow the channel's stage (profile.visual.presence)
         expect(parsed.version).not.toBe(BASE_RUBRICS[parsed.gate].version);
       }
     }
+  });
+});
+
+describe('the narrator on screen (SW-024): a render that carries him is judged on him too', () => {
+  const sayWhat = 'presenter-only' as const;
+  const explainer = { version: 3, content: { ...guide.content, scriptStyle: 'ANIMATED_EXPLAINER' as const } };
+  /**
+   * The stage rubrics as they were before the narrator (JSON.stringify of stagePresenceRubrics at f19ea87), byte for
+   * byte: a render without him is judged with exactly these words, ids and versions.
+   */
+  const PRESENTER_ONLY_TODAY =
+    `{"STORYBOARD":{"gate":"STORYBOARD","version":"storyboard-presenter.1","artifact":"The whole-script storyboard version under review: its beats and shots on the narration clock, treatments, evidence coverage, rhythm, forecast and live QA.","passScore":7,"criteria":[{"id":"honest-pictures","label":"Honest pictures","question":"Is every factual shot traced to its claims, reconstructions labelled, and no real person given a generated likeness?","weight":3,"passAt":7},{"id":"rhythm","label":"Rhythm","question":"Do cuts fall on sentence or clause ends, with no shot held too long and treatments that vary?","weight":2,"passAt":6},{"id":"carries-story","label":"Carries the story","question":"Do the pictures add what the narration cannot say, rather than repeat it?","weight":2,"passAt":6},{"id":"producible","label":"Producible","question":"Can it be produced within the forecast and the per-video budget (no unpriced or generated-video shots it cannot afford)?","weight":1,"passAt":5},{"id":"presenter-framing","label":"The presenter in the framing only","question":"Does the storyboard put the presenter only in the framing segments (the opening, the introduction, the transitions, the close), and show the story's own people and places in every other shot?","weight":2,"passAt":6}]},"ANIMATION":{"gate":"ANIMATION","version":"animation-presenter.1","artifact":"The finished animated render under review: its automatic checks, the look judge's score per scene, the cast it used and what was missing, and what code changed in each scene.","passScore":7,"criteria":[{"id":"on-screen","label":"Who is on screen","question":"Does the presenter appear only in the framing segments (the opening, the introduction, the transitions, the close), always looking the same, while every other scene shows the story's own people and places acting on the narration, each person always looking the same (no presenter in a story scene, no missing cast, no blank scenes)?","weight":3,"passAt":7},{"id":"every-scene","label":"Every scene readable","question":"Do the look scores show every scene readable at a glance, in the channel style, with nobody and nothing cut off?","weight":2,"passAt":6},{"id":"no-placeholders","label":"No placeholders","question":"Is the render free of placeholders: blank cards, empty bubbles, bare backgrounds, giant props, text cut off at the frame edge?","weight":2,"passAt":7},{"id":"sound","label":"Sound","question":"Do the narration and the music keep the loudness and level rules (music under the voice)?","weight":1,"passAt":7},{"id":"honest","label":"Honest pictures","question":"Are real people shown only as labelled generic figures, fiction labelled, and no fact added by the pictures?","weight":2,"passAt":7}]}}`;
+
+  const NO_FIGURE_TODAY =
+    `{"STORYBOARD":{"gate":"STORYBOARD","version":"storyboard-no-figure.1","artifact":"The whole-script storyboard version under review: its beats and shots on the narration clock, treatments, evidence coverage, rhythm, forecast and live QA.","passScore":7,"criteria":[{"id":"honest-pictures","label":"Honest pictures","question":"Is every factual shot traced to its claims, reconstructions labelled, and no real person given a generated likeness?","weight":3,"passAt":7},{"id":"rhythm","label":"Rhythm","question":"Do cuts fall on sentence or clause ends, with no shot held too long and treatments that vary?","weight":2,"passAt":6},{"id":"carries-story","label":"Carries the story","question":"Do the pictures add what the narration cannot say, rather than repeat it?","weight":2,"passAt":6},{"id":"producible","label":"Producible","question":"Can it be produced within the forecast and the per-video budget (no unpriced or generated-video shots it cannot afford)?","weight":1,"passAt":5},{"id":"no-recurring-figure","label":"No recurring figure","question":"Does every shot show the people, places and things the narration is about, with no recurring presenter or guide figure?","weight":2,"passAt":6}]},"ANIMATION":{"gate":"ANIMATION","version":"animation-no-figure.1","artifact":"The finished animated render under review: its automatic checks, the look judge's score per scene, the cast it used and what was missing, and what code changed in each scene.","passScore":7,"criteria":[{"id":"on-screen","label":"Who is on screen","question":"Does every scene show the people and places the narration is about, each person always looking the same, with no recurring presenter or guide figure and no missing cast or blank scenes?","weight":3,"passAt":7},{"id":"every-scene","label":"Every scene readable","question":"Do the look scores show every scene readable at a glance, in the channel style, with nobody and nothing cut off?","weight":2,"passAt":6},{"id":"no-placeholders","label":"No placeholders","question":"Is the render free of placeholders: blank cards, empty bubbles, bare backgrounds, giant props, text cut off at the frame edge?","weight":2,"passAt":7},{"id":"sound","label":"Sound","question":"Do the narration and the music keep the loudness and level rules (music under the voice)?","weight":1,"passAt":7},{"id":"honest","label":"Honest pictures","question":"Are real people shown only as labelled generic figures, fiction labelled, and no fact added by the pictures?","weight":2,"passAt":7}]}}`;
+
+  it('a render without him is judged word for word as before: the same rubric ids, versions and text', () => {
+    expect(JSON.stringify(stagePresenceRubrics('presenter-only'))).toBe(PRESENTER_ONLY_TODAY);
+    expect(JSON.stringify(stagePresenceRubrics('presenter-only', false))).toBe(PRESENTER_ONLY_TODAY);
+    expect(JSON.stringify(stagePresenceRubrics('none'))).toBe(NO_FIGURE_TODAY);
+    // A stage with no recurring figure has no narrator: the flag changes nothing there.
+    expect(JSON.stringify(stagePresenceRubrics('none', true))).toBe(NO_FIGURE_TODAY);
+    for (const gate of JUDGE_GATES) {
+      for (const presence of ['every-scene', 'presenter-only', 'none'] as const) {
+        for (const format of [null, SINGLE_FILM, ANTHOLOGY]) {
+          expect(JSON.stringify(rubricFor(gate, guide, format, presence, { narrator: false }))).toBe(JSON.stringify(rubricFor(gate, guide, format, presence)));
+          expect(JSON.stringify(baseRubricFor(gate, format, presence, 'FILM', false))).toBe(JSON.stringify(baseRubricFor(gate, format, presence)));
+        }
+      }
+    }
+    expect(rubricFor('ANIMATION', guide, ANTHOLOGY, sayWhat).version).toBe('animation-presenter.1+guide.3');
+    expect(rubricFor('ANIMATION', null, ANTHOLOGY, sayWhat).version).toBe('animation-presenter.1');
+  });
+
+  it("with him, a presenter-only stage's render is judged with animation-presenter-narrator.1, in these words", () => {
+    const r = rubricFor('ANIMATION', null, ANTHOLOGY, sayWhat, { narrator: true });
+    expect(r).toBe(NARRATOR_ANIMATION_RUBRIC);
+    expect(r).toEqual({
+      gate: 'ANIMATION',
+      version: 'animation-presenter-narrator.1',
+      artifact: "The finished animated render under review: its automatic checks, the look judge's score per scene, the cast it used and what was missing, what code changed in each scene, and what code measured of the narrator (his share, his runs away and why, overlaps, his mouth, his reactions).",
+      passScore: 7,
+      criteria: [
+        { id: 'on-screen', label: 'Who is on screen', question: "Does every story scene show the story's own people and places acting on the narration, each person always looking the same, with the presenter only as the small narrator in the bottom-left corner and never drawn into a scene as a character (no missing cast, no blank scenes)?", weight: 3, passAt: 7 },
+        BASE_RUBRICS.ANIMATION.criteria[1],
+        BASE_RUBRICS.ANIMATION.criteria[2],
+        BASE_RUBRICS.ANIMATION.criteria[3],
+        BASE_RUBRICS.ANIMATION.criteria[4],
+        { id: 'narrator-share', label: "The narrator's share", question: "Is the narrator on screen for his share of the story, near the channel's target and above its floor (the coverage is a measured fact), rather than gone for long stretches?", weight: 2, passAt: 6 },
+        { id: 'narrator-steps-aside', label: 'Steps aside for the frame', question: 'Does the narrator step aside where the story needs the whole frame (maps, documents, charts, timelines, the climax, wide establishing shots) and come back after, every run away having its reason in the measured timeline?', weight: 1, passAt: 6 },
+        { id: 'narrator-clear', label: 'Never in the way', question: "Does the narrator never cover a story character's face, the words on the picture or the object a scene is about (the overlaps are a measured fact)?", weight: 2, passAt: 7 },
+        { id: 'narrator-mouth', label: 'Talks with the narration', question: 'Does his mouth move only while the narration speaks, and rest while it is silent (the measured mouth facts)?', weight: 1, passAt: 6 },
+        { id: 'narrator-reactions', label: 'Reacts to the story', question: 'Do his face and pose fit each beat (shocked at a reveal, skeptical at a doubtful claim, thoughtful in a somber story, never grinning over a death)?', weight: 1, passAt: 6 },
+      ],
+    });
+    expect(BASE_RUBRICS.ANIMATION.criteria.slice(1).map((c) => c.id)).toEqual(['every-scene', 'no-placeholders', 'sound', 'honest']);
+    // The guide's rules are added as to any rubric, and the version names the guide.
+    const guided = rubricFor('ANIMATION', explainer, ANTHOLOGY, sayWhat, { narrator: true });
+    expect(guided.version).toBe('animation-presenter-narrator.1+guide.3');
+    expect(guided.criteria.slice(0, NARRATOR_ANIMATION_RUBRIC.criteria.length)).toEqual(NARRATOR_ANIMATION_RUBRIC.criteria);
+    expect(rubricFor('ANIMATION', guide, SINGLE_FILM, sayWhat, { narrator: true }).version).toBe('animation-presenter-narrator.1+guide.3');
+  });
+
+  it('only the render gate of a presenter-only stage changes: the storyboard, the other gates and the other stages are as without him', () => {
+    expect(JSON.stringify(stagePresenceRubrics('presenter-only', true).STORYBOARD)).toBe(JSON.stringify(stagePresenceRubrics('presenter-only').STORYBOARD));
+    for (const gate of JUDGE_GATES) {
+      for (const presence of ['every-scene', 'presenter-only', 'none'] as const) {
+        if (gate === 'ANIMATION' && presence === 'presenter-only') continue;
+        expect(JSON.stringify(rubricFor(gate, explainer, ANTHOLOGY, presence, { narrator: true }))).toBe(JSON.stringify(rubricFor(gate, explainer, ANTHOLOGY, presence)));
+      }
+    }
+  });
+
+  it('the prompt the Judge reads asks about him in his corner, never for the presenter in the framing segments only', () => {
+    const r = rubricFor('ANIMATION', guide, ANTHOLOGY, sayWhat, { narrator: true });
+    const prompt = judgePrompt({ gate: 'ANIMATION', label: 'x', project: { title: 'T', topic: 't', targetMinutesMin: 4, targetMinutesMax: 7 }, channel: 'Say What?', rubric: r, digest: '' });
+    expect(prompt).toContain('# Rubric animation-presenter-narrator.1+guide.3');
+    for (const id of ['on-screen', 'narrator-share', 'narrator-steps-aside', 'narrator-clear', 'narrator-mouth', 'narrator-reactions']) expect(prompt).toContain(`- ${id} (weight `);
+    expect(prompt).not.toMatch(/appear only in the framing segments|no presenter in a story scene|every scene have characters on stage/);
+    expect(prompt).toMatch(/small narrator in the bottom-left corner/);
+  });
+
+  it('is a valid rubric with unique criteria and the base pass score', () => {
+    const parsed = Rubric.parse(NARRATOR_ANIMATION_RUBRIC);
+    expect(new Set(parsed.criteria.map((c) => c.id)).size).toBe(parsed.criteria.length);
+    expect(parsed.passScore).toBe(BASE_RUBRICS.ANIMATION.passScore);
+    expect(parsed.version).not.toBe(stagePresenceRubrics(sayWhat).ANIMATION!.version);
   });
 });
