@@ -219,6 +219,18 @@ export async function addGuideRule(db: Db, channelRef: string, input: AddGuideRu
  * passes along and the vision checks compare against. A new guide version;
  * an anchor omitted is kept, null clears it.
  */
+/**
+ * Replaces a channel's guide content with `content` (a new version), keeping
+ * the style anchors it has: a bench channel following the guide it was made
+ * from when that guide changes.
+ */
+export async function setGuideContent(db: Db, channelRef: string, content: ChannelStyleGuideContent, actor: string, note: string): Promise<EffectiveGuide> {
+  const v = ChannelStyleGuideContent.parse(content);
+  const channel = await findChannel(db, channelRef);
+  await checkVisualFamily(db, v.profile.visual.visualProfileFamilyId);
+  return inTx(db, (tx) => nextVersion(tx, channel.id, (current) => ({ content: ChannelStyleGuideContent.parse({ ...v, visualStyle: { ...v.visualStyle, anchors: current.visualStyle.anchors } }), note }), actor));
+}
+
 export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyleAnchorsInput, actor: string): Promise<EffectiveGuide> {
   const v = SetStyleAnchorsInput.parse(input);
   const channel = await findChannel(db, channelRef);

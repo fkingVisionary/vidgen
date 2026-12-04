@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sayWhatGuide } from '@docengine/channel';
-import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
+import { ChannelStyleGuideContent, NO_STYLE_ANCHORS, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ProviderError, sniffImage, type ProviderSet } from '@docengine/providers';
 import { renderVideo } from '@docengine/render';
@@ -10,7 +11,7 @@ import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
-import { createChannel, getEffectiveGuide, setStyleAnchors } from '../channel/service.ts';
+import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
@@ -68,6 +69,8 @@ interface BenchProfile {
   channel: { slug: string; name: string; niche: string };
   /** The guide the bench channel is created with (its version 1). */
   guide: () => CreateChannelInput['guide'];
+  /** The bench channel follows that guide: when its content changes, a new version (the bench's anchors kept) and the cast drawn again. */
+  followsGuide: boolean;
   /** Where the anchors come from: the channel's approved files, or candidates the bench paints. */
   anchors: { from: 'files'; files: Readonly<Record<AnchorRole, string>> } | { from: 'candidates'; candidates: typeof SAY_WHAT_ANCHOR_CANDIDATES };
   fixture: BenchFixture;
@@ -77,12 +80,15 @@ export const LOOK_BENCH: Readonly<Record<LookBenchProfile, BenchProfile>> = {
   'history-economics': {
     channel: { slug: BENCH_CHANNEL, name: 'Look benchmark', niche: 'The look benchmark fixture (not a production channel)' },
     guide: () => historyEconomicsGuide(new Date().toISOString()),
+    // The original fixture: its guide stays as the bench channel was made (its rules carry the time they were made).
+    followsGuide: false,
     anchors: { from: 'files', files: HISTORY_ECONOMICS_ANCHOR_FILES },
     fixture: HISTORY_ECONOMICS_FIXTURE,
   },
   'say-what': {
     channel: { slug: SAY_WHAT_BENCH_CHANNEL, name: 'Look benchmark (Say What?)', niche: 'The Say What? look benchmark fixture (not a production channel)' },
     guide: () => sayWhatGuide(),
+    followsGuide: true,
     anchors: { from: 'candidates', candidates: SAY_WHAT_ANCHOR_CANDIDATES },
     fixture: SAY_WHAT_FIXTURE,
   },
@@ -281,7 +287,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     }
   };
   await mkdir(join(o.outDir, 'public'), { recursive: true });
-  const channelId = await timed('channel', () => benchChannel(db, providers, bench, !!o.fresh));
+  const channelId = await timed('channel', () => benchChannel(db, providers, bench, !!o.fresh, notes));
   // The look judge's estimate (with the guide the judge will see) is held back from the start: the anchors and
   // the cast can never spend it, so a run that fits its cap is always judged.
   if (o.until !== 'cast' && !providers.ai.info.mock) {
@@ -501,13 +507,41 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   return result;
 }
 
-/** The bench channel of a profile: created with the profile's guide, pinned PAUSED at L0, its anchors (approved files) in place. */
-async function benchChannel(db: Database, providers: ProviderSet, bench: BenchProfile, fresh: boolean): Promise<string> {
+/** A guide's content without its anchors, hashed stably (Postgres jsonb does not keep key order). */
+export function guideContentHash(content: ChannelStyleGuideContent): string {
+  const stable = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(stable)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, stable((v as Record<string, unknown>)[k])]),
+          )
+        : v;
+  return createHash('sha256')
+    .update(JSON.stringify(stable({ ...content, visualStyle: { ...content.visualStyle, anchors: NO_STYLE_ANCHORS } })))
+    .digest('hex');
+}
+
+/** The bench channel of a profile: created with the profile's guide (followed when it changes), pinned PAUSED at L0, its anchors (approved files) in place. */
+async function benchChannel(db: Database, providers: ProviderSet, bench: BenchProfile, fresh: boolean, notes: string[]): Promise<string> {
   const existing = await db.channel.findUnique({ where: { slug: bench.channel.slug }, select: { id: true, status: true, autonomyLevel: true } });
   const channelId = existing?.id ?? (await createChannel(db, { ...bench.channel, guide: bench.guide() }, 'bench')).channelId;
   // It never spends on its own: the scheduler and the idea generation take only ACTIVE channels above L0, the
   // autopilot advances only projects of a channel above L0 (and the bench channel has none).
   if (existing?.status !== 'PAUSED' || existing.autonomyLevel !== 'L0') await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED', autonomyLevel: 'L0' } });
+  // The channel's guide changed since the bench channel was made: the bench follows it (a new version keeping the
+  // bench's anchors), and the cast is drawn again under it, so a run judges the look the channel has now.
+  if (existing && bench.followsGuide) {
+    const wanted = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(bench.guide()));
+    const current = await getEffectiveGuide(db, channelId);
+    if (guideContentHash(current.content) !== guideContentHash(wanted)) {
+      const g = await setGuideContent(db, channelId, wanted, 'bench', `the ${bench.channel.name} bench follows its channel's guide, which changed`);
+      await retireCast(db, channelId);
+      notes.push(`the channel's guide changed since the bench channel's v${current.version}: the bench follows it (v${g.version}, its anchors kept) and draws the cast again`);
+    }
+  }
   if (bench.anchors.from === 'files') {
     // The anchors' bytes are put again every run (MOCK storage forgets them between processes).
     const ids: Record<AnchorRole, string> = { character: '', set: '' };

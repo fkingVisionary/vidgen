@@ -4,8 +4,10 @@ import { join, relative } from 'node:path';
 import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
-import { getEffectiveGuide } from '../channel/service.ts';
-import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
+import { sayWhatGuide } from '@docengine/channel';
+import { ChannelStyleGuideContent, NewChannelGuideContent } from '@docengine/core';
+import { getEffectiveGuide, setGuideContent } from '../channel/service.ts';
+import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, guideContentHash, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
 
 /**
  * The Say What? bench's anchors and cap across runs, stopped after the cast
@@ -350,5 +352,32 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     const recorded = (await ledgerOf('crash')).reduce((n, c) => n + Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0), 0);
     expect(last.spentUsd).toBeGreaterThanOrEqual(recorded - 1e-6);
     expect(last.spentUsd).toBeGreaterThan(images.painted.length * 0.001 - 1e-9);
+  });
+
+  it("follows the channel's guide when it changes: a new bench version keeping the anchors, the cast drawn again; no change, no version", { timeout: 180_000 }, async () => {
+    const images = new RecordedImages();
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai: new ScriptedVision(), image: images };
+    const one = await bench(providers, { runId: 'follow-1' });
+    const g1 = await getEffectiveGuide(db, SAY_WHAT_BENCH_CHANNEL);
+    const wanted = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+    expect(guideContentHash(g1.content)).toBe(guideContentHash(wanted));
+    // The bench guide drifts from the channel's (as when the channel's guide changes in code).
+    await setGuideContent(db, SAY_WHAT_BENCH_CHANNEL, { ...g1.content, visualStyle: { ...g1.content.visualStyle, promptFragment: 'an older look' } }, 'test', 'drift');
+    const painted = images.painted.length;
+    const two = await bench(providers, { runId: 'follow-2' });
+    const g2 = await getEffectiveGuide(db, SAY_WHAT_BENCH_CHANNEL);
+    expect(g2.version).toBe(g1.version + 2);
+    expect(guideContentHash(g2.content)).toBe(guideContentHash(wanted));
+    expect(g2.content.visualStyle.anchors).toEqual(g1.content.visualStyle.anchors);
+    expect(two.notes).toContain(`the channel's guide changed since the bench channel's v${g1.version + 1}: the bench follows it (v${g2.version}, its anchors kept) and draws the cast again`);
+    expect(two.anchors.character).toMatchObject({ source: 'reused', assetId: one.anchors.character.assetId });
+    // The cast is drawn again (not the anchors).
+    expect(images.painted.length).toBeGreaterThan(painted);
+    expect((await paintedItems('follow-2')).some((i) => i.startsWith('anchor:'))).toBe(false);
+    // Nothing changed since: no new version, nothing painted.
+    const three = await bench(providers, { runId: 'follow-3' });
+    expect((await getEffectiveGuide(db, SAY_WHAT_BENCH_CHANNEL)).version).toBe(g2.version);
+    expect(await paintedItems('follow-3')).toEqual([]);
+    expect(three.notes.some((n) => n.includes("the channel's guide changed"))).toBe(false);
   });
 });
