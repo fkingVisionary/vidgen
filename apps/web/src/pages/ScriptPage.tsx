@@ -183,8 +183,9 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
     onQueued();
   });
   const factCheck = useScriptRequest(() => api.factCheckScript(p.id, { baseVersion: s!.version }), onQueued);
-  // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered.
-  const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked') && c.status === 'FAIL');
+  // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered (an
+  // episode frame's parts no fact check that answered has covered, too).
+  const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked' || c.id === 'episode.fact-checked') && c.status === 'FAIL');
   const overMaxToggle = (id: string) => (
     <label htmlFor={id} className="mt-2 flex items-start gap-2 text-xs text-stone-600">
       <input id={id} type="checkbox" checked={overMax} onChange={(e) => setOverMax(e.target.checked)} className="mt-0.5" />
