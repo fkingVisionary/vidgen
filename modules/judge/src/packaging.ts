@@ -623,20 +623,56 @@ export class Packager {
   }
 
   async chooseTitle(packageId: string, title: string): Promise<VideoPackageView> {
+    await this.refuseApprovedEpisodePackage(packageId);
     const row = await this.deps.db.videoPackage.update({ where: { id: packageId }, data: { chosenTitle: title } }).catch(() => null);
     if (!row) throw new NotFoundError('Video package', packageId);
     return toPackageView(row);
   }
 
-  /** The person picks one of the package's thumbnails (by its layout); a flagged one too, since it is their decision. */
+  /**
+   * The person picks one of the package's thumbnails (by its layout); a film's flagged one too, since it is their
+   * decision. An episode's package never takes a thumbnail the pays-off check dropped (SW-005), and once its cut is
+   * approved at Gate 2 it is not changed at all: what is uploaded is what was approved.
+   */
   async chooseThumbnail(packageId: string, layout: string): Promise<VideoPackageView> {
     const { db } = this.deps;
     const row = await db.videoPackage.findUnique({ where: { id: packageId } });
     if (!row) throw new NotFoundError('Video package', packageId);
+    await this.refuseApprovedEpisodePackage(packageId);
     const variants = variantsOf(row.thumbnails);
     const v = variants.find((x) => x.layout === layout);
     if (!v) throw new ConflictError(`The package has no "${layout}" thumbnail (${variants.length ? `its thumbnails: ${variants.map((x) => x.layout).join(', ')}` : 'it has none'})`);
+    if (row.episodeCutId && v.paysOff !== true) throw new ConflictError(`The "${layout}" thumbnail's words failed the pays-off check${v.reason ? ` (${v.reason})` : ''}: an episode is never published with it`);
     return toPackageView(await db.videoPackage.update({ where: { id: packageId }, data: { chosenThumbnail: v.layout, thumbnailAssetId: v.assetId, thumbnailText: v.text } }));
+  }
+
+  /** An episode's package is frozen once its cut is approved at Gate 2: the upload sends what the owner approved. */
+  private async refuseApprovedEpisodePackage(packageId: string): Promise<void> {
+    const { db } = this.deps;
+    const row = await db.videoPackage.findUnique({ where: { id: packageId }, select: { episodeCutId: true } });
+    if (!row?.episodeCutId) return;
+    const cut = await db.episodeCut.findUnique({ where: { id: row.episodeCutId }, select: { version: true, status: true } });
+    if (cut?.status === 'APPROVED') throw new ConflictError(`Cut v${cut.version} is approved for publishing, and its package is as Gate 2 approved it: to change the title or the thumbnail, approve the episode again once its publication has failed`);
+  }
+
+  /**
+   * An episode cut's package as Gate 2 shows it (null: not packaged yet): the package, the cut it is of, why it falls
+   * short of FINAL if it does, and the proposed publishing date. The date is worked out again at `now` (the rule is
+   * deterministic, and the one stored at packaging ages: it may be past by Gate 2), so the card can always send it.
+   */
+  async forEpisodeCut(cutId: string, now: Date = new Date()): Promise<EpisodePackageView | null> {
+    const { db } = this.deps;
+    const row = await db.videoPackage.findFirst({ where: { episodeCutId: cutId }, orderBy: { createdAt: 'desc' } });
+    if (!row) return null;
+    const cut = await db.episodeCut.findUnique({ where: { id: cutId }, select: { episode: { select: { channelId: true } } } });
+    const shortfall = recordOf(recordOf(row.payOffCheck).episode).shortfall;
+    const view = toPackageView(row);
+    return {
+      ...view,
+      episodeCutId: cutId,
+      scheduleProposal: cut ? proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, cut.episode.channelId) }, now) : null,
+      shortfall: typeof shortfall === 'string' ? shortfall : episodePackageShortfall(view),
+    };
   }
 
   /** The approved script's claims, each once, in the dossier's order. */
@@ -694,6 +730,8 @@ export class Packager {
     const { db, providers } = this.deps;
     const project = await db.project.findUnique({ where: { id: projectId }, include: { channel: true, idea: true } });
     if (!project) throw new NotFoundError('Project', projectId);
+    // An anthology episode's story or frame is packaged only as the whole episode (packageEpisode): nothing is paid for a package nobody can publish.
+    if (project.kind !== 'FILM') throw new ConflictError("This project is part of an anthology episode: it is packaged only as the whole episode, once its cut is ready");
     const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
     if (!render) throw new ConflictError('The project has no finished render to package');
     const report = (render.report ?? {}) as ReportShape;
@@ -1735,6 +1773,15 @@ export const SCHEDULE_RULE = { aheadMs: 48 * HOUR, afterLastMs: 72 * HOUR, hourU
 export interface ScheduleProposal {
   publishAt: string;
   rule: string;
+}
+
+/** An episode cut's package as Gate 2 shows it: the package's view with what an episode adds. */
+export interface EpisodePackageView extends VideoPackageView {
+  episodeCutId: string;
+  /** The proposed publishing date as of the reading (null: the cut is gone). Gate 2 sends a date explicitly: without one an approval publishes as soon as the upload ends. */
+  scheduleProposal: ScheduleProposal | null;
+  /** Why the package cannot go to FINAL (fewer than two titles, or no thumbnail, left after the pays-off check), else null. */
+  shortfall: string | null;
 }
 
 /**
