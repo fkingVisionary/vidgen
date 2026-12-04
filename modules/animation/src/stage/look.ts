@@ -18,7 +18,7 @@ import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEv
  */
 
 export const LOOK_TASK = 'animation.look-judge';
-export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.3-2026-12-07';
+export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.4-2026-12-07';
 export const LOOK_BATCH_SCENES = 4;
 export const LOOK_FRAME_WIDTH = 640;
 export const DEFAULT_LOOK_THRESHOLD = 6;

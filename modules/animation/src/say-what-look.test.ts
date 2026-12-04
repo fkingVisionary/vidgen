@@ -3,7 +3,7 @@ import { ChannelStyleGuideContent, HISTORY_ECONOMICS_PROFILE, NewChannelGuideCon
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_FIXTURE } from './bench/fixtures.ts';
 import { buildScenes } from './stage/build.ts';
-import { derivedCastPlan } from './stage/direction.ts';
+import { artDirectionSystemPrompt, derivedCastPlan } from './stage/direction.ts';
 import { lookSystemPrompt } from './stage/look.ts';
 import { bareScenes, spritesOf } from './stage/motion.ts';
 import { ACTED_POSE_AT_MS, actionPose, planScenes, simpleStaging } from './stage/plan.ts';
@@ -65,6 +65,13 @@ describe('Say What? is the cut-out cartoon without a guide (SW-021)', () => {
     expect(p).not.toMatch(/the guide\b/i);
     expect(p).toContain('never add a stand-in character');
     expect(p).toContain("The channel's presenter");
+  });
+
+  it('its art director casts the props its devices need (both things and a scale for a comparison, the lone object for its card)', () => {
+    const p = artDirectionSystemPrompt(sayWhat, { character: true, set: true });
+    expect(p).toContain("THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale");
+    expect(p).toContain('NO STAND-IN: cast only the people the shots show');
+    expect(artDirectionSystemPrompt(history, { character: true, set: true })).not.toContain('DEVICES NEED THEIR PROPS');
   });
 
   it('History & Economics is taught none of it (its prompts are its golden files)', () => {
