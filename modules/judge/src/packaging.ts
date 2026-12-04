@@ -1,10 +1,29 @@
-import { randomUUID } from 'node:crypto';
-import { HISTORY_ECONOMICS_PROFILE, type ChannelBrand, type ChannelProfile, type ChannelPublishing, type ChannelThumbnail, type PackageThumbnailView, type PayOffCheckView, type ThumbnailLayout, type VideoPackageView } from '@docengine/core';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  EpisodeChapter,
+  EpisodeScriptMeta,
+  HISTORY_ECONOMICS_PROFILE,
+  PRESENTER_POSE_FILES,
+  THUMBNAIL_LAYOUTS,
+  type ChannelBrand,
+  type ChannelProfile,
+  type ChannelPublishing,
+  type ChannelThumbnail,
+  type PackageThumbnailView,
+  type PayOffCheckView,
+  type PresenterPoseFile,
+  type ThumbnailLayout,
+  type VideoPackageView,
+} from '@docengine/core';
 import { libraryCaller, type CallProvider } from '@docengine/animation';
-import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
+import { brandRole, channelBrandAssets, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
-import { buildAssetKey, type ProviderSet } from '@docengine/providers';
+import { buildAssetKey, fileStorage, type ProviderSet } from '@docengine/providers';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
 import { channelFramingBlock } from './framing.ts';
@@ -793,4 +812,940 @@ export class Packager {
     this.logger.info({ projectId, renderId: render.id, packageId: row.id, chapters: yt.length, thumbnail: !!used, thumbnails: variants.length, skipped: skipped.length, payOff: check?.status ?? null }, 'video packaged');
     return toPackageView(row);
   }
+
+  // ── Episodes ────────────────────────────────────────────────────────────────
+
+  /**
+   * Packages a READY cut of an anthology episode (ANTHOLOGY_EPISODES §10), on the episode's frame project: the options
+   * from one model call (or copied from an earlier cut's package when the package was not sent back, §9.5: no call),
+   * every option checked by code against the claims the cut says and the failures dropped (§10.4), one repair call when
+   * fewer than two titles or no thumbnail are left; the thumbnails composed from frames of the stories' own video, the
+   * presenter only from the channel's approved vector files; the chapters and the description from the cut; a proposed
+   * publishing date. Idempotent per cut: the newest package of the cut is returned as it is.
+   */
+  async packageEpisode(episodeId: string, cutId: string): Promise<VideoPackageView> {
+    const { db, providers } = this.deps;
+    const cut = await db.episodeCut.findUnique({ where: { id: cutId }, include: { episode: { include: { channel: { select: { name: true } } } } } });
+    if (!cut || cut.episodeId !== episodeId) throw new NotFoundError('Episode cut', cutId);
+    const existing = await db.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' } });
+    if (existing) return toPackageView(existing);
+    if (cut.status !== 'READY' || !cut.assetId) throw new ConflictError(`Cut v${cut.version} cannot be packaged: it is ${cut.status}${cut.assetId ? '' : ' with no master'} (a cut is packaged once it is READY)`);
+    const { episode } = cut;
+    const frameProjectId = episode.frameProjectId;
+    const profile = (await resolveChannelConfig(db, frameProjectId)).profile;
+    const material = await loadEpisodeEvidence(db, cut, frameProjectId);
+    if (!material.stories.length) throw new ConflictError(`Running order v${cut.orderVersion} of the episode has no story to package`);
+    const layouts = thumbnailLayoutsFor(profile.thumbnail);
+    const rules = { maxWords: profile.thumbnail.maxWords, layouts };
+    const call = libraryCaller(db, providers as ProviderSet, { projectId: frameProjectId });
+    const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
+    const ask = (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) =>
+      this.askEpisodePackager(call, cut.id, round, profile, {
+        theme: episode.theme,
+        logline: episode.logline,
+        channel: episode.channel.name,
+        stories: material.stories,
+        coldOpen: material.coldOpen,
+        recentTitles,
+        ...extra,
+      });
+
+    // The options: an earlier cut's package's, unless the package was sent back since; else the Packager's.
+    const earlier = await this.earlierEpisodePackage(cut);
+    let basis: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; callId: string | null; reusedFrom: string | null };
+    if (earlier.reuse) basis = { ...earlier.reuse, callId: null };
+    else {
+      const r = await ask(1, { fixes: earlier.fixes });
+      basis = { lead: r.out.lead, summary: r.out.summary, tags: r.out.tags, notes: r.out.notes, options: optionsOf(r.out, 1), callId: r.callId, reusedFrom: null };
+    }
+    let checked = payoffCheck(basis.options, material, rules);
+    let repairCallId: string | null = null;
+    const notes = [...basis.notes];
+    const first = offered(checked, layouts);
+    let short = shortOf(first.titles.length, first.thumbs.filter((t) => t.paysOff).length);
+    if (short) {
+      // One repair call: the drops with why; what passes is added to what passed before.
+      try {
+        const r = await ask(2, { fixes: earlier.fixes, dropped: checked.filter((o) => !o.paysOff).map((o) => ({ kind: o.kind, text: o.text, reason: o.reason })) });
+        repairCallId = r.callId;
+        checked = payoffCheck([...checked.map(({ paysOff: _p, reason: _r, ...o }) => o), ...optionsOf(r.out, 2)], material, rules);
+      } catch (err) {
+        this.logger.warn({ episodeId, cutId, err: errText(err) }, 'the repair call could not run');
+        notes.push(`The repair call could not run (${errText(err)})`);
+      }
+    }
+    const { titles, thumbs } = offered(checked, layouts);
+    short = shortOf(titles.length, thumbs.filter((t) => t.paysOff).length);
+
+    // The thumbnails: a frame of the story's own video, the presenter from the approved vector files.
+    const variants: (StoredVariant & { story: string; claimKeys: string[]; mascotPose: PresenterPoseFile | null; halo: boolean })[] = [];
+    const skipped: { layout: string; reason: string }[] = layouts.filter((l) => !thumbs.some((t) => t.layout === l)).map((layout) => ({ layout, reason: 'The Packager proposed no thumbnail in this layout' }));
+    const dir = await mkdtemp(join(tmpdir(), 'episode-package-'));
+    try {
+      const keyArt = new Map<string, { png: Uint8Array | null; note: string | null }>();
+      const poses = new Map<string, { svg: Uint8Array } | { reason: string }>();
+      for (const option of thumbs) {
+        const layout = option.layout!;
+        const story = material.stories.find((s) => s.key === option.story) ?? material.stories.find((s) => option.claimKeys[0]?.startsWith(`${s.key}:`)) ?? material.stories[0]!;
+        const poseName = profile.thumbnail.mascot === 'none' || layout === 'subject-dominant' ? null : (option.mascotPose ?? DEFAULT_POSE[layout] ?? null);
+        if (poseName && !poses.has(poseName)) poses.set(poseName, await this.mascotPoseFile(episode.channelId, poseName));
+        const pose = poseName ? poses.get(poseName)! : null;
+        if (layout === 'mascot-reaction' && (!pose || 'reason' in pose)) {
+          skipped.push({ layout, reason: pose && 'reason' in pose ? pose.reason : 'The channel draws no presenter on thumbnails' });
+          continue;
+        }
+        if (pose && 'reason' in pose) notes.push(`The ${layout} thumbnail is drawn without the presenter: ${pose.reason}`);
+        if (!keyArt.has(story.key)) keyArt.set(story.key, await this.storyKeyArt(story, dir));
+        const art = keyArt.get(story.key)!;
+        try {
+          const t = await composeEpisodeThumbnail({ layout, keyArt: art.png, mascotPose: pose && 'svg' in pose ? pose.svg : null, text: option.text }, profile.thumbnail);
+          const assetId = randomUUID();
+          const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: 'png' });
+          await providers.storage.put(storageKey, t.png, { contentType: 'image/png', metadata: { role: 'thumbnail', cut: cut.id, layout } });
+          await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false } as Prisma.InputJsonValue } });
+          variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false });
+        } catch (err) {
+          skipped.push({ layout, reason: `It could not be composed (${errText(err)})` });
+          this.logger.warn({ episodeId, cutId, layout, err: errText(err) }, 'the thumbnail could not be composed');
+        }
+      }
+      for (const [key, art] of keyArt) if (art.note) notes.push(`${key}: ${art.note}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+
+    // Chapters from the cut; sources grouped by story; music credits and the fiction note from the stories' renders.
+    const cutChapters = (Array.isArray(cut.chapters) ? cut.chapters : []).flatMap((c) => {
+      const parsed = EpisodeChapter.safeParse(c);
+      return parsed.success ? [parsed.data] : [];
+    });
+    const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0);
+    const sources: { story: string; lines: string[] }[] = [];
+    for (const s of material.stories) {
+      const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
+      sources.push({ story: s.title, lines: rows.map((x) => (x.url ? `${x.title}: ${x.url}` : x.title)) });
+    }
+    const reports = material.stories.map((s) => (s.report ?? {}) as ReportShape);
+    const music = [...new Set(reports.flatMap((r) => r.music?.attributions ?? []))];
+    const fiction = [...new Set(reports.flatMap((r) => (r.castPlan?.characters ?? []).filter((c) => c.basis === 'FICTION').map((c) => c.name)))];
+    const description = composeEpisodeDescription({ lead: basis.lead, summary: basis.summary, chapters, sources, music, fiction }, profile.publishing);
+    const scheduleProposal = proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, episode.channelId) }, new Date());
+
+    // What was offered: the titles that pay off first (in their order), then everything dropped, each with its claim keys.
+    const items = [...titles, ...checked.filter((o) => !titles.includes(o))].map(storedOption);
+    const used = variants.find((v) => v.paysOff === true) ?? null;
+    const row = await db.videoPackage.create({
+      data: {
+        projectId: frameProjectId,
+        renderId: cut.id,
+        episodeCutId: cut.id,
+        titles: titles.map((t) => t.text),
+        description,
+        chapters,
+        tags: basis.tags,
+        thumbnailText: used?.text ?? null,
+        thumbnailAssetId: used?.assetId ?? null,
+        thumbnails: variants as unknown as Prisma.InputJsonValue,
+        skippedLayouts: skipped,
+        payOffCheck: { status: 'RAN', items, error: null, providerCallId: basis.callId, episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short } } as unknown as Prisma.InputJsonValue,
+        notes: notes.slice(0, 12),
+        scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
+        providerCallId: basis.callId ?? repairCallId,
+      },
+    });
+    this.logger.info({ episodeId, cutId, packageId: row.id, titles: titles.length, thumbnails: variants.length, dropped: checked.filter((o) => !o.paysOff).length, reused: !!basis.reusedFrom, repaired: !!repairCallId, short }, 'episode packaged');
+    return toPackageView(row);
+  }
+
+  /** The Packager's call for an episode (through the ledger). */
+  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, input: EpisodePackagePromptInput): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
+    const { providers } = this.deps;
+    let callId: string | null = null;
+    const r = await call(
+      'ai',
+      'generateObject',
+      () =>
+        providers.ai.generateObject({
+          task: EPISODE_PACKAGE_TASK,
+          schema: EpisodePackageOutput,
+          schemaName: 'EpisodePackage',
+          system: episodePackageSystemPrompt(profile),
+          messages: [{ role: 'user', content: episodePackagePrompt(input) }],
+          effort: 'medium',
+          maxTokens: EPISODE_PACKAGE_MAX_TOKENS,
+          ...(this.deps.model ? { model: this.deps.model } : {}),
+        }),
+      { request: { task: EPISODE_PACKAGE_TASK, renderId: cutId, episodeCutId: cutId, round, promptVersion: EPISODE_PACKAGE_PROMPT_VERSION }, summarize: (x) => ({ titles: x.object.titles.length, thumbnails: x.object.thumbnails.length }), onRecorded: (id) => (callId = id) },
+    );
+    return { out: r.object, callId };
+  }
+
+  /**
+   * The package an earlier cut of the episode can lend this one (§9.5): the newest earlier cut's, unless a cut since was
+   * sent back with a PACKAGE target (then a new call, told why). Its options that paid off are re-checked against this
+   * cut; its lead, summary, tags and notes are kept.
+   */
+  private async earlierEpisodePackage(cut: { id: string; episodeId: string; version: number }): Promise<{ reuse: { lead: string; summary: string; tags: string[]; notes: string[]; options: EpisodeOption[]; reusedFrom: string } | null; fixes: string | null }> {
+    const { db } = this.deps;
+    const earlier = await db.episodeCut.findMany({ where: { episodeId: cut.episodeId, version: { lt: cut.version } }, orderBy: { version: 'desc' }, select: { id: true, rejectionTarget: true, rejectionReason: true } });
+    for (const c of earlier) {
+      if (c.rejectionTarget.includes('PACKAGE')) return { reuse: null, fixes: c.rejectionReason ?? 'The package was sent back' };
+      const pkg = await db.videoPackage.findFirst({ where: { episodeCutId: c.id }, orderBy: { createdAt: 'desc' } });
+      if (!pkg) continue;
+      const basis = recordOf(recordOf(pkg.payOffCheck).episode);
+      const options = episodePackageOptions(pkg.payOffCheck).filter((o) => o.paysOff);
+      if (typeof basis.lead !== 'string' || typeof basis.summary !== 'string' || !options.length) return { reuse: null, fixes: null };
+      const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+      return {
+        reuse: {
+          lead: basis.lead,
+          summary: basis.summary,
+          tags: strings(pkg.tags),
+          notes: strings(pkg.notes),
+          options: options.map((o) => ({ kind: o.kind, text: o.text, claimKeys: o.claimKeys, round: 0, ...(o.kind === 'thumbnail' ? { layout: o.layout ?? undefined, story: o.story ?? undefined, mascotPose: o.mascotPose } : {}) })),
+          reusedFrom: pkg.id,
+        },
+        fixes: null,
+      };
+    }
+    return { reuse: null, fixes: null };
+  }
+
+  /**
+   * The presenter's pose from the channel's brand registry, exactly as registered (SW-006, SW-013): an approved vector
+   * file whose bytes match its registered checksum; anything else is not drawn, with why.
+   */
+  private async mascotPoseFile(channelId: string, pose: PresenterPoseFile): Promise<{ svg: Uint8Array } | { reason: string }> {
+    const role = brandRole.mascotPose(pose);
+    const file = (await channelBrandAssets(this.deps.db, channelId)).get(role);
+    if (!file) return { reason: `The brand registry has no "${pose}" pose (${role})` };
+    if (file.awaitingApproval) return { reason: `The "${pose}" pose awaits the owner's approval` };
+    if (file.mimeType !== 'image/svg+xml') return { reason: `The "${pose}" pose is not a vector file (${file.mimeType})` };
+    try {
+      const svg = await this.deps.providers.storage.get(file.storageKey);
+      if (!file.checksumSha256 || sha256Hex(svg) !== file.checksumSha256) return { reason: `The "${pose}" pose's stored file does not match its registered checksum, so it is not drawn` };
+      return { svg };
+    } catch (err) {
+      return { reason: `The "${pose}" pose could not be read (${errText(err)})` };
+    }
+  }
+
+  /** A story's key art: a full-size frame of its segment's video at its best-scored moment (keyArtMoment); null with why when it cannot be read. */
+  private async storyKeyArt(story: EpisodeStoryMaterial, dir: string): Promise<{ png: Uint8Array | null; note: string | null }> {
+    const { db, providers } = this.deps;
+    const fallback = (why: string) => ({ png: null, note: `${why}: its thumbnails show the channel's background` });
+    if (!story.assetId) return fallback('the story has no video');
+    try {
+      const asset = await db.mediaAsset.findUnique({ where: { id: story.assetId }, select: { storageKey: true } });
+      if (!asset) return fallback("the story's video is not stored");
+      const video = join(dir, `${story.key}.mp4`);
+      await fileStorage(providers.storage).getToFile(asset.storageKey, video);
+      const moment = keyArtMoment(story.report);
+      return { png: await videoFrame(video, moment.atMs, join(dir, `${story.key}.png`)), note: null };
+    } catch (err) {
+      this.logger.warn({ story: story.key, err: errText(err) }, 'the key art could not be read');
+      return fallback(`the key art could not be read (${errText(err)})`);
+    }
+  }
+}
+
+// ── Anthology episodes (ANTHOLOGY_EPISODES §10) ──────────────────────────────
+//
+// An episode's package is made for one cut: five title options and three thumbnail ideas from one model call, each
+// citing the claims it rests on; a deterministic pays-off check (§10.4) drops every option that cites a claim the cut
+// never says (SW-005); the thumbnails composed by code from a frame of each story's own video, with the presenter drawn
+// only from the channel's approved vector files (SW-006, SW-013); the chapters and the description from the cut; and a
+// proposed publishing date (§10.5). A single film's package is made as before (package() above).
+
+export const EPISODE_PACKAGE_TASK = 'studio.package.episode';
+export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.0-2026-12-04';
+const EPISODE_PACKAGE_MAX_TOKENS = 6000;
+/** The title options an episode's package asks for (§10.1). */
+export const EPISODE_TITLE_OPTIONS = 5;
+/** Fewer titles than this, or no thumbnail, left after the pays-off check: one repair call, then the FINAL pre-check sends the package back (§9.4). */
+export const EPISODE_MIN_TITLES = 2;
+/** The research verdicts a title or a thumbnail may sell (SW-005, §10.4 rule 2). */
+export const PAYS_OFF_VERDICTS: readonly string[] = ['ESTABLISHED', 'PROBABLE'];
+/** A story's key art is never taken from its last fifth, where it pays off (the share the frame script's spoiler rule uses). */
+const KEY_ART_BEFORE = 0.8;
+/** The presenter's pose a layout draws when the Packager names none. */
+const DEFAULT_POSE: Partial<Record<ThumbnailLayout, PresenterPoseFile>> = { 'mascot-reaction': 'shocked', 'character-side': 'presenting' };
+
+const upTo = (n: number) => (v: unknown) => (Array.isArray(v) ? v.slice(0, n) : v);
+const ClaimKeyList = z.preprocess(upTo(6), z.array(z.string().trim().min(1).max(40)).max(6));
+
+/** The Packager's answer for an episode: every title and thumbnail with the claim keys ("S2:C014") it rests on. */
+export const EpisodePackageOutput = z
+  .object({
+    titles: z.preprocess(upTo(EPISODE_TITLE_OPTIONS), z.array(z.object({ text: z.string().trim().min(3).max(100), claimKeys: ClaimKeyList }).strict()).min(1).max(EPISODE_TITLE_OPTIONS)),
+    /** The first two lines of the description (what shows above "more"): the hook. */
+    lead: z.string().trim().min(10).max(500),
+    summary: z.string().trim().min(10).max(1500),
+    thumbnails: z.preprocess(
+      upTo(MAX_THUMBNAIL_VARIANTS),
+      z
+        .array(
+          z
+            .object({
+              layout: z.enum(THUMBNAIL_LAYOUTS),
+              /** A few huge words (the profile's maxWords). */
+              text: z.string().trim().min(1).max(40),
+              claimKeys: ClaimKeyList,
+              /** The story whose picture it shows (S1…). */
+              story: z.string().trim().min(1).max(4),
+              /** The presenter's pose for a layout with the presenter, else null. */
+              mascotPose: z.enum(PRESENTER_POSE_FILES).nullable(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(MAX_THUMBNAIL_VARIANTS),
+    ),
+    tags: z.preprocess(upTo(15), z.array(z.string().trim().min(2).max(40)).max(15)),
+    notes: z.preprocess(upTo(5), z.array(z.string().trim().min(1).max(300)).max(5)),
+  })
+  .strict();
+export type EpisodePackageOutput = z.infer<typeof EpisodePackageOutput>;
+
+const EPISODE_PACKAGER_ROLE = `You are the Packager of a YouTube channel's anthology episodes: one video that tells several true stories on one theme, joined by the channel's presenter. You write what makes the episode get clicked and watched: its title options, the opening of its description, its tags and its thumbnail ideas. Clicks come from honest curiosity and watch time from the episode paying off every promise, so never promise what it does not deliver.`;
+
+/** How each layout is drawn for an episode, as the Packager is told. */
+const EPISODE_LAYOUT_WORDS: Record<ThumbnailLayout, (mascot: boolean) => string> = {
+  'subject-dominant': () => "subject-dominant: the story's picture full-bleed, the words big across its lower part",
+  'mascot-reaction': () => "mascot-reaction: the story's picture on the left two-thirds, the presenter reacting on the right",
+  'character-side': (m) => `character-side: the story's picture with the words on one side${m ? ', the presenter small in the opposite corner' : ''}`,
+};
+
+/** The episode Packager's instructions: the channel's identity, the honest-curiosity rules with claim keys, the channel's layouts. */
+export function episodePackageSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial' | 'thumbnail'>): string {
+  const t = profile.thumbnail;
+  const mascot = t.mascot !== 'none';
+  const layouts = thumbnailLayoutsFor(t);
+  return [
+    EPISODE_PACKAGER_ROLE,
+    channelFramingBlock(profile) || null,
+    `TITLES (exactly ${EPISODE_TITLE_OPTIONS}, best first). Code checks every title against the episode and drops the ones that fail:
+- claimKeys: the verified claims the title rests on, by their keys exactly as listed (S2:C014). A title that cites none, cites a key not listed, or says a figure or a name that is in none of the claims it cites is dropped.
+- Sell the episode by its strongest story or the paradox in its theme, never by counting its stories: never "15 CRAZY STORIES", "5 insane facts", "You won't believe", "shocking" or "mind-blowing".
+- Point at a surprise without giving it away: tease a story's PAYOFF claims, never state them.
+- Specific and front-loaded (a number, a person, a place, a date), under 70 characters where possible; sentence case or title case, never ALL CAPS, no emoji.
+- Never one of the channel's recent titles; different angles across the options.`,
+    `DESCRIPTION
+- lead: the first two lines (shown before "more"): the hook in plain words, never "In this video".
+- summary: a short paragraph on the stories the episode tells, honest about what is legend and what is record.`,
+    `THUMBNAILS (exactly ${layouts.length}, one per layout: ${layouts.map((l) => EPISODE_LAYOUT_WORDS[l](mascot)).join('; ')}). Code composes each from a frame of one story's own video${mascot ? " and the presenter's approved artwork" : ''}, and checks its words like a title:
+- text: ${wordsAllowed(t.maxWords)} huge words that add to the titles, never repeat one (an emotion, a number, a twist: "IT WAS A SCAM", "$6 → $50").
+- claimKeys: as for titles; the words must be true of the claims cited.
+- story: the key of the story whose picture it shows (S1…).
+- mascotPose: ${mascot ? `the presenter's pose (${PRESENTER_POSE_FILES.join(', ')}) for a layout with the presenter, the strongest reaction to the words; null for subject-dominant` : 'always null (this channel draws no presenter on thumbnails)'}.`,
+    `TAGS: up to 15, the searches this episode answers.`,
+    `NOTES: up to five short notes for the owner on why these choices should be clicked.`,
+  ]
+    .filter((x): x is string => x !== null)
+    .join('\n\n');
+}
+
+/** A claim of an episode's stories, keyed as the episode cites it ("S2:C014"). */
+export interface EpisodeClaim {
+  key: string;
+  statement: string;
+  verdict: string;
+  /** Cited by a script block of the cut's segments (a story's narrated script or the frame's): the episode says it. */
+  said: boolean;
+}
+
+/** What the pays-off check reads: the stories' claims and the names the episode's own words know. */
+export interface EpisodeEvidence {
+  claims: ReadonlyMap<string, EpisodeClaim>;
+  /** Names (lower-case word tokens) the episode's claims and scripts write with a capital inside a sentence and never in lower case. */
+  names: ReadonlySet<string>;
+}
+
+/** A story of the cut as packaging reads it. */
+export interface EpisodeStoryMaterial {
+  key: string;
+  projectId: string;
+  title: string;
+  /** The segment's video (the story render's MP4) and the render's report (key art, music credits, cast). */
+  assetId: string | null;
+  report: unknown;
+  /** The approved script its narration speaks. */
+  scriptId: string | null;
+  /** The claims the episode says of it that a title may sell (ESTABLISHED or PROBABLE), in dossier order. */
+  claims: EpisodeClaim[];
+  /** Its payoff claims (the frame script's record: cited in the last fifth of its narration). */
+  payoff: string[];
+}
+
+/** Everything an episode's package is made from, read from the cut's running order, scripts and dossiers. */
+export interface EpisodeMaterial extends EpisodeEvidence {
+  stories: EpisodeStoryMaterial[];
+  /** What the viewer hears first (the frame script's cold open). */
+  coldOpen: string;
+  frameScriptId: string | null;
+}
+
+export interface EpisodePackagePromptInput {
+  theme: string;
+  logline: string;
+  channel: string;
+  stories: readonly Pick<EpisodeStoryMaterial, 'key' | 'title' | 'claims' | 'payoff'>[];
+  coldOpen: string;
+  recentTitles: readonly string[];
+  /** Why the previous package was sent back (a PACKAGE target at FINAL or Gate 2). */
+  fixes?: string | null;
+  /** The repair call: what the check dropped, with why. */
+  dropped?: readonly { kind: 'title' | 'thumbnail'; text: string; reason: string }[];
+}
+
+const clipped = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+export function episodePackagePrompt(a: EpisodePackagePromptInput): string {
+  const story = (s: EpisodePackagePromptInput['stories'][number]) => {
+    const payoff = new Set(s.payoff);
+    const claims = s.claims.slice(0, 30).map((c) => `  - ${c.key} [${c.verdict}${payoff.has(c.key) ? ' · PAYOFF' : ''}] ${clipped(c.statement.replace(/\s+/g, ' ').trim(), 300)}`);
+    return `- ${s.key}: ${s.title}\n${claims.join('\n') || '  - (no claim a title may sell)'}`;
+  };
+  return [
+    `EPISODE THEME: ${a.theme}`,
+    a.logline ? `LOGLINE: ${a.logline}` : null,
+    `CHANNEL: ${a.channel}`,
+    `THE STORIES, in playback order (key: title; then the verified claims the episode says: key [verdict] statement; PAYOFF marks a story's answer):\n${a.stories.map(story).join('\n')}`,
+    `COLD OPEN (what the viewer hears first):\n${clipped(a.coldOpen.trim(), 2000) || '(none)'}`,
+    `RECENT TITLES ON THE CHANNEL (never repeat one):\n${a.recentTitles.map((t) => `- ${t}`).join('\n') || '- none'}`,
+    a.fixes ? `THE LAST PACKAGE WAS SENT BACK; fix this:\n${clipped(a.fixes.trim(), 2000)}` : null,
+    a.dropped?.length
+      ? `REPAIR: the check dropped these options. Write a complete new set (${EPISODE_TITLE_OPTIONS} titles and the thumbnails) that cites only the claims listed and avoids their faults:\n${a.dropped.map((d) => `- ${d.kind} "${d.text}": ${d.reason}`).join('\n')}`
+      : null,
+  ]
+    .filter((x): x is string => x !== null)
+    .join('\n\n');
+}
+
+// ── The pays-off check (§10.4) ───────────────────────────────────────────────
+
+/** A title or thumbnail option with the claims it rests on. */
+export interface EpisodeOption {
+  kind: 'title' | 'thumbnail';
+  text: string;
+  claimKeys: string[];
+  layout?: ThumbnailLayout;
+  story?: string;
+  mascotPose?: PresenterPoseFile | null;
+  /** 0: copied from an earlier cut's package; 1: the Packager's call; 2: its repair. */
+  round?: number;
+}
+
+/** An option with the check's verdict: paysOff false is dropped, never offered. */
+export interface CheckedEpisodeOption extends EpisodeOption {
+  paysOff: boolean;
+  reason: string;
+}
+
+/** A claim key as the episode writes it: "S2:C014". */
+const episodeClaimKey = (k: string) => k.trim().toUpperCase().replace(/\s+/g, '');
+const STORY_CLAIM_KEY = /^S[1-9]\d?:[A-Z0-9][A-Z0-9_.-]*$/;
+
+/** Lower-case, accents stripped, quotes and dashes unified (as the story stage's text matching reads text). */
+function normalized(s: string): string {
+  return s
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/[‐-―]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+const wordTokensOf = (s: string) => normalized(s).split(/[^a-z0-9]+/).filter(Boolean);
+
+const FIGURE = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
+/**
+ * The figures in a text, as the story stage's extractFigures reads them: "5,200" and "5.200" are 5200, "1630s" is
+ * 1630, and figures below 10 are ignored (small counts are too common to check).
+ */
+export function figuresIn(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(FIGURE)) {
+    const raw = m[0];
+    const n = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    if (Number.isFinite(n) && n >= 10) out.add(String(n));
+  }
+  return [...out];
+}
+
+const NOT_NAMES = new Set(['sir', 'lord', 'lady', 'mr', 'mrs', 'ms', 'dr', 'saint']);
+
+/**
+ * The names an episode's words know: tokens written with a capital inside a sentence (a sentence's first word could be
+ * anything) and never in lower case anywhere (a word also written in lower case is a common word too). A title in title
+ * case or capitals says which of its words are names only through this list.
+ */
+export function episodeNames(texts: readonly string[]): Set<string> {
+  const capital = new Set<string>();
+  const lower = new Set<string>();
+  for (const text of texts) {
+    for (const sentence of text.split(/(?<=[.!?…:;])\s+|\n+/)) {
+      const words = [...sentence.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu)].map((m) => m[0]);
+      words.forEach((w, i) => {
+        const into = /^\p{Lu}/u.test(w) ? (i > 0 ? capital : null) : /^\p{Ll}/u.test(w) ? lower : null;
+        if (into) for (const t of wordTokensOf(w)) into.add(t);
+      });
+    }
+  }
+  return new Set([...capital].filter((t) => t.length >= 3 && !/^\d/.test(t) && !lower.has(t) && !NOT_NAMES.has(t)));
+}
+
+const optionWords = (text: string) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
+/**
+ * The deterministic pays-off check (§10.4) of an episode's options against the claims its cut says. An option pays off
+ * when (1) it cites at least one claim key; (2) every key resolves to a claim of the cut's stories with verdict
+ * ESTABLISHED or PROBABLE; (3) every such claim is cited by a script block of the cut's segments (the stories' narrated
+ * scripts and the frame's), so the video says it; and (4) every figure and every name in its words is in the text of
+ * the claims it cites. A thumbnail must also fit the channel's word count and one of its layouts. Options repeating an
+ * earlier one are dropped too. Everything that fails says why.
+ */
+export function payoffCheck(options: readonly EpisodeOption[], evidence: EpisodeEvidence, rules: { maxWords: number; layouts: readonly string[] }): CheckedEpisodeOption[] {
+  const seen = new Set<string>();
+  return options.map((o): CheckedEpisodeOption => {
+    const keys = [...new Set(o.claimKeys.map(episodeClaimKey).filter(Boolean))];
+    const checked = (paysOff: boolean, reason: string): CheckedEpisodeOption => ({ ...o, claimKeys: keys, paysOff, reason });
+    const what = o.kind === 'title' ? 'title' : "thumbnail's words";
+    const same = `${o.kind}:${o.kind === 'thumbnail' ? `${o.layout}:` : ''}${normalized(o.text)}`;
+    if (seen.has(same)) return checked(false, `The same ${o.kind === 'title' ? 'title' : 'thumbnail'} as an earlier option`);
+    seen.add(same);
+    if (o.kind === 'thumbnail') {
+      if (!o.layout || !rules.layouts.includes(o.layout)) return checked(false, `The layout "${o.layout ?? 'none'}" is not one of the channel's (${rules.layouts.join(', ')})`);
+      if (optionWords(o.text) > rules.maxWords) return checked(false, `${optionWords(o.text)} words: the channel's thumbnails have at most ${rules.maxWords}`);
+    }
+    if (!keys.length) return checked(false, `The ${what} cite no claim: every title and thumbnail must rest on a verified claim the episode says`);
+    const claims: EpisodeClaim[] = [];
+    for (const key of keys) {
+      if (!STORY_CLAIM_KEY.test(key)) return checked(false, `"${key}" is not a claim key of the episode (they name their story: S2:C014)`);
+      const c = evidence.claims.get(key);
+      if (!c) return checked(false, `It cites ${key}, which is no claim of the cut's stories`);
+      if (!PAYS_OFF_VERDICTS.includes(c.verdict)) return checked(false, `It cites ${key}, which the research marks ${c.verdict}: only an ESTABLISHED or PROBABLE claim can be sold`);
+      if (!c.said) return checked(false, `It cites ${key}, which the episode never says: no script block of the cut's segments cites it`);
+      claims.push(c);
+    }
+    const source = claims.map((c) => c.statement).join('\n');
+    const figures = new Set(figuresIn(source));
+    const missingFigure = figuresIn(o.text).find((f) => !figures.has(f));
+    if (missingFigure) return checked(false, `It says ${missingFigure}, which is in none of the claims it cites (${keys.join(', ')})`);
+    const sourceWords = new Set(wordTokensOf(source));
+    const missingName = wordTokensOf(o.text).find((t) => evidence.names.has(t) && !sourceWords.has(t));
+    if (missingName) return checked(false, `It names "${missingName}", who or which is in none of the claims it cites (${keys.join(', ')})`);
+    return checked(true, `It rests on ${keys.join(', ')}, which the episode says`);
+  });
+}
+
+/** The options a package offers: the titles that pay off (at most five, first come first) and per layout the thumbnail that pays off, else the first that does not (so the owner sees why). */
+function offered(checked: readonly CheckedEpisodeOption[], layouts: readonly ThumbnailLayout[]) {
+  const titles = checked.filter((o) => o.kind === 'title' && o.paysOff).slice(0, EPISODE_TITLE_OPTIONS);
+  const thumbs = layouts.flatMap((layout) => {
+    const of = checked.filter((o) => o.kind === 'thumbnail' && o.layout === layout);
+    const pick = of.find((o) => o.paysOff) ?? of[0];
+    return pick ? [pick] : [];
+  });
+  return { titles, thumbs };
+}
+
+/** Why a package of these options falls short of FINAL (§9.4: fewer than two titles or no thumbnail left), else null. */
+function shortOf(titles: number, thumbnails: number): string | null {
+  const why = [titles < EPISODE_MIN_TITLES ? `${titles === 0 ? 'no title' : titles === 1 ? 'one title' : `${titles} titles`} left (at least ${EPISODE_MIN_TITLES} are needed)` : null, thumbnails === 0 ? 'no thumbnail left' : null].filter((x): x is string => !!x);
+  return why.length ? `After the pays-off check the package has ${why.join(' and ')}` : null;
+}
+
+/**
+ * The FINAL pre-check's packaging rule (§9.4): why an episode's package cannot go to FINAL (fewer than two titles, or
+ * no thumbnail, left after the pays-off check), else null.
+ */
+export function episodePackageShortfall(pkg: Pick<VideoPackageView, 'titles' | 'thumbnails'>): string | null {
+  return shortOf(pkg.titles.length, pkg.thumbnails.filter((t) => t.paysOff === true).length);
+}
+
+/** An option as an episode's package stores it (video_packages.pay_off_check.items), with its claim keys. */
+export interface StoredEpisodeOption {
+  kind: 'title' | 'thumbnail';
+  text: string;
+  paysOff: boolean;
+  reason: string;
+  claimKeys: string[];
+  layout: ThumbnailLayout | null;
+  story: string | null;
+  mascotPose: PresenterPoseFile | null;
+  round: number;
+}
+
+/** Every option an episode's package was offered, with its claim keys and verdict (for the FINAL digest: titles, thumbnail texts and layouts, their claim keys and the drops). */
+export function episodePackageOptions(payOffCheck: unknown): StoredEpisodeOption[] {
+  const items = (payOffCheck && typeof payOffCheck === 'object' && Array.isArray((payOffCheck as { items?: unknown }).items) ? (payOffCheck as { items: unknown[] }).items : []) as unknown[];
+  return items.flatMap((x): StoredEpisodeOption[] => {
+    const i = (x ?? {}) as Record<string, unknown>;
+    if ((i.kind !== 'title' && i.kind !== 'thumbnail') || typeof i.text !== 'string' || typeof i.paysOff !== 'boolean' || !Array.isArray(i.claimKeys)) return [];
+    return [
+      {
+        kind: i.kind,
+        text: i.text,
+        paysOff: i.paysOff,
+        reason: typeof i.reason === 'string' ? i.reason : '',
+        claimKeys: i.claimKeys.filter((k): k is string => typeof k === 'string'),
+        layout: (THUMBNAIL_LAYOUTS as readonly unknown[]).includes(i.layout) ? (i.layout as ThumbnailLayout) : null,
+        story: typeof i.story === 'string' ? i.story : null,
+        mascotPose: (PRESENTER_POSE_FILES as readonly unknown[]).includes(i.mascotPose) ? (i.mascotPose as PresenterPoseFile) : null,
+        round: typeof i.round === 'number' ? i.round : 1,
+      },
+    ];
+  });
+}
+
+const storedOption = (o: CheckedEpisodeOption): StoredEpisodeOption => ({ kind: o.kind, text: o.text, paysOff: o.paysOff, reason: o.reason, claimKeys: o.claimKeys, layout: o.layout ?? null, story: o.story ?? null, mascotPose: o.mascotPose ?? null, round: o.round ?? 1 });
+
+// ── The evidence ─────────────────────────────────────────────────────────────
+
+const recordOf = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const frameMetaOf = (content: unknown) => {
+  const parsed = EpisodeScriptMeta.safeParse(recordOf(content).episode);
+  return parsed.success ? parsed.data : null;
+};
+
+/**
+ * What an episode's cut says (§10.4 rule 3), read from its running order: each story segment's narrated script (its
+ * render's narration; else the version the frame was written against; else the story's newest approved script), the
+ * frame script of the cut's running order, every claim their blocks cite (keyed by story: "S2:C014"), the other
+ * claims of the same dossiers (known, not said), and the names their words know.
+ */
+export async function loadEpisodeEvidence(db: Database, cut: { episodeId: string; orderVersion: number }, frameProjectId: string): Promise<EpisodeMaterial> {
+  const segments = await db.episodeSegment.findMany({
+    where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion },
+    orderBy: { position: 'asc' },
+    include: { storyProject: { select: { title: true } }, animationRender: { select: { voiceAssemblyId: true, report: true, assetId: true } } },
+  });
+  const storySegments = segments.filter((s) => s.role === 'STORY' && s.storyProjectId);
+  // The frame script of the cut's running order (else the newest approved one).
+  const frames = await db.script.findMany({ where: { projectId: frameProjectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, content: true } });
+  const frame = frames.find((f) => frameMetaOf(f.content)?.orderVersion === cut.orderVersion) ?? frames[0] ?? null;
+  const meta = frame ? frameMetaOf(frame.content) : null;
+
+  const assemblies = await db.voiceAssembly.findMany({ where: { id: { in: storySegments.flatMap((s) => (s.animationRender?.voiceAssemblyId ? [s.animationRender.voiceAssemblyId] : [])) } }, select: { id: true, scriptId: true } });
+  const stories: EpisodeStoryMaterial[] = [];
+  for (const s of storySegments) {
+    const narrated = assemblies.find((a) => a.id === s.animationRender?.voiceAssemblyId)?.scriptId;
+    const written = meta?.stories.find((x) => x.key === s.segmentKey)?.scriptId;
+    const scriptId = narrated ?? written ?? (await db.script.findFirst({ where: { projectId: s.storyProjectId!, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id ?? null;
+    const payoff = meta?.stories.find((x) => x.key === s.segmentKey)?.payoff ?? [];
+    stories.push({ key: s.segmentKey, projectId: s.storyProjectId!, title: s.storyProject?.title ?? s.segmentKey, assetId: s.assetId ?? s.animationRender?.assetId ?? null, report: s.animationRender?.report ?? null, scriptId, claims: [], payoff: payoff.map((k) => `${s.segmentKey}:${k}`.toUpperCase()) });
+  }
+
+  const scriptIds = [...stories.flatMap((s) => (s.scriptId ? [s.scriptId] : [])), ...(frame ? [frame.id] : [])];
+  const cited = scriptIds.length ? await db.scriptBlockClaim.findMany({ where: { block: { scriptId: { in: scriptIds } } }, select: { claimId: true, claim: { select: { dossierId: true } } } }) : [];
+  const said = new Set(cited.map((c) => c.claimId));
+  const dossierIds = [...new Set(cited.map((c) => c.claim.dossierId))];
+  const rows = dossierIds.length
+    ? await db.researchClaim.findMany({ where: { dossierId: { in: dossierIds } }, orderBy: [{ sortOrder: 'asc' }, { claimKey: 'asc' }], select: { id: true, claimKey: true, statement: true, verdict: true, dossier: { select: { projectId: true } } } })
+    : [];
+  const storyOf = new Map(stories.map((s) => [s.projectId, s.key]));
+  const claims = new Map<string, EpisodeClaim>();
+  for (const r of rows) {
+    const story = storyOf.get(r.dossier.projectId);
+    if (!story) continue;
+    const key = `${story}:${r.claimKey}`.toUpperCase();
+    const seen = claims.get(key);
+    // Two dossier versions with the same key: the one the episode says.
+    if (seen?.said && !said.has(r.id)) continue;
+    claims.set(key, { key, statement: r.statement, verdict: r.verdict, said: said.has(r.id) });
+  }
+  for (const s of stories) s.claims = [...claims.values()].filter((c) => c.said && PAYS_OFF_VERDICTS.includes(c.verdict) && c.key.startsWith(`${s.key}:`));
+
+  const blocks = scriptIds.length ? await db.scriptBlock.findMany({ where: { scriptId: { in: scriptIds } }, orderBy: { sortOrder: 'asc' }, select: { scriptId: true, blockKey: true, text: true } }) : [];
+  const coldOpenSeq = meta?.parts.find((p) => p.key === 'COLD_OPEN')?.seq;
+  const coldOpen = frame && coldOpenSeq !== undefined ? blocks.filter((b) => b.scriptId === frame.id && b.blockKey.split('.')[0] === String(coldOpenSeq)).map((b) => b.text).join(' ') : '';
+  const names = episodeNames([...rows.map((r) => r.statement), ...blocks.map((b) => b.text), ...stories.map((s) => s.title)]);
+  return { claims, names, stories, coldOpen, frameScriptId: frame?.id ?? null };
+}
+
+// ── Chapters and description (§10.2) ─────────────────────────────────────────
+
+/**
+ * An episode's chapters as YouTube gets them: from the cut's (one per story, plus the cold open, the introduction and
+ * the conclusion), a transition folded into the story after it (that story's chapter starts where the transition does,
+ * so a 5–15 s bridge never makes a chapter too short; one with no story after it folds into the one before), then
+ * YouTube's rules (from 0:00, at least three, at least ten seconds each).
+ */
+export function episodeChapters(chapters: readonly { startMs: number; title: string; segmentKey: string }[], durationMs: number): { startMs: number; title: string }[] {
+  const sorted = [...chapters].sort((a, b) => a.startMs - b.startMs);
+  const folded: { startMs: number; title: string }[] = [];
+  let bridge: number | null = null;
+  for (const c of sorted) {
+    if (/^T\d+$/.test(c.segmentKey)) {
+      bridge ??= c.startMs;
+      continue;
+    }
+    folded.push({ startMs: /^S\d+$/.test(c.segmentKey) && bridge !== null ? bridge : c.startMs, title: c.title });
+    bridge = null;
+  }
+  return youtubeChapters(folded, durationMs);
+}
+
+/** The episode's description: the lead, the summary, the chapters, the sources grouped under each story's title, the music credits, the fiction note and the channel's disclosure line. */
+export function composeEpisodeDescription(
+  a: { lead: string; summary: string; chapters: { startMs: number; title: string }[]; sources: { story: string; lines: string[] }[]; music: string[]; fiction: string[] },
+  publishing: Pick<ChannelPublishing, 'disclosureLine'>,
+): string {
+  const compose = (perStory: number) => {
+    const groups = a.sources.map((g) => ({ ...g, lines: g.lines.slice(0, perStory) })).filter((g) => g.lines.length);
+    return [
+      a.lead,
+      a.summary,
+      a.chapters.length ? `Chapters\n${a.chapters.map((c) => `${clock(c.startMs)} ${c.title}`).join('\n')}` : null,
+      groups.length ? `Sources\n${groups.map((g) => `${g.story}\n${g.lines.map((s) => `- ${s}`).join('\n')}`).join('\n\n')}` : null,
+      a.music.length ? `Music\n${a.music.map((m) => `- ${m}`).join('\n')}` : null,
+      a.fiction.length ? `${a.fiction.join(', ')} ${a.fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null,
+      publishing.disclosureLine,
+    ]
+      .filter((x): x is string => !!x)
+      .join('\n\n');
+  };
+  // Fewer sources per story until it fits what the upload sends (4,900 characters); never a line cut in half.
+  for (let n = 5; n > 0; n--) {
+    const text = compose(n);
+    if (text.length <= 4900) return text;
+  }
+  return compose(0).slice(0, 4900);
+}
+
+// ── Scheduling (§10.5) ───────────────────────────────────────────────────────
+
+const HOUR = 3_600_000;
+/** The proposal's rule: at least this long ahead, at least this long after the channel's last publication, at this hour (UTC). */
+export const SCHEDULE_RULE = { aheadMs: 48 * HOUR, afterLastMs: 72 * HOUR, hourUtc: 17 } as const;
+
+/** A proposed publishing date (video_packages.schedule_proposal), confirmed or edited at Gate 2. */
+export interface ScheduleProposal {
+  publishAt: string;
+  rule: string;
+}
+
+/**
+ * The proposed publishing date (§10.5, deterministic): the earliest 17:00 UTC that is at least 48 h after `now` and at
+ * least 72 h after the channel's last publication (its last scheduled, uploading, waiting or published video's public
+ * time). The profile has no timezone or slot settings.
+ */
+export function proposeSchedule(channel: { lastPublishAt: Date | null }, now: Date): ScheduleProposal {
+  const earliest = Math.max(now.getTime() + SCHEDULE_RULE.aheadMs, channel.lastPublishAt ? channel.lastPublishAt.getTime() + SCHEDULE_RULE.afterLastMs : -Infinity);
+  const day = new Date(earliest);
+  let at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), SCHEDULE_RULE.hourUtc);
+  if (at < earliest) at += 24 * HOUR;
+  const last = channel.lastPublishAt ? `, and at least 72 h after the channel's last publication (${channel.lastPublishAt.toISOString()})` : ' (the channel has no publication yet)';
+  return { publishAt: new Date(at).toISOString(), rule: `The earliest ${SCHEDULE_RULE.hourUtc}:00 UTC at least 48 h ahead${last}` };
+}
+
+/** When the channel's last publication goes (or went) public: its publish time, else its upload, else its approval; null: none. */
+export async function lastChannelPublishAt(db: Database, channelId: string): Promise<Date | null> {
+  const rows = await db.publication.findMany({ where: { channelId, status: { in: ['SCHEDULED', 'UPLOADING', 'WAITING', 'PUBLISHED'] } }, select: { publishAt: true, uploadedAt: true, createdAt: true } });
+  const times = rows.map((r) => (r.publishAt ?? r.uploadedAt ?? r.createdAt).getTime());
+  return times.length ? new Date(Math.max(...times)) : null;
+}
+
+// ── Episode thumbnails (§10.3) ───────────────────────────────────────────────
+
+/**
+ * The sticker halo (SW-013) as the presenter's renders draw it (the mascot rig's HALO): the art's alpha blurred by 0.6
+ * of the halo width, the halo width being 1/85 of the art's canvas width, cut at 6/255 with a steep ramp, flooded
+ * white, under the art; drawn only when the backdrop behind the figure is near-black (mean Rec. 709 luma ≤ 40).
+ * A presentation effect: the vector file itself is never changed.
+ */
+export const STICKER_HALO = { canvasWidthsPerHalo: 85, blurOfWidth: 0.6, cut: 6 / 255, slope: 30, nearBlackLuma: 40 } as const;
+
+/** The mean Rec. 709 luma (0..255) of RGBA pixels, weighted by their alpha over black (as the presenter's renders measure a backdrop). */
+export function meanLuma(rgba: ArrayLike<number>): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i + 3 < rgba.length; i += 4) {
+    sum += ((0.2126 * rgba[i]! + 0.7152 * rgba[i + 1]! + 0.0722 * rgba[i + 2]!) * rgba[i + 3]!) / 255;
+    n++;
+  }
+  return n ? sum / n : 0;
+}
+
+/** What an episode thumbnail is drawn from (§10.3). */
+export interface EpisodeThumbnailInput {
+  layout: ThumbnailLayout;
+  /** The story's key art (a frame of its own video), or null: the channel's background colour. */
+  keyArt: Uint8Array | null;
+  /** The presenter's pose as its approved vector file (the registered SVG's bytes, exactly), or null: no presenter. */
+  mascotPose: Uint8Array | null;
+  text: string;
+}
+
+export interface EpisodeThumbnail {
+  png: Uint8Array;
+  /** Where the presenter was drawn and whether with the sticker halo (null: not drawn). */
+  mascot: { left: number; top: number; width: number; height: number; halo: boolean } | null;
+}
+
+/** The vector file rasterised at a canvas height (its whole canvas, transparent around the figure): never generated, redrawn or edited. */
+async function rasterisedVector(svg: Uint8Array, canvasHeight: number): Promise<{ data: Buffer; width: number; height: number }> {
+  const intrinsic = (await sharp(svg).metadata()).height ?? canvasHeight;
+  const { data, info } = await sharp(svg, { density: (72 * canvasHeight) / intrinsic }).png().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+/**
+ * The art with the sticker halo under it, on the same canvas. Each step is its own pass: sharp runs a pipeline's
+ * operations in its own fixed order (a cut before a blur), and the halo needs the blur first.
+ */
+async function haloed(png: Buffer, width: number, height: number): Promise<Buffer> {
+  const sigma = Math.max(0.3, (width / STICKER_HALO.canvasWidthsPerHalo) * STICKER_HALO.blurOfWidth);
+  const alpha = await sharp(png).ensureAlpha().extractChannel(3).toColourspace('b-w').raw().toBuffer();
+  const grown = await sharp(alpha, { raw: { width, height, channels: 1 } }).blur(sigma).toColourspace('b-w').raw().toBuffer();
+  if (grown.length !== width * height) throw new Error(`the halo's mask has ${grown.length} bytes for ${width}×${height}`);
+  const cut = STICKER_HALO.cut * 255;
+  for (let i = 0; i < grown.length; i++) grown[i] = Math.max(0, Math.min(255, Math.round(STICKER_HALO.slope * (grown[i]! - cut))));
+  const white = await sharp({ create: { width, height, channels: 3, background: '#FFFFFF' } }).joinChannel(grown, { raw: { width, height, channels: 1 } }).png().toBuffer();
+  return sharp(white).composite([{ input: png }]).png().toBuffer();
+}
+
+/** The box of the pixels that are not transparent. */
+async function opaqueBox(png: Buffer): Promise<{ left: number; top: number; width: number; height: number }> {
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  let [x0, y0, x1, y1] = [info.width, info.height, -1, -1];
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      if (data[(y * info.width + x) * 4 + 3]! > 0) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  return x1 < 0 ? { left: 0, top: 0, width: info.width, height: info.height } : { left: x0, top: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 };
+}
+
+/** A condensed display face (Bebas Neue) sets about half an em per capital; anything else is measured as a heavy sans. */
+const capWidth = (family: string) => (/bebas/i.test(family) ? 0.5 : 0.84);
+const weightOf = (family: string) => (/bebas/i.test(family) ? 400 : 900);
+
+/** The words as outlined text in a box (as big as fit), with the channel's accent bar above them. */
+function episodeWords(lines: readonly string[], box: { x0: number; x1: number; y0: number; y1: number }, style: ThumbStyle, maxSize: number, align: 'left' | 'center'): string {
+  const longest = Math.max(...lines.map((l) => [...l].length), 1);
+  const bar = style.accent ? 1 : 0;
+  const size = Math.max(40, Math.min(maxSize, Math.floor((box.x1 - box.x0 - 20) / (longest * capWidth(style.fontFamily))), Math.floor((box.y1 - box.y0) / (lines.length * 1.05 + bar * 0.3))));
+  const block = lines.length * size * 1.05 + bar * size * 0.3;
+  const top = (box.y0 + box.y1) / 2 - block / 2 + bar * size * 0.3;
+  const x = align === 'left' ? box.x0 : Math.round((box.x0 + box.x1) / 2);
+  const anchor = align === 'left' ? 'start' : 'middle';
+  const text = lines
+    .map((l, i) => `<text x="${x}" y="${Math.round(top + size * 0.85 + i * size * 1.05)}" text-anchor="${anchor}" font-family="${xml(style.fontFamily)}" font-weight="${weightOf(style.fontFamily)}" font-size="${size}" fill="${style.textFill}" stroke="${style.textStroke}" stroke-width="${Math.round(size / 9)}" paint-order="stroke" stroke-linejoin="round">${xml(l)}</text>`)
+    .join('');
+  if (!style.accent) return text;
+  const width = Math.max(120, Math.round(Math.min(box.x1 - box.x0, longest * capWidth(style.fontFamily) * size) * 0.45));
+  const height = Math.max(10, Math.round(size * 0.1));
+  const left = align === 'left' ? box.x0 : Math.round(x - width / 2);
+  return `<rect x="${left}" y="${Math.round(top - height - size * 0.12)}" width="${width}" height="${height}" fill="${style.accent}"/>${text}`;
+}
+
+/**
+ * An episode thumbnail, 1280×720 (§10.3), in one of three layouts:
+ * - subject-dominant: the story's key art full-bleed, the words big across its lower part;
+ * - mascot-reaction: the key art on the left two-thirds, the presenter's pose on the right, rasterised from its vector
+ *   file at 720 px;
+ * - character-side: the key art, the words on the left, the presenter small in the opposite corner.
+ * The words in the channel's thumbnail font and colours (thumbLines' line breaks) with its accent bar; the presenter
+ * with the sticker halo where the backdrop behind it is near-black (SW-013).
+ */
+export async function composeEpisodeThumbnail(a: EpisodeThumbnailInput, style: ThumbStyle = HISTORY_ECONOMICS_PROFILE.thumbnail): Promise<EpisodeThumbnail> {
+  const { width: W, height: H } = THUMB;
+  const artWidth = a.layout === 'mascot-reaction' ? Math.round((W * 2) / 3) : W;
+  const lines = thumbLines(a.text);
+  // The backdrop: the key art a little dimmed and richer (so the figure and the words pop), the background elsewhere.
+  const under: OverlayOptions[] = [];
+  if (a.keyArt) under.push({ input: await sharp(a.keyArt).resize(artWidth, H, { fit: 'cover' }).modulate({ brightness: 0.85, saturation: 1.1 }).png().toBuffer(), left: 0, top: 0 });
+  // A shade where the words go.
+  if (a.layout === 'character-side') under.push(svgLayer(`<defs><linearGradient id="shade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#000" stop-opacity="0.65"/><stop offset="1" stop-color="#000" stop-opacity="0"/></linearGradient></defs><rect x="0" y="0" width="${Math.round(W * 0.62)}" height="${H}" fill="url(#shade)"/>`));
+  else {
+    const shadeTop = Math.round(H * 0.42);
+    under.push(svgLayer(`<defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.65"/></linearGradient></defs><rect x="0" y="${shadeTop}" width="${artWidth}" height="${H - shadeTop}" fill="url(#shade)"/>`));
+  }
+  const backdrop = await sharp({ create: { width: W, height: H, channels: 3, background: style.background } }).composite(under).png().toBuffer();
+
+  const over: OverlayOptions[] = [];
+  let mascot: EpisodeThumbnail['mascot'] = null;
+  if (a.mascotPose && a.layout !== 'subject-dominant') {
+    // The pose's whole canvas at 720 px (mascot-reaction) or about half the frame (character-side), the halo computed on it.
+    const canvas = await rasterisedVector(a.mascotPose, a.layout === 'mascot-reaction' ? H : Math.round(H * 0.56));
+    const withHalo = await haloed(canvas.data, canvas.width, canvas.height);
+    const box = await opaqueBox(withHalo);
+    let plain = await sharp(canvas.data).extract(box).png().toBuffer();
+    let ringed = await sharp(withHalo).extract(box).png().toBuffer();
+    let [w, h] = [box.width, box.height];
+    const room = a.layout === 'mascot-reaction' ? W - artWidth - 24 : Math.round(W * 0.34);
+    if (w > room || h > H) {
+      const k = Math.min(room / w, H / h);
+      [w, h] = [Math.max(1, Math.floor(w * k)), Math.max(1, Math.floor(h * k))];
+      plain = await sharp(plain).resize(w, h).png().toBuffer();
+      ringed = await sharp(ringed).resize(w, h).png().toBuffer();
+    }
+    const left = a.layout === 'mascot-reaction' ? artWidth + Math.round((W - artWidth - w) / 2) : W - w - 24;
+    const top = H - h;
+    const behind = await sharp(backdrop).extract({ left, top, width: w, height: h }).ensureAlpha().raw().toBuffer();
+    const halo = meanLuma(behind) <= STICKER_HALO.nearBlackLuma;
+    over.push({ input: halo ? ringed : plain, left, top });
+    mascot = { left, top, width: w, height: h, halo };
+  }
+  const words =
+    a.layout === 'subject-dominant'
+      ? episodeWords(lines, { x0: 40, x1: W - 40, y0: Math.round(H * 0.5), y1: H - 28 }, style, 230, 'center')
+      : a.layout === 'mascot-reaction'
+        ? episodeWords(lines, { x0: 40, x1: artWidth - 28, y0: Math.round(H * 0.44), y1: H - 28 }, style, 200, 'left')
+        : episodeWords(lines, { x0: 44, x1: (mascot ? mascot.left : W) - 36, y0: 56, y1: H - 56 }, style, 210, 'left');
+  over.push(svgLayer(words));
+  return { png: new Uint8Array(await sharp(backdrop).composite(over).png().toBuffer()), mascot };
+}
+
+// ── Key art ──────────────────────────────────────────────────────────────────
+
+/**
+ * Where a story's key art is taken from its video: the middle of the scene its look review scored highest (the
+ * earliest of equals) among those that end before its last fifth (its payoff); without scores, a third of the way in.
+ */
+export function keyArtMoment(report: unknown): { atMs: number; sceneId: string | null; score: number | null } {
+  const r = recordOf(report);
+  const list = (Array.isArray(recordOf(r.scenes).list) ? (recordOf(r.scenes).list as unknown[]) : []).map(recordOf).filter((s) => typeof s.id === 'string' && typeof s.startMs === 'number' && typeof s.endMs === 'number' && (s.endMs as number) > (s.startMs as number)) as { id: string; startMs: number; endMs: number }[];
+  const duration = typeof r.durationMs === 'number' && r.durationMs > 0 ? r.durationMs : Math.max(0, ...list.map((s) => s.endMs));
+  const scores = new Map(((Array.isArray(recordOf(r.look).scenes) ? recordOf(r.look).scenes : []) as unknown[]).map(recordOf).filter((s) => typeof s.id === 'string' && typeof s.score === 'number').map((s) => [s.id as string, s.score as number]));
+  let best: { id: string; startMs: number; endMs: number; score: number } | null = null;
+  for (const s of [...list].sort((x, y) => x.startMs - y.startMs)) {
+    const score = scores.get(s.id);
+    if (score === undefined || s.endMs > duration * KEY_ART_BEFORE) continue;
+    if (!best || score > best.score) best = { ...s, score };
+  }
+  if (best) return { atMs: Math.round((best.startMs + best.endMs) / 2), sceneId: best.id, score: best.score };
+  return { atMs: Math.round(duration / 3), sceneId: null, score: null };
+}
+
+const ffmpegBin = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
+
+/** One full-size frame of a video at a time, as PNG bytes. */
+async function videoFrame(video: string, atMs: number, out: string): Promise<Uint8Array> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(ffmpegBin(), ['-hide_banner', '-v', 'error', '-y', '-ss', (atMs / 1000).toFixed(3), '-i', video, '-frames:v', '1', out], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-2).join(' ')}`))));
+  });
+  return new Uint8Array(await readFile(out));
+}
+
+const sha256Hex = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+
+/** The Packager's answer as options: the titles, then the thumbnails. */
+function optionsOf(out: EpisodePackageOutput, round: number): EpisodeOption[] {
+  return [
+    ...out.titles.map((t): EpisodeOption => ({ kind: 'title', text: t.text, claimKeys: t.claimKeys, round })),
+    ...out.thumbnails.map((t): EpisodeOption => ({ kind: 'thumbnail', text: t.text, claimKeys: t.claimKeys, layout: t.layout, story: t.story.trim().toUpperCase(), mascotPose: t.mascotPose, round })),
+  ];
 }

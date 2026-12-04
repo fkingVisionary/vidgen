@@ -1,7 +1,28 @@
 import { readFileSync } from 'node:fs';
+import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { composeDescription, composeThumbnail, thumbLines, youtubeChapters } from './packaging.ts';
+import {
+  EPISODE_TITLE_OPTIONS,
+  EpisodePackageOutput,
+  composeDescription,
+  composeEpisodeDescription,
+  composeEpisodeThumbnail,
+  composeThumbnail,
+  episodeChapters,
+  episodeNames,
+  episodePackagePrompt,
+  episodePackageShortfall,
+  episodePackageSystemPrompt,
+  keyArtMoment,
+  payoffCheck,
+  proposeSchedule,
+  thumbLines,
+  youtubeChapters,
+  type EpisodeClaim,
+  type EpisodeEvidence,
+  type EpisodeOption,
+} from './packaging.ts';
 
 describe('the Packager', () => {
   it('follows YouTube chapter rules: from 0:00, ten seconds each, at least three', () => {
@@ -46,5 +67,311 @@ describe('the Packager', () => {
     // No set and no sprite still makes a thumbnail.
     expect((await sharp(await composeThumbnail({ set: null, sprite: null, text: '$6 → $50', side: 'right' })).metadata()).width).toBe(1280);
     expect(readFileSync).toBeDefined();
+  });
+});
+
+// ── Anthology episodes (ANTHOLOGY_EPISODES §10) ──────────────────────────────
+
+const SAY_WHAT_STYLE = { background: '#0B0B0E', textFill: '#FFD700', textStroke: '#0B0B0E', accent: '#E53935', fontFamily: '"Bebas Neue", sans-serif' };
+const POSE = readFileSync('brand/say-what/mascot/poses/pose_shocked.svg');
+
+const fact = (key: string, statement: string, verdict = 'ESTABLISHED', said = true): [string, EpisodeClaim] => [key, { key, statement, verdict, said }];
+const STATEMENTS = {
+  bulb: 'In February 1637 a single Semper Augustus bulb was offered for 10,000 guilders in Haarlem.',
+  buyers: 'At the Haarlem auction of February 1637 the buyers stopped coming, and prices fell within days.',
+  bank: 'John Law founded the Banque Générale in Paris in 1716 with royal backing.',
+  fled: 'Law fled France in December 1720, disguised, as his paper money collapsed.',
+  ship: 'A ship captain was said to have eaten a bulb worth a year of wages.',
+};
+const evidence: EpisodeEvidence = {
+  claims: new Map([
+    fact('S1:C001', STATEMENTS.bulb),
+    fact('S1:C002', STATEMENTS.buyers),
+    fact('S2:C004', STATEMENTS.bank),
+    // In the dossier, but no script block of the cut cites it: the episode never says it.
+    fact('S2:C009', STATEMENTS.fled, 'ESTABLISHED', false),
+    fact('S1:C007', STATEMENTS.ship, 'MYTH'),
+  ]),
+  names: episodeNames([...Object.values(STATEMENTS), 'The story moves from Haarlem to Paris, where the regent trusted Law.']),
+};
+const rules = { maxWords: 4, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'] };
+const title = (text: string, claimKeys: string[]): EpisodeOption => ({ kind: 'title', text, claimKeys });
+const verdicts = (options: EpisodeOption[]) => payoffCheck(options, evidence, rules).map((o) => [o.text, o.paysOff]);
+
+describe("an episode's pays-off check", () => {
+  it('drops a title citing a claim the video never says, and keeps one the video says', () => {
+    const [kept, dropped] = payoffCheck([title('How John Law Built a Bank', ['S2:C004']), title('Why John Law Fled France', ['S2:C009'])], evidence, rules);
+    expect(kept).toMatchObject({ paysOff: true, claimKeys: ['S2:C004'] });
+    expect(dropped).toMatchObject({ paysOff: false, claimKeys: ['S2:C009'] });
+    expect(dropped!.reason).toMatch(/S2:C009.*never says/);
+  });
+
+  it('needs a claim key, a story-keyed claim of the cut, and a verdict that can be sold', () => {
+    const checked = payoffCheck(
+      [title('The Crash Nobody Saw Coming', []), title('One Bulb, One Fortune', ['C001']), title('One Bulb, One Fortune Again', ['S9:C001']), title('The Bulb a Sailor Ate', ['S1:C007']), title('A Bulb Worth a House', [' s1:c001 '])],
+      evidence,
+      rules,
+    );
+    expect(checked.map((o) => o.paysOff)).toEqual([false, false, false, false, true]);
+    expect(checked[0]!.reason).toMatch(/cite no claim/);
+    expect(checked[1]!.reason).toMatch(/not a claim key/);
+    expect(checked[2]!.reason).toMatch(/no claim of the cut's stories/);
+    expect(checked[3]!.reason).toMatch(/MYTH/);
+    // Keys are read as the episode writes them.
+    expect(checked[4]!.claimKeys).toEqual(['S1:C001']);
+  });
+
+  it("drops words whose figures or names are in none of the claims cited (every key's text counts)", () => {
+    expect(
+      verdicts([
+        title('A Bulb for 10000 Guilders', ['S1:C001']),
+        title('A Bulb for 20,000 Guilders', ['S1:C001']),
+        title('The Haarlem Panic of 1637', ['S1:C002']),
+        title('The Haarlem Banker', ['S2:C004']),
+        title('From Haarlem to John Law', ['S1:C002', 'S2:C004']),
+        title('The Bulb That Broke Everyone', ['S1:C001']),
+      ]),
+    ).toEqual([
+      ['A Bulb for 10000 Guilders', true],
+      ['A Bulb for 20,000 Guilders', false],
+      ['The Haarlem Panic of 1637', true],
+      // Haarlem is a name the episode knows, and the bank's claim does not say it.
+      ['The Haarlem Banker', false],
+      ['From Haarlem to John Law', true],
+      // Title case is not a name: "Broke" and "Everyone" are words the episode never writes as names.
+      ['The Bulb That Broke Everyone', true],
+    ]);
+  });
+
+  it('holds thumbnails to the channel: its layouts, its word count, no repeats', () => {
+    const thumb = (text: string, layout: string, claimKeys = ['S1:C001']): EpisodeOption => ({ kind: 'thumbnail', text, claimKeys, layout: layout as EpisodeOption['layout'], story: 'S1', mascotPose: null });
+    const checked = payoffCheck([thumb('10,000 GUILDERS', 'subject-dominant'), thumb('ONE BULB ONE HOUSE NOW', 'mascot-reaction'), thumb('10,000 GUILDERS', 'subject-dominant'), thumb('10,000 GUILDERS', 'character-side'), thumb('FLED', 'mascot-reaction', ['S2:C009'])], evidence, { ...rules, layouts: ['subject-dominant', 'mascot-reaction'] });
+    expect(checked.map((o) => o.paysOff)).toEqual([true, false, false, false, false]);
+    expect(checked[1]!.reason).toMatch(/5 words.*at most 4/);
+    expect(checked[2]!.reason).toMatch(/same thumbnail/);
+    expect(checked[3]!.reason).toMatch(/layout "character-side" is not one of the channel's/);
+    expect(checked[4]!.reason).toMatch(/never says/);
+  });
+
+  it('knows names from capitals inside sentences that are never written in lower case', () => {
+    const names = episodeNames(['Prices rose in Haarlem. Bulbs were traded in taverns.', 'Traders in Haarlem met at night; the bubble burst.', 'Bubble is a word here. The South Sea Bubble was later.']);
+    expect(names.has('haarlem')).toBe(true);
+    expect(names.has('south')).toBe(true);
+    // Sentence starts say nothing, and "bubble" is also written in lower case.
+    expect(names.has('prices')).toBe(false);
+    expect(names.has('bubble')).toBe(false);
+  });
+
+  it('falls short of FINAL with fewer than two titles or no thumbnail that pays off', () => {
+    const thumb = (paysOff: boolean | null) => ({ layout: 'subject-dominant', url: '/x', text: 'X', paysOff, reason: null });
+    expect(episodePackageShortfall({ titles: ['a', 'b'], thumbnails: [thumb(true)] })).toBeNull();
+    expect(episodePackageShortfall({ titles: ['a'], thumbnails: [thumb(true)] })).toMatch(/one title left \(at least 2/);
+    expect(episodePackageShortfall({ titles: ['a', 'b', 'c'], thumbnails: [thumb(false)] })).toMatch(/no thumbnail left/);
+    expect(episodePackageShortfall({ titles: [], thumbnails: [] })).toMatch(/no title left .* and no thumbnail left/);
+  });
+});
+
+describe("an episode's chapters and description", () => {
+  const cut = [
+    { startMs: 0, title: 'Cold open', segmentKey: 'COLD_OPEN' },
+    { startMs: 40_000, title: 'Introduction', segmentKey: 'INTRO' },
+    { startMs: 95_000, title: 'The Tulip Crash', segmentKey: 'S1' },
+    { startMs: 400_000, title: 'From Haarlem to Paris', segmentKey: 'T1' },
+    { startMs: 408_000, title: 'The Mississippi Bubble', segmentKey: 'S2' },
+    { startMs: 700_000, title: 'Across the Channel', segmentKey: 'T2' },
+    { startMs: 712_000, title: 'The South Sea Company', segmentKey: 'S3' },
+    { startMs: 1_000_000, title: 'Conclusion', segmentKey: 'CONCLUSION' },
+  ];
+
+  it('folds each transition into the story after it, so no chapter is a 5–15 s bridge', () => {
+    expect(episodeChapters(cut, 1_060_000)).toEqual([
+      { startMs: 0, title: 'Cold open' },
+      { startMs: 40_000, title: 'Introduction' },
+      { startMs: 95_000, title: 'The Tulip Crash' },
+      { startMs: 400_000, title: 'The Mississippi Bubble' },
+      { startMs: 700_000, title: 'The South Sea Company' },
+      { startMs: 1_000_000, title: 'Conclusion' },
+    ]);
+    // Chapters the assembler already folded pass through unchanged.
+    const folded = cut.filter((c) => !c.segmentKey.startsWith('T'));
+    expect(episodeChapters(folded, 1_060_000).map((c) => c.title)).toEqual(['Cold open', 'Introduction', 'The Tulip Crash', 'The Mississippi Bubble', 'The South Sea Company', 'Conclusion']);
+  });
+
+  it("keeps YouTube's rules: a transition with no story after it folds into the one before, a last chapter under 10 s goes", () => {
+    const tail = [...cut.slice(0, 5), { startMs: 990_000, title: 'Bridge', segmentKey: 'T2' }];
+    expect(episodeChapters(tail, 1_000_000).map((c) => c.title)).toEqual(['Cold open', 'Introduction', 'The Tulip Crash', 'The Mississippi Bubble']);
+    expect(episodeChapters(cut, 1_005_000).at(-1)).toEqual({ startMs: 700_000, title: 'The South Sea Company' });
+    expect(episodeChapters(cut.slice(0, 2), 100_000)).toEqual([]);
+  });
+
+  it('groups the sources under each story, and fits the upload by dropping sources, never cutting a line', () => {
+    const base = { lead: 'Three bubbles, one lesson.', summary: 'Tulips, paper money and a sea that was never sailed.', chapters: [{ startMs: 0, title: 'Cold open' }], music: ['Track by Artist'], fiction: [] };
+    const d = composeEpisodeDescription({ ...base, sources: [{ story: 'The Tulip Crash', lines: ['Goldgar, Tulipmania'] }, { story: 'The Mississippi Bubble', lines: ['Murphy, John Law: https://example.org/law'] }] }, { disclosureLine: 'Made with AI-assisted tools.' });
+    expect(d).toMatch(/^Three bubbles, one lesson\.\n\nTulips/);
+    expect(d).toContain('Sources\nThe Tulip Crash\n- Goldgar, Tulipmania\n\nThe Mississippi Bubble\n- Murphy, John Law: https://example.org/law');
+    expect(d).toMatch(/Music\n- Track by Artist\n\nMade with AI-assisted tools\.$/);
+    const long = Array.from({ length: 5 }, (_, i) => ({ story: `Story ${i + 1}`, lines: Array.from({ length: 5 }, (_, j) => `A source with a long title ${i}-${j}: https://example.org/${'x'.repeat(200)}`) }));
+    const fitted = composeEpisodeDescription({ ...base, sources: long }, { disclosureLine: 'Made with AI-assisted tools.' });
+    expect(fitted.length).toBeLessThanOrEqual(4900);
+    expect(fitted.endsWith('Made with AI-assisted tools.')).toBe(true);
+    for (const line of fitted.split('\n').filter((l) => l.startsWith('- A source'))) expect(line).toMatch(/x{200}$/);
+  });
+});
+
+describe("an episode's proposed date", () => {
+  const at = (iso: string) => new Date(iso);
+  it('is the earliest 17:00 UTC at least 48 h ahead', () => {
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T17:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T17:00:01Z')).publishAt).toBe('2026-12-07T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T23:30:00Z')).publishAt).toBe('2026-12-07T17:00:00.000Z');
+  });
+
+  it("and at least 72 h after the channel's last publication", () => {
+    const p = proposeSchedule({ lastPublishAt: at('2026-12-07T17:00:00Z') }, at('2026-12-04T10:00:00Z'));
+    expect(p.publishAt).toBe('2026-12-10T17:00:00.000Z');
+    expect(p.rule).toMatch(/48 h ahead, and at least 72 h after the channel's last publication \(2026-12-07T17:00:00.000Z\)/);
+    expect(proposeSchedule({ lastPublishAt: at('2026-12-07T18:00:00Z') }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-11T17:00:00.000Z');
+    // A publication long ago changes nothing.
+    expect(proposeSchedule({ lastPublishAt: at('2026-11-01T17:00:00Z') }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+  });
+});
+
+describe("an episode's thumbnails", () => {
+  const solid = async (hex: string) => new Uint8Array(await sharp({ create: { width: 1920, height: 1080, channels: 3, background: hex } }).png().toBuffer());
+  const raw = async (png: Uint8Array) => sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const px = (img: { data: Buffer; info: { width: number } }, x: number, y: number) => [...img.data.subarray((y * img.info.width + x) * 4, (y * img.info.width + x) * 4 + 3)];
+
+  it('takes the key art from the best-scored scene before the payoff (else a third of the way in)', () => {
+    const report = {
+      durationMs: 300_000,
+      scenes: { list: [{ id: 'a', startMs: 0, endMs: 60_000 }, { id: 'b', startMs: 60_000, endMs: 120_000 }, { id: 'c', startMs: 120_000, endMs: 180_000 }, { id: 'd', startMs: 250_000, endMs: 300_000 }] },
+      look: { scenes: [{ id: 'a', score: 7 }, { id: 'b', score: 8.5 }, { id: 'c', score: 8.5 }, { id: 'd', score: 10 }] },
+    };
+    // d is the best but plays in the last fifth (the payoff); b and c tie and the earlier wins.
+    expect(keyArtMoment(report)).toEqual({ atMs: 90_000, sceneId: 'b', score: 8.5 });
+    expect(keyArtMoment({ durationMs: 300_000 })).toEqual({ atMs: 100_000, sceneId: null, score: null });
+    expect(keyArtMoment(null)).toEqual({ atMs: 0, sceneId: null, score: null });
+  });
+
+  it('draws the three layouts at 1280×720 in the channel font, colours and accent bar', async () => {
+    const art = await solid('#3a6ea5');
+    for (const layout of ['subject-dominant', 'mascot-reaction', 'character-side'] as const) {
+      const t = await composeEpisodeThumbnail({ layout, keyArt: art, mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+      const meta = await sharp(t.png).metadata();
+      expect([meta.width, meta.height, meta.format]).toEqual([1280, 720, 'png']);
+      const img = await raw(t.png);
+      let gold = 0;
+      let accent = 0;
+      for (let i = 0; i < img.data.length; i += 4) {
+        const [r, g, b] = [img.data[i]!, img.data[i + 1]!, img.data[i + 2]!];
+        if (r > 240 && g > 200 && g < 225 && b < 30) gold++;
+        if (Math.abs(r - 0xe5) < 6 && Math.abs(g - 0x39) < 6 && Math.abs(b - 0x35) < 6) accent++;
+      }
+      expect(gold, layout).toBeGreaterThan(2000);
+      expect(accent, layout).toBeGreaterThan(1000);
+      // The presenter in the two layouts that have one, never in subject-dominant.
+      expect(!!t.mascot, layout).toBe(layout !== 'subject-dominant');
+    }
+    // No key art: the channel's background.
+    const bare = await raw((await composeEpisodeThumbnail({ layout: 'subject-dominant', keyArt: null, mascotPose: null, text: 'broke' }, SAY_WHAT_STYLE)).png);
+    expect(px(bare, 10, 10)).toEqual([0x0b, 0x0b, 0x0e]);
+  });
+
+  it('puts the presenter on the right third for mascot-reaction, at 720 px, with the sticker halo on the near-black panel', async () => {
+    const t = await composeEpisodeThumbnail({ layout: 'mascot-reaction', keyArt: await solid('#c8a060'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+    const m = t.mascot!;
+    expect(m.left).toBeGreaterThanOrEqual(Math.round((1280 * 2) / 3));
+    expect(m.left + m.width).toBeLessThanOrEqual(1280);
+    expect(m.top + m.height).toBe(720);
+    expect(m.height).toBeGreaterThan(600);
+    expect(m.halo).toBe(true);
+    // Row by row, the first thing met coming in from the panel (past its antialiased edge) is the white halo, not the figure's ink.
+    const img = await raw(t.png);
+    const isWhite = (x: number, y: number) => Math.min(...px(img, x, y)) > 200;
+    let rows = 0;
+    let white = 0;
+    for (let y = m.top + 20; y < m.top + m.height - 20; y += 7) {
+      for (let x = m.left; x < m.left + m.width; x++) {
+        const [r, g, b] = px(img, x, y);
+        if (Math.max(Math.abs(r! - 0x0b), Math.abs(g! - 0x0b), Math.abs(b! - 0x0e)) > 40) {
+          rows++;
+          if ([0, 1, 2].some((d) => isWhite(x + d, y))) white++;
+          break;
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(50);
+    expect(white / rows).toBeGreaterThan(0.8);
+  });
+
+  it('draws the presenter exactly as its vector file rasterises, small in the corner, with no halo on a bright picture', async () => {
+    const t = await composeEpisodeThumbnail({ layout: 'character-side', keyArt: await solid('#f0f0f0'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+    const m = t.mascot!;
+    expect(m.halo).toBe(false);
+    expect(m.left + m.width).toBe(1280 - 24);
+    expect(m.height).toBeLessThan(720 * 0.6);
+    // The same file rasterised on its own: every opaque pixel of it is in the thumbnail, unchanged.
+    const canvas = await sharp(POSE, { density: (72 * Math.round(720 * 0.56)) / 1400 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const opaque: [number, number][] = [];
+    let [fx, fy] = [Infinity, Infinity];
+    for (let y = 0; y < canvas.info.height; y++)
+      for (let x = 0; x < canvas.info.width; x++) {
+        const a = canvas.data[(y * canvas.info.width + x) * 4 + 3]!;
+        if (a > 0) [fx, fy] = [Math.min(fx, x), Math.min(fy, y)];
+        if (a === 255) opaque.push([x, y]);
+      }
+    const sample = opaque.filter((_, i) => i % Math.ceil(opaque.length / 400) === 0);
+    const img = await raw(t.png);
+    // The figure sits in its box at the halo's reach from the box's corner: find that offset, then every pixel matches.
+    let matched = false;
+    for (let dx = 0; dx <= 40 && !matched; dx++)
+      for (let dy = 0; dy <= 40 && !matched; dy++)
+        matched = sample.every(([x, y]) => {
+          const tx = m.left + x - (fx - dx);
+          const ty = m.top + y - (fy - dy);
+          return tx >= 0 && ty >= 0 && tx < 1280 && ty < 720 && px(img, tx, ty).join() === px(canvas, x, y).join();
+        });
+    expect(sample.length).toBeGreaterThan(300);
+    expect(matched).toBe(true);
+    // On a near-black picture it wears the halo.
+    expect((await composeEpisodeThumbnail({ layout: 'character-side', keyArt: await solid('#101014'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE)).mascot!.halo).toBe(true);
+  });
+});
+
+describe("the episode Packager's brief", () => {
+  it('asks for claim keys, honest curiosity and the channel layouts, never a count of stories', () => {
+    const system = episodePackageSystemPrompt({ identity: HISTORY_ECONOMICS_PROFILE.identity, editorial: HISTORY_ECONOMICS_PROFILE.editorial, thumbnail: { ...HISTORY_ECONOMICS_PROFILE.thumbnail, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'], maxWords: 4, mascot: 'optional' } });
+    expect(system).toContain(`TITLES (exactly ${EPISODE_TITLE_OPTIONS}, best first)`);
+    expect(system).toContain('claimKeys');
+    expect(system).toContain('never "15 CRAZY STORIES"');
+    expect(system).toMatch(/THUMBNAILS \(exactly 3, one per layout: subject-dominant: .*; mascot-reaction: .*; character-side: /);
+    expect(system).toContain('two to four huge words');
+    const prompt = episodePackagePrompt({
+      theme: 'Bubbles',
+      logline: 'Three manias, one lesson.',
+      channel: 'Say What?',
+      stories: [{ key: 'S1', title: 'The Tulip Crash', claims: [{ key: 'S1:C001', statement: STATEMENTS.bulb, verdict: 'ESTABLISHED', said: true }, { key: 'S1:C002', statement: STATEMENTS.buyers, verdict: 'PROBABLE', said: true }], payoff: ['S1:C002'] }],
+      coldOpen: 'A bulb for a house.',
+      recentTitles: ['The Coffee Ban'],
+      dropped: [{ kind: 'title', text: 'Why John Law Fled France', reason: 'It cites S2:C009, which the episode never says' }],
+    });
+    expect(prompt).toContain('- S1: The Tulip Crash\n  - S1:C001 [ESTABLISHED] In February 1637');
+    expect(prompt).toContain('S1:C002 [PROBABLE · PAYOFF]');
+    expect(prompt).toContain('RECENT TITLES ON THE CHANNEL (never repeat one):\n- The Coffee Ban');
+    expect(prompt).toMatch(/REPAIR: .*\n- title "Why John Law Fled France": It cites S2:C009/);
+  });
+
+  it('parses the answer, cutting extra options instead of failing', () => {
+    const out = EpisodePackageOutput.parse({
+      titles: Array.from({ length: 7 }, (_, i) => ({ text: `Title number ${i + 1}`, claimKeys: ['S1:C001'] })),
+      lead: 'A bulb for a house, and then nothing.',
+      summary: 'Three stories of money that was not there.',
+      thumbnails: Array.from({ length: 4 }, () => ({ layout: 'subject-dominant', text: 'IT WAS A SCAM', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null })),
+      tags: ['tulips'],
+      notes: [],
+    });
+    expect(out.titles).toHaveLength(EPISODE_TITLE_OPTIONS);
+    expect(out.thumbnails).toHaveLength(3);
   });
 });
