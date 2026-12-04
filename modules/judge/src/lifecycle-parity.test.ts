@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { ARCHIVE_CLOSED_EPISODE_STATUSES, STALE_IDEAS_BATCH_MS } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { CLOSED_EPISODE_STATUSES } from './episodes/guard.ts';
+import { STALE_BATCH_MS } from './ideas.ts';
 
 /**
  * What keeps a channel from being archived is decided below this module (the
@@ -16,9 +15,6 @@ describe('what keeps a channel from being archived', () => {
   });
 
   it('takes a running ideas batch for stopped after as long as the Ideas agent does', () => {
-    const source = readFileSync(fileURLToPath(new URL('./ideas.ts', import.meta.url)), 'utf8');
-    const stated = /const STALE_BATCH_MS = (\d+) \* 60_000;/.exec(source);
-    expect(stated, 'STALE_BATCH_MS is no longer stated as minutes × 60_000 in ideas.ts: compare it with STALE_IDEAS_BATCH_MS by hand and update this test').not.toBeNull();
-    expect(Number(stated![1]) * 60_000).toBe(STALE_IDEAS_BATCH_MS);
+    expect(STALE_IDEAS_BATCH_MS).toBe(STALE_BATCH_MS);
   });
 });

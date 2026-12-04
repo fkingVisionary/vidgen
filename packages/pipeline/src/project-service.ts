@@ -238,6 +238,22 @@ export function slugify(title: string): string {
 }
 
 /**
+ * What refuses archiving a film now, each in plain words (empty: it can be archived): a job of it that is queued or
+ * running, and a video of it that is approved for publishing and not uploaded yet. The film's page reads it before the
+ * owner confirms; archiveProject asks it again under the film's lock and refuses with the first.
+ */
+export async function filmArchiveBlockers(db: Database | Tx, projectId: string): Promise<string[]> {
+  const [active, open] = await Promise.all([
+    db.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'asc' }, select: { type: true, status: true } }),
+    db.publication.findFirst({ where: { projectId, status: { in: [...OPEN_PUBLICATION_STATUSES] } }, select: { status: true } }),
+  ]);
+  const out: string[] = [];
+  if (active) out.push(`A ${active.type} job is ${active.status.toLowerCase()}. Wait for it to finish, then archive it.`);
+  if (open) out.push('A video of it is approved for publishing and not uploaded yet. Wait for the upload, then archive it.');
+  return out;
+}
+
+/**
  * The only code that changes a project's status. Every operation runs in a
  * transaction that first locks the project row, so concurrent API requests
  * and workers cannot interleave transitions on the same project.
@@ -1251,10 +1267,8 @@ export class ProjectService {
       const project = await this.lockProject(tx, projectId);
       if (project.kind !== 'FILM') throw new ConflictError(`"${project.title}" is one of an episode's projects: only a film is archived here (its episode archives it)`);
       if (project.archivedAt) return project;
-      const active = await tx.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'asc' }, select: { type: true, status: true } });
-      if (active) throw new ConflictError(`"${project.title}" cannot be archived yet: a ${active.type} job is ${active.status.toLowerCase()}. Wait for it to finish, then archive it.`);
-      const open = await tx.publication.findFirst({ where: { projectId, status: { in: [...OPEN_PUBLICATION_STATUSES] } }, select: { status: true } });
-      if (open) throw new ConflictError(`"${project.title}" cannot be archived yet: a video of it is approved for publishing and not uploaded yet. Wait for the upload, then archive it.`);
+      const [blocker] = await filmArchiveBlockers(tx, projectId);
+      if (blocker) throw new ConflictError(`"${project.title}" cannot be archived yet: ${blocker.charAt(0).toLowerCase()}${blocker.slice(1)}`);
       const updated = await tx.project.update({ where: { id: projectId }, data: { archivedAt: new Date() } });
       await this.event(tx, projectId, EVENT.PROJECT_ARCHIVED, `Archived by ${actor}: ${input.reason}`, { actor, reason: input.reason });
       this.logger.info({ projectId, actor }, 'film archived');

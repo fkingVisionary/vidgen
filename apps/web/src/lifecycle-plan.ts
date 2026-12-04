@@ -143,3 +143,32 @@ export function changeLine(change: { to: ChannelStatus; actor: string; reason: s
 
 /** Only an active channel is offered where a project picks its channel (the list never has an internal or archived one). */
 export const pickable = <T extends { status: string }>(channels: readonly T[]): T[] => channels.filter((c) => c.status === 'ACTIVE');
+
+// ── The archive sheet of a channel ───────────────────────────────────────────
+
+/** "2 queued jobs will be cancelled…": what archiving a paused channel does to the jobs that were waiting (nothing to say for none). */
+export function archiveCancelsLine(queued: number): string | null {
+  if (queued <= 0) return null;
+  return queued === 1 ? '1 queued job will be cancelled. Its film keeps a note of it.' : `${queued} queued jobs will be cancelled. Each film keeps a note of it.`;
+}
+
+/** The channels a channel can be folded into when it is archived: the owner's other active ones. */
+export const foldTargets = <T extends { slug: string; status: string; internal: boolean }>(channels: readonly T[], self: string): T[] => channels.filter((c) => c.slug !== self && c.status === 'ACTIVE' && !c.internal);
+
+// ── Ideas of a channel that is held ──────────────────────────────────────────
+
+/**
+ * What a waiting idea offers, by its channel's status: Approve and Deny in an active channel; in a paused one Deny
+ * only, with a line that says how to approve it; in an archived one neither (it is kept, and read).
+ */
+export function ideaDecisions(channel: { name: string; status: ChannelStatus }): { approve: boolean; deny: boolean; line: string | null } {
+  if (channel.status === 'PAUSED') return { approve: false, deny: true, line: `Resume ${channel.name} to approve this idea` };
+  if (channel.status === 'ARCHIVED') return { approve: false, deny: false, line: null };
+  return { approve: true, deny: true, line: null };
+}
+
+/** The heading over an archived channel's ideas, and the line under it. */
+export const KEPT_IDEAS = {
+  title: 'Ideas kept with this channel',
+  line: 'Every idea pitched for this channel is kept with it, and nothing was deleted. Bring the channel back to approve or deny the ones that wait.',
+} as const;

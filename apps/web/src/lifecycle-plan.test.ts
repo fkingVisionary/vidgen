@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACTION_STATUS, CHANNEL_STATE_LINE, changeLine, channelActions, channelConfirm, filmConfirm, pickable, type LifecycleAction } from './lifecycle-plan.ts';
+import { ACTION_STATUS, CHANNEL_STATE_LINE, KEPT_IDEAS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, ideaDecisions, pickable, type LifecycleAction } from './lifecycle-plan.ts';
 
 const ACTIONS: LifecycleAction[] = ['pause', 'resume', 'archive', 'bring-back'];
 const said = (action: LifecycleAction) => {
@@ -83,5 +83,42 @@ describe('a channel picker', () => {
   it('offers active channels only', () => {
     const channels = [{ slug: 'a', status: 'ACTIVE' }, { slug: 'b', status: 'PAUSED' }, { slug: 'c', status: 'ARCHIVED' }];
     expect(pickable(channels).map((c) => c.slug)).toEqual(['a']);
+  });
+});
+
+describe('the archive sheet of a channel', () => {
+  it('says how many queued jobs the archive will cancel, and nothing when there is none', () => {
+    expect(archiveCancelsLine(0)).toBeNull();
+    expect(archiveCancelsLine(1)).toBe('1 queued job will be cancelled. Its film keeps a note of it.');
+    expect(archiveCancelsLine(2)).toBe('2 queued jobs will be cancelled. Each film keeps a note of it.');
+  });
+
+  it("offers the owner's other active channels to fold into: not itself, not a paused, archived or internal one", () => {
+    const channels = [
+      { slug: 'history', name: 'History', status: 'ACTIVE', internal: false },
+      { slug: 'say-what', name: 'Say What?', status: 'ACTIVE', internal: false },
+      { slug: 'resting', name: 'Resting', status: 'PAUSED', internal: false },
+      { slug: 'gone', name: 'Gone', status: 'ARCHIVED', internal: false },
+      { slug: 'bench', name: 'Bench', status: 'ACTIVE', internal: true },
+    ];
+    expect(foldTargets(channels, 'history').map((c) => c.slug)).toEqual(['say-what']);
+    expect(foldTargets(channels, 'resting').map((c) => c.slug)).toEqual(['history', 'say-what']);
+    expect(foldTargets([channels[0]!], 'history')).toEqual([]);
+  });
+});
+
+describe('an idea that waits', () => {
+  it('is approved or denied in an active channel', () => {
+    expect(ideaDecisions({ name: 'History & Economics', status: 'ACTIVE' })).toEqual({ approve: true, deny: true, line: null });
+  });
+
+  it('is not approved in a paused channel, which says how to; denying it stays', () => {
+    expect(ideaDecisions({ name: 'History & Economics', status: 'PAUSED' })).toEqual({ approve: false, deny: true, line: 'Resume History & Economics to approve this idea' });
+  });
+
+  it('is only read in an archived channel, under a heading that says it is kept', () => {
+    expect(ideaDecisions({ name: 'History & Economics', status: 'ARCHIVED' })).toEqual({ approve: false, deny: false, line: null });
+    expect(KEPT_IDEAS.title).toBe('Ideas kept with this channel');
+    expect(KEPT_IDEAS.line).toMatch(/Bring the channel back to approve or deny/);
   });
 });

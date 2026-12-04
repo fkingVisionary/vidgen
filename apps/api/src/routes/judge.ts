@@ -104,7 +104,8 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
     });
     const actor = actorOf(req);
     req.log.info({ actor, channelId: updated.id, from: channel.autonomyLevel, to: updated.autonomyLevel, voiceProfileFamilyId: updated.voiceProfileFamilyId }, 'channel autonomy level set');
-    // Raised to L1: the autopilot looks at the channel's productions now.
+    // Raised to L1: the autopilot looks at the channel's productions now. Not at a project with an archive date, of
+    // any kind: an archived film, and an episode's project that its episode archived (the `archivedAt: null` above).
     if (updated.autonomyLevel !== 'L0') for (const p of updated.projects) void c.autopilot.advance(p.id, 'autonomy level');
     const { projects, ...view } = updated;
     return { ...view, projects: projects.length };

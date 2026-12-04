@@ -1,6 +1,7 @@
 import { HIDDEN_ARCHIVED_HEADER, HISTORY_ECONOMICS_CHANNEL, type InboxView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
 import { seedAnimationLibrary, setChannelStatus, setProjectChannel } from '@docengine/animation';
 import { FakeStudioAI } from '@docengine/judge/testing';
+import { filmArchiveBlockers } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -135,9 +136,15 @@ describe('POST /api/projects/:id/archive and /unarchive', () => {
     const { channelId } = await seedAnimationLibrary(db);
     const film = await finishedFilm(s, channelId, 'Tulip Mania');
     const fresh = await s.c.projects.createProject({ ...tulipInput, title: 'Queued' }, 'test');
+    // What would refuse the archive is said before it is asked for (the confirm sheet reads it), and when it is.
+    const blockers = async (id: string) => (await s.call('GET', `/api/projects/${id}`)).json<ProjectDetailView>().archiveBlockers;
+    expect(await blockers(fresh.id)).toEqual([]);
     await s.c.projects.enqueueJob(fresh.id, { type: 'RESEARCH' }, 'test');
+    expect(await blockers(fresh.id)).toEqual(['A RESEARCH job is queued. Wait for it to finish, then archive it.']);
     refused(await s.call('POST', `/api/projects/${fresh.id}/archive`, { reason: 'x' }), '"Queued" cannot be archived yet: a RESEARCH job is queued. Wait for it to finish, then archive it.');
+    expect(await filmArchiveBlockers(db, film.id)).toEqual([]);
     await db.publication.create({ data: { projectId: film.id, channelId, renderId: film.renderId, title: 'Tulip Mania', approvedBy: 'owner', status: 'WAITING', notBefore: new Date(Date.now() + 3_600_000) } });
+    expect(await filmArchiveBlockers(db, film.id)).toEqual(['A video of it is approved for publishing and not uploaded yet. Wait for the upload, then archive it.']);
     refused(await s.call('POST', `/api/projects/${film.id}/archive`, { reason: 'x' }), '"Tulip Mania" cannot be archived yet: a video of it is approved for publishing and not uploaded yet. Wait for the upload, then archive it.');
     await db.project.update({ where: { id: fresh.id }, data: { kind: 'EPISODE_STORY' } });
     expect((await s.call('POST', `/api/projects/${fresh.id}/archive`, { reason: 'x' })).statusCode).toBe(409);

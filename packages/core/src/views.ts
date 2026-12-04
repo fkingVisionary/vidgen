@@ -149,6 +149,8 @@ export interface CostSummaryView {
 }
 
 export interface ProjectDetailView extends ProjectSummaryView {
+  /** What would refuse archiving this film now, each in plain words (empty: it can be archived, is archived already, or is an episode's project). */
+  archiveBlockers: string[];
   description: string | null;
   style: string | null;
   failedFromStatus: ProjectStatus | null;

@@ -170,7 +170,7 @@ describe("the agent's brief learns from what the commissioning rejected", () => 
 describe('an idea as the dashboard sees it', () => {
   const row = (over: Partial<ChannelIdea>) =>
     ({ id: 'i', channelId: 'c', batchId: null, status: 'PITCHED', title: 't', hook: 'h', premise: 'p', angle: 'a', whyNow: null, thumbnail: null, evidenceNotes: 'e', risks: [], scores: { interest: 7, evidence: 7, fit: 8, novelty: 6 }, score: 7.1, band: null, hardFailures: [], guideVersion: null, targetMinutesMin: 8, targetMinutesMax: 15, decidedBy: null, decidedAt: null, reason: null, projectId: null, createdAt: new Date(0), updatedAt: new Date(0), ...over }) as ChannelIdea;
-  const channel = { id: 'c', slug: 's', name: 'n' };
+  const channel = { id: 'c', slug: 's', name: 'n', status: 'ACTIVE' as const };
 
   it('carries its scores per criterion, its band and the hard failures flagged', () => {
     expect(toIdeaView({ ...row({}), channel })).toMatchObject({ scores: { interest: 7, evidence: 7, fit: 8, novelty: 6 }, band: null, hardFailures: [] });

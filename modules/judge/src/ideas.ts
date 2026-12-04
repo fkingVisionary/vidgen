@@ -53,8 +53,8 @@ export const IDEAS_TASK = 'studio.ideas';
 export const COMMISSIONING_ACTOR = 'commissioning';
 export const IDEAS_PROMPT_VERSION = 'studio-ideas-1.0-2026-12-07';
 const IDEAS_MAX_TOKENS = 16_000;
-/** A batch still RUNNING after this long is taken as failed (the process stopped under it). */
-const STALE_BATCH_MS = 15 * 60_000;
+/** A batch still RUNNING after this long is taken as failed (the process stopped under it). Exported for the parity test with the channel lifecycle's copy. */
+export const STALE_BATCH_MS = 15 * 60_000;
 /** Title/premise word overlap at which an idea repeats one in the channel's history. */
 const DUPLICATE_OVERLAP = 0.5;
 /** A channel whose last this many batches pitched nothing to decide… */
@@ -263,13 +263,13 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const StoredScores = z.record(z.string(), z.number());
 const StoredHardFailures = z.array(z.string());
 
-export function toIdeaView(row: ChannelIdea & { channel: { id: string; slug: string; name: string } }): IdeaView {
+export function toIdeaView(row: ChannelIdea & { channel: IdeaView['channel'] }): IdeaView {
   const scores = StoredScores.safeParse(row.scores);
   const risks = z.array(IdeaRisk).safeParse(row.risks);
   const hardFailures = StoredHardFailures.safeParse(row.hardFailures);
   return {
     id: row.id,
-    channel: { id: row.channel.id, slug: row.channel.slug, name: row.channel.name },
+    channel: { id: row.channel.id, slug: row.channel.slug, name: row.channel.name, status: row.channel.status },
     batchId: row.batchId,
     status: row.status,
     title: row.title,
@@ -339,7 +339,7 @@ export async function ideasPause(db: Database, channel: { id: string; slug: stri
   return { channel: { slug: channel.slug, name: channel.name }, batches: last.length, rejected, duplicates, failed, message, until: until.toISOString() };
 }
 
-const channelSelect = { select: { id: true, slug: true, name: true } } as const;
+const channelSelect = { select: { id: true, slug: true, name: true, status: true } } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class IdeasService {

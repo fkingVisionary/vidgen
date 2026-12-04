@@ -1,10 +1,10 @@
 import type { ChannelStatus, ChannelView, ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
-import { lifecycleApi } from '../api.ts';
-import { ACTION_STATUS, CHANNEL_STATE_LINE, CHANNEL_STATE_WORDS, changeLine, channelActions, channelConfirm, filmConfirm, type ConfirmWords, type LifecycleAction } from '../lifecycle-plan.ts';
+import { api, lifecycleApi } from '../api.ts';
+import { ACTION_STATUS, CHANNEL_STATE_LINE, CHANNEL_STATE_WORDS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, type ConfirmWords, type LifecycleAction } from '../lifecycle-plan.ts';
 import { pill } from './ui.ts';
 
 /**
@@ -50,11 +50,33 @@ function Points({ title, items, tone }: { title: string; items: readonly string[
 }
 
 /**
- * The sheet every lifecycle action goes through: what will happen, what
- * will not, why it cannot be done yet (when it cannot), an optional or
- * required reason, then one button that does it and one that leaves.
+ * The sheet every lifecycle action goes through: what will happen (and what
+ * this one will do on top, `also`: the queued jobs an archive cancels), what
+ * will not, why it cannot be done yet (when it cannot), what the action asks
+ * besides (`children`: the channel to fold into), an optional or required
+ * reason, then one button that does it and one that leaves.
  */
-export function ConfirmSheet({ words, blockers = [], checking = false, pending, error, onConfirm, onClose }: { words: ConfirmWords; blockers?: readonly string[]; checking?: boolean; pending: boolean; error: string | null; onConfirm: (why: string) => void; onClose: () => void }) {
+export function ConfirmSheet({
+  words,
+  also = [],
+  blockers = [],
+  checking = false,
+  pending,
+  error,
+  onConfirm,
+  onClose,
+  children,
+}: {
+  words: ConfirmWords;
+  also?: readonly string[];
+  blockers?: readonly string[];
+  checking?: boolean;
+  pending: boolean;
+  error: string | null;
+  onConfirm: (why: string) => void;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
   const [why, setWhy] = useState('');
   const titleId = useId();
   useEffect(() => {
@@ -77,7 +99,7 @@ export function ConfirmSheet({ words, blockers = [], checking = false, pending, 
         <h2 id={titleId} className="text-lg font-semibold break-words text-stone-900">
           {words.title}
         </h2>
-        <Points title="What happens" items={words.will} tone="bg-stone-800" />
+        <Points title="What happens" items={[...words.will, ...also]} tone="bg-stone-800" />
         <Points title="What does not" items={words.willNot} tone="bg-emerald-600" />
         {blocked && (
           <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert" data-blockers>
@@ -91,6 +113,7 @@ export function ConfirmSheet({ words, blockers = [], checking = false, pending, 
             </ul>
           </div>
         )}
+        {!blocked && children}
         {words.why !== 'no' && !blocked && (
           <label className="mt-4 block text-sm text-stone-800">
             {words.why === 'required' ? 'Why? (kept with the film)' : 'Why? (optional, kept with the change)'}
@@ -121,27 +144,49 @@ type ChannelRef = { slug: string; name: string; status: ChannelStatus };
 
 function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; action: LifecycleAction; onClose: () => void }) {
   const queryClient = useQueryClient();
-  // What would refuse an archive right now, asked before the owner confirms (the server checks again when they do).
+  // What would refuse an archive right now, and how many queued jobs it would cancel, asked before the owner confirms
+  // (the server checks again when they do).
   const asked = action === 'archive';
   const view = useQuery({ queryKey: ['channels', 'one', channel.slug], queryFn: () => lifecycleApi.channel(channel.slug), enabled: asked, refetchOnMount: 'always' });
+  // The channel this one is folded into, if the owner names one: any other active channel of theirs.
+  const others = useQuery({ queryKey: ['channels', 'lifecycle', false], queryFn: () => lifecycleApi.channels(false), enabled: asked });
+  const targets = foldTargets(others.data?.items ?? [], channel.slug);
+  const [foldInto, setFoldInto] = useState('');
   const change = useMutation({
-    mutationFn: (reason: string) => lifecycleApi.setChannelStatus(channel.slug, { status: ACTION_STATUS[action], ...(reason ? { reason } : {}) }),
+    mutationFn: (reason: string) => lifecycleApi.setChannelStatus(channel.slug, { status: ACTION_STATUS[action], ...(reason ? { reason } : {}), ...(asked && foldInto ? { foldedInto: foldInto } : {}) }),
     onSuccess: () => {
       // A status change is seen on every page (lists, pickers, the inbox, the autonomy level): all of them read again.
       void queryClient.invalidateQueries();
       onClose();
     },
   });
+  const cancels = asked ? archiveCancelsLine(view.data?.archiveCancels ?? 0) : null;
   return (
     <ConfirmSheet
       words={channelConfirm(action, channel.name)}
+      also={cancels ? [cancels] : []}
       blockers={asked ? (view.data?.archiveBlockers ?? []) : []}
       checking={asked && view.isFetching}
       pending={change.isPending}
       error={change.error?.message ?? null}
       onConfirm={(reason) => change.mutate(reason)}
       onClose={onClose}
-    />
+    >
+      {asked && targets.length > 0 && (
+        <label className="mt-4 block text-sm text-stone-800">
+          Fold into (optional)
+          <select value={foldInto} onChange={(e) => setFoldInto(e.target.value)} className="mt-1 block min-h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-base" data-fold-into>
+            <option value="">No other channel</option>
+            {targets.map((t) => (
+              <option key={t.slug} value={t.slug}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          <span className="mt-1 block text-xs text-stone-500">The channel its work goes on in. This channel’s page will say so, with a link. Nothing is moved.</span>
+        </label>
+      )}
+    </ConfirmSheet>
   );
 }
 
@@ -195,6 +240,10 @@ export function ChannelStateBanner({ channel }: { channel: ChannelView }) {
 
 function FilmConfirm({ project: p, action, onClose }: { project: ProjectDetailView; action: 'archive' | 'bring-back'; onClose: () => void }) {
   const queryClient = useQueryClient();
+  // What would refuse the archive right now (a job queued or running, a video waiting to upload), asked before the
+  // owner confirms, as the channel's sheet does. The server checks again when they do.
+  const asked = action === 'archive';
+  const check = useQuery({ queryKey: ['project', p.id, 'archive-check'], queryFn: () => api.project(p.id), enabled: asked, refetchOnMount: 'always', gcTime: 0 });
   const change = useMutation({
     mutationFn: (reason: string) => (action === 'archive' ? lifecycleApi.archiveProject(p.id, reason) : lifecycleApi.unarchiveProject(p.id)),
     onSuccess: () => {
@@ -202,7 +251,17 @@ function FilmConfirm({ project: p, action, onClose }: { project: ProjectDetailVi
       onClose();
     },
   });
-  return <ConfirmSheet words={filmConfirm(action, p.title)} pending={change.isPending} error={change.error?.message ?? null} onConfirm={(reason) => change.mutate(reason)} onClose={onClose} />;
+  return (
+    <ConfirmSheet
+      words={filmConfirm(action, p.title)}
+      blockers={asked ? (check.data?.archiveBlockers ?? []) : []}
+      checking={asked && check.isFetching}
+      pending={change.isPending}
+      error={change.error?.message ?? null}
+      onConfirm={(reason) => change.mutate(reason)}
+      onClose={onClose}
+    />
+  );
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
 import { ChannelStateBanner } from '../components/lifecycle.tsx';
+import { KEPT_IDEAS } from '../lifecycle-plan.ts';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
 
@@ -66,7 +67,7 @@ export function ChannelPage() {
       </div>
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}
-      {!archived && <IdeasSection channelRef={ref} />}
+      {archived ? <KeptIdeasSection channelRef={ref} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} frozen={archived} />
@@ -253,6 +254,42 @@ function IdeasSection({ channelRef }: { channelRef: string }) {
           </details>
         )}
         {ideas.isSuccess && list.length === 0 && <p className="text-xs text-stone-500">No ideas yet.</p>}
+      </div>
+    </Section>
+  );
+}
+
+/** An archived channel's ideas, kept with it and only read: no new batch, no Approve, no Deny (each card leaves them out for an archived channel). */
+function KeptIdeasSection({ channelRef }: { channelRef: string }) {
+  const ideas = useQuery({ queryKey: ['ideas', channelRef], queryFn: () => api.ideas({ channel: channelRef }) });
+  const list = ideas.data ?? [];
+  const waiting = list.filter((i) => i.status === 'PITCHED');
+  const decided = list.filter((i) => i.status !== 'PITCHED');
+  return (
+    <Section title={KEPT_IDEAS.title}>
+      <div className="space-y-3 text-sm" data-kept-ideas>
+        <p className="text-xs text-stone-500">{KEPT_IDEAS.line}</p>
+        {waiting.length > 0 && (
+          <>
+            <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase">Waiting ({waiting.length})</h3>
+            <div className="grid gap-3 lg:grid-cols-2">
+              {waiting.map((i) => (
+                <IdeaCard key={i.id} idea={i} />
+              ))}
+            </div>
+          </>
+        )}
+        {decided.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-xs font-medium text-stone-600">Decided ideas ({decided.length})</summary>
+            <div className="mt-2 grid gap-3 lg:grid-cols-2">
+              {decided.map((i) => (
+                <IdeaCard key={i.id} idea={i} />
+              ))}
+            </div>
+          </details>
+        )}
+        {ideas.isSuccess && list.length === 0 && <p className="text-xs text-stone-500">No idea was pitched for this channel.</p>}
       </div>
     </Section>
   );

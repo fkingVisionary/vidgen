@@ -208,6 +208,9 @@ describe('a paused channel', () => {
     const inbox = (await s.call('GET', '/api/inbox')).json<InboxView>();
     expect(inbox.ideas).toHaveLength(3);
     expect(inbox.videos.map((v) => v.projectId)).toEqual([done.id]);
+    // Each idea says its channel's status: the dashboard offers no Approve on a paused channel's idea, and says why.
+    expect(inbox.ideas.map((i) => i.channel)).toEqual(Array(3).fill({ id: channelId, slug: H, name: NAME, status: 'PAUSED' }));
+    expect((await s.call('GET', `/api/ideas?channel=${H}`)).json<IdeaView[]>()[0]!.channel.status).toBe('PAUSED');
     expect((await s.call('GET', `/api/projects/${atGate}`)).statusCode).toBe(200);
     expect((await s.call('GET', `/api/channels/${H}/guide`)).statusCode).toBe(200);
     expect((await s.call('GET', `/api/channels/${H}/cast`)).statusCode).toBe(200);

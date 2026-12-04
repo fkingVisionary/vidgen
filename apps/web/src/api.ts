@@ -98,6 +98,7 @@ import type {
   InboxView,
   VideoPackageView,
 } from '@docengine/core';
+import { HIDDEN_ARCHIVED_HEADER, type ChannelListItemView, type ChannelStatus, type ChannelView } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
 
 /** A channel's publishing account (GET /api/channels/:ref/connection). */
@@ -432,9 +433,8 @@ export const api = {
 };
 
 // ── Channel lifecycle and archived films (dashboard package S2) ─────────────
-// Appended: nothing above this line was changed. `api.channels` and `api.projects` above return the default lists
+// Appended: nothing above this line was changed but the import. `api.channels` and `api.projects` above return the default lists
 // (no archived or internal channel, no archived film); the calls below read the same lists with what they left out.
-import { HIDDEN_ARCHIVED_HEADER, type ChannelListItemView, type ChannelStatus, type ChannelView } from '@docengine/core';
 
 /** A list, and how many archived entries the server left out of it (0 when they were asked for). */
 export interface ListWithHidden<T> {

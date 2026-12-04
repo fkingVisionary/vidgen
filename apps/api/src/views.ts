@@ -13,7 +13,7 @@ import {
 } from '@docengine/core';
 import type { Approval, Database, Job, Project, ProjectEvent } from '@docengine/database';
 import type { Autopilot } from '@docengine/judge';
-import type { ProjectService } from '@docengine/pipeline';
+import { filmArchiveBlockers, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
 import { loadNarrationSummary } from '@docengine/voice';
@@ -169,7 +169,7 @@ export async function loadProjectDetail(
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
 
-  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel] = await Promise.all([
+  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers] = await Promise.all([
     db.languageVersion.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'asc' } }),
     db.job.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50, omit: JOB_VIEW_OMIT }),
     db.approval.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50 }),
@@ -184,12 +184,14 @@ export async function loadProjectDetail(
     loadNarrationSummary({ db, providers }, project),
     autopilot.state(project.id),
     project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
+    project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],
   ]);
 
   // An episode's frame project is offered only its own jobs and rewinds (a film's kind changes nothing).
   const actions = getAvailableActions(project.status, { failedFrom: project.failedFromStatus, projectKind: project.kind });
   return {
     ...toSummary(project, channel, rt.get(project.id) ?? null, phaseJobsComplete),
+    archiveBlockers,
     description: project.description,
     style: project.style,
     failedFromStatus: project.failedFromStatus,
