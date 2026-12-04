@@ -305,4 +305,20 @@ describe('the Say What? bench anchors across runs (until the cast)', () => {
     await expect(run).rejects.toMatchObject({ minimumUsd: null, message: expect.stringContaining('The look judge has no price') });
     expect(await ledgerOf('unpriced-2')).toEqual([]);
   });
+
+  it('a cast item whose call failed is FAILED; one whose vision check failed is DRAFT, with a note', { timeout: 120_000 }, async () => {
+    const ai = new ScriptedVision();
+    ai.throwIf = (u) => u.includes('young seamstress');
+    const images = new RecordedImages();
+    images.failIf = (p) => p.includes('hired by the town');
+    const r = await bench({ ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: images }, { runId: 'cast-failures' });
+    const item = (key: string) => r.cast.find((c) => c.kind === 'character' && c.key === key);
+    expect(item('the-town-musician')).toEqual({ kind: 'character', key: 'the-town-musician', status: 'FAILED' });
+    expect(r.notes).toContain('character the-town-musician: FAILED ([fake-images] scripted image failure)');
+    expect(item('the-seamstress')).toMatchObject({ status: 'DRAFT', file: 'public/cast/characters/the-seamstress/base.png' });
+    expect(r.notes).toContain('character the-seamstress: DRAFT, its vision check failed ([fake-vision] scripted vision failure)');
+    // Nothing else failed: the anchors were checked and set.
+    expect(r.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(r.cast.filter((c) => c.status === 'REJECTED')).toEqual([]);
+  });
 });

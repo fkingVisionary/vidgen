@@ -278,6 +278,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
       signal?.throwIfAborted();
       const n = needs.get(`${need.kind}:${need.key}`);
       const where = { channelId_key: { channelId, key: need.key } };
+      const failed0 = cap.failures().length;
       try {
         let asset: string | null = null;
         let status = 'MISSING';
@@ -299,6 +300,9 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
           if (id) ({ asset, status } = await lib.ensurePose(id, pose).then((r) => ({ asset: r.item.spriteAssetId, status: r.item.status })));
         }
         const entry: LookBenchResult['cast'][number] = { kind: need.kind, key: need.key, status };
+        // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
+        const checkFailed = cap.failures().slice(failed0).filter((f) => f.slot === 'ai').at(-1);
+        if (checkFailed && status === 'DRAFT') notes.push(`${need.kind} ${need.key}: DRAFT, its vision check failed (${checkFailed.message})`);
         if (asset && status !== 'REJECTED') {
           const bytes = await bytesOf(asset);
           files.set(path, bytes);
@@ -313,8 +317,10 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
       } catch (err) {
         // An unpriced image model is not caught: nothing could be painted with it (the run fails, saying why).
         if (!(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
-        castOut.push({ kind: need.kind, key: need.key, status: err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : 'REJECTED' });
-        notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : `${need.kind} ${need.key}: ${err.message}`);
+        // A call that failed (a provider error) is FAILED, as the anchors' are; REJECTED is only what failed its QA.
+        const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : err instanceof ProviderError ? 'FAILED' : 'REJECTED';
+        castOut.push({ kind: need.kind, key: need.key, status });
+        notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : err instanceof ProviderError ? `${need.kind} ${need.key}: FAILED (${err.message})` : `${need.kind} ${need.key}: ${err.message}`);
       }
     }
   });
