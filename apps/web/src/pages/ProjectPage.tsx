@@ -7,7 +7,7 @@ import {
   fmtClock,
   isLanguageCode,
   type ApprovalDecision,
-  type ProductionProgress,
+  type ProductionWithJourney,
   type JobType,
   type ProjectDetailView,
   type ProjectStatus,
@@ -20,7 +20,7 @@ import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
-import { AboutLocal, StepStrip, useServerNow } from '../components/progress.tsx';
+import { AboutLocal, JourneyLanes, JourneyNowCard, JourneyRail, JourneySpend, StepStrip, useServerNow } from '../components/progress.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
@@ -52,33 +52,41 @@ export function ProjectPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <Link to="/making" className="text-sm text-stone-500 hover:underline">
-          ← Making
-        </Link>
-        <div className="mt-2 flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold">{p.title}</h1>
-          <StatusBadge status={p.status} />
+      <ProjectTop project={p} progress={progress} actions={!archivedFilm} />
+      {/* Everything that was here before the journey: the stage links, the sixteen steps, the facts. One tap away. */}
+      <details id="details" className="group rounded-lg border border-stone-200 bg-white" data-all-details>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2 [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0">
+            <b className="block text-sm font-semibold text-stone-900">All the details</b>
+            <span className="block text-xs text-stone-500">Every step, each page of the work, the facts</span>
+          </span>
+          <span className="shrink-0 text-lg text-stone-400 transition-transform group-open:rotate-90" aria-hidden="true">
+            ›
+          </span>
+        </summary>
+        <div className="border-t border-stone-100 px-4 pt-1 pb-4">
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <StatusBadge status={p.status} />
+            {p.workingTitle && <p className="text-sm text-stone-600 italic">{p.workingTitle}</p>}
+          </div>
+          <ProjectNav project={p} />
+          <ProjectProgress project={p} progress={progress} />
+          <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
+            <Meta label="Topic">{p.topic}</Meta>
+            <Meta label="Category">{p.category ?? '—'}</Meta>
+            <Meta label="Style">{p.style ?? '—'}</Meta>
+            <Meta label="Channel">
+              <ChannelGuideMeta project={p} />
+            </Meta>
+            <Meta label="Runtime">{formatRuntime(p)}</Meta>
+            <Meta label="Languages">
+              {p.languageVersions.map((lv) => `${isLanguageCode(lv.language) ? SUPPORTED_LANGUAGES[lv.language] : lv.language}${lv.isMaster ? ' (master)' : ''}`).join(', ')}
+            </Meta>
+            <Meta label="Created">{formatDate(p.createdAt)}</Meta>
+          </dl>
+          {p.description && <p className="mt-2 max-w-3xl text-sm text-stone-600">{p.description}</p>}
         </div>
-        {p.workingTitle && <p className="text-stone-600 italic">{p.workingTitle}</p>}
-        <ProjectNav project={p} />
-        <FilmHoldBanner project={p} />
-        <ProjectProgress project={p} progress={progress} actions={!archivedFilm} />
-        <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
-          <Meta label="Topic">{p.topic}</Meta>
-          <Meta label="Category">{p.category ?? '—'}</Meta>
-          <Meta label="Style">{p.style ?? '—'}</Meta>
-          <Meta label="Channel">
-            <ChannelGuideMeta project={p} />
-          </Meta>
-          <Meta label="Runtime">{formatRuntime(p)}</Meta>
-          <Meta label="Languages">
-            {p.languageVersions.map((lv) => `${isLanguageCode(lv.language) ? SUPPORTED_LANGUAGES[lv.language] : lv.language}${lv.isMaster ? ' (master)' : ''}`).join(', ')}
-          </Meta>
-          <Meta label="Created">{formatDate(p.createdAt)}</Meta>
-        </dl>
-        {p.description && <p className="mt-2 max-w-3xl text-sm text-stone-600">{p.description}</p>}
-      </div>
+      </details>
 
       {/* min-w-0: without it a grid column grows to its widest content (the jobs table) and the page overflows on phones. */}
       <div className="grid gap-6 lg:grid-cols-3">
@@ -607,9 +615,69 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
  * names the step the strip is waiting on and offers an action the strip's own link does not (showNextStep). An archived
  * film (actions false) shows where it stopped and offers no next step.
  */
-function ProjectProgress({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionProgress>; actions: boolean }) {
-  const now = useServerNow();
+/**
+ * The top of a video's page (03): back to Making and a link to all the details, its name and what it is, a hold if it
+ * has one, the one "now" sentence with its button, the six steps as a timeline with a lane per story, the next step's
+ * card where it adds something, and what it has cost. Plain words only: the stages, the sixteen steps and the facts
+ * are under "All the details".
+ */
+function ProjectTop({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney>; actions: boolean }) {
   const next = useNextStep(project);
+  const openDetails = () => {
+    const el = document.getElementById('details');
+    if (el instanceof HTMLDetailsElement) {
+      el.open = true;
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  };
+  const d = progress.data;
+  const what = d ? [d.channel?.name, d.journey.what].filter(Boolean).join(' · ') : project.channel?.name;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <Link to="/making" className="inline-flex min-h-11 items-center text-sm text-stone-500 hover:underline">
+          ← Making
+        </Link>
+        <button type="button" onClick={openDetails} className="inline-flex min-h-11 items-center text-sm font-semibold text-stone-900 underline underline-offset-2">
+          All the details ›
+        </button>
+      </div>
+      <div>
+        <h1 className="text-2xl leading-tight font-semibold break-words">{project.title}</h1>
+        {what && <p className="mt-0.5 text-sm text-stone-500">{what}</p>}
+      </div>
+      <FilmHoldBanner project={project} />
+      {progress.isPending && <p className="text-sm text-stone-500">Loading where this stands…</p>}
+      {progress.isError && (
+        <>
+          <p className="text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>
+          {actions && <NextStepCard project={project} />}
+        </>
+      )}
+      {d && (
+        <>
+          <JourneyNowCard p={d} actions={actions} />
+          <section className="rounded-lg border border-stone-200 bg-white px-2 pt-3.5 pb-1" aria-label="The steps" data-journey>
+            <JourneyRail j={d.journey} />
+            {d.journey.lanes.length > 1 || d.journey.kind === 'EPISODE' ? (
+              <div className="mt-2 px-1.5">
+                <JourneyLanes lanes={d.journey.lanes} />
+              </div>
+            ) : (
+              <div className="h-2.5" />
+            )}
+          </section>
+          {actions && showNextStep(next, d) && <NextStepCard project={project} />}
+          <JourneySpend cost={d.cost} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The sixteen steps, under "All the details" (the strip as it was, its one button included). */
+function ProjectProgress({ project, progress }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney> }) {
+  const now = useServerNow();
   const pages: Readonly<Record<string, boolean>> = {
     '/research': project.research !== null,
     '/story': hasStoryPage(project),
@@ -618,20 +686,10 @@ function ProjectProgress({ project, progress, actions }: { project: ProjectDetai
     '/storyboard': hasStoryboardPage(project),
   };
   const hasPage = (page: string) => pages[page] ?? true;
-  if (progress.isPending) return <p className="mt-3 text-sm text-stone-500">Loading where this stands…</p>;
-  if (progress.isError)
-    return (
-      <>
-        <p className="mt-3 text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>
-        {actions && <NextStepCard project={project} />}
-      </>
-    );
+  if (!progress.data) return null;
   return (
-    <>
-      <div className="mt-3">
-        <StepStrip p={progress.data} now={now} hasPage={hasPage} />
-      </div>
-      {actions && showNextStep(next, progress.data) && <NextStepCard project={project} />}
-    </>
+    <div className="mt-3">
+      <StepStrip p={progress.data} now={now} hasPage={hasPage} />
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ProductionCard, useBoard, useServerNow } from '../components/progress.tsx';
+import { ProductionCard, useBoard } from '../components/progress.tsx';
 import { BOARD_FILTERS, NO_CHANNEL, channelChips, channelKey, filterCounts, groupByChannel, matchesFilter, orderForBoard, parseFilter, type BoardFilter } from '../making-plan.ts';
 
 const chip = 'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium whitespace-nowrap';
@@ -9,11 +9,11 @@ const chipOff = `${chip} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-
 
 /**
  * Making: every production as a card, grouped by channel. What waits on you first, then what failed, then what is
- * running, then the rest by most recent change. /making?filter=needs-you&channel=say-what
+ * working, then the rest by most recent change. Each card says where the video is in the six plain steps (the
+ * journey). /making?filter=needs-you&channel=say-what
  */
 export function MakingPage() {
-  const { query: board, offset } = useBoard();
-  const now = useServerNow(offset);
+  const { query: board } = useBoard();
   const [params, setParams] = useSearchParams();
   const filter = parseFilter(params.get('filter'));
   const channelParam = params.get('channel');
@@ -95,7 +95,7 @@ export function MakingPage() {
               </h2>
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {g.items.map((p) => (
-                  <ProductionCard key={p.id} p={p} now={now} />
+                  <ProductionCard key={p.id} p={p} />
                 ))}
               </div>
             </section>

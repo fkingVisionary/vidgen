@@ -124,8 +124,9 @@ export function orderForBoard<T extends Pick<ProductionProgress, 'id' | 'waiting
 export const BOARD_FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'needs-you', label: 'Needs you' },
-  { key: 'running', label: 'Running' },
-  { key: 'done', label: 'Done' },
+  // The journey's words (SW-028): the card's chip says "Working"; a published video is "Out".
+  { key: 'running', label: 'Working' },
+  { key: 'done', label: 'Out' },
 ] as const;
 export type BoardFilter = (typeof BOARD_FILTERS)[number]['key'];
 
