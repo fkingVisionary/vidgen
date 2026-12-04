@@ -82,6 +82,7 @@ export {
   isRuntimeAdjustment,
   longestStory,
   measuredAction,
+  runtimeAdjustmentsUsed,
   runtimeCheckKey,
   runtimeWindowSec,
   standbyBandSec,
@@ -89,8 +90,10 @@ export {
   storySec,
   tightenToSec,
   weakestStory,
+  type RecordedRuntimeCheck,
   type RuntimeContext,
   type RuntimeStory,
+  type TightenTarget,
 } from './episodes/runtime.ts';
 export {
   EPISODE_BUDGET_GRANTED,

@@ -1,5 +1,5 @@
 import { SAY_WHAT_PROFILE } from '@docengine/channel';
-import { ChannelProfile, RuntimeCheck, formatOf, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
+import { ChannelProfile, EPISODE_LOOPS, RUNTIME_ACTIONS, RuntimeCheck, formatOf, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { connectiveMidpointsSec } from './running-order.ts';
 import {
@@ -8,6 +8,7 @@ import {
   isRuntimeAdjustment,
   longestStory,
   measuredAction,
+  runtimeAdjustmentsUsed,
   runtimeCheckKey,
   runtimeWindowSec,
   standbyBandSec,
@@ -15,6 +16,7 @@ import {
   storySec,
   tightenToSec,
   weakestStory,
+  type RecordedRuntimeCheck,
   type RuntimeContext,
   type RuntimeStory,
 } from './runtime.ts';
@@ -22,8 +24,10 @@ import {
 const FORMAT: ChannelFormat = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE), 'ANTHOLOGY');
 const FULL = { format: FORMAT, runtimeMinutes: { min: 25, max: 36 } };
 const PILOT = { format: FORMAT, runtimeMinutes: { min: 15, max: 21.5 } };
+/** An episode pitched with the format's maximum, six stories: 30–43 minutes, its band up to 33.25. */
+const SIX = { format: FORMAT, runtimeMinutes: { min: 30, max: 43 } };
 
-const ctx = (settings: typeof FULL, storiesTarget: number, more: Partial<RuntimeContext> = {}): RuntimeContext => ({ settings, storiesTarget, orderVersion: 1, adjustmentsUsed: 0, standby: null, ...more });
+const ctx = (settings: typeof FULL, pitchedStories: number, more: Partial<RuntimeContext> = {}): RuntimeContext => ({ settings, pitchedStories, orderVersion: 1, adjustmentsUsed: 0, standby: null, ...more });
 
 /**
  * n stories whose total with the connective midpoints is exactly `totalSec`: K1 the longest (it takes the remainder)
@@ -42,15 +46,19 @@ describe('the window', () => {
     expect(runtimeWindowSec(FULL)).toEqual({ minSec: 1500, maxSec: 2160 });
     expect(runtimeWindowSec(PILOT)).toEqual({ minSec: 900, maxSec: 1290 });
     expect(PILOT.runtimeMinutes).toEqual(scaledRuntimeWindow(FORMAT, 3));
+    expect(SIX.runtimeMinutes).toEqual(scaledRuntimeWindow(FORMAT, 6));
   });
   it('has its standby band at 25% above the floor', () => {
     expect(standbyBandSec(FULL)).toBe(1665);
     expect(standbyBandSec(PILOT)).toBe(997.5);
+    expect(standbyBandSec(SIX)).toBe(1995);
   });
   it('allows one story more than pitched, up to the format’s maximum', () => {
     expect(storyLimit(ctx(FULL, 5))).toBe(6);
     expect(storyLimit(ctx(PILOT, 3))).toBe(4);
     expect(storyLimit(ctx(FULL, 6))).toBe(6);
+    expect(storyLimit(ctx(SIX, 6))).toBe(6);
+    expect(() => storyLimit(ctx({ ...FULL, format: { ...FORMAT, stories: null } }, 5))).toThrow(/only an anthology/);
   });
 });
 
@@ -78,6 +86,13 @@ describe('estimateAction (§5.2)', () => {
     ['pilot with a fourth story, in the band', PILOT, 3, 4, 950, 'IN_WINDOW', null],
     ['pilot with a fourth story, at max', PILOT, 3, 4, 1290, 'IN_WINDOW', null],
     ['pilot with a fourth story, above max', PILOT, 3, 4, 1291, 'DROP', 'K4'],
+    // Pitched with the format's maximum: no story can be added, so a standby could never be promoted.
+    ['pitched 6 of a maximum of 6, below min', SIX, 6, 6, 1799, 'ESCALATE', null],
+    ['pitched 6 of a maximum of 6, at min', SIX, 6, 6, 1800, 'IN_WINDOW', null],
+    ['pitched 6 of a maximum of 6, in the band', SIX, 6, 6, 1900, 'IN_WINDOW', null],
+    ['pitched 6 of a maximum of 6, at the top of the band', SIX, 6, 6, 1995, 'IN_WINDOW', null],
+    ['pitched 6 of a maximum of 6, above the band', SIX, 6, 6, 2200, 'IN_WINDOW', null],
+    ['pitched 6 of a maximum of 6, above max', SIX, 6, 6, 2581, 'TIGHTEN', 'K1'],
   ] as const)('%s → %s', (_, settings, pitched, n, totalSec, action, target) => {
     const c = estimateAction(ctx(settings, pitched, { orderVersion: 2 }), totalling(n, totalSec));
     expect(decided(c)).toEqual([action, target]);
@@ -96,6 +111,27 @@ describe('estimateAction (§5.2)', () => {
 
   it('escalates below min when the episode was pitched with the format’s maximum', () => {
     expect(decided(estimateAction(ctx(FULL, 6), totalling(6, 1400)))).toEqual(['ESCALATE', null]);
+  });
+
+  it('reads the pitched count, not the stories the episode tells now', () => {
+    // A five-story episode that added a sixth: with the pitched count the sixth is the "one story more" column.
+    expect(decided(estimateAction(ctx(FULL, 5), totalling(6, 1590)))).toEqual(['IN_WINDOW', null]);
+    expect(decided(estimateAction(ctx(FULL, 5), totalling(6, 2220)))).toEqual(['DROP', 'K6']);
+    expect(decided(measuredAction(ctx(FULL, 5), totalling(6, 2220)))).toEqual(['DROP', 'K6']);
+    // A pilot that added its fourth story adds no fifth.
+    expect(decided(measuredAction(ctx(PILOT, 3), totalling(4, 850)))).toEqual(['ESCALATE', null]);
+  });
+
+  it('commissions a standby while one adjustment is left, and the standby uses none', () => {
+    expect(decided(estimateAction(ctx(FULL, 5, { adjustmentsUsed: 1 }), totalling(5, 1600)))).toEqual(['STANDBY', null]);
+    // The standby was commissioned: still one adjustment used, so it can be promoted, at ORDERING or at NARRATING.
+    const used = runtimeAdjustmentsUsed([
+      { key: 'runtime:ESTIMATE:v1:a', action: 'TIGHTEN' },
+      { key: 'runtime:ESTIMATE:v2:b', action: 'STANDBY' },
+    ]);
+    expect(used).toBe(1);
+    expect(decided(estimateAction(ctx(FULL, 5, { adjustmentsUsed: used, standby: 'K7' }), totalling(5, 1400)))).toEqual(['PROMOTE_STANDBY', 'K7']);
+    expect(decided(measuredAction(ctx(FULL, 5, { adjustmentsUsed: used, standby: 'K7' }), totalling(5, 1450)))).toEqual(['PROMOTE_STANDBY', 'K7']);
   });
 
   it('escalates once the runtime adjustments are used up, but needs no standby inside the window', () => {
@@ -163,8 +199,58 @@ describe('measuredAction (§5.6)', () => {
     expect(measuredAction(ctx(FULL, 5, { adjustmentsUsed: 2 }), totalling(5, 1800)).action).toBe('IN_WINDOW');
   });
 
-  it('counts every action but IN_WINDOW as a runtime adjustment', () => {
-    expect(['IN_WINDOW', 'STANDBY', 'ADD_STORY', 'PROMOTE_STANDBY', 'TIGHTEN', 'DROP'].map((a) => isRuntimeAdjustment(a as RuntimeAction))).toEqual([false, true, true, true, true, true]);
+});
+
+describe('the runtime adjustments (EPISODE_LOOPS.runtimeAdjustments)', () => {
+  it('are adding a story, promoting the standby, dropping a story and tightening one, and nothing else', () => {
+    expect(Object.fromEntries(RUNTIME_ACTIONS.map((a) => [a, isRuntimeAdjustment(a)]))).toEqual({
+      IN_WINDOW: false,
+      STANDBY: false,
+      ADD_STORY: true,
+      PROMOTE_STANDBY: true,
+      TIGHTEN: true,
+      DROP: true,
+      ESCALATE: false,
+    });
+  });
+
+  it('do not count an escalation: an episode resumed from one has both adjustments left', () => {
+    const recorded: RecordedRuntimeCheck[] = [
+      { key: 'runtime:MEASURED:v1:a', action: 'ESCALATE' },
+      { key: 'runtime:FRAME:v1:b', action: 'ESCALATE' },
+      { key: 'runtime:ESTIMATE:v2:c', action: 'IN_WINDOW' },
+    ];
+    expect(runtimeAdjustmentsUsed(recorded)).toBe(0);
+    const first = measuredAction(ctx(FULL, 5, { adjustmentsUsed: runtimeAdjustmentsUsed(recorded) }), totalling(5, 2200));
+    expect(decided(first)).toEqual(['TIGHTEN', 'K1']);
+    recorded.push({ key: 'runtime:MEASURED:v2:d', action: first.action });
+    expect(runtimeAdjustmentsUsed(recorded)).toBe(1);
+    expect(decided(measuredAction(ctx(FULL, 5, { adjustmentsUsed: runtimeAdjustmentsUsed(recorded) }), totalling(5, 2200)))).toEqual(['TIGHTEN', 'K1']);
+  });
+
+  it('count each recorded check once', () => {
+    const tighten: RecordedRuntimeCheck = { key: 'runtime:MEASURED:v2:d', action: 'TIGHTEN' };
+    expect(runtimeAdjustmentsUsed([])).toBe(0);
+    expect(runtimeAdjustmentsUsed([tighten, { ...tighten }])).toBe(1);
+    expect(runtimeAdjustmentsUsed([tighten, { key: 'runtime:MEASURED:v3:e', action: 'DROP' }, { key: 'runtime:MEASURED:v4:f', action: 'ADD_STORY' }])).toBe(3);
+  });
+
+  it('leave out the check being computed, so a replayed check gives the action it gave before', () => {
+    const earlier: RecordedRuntimeCheck = { key: runtimeCheckKey('MEASURED', 2, ['va-1', 'va-2']), action: 'TIGHTEN' };
+    const key = runtimeCheckKey('MEASURED', 3, ['va-1', 'va-3']);
+    const stories = totalling(6, 2200);
+    const compute = (recorded: readonly RecordedRuntimeCheck[]) => measuredAction(ctx(FULL, 5, { orderVersion: 3, adjustmentsUsed: runtimeAdjustmentsUsed(recorded, key) }), stories);
+
+    // The second adjustment: the weakest story is dropped, and the check is recorded under its key.
+    const first = compute([earlier]);
+    expect(decided(first)).toEqual(['DROP', 'K6']);
+    const recorded = [earlier, { key, action: first.action }];
+    // The Director stopped before it acted and comes round again: the recorded check does not count against itself.
+    expect(runtimeAdjustmentsUsed(recorded, key)).toBe(1);
+    expect(compute(recorded)).toEqual(first);
+    // Counted against itself, the same check would have turned into an escalation.
+    expect(runtimeAdjustmentsUsed(recorded)).toBe(EPISODE_LOOPS.runtimeAdjustments);
+    expect(decided(measuredAction(ctx(FULL, 5, { orderVersion: 3, adjustmentsUsed: runtimeAdjustmentsUsed(recorded) }), stories))).toEqual(['ESCALATE', null]);
   });
 });
 
@@ -183,10 +269,12 @@ describe('frameCheck (§5.6, the frame’s own narration)', () => {
       target: null,
     });
   });
-  it('escalates below or above the window, and spends no adjustment', () => {
+  it('escalates below or above the window, and makes no adjustment', () => {
     expect(frameCheck({ settings: FULL, orderVersion: 4 }, stories, 0).action).toBe('IN_WINDOW');
-    expect(frameCheck({ settings: FULL, orderVersion: 4 }, stories.slice(0, 4), 150).action).toBe('ESCALATE');
-    expect(frameCheck({ settings: FULL, orderVersion: 4 }, stories, 700).action).toBe('ESCALATE');
+    const short = frameCheck({ settings: FULL, orderVersion: 4 }, stories.slice(0, 4), 150);
+    const long = frameCheck({ settings: FULL, orderVersion: 4 }, stories, 700);
+    expect([short.action, long.action]).toEqual(['ESCALATE', 'ESCALATE']);
+    expect([short, long].map((c) => isRuntimeAdjustment(c.action))).toEqual([false, false]);
   });
 });
 
@@ -222,7 +310,7 @@ describe('tightenToSec', () => {
     const c = estimateAction(ctx(FULL, 5), totalling(5, 2200.5));
     expect(c.action).toBe('TIGHTEN');
     const longest = c.stories.find((s) => s.key === c.target)!.sec;
-    expect(tightenToSec(c)).toBe(Math.floor(longest - 40.5));
+    expect(tightenToSec(c, FORMAT)).toEqual({ sec: Math.floor(longest - 40.5), floorSec: 240, floorHit: false });
   });
   it('takes the fades off a measured share', () => {
     const stories = [400.8, 380.8, 370.8, 360.8, 350.8].map((sec, i) => ({ key: `K${i + 1}`, sec, commissionScore: 8 }));
@@ -231,10 +319,31 @@ describe('tightenToSec', () => {
     expect(c.action).toBe('IN_WINDOW');
     const long = measuredAction(ctx(FULL, 5), stories.map((s) => ({ ...s, sec: s.sec + 30 })));
     expect([long.action, long.totalSec]).toEqual(['TIGHTEN', 2196.5]);
-    expect(tightenToSec(long)).toBe(393);
+    expect(tightenToSec(long, FORMAT)).toEqual({ sec: 393, floorSec: 240, floorHit: false });
   });
-  it('refuses a check that tightens nothing', () => {
-    expect(() => tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 1800)))).toThrow(/Only a TIGHTEN/);
+  it('never asks for less than the format’s story minimum, and says when the cut needed is below it', () => {
+    // Five stories of one measured length: K5, the lowest score, is the one to tighten.
+    const each = (sec: number) => measuredAction(ctx(FULL, 5), [1, 2, 3, 4, 5].map((i) => ({ key: `K${i}`, sec, commissionScore: 9 - i })));
+    // 193 s over: the story's 433.3 s of narration less 193 is 240.3, so a cut to the minimum, 240 s, is enough.
+    const enough = each(434.1);
+    expect([enough.action, enough.target, enough.totalSec]).toEqual(['TIGHTEN', 'K5', 2353]);
+    expect(tightenToSec(enough, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: false });
+    // 194 s over: the cut needed is to 239 s, below the minimum.
+    const tooMuch = each(434.3);
+    expect(tooMuch.totalSec).toBe(2354);
+    expect(tightenToSec(tooMuch, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: true });
+    // Narration far too long: the excess is more than the whole story.
+    const far = each(570.8);
+    expect(far.action).toBe('TIGHTEN');
+    expect(tightenToSec(far, FORMAT)).toEqual({ sec: 240, floorSec: 240, floorHit: true });
+    // The minimum is the format's own: stories of 4.5 minutes at least are never cut below 270 s.
+    const longer = { ...FORMAT, stories: { ...FORMAT.stories!, minutesEach: { min: 4.5, max: 7 } } };
+    expect(tightenToSec(enough, longer)).toEqual({ sec: 270, floorSec: 270, floorHit: true });
+    expect(tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 2200.5)), longer)).toEqual({ sec: 405, floorSec: 270, floorHit: false });
+  });
+  it('refuses a check that tightens nothing, and a format that tells one story', () => {
+    expect(() => tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 1800)), FORMAT)).toThrow(/Only a TIGHTEN/);
+    expect(() => tightenToSec(estimateAction(ctx(FULL, 5), totalling(5, 2200.5)), { ...FORMAT, stories: null })).toThrow(/only an anthology/);
   });
 });
 
