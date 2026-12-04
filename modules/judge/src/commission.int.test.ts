@@ -1,0 +1,248 @@
+import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type EpisodeSettings } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { EVENT, ProjectService } from '@docengine/pipeline';
+import { describe, expect, it } from 'vitest';
+import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
+import { researchEstimateUsd } from './budget.ts';
+import { RIGHTS_HARD_FAILURE, commissionRecordOf } from './commissioning.ts';
+import { Judge, commissionRecordFor } from './judge.ts';
+import { CLEAR_RIGHTS, FakeStudioAI } from './testing.ts';
+
+/**
+ * The COMMISSION gate end to end on the database (§3.2): a researched story of an episode is judged on its channel's
+ * commissioning (the episode's snapshot), the scripted model gives scores and a rights screen but no verdict, code
+ * decides, and the decision is recorded with the judgement's event for the Director. Mock providers only.
+ */
+
+const db = useTestDatabase();
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+const projects = new ProjectService({ db });
+
+const ANTHOLOGY = {
+  key: 'ANTHOLOGY',
+  label: 'Five-story anthology',
+  totalMinutes: { min: 25, max: 36 },
+  stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } },
+  parts: [
+    { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } },
+    { part: 'INTRO', seconds: { min: 20, max: 40 } },
+    { part: 'STORY', seconds: null },
+    { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
+    { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
+  ],
+};
+const COMMISSIONING = {
+  criteria: [
+    { key: 'curiosity', label: 'Curiosity and clickability', weight: 0.2, guidance: 'would a curious viewer click this story and need to know how it ends?' },
+    { key: 'narrative-depth', label: 'Narrative depth', weight: 0.2, guidance: 'does it have a beginning, development, escalation and a payoff?' },
+    { key: 'evidence', label: 'Evidence quality', weight: 0.2, guidance: 'can every central claim be supported from good sources?' },
+    { key: 'visual-potential', label: 'Visual potential', weight: 0.15, guidance: 'can it be told in strong illustrated scenes?' },
+    { key: 'originality', label: 'Originality', weight: 0.15, guidance: "is it fresh against the channel's stories and the obvious takes?" },
+    { key: 'runtime', label: 'Runtime viability', weight: 0.1, guidance: 'does it sustain four honest minutes without padding?' },
+  ],
+  strongAt: 8.5,
+  reviewAt: 7.5,
+  hardFailures: ['The central claims cannot be supported', 'The evidence is insufficient', 'The runtime would need padding', 'The title would need exaggeration', 'It duplicates existing work without a meaningful new angle', 'Rights or policy issues cannot be resolved'],
+};
+const SINGLE_FILM = HISTORY_ECONOMICS_PROFILE.editorial.formats[0]!;
+const settings: EpisodeSettings = { format: ANTHOLOGY as EpisodeSettings['format'], commissioning: COMMISSIONING, pilot: false, runtimeMinutes: { min: 25, max: 36 }, research: null, estimates: null };
+const BRIEF = 'Find the parliamentary record of the 1932 campaign and a primary account of the second operation.';
+
+const unused = () => {
+  throw new Error('not read at COMMISSION');
+};
+const deps = (ai: FakeStudioAI) => ({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } });
+const options = { level: 'L1' as const, advisory: false, capUsd: 15 };
+
+/** A Say What?-like channel, an episode with its frame, and one story researched and under review at COMMISSION. */
+async function setup() {
+  const channel = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?' } });
+  const g = await db.channelStyleGuide.create({
+    data: {
+      channelId: channel.id,
+      version: 1,
+      visualStyle: json(guide.visualStyle),
+      captionStyle: json(guide.captionStyle),
+      musicTone: json(guide.musicTone),
+      pacing: json(guide.pacing),
+      rules: json(guide.rules),
+      profile: json({ editorial: { formats: [ANTHOLOGY, SINGLE_FILM], defaultFormat: 'ANTHOLOGY', commissioning: COMMISSIONING } }),
+    },
+  });
+  const pin = { channelId: channel.id, channelGuideId: g.id, format: 'ANTHOLOGY' };
+  const frame = await projects.createProject({ title: 'Episode (pitching)', topic: 'An anthology of true stories' }, 'director', { kind: 'EPISODE_FRAME', ...pin });
+  const episode = await db.episode.create({ data: { channelId: channel.id, channelGuideId: g.id, frameProjectId: frame.id, storyCapUsd: 16, episodeCapUsd: 90, createdBy: 'director', settings: json(settings) } });
+  await db.project.update({ where: { id: frame.id }, data: { episodeId: episode.id } });
+  const story = await projects.createProject({ title: 'The Great Emu War', topic: 'Australia, 1932', targetMinutesMin: 4, targetMinutesMax: 7 }, 'director', { kind: 'EPISODE_STORY', episodeId: episode.id, ...pin });
+  await db.project.update({ where: { id: story.id }, data: { status: 'RESEARCH_REVIEW' } });
+  const candidate = await db.episodeCandidate.create({
+    data: {
+      episodeId: episode.id,
+      candidateKey: 'K1',
+      storyKey: 'great-emu-war-1932',
+      title: 'The Great Emu War',
+      subjectKey: 'Great Emu War, 1932',
+      hook: 'An army went to war with birds, and the birds won.',
+      premise: 'In 1932 soldiers with machine guns were sent against twenty thousand emus in Western Australia.',
+      angle: 'What the official reports admit about who won.',
+      evidenceNotes: 'Parliamentary debates and newspaper reports of the time.',
+      subject: 'history',
+      era: '1930s',
+      region: 'Australia',
+      tone: 'ABSURD',
+      pitchScores: json({ curiosity: 8, 'narrative-depth': 7, evidence: 6, 'visual-potential': 9, originality: 5, runtime: 7 }),
+      pitchScore: 7.05,
+      probe: json({ searches: 2, results: 17, preferredHits: 3, coverageHits: 6 }),
+      rank: 1,
+      projectId: story.id,
+    },
+  });
+  const job = await db.job.create({ data: { projectId: story.id, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 1 } });
+  const dossier = await db.researchDossier.create({
+    data: {
+      projectId: story.id,
+      version: 1,
+      status: 'IN_REVIEW',
+      summary: 'In November 1932 a small army unit was sent against emus; the birds scattered and the operation was withdrawn.',
+      content: json({ timeline: ['1932-11-02 first operation', '1932-11-13 second operation'] }),
+      qualityReport: json({ passed: true, checks: [{ id: 'claims', status: 'PASS', label: 'Claims', detail: '14 claims' }], coherenceIssues: [] }),
+      qualityPassed: true,
+      stats: json({ config: { maxCostUsd: 18.67, minutes: { min: 4, max: 7 } } }),
+      jobId: job.id,
+    },
+  });
+  const source = (n: number, sourceType: 'PRIMARY' | 'GENERAL_WEB', title: string) =>
+    db.source.create({ data: { projectId: story.id, sourceType, title, url: `https://example.org/${n}`, normalizedUrl: `example.org/${n}`, domain: 'example.org', publishedDate: '1932', citation: title } });
+  const hansard = await source(1, 'PRIMARY', 'Parliamentary debates, 1932');
+  const blog = await source(2, 'GENERAL_WEB', 'Ten wars you never heard of');
+  const claim = (claimKey: string, importance: 'KEY' | 'SUPPORTING', verdict: 'ESTABLISHED' | 'DISPUTED', statement: string, cites: { sourceId: string; stance?: 'SUPPORTS' | 'CONTRADICTS' }[], sortOrder: number) =>
+    db.researchClaim.create({ data: { dossierId: dossier.id, claimKey, importance, statement, claimType: 'EVENT', verdict, confidence: verdict === 'ESTABLISHED' ? 'HIGH' : 'LOW', sortOrder, citations: { create: cites.map((c) => ({ sourceId: c.sourceId, stance: c.stance ?? 'SUPPORTS' })) } } });
+  await claim('C001', 'KEY', 'ESTABLISHED', 'Soldiers with two machine guns were sent against the emus in November 1932.', [{ sourceId: hansard.id }], 1);
+  await claim('C002', 'KEY', 'DISPUTED', 'Nearly a thousand emus were killed in the first operation.', [{ sourceId: blog.id }, { sourceId: hansard.id, stance: 'CONTRADICTS' }], 2);
+  await claim('C003', 'SUPPORTING', 'ESTABLISHED', 'The operation was withdrawn after a week.', [{ sourceId: hansard.id }], 3);
+  const catalogued = (title: string, qaStatus: string) =>
+    db.catalogueStory.create({
+      data: { channelId: channel.id, projectId: crypto.randomUUID(), storyKey: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), title, subject: 'history', era: '1510s', region: 'Strasbourg', tone: 'MYSTERY', dossierId: crypto.randomUUID(), storyId: crypto.randomUUID(), scriptId: crypto.randomUUID(), voiceAssemblyId: crypto.randomUUID(), storyboardId: crypto.randomUUID(), animationRenderId: crypto.randomUUID(), durationMs: 300_000, qaStatus, originalEpisodeId: crypto.randomUUID(), commissionScore: 8.9 },
+    });
+  await catalogued('The Dancing Plague of 1518', 'EPISODE_QA_PASSED');
+  await catalogued('A Story Taken Down', 'WITHDRAWN');
+  return { channel, guide: g, episode, story, candidate, job, dossier };
+}
+
+describe('the COMMISSION gate', () => {
+  it("commissions a strong story: the digest, the prompt, code's PASS, and the decision on the judgement's event", async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.judgement).toMatchObject({ gate: 'COMMISSION', verdict: 'PASS', score: 9, precheck: false, artifactKind: 'research_dossier', artifactId: s.dossier.id, artifactVersion: 1, rubricVersion: 'commission.1+guide.1' });
+    expect(r.artifact.label).toBe('the commission of "The Great Emu War" (research dossier v1)');
+
+    // What the Judge is shown: the pitch labelled not to copy, the probe, the key claims with their source tiers,
+    // the catalogue (not what was withdrawn), the runtime model and the profile's hard failures by number.
+    const prompt = ai.judgePrompts.COMMISSION![0]!;
+    expect(prompt).toContain("## The pitch writer's estimate: do not copy\ncuriosity 8, narrative-depth 7, evidence 6, visual-potential 9, originality 5, runtime 7; weighted 7.05.");
+    expect(prompt).toContain('2 searches, 17 results, 3 on the research');
+    expect(prompt).toContain('## Key claims (2 of 3; by verdict: ESTABLISHED 2, DISPUTED 1)\n- C001 [ESTABLISHED · HIGH] (EVENT) Soldiers with two machine guns');
+    expect(prompt).toContain('· S2 tier 4, S1 tier 1 contradicts');
+    expect(prompt).toContain('- S1 tier 1 PRIMARY: "Parliamentary debates, 1932" (example.org, 1932)');
+    expect(prompt).toContain("## The channel's catalogue (1 story made: for originality)\n- The Dancing Plague of 1518 (the-dancing-plague-of-1518)");
+    expect(prompt).not.toContain('A Story Taken Down');
+    expect(prompt).toContain('2 key claims × 30 s + a hook of 20 s, a reveal of 15 s and an ending of 10 s = 105 s (1 min 45 s), against a story of 4–7 minutes: short of it');
+    expect(prompt).toContain('# Hard failures (flag one by its number only when the dossier shows that it applies)\n1. The central claims cannot be supported\n');
+    expect(prompt).not.toMatch(/\bbar\b/);
+
+    // The call is on the ledger with its own schema and prompt version.
+    const call = await db.providerCall.findFirstOrThrow({ where: { projectId: s.story.id, operation: 'generateObject' } });
+    expect(call.request).toEqual({ task: 'judge.commission', promptVersion: 'commission.1', rubric: 'commission.1+guide.1', artifact: { kind: 'research_dossier', id: s.dossier.id, version: 1 } });
+    expect(call.response).toEqual({ scores: 6, hardFailures: [], resolvable: true, needsCounsel: false });
+
+    // The decision the Director derives the candidate and the ledger from, in the judgement's own event.
+    const record = await commissionRecordFor(db, r.judgement.id);
+    expect(record).toMatchObject({
+      outcome: 'ACCEPTED',
+      band: 'STRONG',
+      score: 9,
+      scores: { curiosity: 9, 'narrative-depth': 9, evidence: 9, 'visual-potential': 9, originality: 9, runtime: 9 },
+      hardFailures: [],
+      resolvable: true,
+      brief: null,
+      guideVersion: 1,
+      jobId: s.job.id,
+      candidateId: s.candidate.id,
+      storyKey: 'great-emu-war-1932',
+      moreResearchUsed: 0,
+      runtime: { keyClaims: 2, estimatedSec: 105, minutes: { min: 4, max: 7 }, fit: 'SHORT' },
+      rights: CLEAR_RIGHTS,
+    });
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: s.story.id, type: EVENT.JUDGEMENT_RECORDED } });
+    expect(event.data).toMatchObject({ judgementId: r.judgement.id, gate: 'COMMISSION', verdict: 'PASS', score: 9 });
+    expect(commissionRecordOf(event.data)).toEqual(record);
+  });
+
+  it('sends a REVIEW story back once for more research, then puts it in reserve', async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    const judge = new Judge(deps(ai));
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const first = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(first.judgement).toMatchObject({ verdict: 'SEND_BACK', score: 8.6, fixes: [{ instruction: BRIEF, target: null }] });
+    expect(await commissionRecordFor(db, first.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', brief: BRIEF, moreResearchUsed: 0 });
+
+    // The Autopilot sends it back (A6) and the second round's dossier is judged: its one round is used.
+    await db.projectEvent.create({ data: { projectId: s.story.id, type: EVENT.AUTOPILOT_ACTION, message: 'Judge sent the research back for more research', data: json({ action: 'SENT_BACK', gate: 'COMMISSION', judgementId: first.judgement.id }) } });
+    await db.project.update({ where: { id: s.story.id }, data: { metadata: json({ editorialBrief: [BRIEF] }) } });
+    ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    const second = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(second.judgement).toMatchObject({ verdict: 'REJECT', fixes: [] });
+    expect(await commissionRecordFor(db, second.judgement.id)).toMatchObject({ outcome: 'RESERVE', band: 'REVIEW', brief: null, moreResearchUsed: 1 });
+    expect(ai.judgePrompts.COMMISSION![1]).toContain(`## Briefs this research was given\n- ${BRIEF}`);
+  });
+
+  it('rejects a story whose rights cannot be resolved, whatever it scores', async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    ai.commissions.push({ score: 10, rights: { ...CLEAR_RIGHTS, livingPrivatePersons: ['A private farmer of Campion'] }, resolvable: true });
+    const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.judgement).toMatchObject({ verdict: 'REJECT', score: 10 });
+    expect(r.judgement.summary).toMatch(/\[Rejected: a hard failure applies: Rights or policy issues cannot be resolved\]$/);
+    expect(await commissionRecordFor(db, r.judgement.id)).toMatchObject({
+      outcome: 'REJECTED',
+      resolvable: false,
+      hardFailures: [{ failure: RIGHTS_HARD_FAILURE, evidence: 'Named private living persons are central to the story: A private farmer of Campion' }],
+    });
+  });
+
+  it("escalates without a model call when the episode's commissioning cannot be read, and is never a film's gate", async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    await db.episode.update({ where: { id: s.episode.id }, data: { settings: json({}) } });
+    const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.judgement).toMatchObject({ verdict: 'ESCALATE', precheck: true, providerCallId: null });
+    expect(r.judgement.summary).toMatch(/^The commission cannot be decided: the episode's settings cannot be read \(format: /);
+    expect(ai.calls['judge.commission']).toBeUndefined();
+    expect(await commissionRecordFor(db, r.judgement.id)).toBeNull();
+
+    // A film under research review has no commission.
+    const film = await projects.createProject(tulipInput, 'test');
+    await db.researchDossier.create({ data: { projectId: film.id, version: 1, status: 'IN_REVIEW', summary: 's', qualityPassed: true } });
+    expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, film.id, 'COMMISSION')).toBeNull();
+    expect(await new Judge(deps(ai)).judge(film.id, 'COMMISSION', options)).toBeNull();
+    expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, film.id, 'RESEARCH')).toMatchObject({ gate: 'RESEARCH' });
+  });
+
+  it("estimates a further research round from the last run's recorded spend, held to that run's ceiling (KI-61)", async () => {
+    const s = await setup();
+    // Nothing recorded on the run yet: the constant.
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(4.5);
+    const spend = (usd: number) => db.providerCall.create({ data: { projectId: s.story.id, jobId: s.job.id, kind: 'AI', provider: 'test', operation: 'generateObject', status: 'SUCCEEDED', request: json({ task: 'research.read' }), estimatedCostUsd: usd, costBasis: 'ESTIMATED' } });
+    await spend(2.5);
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(4.5);
+    await spend(4.75);
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(7.25);
+    await spend(20);
+    // Over the ceiling the run was held to (its scaled config's maxCostUsd, recorded on the dossier).
+    expect(await researchEstimateUsd(db, s.story.id)).toBe(18.67);
+  });
+});

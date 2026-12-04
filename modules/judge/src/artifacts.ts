@@ -372,6 +372,13 @@ const VERDICT_ORDER = ['ESTABLISHED', 'PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYT
 
 const PitchScores = z.record(z.string(), z.number());
 
+/** The pitch estimate per criterion, in the commissioning's order (a key it does not have after them). */
+function pitchLine(scores: Record<string, number>, profile: Pick<CommissioningProfile, 'criteria'> | null): string {
+  const order = profile?.criteria.map((c) => c.key) ?? [];
+  const keys = [...order.filter((k) => k in scores), ...Object.keys(scores).filter((k) => !order.includes(k)).sort()];
+  return keys.map((k) => `${k} ${scores[k]}`).join(', ') || '(no scores)';
+}
+
 /** The send-backs a story's commission has had since its research was last approved: its more-research rounds (as the Autopilot counts its COMMISSION send-backs). */
 async function moreResearchRounds(db: Database, projectId: string): Promise<number> {
   const last = await db.approval.findFirst({ where: { projectId, gate: 'RESEARCH', decision: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
@@ -490,7 +497,7 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
       ),
       section(
         "The pitch writer's estimate: do not copy",
-        c ? `${pitch?.success ? Object.entries(pitch.data).map(([k, v]) => `${k} ${v}`).join(', ') : '(not readable)'}; weighted ${c.pitchScore}. Made from recall and two searches, before any research: score the dossier, not this.` : '(none)',
+        c ? `${pitch?.success ? pitchLine(pitch.data, 'problem' in applies ? null : applies.profile) : '(not readable)'}; weighted ${c.pitchScore}. Made from recall and two searches, before any research: score the dossier, not this.` : '(none)',
       ),
       section('Discovery probe', probe?.success ? `${probe.data.searches} searches, ${probe.data.results} results, ${probe.data.preferredHits} on the research's preferred domains, ${probe.data.coverageHits} existing videos on the story` : '(none recorded)'),
       section('Dossier summary', d.summary ?? '(none)'),
@@ -502,7 +509,7 @@ async function commission(db: Database, projectId: string): Promise<GateArtifact
         'Runtime model (by code: a fact)',
         `${runtime.keyClaims} key claims × ${DURATION_MODEL.perEventSec} s + a hook of ${DURATION_MODEL.hookSec} s, a reveal of ${DURATION_MODEL.revealSec} s and an ending of ${DURATION_MODEL.endingSec} s = ${runtime.estimatedSec} s (${Math.floor(runtime.estimatedSec / 60)} min ${runtime.estimatedSec % 60} s), against a story of ${minutes}${runtime.fit ? `: ${runtime.fit === 'WITHIN' ? 'within it' : runtime.fit === 'SHORT' ? 'short of it' : 'over it'}` : ''}`,
       ),
-      section(`The channel's catalogue (${catalogue.length} stories made: for originality)`, catalogue.map((x) => `- ${excerpt(x.title, 160)} (${x.storyKey})`).join('\n') || '- none yet'),
+      section(`The channel's catalogue (${catalogue.length} ${catalogue.length === 1 ? 'story' : 'stories'} made: for originality)`, catalogue.map((x) => `- ${excerpt(x.title, 160)} (${x.storyKey})`).join('\n') || '- none yet'),
       ...(briefs.length ? [section('Briefs this research was given', briefs.map((b) => `- ${excerpt(b, 1000)}`).join('\n'))] : []),
       section(`Other claims (${rest.length})`, excerpt(rest.map(claimLine).join('\n'), 5000) || '- none'),
       section('Content (excerpt)', excerpt(d.content, 4000)),
