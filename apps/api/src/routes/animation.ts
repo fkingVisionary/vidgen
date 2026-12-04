@@ -40,7 +40,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
-import { sendRanged } from '../media.ts';
+import { sendStored } from '../media.ts';
 import { findProject, toJobView } from '../views.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
@@ -429,18 +429,23 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     if (String(reply.getHeader('content-type') ?? '').toLowerCase().startsWith(SVG_TYPE)) reply.header('content-security-policy', SVG_CSP).header('x-content-type-options', 'nosniff');
   };
 
-  /** A render's MP4, a cast sprite or set, a library track, or a registered brand file (a vector or a font), with byte ranges. */
-  app.get('/api/media/:id', { onSend: lockDownSvg }, async (req, reply) => {
-    const { id } = IdParams.parse(req.params);
-    const asset = await c.db.mediaAsset.findUnique({ where: { id } });
-    const type = asset ? servedMediaType(asset) : null;
-    if (!asset || type === null) throw new NotFoundError('Media', id);
-    let bytes: Uint8Array;
-    try {
-      bytes = await c.providers.storage.get(asset.storageKey);
-    } catch (err) {
-      throw new ConflictError(`The file is not in storage (${err instanceof Error ? err.message : String(err)})${c.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
-    }
-    return sendRanged(req, reply, bytes, type, { mock: asset.isMock });
+  /**
+   * A render's MP4, a cast sprite or set, a library track, or a registered brand file (a vector or a font), streamed from storage with byte ranges (sendStored): a phone seeks a long master without the API ever
+   * holding it. GET and HEAD (a HEAD reads no byte).
+   */
+  app.route({
+    method: ['GET', 'HEAD'],
+    url: '/api/media/:id',
+    onSend: lockDownSvg,
+    handler: async (req, reply) => {
+      const { id } = IdParams.parse(req.params);
+      const asset = await c.db.mediaAsset.findUnique({ where: { id } });
+      const type = asset ? servedMediaType(asset) : null;
+      if (!asset || type === null) throw new NotFoundError('Media', id);
+      return sendStored(req, reply, c.providers.storage, asset.storageKey, type, {
+        mock: asset.isMock,
+        missing: (err) => new ConflictError(`The file is not in storage (${err instanceof Error ? err.message : String(err)})${c.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`),
+      });
+    },
   });
 }
