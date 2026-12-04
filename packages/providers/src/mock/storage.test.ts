@@ -70,7 +70,7 @@ describe('MOCK storage file transfers', () => {
     const storage = new MockStorageProvider();
     expect(fileStorage(storage)).toBe(storage);
     // A test double written before the file transfers existed.
-    const legacy: StorageProvider = { info: storage.info, put: storage.put.bind(storage), get: storage.get.bind(storage), head: storage.head.bind(storage), delete: storage.delete.bind(storage), list: storage.list.bind(storage), getSignedUrl: storage.getSignedUrl.bind(storage) };
+    const legacy: StorageProvider = { info: storage.info, put: storage.put.bind(storage), get: storage.get.bind(storage), getRange: storage.getRange.bind(storage), head: storage.head.bind(storage), delete: storage.delete.bind(storage), list: storage.list.bind(storage), getSignedUrl: storage.getSignedUrl.bind(storage) };
     expect(() => fileStorage(legacy)).toThrow(expect.objectContaining({ name: 'ProviderError', retryable: false, message: expect.stringContaining('cannot stream files') }));
   });
 });

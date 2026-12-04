@@ -306,7 +306,7 @@ under `projects/{id}/{lang}/…` (`buildAssetKey`).
 | `ResearchProvider` | `search`, `fetchDocuments(urls)` | **Tavily** (implemented): `/search` + `/extract` (full text as markdown, batches of 20). Planned alternatives: Exa, Claude server-side web search |
 | `VoiceProvider` | `capabilities(model)`, `render(segments, model)` (pure: the model's own markup), `getVoices`, `generateNarration` (one small chunk; character timestamps, neighbouring text or request stitching for continuity, seed, phoneme dictionary), `getAudioMetadata`, optional `check()` (the configured voice and model, spending nothing) | **ElevenLabs** (implemented): `/v1/text-to-speech/{voice}/with-timestamps`, Eleven v4 by default (audio tags, no SSML), see §16 |
 | `VideoProvider` | `createImage`, `createVideo`, `getGenerationStatus`, `downloadAsset` (+ `waitForGeneration` helper) | Higgsfield |
-| `StorageProvider` | `put`, `get`, `head`, `delete`, `list`, `getSignedUrl` | **S3-compatible** (implemented): plain HTTPS with Signature V4 (verified against AWS's worked examples) — Railway Storage Buckets, Cloudflare R2, AWS S3, MinIO |
+| `StorageProvider` | `put`, `get`, `getRange` (one byte range, streamed), `head`, `delete`, `list`, `getSignedUrl`, `putFile` and `getToFile` (whole files, streamed) | **S3-compatible** (implemented): plain HTTPS with Signature V4 (verified against AWS's worked examples) — Railway Storage Buckets, Cloudflare R2, AWS S3, MinIO |
 | `RenderProvider` | `renderTimeline`, `renderGraphic`, `getRenderStatus` | FFmpeg (assembly, mixing, loudness) + Remotion (infographics) |
 | `PublishingProvider` | `uploadVideo` (privacy defaults to private; synthetic-media disclosure flag), `getPublishStatus` | YouTube Data API |
 
