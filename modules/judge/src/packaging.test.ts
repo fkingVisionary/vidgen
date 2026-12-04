@@ -1,7 +1,30 @@
 import { readFileSync } from 'node:fs';
+import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { composeDescription, composeThumbnail, thumbLines, youtubeChapters } from './packaging.ts';
+import {
+  EPISODE_TITLE_OPTIONS,
+  EpisodePackageOutput,
+  composeDescription,
+  composeEpisodeDescription,
+  composeEpisodeThumbnail,
+  composeThumbnail,
+  episodeChapters,
+  episodeNames,
+  episodePackagePrompt,
+  episodePackageShortfall,
+  episodePackageSystemPrompt,
+  episodeVocabulary,
+  figuresIn,
+  keyArtMoment,
+  payoffCheck,
+  proposeSchedule,
+  thumbLines,
+  youtubeChapters,
+  type EpisodeClaim,
+  type EpisodeEvidence,
+  type EpisodeOption,
+} from './packaging.ts';
 
 describe('the Packager', () => {
   it('follows YouTube chapter rules: from 0:00, ten seconds each, at least three', () => {
@@ -46,5 +69,444 @@ describe('the Packager', () => {
     // No set and no sprite still makes a thumbnail.
     expect((await sharp(await composeThumbnail({ set: null, sprite: null, text: '$6 → $50', side: 'right' })).metadata()).width).toBe(1280);
     expect(readFileSync).toBeDefined();
+  });
+});
+
+// ── Anthology episodes (ANTHOLOGY_EPISODES §10) ──────────────────────────────
+
+const SAY_WHAT_STYLE = { background: '#0B0B0E', textFill: '#FFD700', textStroke: '#0B0B0E', accent: '#E53935', fontFamily: '"Bebas Neue", sans-serif' };
+const POSE = readFileSync('brand/say-what/mascot/poses/pose_shocked.svg');
+
+const fact = (key: string, statement: string, verdict = 'ESTABLISHED', said = true): [string, EpisodeClaim] => [key, { key, statement, verdict, said }];
+const STATEMENTS = {
+  bulb: 'In February 1637 a single Semper Augustus bulb was offered for 10,000 guilders in Haarlem.',
+  buyers: 'At the Haarlem auction of February 1637 the buyers stopped coming, and prices fell within days.',
+  bank: 'John Law founded the Banque Générale in Paris in 1716 with royal backing.',
+  fled: 'Law fled France in December 1720, disguised, as his paper money collapsed.',
+  ship: 'A ship captain was said to have eaten a bulb worth a year of wages.',
+};
+const evidence: EpisodeEvidence = {
+  claims: new Map([
+    fact('S1:C001', STATEMENTS.bulb),
+    fact('S1:C002', STATEMENTS.buyers),
+    fact('S2:C004', STATEMENTS.bank),
+    // In the dossier, but no script block of the cut cites it: the episode never says it.
+    fact('S2:C009', STATEMENTS.fled, 'ESTABLISHED', false),
+    fact('S1:C007', STATEMENTS.ship, 'MYTH'),
+  ]),
+  names: episodeNames([...Object.values(STATEMENTS), 'The story moves from Haarlem to Paris, where the regent trusted Law.']),
+};
+const rules = { maxWords: 4, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'] };
+const title = (text: string, claimKeys: string[]): EpisodeOption => ({ kind: 'title', text, claimKeys });
+const verdicts = (options: EpisodeOption[]) => payoffCheck(options, evidence, rules).map((o) => [o.text, o.paysOff]);
+
+describe("an episode's pays-off check", () => {
+  it('drops a title citing a claim the video never says, and keeps one the video says', () => {
+    const [kept, dropped] = payoffCheck([title('How John Law built a bank', ['S2:C004']), title('Why John Law fled France', ['S2:C009'])], evidence, rules);
+    expect(kept).toMatchObject({ paysOff: true, claimKeys: ['S2:C004'] });
+    expect(dropped).toMatchObject({ paysOff: false, claimKeys: ['S2:C009'] });
+    expect(dropped!.reason).toMatch(/S2:C009.*never says/);
+  });
+
+  it('needs a claim key, a story-keyed claim of the cut, and a verdict that can be sold', () => {
+    const checked = payoffCheck(
+      [title('The Crash Nobody Saw Coming', []), title('One Bulb, One Fortune', ['C001']), title('One Bulb, One Fortune Again', ['S9:C001']), title('The Bulb a Sailor Ate', ['S1:C007']), title('A bulb worth a house', [' s1:c001 '])],
+      evidence,
+      rules,
+    );
+    expect(checked.map((o) => o.paysOff)).toEqual([false, false, false, false, true]);
+    expect(checked[0]!.reason).toMatch(/cite no claim/);
+    expect(checked[1]!.reason).toMatch(/not a claim key/);
+    expect(checked[2]!.reason).toMatch(/no claim of the cut's stories/);
+    expect(checked[3]!.reason).toMatch(/MYTH/);
+    // Keys are read as the episode writes them.
+    expect(checked[4]!.claimKeys).toEqual(['S1:C001']);
+  });
+
+  it("drops words whose figures or names are in none of the claims cited (every key's text counts)", () => {
+    expect(
+      verdicts([
+        title('A bulb for 10000 guilders', ['S1:C001']),
+        title('A bulb for 20,000 guilders', ['S1:C001']),
+        title('The Haarlem panic of 1637', ['S1:C002']),
+        title('The Haarlem banker', ['S2:C004']),
+        title('From Haarlem to John Law', ['S1:C002', 'S2:C004']),
+        title('The bulb that broke everyone', ['S1:C001']),
+      ]),
+    ).toEqual([
+      ['A bulb for 10000 guilders', true],
+      ['A bulb for 20,000 guilders', false],
+      ['The Haarlem panic of 1637', true],
+      // Haarlem is a name the episode knows, and the bank's claim does not say it.
+      ['The Haarlem banker', false],
+      ['From Haarlem to John Law', true],
+      // In sentence case only names carry a capital: "broke" and "everyone" are words, whatever the episode says.
+      ['The bulb that broke everyone', true],
+    ]);
+  });
+
+  // Claims of another episode: a swindle, a storm and a fire, each with figures a title could bend.
+  const swindle: EpisodeEvidence = (() => {
+    const claims = new Map([
+      fact('S1:C001', 'In 1920 Charles Ponzi took in about $15 million from 40,000 investors in Boston.'),
+      fact('S1:C002', 'Ponzi promised a 50 per cent return in 45 days.'),
+      fact('S2:C001', 'The storm sank 3 ships and cost the insurers $2 million.'),
+      fact('S3:C001', 'The warehouse fire cost the city 2 million pounds and killed 6 people.'),
+      fact('S3:C002', 'In February 1637 tulip prices in Haarlem collapsed within a week.'),
+    ]);
+    const said = [...[...claims.values()].map((c) => c.statement), 'The storm came on a Tuesday. He wrote to Boston about the swindle, and the town lost its ships.'];
+    return { claims, names: episodeNames(said), words: episodeVocabulary(said) };
+  })();
+  const bent = (options: EpisodeOption[]) => payoffCheck(options, swindle, rules).map((o) => [o.text, o.paysOff, o.reason]);
+
+  it('drops a title that names someone the episode never says: a capitalised word is read as a name', () => {
+    const checked = bent([
+      title('How Al Capone Lost $15 Million', ['S1:C001']),
+      title("Napoleon's lost fortune and the man who sold it", ['S1:C001']),
+      title('How Isaac Newton lost a fortune in the tulip crash', ['S3:C002']),
+      title('Thousands died in the tulip crash', ['S3:C002']),
+      title('How Charles Ponzi took in $15 million', ['S1:C001']),
+      // A title may inflect a word the episode says ("ships", "lost"), and start with any common word.
+      title('Why the Storm Sank Ships and the Town Lost', ['S2:C001']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([false, false, false, false, true, true]);
+    expect(checked[0]![2]).toMatch(/names "capone", which the episode never says.*sentence case/);
+    expect(checked[1]![2]).toMatch(/names "napoleon", which the episode never says/);
+    expect(checked[2]![2]).toMatch(/names "isaac", which the episode never says/);
+    expect(checked[3]![2]).toMatch(/names "thousands", which the episode never says/);
+    // A thumbnail's words are drawn in capitals, which say nothing: honest words the episode never says stay.
+    expect(payoffCheck([{ kind: 'thumbnail', text: 'IT WAS A SCAM', claimKeys: ['S1:C001'], layout: 'subject-dominant', story: 'S1', mascotPose: null }], swindle, rules)[0]).toMatchObject({ paysOff: true });
+  });
+
+  it('reads a figure with its magnitude and its percent sign, and a small figure when it has a unit or counts what the claims count', () => {
+    const checked = bent([
+      title('The $15 billion swindle', ['S1:C001']),
+      title('The $15 million swindle', ['S1:C001']),
+      title('The $15M swindle and its 40K investors', ['S1:C001']),
+      title('The storm that sank 9 ships', ['S2:C001']),
+      title('The storm that sank 3 ships', ['S2:C001']),
+      title('The $9 million storm', ['S2:C001']),
+      title('The $2 million storm', ['S2:C001']),
+      title('The fire that cost 2 billion pounds', ['S3:C001']),
+      title('The fire that killed 9 people', ['S3:C001']),
+      title('The fire that killed 6 people and cost £2 million', ['S3:C001']),
+      title('A 50% return in 45 days', ['S1:C002']),
+      title('The 50 days of Ponzi', ['S1:C002']),
+      title('A 5% return in 45 days', ['S1:C002']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([false, true, true, false, true, false, true, false, false, true, true, false, false]);
+    expect(checked[0]![2]).toMatch(/says \$15 billion, which is in none of the claims it cites \(S1:C001\): a figure is read with its magnitude/);
+    expect(checked[3]![2]).toMatch(/says 9 ships where the claims it cites \(S2:C001\) say 3 ships/);
+    expect(checked[5]![2]).toMatch(/says \$9 million/);
+    expect(checked[8]![2]).toMatch(/says 9 people where the claims it cites \(S3:C001\) say 6 people/);
+    expect(checked[11]![2]).toMatch(/says 50, which is in none/);
+    expect(figuresIn('$6 → $50, 5,200 dead in the 1630s, 12.5%, 1.5 million, 3 ships')).toEqual(['6', '50', '5200', '1630', '12.5%', '1500000']);
+  });
+
+  it('reads a figure in words and in short forms, a small count next to the deed the claims tell, and a currency as part of the figure', () => {
+    const checked = bent([
+      title('The fire that cost 2bn pounds', ['S3:C001']),
+      title('The fire that cost 2 bn pounds', ['S3:C001']),
+      title('The fire that cost two billion pounds', ['S3:C001']),
+      title('The fire that killed 9', ['S3:C001']),
+      title('The fire that killed nine people', ['S3:C001']),
+      title('The fire that cost 2 million dollars', ['S3:C001']),
+      // The same figures, said as the claim says them in other forms.
+      title('The fire that cost 2,000,000 pounds', ['S3:C001']),
+      title('The £2m fire', ['S3:C001']),
+      title('The fire that cost two million pounds and killed six', ['S3:C001']),
+      title('The $2 million storm that sank three ships', ['S2:C001']),
+      title('Forty thousand investors and fifteen million dollars', ['S1:C001']),
+      title('The storm that sank twenty-five ships', ['S2:C001']),
+      title('The 40k investors of Charles Ponzi', ['S1:C001']),
+      // "12m" is also twelve metres: without a currency, "m" is no million.
+      title('The 45m swindle', ['S1:C002']),
+      // A year in a claim counts nothing: "1637 tulip prices" is no count of tulips.
+      title('The 5 tulip days of Haarlem', ['S3:C002']),
+    ]);
+    expect(checked.map((c) => [c[0], c[1]])).toEqual([
+      ['The fire that cost 2bn pounds', false],
+      ['The fire that cost 2 bn pounds', false],
+      ['The fire that cost two billion pounds', false],
+      ['The fire that killed 9', false],
+      ['The fire that killed nine people', false],
+      ['The fire that cost 2 million dollars', false],
+      ['The fire that cost 2,000,000 pounds', true],
+      ['The £2m fire', true],
+      ['The fire that cost two million pounds and killed six', true],
+      ['The $2 million storm that sank three ships', true],
+      ['Forty thousand investors and fifteen million dollars', true],
+      ['The storm that sank twenty-five ships', false],
+      ['The 40k investors of Charles Ponzi', true],
+      ['The 45m swindle', true],
+      ['The 5 tulip days of Haarlem', true],
+    ]);
+    expect(checked[0]![2]).toMatch(/says 2bn, which is in none of the claims it cites \(S3:C001\): a figure is read with its magnitude/);
+    expect(checked[1]![2]).toMatch(/says 2 bn, which is in none/);
+    expect(checked[2]![2]).toMatch(/says two billion, which is in none/);
+    expect(checked[3]![2]).toMatch(/says killed 9 where the claims it cites \(S3:C001\) say killed 6/);
+    expect(checked[4]![2]).toMatch(/says nine people where the claims it cites \(S3:C001\) say 6 people/);
+    expect(checked[5]![2]).toMatch(/says 2 million dollars where the claims it cites \(S3:C001\) say 2 million pounds: the currency is part of the figure/);
+    expect(checked[11]![2]).toMatch(/says twenty-five, which is in none/);
+    expect(figuresIn('nine ships, twenty-five men, two hundred thousand, 2bn, 3 mn, 40k, £2m, 12m, one day, someone')).toEqual(['25', '200000', '2000000000', '3000000', '40000', '2000000', '12']);
+  });
+
+  it('does not read an ordinary word that opens a sentence as a name (a closed list); any other capital the episode never says still is one', () => {
+    const checked = bent([
+      title('Meet the city where tulip prices collapsed within a week', ['S3:C002']),
+      title('Nobody saw the tulip prices collapsed in Haarlem coming', ['S3:C002']),
+      title('Remember when tulip prices collapsed within a week?', ['S3:C002']),
+      title('Tulip prices collapsed. Imagine the week in Haarlem', ['S3:C002']),
+      title('Napoleon and the 1637 tulip crash', ['S3:C002']),
+      // The list holds at the start of a sentence only: inside one, a capital is a name.
+      title('The week Nobody saw in Haarlem', ['S3:C002']),
+    ]);
+    expect(checked.map((c) => c[1])).toEqual([true, true, true, true, false, false]);
+    expect(checked[4]![2]).toMatch(/names "napoleon", which the episode never says/);
+    expect(checked[5]![2]).toMatch(/names "nobody", which the episode never says/);
+  });
+
+  it('lets a repair fix a dropped option by citing the right claims; a repeat of one that paid off is dropped', () => {
+    const checked = payoffCheck([title('How John Law built a bank', ['S2:C099']), title('How John Law built a bank', ['S2:C004']), title('How John Law built a bank', ['S2:C004'])], evidence, rules);
+    expect(checked.map((o) => o.paysOff)).toEqual([false, true, false]);
+    expect(checked[0]!.reason).toMatch(/S2:C099, which is no claim of the cut's stories/);
+    expect(checked[2]!.reason).toMatch(/same title as an earlier option/);
+  });
+
+  it('holds thumbnails to the channel: its layouts, its word count, no repeats', () => {
+    const thumb = (text: string, layout: string, claimKeys = ['S1:C001']): EpisodeOption => ({ kind: 'thumbnail', text, claimKeys, layout: layout as EpisodeOption['layout'], story: 'S1', mascotPose: null });
+    const checked = payoffCheck([thumb('10,000 GUILDERS', 'subject-dominant'), thumb('ONE BULB ONE HOUSE NOW', 'mascot-reaction'), thumb('10,000 GUILDERS', 'subject-dominant'), thumb('10,000 GUILDERS', 'character-side'), thumb('FLED', 'mascot-reaction', ['S2:C009'])], evidence, { ...rules, layouts: ['subject-dominant', 'mascot-reaction'] });
+    expect(checked.map((o) => o.paysOff)).toEqual([true, false, false, false, false]);
+    expect(checked[1]!.reason).toMatch(/5 words.*at most 4/);
+    expect(checked[2]!.reason).toMatch(/same thumbnail/);
+    expect(checked[3]!.reason).toMatch(/layout "character-side" is not one of the channel's/);
+    expect(checked[4]!.reason).toMatch(/never says/);
+    // Words are runs of letters or digits: joining them with hyphens, slashes or arrows does not pass the limit.
+    const joined = payoffCheck([thumb('ONE-BULB-ONE-HOUSE-NOW', 'subject-dominant'), thumb('IT/WAS/ALL/A/GIANT/SCAM', 'mascot-reaction'), thumb("IT'S 10,000 GUILDERS NOW", 'character-side')], evidence, rules);
+    expect(joined.map((o) => o.paysOff)).toEqual([false, false, true]);
+    expect(joined[0]!.reason).toMatch(/5 words.*at most 4/);
+    expect(joined[1]!.reason).toMatch(/6 words.*at most 4/);
+  });
+
+  it('knows names from capitals inside sentences that are never written in lower case', () => {
+    const names = episodeNames(['Prices rose in Haarlem. Bulbs were traded in taverns.', 'Traders in Haarlem met at night; the bubble burst.', 'Bubble is a word here. The South Sea Bubble was later.']);
+    expect(names.has('haarlem')).toBe(true);
+    expect(names.has('south')).toBe(true);
+    // Sentence starts say nothing, and "bubble" is also written in lower case.
+    expect(names.has('prices')).toBe(false);
+    expect(names.has('bubble')).toBe(false);
+  });
+
+  it('falls short of FINAL with fewer than two titles or no thumbnail that pays off', () => {
+    const thumb = (paysOff: boolean | null) => ({ layout: 'subject-dominant', url: '/x', text: 'X', paysOff, reason: null });
+    expect(episodePackageShortfall({ titles: ['a', 'b'], thumbnails: [thumb(true)] })).toBeNull();
+    expect(episodePackageShortfall({ titles: ['a'], thumbnails: [thumb(true)] })).toMatch(/one title left \(at least 2/);
+    expect(episodePackageShortfall({ titles: ['a', 'b', 'c'], thumbnails: [thumb(false)] })).toMatch(/no thumbnail left/);
+    expect(episodePackageShortfall({ titles: [], thumbnails: [] })).toMatch(/no title left .* and no thumbnail left/);
+  });
+});
+
+describe("an episode's chapters and description", () => {
+  const cut = [
+    { startMs: 0, title: 'Cold open', segmentKey: 'COLD_OPEN' },
+    { startMs: 40_000, title: 'Introduction', segmentKey: 'INTRO' },
+    { startMs: 95_000, title: 'The Tulip Crash', segmentKey: 'S1' },
+    { startMs: 400_000, title: 'From Haarlem to Paris', segmentKey: 'T1' },
+    { startMs: 408_000, title: 'The Mississippi Bubble', segmentKey: 'S2' },
+    { startMs: 700_000, title: 'Across the Channel', segmentKey: 'T2' },
+    { startMs: 712_000, title: 'The South Sea Company', segmentKey: 'S3' },
+    { startMs: 1_000_000, title: 'Conclusion', segmentKey: 'CONCLUSION' },
+  ];
+
+  it('folds each transition into the story after it, so no chapter is a 5–15 s bridge', () => {
+    expect(episodeChapters(cut, 1_060_000)).toEqual([
+      { startMs: 0, title: 'Cold open' },
+      { startMs: 40_000, title: 'Introduction' },
+      { startMs: 95_000, title: 'The Tulip Crash' },
+      { startMs: 400_000, title: 'The Mississippi Bubble' },
+      { startMs: 700_000, title: 'The South Sea Company' },
+      { startMs: 1_000_000, title: 'Conclusion' },
+    ]);
+    // Chapters the assembler already folded pass through unchanged.
+    const folded = cut.filter((c) => !c.segmentKey.startsWith('T'));
+    expect(episodeChapters(folded, 1_060_000).map((c) => c.title)).toEqual(['Cold open', 'Introduction', 'The Tulip Crash', 'The Mississippi Bubble', 'The South Sea Company', 'Conclusion']);
+  });
+
+  it("keeps YouTube's rules: a transition with no story after it folds into the one before, a last chapter under 10 s goes", () => {
+    const tail = [...cut.slice(0, 5), { startMs: 990_000, title: 'Bridge', segmentKey: 'T2' }];
+    expect(episodeChapters(tail, 1_000_000).map((c) => c.title)).toEqual(['Cold open', 'Introduction', 'The Tulip Crash', 'The Mississippi Bubble']);
+    expect(episodeChapters(cut, 1_005_000).at(-1)).toEqual({ startMs: 700_000, title: 'The South Sea Company' });
+    expect(episodeChapters(cut.slice(0, 2), 100_000)).toEqual([]);
+  });
+
+  it('groups the sources under each story, and fits the upload by dropping sources, never cutting a line', () => {
+    const base = { lead: 'Three bubbles, one lesson.', summary: 'Tulips, paper money and a sea that was never sailed.', chapters: [{ startMs: 0, title: 'Cold open' }], music: ['Track by Artist'], fiction: [] };
+    const d = composeEpisodeDescription({ ...base, sources: [{ story: 'The Tulip Crash', lines: ['Goldgar, Tulipmania'] }, { story: 'The Mississippi Bubble', lines: ['Murphy, John Law: https://example.org/law'] }] }, { disclosureLine: 'Made with AI-assisted tools.' });
+    expect(d).toMatch(/^Three bubbles, one lesson\.\n\nTulips/);
+    expect(d).toContain('Sources\nThe Tulip Crash\n- Goldgar, Tulipmania\n\nThe Mississippi Bubble\n- Murphy, John Law: https://example.org/law');
+    expect(d).toMatch(/Music\n- Track by Artist\n\nMade with AI-assisted tools\.$/);
+    const long = Array.from({ length: 5 }, (_, i) => ({ story: `Story ${i + 1}`, lines: Array.from({ length: 5 }, (_, j) => `A source with a long title ${i}-${j}: https://example.org/${'x'.repeat(200)}`) }));
+    const fitted = composeEpisodeDescription({ ...base, sources: long }, { disclosureLine: 'Made with AI-assisted tools.' });
+    expect(fitted.length).toBeLessThanOrEqual(4900);
+    expect(fitted.endsWith('Made with AI-assisted tools.')).toBe(true);
+    for (const line of fitted.split('\n').filter((l) => l.startsWith('- A source'))) expect(line).toMatch(/x{200}$/);
+  });
+});
+
+describe("an episode's proposed date", () => {
+  const at = (iso: string) => new Date(iso);
+  it('is the earliest 17:00 UTC at least 48 h ahead', () => {
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T17:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T17:00:01Z')).publishAt).toBe('2026-12-07T17:00:00.000Z');
+    expect(proposeSchedule({ lastPublishAt: null }, at('2026-12-04T23:30:00Z')).publishAt).toBe('2026-12-07T17:00:00.000Z');
+  });
+
+  it("and at least 72 h after the channel's last publication", () => {
+    const p = proposeSchedule({ lastPublishAt: at('2026-12-07T17:00:00Z') }, at('2026-12-04T10:00:00Z'));
+    expect(p.publishAt).toBe('2026-12-10T17:00:00.000Z');
+    expect(p.rule).toMatch(/48 h ahead, and at least 72 h after the channel's last publication \(2026-12-07T17:00:00.000Z\)/);
+    expect(proposeSchedule({ lastPublishAt: at('2026-12-07T18:00:00Z') }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-11T17:00:00.000Z');
+    // A publication long ago changes nothing.
+    expect(proposeSchedule({ lastPublishAt: at('2026-11-01T17:00:00Z') }, at('2026-12-04T10:00:00Z')).publishAt).toBe('2026-12-06T17:00:00.000Z');
+  });
+});
+
+describe("an episode's thumbnails", () => {
+  const solid = async (hex: string) => new Uint8Array(await sharp({ create: { width: 1920, height: 1080, channels: 3, background: hex } }).png().toBuffer());
+  const raw = async (png: Uint8Array) => sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const px = (img: { data: Buffer; info: { width: number } }, x: number, y: number) => [...img.data.subarray((y * img.info.width + x) * 4, (y * img.info.width + x) * 4 + 3)];
+
+  it('takes the key art from the best-scored scene before the payoff (else a third of the way in)', () => {
+    const report = {
+      durationMs: 300_000,
+      scenes: { list: [{ id: 'a', startMs: 0, endMs: 60_000 }, { id: 'b', startMs: 60_000, endMs: 120_000 }, { id: 'c', startMs: 120_000, endMs: 180_000 }, { id: 'd', startMs: 250_000, endMs: 300_000 }] },
+      look: { scenes: [{ id: 'a', score: 7 }, { id: 'b', score: 8.5 }, { id: 'c', score: 8.5 }, { id: 'd', score: 10 }] },
+    };
+    // d is the best but plays in the last fifth (the payoff); b and c tie and the earlier wins.
+    expect(keyArtMoment(report)).toEqual({ atMs: 90_000, sceneId: 'b', score: 8.5 });
+    expect(keyArtMoment({ durationMs: 300_000 })).toEqual({ atMs: 100_000, sceneId: null, score: null });
+    expect(keyArtMoment(null)).toEqual({ atMs: 0, sceneId: null, score: null });
+  });
+
+  it('draws the three layouts at 1280×720 in the channel font, colours and accent bar', async () => {
+    const art = await solid('#3a6ea5');
+    for (const layout of ['subject-dominant', 'mascot-reaction', 'character-side'] as const) {
+      const t = await composeEpisodeThumbnail({ layout, keyArt: art, mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+      const meta = await sharp(t.png).metadata();
+      expect([meta.width, meta.height, meta.format]).toEqual([1280, 720, 'png']);
+      const img = await raw(t.png);
+      let gold = 0;
+      let accent = 0;
+      for (let i = 0; i < img.data.length; i += 4) {
+        const [r, g, b] = [img.data[i]!, img.data[i + 1]!, img.data[i + 2]!];
+        if (r > 240 && g > 200 && g < 225 && b < 30) gold++;
+        if (Math.abs(r - 0xe5) < 6 && Math.abs(g - 0x39) < 6 && Math.abs(b - 0x35) < 6) accent++;
+      }
+      expect(gold, layout).toBeGreaterThan(2000);
+      expect(accent, layout).toBeGreaterThan(1000);
+      // The presenter in the two layouts that have one, never in subject-dominant.
+      expect(!!t.mascot, layout).toBe(layout !== 'subject-dominant');
+    }
+    // No key art: the channel's background.
+    const bare = await raw((await composeEpisodeThumbnail({ layout: 'subject-dominant', keyArt: null, mascotPose: null, text: 'broke' }, SAY_WHAT_STYLE)).png);
+    expect(px(bare, 10, 10)).toEqual([0x0b, 0x0b, 0x0e]);
+  });
+
+  it('puts the presenter on the right third for mascot-reaction, at 720 px, with the sticker halo on the near-black panel', async () => {
+    const t = await composeEpisodeThumbnail({ layout: 'mascot-reaction', keyArt: await solid('#c8a060'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+    const m = t.mascot!;
+    expect(m.left).toBeGreaterThanOrEqual(Math.round((1280 * 2) / 3));
+    expect(m.left + m.width).toBeLessThanOrEqual(1280);
+    expect(m.top + m.height).toBe(720);
+    expect(m.height).toBeGreaterThan(600);
+    expect(m.halo).toBe(true);
+    // Row by row, the first thing met coming in from the panel (past its antialiased edge) is the white halo, not the figure's ink.
+    const img = await raw(t.png);
+    const isWhite = (x: number, y: number) => Math.min(...px(img, x, y)) > 200;
+    let rows = 0;
+    let white = 0;
+    for (let y = m.top + 20; y < m.top + m.height - 20; y += 7) {
+      for (let x = m.left; x < m.left + m.width; x++) {
+        const [r, g, b] = px(img, x, y);
+        if (Math.max(Math.abs(r! - 0x0b), Math.abs(g! - 0x0b), Math.abs(b! - 0x0e)) > 40) {
+          rows++;
+          if ([0, 1, 2].some((d) => isWhite(x + d, y))) white++;
+          break;
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(50);
+    expect(white / rows).toBeGreaterThan(0.8);
+  });
+
+  it('draws the presenter exactly as its vector file rasterises, small in the corner, with no halo on a bright picture', async () => {
+    const t = await composeEpisodeThumbnail({ layout: 'character-side', keyArt: await solid('#f0f0f0'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE);
+    const m = t.mascot!;
+    expect(m.halo).toBe(false);
+    expect(m.left + m.width).toBe(1280 - 24);
+    expect(m.height).toBeLessThan(720 * 0.6);
+    // The same file rasterised on its own: every opaque pixel of it is in the thumbnail, unchanged.
+    const canvas = await sharp(POSE, { density: (72 * Math.round(720 * 0.56)) / 1400 }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const opaque: [number, number][] = [];
+    let [fx, fy] = [Infinity, Infinity];
+    for (let y = 0; y < canvas.info.height; y++)
+      for (let x = 0; x < canvas.info.width; x++) {
+        const a = canvas.data[(y * canvas.info.width + x) * 4 + 3]!;
+        if (a > 0) [fx, fy] = [Math.min(fx, x), Math.min(fy, y)];
+        if (a === 255) opaque.push([x, y]);
+      }
+    const sample = opaque.filter((_, i) => i % Math.ceil(opaque.length / 400) === 0);
+    const img = await raw(t.png);
+    // The figure sits in its box at the halo's reach from the box's corner: find that offset, then every pixel matches.
+    let matched = false;
+    for (let dx = 0; dx <= 40 && !matched; dx++)
+      for (let dy = 0; dy <= 40 && !matched; dy++)
+        matched = sample.every(([x, y]) => {
+          const tx = m.left + x - (fx - dx);
+          const ty = m.top + y - (fy - dy);
+          return tx >= 0 && ty >= 0 && tx < 1280 && ty < 720 && px(img, tx, ty).join() === px(canvas, x, y).join();
+        });
+    expect(sample.length).toBeGreaterThan(300);
+    expect(matched).toBe(true);
+    // On a near-black picture it wears the halo.
+    expect((await composeEpisodeThumbnail({ layout: 'character-side', keyArt: await solid('#101014'), mascotPose: POSE, text: 'it was a scam' }, SAY_WHAT_STYLE)).mascot!.halo).toBe(true);
+  });
+});
+
+describe("the episode Packager's brief", () => {
+  it('asks for claim keys, honest curiosity and the channel layouts, never a count of stories', () => {
+    const system = episodePackageSystemPrompt({ identity: HISTORY_ECONOMICS_PROFILE.identity, editorial: HISTORY_ECONOMICS_PROFILE.editorial, thumbnail: { ...HISTORY_ECONOMICS_PROFILE.thumbnail, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'], maxWords: 4, mascot: 'optional' } });
+    expect(system).toContain(`TITLES (exactly ${EPISODE_TITLE_OPTIONS}, best first)`);
+    expect(system).toContain('claimKeys');
+    expect(system).toContain('never "15 CRAZY STORIES"');
+    expect(system).toMatch(/THUMBNAILS \(exactly 3, one per layout: subject-dominant: .*; mascot-reaction: .*; character-side: /);
+    expect(system).toContain('two to four huge words');
+    const prompt = episodePackagePrompt({
+      theme: 'Bubbles',
+      logline: 'Three manias, one lesson.',
+      channel: 'Say What?',
+      stories: [{ key: 'S1', title: 'The Tulip Crash', claims: [{ key: 'S1:C001', statement: STATEMENTS.bulb, verdict: 'ESTABLISHED', said: true }, { key: 'S1:C002', statement: STATEMENTS.buyers, verdict: 'PROBABLE', said: true }], payoff: ['S1:C002'] }],
+      coldOpen: 'A bulb for a house.',
+      recentTitles: ['The Coffee Ban'],
+      dropped: [{ kind: 'title', text: 'Why John Law Fled France', reason: 'It cites S2:C009, which the episode never says' }],
+    });
+    expect(prompt).toContain('- S1: The Tulip Crash\n  - S1:C001 [ESTABLISHED] In February 1637');
+    expect(prompt).toContain('S1:C002 [PROBABLE · PAYOFF]');
+    expect(prompt).toContain('RECENT TITLES ON THE CHANNEL (never repeat one):\n- The Coffee Ban');
+    expect(prompt).toMatch(/REPAIR: .*\n- title "Why John Law Fled France": It cites S2:C009/);
+  });
+
+  it('parses the answer, cutting extra options instead of failing', () => {
+    const out = EpisodePackageOutput.parse({
+      titles: Array.from({ length: 7 }, (_, i) => ({ text: `Title number ${i + 1}`, claimKeys: ['S1:C001'] })),
+      lead: 'A bulb for a house, and then nothing.',
+      summary: 'Three stories of money that was not there.',
+      thumbnails: Array.from({ length: 4 }, () => ({ layout: 'subject-dominant', text: 'IT WAS A SCAM', claimKeys: ['S1:C001'], story: 'S1', mascotPose: null })),
+      tags: ['tulips'],
+      notes: [],
+    });
+    expect(out.titles).toHaveLength(EPISODE_TITLE_OPTIONS);
+    expect(out.thumbnails).toHaveLength(3);
   });
 });

@@ -243,3 +243,49 @@ export {
   type PitchedEpisode,
   type ThemeDecision,
 } from './episodes/service.ts';
+// B6: an anthology episode's packaging and publishing (ANTHOLOGY_EPISODES §10): Packager.packageEpisode and
+// Publisher.approveEpisode, with the pays-off check, the episode thumbnails, the chapters, the proposed date and the
+// streamed upload.
+export {
+  EPISODE_MIN_TITLES,
+  EPISODE_PACKAGE_PROMPT_VERSION,
+  EPISODE_PACKAGE_TASK,
+  EPISODE_PACKAGING_LEASE_MS,
+  EPISODE_TITLE_OPTIONS,
+  EpisodePackageOutput,
+  PAYS_OFF_VERDICTS,
+  SCHEDULE_RULE,
+  STICKER_HALO,
+  composeEpisodeDescription,
+  composeEpisodeThumbnail,
+  episodeChapters,
+  episodeNames,
+  episodePackageOptions,
+  episodePackagePrompt,
+  episodePackageShortfall,
+  episodePackageSystemPrompt,
+  episodeVocabulary,
+  figuresIn,
+  keyArtMoment,
+  lastChannelPublishAt,
+  loadEpisodeEvidence,
+  meanLuma,
+  payoffCheck,
+  proposeSchedule,
+  type CheckedEpisodeOption,
+  type EpisodeClaim,
+  type EpisodeEvidence,
+  type EpisodeMaterial,
+  type EpisodeOption,
+  type EpisodePackagePromptInput,
+  type EpisodePackageView,
+  type EpisodeStoryMaterial,
+  type EpisodeThumbnail,
+  type EpisodeThumbnailInput,
+  type ScheduleProposal,
+  type StoredEpisodeOption,
+} from './packaging.ts';
+export type { PublishErrorKind, UploadDetails, UploadFile, UploadRequest } from './youtube.ts';
+// B6: what Gate 2 approved for an episode's publication (the upload sends exactly that), and the bound after which an
+// upload with no sign of life counts as interrupted.
+export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';

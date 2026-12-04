@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createReadStream, type ReadStream } from 'node:fs';
 import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
 
 /**
@@ -14,7 +15,12 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/youtube/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
 
-export type PublishErrorKind = 'AUTH' | 'LIMIT' | 'QUOTA' | 'REJECTED' | 'TRANSIENT';
+/**
+ * UNCONFIRMED: the whole video was sent and no answer named a video (the answer was lost, could not be read, named no
+ * video, or was an error of any status), so the platform may hold it. It is never sent again by itself (a second copy
+ * nobody knows of): a person looks at the channel first.
+ */
+export type PublishErrorKind = 'AUTH' | 'LIMIT' | 'QUOTA' | 'REJECTED' | 'TRANSIENT' | 'UNCONFIRMED';
 export class PublishError extends Error {
   constructor(
     readonly kind: PublishErrorKind,
@@ -41,8 +47,14 @@ export interface YouTubeConfig {
   fetch?: typeof fetch;
 }
 
-export interface UploadRequest {
-  bytes: Uint8Array;
+/** A local file sent as an upload's body, streamed from disk as it is sent (never read into memory): its path and its size in bytes. */
+export interface UploadFile {
+  path: string;
+  size: number;
+}
+
+/** What goes with the video. */
+export interface UploadDetails {
   title: string;
   description: string;
   tags: string[];
@@ -54,6 +66,12 @@ export interface UploadRequest {
   language?: string;
   madeForKids?: boolean;
 }
+
+/**
+ * An upload: the video in memory (`bytes`, a film's render, sent as before) or a local file streamed from disk
+ * (`file`, an episode's master, too big to hold in memory).
+ */
+export type UploadRequest = UploadDetails & ({ bytes: Uint8Array; file?: undefined } | { file: UploadFile; bytes?: undefined });
 
 export class YouTubeClient {
   private readonly f: typeof fetch;
@@ -99,7 +117,10 @@ export class YouTubeClient {
     return { id: c.id, title: c.snippet?.title ?? c.id, longUploads: c.status?.longUploadsStatus ?? null };
   }
 
-  /** A resumable session, then the whole file in one PUT (a failure retries the whole upload later). */
+  /**
+   * A resumable session, then the whole file in one PUT (a failure retries the whole upload later). A `file` is streamed
+   * from disk in that PUT with its content-length; `bytes` are sent as they always were.
+   */
   async upload(accessToken: string, v: UploadRequest): Promise<string> {
     // Unset: the default profile's category, language and made-for-kids flag.
     const defaults = { ...HISTORY_ECONOMICS_PROFILE.publishing, language: HISTORY_ECONOMICS_PROFILE.identity.language };
@@ -111,18 +132,69 @@ export class YouTubeClient {
     };
     const init = await this.f(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(v.bytes.byteLength) },
+      headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(v.file ? v.file.size : v.bytes.byteLength) },
       body: JSON.stringify(meta),
     });
     if (!init.ok) throw classify(init.status, await init.text());
     const location = init.headers.get('location');
     if (!location) throw new PublishError('TRANSIENT', 'the upload session came back without a location');
+    if (v.file) return this.streamedVideoId(location, v.file);
     const put = await this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(v.bytes.byteLength) }, body: v.bytes as unknown as RequestInit["body"] });
     const text = await put.text();
     if (!put.ok) throw classify(put.status, text);
     const id = (JSON.parse(text) as { id?: string }).id;
     if (!id) throw new PublishError('TRANSIENT', 'the upload finished without a video id');
     return id;
+  }
+
+  /**
+   * The streamed PUT's answer: the video's id. Once the whole file has been sent the platform may hold the video, so
+   * any answer that carries no video id is UNCONFIRMED, never a failure to try again (a second upload would leave a
+   * second video): an answer that is lost (the connection drops before or while it comes, or it never comes), that
+   * cannot be read, that names no video, or that is an error of any status (a 500, 503 or 504 says nothing about what
+   * the platform kept). Only a failure while the file is still being sent leaves no video, and is classified and
+   * retried as before.
+   */
+  private async streamedVideoId(location: string, file: UploadFile): Promise<string> {
+    const body = createReadStream(file.path);
+    const sentAll = () => body.bytesRead >= file.size;
+    const unconfirmed = (what: string) => new PublishError('UNCONFIRMED', `the whole video was sent, and ${what}`);
+    const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+    try {
+      let put: Response;
+      let text: string;
+      try {
+        put = await this.putStreamed(location, file, body);
+        text = await put.text();
+      } catch (err) {
+        if (sentAll()) throw unconfirmed(`the platform's answer was lost (${reason(err)})`);
+        throw err;
+      }
+      if (!put.ok) {
+        if (sentAll()) throw unconfirmed(`the platform answered ${put.status} without naming a video (${text.slice(0, 300)})`);
+        throw classify(put.status, text);
+      }
+      let id: unknown;
+      try {
+        id = (JSON.parse(text) as { id?: unknown }).id;
+      } catch {
+        throw unconfirmed(`the platform's answer could not be read (${text.slice(0, 200)})`);
+      }
+      if (typeof id !== 'string' || !id) throw unconfirmed("the platform's answer named no video");
+      return id;
+    } finally {
+      body.destroy();
+    }
+  }
+
+  /**
+   * The session's one PUT with the file as a stream: the bytes are read from disk as they are sent, with the file's
+   * content-length. Redirects are refused: to follow one, fetch would first copy the request, teeing the streamed body
+   * into a buffer nobody reads, and the whole master would end up in memory.
+   */
+  private putStreamed(location: string, file: UploadFile, body: ReadStream): Promise<Response> {
+    const init = { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(file.size) }, body, duplex: 'half', redirect: 'error' };
+    return this.f(location, init as unknown as RequestInit);
   }
 
   /** The custom thumbnail (a 403 means the account is not phone-verified). */

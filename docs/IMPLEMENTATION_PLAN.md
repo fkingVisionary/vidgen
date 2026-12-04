@@ -191,6 +191,19 @@ A4 builds #2's themed pitch and resurfacing guard (`modules/judge/src/episodes/`
 the `EPISODE_PITCH` job, the theme guard, Gate 1's service methods (`pitch`,
 `ensurePitched`, `decide` with strikes) and channel isolation, all behind
 `EPISODES_ENABLED`. Single-film ideas keep their title check (KI-77).
+B6 (built on `saywhat/4-b6-packaging`, to merge) covers #10 and #11 for
+episodes: `Packager.packageEpisode` (chapters from the cut, a transition
+folded into the next story; the package with a proposed date) and
+`Publisher.approveEpisode` with the streamed upload of the master. Stage 5
+#5's chunked, resumable upload is still to do (KI-110): until then an
+interrupted episode upload, or one that gets no video id after the whole
+master was sent, is failed for the owner, never resumed or sent twice by
+itself, and the cut is approved again only with the owner's word that the
+channel holds no copy (`checkedNoCopy`). Asking the platform for that
+instead of the owner belongs to the same item. `withdrawEpisodePublication`
+is the service check the Gate 2 rejection (A5) calls. A column for what
+Gate 2 approved (KI-113) and the same handling for a film's upload
+(KI-114) belong to the same stage.
 
 The gap mapping:
 
