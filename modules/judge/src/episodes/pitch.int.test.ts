@@ -640,6 +640,48 @@ describe('EPISODE_PITCH', () => {
     expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(2);
   });
 
+  it('stories the owner put first at Gate 1 do not disturb a repitch: no decision lands while a pitch job runs, and the repitch ranks its stories after the unchanged last rank in one attempt', async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    s.ai.queue(experimentsPitch());
+    const ranks = async () => (await db.episodeCandidate.findMany({ where: { episodeId: ep.id }, orderBy: [{ rank: 'asc' }, { candidateKey: 'asc' }], select: { candidateKey: true, rank: true, status: true } })).map((c) => `${c.candidateKey}:${c.rank}${c.status === 'PITCHED' ? '' : `(${c.status.toLowerCase()})`}`);
+    // While the first pitch runs, Gate 1 is not open: a decision that puts stories first is refused, and nothing moves.
+    const refused: unknown[] = [];
+    let tried = false;
+    s.search.before = async () => {
+      if (tried) return;
+      tried = true;
+      await s.episodes.decide(ep.id, { decision: 'APPROVE', first: ['K3'] }, 'owner').catch((err: unknown) => refused.push(err));
+    };
+    await runPitch(s, ep);
+    expect(refused).toMatchObject([{ httpStatus: 409, message: expect.stringContaining('still being pitched') }]);
+    expect(await ranks()).toEqual(['K1:1', 'K2:2', 'K3:3', 'K4:4', 'K5:5', 'K6:6', 'K7:7', 'K8:8']);
+
+    // Gate 1: K7 and K3 first, K2 struck. The pitched stories' ranks are handed out again; the last rank stays 8.
+    await s.episodes.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], first: ['K7', 'K3'] }, 'owner');
+    expect(await ranks()).toEqual(['K7:1', 'K2:2(rejected)', 'K3:3', 'K1:4', 'K4:5', 'K5:6', 'K6:7', 'K8:8']);
+
+    // A repitch, and a second decision tried while it runs (the race): the decision is refused, the ranks stay, and
+    // the repitch writes after K8, rank 8, at its first attempt.
+    s.ai.queue({
+      candidates: [story('The Radium Girls', 'Radium Girls poisoning, 1917', '1910s', 'United States, New Jersey', 'TRAGEDY', 8), story('The Kite That Caught Lightning', 'Franklin kite experiment, 1752', '18th century', 'British America', 'WONDER', 8.5)],
+    });
+    tried = false;
+    s.search.before = async () => {
+      if (tried) return;
+      tried = true;
+      await s.episodes.decide(ep.id, { decision: 'APPROVE', first: ['K1'] }, 'owner').catch((err: unknown) => refused.push(err));
+    };
+    const { job, result } = await runPitch(s, ep, { mode: 'TOP_UP', want: 2 });
+    expect(refused[1]).toMatchObject({ httpStatus: 409, message: expect.stringContaining('already decided') });
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(result).toMatchObject({ outcome: 'TOPPED_UP', resumed: false });
+    // The stories put first stay first; the repitch's own rank after every story of the episode.
+    expect(await ranks()).toEqual(['K7:1', 'K2:2(rejected)', 'K3:3', 'K1:4', 'K4:5', 'K5:6', 'K6:7', 'K8:8', 'K10:9', 'K9:10']);
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } })).toBe(1);
+  });
+
   it("the second review's inputs through the job: a date in quotes, two common words on a page that says nothing of the story and a known source at another address stay out; every cited source is searched for, addresses first, three at most", async () => {
     const s = setup();
     const ch = await channel();

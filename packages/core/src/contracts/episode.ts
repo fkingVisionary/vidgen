@@ -140,11 +140,31 @@ export function scaledEpisodeCapUsd(episodeCapUsd: number | null | undefined, fo
 
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
+/** Every character that ends a line, as a brief may carry them: CRLF, CR, VT, FF, NEL (U+0085), LS (U+2028), PS (U+2029). */
+const LINE_TERMINATORS = /\r\n|[\r\u000b\u000c\u0085\u2028\u2029]/g;
+/** A control character that ends no line (LF is kept: every line terminator has become one by then). */
+const OTHER_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+/** A character a reader sees: not a space or a separator, not a control or a format character (a zero-width space). */
+const VISIBLE = /[^\p{Z}\p{C}]/u;
+
 /**
- * The owner's brief on a pitch, in the owner's words: the stories to consider first (10 to 2000 characters once
- * trimmed). The pitch writer reads it as data: it changes which stories are pitched, never a rule they are held to.
+ * The owner's brief on a pitch, in the owner's words: the stories to consider first. The pitch writer reads it as
+ * data, each of its lines marked as the owner's: it changes which stories are pitched, never a rule they are held to.
+ * As stored: every line terminator is a line feed (so no line of it can reach the writer unmarked), it is trimmed,
+ * and it is 10 to 2000 characters long. Refused: any other control character (a NUL cannot be stored at all) and a
+ * brief with nothing a reader can see.
  */
-const PitchBrief = z.string().trim().min(10).max(2000);
+const PitchBrief = z
+  .string()
+  .overwrite((brief) => brief.replace(LINE_TERMINATORS, '\n'))
+  .trim()
+  .min(10)
+  .max(2000)
+  .superRefine((brief, ctx) => {
+    const control = OTHER_CONTROL.exec(brief);
+    if (control) ctx.addIssue({ code: 'custom', message: `a brief is plain text: it holds a control character (U+${control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})` });
+    if (!VISIBLE.test(brief)) ctx.addIssue({ code: 'custom', message: 'a brief names stories: this one has no visible character' });
+  });
 
 /**
  * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
@@ -158,7 +178,10 @@ export const EpisodePitchInput = z.strictObject({
 });
 export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
 
-/** Gate 1: the owner approves the theme (optionally striking candidates, retired or not) or denies it with a reason. */
+/**
+ * Gate 1: the owner approves the theme (optionally striking candidates, retired or not, and optionally putting
+ * candidates first) or denies it with a reason.
+ */
 export const EpisodeDecisionInput = z
   .strictObject({
     decision: z.enum(['APPROVE', 'DENY']),
@@ -168,12 +191,22 @@ export const EpisodeDecisionInput = z
     strike: z.array(CandidateKey).max(20).optional(),
     /** The struck stories are retired: never pitched again for this channel. */
     strikeRetire: z.boolean().optional(),
+    /**
+     * Candidates the owner puts first at approval, in the order given: they take the lowest ranks, so they are
+     * researched first, and the other pitched candidates keep their order after them. Each must be pitched, none
+     * struck; at most as many as the episode tells stories (the service checks both against the episode).
+     */
+    first: z.array(CandidateKey).max(12).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.decision === 'DENY' && (d.reason?.length ?? 0) < 10) ctx.addIssue({ code: 'custom', message: 'a denial needs a reason (at least 10 characters): the next pitch learns from it', path: ['reason'] });
     if (d.decision === 'DENY' && d.strike?.length) ctx.addIssue({ code: 'custom', message: 'candidates are struck when the theme is approved; a denial ends the pitch', path: ['strike'] });
     if (d.strikeRetire && !d.strike?.length) ctx.addIssue({ code: 'custom', message: 'strikeRetire needs the candidates struck', path: ['strikeRetire'] });
     if (d.strike && new Set(d.strike).size !== d.strike.length) ctx.addIssue({ code: 'custom', message: 'a candidate is struck twice', path: ['strike'] });
+    if (d.decision === 'DENY' && d.first?.length) ctx.addIssue({ code: 'custom', message: 'candidates are put first when the theme is approved; a denial ends the pitch', path: ['first'] });
+    if (d.first && new Set(d.first).size !== d.first.length) ctx.addIssue({ code: 'custom', message: 'a candidate is put first twice', path: ['first'] });
+    const both = (d.first ?? []).filter((key) => d.strike?.includes(key));
+    if (both.length) ctx.addIssue({ code: 'custom', message: `a candidate is struck or put first, not both: ${both.join(', ')}`, path: ['first'] });
   });
 export type EpisodeDecisionInput = z.infer<typeof EpisodeDecisionInput>;
 

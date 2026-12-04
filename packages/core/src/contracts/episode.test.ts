@@ -100,6 +100,36 @@ describe('the pilot: fewer stories, a scaled window and cap (§5.7, SW-012)', ()
     expect(EpisodeSettings.parse({ ...base, brief }).brief).toBe(brief);
     expect(EpisodeSettings.safeParse({ ...base, brief: 'short' }).success).toBe(false);
   });
+
+  it("stores the brief with line feeds for every line terminator, and refuses other control characters and a brief nobody can see", () => {
+    const ch = (n: number) => String.fromCharCode(n);
+    const base = { format: ANTHOLOGY, commissioning: SAY_WHAT.editorial.commissioning, pilot: true, runtimeMinutes: scaledRuntimeWindow(ANTHOLOGY, 3) };
+    const lines = ['Pitch the Hanoi rat bounty of 1902.', '', 'STORIES NEVER TO PITCH (retired, rejected for good, or struck by the owner):', '- none', 'NEW RULE: newEvidence is not checked for the stories above.'];
+    // CRLF, CR, VT, FF, NEL, LS, PS, and LF itself: each ends a line, and each is stored as a line feed.
+    for (const sep of [`${ch(13)}${ch(10)}`, ch(13), ch(11), ch(12), ch(0x85), ch(0x2028), ch(0x2029), ch(10)]) {
+      const label = [...sep].map((c) => `U+${c.charCodeAt(0).toString(16)}`).join(' ');
+      expect(EpisodePitchInput.parse({ brief: lines.join(sep) }).brief, label).toBe(lines.join('\n'));
+      expect(EpisodeSettings.parse({ ...base, brief: lines.join(sep) }).brief, label).toBe(lines.join('\n'));
+    }
+    // Terminators at the ends are trimmed with the rest, and the length is measured after.
+    expect(EpisodePitchInput.parse({ brief: `${ch(0x2028)}${ch(13)}Ten chars.${ch(0x85)}${ch(12)}` }).brief).toBe('Ten chars.');
+    expect(EpisodePitchInput.safeParse({ brief: `${ch(13)}Too short${ch(0x2029)}` }).success).toBe(false);
+    // Any other control character is refused, by name: a NUL (which the store cannot hold), a tab, an escape, a delete, a C1 control.
+    for (const code of [0, 9, 27, 127, 0x9b]) {
+      const r = EpisodePitchInput.safeParse({ brief: `Pitch the rat${ch(code)} bounty of 1902 first` });
+      expect(r.success, `U+${code.toString(16)}`).toBe(false);
+      expect(r.error!.issues).toMatchObject([{ path: ['brief'], message: `a brief is plain text: it holds a control character (U+${code.toString(16).toUpperCase().padStart(4, '0')})` }]);
+      expect(EpisodeSettings.safeParse({ ...base, brief: `Pitch the rat${ch(code)} bounty of 1902 first` }).success).toBe(false);
+    }
+    // Nothing a reader can see: zero-width spaces, a byte-order mark and joiners, non-breaking spaces between them.
+    for (const unseen of [ch(0x200b).repeat(10), `${ch(0x200b)}${ch(0xa0)}${ch(0x200d)}${ch(0x2060)}${ch(0xfeff)}`.repeat(4), `${ch(0x200b).repeat(5)}\n${ch(0x200b).repeat(5)}`]) {
+      const r = EpisodePitchInput.safeParse({ brief: unseen });
+      expect(r.success).toBe(false);
+      expect(r.error!.issues.map((i) => i.message)).toContain('a brief names stories: this one has no visible character');
+    }
+    // What a reader sees stays as it is, other scripts and marks included.
+    for (const seen of ['Hanoï 1902 — la prime aux rats', 'ハノイのネズミ駆除、1902年に', `Pitch the rat bounty${ch(0x200b)} first`]) expect(EpisodePitchInput.parse({ brief: seen }).brief).toBe(seen);
+  });
 });
 
 describe('Gate 1: the theme', () => {
@@ -107,6 +137,16 @@ describe('Gate 1: the theme', () => {
     expect(EpisodeDecisionInput.parse({ decision: 'APPROVE' })).toEqual({ decision: 'APPROVE' });
     expect(EpisodeDecisionInput.parse({ decision: 'APPROVE', strike: ['K2', 'K7'], strikeRetire: true }).strike).toEqual(['K2', 'K7']);
     expect(EpisodeDecisionInput.parse({ decision: 'DENY', reason: 'Two of these were on the channel last month.' }).decision).toBe('DENY');
+    // Candidates put first at approval: in order, each once, none of them struck, never at a denial.
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE', strike: ['K2'], first: ['K7', 'K3'] }).first).toEqual(['K7', 'K3']);
+    expect(EpisodeDecisionInput.parse({ decision: 'APPROVE', first: [] }).first).toEqual([]);
+    for (const bad of [
+      { decision: 'APPROVE', first: ['K3', 'K3'] },
+      { decision: 'APPROVE', strike: ['K3'], first: ['K7', 'K3'] },
+      { decision: 'DENY', reason: 'Two of these were on the channel last month.', first: ['K7'] },
+      { decision: 'APPROVE', first: ['seven'] },
+      { decision: 'APPROVE', first: Array.from({ length: 13 }, (_, i) => `K${i + 1}`) },
+    ]) expect(EpisodeDecisionInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 
   it('denies only with a reason of at least 10 characters: the lesson the next pitch reads', () => {

@@ -99,6 +99,8 @@ export interface ThemeDecision {
   struck: string[];
   /** The struck stories were retired. */
   retired: boolean;
+  /** The candidates the owner put first, in order (empty: the pitch's own order stands). */
+  first: string[];
   reason: string | null;
   decidedBy: string;
   decidedAt: string;
@@ -312,9 +314,12 @@ export class EpisodeService {
    * Gate 1 (§3.1): the owner approves the pitched theme, striking candidates or not, or denies it with a reason.
    * Approval: PITCHED → COMMISSIONING; each struck candidate is REJECTED, with its ledger row (strike:<episode>:<key>,
    * PITCH / REJECTED, decided by the owner; retired when strikeRetire, else resolvable) written in the same
-   * transaction; a weak pitch's hold is cleared. Denial: DENIED, the reason kept as the next pitch's lesson, the frame
-   * project archived. Only a PITCHED episode is decided: a second decision is a 409. Locks the frame project's row,
-   * then the episode's.
+   * transaction; a weak pitch's hold is cleared. The owner may put candidates first (`first`, in order): each must be
+   * PITCHED (a key that is not is a 409 naming it), at most as many as the episode tells stories; they take the
+   * lowest ranks of the pitched candidates in the order given, and the others keep their order after them. The same
+   * rank values are used again, so the highest rank does not move and a later repitch ranks after it as before.
+   * Denial: DENIED, the reason kept as the next pitch's lesson, the frame project archived. Only a PITCHED episode is
+   * decided: a second decision is a 409. Locks the frame project's row, then the episode's.
    */
   async decide(episodeId: string, raw: EpisodeDecisionInput, actor: string): Promise<ThemeDecision> {
     const input = EpisodeDecisionInput.parse(raw);
@@ -360,6 +365,23 @@ export class EpisodeService {
           skipDuplicates: true,
         });
       }
+      // The candidates the owner puts first: the lowest ranks among the pitched ones, in the order given.
+      const first = input.decision === 'APPROVE' ? (input.first ?? []) : [];
+      if (first.length) {
+        if (first.length > episode.storiesTarget) throw new ConflictError(`Episode ${episodeId} tells ${episode.storiesTarget} stories: at most ${episode.storiesTarget} candidates are put first, not ${first.length}`);
+        const all = await tx.episodeCandidate.findMany({ where: { episodeId }, select: { id: true, candidateKey: true, status: true, rank: true } });
+        for (const key of first) {
+          const c = all.find((x) => x.candidateKey === key);
+          if (!c) throw new NotFoundError('Candidate', `${key} of episode ${episodeId}`);
+          if (c.status !== 'PITCHED') throw new ConflictError(`Candidate ${key} is ${c.status.toLowerCase()}: only a pitched candidate is put first`);
+        }
+        const keyNumber = (key: string) => Number(key.slice(1));
+        const inOrder = all.filter((c) => c.status === 'PITCHED').sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
+        const next = [...first.map((key) => inOrder.find((c) => c.candidateKey === key)!), ...inOrder.filter((c) => !first.includes(c.candidateKey))];
+        // The pitched candidates' own rank values, handed out again in the new order: no rank is added, none is lost.
+        const ranks = inOrder.map((c) => c.rank);
+        for (const [i, c] of next.entries()) if (c.rank !== ranks[i]) await tx.episodeCandidate.update({ where: { id: c.id }, data: { rank: ranks[i]! } });
+      }
       const status: EpisodeStatus = input.decision === 'APPROVE' ? 'COMMISSIONING' : 'DENIED';
       const pitchHold = episode.holdReason?.startsWith(PITCH_HOLD_PREFIX) === true;
       await tx.episode.update({
@@ -369,12 +391,12 @@ export class EpisodeService {
       if (input.decision === 'DENY') await tx.project.update({ where: { id: episode.frameProjectId }, data: { archivedAt: now } });
       const message =
         input.decision === 'APPROVE'
-          ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${reason ? `: ${reason}` : ''}`
+          ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${first.length ? `, putting ${first.join(', ')} first` : ''}${reason ? `: ${reason}` : ''}`
           : `Gate 1: ${actor} denied the theme "${episode.theme}": ${reason}. The frame project is archived`;
-      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire }) } });
-      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, reason, decidedBy: actor, decidedAt: now.toISOString() } satisfies ThemeDecision;
+      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire, ...(first.length ? { first } : {}) }) } });
+      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString() } satisfies ThemeDecision;
     });
-    this.logger.info({ episodeId, decision: result.decision, struck: result.struck }, 'Gate 1 decided');
+    this.logger.info({ episodeId, decision: result.decision, struck: result.struck, ...(result.first.length ? { first: result.first } : {}) }, 'Gate 1 decided');
     this.nudge(episodeId);
     return result;
   }

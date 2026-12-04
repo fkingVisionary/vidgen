@@ -4,6 +4,7 @@ import { DECISION_KEYS, EpisodeSettings, historyEconomicsGuide, type ChannelProf
 import type { Prisma } from '@docengine/database';
 import { ProjectService, type Logger } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
+import { ZodError } from 'zod';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { DEFAULT_VIDEO_CAP_USD } from '../budget.ts';
 import { EPISODE_EVENTS, EpisodeService, PITCH_HOLD_PREFIX, SET_EPISODE_BUDGET, frameSlug, uuidv7, type ThemeDecision } from './service.ts';
@@ -149,7 +150,15 @@ describe('EpisodeService.pitch', () => {
     await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
     const before = { episodes: await db.episode.count(), projects: await db.project.count() };
     for (const bad of ['Too short', '   ', 'x'.repeat(2001), 42 as unknown as string]) await expect(s.pitch('say-what', 'owner', { brief: bad })).rejects.toThrow();
+    // A brief the store cannot hold (a NUL) or nobody can see is refused by the contract, as a validation error the
+    // routes answer with 400: never an error from the database.
+    for (const bad of [`Pitch the rat${String.fromCharCode(0)} bounty of 1902 first`, String.fromCharCode(0x200b).repeat(10)]) await expect(s.pitch('say-what', 'owner', { brief: bad })).rejects.toBeInstanceOf(ZodError);
     expect({ episodes: await db.episode.count(), projects: await db.project.count() }).toEqual(before);
+    // Lines ended any other way are stored as lines.
+    const lined = await s.pitch('say-what', 'owner', { brief: `Pitch the rat bounty of 1902.${String.fromCharCode(0x2028)}Then the price edict.\rAnd the coin clippers.` });
+    expect(lined.brief).toBe('Pitch the rat bounty of 1902.\nThen the price edict.\nAnd the coin clippers.');
+    expect(((await db.episode.findUniqueOrThrow({ where: { id: lined.id } })).settings as { brief?: unknown }).brief).toBe(lined.brief);
+    await db.episode.update({ where: { id: lined.id }, data: { status: 'CANCELLED' } });
 
     // No brief: the settings and the event are as they were before a pitch could carry one. The scheduler's pitch has none.
     const plain = await s.ensurePitched((await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } })).id);
@@ -318,6 +327,62 @@ describe("Gate 1: EpisodeService.decide", () => {
     await expect(s.decide(ep.id, { decision: 'APPROVE' }, 'owner')).rejects.toMatchObject({ httpStatus: 409 });
     expect(await db.commissioningDecision.count()).toBe(2);
     await expect(s.decide('0190a0a0-0000-7000-8000-000000000000', { decision: 'APPROVE' }, 'owner')).rejects.toMatchObject({ httpStatus: 404 });
+  });
+
+  it('puts the candidates the owner names first: the lowest ranks in the order given, the others in their order after them, no rank added or lost', async () => {
+    await sayWhat();
+    const decided: string[] = [];
+    const s = service({ decided });
+    const ep = await s.pitch('say-what', 'owner');
+    await pitched(ep.id, { dropped: ['K8'] });
+    const ranks = async () => Object.fromEntries((await db.episodeCandidate.findMany({ where: { episodeId: ep.id } })).map((c) => [c.candidateKey, c.rank]));
+    const asPitched = { K1: 1, K2: 2, K3: 3, K4: 4, K5: 5, K6: 6, K7: 7, K8: 8 };
+
+    // Refused, each in plain words naming the key, and nothing changes: a key that is not the episode's, a candidate
+    // that is not pitched (dropped by the pitch, or rejected), more than the episode tells stories.
+    await db.episodeCandidate.update({ where: { episodeId_candidateKey: { episodeId: ep.id, candidateKey: 'K7' } }, data: { status: 'REJECTED' } });
+    await expect(s.decide(ep.id, { decision: 'APPROVE', first: ['K5', 'K12'] }, 'owner')).rejects.toMatchObject({ httpStatus: 404, message: expect.stringContaining('K12') });
+    await expect(s.decide(ep.id, { decision: 'APPROVE', first: ['K5', 'K8'] }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: 'Candidate K8 is dropped: only a pitched candidate is put first' });
+    await expect(s.decide(ep.id, { decision: 'APPROVE', first: ['K7'] }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: 'Candidate K7 is rejected: only a pitched candidate is put first' });
+    const tooMany = ['K1', 'K2', 'K3', 'K4', 'K5', 'K6'].slice(0, ep.storiesTarget + 1);
+    expect(tooMany).toHaveLength(ep.storiesTarget + 1);
+    await expect(s.decide(ep.id, { decision: 'APPROVE', first: tooMany }, 'owner')).rejects.toMatchObject({ httpStatus: 409, message: `Episode ${ep.id} tells ${ep.storiesTarget} stories: at most ${ep.storiesTarget} candidates are put first, not ${ep.storiesTarget + 1}` });
+    // A candidate struck in the same decision cannot be put first, nor one named twice, nor any at a denial: the contract's.
+    for (const bad of [
+      { decision: 'APPROVE', strike: ['K5'], first: ['K4', 'K5'] },
+      { decision: 'APPROVE', first: ['K4', 'K4'] },
+      { decision: 'DENY', reason: 'Too close to last month (test).', first: ['K4'] },
+      { decision: 'APPROVE', first: ['four'] },
+    ] as EpisodeDecisionInput[]) await expect(s.decide(ep.id, bad, 'owner'), JSON.stringify(bad)).rejects.toBeInstanceOf(ZodError);
+    // A strike that would pass is not kept when the candidates put first are refused: one transaction.
+    await expect(s.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], first: ['K8'] }, 'owner')).rejects.toMatchObject({ httpStatus: 409 });
+    expect(await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).toMatchObject({ status: 'PITCHED' });
+    expect(await db.commissioningDecision.count()).toBe(0);
+    expect(await db.episodeCandidate.count({ where: { episodeId: ep.id, status: 'REJECTED' } })).toBe(1);
+    expect(await ranks()).toEqual(asPitched);
+    expect(decided).toEqual([]);
+
+    // K6 then K3 first, K2 struck. The pitched candidates are K1, K3, K4, K5, K6 with ranks 1, 3, 4, 5, 6: those five
+    // ranks are handed out again, to K6, K3, then K1, K4, K5 in their order. K2 (struck), K7 and K8 keep theirs.
+    const d = await s.decide(ep.id, { decision: 'APPROVE', strike: ['K2'], first: ['K6', 'K3'], reason: 'Open with the two the brief asked for (test).' }, 'owner');
+    expect(d).toMatchObject({ decision: 'APPROVE', status: 'COMMISSIONING', struck: ['K2'], first: ['K6', 'K3'] });
+    expect(await ranks()).toEqual({ K6: 1, K2: 2, K3: 3, K1: 4, K4: 5, K5: 6, K7: 7, K8: 8 });
+    const inOrder = await db.episodeCandidate.findMany({ where: { episodeId: ep.id, status: 'PITCHED' }, orderBy: { rank: 'asc' } });
+    expect(inOrder.map((c) => c.candidateKey)).toEqual(['K6', 'K3', 'K1', 'K4', 'K5']);
+    // The same rank values as before, each once: the highest did not move.
+    expect(Object.values(await ranks()).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } });
+    expect(event.message).toBe('Gate 1: owner approved the theme "Experiments that went horribly wrong", striking K2, putting K6, K3 first: Open with the two the brief asked for (test).');
+    expect(event.data).toMatchObject({ decision: 'APPROVE', strike: ['K2'], first: ['K6', 'K3'] });
+    expect(decided).toEqual([ep.id]);
+
+    // Without any put first, nothing is ranked again and the event has no such key.
+    await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
+    const plain = await s.pitch('say-what', 'owner');
+    await pitched(plain.id);
+    for (const none of [{ decision: 'APPROVE' as const, first: [] }]) expect(await s.decide(plain.id, none, 'owner')).toMatchObject({ first: [] });
+    expect(Object.fromEntries((await db.episodeCandidate.findMany({ where: { episodeId: plain.id } })).map((c) => [c.candidateKey, c.rank]))).toEqual(asPitched);
+    expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: plain.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED } })).data).not.toHaveProperty('first');
   });
 
   it('retires the struck stories when asked; an escalation hold that is not the pitch’s stays', async () => {
