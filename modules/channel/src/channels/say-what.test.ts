@@ -39,6 +39,13 @@ const BIBLE = doc('docs/channels/SAY_WHAT.md');
 const DECISIONS = doc('docs/DECISIONS.md');
 const profile = NewChannelProfile.parse(SAY_WHAT_PROFILE);
 
+/** A decision's entry in docs/DECISIONS.md, from its heading to the next one. */
+const decision = (id: string): string => {
+  const start = DECISIONS.indexOf(`\n## ${id}: `);
+  expect(start, id).toBeGreaterThanOrEqual(0);
+  const next = DECISIONS.indexOf('\n## ', start + 1);
+  return DECISIONS.slice(start, next < 0 ? undefined : next);
+};
 /** A bible section's text, from its heading to the next one of the same level. */
 const section = (heading: string): string => {
   const start = BIBLE.indexOf(heading);
@@ -182,6 +189,12 @@ describe('the brand set the registry holds', () => {
     expect(SAY_WHAT_BRAND_FILES.filter((f) => f.approvedBy === SAY_WHAT_MOUTHS_APPROVAL).map((f) => f.role)).toEqual(PRESENTER_MOUTH_KEYS.map((k) => brandRole.mascotMouth(k)));
     for (const f of SAY_WHAT_BRAND_FILES.filter((x) => x.approvedBy !== SAY_WHAT_MOUTHS_APPROVAL)) expect(f.approvedBy, f.role).toEqual({ decision: SAY_WHAT_BRAND_SET.decision, date: SAY_WHAT_BRAND_SET.approved });
     for (const f of SAY_WHAT_BRAND_FILES.filter((x) => x.kind === 'VECTOR')) expect(f.licence, f.role).toContain(`drawn for the owner (${f.approvedBy!.decision})`);
+    // Each approval is on record in docs/DECISIONS.md, with the date the registry gives it.
+    expect(decision(SAY_WHAT_BRAND_SET.decision)).toContain(`- **Date:** ${SAY_WHAT_BRAND_SET.approved}`);
+    const mouths = decision(SAY_WHAT_MOUTHS_APPROVAL.decision);
+    expect(mouths).toContain('## SW-014: The talking mouths are approved');
+    expect(mouths).toContain(`- **Date:** ${SAY_WHAT_MOUTHS_APPROVAL.date}`);
+    expect(mouths).toContain(`The owner approved the ${PRESENTER_MOUTH_KEYS.length} talking-mouth files`);
     expect(SAY_WHAT_BRAND_FILES.filter((f) => f.kind === 'FONT').map((f) => f.role)).toEqual(['font.bebas-neue-400', 'font.montserrat-100-900', 'font.montserrat-italic-100-900']);
     expect(SAY_WHAT_BRAND_FILES).toHaveLength(1 + 6 + 3 + 5 + 18 + 6 + 3 + 3);
   });

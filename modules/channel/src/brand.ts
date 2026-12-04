@@ -8,8 +8,10 @@ export { brandAssetKey, brandRole } from './brand-roles.ts';
  * The brand asset registry (Stage 3): a channel's own files (the mascot's
  * vector set, the logos, the fonts) as library media assets of the channel,
  * each with its provenance in `metadata`: the registry marker, its role, the
- * brand set and version it belongs to, its licence and source, and whether it
- * still awaits the owner's approval. Nothing in the registry is generated.
+ * brand set and version it belongs to, its licence and source, and its
+ * approval: the decision that approved it (SW-013 for the set, SW-014 for the
+ * talking mouths), or that it awaits the owner's. Nothing in the registry is
+ * generated.
  *
  * A role names what a file is, so a reader needs no lookup table of its own:
  * `mascot.master`, `mascot.head.<expression>`, `mascot.pose.<pose>`,
