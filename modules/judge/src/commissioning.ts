@@ -192,10 +192,16 @@ function bandMean(rubric: Pick<Rubric, 'criteria'>, scores: readonly JudgeScore[
   return weight === 0 ? null : Math.round((sum / weight) * 1e9) / 1e9;
 }
 
-/** A mean as a reason shows it: two decimals, unless that would read as the bar it missed (7.4999, not 7.50). */
-function shown(mean: number, bar: number | null): string {
-  return bar !== null && mean < bar && Number(mean.toFixed(2)) >= bar ? (Math.floor(mean * 10_000) / 10_000).toFixed(4) : mean.toFixed(2);
+/**
+ * A commission's mean as code shows it (its reasons, the activity line): two decimals, unless that would read as a bar
+ * it is under (7.4999, not 7.50; a rejected 7.45 is never "7.5"). The bands compare the mean itself.
+ */
+export function shownMean(mean: number, bars: readonly (number | null)[]): string {
+  const misread = bars.some((bar) => bar !== null && mean < bar && Number(mean.toFixed(2)) >= bar);
+  return misread ? (Math.floor(mean * 10_000) / 10_000).toFixed(4) : mean.toFixed(2);
 }
+
+const shown = (mean: number, bar: number | null) => shownMean(mean, [bar]);
 
 function evidenceText(e: FailureEvidence, sources: readonly string[]): string {
   return [e.text, e.claimKeys.length ? `claims ${e.claimKeys.join(', ')}` : null, sources.length ? `sources ${sources.join(', ')}` : null].filter(Boolean).join(' · ').slice(0, 2000);

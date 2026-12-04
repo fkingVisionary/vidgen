@@ -21,6 +21,7 @@ export {
   floorOf,
   rightsHardFailures,
   rightsRisks,
+  shownMean,
   type CommissionContext,
   type CommissionDecision,
   type CommissionFacts,

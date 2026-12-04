@@ -300,6 +300,17 @@ describe('the COMMISSION gate', () => {
     expect(await commissionRecordFor(db, strong.judgement.id)).toMatchObject({ outcome: 'ACCEPTED', rerun: true });
   });
 
+  it('shows the mean code decided on in the activity line: a rejected 7.45 is never "7.5"', async () => {
+    const s = await setup();
+    const ai = new FakeStudioAI();
+    ai.commissions.push({ scores: { curiosity: 10, 'narrative-depth': 10, evidence: 8, 'visual-potential': 5, originality: 4, runtime: 5 }, resolvable: false });
+    const r = (await new Judge(deps(ai)).judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.judgement).toMatchObject({ verdict: 'REJECT', score: 7.45 });
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: s.story.id, type: EVENT.JUDGEMENT_RECORDED } });
+    expect(event.message).toMatch(/^Judge on the commission of "The Great Emu War" \(research dossier v1\): REJECT \(score 7\.45\/10\): /);
+    expect(event.message).toContain('[Rejected: it scored 7.45, under the review bar of 7.5]');
+  });
+
   it('rejects a story whose rights cannot be resolved, whatever it scores', async () => {
     const s = await setup();
     const ai = new FakeStudioAI();

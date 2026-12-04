@@ -22,6 +22,7 @@ import {
   floorOf,
   rightsHardFailures,
   rightsRisks,
+  shownMean,
   type CommissionFacts,
 } from './commissioning.ts';
 import { finalizeJudgement, weightedScore } from './verdict.ts';
@@ -163,6 +164,39 @@ describe('decideCommission: the mean', () => {
     expect(d.mean).toBe(7.496);
     expect(d).toMatchObject({ band: 'REJECT', outcome: 'REJECTED' });
     expect(d.reason).toBe('Rejected: it scored 7.4960, under the review bar of 7.5');
+  });
+});
+
+describe('shownMean: the mean as code shows it', () => {
+  it('shows two decimals, and never a mean under a bar as that bar', () => {
+    const bars = [SAY_WHAT.strongAt, SAY_WHAT.reviewAt];
+    expect(shownMean(7.45, bars)).toBe('7.45');
+    expect(shownMean(7.5, bars)).toBe('7.50');
+    expect(shownMean(8.5, bars)).toBe('8.50');
+    expect(shownMean(7.496, bars)).toBe('7.4960');
+    expect(shownMean(8.49999, bars)).toBe('8.4999');
+    expect(shownMean(9.4, [null, null])).toBe('9.40');
+  });
+
+  it("reads on the right side of both bars for every one of Say What?'s integer scorings", () => {
+    const w = SAY_WHAT.criteria.map((c) => c.weight);
+    const bars = [SAY_WHAT.strongAt!, SAY_WHAT.reviewAt!];
+    let misread = 0;
+    const xs = [0, 0, 0, 0, 0, 0];
+    // All 11^6 scorings, the mean as decideCommission bands it (unrounded, float noise removed).
+    for (let n = 0; n < 11 ** 6; n++) {
+      for (let i = 0, r = n; i < 6; i++, r = Math.floor(r / 11)) xs[i] = r % 11;
+      let sum = 0;
+      let weight = 0;
+      for (let i = 0; i < 6; i++) {
+        sum += xs[i]! * w[i]!;
+        weight += w[i]!;
+      }
+      const mean = Math.round((sum / weight) * 1e9) / 1e9;
+      const shown = Number(shownMean(mean, bars));
+      if (bars.some((bar) => shown >= bar !== mean >= bar)) misread++;
+    }
+    expect(misread).toBe(0);
   });
 });
 

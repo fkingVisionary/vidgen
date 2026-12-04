@@ -6,7 +6,7 @@ import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '
 import type { ProviderSet } from '@docengine/providers';
 import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
-import { commissionRecord, commissionRecordOf, type CommissionRecord } from './commissioning.ts';
+import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
 import { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 import { baseRubricFor, rubricFor, type RubricOptions, type StagePresence } from './rubrics.ts';
 import { finalizeJudgement, precheck, type FinalVerdict } from './verdict.ts';
@@ -224,29 +224,35 @@ export class Judge {
     }
     const final = finalizeJudgement(rubric, answer.object, facts);
     const record = final.commission && facts ? commissionRecord(final.commission, answer.object, facts) : null;
-    return { artifact, judgement: await this.recordAnswer(o.base, final, answer.meta.model ?? null, callId, artifact, record ? { commission: record } : {}) };
+    // The activity line shows the mean code decided on (two decimals; never a rejected 7.45 as "7.5").
+    const mean = final.commission?.mean ?? null;
+    const shown = mean !== null && facts?.profile ? shownMean(mean, [facts.profile.strongAt, facts.profile.reviewAt]) : undefined;
+    return { artifact, judgement: await this.recordAnswer(o.base, final, answer.meta.model ?? null, callId, artifact, record ? { commission: record } : {}, shown) };
   }
 
   /** A judgement from the model's answer, with what its call cost (the ledger's). */
-  private async recordAnswer(base: JudgementBase, final: FinalVerdict, model: string | null, callId: string | null, artifact: GateArtifact, extra: Record<string, unknown> = {}): Promise<Judgement> {
+  private async recordAnswer(base: JudgementBase, final: FinalVerdict, model: string | null, callId: string | null, artifact: GateArtifact, extra: Record<string, unknown> = {}, shownScore?: string): Promise<Judgement> {
     const ledger = callId ? await this.deps.db.providerCall.findUnique({ where: { id: callId }, select: { actualCostUsd: true, estimatedCostUsd: true } }) : null;
     const cost = ledger ? (ledger.actualCostUsd ?? ledger.estimatedCostUsd) : null;
     return this.record(
       { ...base, verdict: final.verdict, summary: final.summary, score: final.score, scores: final.scores, fixes: final.fixes, risks: final.risks, precheck: false, model, costUsd: cost === null ? null : Number(cost), providerCallId: callId },
       artifact,
       extra,
+      shownScore,
     );
   }
 
+  /** A judgement and its JUDGEMENT_RECORDED event, in one transaction (`shownScore`: the score as the activity line shows it, else one decimal). */
   private async record(
     row: Omit<Prisma.JudgementUncheckedCreateInput, 'scores' | 'fixes' | 'risks' | 'costUsd'> & { scores: unknown[]; fixes: unknown[]; risks: unknown[]; costUsd: number | null },
     artifact: GateArtifact,
     extra: Record<string, unknown> = {},
+    shownScore?: string,
   ): Promise<Judgement> {
     const { db } = this.deps;
     return db.$transaction(async (tx) => {
       const j = await tx.judgement.create({ data: { ...row, scores: json(row.scores), fixes: json(row.fixes), risks: json(row.risks), costUsd: row.costUsd } });
-      const how = j.precheck ? ' (pre-checks, no model call)' : j.score !== null ? ` (score ${j.score.toFixed(1)}/10)` : '';
+      const how = j.precheck ? ' (pre-checks, no model call)' : shownScore !== undefined ? ` (score ${shownScore}/10)` : j.score !== null ? ` (score ${j.score.toFixed(1)}/10)` : '';
       await tx.projectEvent.create({
         data: {
           projectId: j.projectId,
