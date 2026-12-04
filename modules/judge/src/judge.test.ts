@@ -470,26 +470,31 @@ describe('pre-checks of the new gates', () => {
   });
 
   it('SCRIPT of a frame: unchecked parts are one fix that asks for a fact check of the version, naming no section to rewrite', () => {
-    const report = [{ id: 'episode.fact-check', label: 'Fact check', detail: notChecked }];
-    const only = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: report, rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO')] })!;
+    const coverage = { id: 'episode.fact-checked', label: 'Every part covered by a fact check that answered', detail: notChecked };
+    const only = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [coverage], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO')] })!;
     expect(only.verdict).toBe('SEND_BACK');
     expect(only.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its parts COLD_OPEN and INTRO; a fact check settles this, not a rewrite`, target: null }]);
     expect(sectionsOf(only.fixes)).toEqual([]);
     expect(only.fixes[0]!.instruction).not.toMatch(/[Ss]ection|^Rewrite/);
-    // Its own check, when the episode script writer reports it apart: found again, so not listed twice either.
-    const own = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [{ id: 'episode.fact-checked', label: 'Fact-check coverage', detail: notChecked }], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN')] })!;
-    expect(own.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its part COLD_OPEN; a fact check settles this, not a rewrite`, target: null }]);
-    // The fact check's open critical issues stay a fix (without the unchecked parts, said once in the fact-check fix).
+    const one = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [coverage], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN')] })!;
+    expect(one.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its part COLD_OPEN; a fact check settles this, not a rewrite`, target: null }]);
+    // The fact check's open critical issues are their own check, and stay a fix beside the fact-check fix.
     const issues = '1.2: The record says it began after a repair (REWRITE)';
-    const both = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [{ id: 'episode.fact-check', label: 'Fact check', detail: `${issues}; ${notChecked}` }], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO'), spoiler] })!;
+    const both = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [{ id: 'episode.fact-check', label: 'Fact check', detail: issues }, coverage], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO'), spoiler] })!;
     expect(both.fixes).toEqual([
       { instruction: spoiler.detail.replace('Section 3 (T1), ', 'Section 3 (T1): '), target: '3' },
       { instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its parts COLD_OPEN and INTRO; a fact check settles this, not a rewrite`, target: null },
       { instruction: `Fact check: ${issues}`, target: null },
     ]);
-    // A fact checker that did not answer with no part left unchecked is the report's to say.
-    const unavailable = { id: 'episode.fact-check', label: 'Fact check', detail: 'Not fact-checked (Fact check unavailable: timeout): approval waits until a fact check of this version answers (run a fact check, or make a new version)' };
-    expect(precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [unavailable], rejectedSections: [], frameFindings: [] })!.fixes).toEqual([{ instruction: `Fact check: ${unavailable.detail}`, target: null }]);
+    // A coverage check that fails with no part named (the fact checker did not answer) is the same fix, in the report's
+    // words: still a fact check's to settle, and never listed as a quality finding to rewrite for.
+    const unavailable = { ...coverage, detail: 'Not fact-checked (Fact check unavailable: timeout): approval waits until a fact check of this version answers (run a fact check, or make a new version)' };
+    const silent = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [unavailable], rejectedSections: [], frameFindings: [] })!;
+    expect(silent.verdict).toBe('SEND_BACK');
+    expect(silent.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: ${unavailable.detail}`, target: null }]);
+    expect(sectionsOf(silent.fixes)).toEqual([]);
+    // A coverage check that passes adds nothing.
+    expect(precheck({ gate: 'SCRIPT', qualityPassed: true, failedChecks: [], rejectedSections: [], frameFindings: [] })).toBeNull();
   });
 });
 

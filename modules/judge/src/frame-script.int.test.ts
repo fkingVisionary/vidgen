@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type EpisodeFrameFixture } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { loadGateArtifact } from './artifacts.ts';
-import { sectionsOf } from './autopilot.ts';
+import { scriptRevisionPath, sectionsOf } from './autopilot.ts';
 import { Judge } from './judge.ts';
 import { FakeStudioAI } from './testing.ts';
 import { FRAME_FACT_CHECK_FIX } from './verdict.ts';
@@ -112,13 +112,15 @@ describe("an episode frame's SCRIPT gate (real database)", () => {
     delete fixtures[FRAME_TASKS.factCheck];
     const v1 = await writeFrame(frame, fixtures);
     expect(v1.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
-    expect(QualityReport.parse(v1.row.qualityReport).checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.fact-check']);
+    expect(QualityReport.parse(v1.row.qualityReport).checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.fact-checked']);
 
     const ai = new FakeStudioAI();
     const r = (await new Judge(deps(ai)).judge(frame.frameProjectId, 'SCRIPT', options))!;
     expect(r.judgement).toMatchObject({ verdict: 'SEND_BACK', precheck: true });
     expect(r.judgement.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its parts COLD_OPEN, INTRO, T1, T2 and CONCLUSION; a fact check settles this, not a rewrite`, target: null }]);
     expect(sectionsOf(r.judgement.fixes as { instruction: string; target: string | null }[])).toEqual([]);
+    // The Autopilot reads the same facts as a fact check alone, never a paid rewrite.
+    expect(scriptRevisionPath(r.artifact.facts)).toBe('FACT_CHECK');
     expect(ai.judgePrompts.SCRIPT).toBeUndefined();
   });
 
