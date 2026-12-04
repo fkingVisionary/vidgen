@@ -458,6 +458,35 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 - **Numbering:** SW-016 is kept for the anchor candidates of the live look
   test, which the owner decides after that run.
 
+## SW-018: A strike is the owner's to lift; only a new, dated source lifts a rejection
+
+- **Date:** 2026-12-04
+- **Decided by:** the technical lead, after the second independent review
+  of the pitch and Gate 1 package (A4). The owner can change it.
+- **What the review found:** the guard that stops a story coming back
+  checked that a cited source exists, not that it is new. The pitch's own
+  search returns a story's best-known pages, so citing any of them brought
+  a rejected story back. A story the owner struck at Gate 1 could return in
+  the very next pitch.
+- **Decision:**
+  - A story the owner struck at Gate 1 is never pitched again by the
+    machine, whatever evidence a pitch names. Only the owner lifts a strike
+    (a dashboard control, built with the owner controls).
+  - Any other rejection that more research could resolve is lifted only by
+    a source that a search finds, that is dated after the decision, and that
+    the decision did not already have. The sources it already had are the
+    decision's own and every source of the rejected story's research.
+  - A date alone, with no source, never brings a story back.
+  - Two themes count as the same theme reworded only when they also share
+    their subject. "Rescues that went horribly wrong" is a different theme
+    from "Experiments that went horribly wrong".
+- **Also in the same package (A4b):** the owner's brief on a pitch
+  (SW-017). The brief names stories to consider first. It never changes the
+  rules: the guard, the search, the scoring and Gate 1 run as without it.
+- **Why:** the owner's strike is an owner decision, and the system must not
+  undo it. A rejection costs research money to revisit, so the evidence
+  that reopens it must be real and new.
+
 ---
 
 ## Found in code, not yet written up
