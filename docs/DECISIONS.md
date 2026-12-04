@@ -434,6 +434,32 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
 
 ---
 
+## SW-017: The pilot's three stories: "fixes that backfired"
+
+- **Date:** 2026-12-04
+- **Decision:** The owner chose the pilot's three stories from the five
+  ideas the old channel held (SW-015), under one theme, "fixes that
+  backfired":
+  - the Hanoi rat bounty (1902);
+  - Diocletian's Edict on Maximum Prices (301 AD);
+  - the Kipper- und Wipperzeit coin crisis (1620s).
+- **How it is used:**
+  - The pilot is pitched by hand with `stories: 3` and an owner's brief
+    that names the theme and the three stories. The brief is a new field
+    of the pitch request, added in a small package after A4 merges. Until
+    then the pitch has no way to name stories.
+  - Everything after the pitch works as designed: the resurfacing guard,
+    Gate 1 (the owner approves the theme and the candidates), research,
+    and the COMMISSION judge on each story's evidence. If one of the three
+    fails its commission, the usual replacement rules apply (§3.7) with a
+    candidate on the same theme, and the episode page shows it.
+  - The other two ideas, the Hunt brothers' silver corner and the Poyais
+    bonds, stay candidates for later episodes.
+- **Numbering:** SW-016 is kept for the anchor candidates of the live look
+  test, which the owner decides after that run.
+
+---
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
