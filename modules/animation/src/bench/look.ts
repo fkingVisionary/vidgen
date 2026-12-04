@@ -235,7 +235,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
         // An unpriced image model is not caught: nothing could be painted with it (the run fails, saying why).
         if (!(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
         castOut.push({ kind: need.kind, key: need.key, status: err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : 'REJECTED' });
-        notes.push(`${need.kind} ${need.key}: ${err.message}`);
+        notes.push(err instanceof CastBudgetError ? `${need.kind} ${need.key}: OVER_BUDGET, not painted (the run's cap of $${max} would be passed)` : `${need.kind} ${need.key}: ${err.message}`);
       }
     }
   });
@@ -475,8 +475,9 @@ async function anchorCandidates(a: {
     } catch (err) {
       if (!(err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
       next[role] = null;
-      out[role] = { source: 'none', status: err instanceof CastBudgetError ? 'OVER_BUDGET' : 'FAILED', assetId: null, file: null, costUsd: null, reasons: [err.message] };
-      a.notes.push(`anchor candidate ${role}: ${err.message}`);
+      const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : 'FAILED';
+      out[role] = { source: 'none', status, assetId: null, file: null, costUsd: null, reasons: [err.message] };
+      a.notes.push(err instanceof CastBudgetError ? `anchor candidate ${role}: OVER_BUDGET, not painted (the run's cap would be passed)` : `anchor candidate ${role}: ${err.message}`);
     }
   }
   if (painted) {
