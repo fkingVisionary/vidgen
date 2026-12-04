@@ -378,6 +378,10 @@ export class Publisher {
     const doubt = await this.inDoubt(db, cut.id);
     if (doubt.length && input.checkedNoCopy !== true) throw new ConflictError(this.inDoubtMessage(cut.version, doubt));
     if (!cut.assetId) throw new ConflictError(`Cut v${cut.version} has no master`);
+    // The approval pins the master by its size and checksum: a master without them could be swapped unseen.
+    if (cut.asset?.sizeBytes == null || !cut.asset.checksumSha256) {
+      throw new ConflictError(`Cut v${cut.version}'s master has no ${cut.asset?.sizeBytes == null ? (cut.asset?.checksumSha256 ? 'size' : 'size and no checksum') : 'checksum'} on record, so the file that is approved could not be told from another: assemble the cut again`);
+    }
     const judged = cut.finalJudgementId ?? (await db.judgement.findFirst({ where: { projectId: frame.id, gate: 'EPISODE_FINAL', artifactId: cut.id }, select: { id: true } }))?.id;
     if (!judged) throw new ConflictError(`Cut v${cut.version} has no FINAL judgement yet`);
     const conn = await db.channelConnection.findUnique({ where: { channelId: episode.channelId } });
@@ -571,7 +575,8 @@ export class Publisher {
    * own). A publication that is SCHEDULED or WAITING is failed with the reason, and nothing of it is sent afterwards.
    * UPLOADING is the point of no return: while a publication of the cut is uploading the call is refused with a 409
    * (an upload cannot be recalled; once it has ended the owner can set the video private or remove it), and nothing is
-   * changed. A cut already published is refused the same way. Returns the publications it failed.
+   * changed. A cut already published, and one that waits with its video already on the platform, is refused the same
+   * way, with the video named. Returns the publications it failed.
    */
   async withdrawEpisodePublication(episodeCutId: string, reason: string, tx?: Prisma.TransactionClient): Promise<PublicationView[]> {
     if (!tx) return this.deps.db.$transaction((own) => this.withdrawEpisodePublication(episodeCutId, reason, own));
@@ -581,11 +586,14 @@ export class Publisher {
     await this.releaseInterrupted({ episodeCutId }, Date.now(), tx);
     const NOT_STARTED = ['SCHEDULED', 'WAITING'];
     const waiting = await tx.publication.findMany({ where: { episodeCutId, status: { in: NOT_STARTED } }, select: { id: true, externalVideoId: true } });
+    // A publication that waits with its video already on the platform is past the point of no return too: only its
+    // last steps are left (the thumbnail, the record).
+    const sent = waiting.find((w) => w.externalVideoId);
+    if (sent) throw new ConflictError(`Cut v${cut.version} is already on the platform (video ${sent.externalVideoId}): its upload went through, and only its last steps are waiting, so it cannot be withdrawn here. Set the video private or remove it in YouTube Studio`);
     // The write first, then the look: an upload that claims a row at this moment either finds it FAILED (and sends
     // nothing), or its claim is seen below.
     for (const w of waiting) {
-      const error = `Withdrawn before it was uploaded: ${reason}${w.externalVideoId ? `. The platform already holds this video as ${w.externalVideoId} (https://www.youtube.com/watch?v=${w.externalVideoId}): set it private or remove it in YouTube Studio` : ''}`;
-      await tx.publication.updateMany({ where: { id: w.id, status: { in: NOT_STARTED } }, data: { status: 'FAILED', notBefore: null, error: error.slice(0, 2000) } });
+      await tx.publication.updateMany({ where: { id: w.id, status: { in: NOT_STARTED }, externalVideoId: null }, data: { status: 'FAILED', notBefore: null, error: `Withdrawn before it was uploaded: ${reason}`.slice(0, 2000) } });
     }
     const standing = await tx.publication.findFirst({ where: { episodeCutId, status: { in: OPEN_PUBLICATION } }, orderBy: { createdAt: 'desc' } });
     if (standing?.status === 'PUBLISHED') throw new ConflictError(`Cut v${cut.version} is already published${standing.externalVideoId ? ` (video ${standing.externalVideoId})` : ''}: a published episode is not withdrawn here. Set the video private or remove it in YouTube Studio`);
@@ -738,7 +746,8 @@ export class Publisher {
     }
     // One upload per cut: no other publication of it is in flight or out, and none may have left a video on the
     // platform that the owner has not confirmed is gone.
-    const confirmed = approved.checkedNoCopy?.publications.map((x) => x.id) ?? [];
+    const word = approved.checkedNoCopy?.publications ?? [];
+    const confirmed = word.map((x) => x.id);
     const other = await db.publication.findFirst({
       where: { episodeCutId: cut.id, id: { notIn: [p.id, ...confirmed] }, OR: [{ status: { in: ['UPLOADING', 'PUBLISHED'] } }, { externalVideoId: { not: null } }, { status: 'FAILED', error: { contains: MAY_HOLD_A_COPY } }] },
       select: { status: true, externalVideoId: true },
@@ -754,8 +763,19 @@ export class Publisher {
               : `an earlier upload of cut v${cut.version} may have left a video on the platform, and this approval does not say that the owner looked`,
       );
     }
-    const live = await db.publication.findFirst({ where: { episodeCutId: cut.id, id: { in: confirmed }, status: { in: ['UPLOADING', 'PUBLISHED'] } }, select: { status: true } });
+    // The owner's word covers a publication as it was when they gave it: one that is in flight or out, or that has
+    // gained a video since (its upload ended after they looked), is not cleared by it.
+    const cleared = confirmed.length ? await db.publication.findMany({ where: { episodeCutId: cut.id, id: { in: confirmed } }, select: { id: true, status: true, externalVideoId: true } }) : [];
+    const live = cleared.find((c) => c.status === 'UPLOADING' || c.status === 'PUBLISHED');
     if (live) throw refuse(`another publication of cut v${cut.version} is ${live.status === 'UPLOADING' ? 'uploading' : 'published'}`);
+    const since = cleared.find((c) => c.externalVideoId !== (word.find((x) => x.id === c.id)?.videoId ?? null));
+    if (since) {
+      throw refuse(
+        since.externalVideoId
+          ? `an earlier upload of cut v${cut.version} left a video on the platform (${since.externalVideoId}) after the owner had confirmed that the channel held no copy`
+          : `an earlier publication of cut v${cut.version} is no longer as it was when the owner confirmed that the channel held no copy`,
+      );
+    }
     return { cut, approved };
   }
 

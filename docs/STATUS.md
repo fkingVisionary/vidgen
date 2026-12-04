@@ -153,7 +153,9 @@ within the approved budget (PRODUCTION_READINESS).
     UPLOADING is the point of no return: while a publication is uploading
     the call is refused with a 409 in plain words (the upload cannot be
     recalled; the owner can set the video private afterwards), and the
-    rejection is not recorded. A published cut is refused the same way.
+    rejection is not recorded. A published cut, and one that waits with
+    its video already on the platform, is refused the same way, with the
+    video named.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
     image generation from the pilot budget).
