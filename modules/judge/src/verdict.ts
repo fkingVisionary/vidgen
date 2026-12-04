@@ -1,4 +1,4 @@
-import { AnimationPresenterReport, MOUTH_LEVEL, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, type NarratorSpan } from '@docengine/core';
+import { AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, type NarratorSpan } from '@docengine/core';
 import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
@@ -84,46 +84,21 @@ export interface NarratorFacts {
   drawn: { height: number; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
   /**
    * Frames he is on screen with his mouth half or wide open while no narration word is heard within
-   * NARRATOR_MOUTH.slackMs (narratorMouthOffFrames). Null: not measured, because the spec carries no word timings (an
-   * episode's story has no burned-in captions) and the render's report has no such measure.
+   * NARRATOR_MOUTH.slackMs (core's narratorMouthOffFrames): the report's presenter.mouthOffFrames, which the animation
+   * job measures against the narration's word timings; else measured here against the spec's caption words. Null: not
+   * measured (the report has no count, and the spec no word timings: an episode's story has no burned-in captions).
    */
   mouthOffFrames: number | null;
   /** The video's frames per second. */
   fps: number;
 }
 
-/** The narrator's mouth against the narration, as the Judge measures it from the spec (the render's report does not). */
-export const NARRATOR_MOUTH = {
-  /** An open mouth this close to a heard word (ms, either side) is speech: the mouth forms before a word, settles after it and holds each shape a few frames. */
-  slackMs: 300,
-  /** An open mouth with no word heard for this long in all (ms) or longer is a fault; less is alignment noise or a breath. */
-  faultMs: 500,
-} as const;
-
-/**
- * The frames inside the windows (he is drawn) whose mouth level is half or open while no word of the narration is
- * heard within NARRATOR_MOUTH.slackMs. Levels count from the video's frame 0; windows and words are ms on the video's
- * timeline; a frame is in a window from the frame at its fromMs up to the one at its toMs (as the renderer rounds).
- */
-export function narratorMouthOffFrames(levels: ArrayLike<number>, windows: readonly NarratorSpan[], words: readonly { startMs: number; endMs: number }[], fps: number): number {
-  const frame = (ms: number) => Math.round((ms * fps) / 1000);
-  const heard = new Uint8Array(levels.length);
-  for (const w of words) {
-    heard.fill(1, Math.max(0, Math.ceil(((w.startMs - NARRATOR_MOUTH.slackMs) * fps) / 1000)), Math.min(levels.length, Math.floor(((w.endMs + NARRATOR_MOUTH.slackMs) * fps) / 1000) + 1));
-  }
-  let off = 0;
-  for (const w of windows) {
-    for (let f = Math.max(0, frame(w.fromMs)); f < Math.min(levels.length, frame(w.toMs)); f++) {
-      if ((levels[f] === MOUTH_LEVEL.half || levels[f] === MOUTH_LEVEL.open) && !heard[f]) off++;
-    }
-  }
-  return off;
-}
-
 /**
  * The narrator facts of a render's report and stored spec (pure). The flag is the spec's `narrator`: what the renderer
  * drew (null: the render carries none, whatever its report says, and is judged as before). His measurements are the
- * report's `presenter`; the mouth is measured here against the spec's caption words when it has them.
+ * report's `presenter`. His mouth is the report's presenter.mouthOffFrames when it is a count; when it is null or
+ * absent, it is measured here against the spec's caption words if the spec has them (narratorMouthOffFrames), else
+ * not measured.
  */
 export function narratorFactsOf(report: unknown, spec: unknown): NarratorFacts | null {
   const s = (spec ?? {}) as { narrator?: unknown; fps?: unknown; scenes?: unknown; captions?: { words?: unknown } | null };
@@ -138,7 +113,9 @@ export function narratorFactsOf(report: unknown, spec: unknown): NarratorFacts |
   const drawn = n.success
     ? { height: n.data.height, windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })), reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })) }
     : null;
-  const mouthOffFrames = n.success && words.success && words.data.length ? narratorMouthOffFrames(decodeMouthLevels(n.data.mouth.levels), n.data.windows, words.data, fps) : null;
+  const reported = measured.success ? measured.data.mouthOffFrames : undefined;
+  const mouthOffFrames =
+    typeof reported === 'number' ? reported : n.success && words.success && words.data.length ? narratorMouthOffFrames(decodeMouthLevels(n.data.mouth.levels), n.data.windows, words.data, fps) : null;
   return { measured: measured.success ? measured.data : null, drawn, mouthOffFrames, fps };
 }
 

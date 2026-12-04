@@ -1,4 +1,4 @@
-import { CommissionOutput, JudgeOutput, NARRATOR_AWAY_REASONS, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type NarratorAwayReason, type ProjectKind, type Rubric } from '@docengine/core';
+import { CommissionOutput, JudgeOutput, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, type AutonomyLevel, type ChannelFormat, type ChannelProfile, type JudgeGate, type JudgeRisk, type NarratorAwayReason, type ProjectKind, type Rubric } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
@@ -110,7 +110,9 @@ export function narratorDigest(n: NarratorFacts): string {
     m ? `- On screen ${share(m.coverage)} of the story (the channel's target ${share(m.target)}, floor ${share(m.min)}): ${s(m.onMs)} on, ${s(m.awayMs)} away; the longest run away ${s(m.longestAwayMs)}` : "- The render's report does not measure him",
     m ? `- Away by reason: ${NARRATOR_AWAY_REASONS.map((k) => `${k} (${AWAY_MEANS[k]}) ${s(m.away[k])}`).join('; ')}` : null,
     m ? `- Frames his corner met a story face, a pop or a label: ${m.overlaps}` : null,
-    n.mouthOffFrames === null ? '- His mouth against the narration: not measured (the render carries no word timings)' : `- His mouth open with no narration heard: ${n.mouthOffFrames} frame(s), ${s((n.mouthOffFrames * 1000) / n.fps)}`,
+    n.mouthOffFrames === null
+      ? '- His mouth against the narration: not measured (the report has no count, the spec no word timings)'
+      : `- His mouth open with no narration word heard within ${NARRATOR_MOUTH.slackMs} ms: ${n.mouthOffFrames} frame(s), ${s((n.mouthOffFrames * 1000) / n.fps)}`,
     n.drawn ? `- His figure: ${share(n.drawn.height)} of the frame's height` : "- The spec's narrator cannot be read",
     m ? `- Timeline: ${listed(m.windows.map((w) => `${span(w)} ${w.reason ? `away (${w.reason})` : 'on screen'}`))}` : n.drawn ? `- On screen: ${listed(n.drawn.windows.map(span))}` : null,
     n.drawn ? `- Reactions (from, face/pose, scene): ${listed(n.drawn.reactions.map((b) => `${s(b.fromMs)} ${b.expression}/${b.pose}${b.sceneId ? ` ${b.sceneId}` : ''}`))}` : null,
@@ -168,7 +170,7 @@ export class Judge {
 
   /**
    * A render's artifact with the narrator on screen (SW-024), when its stored spec carries one: his facts
-   * (narratorFactsOf: the report's measurements, the spec's windows, reactions and mouth) join the pre-checks' facts,
+   * (narratorFactsOf: the report's measurements and mouth count, the spec's windows and reactions) join the pre-checks' facts,
    * and a section of them ends the digest the Judge reads. The flag is the spec's `narrator`, what the renderer drew,
    * never the channel's profile: a render made before the channel turned him on is judged as it was made. Any other
    * artifact, and a render without him, is returned as it is (the same facts, the same digest).
