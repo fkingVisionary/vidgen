@@ -625,6 +625,30 @@ Date: 2026-12-04. Decided by: the owner ("Yes fold them").
   (SW-015), and its Tulip Mania film is archived. Nothing was deleted: the
   rows stay readable and both can be brought back.
 
+## SW-027: The narrator's on-screen defaults
+
+Date: 2026-12-04. Decided by: the technical lead. The design of the
+narrator on screen (PRES, after SW-024) put nine questions to the owner.
+The lead adopted every recommendation as the default, so the build does not
+wait. The owner may change any of them later.
+
+- Corner and size: bottom-left, the figure 0.42 of the frame height, facing
+  into the picture and never mirrored.
+- How much: a target of 75% of each story, with a 60% floor.
+- The climax: he steps aside so the reveal plays full frame, then returns
+  with the shocked reaction.
+- Somber stories: the thinking face is his rest face, never the grin.
+- Gestures: at most one pose change per shot, at least 6 s apart.
+- The stage: story figures are kept entirely clear of him (x ≥ 0.27).
+- The cold open: re-rendered with the corner narrator speaking its lines.
+- The longest time away: 15 s.
+- Stories made before the switch-on: Say What? stories rendered before it
+  and not yet published are rendered again (CPU only).
+- The height, the target, the floor and the longest time away are values of
+  the channel's profile, so the owner can change them without new code.
+- For comparison, today he is on screen 0% of a single film and about 8% of
+  an anthology episode.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
