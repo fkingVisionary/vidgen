@@ -160,8 +160,35 @@ describe('eraCentury', () => {
     ['300 years ago', '300 years ago'],
     ['65 million years ago', '65 million years ago'],
     ['The 100 Years War, 1337–1453', '14th century'],
+    // A dot or a space separates thousands like the comma (a no-break or a thin space is a space).
+    ['10 000 BC', '100th century BC'],
+    ['10.000 BC', '100th century BC'],
+    ['10\u00a0000 BC', '100th century BC'],
+    ['12\u2009000 BCE', '120th century BC'],
+    ['c. 1.200 AD', '13th century'],
+    ['1.000.000 BC', '1000000 bc'],
+    ['1 200 years ago', '1200 years ago'],
+    ['1.200 years ago', '1200 years ago'],
+    // A space is a separator only before a group of exactly three digits that ends the number.
+    ['July 4 1776', '18th century'],
+    ['1914 1918', '20th century'],
+    ['c. 300 BC', '3rd century BC'],
+    // An ordinal above 99 is a century too.
+    ['100th century BC', '100th century BC'],
+    ['101st century BC', '101st century BC'],
+    ['120th century', '120th century'],
   ])('%s → %s', (era, bucket) => {
     expect(eraCentury(era)).toBe(bucket);
+  });
+
+  it('reads its own answer back as itself, for every century a year of up to six digits falls in', () => {
+    for (const century of [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 99, 100, 101, 111, 112, 113, 120, 121, 999, 1000, 1001, 5012, 9999, 10000]) {
+      const [bc, ad] = [eraCentury(`${century * 100 - 50} BC`)!, eraCentury(`${(century - 1) * 100 + 50} AD`)!];
+      expect(bc).toMatch(new RegExp(`^${century}(st|nd|rd|th) century BC$`));
+      expect(ad).toMatch(new RegExp(`^${century}(st|nd|rd|th) century$`));
+      expect(eraCentury(bc)).toBe(bc);
+      expect(eraCentury(ad)).toBe(ad);
+    }
   });
 
   it('reads "present" as the present year', () => {
@@ -459,14 +486,54 @@ describe('validateOrderProposal', () => {
     ['Move S4 to second: S1,S4,S2,S3,S5', ['K1', 'K4', 'K2', 'K3', 'K5']],
     ['S4 and S2 bridge better. New order: S1, S4, S2, S3, S5. (S5 still closes.)', ['K1', 'K4', 'K2', 'K3', 'K5']],
     ['Swap S2 with S3 → S1 > S3 > S2 > S4 > S5', ['K1', 'K3', 'K2', 'K4', 'K5']],
-    ['order: [K1, K3, K2, K4, K5] instead of S1,S2,S3,S4,S5', ['K1', 'K3', 'K2', 'K4', 'K5']],
+    ['Keep S1 first and S5 last: S1,S3,S2,S4,S5', ['K1', 'K3', 'K2', 'K4', 'K5']],
     ['S1 then S4 then S2 then S3 then S5', ['K1', 'K4', 'K2', 'K3', 'K5']],
+    // The same order twice is one order.
+    ['Proposed: S1,S4,S2,S3,S5. Final answer: [K1, K4, K2, K3, K5]', ['K1', 'K4', 'K2', 'K3', 'K5']],
   ])('reads the order out of the words around it: %s', (proposal, keys) => {
     const result = validateOrderProposal(proposal, stories, FORMAT);
     expect(result.problems).toEqual([]);
     expect(result.outcome).toBe('ACCEPTED');
     expect(result.proposed).toEqual(keys);
     expect(storyKeys(result.order)).toEqual(keys);
+  });
+
+  describe('a text that holds more than one order', () => {
+    // Five dissimilar stories: K1 and K2 tie as openers, and K2, K4 and K5 tie for the close, so both orders such a
+    // text holds satisfy rules 1–4 and only the reading decides.
+    const loose = make(5, { K1: { curiosity: 9 }, K2: { curiosity: 9, commissionScore: 8.5 }, K4: { commissionScore: 8.5 }, K5: { commissionScore: 8.5 } });
+    const own = storyKeys(propose(loose));
+
+    it('accepts the bare order, and the order after words', () => {
+      for (const proposal of ['S1,S3,S4,S5,S2', 'Move S2 to the end: S1,S3,S4,S5,S2', 'Move S4 to second: S1,S4,S2,S3,S5']) {
+        const result = validateOrderProposal(proposal, loose, FORMAT);
+        expect([proposal, result.outcome, result.problems]).toEqual([proposal, 'ACCEPTED', []]);
+        expect(storyKeys(result.order)).toEqual(proposal.split(': ').at(-1)!.split(',').map((t) => `K${t.slice(1)}`));
+      }
+      // The order a token before the list would give is one the rules allow: nothing but the reading refuses it.
+      expect(validateOrderProposal('S2,S1,S3,S4,S5', loose, FORMAT).outcome).toBe('ACCEPTED');
+    });
+
+    it.each([
+      'End with S2: S1,S3,S4,S5,S2',
+      'Close on S2 - S1,S3,S4,S5,S2',
+      'S1,S2,S3,S4,S5 -> S1,S3,S4,S5,S2',
+      'Current S1,S2,S3,S4,S5; proposed S1,S3,S4,S5,S2',
+      'S5 should come before S2: S1,S3,S4,S5,S2',
+      'Instead of S1,S2,S3,S5,S4 use S1,S3,S4,S5,S2',
+      'order: [K1, K3, K4, K5, K2] instead of S1,S2,S3,S4,S5',
+      // The same order twice with only a line break between: the runs that start inside the first differ from it.
+      'S1,S3,S4,S5,S2\nS1,S3,S4,S5,S2',
+    ])('is not read as either: %s', (proposal) => {
+      const result = validateOrderProposal(proposal, loose, FORMAT, { orderVersion: 4 });
+      expect(result.outcome).toBe('FALLBACK');
+      expect(result.problems).toEqual(['the proposal holds more than one order']);
+      // Neither order is the Judge's: code's own order, with no tiebreak.
+      expect(result.proposed).toEqual([]);
+      expect(result.search).toBe('EXACT');
+      expect(storyKeys(result.order)).toEqual(own);
+      expect(result.order.orderVersion).toBe(4);
+    });
   });
 
   it('still falls back when the words hold no whole order', () => {

@@ -119,9 +119,13 @@ export interface AdjacentPair extends PairPenalty {
  * - a range is the century of its midpoint, from its first year to its last: "1890s–1910s" is 1890–1919, midpoint
  *   1904.5, "20th century"; "200 BC – 100 AD" → "1st century BC";
  * - "present", "present day", "today", "nowadays" and "contemporary" are `presentYear` (default: this year);
- * - a number written with thousands separators is one number: "10,000 BC" → "100th century BC";
+ * - a number written with thousands separators is one number, whether the separator is a comma, a dot or a space:
+ *   "10,000 BC", "10.000 BC" and "10 000 BC" → "100th century BC" (so the two years of a range are written with a
+ *   dash or a word between them, not a bare space);
  * - a year of one or two digits, or of more than four, counts only with an era designator ("79 AD", "10,000 BC"),
  *   so "Apollo 11" and "20,000 leagues" are not years;
+ * - a century may be any this function gives, so its own answer reads back as itself: "100th century BC" →
+ *   "100th century BC";
  * - a number that counts years is not a year: "1,200 years ago", "300-year-old" and "65 million years ago" name no
  *   date, and are read as words;
  * - anything with no date in it ("Bronze Age", "The Bronze Age", "1,200 years ago") is a bucket of its own words
@@ -233,9 +237,17 @@ export interface OrderProposalResult {
 /**
  * A Judge's proposed order (§5.5), written as positions of the current order ("S3,S1,S2,S5,S4"; candidate keys such
  * as "K4" are read too). `stories` are the current order's stories in its order: S1 is stories[0]. The order may
- * come with words around it: it is the first run of as many S or K tokens as there are stories, with only
- * punctuation and spaces between them, that names every story once, so "Move S4 up: S1,S4,S2,S3,S5." reads as
- * S1,S4,S2,S3,S5. When the text holds no such run, all its tokens together are read as the order.
+ * come with words around it. A run is as many S or K tokens as there are stories, one after the other with only
+ * punctuation and spaces between them, that names every story once: "Move S4 up: S1,S4,S2,S3,S5." holds one, and
+ * reads as S1,S4,S2,S3,S5. Every run of the text is looked at, wherever it starts:
+ *   - when they all give the same order, that order is the proposal;
+ *   - when two give different orders, the text cannot be read as one order and the proposal is not accepted, with
+ *     the problem "the proposal holds more than one order". "End with S2: S1,S3,S4,S5,S2" is such a text (a token
+ *     stands right before the list: S2,S1,S3,S4,S5 is a run too), and so is "S1,S2,S3,S4,S5 -> S1,S3,S4,S5,S2".
+ *     `proposed` is then empty, and code's order is searched without a tiebreak: neither order is taken as the
+ *     Judge's;
+ *   - when the text holds no run, all its tokens together are read as the order.
+ * A Judge that is asked for the bare order ("S3,S1,S2,S5,S4") is always read as it meant.
  *
  * The proposal is accepted only when it names every story once and satisfies rules 1–4: its opener is one rule 1
  * allows, its closer is one rule 2 allows after that opener, no pair to keep apart is adjacent, and no adjacent pair
@@ -303,10 +315,16 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : (O
 
 const PRESENT = /\b(?:present(?:[\s-]day)?|today|nowadays|contemporary)\b/g;
 const DESIGNATOR = /\b(?:(b\.?\s?c\.?(?:\s?e\.?)?)|(a\.?\s?d\.?|c\.?\s?e\.?))(?![a-z])/g;
-/** A number (one number when it is written with thousands separators, "10,000") and its suffix: an ordinal's, a decade's. */
-const NUMBER = /(\d{1,3}(?:,\d{3})+|\d+)(st|nd|rd|th|'s|s)?\b/g;
-/** A thousands separator: a comma between a digit and a group of exactly three. */
-const THOUSANDS = /(\d),(?=\d{3}(?!\d))/g;
+/**
+ * A number and its suffix (an ordinal's, a decade's). Written with thousands separators it is one number: "10,000",
+ * "10.000", "10 000", and "1,000,000" with one separator throughout. The text is NFKD-normalised, so a no-break or
+ * thin space is a space here.
+ */
+const NUMBER = /(\d{1,3}([,. ])\d{3}(?:\2\d{3})*|\d+)(st|nd|rd|th|'s|s)?\b/g;
+/** A thousands separator: a comma, a dot or a space between a digit and a group of exactly three. */
+const THOUSANDS = /(\d)[,. ](?=\d{3}(?!\d))/g;
+/** The last century a year of six digits falls in: no ordinal names a later one. */
+const MAX_CENTURY = 10_000;
 /** What follows a number that counts years rather than naming one: "1,200 years ago", "300-year-old", "65 million years". */
 const COUNT_AFTER = /^[\s-]*(?:hundred|thousand|million|billion|years?|yrs?|decades?|centur(?:y|ies)|millenni(?:um|a))\b/;
 
@@ -317,12 +335,12 @@ function eraSpan(text: string, presentYear: number): [number, number] | null {
   const spans: [number, number][] = [];
   const bcAt = (at: number) => (designators.find((d) => d.at > at) ?? designators.filter((d) => d.at < at).at(-1))?.bc ?? false;
   for (const m of text.matchAll(NUMBER)) {
-    const digits = m[1]!.replace(/,/g, '');
+    const digits = m[1]!.replace(/[,. ]/g, '');
     const n = Number(digits);
-    const suffix = m[2];
+    const suffix = m[3];
     const bc = bcAt(m.index);
     if (suffix === 'st' || suffix === 'nd' || suffix === 'rd' || suffix === 'th') {
-      if (!centuryWord || n < 1 || n > 99) continue;
+      if (!centuryWord || n < 1 || n > MAX_CENTURY) continue;
       spans.push(bc ? [-n * 100, -(n - 1) * 100 - 1] : [(n - 1) * 100, (n - 1) * 100 + 99]);
     } else if (suffix === 's' || suffix === "'s") {
       if (digits.length < 3 || n % 10 !== 0) continue;
@@ -588,10 +606,14 @@ function openerRule(prepared: readonly Prepared[], openers: readonly Prepared[])
   return `the opener has the highest curiosity score (the probe's preferred hits breaking a tie) and is not a tragedy when another story can open (${openers.map((o) => label(prepared, o)).join(' or ')})`;
 }
 
+/** The problem of a proposal whose runs give different orders. */
+const MORE_THAN_ONE_ORDER = 'the proposal holds more than one order';
+
 /**
- * The stories a proposal names, in its order, and what is wrong with it as a whole order. The order is the first run
- * of as many tokens as there are stories, with only punctuation and spaces between them, that names every story
- * once; failing that, every token of the text, in the order it first names each story.
+ * The stories a proposal names, in its order, and what is wrong with it as a whole order. A run is as many tokens as
+ * there are stories, one after the other with only punctuation and spaces between them, that names every story once.
+ * The order is the one every run of the text gives; two runs that differ are a problem, and no order is read;
+ * without a run, the order is every token of the text, in the order it first names each story.
  */
 function parseProposal(proposal: string, prepared: readonly Prepared[]): { keys: string[]; problems: string[] } {
   const text = proposal.toUpperCase();
@@ -604,12 +626,15 @@ function parseProposal(proposal: string, prepared: readonly Prepared[]): { keys:
     lists.at(-1)!.push({ token, story });
     end = m.index + m[0].length;
   }
+  const runs: string[][] = [];
   for (const list of lists) {
     for (let from = 0; from + prepared.length <= list.length; from++) {
       const run = list.slice(from, from + prepared.length);
-      if (run.every((t) => t.story) && new Set(run.map((t) => t.story)).size === prepared.length) return { keys: run.map((t) => t.story!.s.candidateKey), problems: [] };
+      if (run.every((t) => t.story) && new Set(run.map((t) => t.story)).size === prepared.length) runs.push(run.map((t) => t.story!.s.candidateKey));
     }
   }
+  const first = runs[0];
+  if (first) return runs.every((run) => run.every((key, i) => key === first[i])) ? { keys: first, problems: [] } : { keys: [], problems: [MORE_THAN_ONE_ORDER] };
   const keys: string[] = [];
   const problems: string[] = [];
   for (const { token, story } of lists.flat()) {
