@@ -3226,7 +3226,7 @@ model EpisodeCandidate {
   pitchScore      Float                  @map("pitch_score")
   /// { searches, results, preferredHits, coverageHits } from the discovery probe.
   probe           Json                   @default("{}")
-  /// Pitch rank by code (1 = researched first).
+  /// The order the stories are researched in (1 = first): set by code at the pitch; at Gate 1 the owner may put candidates first.
   rank            Int
   /// The story project, once commissioned for research.
   projectId       String?                @unique @map("project_id") @db.Uuid

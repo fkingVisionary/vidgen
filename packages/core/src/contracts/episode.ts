@@ -588,6 +588,7 @@ export interface CandidateView {
   pitchScores: Record<string, number>;
   pitchScore: number;
   probe: PitchProbe | null;
+  /** The order the stories are researched in (1 = first): the pitch's, by code, unless the owner put candidates first at Gate 1. */
   rank: number;
   /** The story project, once commissioned for research. */
   projectId: string | null;
