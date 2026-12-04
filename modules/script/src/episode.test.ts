@@ -314,6 +314,39 @@ describe("the fact checker's patch on a frame", () => {
     expect(draft.sections[0]!.blocks[1]!.text).toBe('In Alkmaar, the bulbs sold for 95,000 guilders.');
   });
 
+  it('knows a problem by its kind and its block or part, not its wording: a part that already misses its budget may be corrected', () => {
+    // A 15-word cold open for a budget of 75–150: a problem before the fact check, and after either correction.
+    const tight: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 } }] };
+    const short: ScriptDraft = { ...draft, sections: [part(1, 'COLD_OPEN', [block('1.1', 'FRAMING', [], 'Some stories sound made up.'), draft.sections[0]!.blocks[1]!])] };
+    expect(sectionWordCount({ seq: 1, key: 'COLD_OPEN', blocks: short.sections[0]!.blocks })).toBe(15);
+    const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), tight);
+    expect(check(short).map((f) => [f.kind, f.severity, f.ref ?? f.section])).toEqual([
+      ['WORDS', 'PROBLEM', 1],
+      ['UNSOURCED', 'PROBLEM', '1.2'],
+    ]);
+    const issue = { ref: '1.2', severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER' as const, note: 'The total was 90,000 guilders (test).' };
+    for (const text of ['In Alkmaar, the bulbs sold for 90,000 guilders.', 'In Alkmaar, the bulbs sold for 90,000 guilders in all.']) {
+      const out = applyFramePatch(short, { verdict: 'test', issues: [issue], edits: [edit('1.2', text)], removals: [], insertions: [] }, new Set([1]), check);
+      expect(out.changes.map((c) => [c.status, c.rejectionReason]), text).toEqual([['ACCEPTED', null]]);
+      expect(check(out.draft).map((f) => f.kind)).toEqual(['WORDS']);
+    }
+  });
+
+  it('a change that moves a part from within 15% of its budget to outside it adds a problem; one that keeps it within adds none', () => {
+    // 1.1 and 1.2 speak 6 + 10 words, within a budget of 14–18: "in all" makes it 18, "at a single auction" 22 (22% over).
+    const sized: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 14, max: 18, target: 16 } }] };
+    const short: ScriptDraft = { ...draft, sections: [draft.sections[0]!] };
+    const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), sized);
+    expect(check(short).filter((f) => f.kind === 'WORDS')).toEqual([]);
+    const longer = 'In Alkmaar, the bulbs sold for 90,000 guilders in all, at a single auction.';
+    const out = applyFramePatch(short, { verdict: 'test', issues: [], edits: [edit('1.2', longer), edit('1.2', 'In Alkmaar, the bulbs sold for 90,000 guilders in all.')], removals: [], insertions: [] }, new Set([1]), check);
+    expect(out.changes.map((c) => [c.status, c.rulesImpacted])).toEqual([
+      ['REJECTED', ['WORDS']],
+      ['ACCEPTED', ['resolves UNSOURCED']],
+    ]);
+    expect(out.changes[0]!.rejectionReason).toMatch(/^Adds a problem the checks find — Section 1 \(COLD_OPEN\): 22 words for a budget of 14–18 \(22% over the maximum\)/);
+  });
+
   it('changes only the sections the run may change, and removes a block from a part that keeps others', () => {
     const patch: FactCheckOutput = { verdict: 'test', issues: [], edits: [edit('2.1', 'Hello there (test).')], removals: [{ ref: '1.1', reason: 'test' }], insertions: [] };
     const out = applyFramePatch(draft, patch, new Set([1]), problems);

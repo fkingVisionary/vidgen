@@ -797,9 +797,12 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
       shown.set(b.key, b.key);
     }
   }
+  // A problem is known by its kind and where it is (its block, else its part), never by its wording, which counts
+  // words and quotes the text a change changes. A part's word budget is a problem only when it is missed by more than
+  // 15%: a change adds one only when it moves the part from within that margin to outside it.
   const keyOf = (f: FrameFinding, d: ScriptDraft) => {
     const block = f.ref ? d.sections.flatMap((s) => s.blocks).find((b) => b.key === f.ref) : undefined;
-    return `${f.kind}|${block ? uids.get(block) : (f.section ?? 'script')}|${f.detail.replace(/\b\d+\.\d+\b/g, '#')}`;
+    return `${f.kind}|${block ? `block ${uids.get(block)}` : f.section !== null ? `part ${f.section}` : 'script'}`;
   };
   const judge = (d: ScriptDraft) => new Map(problems(d).filter((f) => f.severity === 'PROBLEM').map((f) => [keyOf(f, d), f] as const));
   const renumbered = (d: ScriptDraft): ScriptDraft => ({
