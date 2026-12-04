@@ -52,7 +52,7 @@ describe('APPROVAL_GATE_OF: the approval a PASS records', () => {
 });
 
 describe('memberHold: when a member of an episode starts nothing', () => {
-  const member = (o: Partial<MemberState> & { status: ProjectStatus }): MemberState => ({ kind: 'EPISODE_STORY', episode: { status: 'SCRIPTING' }, candidate: { status: 'COMMISSIONED' }, ...o });
+  const member = (o: Partial<MemberState> & { status: ProjectStatus }): MemberState => ({ kind: 'EPISODE_STORY', episode: { status: 'SCRIPTING' }, candidate: { status: 'ACCEPTED' }, ...o });
   const BEFORE_NARRATING: EpisodeStatus[] = ['PITCHING', 'PITCHED', 'COMMISSIONING', 'SCRIPTING', 'ORDERING'];
   const OVER: EpisodeStatus[] = ['DENIED', 'REJECTED', 'CANCELLED'];
 
