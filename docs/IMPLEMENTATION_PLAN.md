@@ -77,7 +77,15 @@ The exceptions:
 - **#3:** interpretations are not yet enforced as attributed (KI-75).
 - **#7:** the COMMISSION gate moves to Stage 4 (work packages A1 and A3). The
   scorer, bands and hard failures are done.
+  - A3 built the gate (branch `saywhat/4-a3-commission`): the Judge scores a
+    researched story on its episode's commissioning and fills the rights
+    screen, with no verdict; code decides with integer floors, fatal levels
+    and hard failures (`decideCommission`), and writes REJECT only there.
+    The Autopilot (A6) and the Director (A5) act on it.
 - **#8:** research is still not a budget-checked step (KI-61).
+  - A3 made RESEARCH a budget-checked `PaidStep` with an estimate
+    (`researchEstimateUsd`) for A6's COMMISSION send-back; nothing calls it
+    yet, and the estimate is unmeasured (KI-98).
 
 Done beyond the plan:
 - KI-01 and KI-02: fact issues are carried across versions, and an

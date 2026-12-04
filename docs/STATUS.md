@@ -89,6 +89,9 @@ within the approved budget (PRODUCTION_READINESS).
 - Under way: A2 (the frame project path), B4 (the episode script writer)
   and the Stage 3 seed (the channel, its voice, brand assets and presenter
   in the database).
+- Built on its branch, not merged: A3, the commissioning core (the
+  COMMISSION gate decided by code from the Judge's scores and rights screen;
+  research a budget-checked step with an unmeasured estimate, KI-98).
 - The presenter's talking mouths are drawn and await the owner's OK.
 
 **Not verified live:** nothing built after the storyboard preview of
