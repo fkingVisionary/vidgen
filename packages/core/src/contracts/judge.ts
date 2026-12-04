@@ -234,4 +234,9 @@ export interface JudgePanelView {
   channel: { id: string; slug: string; name: string; autonomyLevel: AutonomyLevel } | null;
   judgements: JudgementView[];
   actions: AutopilotActionView[];
+  /**
+   * Only on the answer to a nudge (POST …/autopilot/run): whether this process's autopilot looked at the project, or
+   * found it held by another process's autopilot (which was told, and looks again before it lets go), in a sentence.
+   */
+  nudge?: { looked: boolean; message: string };
 }

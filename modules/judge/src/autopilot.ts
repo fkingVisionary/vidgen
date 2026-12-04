@@ -73,8 +73,8 @@ import type { GateFacts } from './verdict.ts';
  * One advancer per project (docs/design/ANTHOLOGY_EPISODES.md §1.8): advance() claims the project's lease
  * (projects.autopilot_lease_owner / _until, 600 s, renewed before each step, released when it is done), so two
  * processes never make the same Judge call, record two approvals or write two escalations. A process that cannot
- * claim it returns at once; the holder looks again after every look that did something, so what the other process
- * was nudged about is seen before the lease is released.
+ * claim it marks the lease and returns at once; the holder sees the mark when it renews or releases, and looks again
+ * before it lets go, so what the other process was nudged about is not lost.
  *
  * The members of an anthology episode (§1.5, §1.6, §6.4) follow the same phases with their own rules, each guarded by
  * the project's kind (a single film's behaviour is unchanged):
@@ -228,6 +228,9 @@ export const ESCALATION_CODES = [
   'hold',
 ] as const;
 export type EscalationCode = (typeof ESCALATION_CODES)[number];
+
+/** What came of a nudge: this autopilot looked at the project, or another process's autopilot holds it (and was told). */
+export type AdvanceOutcome = 'LOOKED' | 'HELD';
 
 /** How long a project's lease is held without being renewed (seconds): a crashed holder's lease frees itself. */
 export const AUTOPILOT_LEASE_SECONDS = 600;
@@ -425,7 +428,7 @@ function judgeEscalationCode(j: Pick<Judgement, 'risks'>): EscalationCode {
 
 export class Autopilot {
   private readonly logger: Logger;
-  private readonly running = new Map<string, Promise<void>>();
+  private readonly running = new Map<string, Promise<AdvanceOutcome>>();
   private readonly again = new Set<string>();
   /** Who holds a lease this autopilot claims: this process and this instance. */
   private readonly owner = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
@@ -435,6 +438,12 @@ export class Autopilot {
   private readonly unanswered = new Map<string, string>();
   /** The projects whose current look started a step (a job is queued): that look is the last of its lease. */
   private readonly starts = new Set<string>();
+  /** The end of each lease this autopilot holds, as it last set it (epoch milliseconds): any other value is a mark. */
+  private readonly leases = new Map<string, string>();
+  /** What each project's current advance has told its episode's Director (the reasons): each once per advance, however many looks it takes. */
+  private readonly told = new Map<string, Set<string>>();
+  /** The projects whose lease another advancer marked since the current look began: it could not claim it, and is owed a look. */
+  private readonly marked = new Set<string>();
 
   constructor(private readonly deps: AutopilotDeps) {
     this.logger = (deps.logger ?? silentLogger).child({ component: 'autopilot' });
@@ -448,26 +457,48 @@ export class Autopilot {
    * Look at the project and act (never throws). One run per project at a
    * time: a nudge while it runs makes it look once more when it is done.
    * Across processes the project's lease is the guard (§1.8): a process that
-   * cannot claim it returns at once, and the holder looks again after every
-   * look that did something (at most MAX_LOOKS), so what another process was
-   * nudged about meanwhile is seen before the lease is released.
+   * cannot claim it leaves its mark on the lease and returns at once, and the
+   * holder looks again before it lets go, so what the other process was
+   * nudged about is never lost.
    */
   advance(projectId: string, trigger = 'nudge'): Promise<void> {
+    return this.look(projectId, trigger).then(() => undefined);
+  }
+
+  /**
+   * advance(), saying what came of the nudge: LOOKED (this autopilot looked at the project, or is looking and will
+   * look once more), or HELD (another process's autopilot holds the project: it was told, and looks again before it
+   * lets go).
+   */
+  look(projectId: string, trigger = 'nudge'): Promise<AdvanceOutcome> {
     const current = this.running.get(projectId);
     if (current) {
       this.again.add(projectId);
       return current;
     }
-    const run = (async () => {
+    const run = (async (): Promise<AdvanceOutcome> => {
+      let outcome: AdvanceOutcome = 'HELD';
       try {
         do {
           this.again.delete(projectId);
-          // Another process is advancing the project: it looks again before it lets go.
-          if (!(await this.claim(projectId))) return;
+          // Another process is advancing the project: it has been told (the mark), and looks again before it lets go.
+          if (!(await this.claim(projectId))) return outcome;
+          outcome = 'LOOKED';
           try {
-            await this.looks(projectId, trigger);
+            // Let go only of a lease nobody marked since it was last renewed: a process that could not claim it
+            // meanwhile is owed one more look (at most MAX_LOOKS in all).
+            for (let looks = 0; ; ) {
+              looks = await this.looks(projectId, trigger, looks);
+              if (await this.release(projectId)) break;
+              if (looks >= MAX_LOOKS) {
+                this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still being nudged about the project by another process: it lets go of it until the next nudge');
+                break;
+              }
+              // Marked, or lost: a lease that is still this one's is renewed (which takes the mark off) and looked at again.
+              if (!(await this.renew(projectId))) break;
+            }
           } finally {
-            await this.release(projectId).catch((err: unknown) => this.logger.error({ projectId, err: err instanceof Error ? err.message : String(err) }, 'the autopilot lease could not be released: it expires on its own'));
+            await this.letGo(projectId).catch((err: unknown) => this.logger.error({ projectId, err: err instanceof Error ? err.message : String(err) }, 'the autopilot lease could not be released: it expires on its own'));
           }
         } while (this.again.has(projectId));
       } catch (err) {
@@ -476,51 +507,102 @@ export class Autopilot {
         this.work.delete(projectId);
         this.unanswered.delete(projectId);
         this.starts.delete(projectId);
+        this.marked.delete(projectId);
+        this.leases.delete(projectId);
+        this.told.delete(projectId);
         this.running.delete(projectId);
       }
+      return outcome;
     })();
     this.running.set(projectId, run);
     return run;
   }
 
   /**
-   * The looks of one lease: again after a nudge in this process (as before the lease), and again after a look that
-   * did something (it may have taken minutes, and a process that could not claim the lease meanwhile returned at
-   * once), until a look does nothing; at most MAX_LOOKS on work alone. A look that started a step is the last: the
-   * job it queued nudges when it is done, so a step is started once per advance, as it was before the lease.
+   * The looks of one lease, after the `done` it has had (returns the count): again after a nudge in this process (as
+   * before the lease) or from another one (its mark on the lease, seen when the lease is renewed); again after a look
+   * that did something (it may have taken minutes); and once more after a first look that did nothing (§1.8: the
+   * holder always looks once more before it releases), until a look does nothing; at most MAX_LOOKS on work and marks.
+   * A look that started a step is the last: the job it queued nudges when it is done, so a step is started once per
+   * advance, as it was before the lease.
    */
-  private async looks(projectId: string, trigger: string): Promise<void> {
-    for (let looks = 1; ; looks++) {
+  private async looks(projectId: string, trigger: string, done: number): Promise<number> {
+    for (let looks = done + 1; ; looks++) {
       this.again.delete(projectId);
+      this.marked.delete(projectId);
       this.starts.delete(projectId);
       const before = this.work.get(projectId) ?? 0;
       await this.run(projectId, trigger);
       if (this.again.has(projectId)) continue;
-      if (this.starts.has(projectId) || (this.work.get(projectId) ?? 0) === before) return;
+      const worked = (this.work.get(projectId) ?? 0) !== before;
+      const nudged = this.marked.has(projectId);
       if (looks >= MAX_LOOKS) {
-        this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still finding work on the project: it lets go of it until the next nudge');
-        return;
+        if (worked || nudged) this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still finding work on the project: it lets go of it until the next nudge');
+        return looks;
       }
+      if (nudged) continue;
+      if (this.starts.has(projectId)) return looks;
+      if (!worked && looks > 1) return looks;
     }
   }
 
-  /** Claims the project's lease for this autopilot (false: another holds it, or the project does not exist). */
+  /**
+   * Claims the project's lease for this autopilot (false: another holds it, or the project does not exist). A lease
+   * another advancer holds is marked, so its holder knows of this nudge: its end is moved a millisecond on, which the
+   * holder sees when it renews or releases (the value is no longer the one it set).
+   */
   private async claim(projectId: string): Promise<boolean> {
-    const rows = await this.deps.db.$queryRaw<{ id: string }[]>`
-      UPDATE projects SET autopilot_lease_owner = ${this.owner}, autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
-       WHERE id = ${projectId}::uuid AND (autopilot_lease_until IS NULL OR autopilot_lease_until < now()) RETURNING id::text AS id`;
-    return rows.length > 0;
+    const { db } = this.deps;
+    for (let tries = 0; tries < 3; tries++) {
+      const rows = await db.$queryRaw<{ until: bigint }[]>`
+        UPDATE projects SET autopilot_lease_owner = ${this.owner}, autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
+         WHERE id = ${projectId}::uuid AND (autopilot_lease_until IS NULL OR autopilot_lease_until < now() OR autopilot_lease_owner = ${this.owner})
+         RETURNING (extract(epoch from autopilot_lease_until) * 1000)::bigint AS until`;
+      if (rows[0]) {
+        this.leases.set(projectId, String(rows[0].until));
+        return true;
+      }
+      const marked = await db.$executeRaw`
+        UPDATE projects SET autopilot_lease_until = autopilot_lease_until + interval '1 millisecond'
+         WHERE id = ${projectId}::uuid AND autopilot_lease_until >= now() AND autopilot_lease_owner IS DISTINCT FROM ${this.owner}`;
+      if (marked > 0) return false;
+      // Neither: the holder let go between the two statements (it saw no mark), so the lease is claimed after all.
+    }
+    return false;
   }
 
-  /** Renews the lease before a step (false: it expired and another took it, so this one stops). */
+  /**
+   * Renews the lease before a step (false: it expired and another took it, so this one stops). A lease whose end is
+   * not the one this autopilot set was marked by an advancer that could not claim it: this look is followed by another.
+   */
   private async renew(projectId: string): Promise<boolean> {
-    const rows = await this.deps.db.$queryRaw<{ id: string }[]>`
-      UPDATE projects SET autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
-       WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner} RETURNING id::text AS id`;
-    return rows.length > 0;
+    const rows = await this.deps.db.$queryRaw<{ until: bigint; was: bigint | null }[]>`
+      WITH held AS (
+        SELECT (extract(epoch from autopilot_lease_until) * 1000)::bigint AS was FROM projects WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner} FOR UPDATE
+      )
+      UPDATE projects p SET autopilot_lease_until = now() + ${AUTOPILOT_LEASE_SECONDS}::int * interval '1 second'
+        FROM held WHERE p.id = ${projectId}::uuid AND p.autopilot_lease_owner = ${this.owner}
+      RETURNING (extract(epoch from p.autopilot_lease_until) * 1000)::bigint AS until, held.was AS was`;
+    const row = rows[0];
+    if (!row) return false;
+    if (String(row.was) !== this.leases.get(projectId)) this.marked.add(projectId);
+    this.leases.set(projectId, String(row.until));
+    return true;
   }
 
-  private async release(projectId: string): Promise<void> {
+  /** Releases the lease as this autopilot last set it (false: it was marked since, or is not this one's any more). */
+  private async release(projectId: string): Promise<boolean> {
+    const mine = this.leases.get(projectId);
+    if (mine === undefined) return false;
+    const released = await this.deps.db.$executeRaw`
+      UPDATE projects SET autopilot_lease_owner = NULL, autopilot_lease_until = NULL
+       WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner} AND (extract(epoch from autopilot_lease_until) * 1000)::bigint = ${BigInt(mine)}`;
+    if (released > 0) this.leases.delete(projectId);
+    return released > 0;
+  }
+
+  /** Releases the lease whatever its end (the last thing an advance does; nothing when it is released or lost already). */
+  private async letGo(projectId: string): Promise<void> {
     await this.deps.db.$executeRaw`UPDATE projects SET autopilot_lease_owner = NULL, autopilot_lease_until = NULL WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner}`;
   }
 
@@ -578,6 +660,9 @@ export class Autopilot {
   private nudge(ctx: Ctx, why: string): void {
     const episodeId = ctx.project.episodeId;
     if (!episodeId || !this.deps.nudgeEpisode) return;
+    const told = this.told.get(ctx.project.id) ?? new Set<string>();
+    if (told.has(why)) return;
+    this.told.set(ctx.project.id, told.add(why));
     const failed = (err: unknown) => this.logger.warn({ projectId: ctx.project.id, episodeId, why, err: err instanceof Error ? err.message : String(err) }, "the episode's Director could not be nudged");
     try {
       const r = this.deps.nudgeEpisode(episodeId);

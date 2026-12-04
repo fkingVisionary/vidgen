@@ -1,12 +1,13 @@
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
 import { JUDGE_GATES } from '@docengine/core';
-import { AUTOPILOT_LEASE_SECONDS, judgeTask } from '@docengine/judge';
+import { AUTOPILOT_LEASE_SECONDS, Autopilot, judgeTask } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
 import { seedFakeDossier } from '@docengine/story/testing';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
 
@@ -211,5 +212,88 @@ describe("the Autopilot's project lease (two Autopilots, one project)", () => {
     expect(await db.job.count({ where: { projectId: id, type: 'SCRIPT' } })).toBe(0);
     // …and it did not release a lease that is not its own.
     expect((await lease(id)).owner).toBe('other:2:cafebabe');
+  });
+});
+
+/**
+ * An Autopilot of process A whose `nth` read of the project's active job waits (the moment a look has seen "a job is
+ * running" and has not yet let go): what another process is nudged about in that moment must not be lost.
+ */
+function pausing(s: Studio, nth: number) {
+  let reads = 0;
+  let open: () => void = () => undefined;
+  let arrived: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const paused = new Promise<void>((resolve) => (arrived = resolve));
+  const job = new Proxy(db.job, {
+    get(target, key, receiver) {
+      if (key !== 'findFirst') return Reflect.get(target, key, receiver);
+      return async (...args: Parameters<typeof db.job.findFirst>) => {
+        const found = await target.findFirst(...args);
+        if (++reads === nth) {
+          arrived();
+          await gate;
+        }
+        return found;
+      };
+    },
+  });
+  const slow = new Proxy(db, { get: (target, key, receiver) => (key === 'job' ? job : Reflect.get(target, key, receiver)) });
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true' });
+  const autopilot = new Autopilot({ db: slow, projects: s.a.projects, judge: s.a.judge, voice: s.a.voice, storyboards: s.a.storyboards, animation: s.a.animation, packager: s.a.packager, config: { enabled: true, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
+  return { autopilot, paused, open };
+}
+
+describe('a nudge that arrives while another process holds the lease is not lost', () => {
+  /** The film's architecture job is still running when process A looks; it finishes, and process B is nudged, before A lets go. */
+  async function nudgedWhileHeld(nth: number) {
+    const s = start();
+    const id = await architectureUnderReview(s);
+    const job = await db.job.findFirstOrThrow({ where: { projectId: id, type: 'STORY_ARCHITECTURE' } });
+    await db.job.update({ where: { id: job.id }, data: { status: 'RUNNING', completedAt: null } });
+    const a = pausing(s, nth);
+    const first = a.autopilot.look(id, 'nudge');
+    await a.paused;
+    // A has read "a job is running" and found nothing to do. The worker finishes the job, and its Autopilot (B) is nudged.
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    expect(await s.b.autopilot.look(id, 'STORY_ARCHITECTURE succeeded')).toBe('HELD');
+    expect(judgeCalls(s.ai)).toBe(0);
+    a.open();
+    expect(await first).toBe('LOOKED');
+    await settled(s);
+    // Nobody had to nudge again: the holder looked once more, judged the architecture and went on.
+    expect(judgeCalls(s.ai)).toBe(1);
+    expect((await actions(id)).map((x) => x.action)).toEqual(['APPROVED', 'STARTED']);
+    expect(await db.job.count({ where: { projectId: id, type: 'SCRIPT' } })).toBe(1);
+    expect(await lease(id)).toEqual({ owner: null, until: null });
+  }
+
+  it('during a look that finds nothing to do: the holder looks once more before it lets go', { timeout: 60_000 }, () => nudgedWhileHeld(1));
+
+  it("during the holder's last look: the mark the other process left on the lease makes it look again", { timeout: 60_000 }, () => nudgedWhileHeld(2));
+
+  it('a process that cannot claim the lease marks it (its end moves a millisecond) and says so; the nudge route answers that the autopilot is already looking', { timeout: 60_000 }, async () => {
+    const s = start();
+    const id = await architectureUnderReview(s);
+    const app = await buildApp(s.a);
+    try {
+      await db.$executeRaw`UPDATE projects SET autopilot_lease_owner = 'other:2:cafebabe', autopilot_lease_until = now() + interval '5 minutes' WHERE id = ${id}::uuid`;
+      const before = (await lease(id)).until!.getTime();
+      const held = await app.inject({ method: 'POST', url: `/api/projects/${id}/autopilot/run` });
+      expect(held.statusCode).toBe(200);
+      expect(held.json().nudge).toEqual({ looked: false, message: expect.stringMatching(/^The autopilot is already looking at this project in another process: it has been told, and looks again before it lets go\./) });
+      expect((await lease(id)).until!.getTime()).toBe(before + 1);
+      expect(await s.b.autopilot.look(id, 'nudge')).toBe('HELD');
+      expect((await lease(id)).until!.getTime()).toBe(before + 2);
+      expect((await lease(id)).owner).toBe('other:2:cafebabe');
+      expect(judgeCalls(s.ai)).toBe(0);
+      // Free: the route's autopilot looks, and says so.
+      await db.$executeRaw`UPDATE projects SET autopilot_lease_owner = NULL, autopilot_lease_until = NULL WHERE id = ${id}::uuid`;
+      const looked = await app.inject({ method: 'POST', url: `/api/projects/${id}/autopilot/run` });
+      expect(looked.json().nudge).toEqual({ looked: true, message: 'The autopilot looked at the project.' });
+      expect(judgeCalls(s.ai)).toBe(1);
+    } finally {
+      await app.close();
+    }
   });
 });

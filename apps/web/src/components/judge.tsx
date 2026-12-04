@@ -82,6 +82,7 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
         )}
       </div>
       {(ask.error || askRender.error || run.error) && <p className="mt-2 text-xs break-words text-red-700">{plainReason((ask.error ?? askRender.error ?? run.error)!.message)}</p>}
+      {run.data?.nudge && !run.data.nudge.looked && <p className="mt-2 text-xs break-words text-stone-600">{run.data.nudge.message}</p>}
       {panel.isError && <p className="mt-2 text-xs text-red-700">Could not load the Judge panel: {plainReason(panel.error.message)}</p>}
       {panel.data && panel.data.judgements.length === 0 && <p className="mt-3 text-sm text-stone-500">No judgement yet.</p>}
       {panel.data && panel.data.judgements.length > 0 && (

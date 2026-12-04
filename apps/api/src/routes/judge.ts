@@ -79,8 +79,14 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
   app.post('/api/projects/:id/autopilot/run', async (req) => {
     const project = await requireProject(req.params);
     req.log.info({ actor: actorOf(req), projectId: project.id }, 'autopilot nudged');
-    await c.autopilot.advance(project.id, 'nudge');
-    return loadJudgePanel(c.db, c.autopilot, project.id);
+    const outcome = await c.autopilot.look(project.id, 'nudge');
+    const panel = await loadJudgePanel(c.db, c.autopilot, project.id);
+    // Held by another process's autopilot: nothing was looked at here, and the answer says so.
+    const nudge =
+      outcome === 'HELD'
+        ? { looked: false, message: "The autopilot is already looking at this project in another process: it has been told, and looks again before it lets go. If that process has stopped, its hold ends within ten minutes: nudge again then." }
+        : { looked: true, message: 'The autopilot looked at the project.' };
+    return { ...panel, nudge };
   });
 
   /** A channel's autonomy level (its projects inherit it) and the voice profile the autopilot narrates with. */
