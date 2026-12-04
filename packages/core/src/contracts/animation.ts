@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ChannelGuideRef } from './channel-profile.ts';
-import { RENDER_TEMPLATES } from './render-spec.ts';
+import { NARRATOR_AWAY_REASONS } from './narrator.ts';
+import { RENDER_TEMPLATES, RenderAsset } from './render-spec.ts';
 
 /**
  * The animated render (Animation Engine Phase 1, Revision 1): an APPROVED
@@ -138,6 +139,45 @@ export const LookReviewReport = z.object({
 });
 export type LookReviewReport = z.infer<typeof LookReviewReport>;
 
+const ReportMs = z.number().int().min(0);
+const Share = z.number().min(0).max(1);
+
+/**
+ * The narrator on screen in a story render (SW-024): how much of it he was on screen, against the channel's
+ * numbers, where he stepped aside and why, measured by code after the build. The render's 'presenter' check is ok
+ * when coverage ≥ min and overlaps = 0.
+ */
+export const AnimationPresenterReport = z.object({
+  /** onMs over the render's length (narratorTally). */
+  coverage: Share,
+  /** The profile's targetCoverage and minCoverage the render was planned to. */
+  target: Share,
+  min: Share,
+  onMs: ReportMs,
+  awayMs: ReportMs,
+  /** The longest unbroken run away, whatever its reasons (a required run past the profile's maxAwayMs shows here). */
+  longestAwayMs: ReportMs,
+  /**
+   * The render's timeline in runs, in order from 0 to its end: on screen (no reason; the spec's narrator windows), or
+   * away with the reason that sent him away (neighbouring runs away for different reasons are listed apart).
+   */
+  windows: z.array(z.object({ fromMs: ReportMs, toMs: ReportMs, reason: z.enum(NARRATOR_AWAY_REASONS).optional() })),
+  /** Time away by reason (ms each, every reason listed); they add up to awayMs. */
+  away: z.record(z.enum(NARRATOR_AWAY_REASONS), ReportMs),
+  /** Frames where his reserved corner meets a story face (the top NARRATOR_LAYOUT.faceShare of an actor's screen box), a pop or a label: must be 0. */
+  overlaps: z.number().int().min(0),
+});
+export type AnimationPresenterReport = z.infer<typeof AnimationPresenterReport>;
+
+/** A file the silent render read from its public directory and the stored object it was fetched from, so its spec can be rendered again. */
+export const AnimationPublicFile = z.object({
+  /** As the spec names it: a relative path inside the public directory (never a URL). */
+  path: RenderAsset.refine((p) => !/^https?:\/\//i.test(p), { message: 'a path inside the public directory, not a URL' }),
+  /** The storage key it was fetched from. */
+  storageKey: z.string().min(1),
+});
+export type AnimationPublicFile = z.infer<typeof AnimationPublicFile>;
+
 /**
  * How a render is built (anthology design §6.5): a FILM stands alone (a title card, burned-in captions); an anthology
  * episode's story is an EPISODE_MEMBER segment (no title card, its first shot fades in from black, no burned-in
@@ -197,6 +237,14 @@ export const AnimationRenderReport = z.object({
   variant: z.enum(ANIMATION_RENDER_VARIANTS).optional(),
   /** A member segment's narration clock → its video (ms): where the narration's 0 falls in the render. Absent on a film's report. */
   narrationOffsetMs: z.number().int().optional(),
+  /** The narrator on screen (SW-024). Absent where the channel has none, and on every report made before it. */
+  presenter: AnimationPresenterReport.optional(),
+  /**
+   * Every stored file the silent render read from its public directory (sprites, sets, sourced images, the narrator's
+   * vectors), so the spec can be rendered again: an episode re-renders a member's clip ranges without the narrator.
+   * Written where the render has a narrator; absent elsewhere, and on every report made before it.
+   */
+  publicFiles: z.array(AnimationPublicFile).optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

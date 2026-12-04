@@ -17,6 +17,7 @@ import {
   RenderNarrator,
 } from './narrator.ts';
 import { describe, expect, it } from 'vitest';
+import { AnimationPresenterReport, AnimationRenderReport } from './animation.ts';
 import { encodeMouthLevels, PRESENTER_EXPRESSIONS, PRESENTER_POSES, presenterMascotFilesIn, RENDER_LIMITS } from './render-spec.ts';
 
 const issues = (input: unknown) => {
@@ -187,5 +188,77 @@ describe('the spec narrator (RenderNarrator)', () => {
   it("leaves the video's length to the spec: narratorTimeIssues names each window that ends after it", () => {
     expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 12_000)).toEqual([]);
     expect(narratorTimeIssues(RenderNarrator.parse(narrator()), 10_000)).toEqual([{ path: ['windows', 1, 'toMs'], message: "12000 ms is after the video's end (10000 ms)" }]);
+  });
+});
+
+describe("the render report's narrator fields", () => {
+  // A render report as stored before the narrator (every required field, nothing optional).
+  const stored = {
+    width: 1920,
+    height: 1080,
+    durationMs: 10_000,
+    scenes: { total: 0, byTemplate: {}, bySource: {}, list: [] },
+    fallbacks: [],
+    newCast: [],
+    missingCast: [],
+    music: { narrationOnly: true, coverage: 0, cues: [], attributions: [], notes: [] },
+    levels: null,
+    loudness: null,
+    stillCheck: { maxStaticHoldMs: 4000, ok: true, scenes: [] },
+    probe: null,
+    checks: [],
+    checksPassed: true,
+    render: null,
+    costs: { estimateUsd: null, ceilingUsd: 1, spentUsd: 0, aiUsd: 0, imagesUsd: 0 },
+    stepsMs: {},
+  };
+  const presenter = {
+    coverage: 0.76,
+    target: 0.75,
+    min: 0.6,
+    onMs: 7600,
+    awayMs: 2400,
+    longestAwayMs: 2400,
+    windows: [
+      { fromMs: 0, toMs: 4000 },
+      { fromMs: 4000, toMs: 5400, reason: 'template' },
+      { fromMs: 5400, toMs: 6400, reason: 'wide' },
+      { fromMs: 6400, toMs: 10_000 },
+    ],
+    away: { template: 1400, zone: 0, look: 0, climax: 0, wide: 1000, insert: 0 },
+    overlaps: 0,
+  };
+  const publicFiles = [
+    { path: 'cast/character/merchant/front.png', storageKey: 'channels/c1/image/a1.png' },
+    { path: 'mascot/heads/head_shocked.svg', storageKey: 'channels/c1/brand/h1.svg' },
+  ];
+
+  it('are absent from a report stored before them, which reads back byte-identical', () => {
+    const parsed = AnimationRenderReport.parse(stored);
+    expect(JSON.stringify(parsed)).toBe(JSON.stringify(stored));
+    expect(parsed).not.toHaveProperty('presenter');
+    expect(parsed).not.toHaveProperty('publicFiles');
+  });
+
+  it('round-trip on a narrator render: coverage, runs on and away with their reasons, away time by reason, overlaps, the stored files', () => {
+    const parsed = AnimationRenderReport.parse({ ...stored, presenter, publicFiles });
+    expect(parsed.presenter).toEqual(presenter);
+    expect(parsed.publicFiles).toEqual(publicFiles);
+    expect(JSON.stringify(AnimationRenderReport.parse(JSON.parse(JSON.stringify(parsed))))).toBe(JSON.stringify(parsed));
+    // The on-screen runs are the narrator's windows; the rest add up to the time away.
+    expect(narratorTally(presenter.windows.filter((w) => !w.reason), 10_000)).toMatchObject({ coverage: presenter.coverage, onMs: presenter.onMs, awayMs: presenter.awayMs, longestAwayMs: presenter.longestAwayMs });
+    expect(Object.values(presenter.away).reduce((a, b) => a + b, 0)).toBe(presenter.awayMs);
+  });
+
+  it('name every reason, only known reasons, shares in 0..1, and public paths inside the directory', () => {
+    const { insert: _i, ...noInsert } = presenter.away;
+    expect(AnimationPresenterReport.safeParse({ ...presenter, away: noInsert }).success).toBe(false);
+    expect(AnimationPresenterReport.safeParse({ ...presenter, windows: [{ fromMs: 0, toMs: 1000, reason: 'boredom' }] }).success).toBe(false);
+    expect(AnimationPresenterReport.safeParse({ ...presenter, coverage: 1.2 }).success).toBe(false);
+    expect(AnimationPresenterReport.safeParse({ ...presenter, overlaps: -1 }).success).toBe(false);
+    for (const path of ['https://cdn.example.com/a.png', '../a.png', '/srv/a.png', '']) {
+      expect(AnimationRenderReport.safeParse({ ...stored, publicFiles: [{ path, storageKey: 'k' }] }).success, path).toBe(false);
+    }
+    expect(AnimationRenderReport.safeParse({ ...stored, publicFiles: [{ path: 'a.png', storageKey: '' }] }).success).toBe(false);
   });
 });
