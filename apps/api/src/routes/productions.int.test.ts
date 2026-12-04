@@ -1,5 +1,5 @@
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
-import { HISTORY_ECONOMICS_CHANNEL, PRODUCTION_STEPS, type ProductionProgress, type ProductionsBoardView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
+import { HISTORY_ECONOMICS_CHANNEL, PRODUCTION_STEPS, PROGRESS_UNITS, PROGRESS_UNIT_DEFINITIONS, type ProductionProgress, type ProductionsBoardView, type ProgressDurationsView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,8 +9,9 @@ import { createContainer, type AppContainer } from '../container.ts';
 import { parseEnv } from '../env.ts';
 
 /**
- * The progress routes through the real application, on mock stages: GET /api/productions (the board) and
- * GET /api/projects/:id/progress (one film's card with its step times). Both only read.
+ * The progress routes through the real application, on mock stages: GET /api/productions (the board),
+ * GET /api/projects/:id/progress (one film's card with its step times) and GET /api/progress/durations (where the
+ * estimates come from). All three only read.
  */
 
 const db = useTestDatabase();
@@ -216,5 +217,85 @@ describe('GET /api/projects/:id/progress', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'CONFLICT', message: expect.stringContaining('part of an anthology episode') });
     expect((await s.board()).items.map((x) => x.id)).toEqual([film.id]);
+  });
+});
+
+describe('GET /api/progress/durations', () => {
+  /** A job of `type` that ran for `seconds`, seeded directly: a real run unless said otherwise. */
+  const ran = (projectId: string, seconds: number, isMock = false) => {
+    const completedAt = new Date(Date.now() - 3_600_000);
+    return db.job.create({ data: { projectId, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 0, attempts: 1, isMock, startedAt: new Date(completedAt.getTime() - seconds * 1000), completedAt } });
+  };
+
+  it('is every unit as a seed, marked as a seed, when nothing real has run', async () => {
+    const s = await start();
+    const created = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    // A mock run measures nothing.
+    await s.post(`/api/projects/${created.id}/jobs`, { type: 'RESEARCH' });
+    await s.c.runner.drain();
+    await ran(created.id, 5_000, true);
+
+    const view = await s.get<ProgressDurationsView>('/api/progress/durations');
+    expect(view).toMatchObject({ cachedForSec: 600, minSamples: 3, windowDays: 120, channel: null, rows: [] });
+    expect(Number.isNaN(Date.parse(view.computedAt))).toBe(false);
+    expect(view.units.map((u) => u.unit)).toEqual([...PROGRESS_UNITS]);
+    for (const u of view.units) {
+      const seedSec = PROGRESS_UNIT_DEFINITIONS[u.unit].seedSec;
+      expect(u, u.unit).toMatchObject({ source: 'SEED', basis: 'SEEDED', scope: null, samples: 0, seedSec, midSec: seedSec, lowSec: Math.round(seedSec * 0.5), highSec: Math.round(seedSec * 1.5), slowSec: seedSec * 2 });
+      expect(u.seedSource.length, u.unit).toBeGreaterThan(0);
+    }
+    expect(view.units.find((u) => u.unit === 'RESEARCH')?.measuredFrom).toBe('RESEARCH');
+    expect(view.units.find((u) => u.unit === 'RENDER_GATE')?.measuredFrom).toBe('JUDGE:ANIMATION');
+    expect(view.units.find((u) => u.unit === 'UPLOAD')?.measuredFrom).toBeNull();
+  });
+
+  it('shows what was measured, for the channel asked for, and the board uses the same figures', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    const inChannel = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    await setProjectChannel(db, inChannel.id, channelId);
+    const alone = (await s.post('/api/projects', { ...tulipInput, title: 'The South Sea Bubble' })).json<ProjectDetailView>();
+    for (const seconds of [100, 200, 300]) await ran(inChannel.id, seconds);
+    for (const seconds of [1_000, 2_000]) await ran(alone.id, seconds);
+
+    // The channel's own three runs.
+    const forChannel = await s.get<ProgressDurationsView>(`/api/progress/durations?channel=${HISTORY_ECONOMICS_CHANNEL.slug}`);
+    expect(forChannel.channel).toEqual({ id: channelId, slug: HISTORY_ECONOMICS_CHANNEL.slug, name: HISTORY_ECONOMICS_CHANNEL.name });
+    expect(forChannel.units.find((u) => u.unit === 'RESEARCH')).toMatchObject({ source: 'MEASURED', basis: 'MEASURED', scope: 'CHANNEL', samples: 3, lowSec: 150, midSec: 200, highSec: 250, slowSec: 280, seedSec: 1000 });
+    expect(forChannel.units.filter((u) => u.source === 'MEASURED').map((u) => u.unit)).toEqual(['RESEARCH']);
+    expect((await s.get<ProgressDurationsView>(`/api/progress/durations?channel=${channelId}`)).units).toEqual(forChannel.units);
+
+    // A film in no channel has two runs of its own: every film's five are used.
+    const forNone = await s.get<ProgressDurationsView>('/api/progress/durations');
+    expect(forNone.channel).toBeNull();
+    expect(forNone.units.find((u) => u.unit === 'RESEARCH')).toMatchObject({ source: 'MEASURED', scope: 'KIND', samples: 5, midSec: 300 });
+    expect(forNone.rows).toEqual(forChannel.rows);
+    expect(forNone.rows.map((r) => [r.type, r.scope, r.channelId, r.samples])).toEqual([
+      ['RESEARCH', 'CHANNEL', channelId, 3],
+      ['RESEARCH', 'CHANNEL', null, 2],
+      ['RESEARCH', 'KIND', null, 5],
+      ['RESEARCH', 'TYPE', null, 5],
+    ]);
+
+    // Kept ten minutes: a run that finishes now is not in the figures yet.
+    await ran(alone.id, 3_000);
+    const again = await s.get<ProgressDurationsView>('/api/progress/durations');
+    expect(again.computedAt).toBe(forNone.computedAt);
+    expect(again.rows).toEqual(forNone.rows);
+
+    // The board estimates with the same figures: research is expected to take 200 s in the channel, 300 s outside it.
+    const board = await s.board();
+    const left = (id: string) => board.items.find((x) => x.id === id)!.timing.left!;
+    expect(left(inChannel.id).basis).toBe('MIXED');
+    expect(left(alone.id).midSec - left(inChannel.id).midSec).toBe(100);
+    expect((await s.progress(inChannel.id)).timing.left).toEqual(left(inChannel.id));
+  });
+
+  it('is 404 for a channel that does not exist, and refuses an empty one', async () => {
+    const s = await start();
+    const missing = await s.app.inject({ method: 'GET', url: '/api/progress/durations?channel=no-such-channel' });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toMatchObject({ error: 'NOT_FOUND' });
+    expect((await s.app.inject({ method: 'GET', url: '/api/progress/durations?channel=' })).statusCode).toBe(400);
   });
 });

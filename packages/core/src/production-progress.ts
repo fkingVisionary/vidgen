@@ -1524,14 +1524,19 @@ export interface ProductionsBoardView {
   items: ProductionProgress[];
 }
 
+/** What a measured figure covers: one channel's projects of a kind, every project of a kind, or every project. */
+export type DurationScope = 'CHANNEL' | 'KIND' | 'TYPE';
+
 /** One row of the measured run times (GET /api/progress/durations). */
 export interface DurationRowView {
   /** A job type, or "JUDGE:<gate>" for the Judge's call at a gate. */
   type: string;
-  /** The project kind it was measured for (null: every kind). */
+  scope: DurationScope;
+  /** The project kind it was measured for (null at scope TYPE). */
   kind: string | null;
-  /** The channel it was measured for (null: every channel). */
+  /** The channel it was measured for (null at scope KIND and TYPE, and at scope CHANNEL for projects in no channel). */
   channelId: string | null;
+  /** Real runs measured: succeeded, not mock, in the window. */
   samples: number;
   p25Sec: number;
   p50Sec: number;
@@ -1542,11 +1547,15 @@ export interface DurationRowView {
 /** One unit's expected time as an estimate uses it: measured, or a seed marked as a seed. */
 export interface UnitDurationView extends UnitDuration {
   unit: ProgressUnit;
-  /** MEASURED: from `samples` real runs at `scope`; SEED: no three real runs yet. */
+  /** What it is measured from: a job type, "JUDGE:<gate>", or null when nothing measures it (packaging, the upload). */
+  measuredFrom: string | null;
+  /** MEASURED: from `samples` real runs at `scope`; SEED: fewer than the runs needed, so the seed is used. */
   source: 'MEASURED' | 'SEED';
-  /** What the measured figure covers: this channel's films, every film, every project; null for a seed. */
-  scope: 'CHANNEL' | 'KIND' | 'TYPE' | null;
+  /** What the measured figure covers; null for a seed. */
+  scope: DurationScope | null;
+  /** The runs behind the figure (0 for a seed). */
   samples: number;
+  /** The seed, shown beside a measurement too. */
   seedSec: number;
   seedSource: string;
 }
@@ -1558,8 +1567,18 @@ export interface ProgressDurationsView {
   cachedForSec: number;
   /** Runs needed before a measurement replaces a seed. */
   minSamples: number;
-  /** The channel the units were resolved for (null: no channel). */
+  /** How far back runs are measured. */
+  windowDays: number;
+  /** The channel the units were resolved for (null: films in no channel). */
   channel: { id: string; slug: string; name: string } | null;
+  /** Each unit of a film as an estimate uses it for that channel. */
   units: UnitDurationView[];
+  /** Every measured row. */
   rows: DurationRowView[];
+}
+
+/** The type a unit's time is measured from: its job type, "JUDGE:<gate>" for the Judge's call, null when nothing measures it. */
+export function unitMeasuredFrom(unit: ProgressUnit): string | null {
+  const def = PROGRESS_UNIT_DEFINITIONS[unit];
+  return def.kind === 'JOB' && def.job ? def.job : def.kind === 'GATE' && def.gate ? `JUDGE:${def.gate}` : null;
 }

@@ -1,5 +1,6 @@
-import type { ProductionProgress, ProductionsBoardView } from '@docengine/core';
-import { BOARD_VIEWS, productionProgress, productionsBoard, type ProgressDeps } from '@docengine/judge';
+import { findChannel } from '@docengine/animation';
+import type { ProductionProgress, ProductionsBoardView, ProgressDurationsView } from '@docengine/core';
+import { BOARD_VIEWS, ProgressDurations, productionProgress, productionsBoard, type ProgressDeps } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -20,11 +21,21 @@ const BoardQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(50),
 });
 
-/** What the progress routes read of the container: raw reads and four settings. No stage, no provider. */
-export function progressDeps(c: AppContainer): ProgressDeps {
+const DurationsQuery = z.object({
+  /** Resolve each unit for this channel's films (its slug or id). Absent: for films in no channel. */
+  channel: z.string().trim().min(1).max(100).optional(),
+});
+
+/**
+ * What the progress routes read of the container: raw reads and four settings. No stage, no provider. With
+ * `durations`, a card's weights, its estimate of the work left and its "slower than usual" flag use the measured run
+ * times; without, the seeds.
+ */
+export function progressDeps(c: AppContainer, durations?: ProgressDurations): ProgressDeps {
   return {
     db: c.db,
     config: { videoCapUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, autopilotEnabled: c.env.AUTOPILOT_ENABLED, workerConcurrency: c.env.WORKER_CONCURRENCY, lockTimeoutMs: c.env.JOB_LOCK_TIMEOUT_MS },
+    ...(durations ? { durations: (channelId: string | null) => durations.unitsFor(channelId) } : {}),
   };
 }
 
@@ -35,9 +46,13 @@ export function progressDeps(c: AppContainer): ProgressDeps {
  * - GET /api/productions: the board. Every film with its progress, in the board's order, with the counts of all of
  *   them (how many need the owner) and the same per channel.
  * - GET /api/projects/:id/progress: one film's card, with each step's start and end.
+ * - GET /api/progress/durations: where the estimates come from. Each unit of machine work with the time expected of
+ *   it, marked MEASURED (from how many real runs, of which channel or of every film) or SEED, and every measured row.
  */
 export async function productionRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
-  const deps = progressDeps(c);
+  // One measured table for the process, kept ten minutes: the board, the card and the durations route share it.
+  const durations = new ProgressDurations(c.db);
+  const deps = progressDeps(c, durations);
 
   app.get('/api/productions', async (req): Promise<ProductionsBoardView> => {
     const q = BoardQuery.parse(req.query ?? {});
@@ -53,5 +68,11 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
     const progress = await productionProgress(deps, project.id);
     if (!progress) throw new NotFoundError('Project', id);
     return progress;
+  });
+
+  app.get('/api/progress/durations', async (req): Promise<ProgressDurationsView> => {
+    const q = DurationsQuery.parse(req.query ?? {});
+    const channel = q.channel ? await findChannel(c.db, q.channel) : null;
+    return durations.view(channel ? { id: channel.id, slug: channel.slug, name: channel.name } : null);
   });
 }

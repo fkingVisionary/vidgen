@@ -95,6 +95,17 @@ export {
   type ProgressDeps,
   type SnapshotFilter,
 } from './progress/loader.ts';
+export {
+  DURATION_CACHE_MS,
+  DURATION_MIN_RUN_SECONDS,
+  DURATION_MIN_SAMPLES,
+  DURATION_WINDOW_DAYS,
+  ProgressDurations,
+  measureDurations,
+  toUnitDurations,
+  unitDurationViews,
+  type DurationsOptions,
+} from './progress/durations.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {
