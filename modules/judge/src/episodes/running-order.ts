@@ -40,7 +40,7 @@ export interface OrderStory {
   commissionScore: number;
   /** One of the profile's editorial subjects. */
   subject: string;
-  /** The pitch's era: a decade or century bucket ("1950s", "17th century", "present"); see eraBucket. */
+  /** The pitch's era: a decade or a century ("1950s", "17th century", "present"); see eraCentury. */
   era: string;
   /** Country or region; see regionBucket. */
   region: string;
@@ -81,8 +81,11 @@ export interface AdjacentPair extends PairPenalty {
 }
 
 /**
- * An era's bucket: the century it falls in, so two stories of one century are the same era (+2). The pitch gives a
- * decade or a century; years, ranges, "c."/"circa", AD/CE/BC/BCE and words like "early" or "late" are read too:
+ * The century an era falls in: the running order's "same era" (+2 for two adjacent stories of one century). It is
+ * not the pitch's own era key (episodes/pitch.ts normalises the era's text, so each decade is an era of its own
+ * there): three stories of the 1950s, 1960s and 1970s are three eras to the pitch's variety rule and one century
+ * here. The pitch gives a decade or a century; years, ranges, "c."/"circa", AD/CE/BC/BCE and words like "early" or
+ * "late" are read too:
  * - a year or a decade is in the century of its hundreds: "1950s" and "1900" → "20th century", "1620s" → "17th
  *   century", "c. 301 AD" → "4th century" (the 1900s are the 20th century, as people count them);
  * - "Nth century" is that century ("late 19th century" → "19th century"; "5th century BC" → "5th century BC", BC
@@ -91,32 +94,37 @@ export interface AdjacentPair extends PairPenalty {
  * - a range is the century of its midpoint, from its first year to its last: "1890s–1910s" is 1890–1919, midpoint
  *   1904.5, "20th century"; "200 BC – 100 AD" → "1st century BC";
  * - "present", "present day", "today", "nowadays" and "contemporary" are `presentYear` (default: this year);
- * - a one- or two-digit year counts only with an era designator ("79 AD"), so "Apollo 11" is not a year;
- * - anything with no date in it ("Bronze Age", "The Bronze Age") is a bucket of its own words ("bronze age"):
- *   two Bronze Age stories are one era, and a Bronze Age story shares no bucket with a dated one;
+ * - a number written with thousands separators is one number: "10,000 BC" → "100th century BC";
+ * - a year of one or two digits, or of more than four, counts only with an era designator ("79 AD", "10,000 BC"),
+ *   so "Apollo 11" and "20,000 leagues" are not years;
+ * - a number that counts years is not a year: "1,200 years ago", "300-year-old" and "65 million years ago" name no
+ *   date, and are read as words;
+ * - anything with no date in it ("Bronze Age", "The Bronze Age", "1,200 years ago") is a bucket of its own words
+ *   ("bronze age", "1200 years ago"): two Bronze Age stories are one era, and a Bronze Age story shares no bucket
+ *   with a dated one;
  * - an era with no words at all is null, and null is never the same era as anything.
  */
-export function eraBucket(era: string, presentYear: number = new Date().getUTCFullYear()): string | null {
-  const text = era.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+export function eraCentury(era: string, presentYear: number = new Date().getUTCFullYear()): string | null {
+  const text = era.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const span = eraSpan(text, presentYear);
   if (span) {
     const mid = (span[0] + span[1]) / 2;
     return mid >= 0 ? `${ordinal(Math.floor(mid / 100) + 1)} century` : `${ordinal(Math.ceil(-mid / 100))} century BC`;
   }
-  const words = text.replace(/^\s*the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = text.replace(THOUSANDS, '$1').replace(/^\s*the\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
   return words || null;
 }
 
 /** A region's bucket: the country or region before any detail ("Soviet Union, Ural Mountains" → "soviet union"); null when empty. */
 export function regionBucket(region: string): string | null {
   const head = region.split(/[,;(/]/)[0] ?? region;
-  const words = head.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/^\s*the\s+/, '').replace(/\s+/g, ' ').trim();
+  const words = head.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^\s*the\s+/, '').replace(/\s+/g, ' ').trim();
   return words || null;
 }
 
 /**
- * The penalty of two adjacent stories (§5.2 rule 3): same subject +3, same era bucket +2, same region +2, same tone
- * +2, two tragedies +3 (so two tragedies side by side cost 5).
+ * The penalty of two adjacent stories (§5.2 rule 3): same subject +3, same era (eraCentury) +2, same region +2, same
+ * tone +2, two tragedies +3 (so two tragedies side by side cost 5).
  */
 export function pairPenalty(a: OrderStory, b: OrderStory): PairPenalty {
   return penaltyOf(prepareOne(a), prepareOne(b));
@@ -245,7 +253,12 @@ const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : (O
 
 const PRESENT = /\b(?:present(?:[\s-]day)?|today|nowadays|contemporary)\b/g;
 const DESIGNATOR = /\b(?:(b\.?\s?c\.?(?:\s?e\.?)?)|(a\.?\s?d\.?|c\.?\s?e\.?))(?![a-z])/g;
-const NUMBER = /(\d+)(st|nd|rd|th|'s|s)?\b/g;
+/** A number, as one number when it is written with thousands separators ("10,000"), and what follows it directly. */
+const NUMBER = /(\d{1,3}(?:,\d{3})+|\d+)(st|nd|rd|th|'s|s)?\b/g;
+/** A thousands separator: a comma between a digit and a group of exactly three. */
+const THOUSANDS = /(\d),(?=\d{3}(?!\d))/g;
+/** What follows a number that counts years rather than naming one: "1,200 years ago", "300-year-old", "65 million years". */
+const COUNT_AFTER = /^[\s-]*(?:hundred|thousand|million|billion|years?|yrs?|decades?|centur(?:y|ies)|millenni(?:um|a))\b/;
 
 /** The years an era names, signed (BC negative), from its first to its last; null when it names none. */
 function eraSpan(text: string, presentYear: number): [number, number] | null {
@@ -254,7 +267,7 @@ function eraSpan(text: string, presentYear: number): [number, number] | null {
   const spans: [number, number][] = [];
   const bcAt = (at: number) => (designators.find((d) => d.at > at) ?? designators.filter((d) => d.at < at).at(-1))?.bc ?? false;
   for (const m of text.matchAll(NUMBER)) {
-    const digits = m[1]!;
+    const digits = m[1]!.replace(/,/g, '');
     const n = Number(digits);
     const suffix = m[2];
     const bc = bcAt(m.index);
@@ -266,7 +279,8 @@ function eraSpan(text: string, presentYear: number): [number, number] | null {
       const width = n % 100 === 0 ? 99 : 9;
       spans.push(bc ? [-(n + width), -n] : [n, n + width]);
     } else {
-      if (digits.length > 4 || (digits.length < 3 && !designators.length)) continue;
+      if (digits.length > 6 || ((digits.length < 3 || digits.length > 4) && !designators.length)) continue;
+      if (COUNT_AFTER.test(text.slice(m.index + m[0].length))) continue;
       spans.push(bc ? [-n, -n] : [n, n]);
     }
   }
@@ -276,7 +290,7 @@ function eraSpan(text: string, presentYear: number): [number, number] | null {
 }
 
 function prepareOne(s: OrderStory, index = 0): Prepared {
-  return { s, index, subject: s.subject.trim().toLowerCase(), era: eraBucket(s.era), region: regionBucket(s.region), tone: s.tone.trim().toUpperCase() };
+  return { s, index, subject: s.subject.trim().toLowerCase(), era: eraCentury(s.era), region: regionBucket(s.region), tone: s.tone.trim().toUpperCase() };
 }
 
 function penaltyOf(a: Prepared, b: Prepared): PairPenalty {

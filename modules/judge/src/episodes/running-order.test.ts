@@ -1,7 +1,7 @@
 import { SAY_WHAT_PROFILE } from '@docengine/channel';
 import { ChannelProfile, RunningOrder, formatOf, type ChannelFormat } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { adjacencyPenalties, compareCandidateKeys, connectiveMidpointsSec, eraBucket, pairPenalty, proposeRunningOrder, regionBucket, validateOrderProposal, type OrderStory } from './running-order.ts';
+import { adjacencyPenalties, compareCandidateKeys, connectiveMidpointsSec, eraCentury, pairPenalty, proposeRunningOrder, regionBucket, validateOrderProposal, type OrderStory } from './running-order.ts';
 
 const FORMAT: ChannelFormat = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE), 'ANTHOLOGY');
 
@@ -43,7 +43,7 @@ function shuffled<T>(items: readonly T[], seed: number): T[] {
   return out;
 }
 
-describe('eraBucket', () => {
+describe('eraCentury', () => {
   it.each([
     ['1950s', '20th century'],
     ['1900s', '20th century'],
@@ -60,19 +60,30 @@ describe('eraBucket', () => {
     ['Bronze Age', 'bronze age'],
     ['The Bronze Age', 'bronze age'],
     ['Apollo 11', 'apollo 11'],
+    // A number with thousands separators is one number; beyond four digits it is a year only with a designator.
+    ['10,000 BC', '100th century BC'],
+    ['12,000 BCE', '120th century BC'],
+    ['c. 1,200 AD', '13th century'],
+    ['20,000 leagues', '20000 leagues'],
+    // A number that counts years names no date.
+    ['1,200 years ago', '1200 years ago'],
+    ['1200 years ago', '1200 years ago'],
+    ['300 years ago', '300 years ago'],
+    ['65 million years ago', '65 million years ago'],
+    ['The 100 Years War, 1337–1453', '14th century'],
   ])('%s → %s', (era, bucket) => {
-    expect(eraBucket(era)).toBe(bucket);
+    expect(eraCentury(era)).toBe(bucket);
   });
 
   it('reads "present" as the present year', () => {
-    expect(eraBucket('present', 2026)).toBe('21st century');
-    expect(eraBucket('present day', 2026)).toBe('21st century');
-    expect(eraBucket('1990s–present', 2026)).toBe('21st century');
+    expect(eraCentury('present', 2026)).toBe('21st century');
+    expect(eraCentury('present day', 2026)).toBe('21st century');
+    expect(eraCentury('1990s–present', 2026)).toBe('21st century');
   });
 
   it('gives no bucket to an era with no words', () => {
-    expect(eraBucket('')).toBeNull();
-    expect(eraBucket(' – ')).toBeNull();
+    expect(eraCentury('')).toBeNull();
+    expect(eraCentury(' – ')).toBeNull();
   });
 });
 
@@ -93,7 +104,7 @@ describe('pairPenalty', () => {
   it('costs 3 for the same subject', () => {
     expect(pairPenalty(a!, { ...b!, subject: ' Science' })).toEqual({ penalty: 3, reasons: ['same subject (science)'] });
   });
-  it('costs 2 for the same era bucket', () => {
+  it('costs 2 for the same century', () => {
     expect(pairPenalty(a!, { ...b!, era: '1920s' })).toEqual({ penalty: 2, reasons: ['same era (20th century)'] });
   });
   it('costs 2 for the same region', () => {

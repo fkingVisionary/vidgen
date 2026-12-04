@@ -64,7 +64,7 @@ export {
   adjacencyPenalties,
   compareCandidateKeys,
   connectiveMidpointsSec,
-  eraBucket,
+  eraCentury,
   pairPenalty,
   proposeRunningOrder,
   regionBucket,
