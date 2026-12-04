@@ -379,7 +379,7 @@ function layFields(base: EffectiveVoiceConfig, f: VoiceProfileFieldsInput | unde
 }
 
 /** A version to be written, checked: the configured provider, a measurable output format, a voice, settings the provider takes, a configuration that parses whole. */
-function checked(provider: ConfigProvider, f: EffectiveVoiceConfig): EffectiveVoiceConfig {
+function checked(provider: Pick<ConfigProvider, 'info' | 'normalizeSettings'>, f: EffectiveVoiceConfig): EffectiveVoiceConfig {
   if (f.provider !== provider.info.name) throw new ProfileError(`Profiles are made for the configured voice provider (${provider.info.name}); this configuration is for ${f.provider}`);
   if (!OUTPUT_FORMAT.test(f.outputFormat)) throw new ProfileError(`Output format "${f.outputFormat}" cannot be measured or joined here: use an mp3_*, wav_* or pcm_* format (e.g. mp3_44100_128)`);
   if (!f.voiceId.trim()) throw new ProfileError('A voice id is needed');
@@ -470,6 +470,29 @@ export async function createProfileFamily(db: Database, provider: VoiceProvider,
     const family = await tx.voiceProfileFamily.create({ data: { name: input.name, description: input.description ?? null, createdBy: actor } });
     return createVersion(tx, family, f, { origin: { kind: 'LIBRARY' }, basedOnId: null, notes: input.notes ?? null, actor });
   });
+}
+
+/**
+ * A new saved profile (v1) from a whole configuration, written in the
+ * caller's transaction: a seed's, which makes the channel the profile is for
+ * and binds it in the same transaction. Nothing is taken from a configured
+ * provider (a seed runs without one): the configuration names its provider,
+ * voice, model and output format, and is checked as every version is
+ * (`provider` gives the provider's name and normalises its settings). Named
+ * under the names' lock: the name, else "name (provider, language)", then
+ * numbered, as the house profile is. Never the library default.
+ */
+export async function createProfileFamilyIn(
+  tx: Tx,
+  provider: Pick<ConfigProvider, 'info' | 'normalizeSettings'>,
+  input: { name: string; description: string | null; notes: string | null; config: EffectiveVoiceConfig },
+  actor: string,
+): Promise<ProfileRow> {
+  const f = checked(provider, input.config);
+  await lockNames(tx);
+  const name = await freeName(tx, input.name, f.provider, f.language);
+  const family = await tx.voiceProfileFamily.create({ data: { name, description: input.description, createdBy: actor } });
+  return createVersion(tx, family, f, { origin: { kind: 'LIBRARY' }, basedOnId: null, notes: input.notes, actor });
 }
 
 /**

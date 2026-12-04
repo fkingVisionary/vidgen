@@ -356,6 +356,50 @@ Plan: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). State: [STATUS.md](STATU
   - Changing a locked trait, the palette or the logo identity still needs
     the owner.
 
+## SW-014: The talking mouths are approved; skeptical shows a short flat line between words
+
+- **Date:** 2026-12-03
+- **Decision:** The owner approved the 18 talking-mouth files in
+  `brand/say-what/mascot/mouths/` and chose option (b) for the skeptical
+  face. In the owner's words:
+
+  > "Approved: option (b). Use a short, flat mouth line between words. During speech, animate the mouth in a restrained, natural way, with shapes appropriate to the audio where possible. The approved resting expressions must remain pixel-consistent with the canonical SVGs. Do not redesign the face or permanently add a mouth to expressions that currently have none. Treat talking animation as a temporary animation state layered over the approved character artwork."
+
+- **The choice it answers:** the approved skeptical face has no mouth.
+  While it talks, should the mouth (a) vanish between words, or (b) show a
+  short flat line between words?
+- **What it changes:**
+  - One file. `skeptical_closed.svg` becomes a short flat ink line (16 u,
+    round caps) from (490, 604) to (570, 604), the corners its half and
+    open states share. The other 17 files are approved as drawn; only the
+    approval wording in their descriptions changes.
+  - The rig's mouth choice (`packages/render/src/mouth.ts`):
+    - Rest wherever the narration is silent. Each face is then exactly as
+      its canonical file draws it, so neutral and skeptical have no mouth.
+      The talking states are swapped in only while the narration speaks.
+    - Restrained talking. Half is the common state. Open comes only on
+      clear peaks, for at most 200 ms. The mouth closes briefly between
+      words, at pauses, and on m, b and p when the narration's character
+      timings show them. Every state holds at least 100 ms. After 0.8 s of
+      silence the face returns to rest.
+    - With the narration's word and character timings, the shapes follow
+      the words (`timedMouthLevels`). Without them, loudness alone decides
+      (`mouthLevels`).
+- **Why:**
+  - The approved faces stay the approved art.
+  - A face without a mouth gains one only as a temporary talking state.
+  - The flat line reads as a closed mouth between words, where a mouth
+    that vanished would blink out several times a second.
+- **Consequences:**
+  - Tests hold the rest to the approved art. Unit tests check that every
+    expression's rest face is its file's `#face` and that skeptical's line
+    never shows at rest. An integration test renders each face at rest at
+    1080p and compares it with its canonical file drawn by the same browser.
+  - The skeptical line also shows for a moment before the first word and
+    after the last (the mouth forms and settles), and on m, b and p.
+  - The Stage 3 seed registers the mouth files in the brand registry; their
+    approval is recorded there.
+
 ---
 
 ## Found in code, not yet written up

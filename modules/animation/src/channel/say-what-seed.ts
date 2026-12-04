@@ -1,0 +1,460 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  BRAND_REGISTRY,
+  SAY_WHAT_BRAND_FILES,
+  SAY_WHAT_BRAND_SET,
+  SAY_WHAT_CHANNEL,
+  SAY_WHAT_PRESENTER,
+  SAY_WHAT_PRESENTER_LOOK,
+  SAY_WHAT_VOICE,
+  brandRole,
+  channelBrandAssets,
+  sayWhatGuide,
+  sayWhatProfile,
+  type BrandAssetMetadata,
+  type BrandFile,
+  type RegisteredBrandAsset,
+} from '@docengine/channel';
+import { DEFAULT_VOICE_PROFILE_CONFIG, type EffectiveVoiceConfig } from '@docengine/core';
+import type { Database, Prisma, Tx } from '@docengine/database';
+import { ConflictError } from '@docengine/pipeline';
+import { ELEVENLABS_SETTINGS, normalizeVoiceSettings, type ProviderInfo, type StorageProvider } from '@docengine/providers';
+import { ensureVisualPreset } from '@docengine/storyboard';
+import { createProfileFamilyIn } from '@docengine/voice';
+import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type PresenterImport } from '../cast/import.ts';
+import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems } from './service.ts';
+
+/**
+ * The Say What? seed (Stage 3; every deploy runs it, after History &
+ * Economics'): the channel's real configuration from its canonical profile
+ * (@docengine/channel, from docs/channels/SAY_WHAT.md), its brand asset
+ * registry, its own voice and its presenter.
+ *
+ * Channel absent: it is created with guide version 1 (the canonical guide and
+ * profile, naming its stored brand assets and the illustrated look's visual
+ * profile family) and autonomy L0; every brand file is registered as a library
+ * asset of the channel (VECTOR or FONT, with its provenance), the channel's own
+ * voice profile family (v1) is made and bound (SW-011), and the presenter's cast
+ * item is imported from the vector master (SW-006). The profile's references are
+ * checked as setChannelProfile checks them, with nothing pending, before anything
+ * is committed. The brand files are uploaded first, under deterministic keys
+ * (their role and checksum), then every row is written in one transaction: when
+ * storage cannot take them, nothing is written and the seed is skipped for this
+ * deploy (the next one creates the channel). A brand file missing from the image
+ * is a defect of the build, and refuses the seed.
+ *
+ * Channel present (by its slug; or, when a person changed the slug, the one
+ * channel that holds the brand set's registered files; never a second
+ * Say What?): no new guide version, no profile change, the autonomy level and the
+ * voice binding left as a person set them. Only what is missing is filled in,
+ * under the channel's lock: a brand file not registered yet (read from the image
+ * only then; one missing from it is noted), the stored copy of a registered file
+ * that storage lost (the same file under the same key; the row is left as it is),
+ * the voice family and its binding when the channel has no voice and the seed
+ * never made its family (a family it made that is no longer bound was unbound by
+ * a person), the presenter's imported item when its key is free. Storage is
+ * best-effort here: what it cannot check or take is noted and left for the next
+ * deploy, and a file is registered only once it is stored. What does not hold
+ * (a person's edit, a file of the image that differs) is noted, never fixed and
+ * never a failure: a deploy fails only on a defect of the code.
+ */
+
+export const SAY_WHAT_SEED_ACTOR = 'seed';
+/** The storyboard library's preset the channel's look resolves to (KI-54). */
+export const SAY_WHAT_VISUAL_PRESET = 'illustrated-documentary';
+/** The registry's storage folder for the brand set's files. */
+const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
+
+export interface SeedSayWhatOptions {
+  /** The deployment's voice model and output format (its configured defaults): the voice family's version 1 is made with them. */
+  voice: { model: string; outputFormat: string };
+  /** The root the brand files are read from, as the repository lays them out (default: brandRoot()). */
+  root?: string;
+}
+
+/** What the seed did: the channel seeded (created, or filled in), or skipped for this deploy with nothing written. */
+export type SayWhatSeedResult = SayWhatSeeded | SayWhatSkipped;
+
+export interface SayWhatSeeded {
+  skipped: false;
+  channelId: string;
+  /** The channel's slug (say-what, or the one a person changed it to). */
+  slug: string;
+  created: boolean;
+  /** Brand files written to storage by this run (the others were found stored, or registered already). */
+  uploaded: number;
+  /** Brand files registered by this run. */
+  registered: number;
+  voiceFamilyId: string | null;
+  voiceFamilyCreated: boolean;
+  presenterImported: boolean;
+  /** The visual profile family the channel's profile names (the illustrated preset's when the seed created the channel). */
+  visualProfileFamilyId: string | null;
+  /** What was found and left as it is (a person's change, storage that could not be used, a file missing from the image). */
+  notes: string[];
+}
+
+/** Nothing of Say What? was written this deploy, and why (the next deploy tries again). */
+export interface SayWhatSkipped {
+  skipped: true;
+  reason: string;
+}
+
+/** A brand file read from disk, ready to store and register. */
+interface ReadFile {
+  file: BrandFile;
+  bytes: Uint8Array;
+  sha256: string;
+  storageKey: string;
+  width: number | null;
+  height: number | null;
+  viewBox: string | null;
+  licenceFile: { path: string; sha256: string } | null;
+}
+
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** An outside service's error, kept short for a note. */
+const errText = (err: unknown) => message(err).slice(0, 300);
+
+/**
+ * The folder that holds the brand files as the repository lays them out: the first of the folders from each start up
+ * to the filesystem's root that has them. The starts are this module's own folder (the source tree, or the API's
+ * bundle in /app/apps/api/dist) and the working directory. A clear error names every folder it looked in.
+ */
+export function brandRoot(starts: readonly string[] = [dirname(fileURLToPath(import.meta.url)), process.cwd()]): string {
+  const probe = SAY_WHAT_BRAND_FILES[0]!.path;
+  const looked: string[] = [];
+  for (const start of starts) {
+    for (let dir = resolve(start); ; dir = dirname(dir)) {
+      if (!looked.includes(dir)) looked.push(dir);
+      if (existsSync(join(dir, probe))) return dir;
+      if (dirname(dir) === dir) break;
+    }
+  }
+  throw new Error(`The Say What? brand files are not here: looked for ${probe} in ${looked.join(', ')}`);
+}
+
+/** The SVG's own size: its root's viewBox ("min-x min-y width height"). */
+function viewBoxOf(svg: string): { viewBox: string; width: number; height: number } | null {
+  const root = /<svg\b[^>]*>/.exec(svg)?.[0];
+  const m = root ? /\bviewBox="\s*(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/.exec(root) : null;
+  if (!m) return null;
+  return { viewBox: `${m[1]} ${m[2]} ${m[3]} ${m[4]}`, width: Math.round(Number(m[3])), height: Math.round(Number(m[4])) };
+}
+
+async function readUnder(root: string, path: string): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await readFile(join(root, path)));
+  } catch (err) {
+    throw new Error(`The Say What? brand file ${path} cannot be read under ${root} (${message(err)})`);
+  }
+}
+
+/** One brand file read from under `root` and checked: an SVG has its viewBox, a font its licence file. */
+async function readBrandFile(root: string, file: BrandFile): Promise<ReadFile> {
+  const bytes = await readUnder(root, file.path);
+  const sum = sha256(bytes);
+  let box: ReturnType<typeof viewBoxOf> = null;
+  if (file.kind === 'VECTOR') {
+    box = viewBoxOf(new TextDecoder().decode(bytes));
+    if (!box) throw new Error(`${file.path} has no viewBox on its root <svg>: it is not a brand vector file`);
+  }
+  const licenceFile = file.licenceFile ? { path: file.licenceFile, sha256: sha256(await readUnder(root, file.licenceFile)) } : null;
+  const ext = file.kind === 'VECTOR' ? 'svg' : 'ttf';
+  return { file, bytes, sha256: sum, storageKey: `${STORAGE_PREFIX}/${file.role}.${sum.slice(0, 16)}.${ext}`, width: box?.width ?? null, height: box?.height ?? null, viewBox: box?.viewBox ?? null, licenceFile };
+}
+
+/** What storing a batch did: the files now stored (found stored, or written), how many it wrote, and the first failure (it stops there). */
+interface Stored {
+  stored: ReadFile[];
+  written: number;
+  failure: string | null;
+}
+
+/** Stores each file that is not stored yet under its key (a retry finds the earlier run's uploads); stops at storage's first failure. */
+async function storeFiles(storage: StorageProvider, files: readonly ReadFile[]): Promise<Stored> {
+  const stored: ReadFile[] = [];
+  let written = 0;
+  for (const f of files) {
+    try {
+      const have = await storage.head(f.storageKey);
+      if (!have || have.size !== f.bytes.byteLength) {
+        await storage.put(f.storageKey, f.bytes, { contentType: f.file.mimeType, metadata: { role: f.file.role, sha256: f.sha256 } });
+        written++;
+      }
+      stored.push(f);
+    } catch (err) {
+      return { stored, written, failure: `${f.storageKey}: ${errText(err)}` };
+    }
+  }
+  return { stored, written, failure: null };
+}
+
+/**
+ * Stores again each registered file of the set whose stored copy is gone (checked with the row's own key and size),
+ * from this image's file when it is the registered file (the same checksum); stops at storage's first failure.
+ */
+async function restoreLost(storage: StorageProvider, root: string, registry: ReadonlyMap<string, RegisteredBrandAsset>, notes: string[]): Promise<{ written: number; failure: string | null }> {
+  let written = 0;
+  for (const file of SAY_WHAT_BRAND_FILES) {
+    const row = registry.get(file.role);
+    if (!row) continue;
+    try {
+      const have = await storage.head(row.storageKey);
+      if (have && (row.sizeBytes === null || have.size === row.sizeBytes)) continue;
+    } catch (err) {
+      return { written, failure: `${row.storageKey}: ${errText(err)}` };
+    }
+    let f: ReadFile;
+    try {
+      f = await readBrandFile(root, file);
+    } catch (err) {
+      notes.push(`The stored copy of ${file.role} (${row.storageKey}) is gone and cannot be stored again: ${message(err)}`);
+      continue;
+    }
+    if (f.sha256 !== row.checksumSha256) {
+      notes.push(`The stored copy of ${file.role} (${row.storageKey}) is gone, and this image's ${file.path} is not the registered file (another checksum): it is not stored again`);
+      continue;
+    }
+    try {
+      await storage.put(row.storageKey, f.bytes, { contentType: file.mimeType, metadata: { role: file.role, sha256: f.sha256 } });
+      written++;
+    } catch (err) {
+      return { written, failure: `${row.storageKey}: ${errText(err)}` };
+    }
+  }
+  return { written, failure: null };
+}
+
+/** The registry's provenance of a file. */
+function metadataOf(f: ReadFile): BrandAssetMetadata {
+  return {
+    registry: BRAND_REGISTRY,
+    role: f.file.role,
+    brandSet: SAY_WHAT_BRAND_SET.name,
+    version: SAY_WHAT_BRAND_SET.version,
+    licence: f.file.licence,
+    ...(f.licenceFile ? { licenceFile: f.licenceFile } : {}),
+    source: f.file.path,
+    approval: f.file.approval,
+    ...(f.file.approvedBy ? { approvedBy: `${f.file.approvedBy.decision} (${f.file.approvedBy.date})` } : {}),
+    ...(f.file.role === brandRole.mascotMaster ? { castImport: VECTOR_MASTER_IMPORT } : {}),
+    ...(f.viewBox ? { viewBox: f.viewBox } : {}),
+  };
+}
+
+async function register(tx: Tx, channelId: string, f: ReadFile, id: string, mock: boolean): Promise<void> {
+  await tx.mediaAsset.create({
+    data: {
+      id,
+      channelId,
+      projectId: null,
+      kind: f.file.kind,
+      storageKey: f.storageKey,
+      mimeType: f.file.mimeType,
+      sizeBytes: BigInt(f.bytes.byteLength),
+      width: f.width,
+      height: f.height,
+      checksumSha256: f.sha256,
+      provider: 'brand',
+      isMock: mock,
+      metadata: json(metadataOf(f)),
+    },
+  });
+}
+
+/** The voice provider's name and how its settings are normalised (from its descriptors: no provider is configured or called). */
+const VOICE_SETTINGS = { info: { kind: 'VOICE', name: SAY_WHAT_VOICE.provider, mock: false, rates: [] } satisfies ProviderInfo, normalizeSettings: (input: Readonly<Record<string, unknown>>) => normalizeVoiceSettings(ELEVENLABS_SETTINGS, input) };
+
+/** The channel's own voice family with its version 1 (SW-011), in the seed's transaction. */
+async function makeVoiceFamily(tx: Tx, voice: SeedSayWhatOptions['voice']): Promise<string> {
+  const config: EffectiveVoiceConfig = {
+    ...structuredClone(DEFAULT_VOICE_PROFILE_CONFIG),
+    strategy: SAY_WHAT_VOICE.strategy,
+    providerSettings: VOICE_SETTINGS.normalizeSettings({}).settings,
+    provider: SAY_WHAT_VOICE.provider,
+    voiceId: SAY_WHAT_VOICE.voiceId,
+    model: voice.model,
+    language: SAY_WHAT_VOICE.language,
+    outputFormat: voice.outputFormat,
+  };
+  const row = await createProfileFamilyIn(tx, VOICE_SETTINGS, { name: SAY_WHAT_VOICE.familyName, description: SAY_WHAT_VOICE.description, notes: SAY_WHAT_VOICE.notes, config }, SAY_WHAT_SEED_ACTOR);
+  return row.familyId!;
+}
+
+/** The family this seed made for the channel (by who made it and its first version's voice), even renamed. */
+const seededFamily = (tx: Tx) =>
+  tx.voiceProfileFamily.findFirst({ where: { createdBy: SAY_WHAT_SEED_ACTOR, versions: { some: { version: 1, provider: SAY_WHAT_VOICE.provider, voiceId: SAY_WHAT_VOICE.voiceId } } }, orderBy: { createdAt: 'asc' }, select: { id: true, name: true } });
+
+const presenterImport = (channelId: string, styleGuideId: string, master: PresenterImport['master'], presenter: { castKey: string; name: string; look: string | null }): PresenterImport => ({
+  channelId,
+  styleGuideId,
+  castKey: presenter.castKey,
+  name: presenter.name,
+  description: presenter.look ?? SAY_WHAT_PRESENTER.look,
+  features: SAY_WHAT_PRESENTER_LOOK.features,
+  costume: SAY_WHAT_PRESENTER_LOOK.costume,
+  master,
+});
+
+const TX = { timeout: 60_000, maxWait: 15_000 };
+
+/** Where Say What? is: its channel (with what finding it says), absent, or several channels that hold its brand set (left alone). */
+type Found = { kind: 'channel'; id: string; slug: string; notes: string[] } | { kind: 'absent' } | { kind: 'ambiguous'; reason: string };
+
+/** The channel by its slug, else the one channel that holds the brand set's registered files (a person changed its slug). */
+async function findSayWhat(db: Database): Promise<Found> {
+  const bySlug = await db.channel.findUnique({ where: { slug: SAY_WHAT_CHANNEL.slug }, select: { id: true, slug: true } });
+  if (bySlug) return { kind: 'channel', ...bySlug, notes: [] };
+  const rows = await db.mediaAsset.findMany({
+    where: { projectId: null, channelId: { not: null }, AND: [{ metadata: { path: ['registry'], equals: BRAND_REGISTRY } }, { metadata: { path: ['brandSet'], equals: SAY_WHAT_BRAND_SET.name } }] },
+    distinct: ['channelId'],
+    select: { channel: { select: { id: true, slug: true } } },
+  });
+  const holders = rows.flatMap((r) => (r.channel ? [r.channel] : [])).sort((a, b) => a.slug.localeCompare(b.slug));
+  if (!holders.length) return { kind: 'absent' };
+  if (holders.length === 1) {
+    const [c] = holders as [{ id: string; slug: string }];
+    return { kind: 'channel', ...c, notes: [`The channel's slug is "${c.slug}" (a person changed it from "${SAY_WHAT_CHANNEL.slug}"): it holds the brand set's registered files, so it is filled in as Say What?, and no second channel is made`] };
+  }
+  return { kind: 'ambiguous', reason: `the brand set's registered files are in ${holders.length} channels (${holders.map((c) => `"${c.slug}"`).join(', ')}) and none has the slug "${SAY_WHAT_CHANNEL.slug}": they are left as they are, and no channel is made` };
+}
+
+/** Seeds Say What? (idempotent; see the module's comment). */
+export async function seedSayWhat(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions): Promise<SayWhatSeedResult> {
+  const root = opts.root ?? brandRoot();
+  for (let attempt = 0; ; attempt++) {
+    const found = await findSayWhat(db);
+    if (found.kind === 'channel') return complete(db, storage, opts, root, found);
+    if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
+    // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
+    const files: ReadFile[] = [];
+    for (const file of SAY_WHAT_BRAND_FILES) files.push(await readBrandFile(root, file));
+    try {
+      return await create(db, storage, opts, files);
+    } catch (err) {
+      // Created at the same time by another deploy (the slug is taken now): fill theirs in instead.
+      if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
+      throw err;
+    }
+  }
+}
+
+/** The channel absent: everything, in one transaction, after the uploads (skipped, with nothing written, when storage cannot take them). */
+async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions, files: readonly ReadFile[]): Promise<SayWhatSeedResult> {
+  const { written: uploaded, failure } = await storeFiles(storage, files);
+  if (failure) return { skipped: true, reason: `storage could not take its brand files (${failure}): nothing of it was written, and the next deploy creates it` };
+  const ids = new Map(files.map((f) => [f.file.role, randomUUID()]));
+  const master = files.find((f) => f.file.role === brandRole.mascotMaster)!;
+  return db.$transaction(async (tx) => {
+    const visual = await ensureVisualPreset(tx, SAY_WHAT_VISUAL_PRESET, SAY_WHAT_SEED_ACTOR);
+    const profile = sayWhatProfile({ assets: ids, visualProfileFamilyId: visual.id });
+    const guide = await createChannel(tx, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide(profile) }, SAY_WHAT_SEED_ACTOR);
+    const channel = { id: guide.channelId, slug: guide.channelSlug };
+    for (const f of files) await register(tx, channel.id, f, ids.get(f.file.role)!, storage.info.mock);
+    const voiceFamilyId = await makeVoiceFamily(tx, opts.voice);
+    await tx.channel.update({ where: { id: channel.id }, data: { voiceProfileFamilyId: voiceFamilyId } });
+    await importPresenterMaster(tx, presenterImport(channel.id, guide.guideId, { assetId: ids.get(master.file.role)!, width: master.width!, height: master.height!, source: master.file.path }, SAY_WHAT_PRESENTER));
+    // What setChannelProfile would check, with nothing left pending: the brand assets, the look, the presenter.
+    const pending = await checkProfileReferences(tx, channel, guide.content.profile);
+    if (pending.length) throw new ConflictError(`The Say What? seed would leave the profile incomplete: ${pending.join('; ')}`);
+    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, notes: [] };
+  }, TX);
+}
+
+/** The channel present: only what is missing, never a new guide version, the profile, the autonomy level or a person's voice choice. */
+async function complete(db: Database, storage: StorageProvider, opts: SeedSayWhatOptions, root: string, found: { id: string; slug: string; notes: string[] }): Promise<SayWhatSeeded> {
+  const notes = [...found.notes];
+  const before = await channelBrandAssets(db, found.id);
+  // Only the files to register are read (one missing from the image is noted and left unregistered).
+  const toStore: ReadFile[] = [];
+  for (const file of SAY_WHAT_BRAND_FILES.filter((f) => !before.has(f.role))) {
+    try {
+      toStore.push(await readBrandFile(root, file));
+    } catch (err) {
+      notes.push(`${message(err)}: ${file.role} is left unregistered`);
+    }
+  }
+  // Storage, best-effort: the files to register first, then the stored copies of the registered ones.
+  const fresh = await storeFiles(storage, toStore);
+  let uploaded = fresh.written;
+  let failure = fresh.failure;
+  if (!failure) {
+    const restored = await restoreLost(storage, root, before, notes);
+    if (restored.written) notes.push(`${restored.written} registered brand file(s) were missing from storage and were stored again under their keys`);
+    uploaded += restored.written;
+    failure = restored.failure;
+  }
+  if (failure) notes.push(`Storage could not be checked or written (${failure}): left for the next deploy`);
+
+  return db.$transaction(async (tx) => {
+    // The channel's lock first (as every guide write takes it): a seed run at the same time waits, then finds this one's
+    // rows, so nothing is registered, made or imported twice.
+    await tx.$queryRaw`SELECT id FROM channels WHERE id = ${found.id}::uuid FOR UPDATE`;
+    const registered = await channelBrandAssets(tx, found.id);
+    // Only files now stored, and not registered meanwhile; a key another asset holds is left to that asset.
+    const added: string[] = [];
+    for (const f of fresh.stored) {
+      if (registered.has(f.file.role)) continue;
+      const holder = await tx.mediaAsset.findUnique({ where: { storageKey: f.storageKey }, select: { id: true, channel: { select: { slug: true } } } });
+      if (holder) {
+        notes.push(`${f.file.role}: its key ${f.storageKey} is held by asset ${holder.id}${holder.channel ? ` of the channel "${holder.channel.slug}"` : ''}: left as it is`);
+        continue;
+      }
+      await register(tx, found.id, f, randomUUID(), storage.info.mock);
+      added.push(f.file.role);
+    }
+    if (added.length) notes.push(`${added.length} brand file(s) registered (${added.join(', ')}); the channel's profile is a person's, so it names them only once they set it`);
+    const registry = added.length ? await channelBrandAssets(tx, found.id) : registered;
+    const channel = await tx.channel.findUniqueOrThrow({ where: { id: found.id }, select: { id: true, slug: true, voiceProfileFamilyId: true } });
+    const guide = await getEffectiveGuide(tx, found.id);
+    const profile = guide.content.profile;
+
+    let voiceFamilyId = channel.voiceProfileFamilyId;
+    let voiceFamilyCreated = false;
+    if (!voiceFamilyId) {
+      const made = await seededFamily(tx);
+      if (made) notes.push(`The channel has no voice bound; its family "${made.name}" exists, so a person unbound it: left as it is`);
+      else {
+        voiceFamilyId = await makeVoiceFamily(tx, opts.voice);
+        voiceFamilyCreated = true;
+        await tx.channel.update({ where: { id: found.id }, data: { voiceProfileFamilyId: voiceFamilyId } });
+      }
+    }
+
+    let presenterImported = false;
+    const presenter = profile.identity.presenter;
+    if (!presenter) notes.push('The profile names no presenter: no cast item imported');
+    else {
+      const row = await tx.castCharacter.findUnique({ where: { channelId_key: { channelId: found.id, key: presenter.castKey } }, include: { baseAsset: { select: { kind: true, channelId: true, metadata: true } } } });
+      if (row && !isImportedVectorMaster(row, found.id)) {
+        // Never taken from the row, whatever its status: it is a person's.
+        notes.push(`The presenter's key ${presenter.castKey} is held by a painted row (${row.status}), which never counts as the presenter (KI-57) and keeps the vector master from being imported. ${PAINTED_ROW_FREES_KEY}; the next deploy then imports the master`);
+      } else if (!row) {
+        // The registered master's own values (its asset, size and source), whatever this image's file is now.
+        const master = registry.get(brandRole.mascotMaster);
+        if (!master) notes.push('The vector master is not registered yet: the presenter is imported once it is');
+        else if (!master.width || !master.height) notes.push(`The registered vector master ${master.assetId} has no size: the presenter is not imported`);
+        else {
+          try {
+            await importPresenterMaster(tx, presenterImport(found.id, guide.guideId, { assetId: master.assetId, width: master.width, height: master.height, source: master.source ?? 'the registered vector master' }, presenter));
+            presenterImported = true;
+          } catch (err) {
+            if (!(err instanceof ConflictError)) throw err;
+            notes.push(`The presenter is not imported: ${err.message}`);
+          }
+        }
+      }
+    }
+    // The profile is a person's: whatever it names that does not hold is reported (all of it), never fixed here.
+    const problems = await profileReferenceProblems(tx, channel, profile);
+    notes.push(...problems.pending.map((p) => `Pending: ${p}`), ...problems.refused.map((e) => `The profile's reference does not hold: ${e.message}`));
+    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, notes };
+  }, TX);
+}

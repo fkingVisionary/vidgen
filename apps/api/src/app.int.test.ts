@@ -10,7 +10,10 @@ import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { DEMO_PROJECT_SLUG, seedDemoProject } from './demo.ts';
 import { parseEnv } from './env.ts';
-import { ALL_MOCK, createProviders } from '@docengine/providers';
+import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
+import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import { createScriptStage } from '@docengine/script';
+import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame } from '../../../test/fixtures/episode-frame.ts';
 import { FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from '@docengine/research/testing';
 import { FakeStoryAI, seedFakeDossier } from '@docengine/story/testing';
 import { FakeScriptAI } from '@docengine/script/testing';
@@ -718,6 +721,33 @@ describe('script API', () => {
     expect(none.json().message).toMatch(/No approved story architecture/);
     expect((await real.inject({ method: 'POST', url: `/api/projects/${q.id}/jobs`, payload: { type: 'SCRIPT' } })).statusCode).toBe(409);
     expect(await db.job.count({ where: { projectId: q.id } })).toBe(0);
+  });
+
+  it("offers an episode frame's script a fact check over every part, for the running order its version was written for", async () => {
+    const { app } = await start({}, { fakeScript: true });
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    expect((await script(app, frame.frameProjectId)).editorial.factCheck).toEqual({ allowed: false, reason: 'No script yet' });
+
+    // v1 from the episode writer (scripted outputs), on its own worker.
+    const runner = new JobRunner({ db, queue: new PostgresJobQueue(db), projects: new ProjectService({ db }), providers: { ...createProviders(ALL_MOCK), ai: new MockAIProvider(frameMockFixtures(frame.stories)) }, handlers: { ...createMockStageHandlers(), SCRIPT: createScriptStage() }, retryBaseDelayMs: 0 });
+    await queueFrameScriptJob(db, frame);
+    expect(await runner.drain()).toBe(1);
+    const view = await script(app, frame.frameProjectId);
+    expect(view.script).toMatchObject({ version: 1, status: 'IN_REVIEW', origin: 'DRAFT' });
+    expect(view.editorial.factCheck).toEqual({ allowed: true, reason: null });
+
+    const res = await app.inject({ method: 'POST', url: `/api/projects/${frame.frameProjectId}/script/fact-check`, payload: { baseVersion: 1 } });
+    expect(res.statusCode).toBe(202);
+    const job = await db.job.findUniqueOrThrow({ where: { id: res.json<JobView>().id } });
+    expect(job.input).toEqual({ revise: { baseVersion: 1, sections: [], factCheck: true }, episodeFrame: { episodeId: frame.episodeId, orderVersion: 1 } });
+    expect((await script(app, frame.frameProjectId)).editorial.factCheck).toEqual({ allowed: false, reason: 'A script job is running' });
+    await db.job.update({ where: { id: job.id }, data: { status: 'CANCELLED' } });
+
+    // A running order that moved on: the version is not fact-checked for it (a 409).
+    await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion: 2 } });
+    const stale = await app.inject({ method: 'POST', url: `/api/projects/${frame.frameProjectId}/script/fact-check`, payload: { baseVersion: 1 } });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().message).toMatch(/^Script v1 was written for running order v1, and the episode's running order is now v2/);
   });
 });
 

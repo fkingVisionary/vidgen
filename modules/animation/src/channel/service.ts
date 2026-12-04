@@ -11,6 +11,7 @@ import {
   SetStyleAnchorsInput,
   statusIndex,
   type ChannelGuideRef,
+  type ChannelProfile,
   type ChannelStyleAnchors,
   type ScriptStyleKey,
   type GuideRule,
@@ -19,6 +20,7 @@ import {
 import type { Channel, ChannelStyleGuide, Database, Prisma, ReviewNote, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { ImageProvider } from '@docengine/providers';
+import { CAST_IMPORT_SELECT, isImportedVectorMaster } from '../cast/import.ts';
 import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
 
 /**
@@ -261,15 +263,66 @@ export interface ProfileSet {
   pending: string[];
 }
 
+/** What a profile names that does not hold: each refusal (as the error setChannelProfile throws), and what is pending. */
+export interface ProfileReferenceProblems {
+  refused: (NotFoundError | ConflictError)[];
+  pending: string[];
+}
+
+/**
+ * Every reference a profile makes, checked against the channel (setChannelProfile's checks, also the Say What? seed's):
+ * each brand asset a stored media asset of the channel's library, of a type its role allows; the visual profile family
+ * one the storyboard library has and has not archived; the presenter the cast library's item imported from its vector
+ * master. A reference that is wrong is refused; one the channel does not have yet (no imported presenter: none, or only
+ * a painted row under its key, which never counts, KI-57) is pending. An imported presenter a person rejected or
+ * retired is refused. All of them, not only the first.
+ */
+export async function profileReferenceProblems(db: Db, channel: Pick<Channel, 'id' | 'slug'>, profile: ChannelProfile): Promise<ProfileReferenceProblems> {
+  const refused: (NotFoundError | ConflictError)[] = [];
+  const pending: string[] = [];
+  for (const a of profile.brand.assets) {
+    if (!a.assetId) continue;
+    const asset = await db.mediaAsset.findUnique({ where: { id: a.assetId }, select: { channelId: true, mimeType: true } });
+    if (!asset) refused.push(new NotFoundError('Media asset', a.assetId));
+    else if (asset.channelId !== channel.id) refused.push(new ConflictError(`Brand asset ${a.key}: asset ${a.assetId} is not in the ${channel.slug} library`));
+    else {
+      const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
+      if (!allowed.includes(asset.mimeType)) refused.push(new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`));
+    }
+  }
+  try {
+    await checkVisualFamily(db, profile.visual.visualProfileFamilyId);
+  } catch (err) {
+    if (err instanceof NotFoundError || err instanceof ConflictError) refused.push(err);
+    else throw err;
+  }
+  const presenter = profile.identity.presenter;
+  if (presenter) {
+    const cast = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: channel.id, key: presenter.castKey } }, select: { status: true, ...CAST_IMPORT_SELECT } });
+    if (!cast) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet`);
+    else if (!isImportedVectorMaster(cast, channel.id)) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet: the row under its key was painted, and only the item imported from its vector master counts`);
+    else if (cast.status === 'REJECTED' || cast.status === 'RETIRED') refused.push(new ConflictError(`The presenter ${presenter.castKey} was ${cast.status === 'REJECTED' ? 'rejected' : 'retired'} in the ${channel.slug} cast library`));
+  }
+  return { refused, pending };
+}
+
+/** The profile's references as setChannelProfile needs them: the first that does not hold is thrown; what is pending is returned. */
+export async function checkProfileReferences(db: Db, channel: Pick<Channel, 'id' | 'slug'>, profile: ChannelProfile): Promise<string[]> {
+  const { refused, pending } = await profileReferenceProblems(db, channel, profile);
+  if (refused[0]) throw refused[0];
+  return pending;
+}
+
 /**
  * Sets the channel's profile: a new guide version with the whole profile
  * (its creative fields stated: NewChannelProfile), made under the channel's
  * lock; nothing when it is already the profile. What it names must be the
  * channel's own: each brand asset a stored media asset of this channel's
  * library, of a type its role allows; the visual profile family one the
- * storyboard library has and has not archived; the presenter a character of
- * the channel's cast library (one not drawn yet is reported as pending, a
- * rejected one is refused); the image model one the image provider has a
+ * storyboard library has and has not archived; the presenter the channel's
+ * cast library item imported from its vector master (none yet, or only a
+ * painted row under its key, is reported as pending; one a person rejected
+ * or retired is refused); the image model one the image provider has a
  * price for, when the provider is given and real (a picture without a price
  * could not be kept under a render's ceiling; the render's estimate checks
  * it again, against the provider of the day). Projects keep the version they
@@ -285,21 +338,7 @@ export async function setChannelProfile(db: Db, channelRef: string, input: SetCh
     const priced = [...new Set(image.info.rates.filter((r) => r.unit === 'IMAGES' && r.model).map((r) => r.model!))];
     throw new ConflictError(`The image model "${model}" has no price with the ${image.info.name} image provider${priced.length ? ` (priced: ${priced.join(', ')})` : ''}: the channel's renders could not keep their ceiling. Name a priced model, or none (the provider's default)`);
   }
-  for (const a of profile.brand.assets) {
-    if (!a.assetId) continue;
-    const asset = await db.mediaAsset.findUnique({ where: { id: a.assetId }, select: { channelId: true, mimeType: true } });
-    if (!asset) throw new NotFoundError('Media asset', a.assetId);
-    if (asset.channelId !== channel.id) throw new ConflictError(`Brand asset ${a.key}: asset ${a.assetId} is not in the ${channel.slug} library`);
-    const allowed = a.role === 'font' ? FONT_MIME : PICTURE_MIME;
-    if (!allowed.includes(asset.mimeType)) throw new ConflictError(`Brand asset ${a.key}: a ${a.role} cannot be ${asset.mimeType} (${allowed.join(', ')})`);
-  }
-  await checkVisualFamily(db, profile.visual.visualProfileFamilyId);
-  const presenter = profile.identity.presenter;
-  if (presenter) {
-    const cast = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: channel.id, key: presenter.castKey } }, select: { status: true } });
-    if (!cast) pending.push(`the presenter ${presenter.name} (${presenter.castKey}) is not in the ${channel.slug} cast library yet`);
-    else if (cast.status === 'REJECTED') throw new ConflictError(`The presenter ${presenter.castKey} was rejected in the ${channel.slug} cast library`);
-  }
+  pending.push(...(await checkProfileReferences(db, channel, profile)));
   const current = await getEffectiveGuide(db, channel.id);
   if (JSON.stringify(current.content.profile) === JSON.stringify(profile)) return { guide: current, changed: false, pending };
   const guide = await inTx(db, (tx) => nextVersion(tx, channel.id, (content) => ({ content: ChannelStyleGuideContent.parse({ ...content, profile }), note: 'profile set' }), actor));

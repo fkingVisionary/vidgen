@@ -23,6 +23,7 @@ import { ProviderError } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
+import { episodeConfigOf, episodeJobInput, refuseFrameInput, runEpisodeScript } from './episode.ts';
 import { carryFactIssues, checkedWords, factIssuesOf, openCritical, spokenText } from './carry.ts';
 import { compareDrafts, diffBlocks, evidenceChanges } from './compare.ts';
 import { allBlocks, applyPerformance, markCentralQuestion, mergePronunciations, sectionDurationSec, sectionWords, sectionsFromWriter, type ScriptDraft } from './draft.ts';
@@ -65,7 +66,17 @@ import { loadVersion, saveVersion, type LoadedScript } from './store.ts';
  */
 export function createScriptStage(overrides: Partial<ScriptConfig> = {}): StageHandler {
   const cfg: ScriptConfig = { ...DEFAULT_SCRIPT_CONFIG, ...overrides };
-  return { type: 'SCRIPT', mock: false, run: (ctx) => new ScriptRun(ctx, cfg).run() };
+  return {
+    type: 'SCRIPT',
+    mock: false,
+    // An anthology episode's frame project gets the episode writer (episode.ts), and a frame job without its running
+    // order fails there; every film and story gets this engine, and never a job that names a running order.
+    run: async (ctx) => {
+      if (ctx.project.kind === 'EPISODE_FRAME') return runEpisodeScript(ctx, episodeJobInput(ctx.job.input), episodeConfigOf(cfg));
+      refuseFrameInput(ctx.job.input);
+      return new ScriptRun(ctx, cfg).run();
+    },
+  };
 }
 
 const Unavailable = z.object({ unavailable: z.string() });
@@ -461,7 +472,7 @@ class ScriptRun {
     if (base && baseDigest) digests[`v${base.row.version}`] = baseDigest;
     for (const v of saved.superseded.filter((x) => x !== base?.row.version)) {
       const old = await loadVersion(ctx.db, ctx.project.id, v);
-      if (old?.content?.architecture.id === arch.id) digests[`v${v}`] = ruleDigest(old.draft, scope, { target });
+      if (old?.content?.architecture?.id === arch.id) digests[`v${v}`] = ruleDigest(old.draft, scope, { target });
     }
     const made = ruleDigest(draft, scope, { target, previous: base?.draft ?? null, kept: keptLines });
     digests[`v${saved.version}`] = made;

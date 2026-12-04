@@ -1359,8 +1359,9 @@ The first live run measures each figure (gap `measure-render-throughput`). The e
   - the approved script's first 2 and last 2 blocks (hook and payoff);
   - `StoryDesign.coldOpen`;
   - its **tease-able claims**: claims cited by the story's approved script outside the last 20% of its *measured* narration (from the voice assembly's word timings), with verdict ESTABLISHED or PROBABLE (`CLAIM_VERDICTS`, `packages/core/src/enums.ts:158`), keyed `S<n>:<claimKey>`;
-  - its payoff claims (cited in the last 20%), marked "never in the cold open".
+  - its payoff claims (cited in the last 20%), marked "never before the story plays" with the parts that play before it.
 - The channel profile: identity (tagline "That Actually Happened.", promise, presenter `{castKey, name}`, personality), narrative framing, voice delivery, and the guide's script style (2B #3: the presenter speaks in the first person in framing only).
+- The format and the runtime window from the episode's `settings`, snapshotted when it was pitched. Settings that do not parse refuse the job (non-retryable, naming the field, e.g. `episode.settings.runtimeMinutes.min`); they never fall back to the channel's defaults.
 
 ### 7.2 The writer
 
@@ -1376,20 +1377,27 @@ The first live run measures each figure (gap `measure-render-throughput`). The e
    The writer is told:
    - to speak in the first person as the presenter (bible §5), keeping any cheek to an aside and never a sneer;
    - to state no fact without a claim key;
-   - to tease in the cold open without spoiling a payoff;
+   - to tease in the cold open without spoiling a payoff, and to give no story's payoff away before the story plays;
    - to keep the intro short (presenter, tagline, what is coming);
    - to bridge each transition from payoff to hook without clichés;
    - to have the conclusion tie the theme together, add a last surprise and sign off.
+
+   The channel's script style and fiction policy are appended to the system prompt, as for every script prompt, and then the frame's own override (`FRAME_STYLE_OVERRIDE`, for the writer and the repair). A style written for a story's narration asks for no greeting in the opening lines and for every section to end on a turn; the override keeps that for the cold open, and restores the INTRO's hello and the CONCLUSION's sign-off.
 2. **Validation and repair (code)**, with at most one repair call that lists the problems:
    - Every part key of the order is present exactly once.
    - Word counts are within the part's min–max. A miss of 15% or less is a warning; more is a problem.
    - Every `claimKey` resolves to a claim of that story's dossier version, as the story's approved script cites it.
-   - A COLD_OPEN block may not cite a payoff claim (the spoiler rule).
-   - Factual text must be sourced. A sentence containing a figure, a date or a capitalised proper name must carry a `claimKey` whose text contains that figure or name. The check uses `extractFigures()` against `EvidenceBase.union()` (below).
-   - `FRAMING` blocks may carry no figures.
-3. **Fact check.** The script module's existing fact-check step runs over the frame blocks against the union evidence base. It is the same step the story scripts use.
+   - No part that plays before story n may cite story n's payoff claims: not the cold open, not the intro, and not any transition up to and including the one into story n (the spoiler rule). A transition may carry the payoff of the story that just ended, and the conclusion may cite any payoff. Each part records the stories that play after it (`ahead`).
+   - Factual text must be sourced. A sentence containing a number, a date or a proper name must carry a `claimKey` whose text contains it, checked against `EvidenceBase.union()` (below). The frame's own checks read more than the story scripts' shared helpers do: every number, in digits of any size or spelled out ("seven", "forty-one", "a hundred and twenty"; a lone "one" is a word); calendar dates (a day and a month, a month and a year); and a sentence's first word when it is a name (one the dossiers know as a name, or one a person's verb follows in any tense: "Rembrandt bought"). The presenter's own words need no claim: the channel's name and tagline, the presenter's names, the episode's theme and logline, the stories' titles (recorded in `content.episode.ownWords`), and the number of stories.
+   - `FRAMING` blocks may carry no figures, numbers or dates (the number of stories aside), and cite no claim.
+   - Each block's class fits its claims: a `DOCUMENTED` or `UNCERTAIN` block cites the claims it states, and a `DOCUMENTED` block rests on ESTABLISHED claims only. Both are problems.
+   - The words keep to the evidence (SAY_WHAT.md §5), in every block, `FRAMING` included, with the story scripts' own rules (`WORDING`, `HEDGE_PATTERN`, `quotedPassages`/`quoteFoundIn`, `inventedInteriority`): each claim that is not ESTABLISHED is worded as its verdict requires (PROBABLE hedged, DISPUTED contested, UNVERIFIED unconfirmed, MYTH told as the story people tell, and only in an `UNCERTAIN` block); every quotation is a verified quotation of a claim the block cites (or the presenter's own words); and nobody is given a thought, feeling or motive no source records (the channel invents none). Each is a problem (`episode.wording`, `episode.quotes`, `episode.interiority`).
+
+   The repair is kept part by part, since one repair may fix a part and break another. A part takes the repair's version only when the repair wrote it (a part it dropped or emptied is never taken) with fewer problems in it than the writer's version; every other part keeps the writer's. The combined draft is then checked as a whole and kept only when it has no more problems than the writer's draft (`keepRepair`; `stats.repairedParts`). A repair that cannot run (a permanent provider error) keeps the paid draft: the version is saved with a note, and its problems fail the gate.
+3. **Fact check** (`task: 'script.episode.factCheck'`, maxTokens as the films' fact check, 48k). The fact checker reads the frame blocks against the union evidence base and returns a patch, as the story scripts' fact check does. Each change is judged on its own: it is kept when it adds no problem the checks find, a problem being known by its kind and its block (else its part), never by its wording, so a part's word budget counts as a new problem only when a change moves the part from within ±15% to outside. The kept changes are then validated together. A first draft's fact check covers every part; a revision's covers the parts it rewrites and the parts its base left unchecked (and may correct them).
+   - **It fails closed.** When the fact checker does not answer (the provider refuses, or its output does not parse), the parts it was to cover are recorded as unchecked (`content.episode.unchecked`), and `episode.fact-check` FAILs ("approval waits until a fact check of this version answers") until a fact check of a later version covers them: a revision (whose fact check covers them too), or a **fact check alone** of the version as it stands (`ProjectService.factCheckScript`, `input.revise.factCheck`: every part, no writer). The SCRIPT gate's pre-checks name each unchecked part.
 4. **Persist** in one transaction through the existing `saveVersion(tx, args)` (`modules/script/src/store.ts:48`):
-   - `Script` vN with `content.episode = {episodeId, orderVersion, parts: [{seq, key}], stories: [{key, projectId, scriptId, scriptVersion, voiceAssemblyId}]}` and `engineVersion` unchanged.
+   - `Script` vN with `content.episode = {episodeId, orderVersion, parts: [{seq, key, words, ahead}], stories: [{key, projectId, scriptId, scriptVersion, voiceAssemblyId, cited, payoff}], ownWords, unchecked}` (`EpisodeScriptMeta`: each part's word budget and the stories after it, each story's cited and payoff claims, the presenter's own words, so the code checks run again from the version alone; validated with `EpisodeScriptMeta` before it is saved) and `engineVersion` unchanged.
    - One `Scene` and one `SceneNarration('en')` per part. Each scene gets `sequenceNumber` = its 1-based playback position (`COLD_OPEN` 1, `INTRO` 2, `T1` 3, …, `CONCLUSION` N) and `sceneKey` = the part key. These are the `s.sequence` and `s.key` that `saveVersion` already writes.
    - `ScriptBlock` rows with `blockKey "<seq>.<n>"`, `infoClass`, `delivery`, and `visual = {intent, presenter}`.
    - `ScriptBlockClaim` rows pointing at the **story projects'** `research_claims`. The FK is to `research_claims.id`, which is not project-scoped, so this needs no schema change.
@@ -1422,7 +1430,7 @@ A stale frame gets `reviseScript` with `sections` set to the sequence numbers of
 
 The digest lists the parts as numbered sections ("3. T1 (S1 → S2)"), and the rubric asks the Judge to name fixes by section number, so `sectionsOf()` reads them unchanged.
 
-**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, or a FRAMING block with a figure. Each produces a SEND_BACK without a model call, with fixes targeting the section.
+**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call, with fixes targeting the section.
 
 ### 7.5 Narration in the channel voice
 
@@ -1446,7 +1454,7 @@ New `packages/render/src/compositions/presenter.tsx` and `mascot-rig.ts`, regist
   - arms about the shoulders (330, 812), plus mirrored;
   - breathing: torso `scaleY` 1 → 1.008 at 0.25 Hz.
 - **Expressions** swap the `#face` group (brows, eyes, mouth) from the expression asset at block boundaries, with a 4-frame cross-fade.
-- **Mouth**: per frame, the narration's RMS envelope is computed by code (the existing `BlockMeter`, 400 ms blocks resampled to 30 fps, `loudness.ts:56`) and quantised to closed / half / open. The frame chooses the expression's `mouth` group or its open variant (`mouth-<name>-clip`).
+- **Mouth** (SW-014): per frame, `packages/render/src/mouth.ts` turns the narration's loudness (the existing `BlockMeter`, one block per video frame) and, when the take has them, its word and character timings into closed / half / open, or rest where the narration is silent. At rest the face is exactly its approved file. While it talks, half is the common state, open comes only on clear peaks, and the mouth closes between words, at pauses and on m, b and p. The frame puts the expression's mouth state (`mouths/<expression>_<state>.svg`) in place of its `#mouth`.
 - **Poses** switch between the five pose SVGs at block boundaries with a 6-frame dissolve. They are never interpolated or regenerated.
 
 `PresenterParams` (zod, in `render-spec.ts`):
@@ -2001,7 +2009,7 @@ The project lease, the `APPROVAL_GATE_OF` table and the stronger escalation dedu
    - Storyboards run. **Assert** that no two member `ANIMATION_RENDER` jobs are ever RUNNING at once.
    - Each story spec is the member variant: no title scene, a first-shot fade in, no `captions`, and `narrationOffsetMs` in the report. Each ANIMATION gate passes.
    - **Assert** 5 `catalogue_stories` rows with `original_episode_id`, and no `video_packages` row for any story.
-   - The frame: `generateFrameScript` → frame SCRIPT. **Assert** that the scenes are numbered 1..7 in playback order, that `script_block_claims` point at story claims, and that the COLD_OPEN cites no payoff claim. SCRIPT gate PASS → VOICE → `VOICE_COMPLETE`. The frame re-check is in the window.
+   - The frame: `generateFrameScript` → frame SCRIPT. **Assert** that the scenes are numbered 1..7 in playback order, that `script_block_claims` point at story claims, and that no part cites the payoff claim of a story that plays after it. SCRIPT gate PASS → VOICE → `VOICE_COMPLETE`. The frame re-check is in the window.
 8. **Frame render.** `EPISODE_FRAME_RENDER` renders 7 connective segments: COLD_OPEN, INTRO, T1–T4, CONCLUSION.
 9. **Assembly, QA, first send-back.** The mock renderer injects 2 s of black into S2's render on its first attempt.
    - QA reports the blocking error `black-frames` with `segmentKey S2`. The FINAL pre-check sends it back: cut v1 is `REJECTED` with `rejected_by 'qa'`.

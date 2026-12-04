@@ -1,8 +1,11 @@
 # Say What? — channel bible (v1)
 
-The human-readable source of the `say-what` channel's configuration. The
-versioned configuration in the database is generated from this document's
-decisions; when they disagree, fix one of them, never leave both.
+The human-readable source of the `say-what` channel's configuration. Its
+decisions are stated as code in `modules/channel/src/channels/say-what.ts`
+(the profile, the guide and the brand files), which the Stage 3 seed writes
+to the database as the channel's first guide version; `say-what.test.ts`
+beside it fails when the code and this document disagree. When they disagree,
+fix one of them, never leave both.
 
 Sources: the owner's build mandate (December 2026, §5–§13) and the brand pack
 (`SAY_WHAT_BRAND_ASSETS_FOR_CLAUDE.zip`: the final white-screen brand board is

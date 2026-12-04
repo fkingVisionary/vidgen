@@ -431,17 +431,20 @@ There are five poses on the master's canvas: `pose_presenting.svg`, `pose_shrug_
 
 ## 14. Talking mouths (`mouths/`)
 
-This is an addition awaiting the owner's approval (2026-12-03). It changes nothing above.
+This is an addition, approved by the owner on 2026-12-03 (SW-014). It changes nothing above.
 
 The lip-synced presenter picks one of three mouth states per frame: closed, half or open.
 - Each speaking expression has these three states: default, excited, shocked, thinking, investigating
   and skeptical. Each state is one small SVG in `mouths/`, drawn in master units.
 - The rig puts a state into `#face` in place of `#mouth`.
-- Each expression's approved mouth is one of its states, byte for byte:
+- The approved mouth of each face that has one is one of its states, byte for byte:
   - open for the default, excited and shocked faces;
-  - closed for thinking and investigating;
-  - closed for skeptical too, where it is the approved empty mouth.
+  - closed for thinking and investigating.
+- Skeptical is mouthless, so none of its states is its approved mouth. At rest it keeps its empty
+  mouth; while it talks, its closed state is a short flat line between words (the owner's option (b),
+  SW-014).
 - Neutral stays mouthless and never speaks.
+- A frame with no narration shows each face exactly as its file draws it.
 
 The format, the geometry and the rules are in `mouths/README.md`. `build/build_mouths.mjs` builds the
 files, `build/verify_mouths.mjs` checks them, and `../review/mouths.jpg` shows them for review.

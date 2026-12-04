@@ -9,16 +9,18 @@ import { MASCOT, HEADS } from './lib.mjs';
 export const MOUTHS = join(MASCOT, 'mouths');
 export const STATES = ['closed', 'half', 'open'];
 // The speaking expressions, in sheet order. `approved` is the state that IS the approved mouth
-// (byte for byte), so a frame at rest shows the approved art. Neutral is mouthless and never speaks:
-// a neutral beat with speech is spoken with the default face. `round`: the shocked O has no corners;
-// its states share their widest points instead.
+// (byte for byte), so a frame at rest shows the approved art. It is null for skeptical: its approved
+// face is mouthless, so none of its states is its approved mouth and its rest is the head's own empty
+// mouth; its closed state is a drawn flat line, shown only between words (SW-014, option (b)). Neutral
+// is mouthless and never speaks: a neutral beat with speech is spoken with the default face. `round`:
+// the shocked O has no corners; its states share their widest points instead.
 export const SPEAKING = {
   default: { approved: 'open', source: 'mascot_front.svg' },
   excited: { approved: 'open', source: 'heads/head_excited.svg' },
   shocked: { approved: 'open', source: 'heads/head_shocked.svg', round: true },
   thinking: { approved: 'closed', source: 'heads/head_thinking.svg' },
   investigating: { approved: 'closed', source: 'heads/head_investigating.svg' },
-  skeptical: { approved: 'closed', source: 'heads/head_skeptical.svg' },
+  skeptical: { approved: null, source: 'heads/head_skeptical.svg' },
 };
 export const EXPRESSIONS = Object.keys(SPEAKING);
 export const mouthPath = (expr, state) => join(MOUTHS, `${expr}_${state}.svg`);

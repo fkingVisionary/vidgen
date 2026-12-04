@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="282 317 498 393">
   <title>Say What? TV mascot talking mouth - thinking, half</title>
-  <desc>Talking mouth, the thinking face, state half: a new drawing in the style of the approved mouths (awaiting the owner's approval). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
+  <desc>Talking mouth, the thinking face, state half: a new drawing in the style of the approved mouths, approved by the owner on 2026-12-03 (SW-014). Master units, the coordinate system of #face in every mascot file: put the mouth group into #face in place of the existing mouth, without a transform, and its clipPath (if any) into defs. The viewBox is the screen's outer box. See mouths/README.md.</desc>
   <defs>
     <clipPath id="mouth-thinking-half-clip"><path d="M 528 588 C 548 582, 574 581, 598 585 C 602 597, 597 607, 584 608 C 569 610, 553 611, 540 610 C 527 609, 524 599, 528 588 Z"/></clipPath>
   </defs>

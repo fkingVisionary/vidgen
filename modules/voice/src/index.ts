@@ -3,6 +3,7 @@ export { VoiceService, liveRunQa, type VoiceServiceConfig, type VoiceServiceDeps
 export { voiceGate } from './gate.ts';
 export * from './views.ts';
 export {
+  createProfileFamilyIn,
   familyCurrent,
   libraryDefault,
   profileViews,
