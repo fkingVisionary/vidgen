@@ -1,3 +1,4 @@
+import { ATTENTION_WORDS } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -33,7 +34,12 @@ export function MorePage() {
       <h1 className="text-2xl font-semibold">More</h1>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold tracking-wide text-stone-500 uppercase">Productions</h2>
-        <LinkList items={[{ to: '/projects', label: 'Projects', note: 'Every project as a table; start a new one' }]} />
+        <LinkList
+          items={[
+            { to: '/projects', label: 'Projects', note: 'Every project as a table; start a new one' },
+            { to: '/more/activity', label: ATTENTION_WORDS.activityLink, note: ATTENTION_WORDS.activityHint },
+          ]}
+        />
       </section>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold tracking-wide text-stone-500 uppercase">Libraries</h2>

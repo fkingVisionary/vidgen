@@ -1,4 +1,4 @@
-import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type AutonomyLevel, type InboxView, type JobStatus, type JobType, type ProductionsBoardView, type ProjectStatus } from '@docengine/core';
+import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type ActivityView, type AutonomyLevel, type InboxView, type JobStatus, type JobType, type ProductionsBoardView, type ProjectStatus } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -207,5 +207,102 @@ describe('GET /api/inbox: the "Needs you" queue', () => {
     expect(await db.project.findUniqueOrThrow({ where: { id: seed.failed.id } })).toMatchObject({ status: 'RESEARCHING' });
     const after = await s.get<InboxView>('/api/inbox');
     expect(after.cards.some((c) => c.subject.id === seed.failed.id)).toBe(false);
+  });
+});
+
+/** History beside the films: a status change, an approval, a judgement, a finished job, an idea batch and a decision, a channel paused, and an internal channel's film. */
+async function seedHistory(seed: Awaited<ReturnType<typeof seedStudio>>) {
+  await event(seed.gate.id, 'STATUS_CHANGED', 'SCRIPT_DRAFT → SCRIPT_REVIEW (AUTO)', { from: 'SCRIPT_DRAFT', to: 'SCRIPT_REVIEW', kind: 'AUTO', reason: 'All SCRIPT_DRAFT jobs succeeded', actor: 'system' }, 120);
+  await event(seed.budget.id, 'APPROVAL_RECORDED', 'SCRIPT: APPROVED', { actor: 'dashboard', approvalId: '0193b3c0-0000-7000-8000-00000000bbbb', notes: null }, 31);
+  await event(seed.budget.id, 'STATUS_CHANGED', 'SCRIPT_REVIEW → SCRIPT_APPROVED (APPROVAL)', { from: 'SCRIPT_REVIEW', to: 'SCRIPT_APPROVED', kind: 'APPROVAL', reason: 'SCRIPT approved', actor: 'dashboard' }, 30);
+  const call = await db.providerCall.create({ data: { projectId: seed.judged.id, kind: 'AI', provider: 'mock', operation: 'judge', status: 'SUCCEEDED', isMock: true, estimatedCostUsd: 0.15, costBasis: 'ESTIMATED' } });
+  const j = await db.judgement.create({ data: { projectId: seed.judged.id, gate: 'SCRIPT', artifactKind: 'script', artifactId: seed.judged.id, verdict: 'ESCALATE', summary: 'The second act contradicts the research.', rubricVersion: 'script.1', rubric: json({}), autonomyLevel: 'L1', advisory: false, costUsd: 0.15, providerCallId: call.id, createdAt: ago(41) } });
+  await event(seed.judged.id, 'JUDGEMENT_RECORDED', 'Judge on the script: ESCALATE (score 5.0/10): The second act contradicts the research.', { judgementId: j.id, gate: 'SCRIPT', verdict: 'ESCALATE', score: 5, advisory: false, costUsd: 0.15 }, 41);
+  const done = await job(seed.running.id, 'RESEARCH', 'SUCCEEDED', { minutes: 60, isMock: true });
+  await db.providerCall.create({ data: { projectId: seed.running.id, jobId: done.id, kind: 'AI', provider: 'mock', operation: 'research', status: 'SUCCEEDED', isMock: true, estimatedCostUsd: 1.25, costBasis: 'ESTIMATED' } });
+  await event(seed.running.id, 'JOB_SUCCEEDED', 'RESEARCH succeeded (MOCK) in 1200ms', { durationMs: 1200, attempt: 1, isMock: true }, 59, done.id);
+  const batchCall = await db.providerCall.create({ data: { kind: 'AI', provider: 'mock', operation: 'generateObject', status: 'SUCCEEDED', isMock: true, estimatedCostUsd: 0.02, costBasis: 'ESTIMATED' } });
+  await db.ideaBatch.create({ data: { channelId: seed.l0.id, status: 'SUCCEEDED', requested: 3, pitched: 2, rejected: 1, duplicates: 0, requestedBy: 'scheduler', providerCallId: batchCall.id, createdAt: ago(102), finishedAt: ago(101) } });
+  await db.channelIdea.create({ data: { channelId: seed.l0.id, title: 'The Dancing Plague', hook: 'h', premise: 'p', angle: 'a', evidenceNotes: 'e', scores: json({}), score: 5, targetMinutesMin: 8, targetMinutesMax: 12, status: 'DENIED', decidedBy: 'dashboard', decidedAt: ago(90), reason: 'done to death' } });
+  await db.channelIdea.create({ data: { channelId: seed.l0.id, title: 'A rejected one', hook: 'h', premise: 'p', angle: 'a', evidenceNotes: 'e', scores: json({}), score: 2, targetMinutesMin: 8, targetMinutesMax: 12, status: 'REJECTED', decidedBy: 'commissioning', decidedAt: ago(101) } });
+  await db.channelStatusChange.create({ data: { channelId: seed.paused.id, fromStatus: 'ACTIVE', toStatus: 'PAUSED', fromLevel: 'L0', actor: 'dashboard', reason: 'Taking a break', createdAt: ago(450) } });
+  // An internal channel's film: never in the feed.
+  const bench = await db.channel.create({ data: { slug: 'bench-internal', name: 'Bench', autonomyLevel: 'L0', internal: true } });
+  const hidden = await db.project.create({ data: { slug: 'bench-film', title: 'Bench film', topic: 't', status: 'SCRIPT_REVIEW', channelId: bench.id } });
+  await event(hidden.id, 'STATUS_CHANGED', 'x', { from: 'SCRIPT_DRAFT', to: 'SCRIPT_REVIEW', kind: 'AUTO', actor: 'system' }, 5);
+  return { bench, hidden };
+}
+
+describe('GET /api/activity', () => {
+  it('reads what the studio did, newest first: when, the channel, the film, who, what, and what it cost', async () => {
+    const s = await start();
+    const seed = await seedStudio();
+    const extra = await seedHistory(seed);
+    const feed = await s.get<ActivityView>('/api/activity?limit=200');
+    expect(feed.kinds).toEqual(['APPROVAL', 'AUTOPILOT', 'JUDGEMENT', 'JOB_FAILED', 'PUBLICATION', 'STATUS', 'IDEAS', 'CHANNEL']);
+    expect(feed.next).toBeNull();
+    const times = feed.lines.map((l) => Date.parse(l.at));
+    expect(times).toEqual([...times].sort((a, b) => b - a));
+    expect(new Set(feed.lines.map((l) => l.id)).size).toBe(feed.lines.length);
+    // Nothing of an internal channel; no finished job unless asked for; the commissioning's rejection is on its batch's line.
+    expect(feed.lines.some((l) => l.production?.id === extra.hidden.id || l.channel?.id === extra.bench.id)).toBe(false);
+    expect(feed.lines.some((l) => l.kind === 'JOB_DONE')).toBe(false);
+    expect(feed.lines.some((l) => l.what.includes('A rejected one'))).toBe(false);
+
+    const find = (what: string) => {
+      const line = feed.lines.find((l) => l.what.startsWith(what));
+      if (!line) throw new Error(`no line "${what}" in ${feed.lines.map((l) => l.what).join(' / ')}`);
+      return line;
+    };
+    expect(find('Research failed')).toMatchObject({ kind: 'JOB_FAILED', who: 'SYSTEM', what: 'Research failed: The research provider answered 503 three times', costUsd: 0.25, channel: { slug: 'needs-l1' }, production: { slug: 'failed-research', href: '/projects/failed-research' } });
+    expect(find('Judge on the script')).toMatchObject({ kind: 'JUDGEMENT', who: 'JUDGE', costUsd: 0.15, mock: true, production: { slug: 'judge-escalated' } });
+    expect(find('Judge escalated the script')).toMatchObject({ kind: 'AUTOPILOT', who: 'AUTOPILOT', costUsd: null });
+    expect(find('Approved: Script')).toMatchObject({ kind: 'APPROVAL', who: 'OWNER', production: { slug: 'over-budget' } });
+    expect(find('Moved from Script review to Script approved')).toMatchObject({ kind: 'STATUS', who: 'OWNER' });
+    expect(find('Moved from Script draft to Script review')).toMatchObject({ kind: 'STATUS', who: 'SYSTEM' });
+    expect(find('Approved for publishing')).toMatchObject({ kind: 'PUBLICATION', who: 'OWNER', production: { slug: 'upload-failed' } });
+    expect(find('The upload failed')).toMatchObject({ kind: 'PUBLICATION', who: 'SYSTEM', what: 'The upload failed: The channel is not connected' });
+    expect(find('Pitched 2 ideas')).toMatchObject({ kind: 'IDEAS', who: 'SCHEDULER', costUsd: 0.02, mock: true, channel: { slug: 'needs-l0' }, production: null });
+    expect(find('Denied the idea')).toMatchObject({ kind: 'IDEAS', who: 'OWNER', what: 'Denied the idea "The Dancing Plague": done to death' });
+    expect(find('Paused the channel')).toMatchObject({ kind: 'CHANNEL', who: 'OWNER', what: 'Paused the channel: Taking a break', channel: { slug: 'needs-paused' } });
+  });
+
+  it('pages by time: each page continues where the last ended, and together they are the whole feed', async () => {
+    const s = await start();
+    await seedHistory(await seedStudio());
+    const whole = await s.get<ActivityView>('/api/activity?limit=200');
+    const paged: string[] = [];
+    let next: string | null = null;
+    let pages = 0;
+    do {
+      const page: ActivityView = await s.get<ActivityView>(`/api/activity?limit=4${next ? `&before=${encodeURIComponent(next)}` : ''}`);
+      expect(page.lines.length).toBeLessThanOrEqual(4);
+      paged.push(...page.lines.map((l) => l.id));
+      next = page.next;
+      pages++;
+    } while (next && pages < 20);
+    expect(paged).toEqual(whole.lines.map((l) => l.id));
+    expect(pages).toBe(Math.ceil(whole.lines.length / 4));
+    expect((await s.app.inject({ method: 'GET', url: '/api/activity?before=nonsense' })).statusCode).toBe(400);
+  });
+
+  it("narrows to a channel, to kinds and to a time, and says no to a channel that is not the owner's", async () => {
+    const s = await start();
+    const seed = await seedStudio();
+    await seedHistory(seed);
+    const l0 = await s.get<ActivityView>('/api/activity?channel=needs-l0');
+    expect(l0.lines.length).toBeGreaterThan(0);
+    expect(l0.lines.every((l) => l.channel?.slug === 'needs-l0')).toBe(true);
+    const done = await s.get<ActivityView>('/api/activity?kinds=JOB_DONE,JOB_FAILED');
+    expect(done.kinds).toEqual(['JOB_DONE', 'JOB_FAILED']);
+    expect(done.lines.map((l) => [l.kind, l.what, l.costUsd, l.mock])).toEqual([
+      ['JOB_FAILED', 'Research failed: The research provider answered 503 three times', 0.25, false],
+      ['JOB_DONE', 'Research finished', 1.25, true],
+    ]);
+    const recent = await s.get<ActivityView>(`/api/activity?since=${encodeURIComponent(ago(35).toISOString())}`);
+    expect(recent.lines.length).toBeGreaterThan(0);
+    expect(recent.lines.every((l) => Date.parse(l.at) >= Date.parse(ago(36).toISOString()))).toBe(true);
+    expect((await s.app.inject({ method: 'GET', url: '/api/activity?channel=no-such-channel' })).statusCode).toBe(404);
+    expect((await s.app.inject({ method: 'GET', url: '/api/activity?channel=bench-internal' })).statusCode).toBe(404);
   });
 });

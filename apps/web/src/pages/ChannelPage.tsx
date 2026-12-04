@@ -1,4 +1,4 @@
-import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicTone, type ScriptStyleKey } from '@docengine/core';
+import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicTone, type ScriptStyleKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
@@ -59,6 +59,9 @@ export function ChannelPage() {
           <span className={`${pill} bg-stone-100 text-stone-700`}>style guide v{guide.data.version}</span>
         </div>
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
+        <Link to={`/more/activity?channel=${encodeURIComponent(channel?.slug ?? ref)}`} className="inline-flex min-h-11 items-center text-sm text-stone-700 underline" data-channel-activity>
+          {ACTIVITY_WORDS.channelLink}
+        </Link>
         {channel && channel.status !== 'ACTIVE' && (
           <div className="mt-3">
             <ChannelStateBanner channel={channel} />

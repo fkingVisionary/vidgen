@@ -23,6 +23,7 @@ const MakingPage = page(loadMaking, 'MakingPage');
 const MoneyPage = page(loadMoney, 'MoneyPage');
 const MorePage = page(loadMore, 'MorePage');
 const SystemPage = page(loadMore, 'SystemPage');
+const ActivityPage = page(() => import('./pages/ActivityPage.tsx'), 'ActivityPage');
 const ProjectsPage = page(() => import('./pages/ProjectsPage.tsx'), 'ProjectsPage');
 const ProjectPage = page(() => import('./pages/ProjectPage.tsx'), 'ProjectPage');
 const ResearchPage = page(() => import('./pages/ResearchPage.tsx'), 'ResearchPage');
@@ -58,13 +59,14 @@ createRoot(document.getElementById('root')!).render(
       <BrowserRouter>
         <Layout>
           <Routes>
-            {/* Home: what needs you. Today the inbox as it was; the Needs-you queue replaces it later. */}
+            {/* Home: what needs you (the Needs-you queue), then the ideas and videos its Gate 1 and Gate 2 cards open. */}
             <Route path="/" element={<InboxPage />} />
             <Route path="/inbox" element={<ToHome />} />
             <Route path="/making" element={<MakingPage />} />
             <Route path="/money" element={<MoneyPage />} />
             <Route path="/more" element={<MorePage />} />
             <Route path="/more/system" element={<SystemPage />} />
+            <Route path="/more/activity" element={<ActivityPage />} />
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/:id" element={<ProjectPage />} />
             <Route path="/projects/:id/research" element={<ResearchPage />} />

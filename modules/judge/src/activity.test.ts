@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest';
+import { activityWhat, activityWho, cursorOf, parseCursor, parseKinds } from './activity.ts';
+
+const row = (source: string, data: Record<string, unknown> = {}, message: string | null = null, job_type: string | null = null) => ({ source, data, message, job_type });
+
+describe('the activity feed, line by line', () => {
+  it('reads and writes the page cursor, and refuses anything else', () => {
+    const line = { at: '2026-12-04T10:00:00.123Z', id: 'event:0193b3c0-0000-7000-8000-000000000001' };
+    expect(parseCursor(cursorOf(line))).toEqual({ at: new Date(line.at), id: line.id });
+    for (const bad of ['', 'nonsense', '2026-12-04|event:1', 'not a date|event:0193b3c0-0000-7000-8000-000000000001', "2026-12-04T10:00:00Z|event:x' OR 1=1"]) expect(parseCursor(bad)).toBeNull();
+  });
+
+  it('reads the kinds asked for, drops unknown ones, and falls back to the default (no finished jobs)', () => {
+    expect(parseKinds('judgement, AUTOPILOT,nope,AUTOPILOT')).toEqual(['JUDGEMENT', 'AUTOPILOT']);
+    expect(parseKinds(undefined)).not.toContain('JOB_DONE');
+    expect(parseKinds('')).toEqual(parseKinds(null));
+  });
+
+  it('says what happened from the recorded row, in core words', () => {
+    expect(activityWhat(row('STATUS_CHANGED', { from: 'VOICE_REVIEW', to: 'VOICE_COMPLETE' }))).toBe('Moved from Voice review to Voice complete');
+    expect(activityWhat(row('APPROVAL_RECORDED', { notes: 'Lovely pace' }, 'VOICE: APPROVED'))).toBe('Approved: Narration (voice): Lovely pace');
+    expect(activityWhat(row('APPROVAL_RECORDED', {}, 'something else'))).toBe('something else');
+    expect(activityWhat(row('JOB_FAILED', { error: 'Timed out\n at x' }, 'SCRIPT failed', 'SCRIPT'))).toBe('Script failed: Timed out');
+    expect(activityWhat(row('JOB_SUCCEEDED', {}, 'VOICE succeeded', 'VOICE'))).toBe('Voice / narration finished');
+    expect(activityWhat(row('AUTOPILOT_ACTION', {}, 'Approved the script (Judge passed it)\nmore'))).toBe('Approved the script (Judge passed it)');
+    expect(activityWhat(row('PROJECT_ARCHIVED', { reason: 'a duplicate' }))).toBe('Archived the film: a duplicate');
+    expect(activityWhat(row('PUBLICATION_FAILED', { error: 'quota\nstack' }))).toBe('The upload failed: quota');
+    expect(activityWhat(row('IDEA_BATCH', { status: 'RUNNING', requested: 5 }))).toBe('Asked for 5 ideas');
+    expect(activityWhat(row('IDEA_BATCH', { status: 'SUCCEEDED', pitched: 4, rejected: 1, duplicates: 0 }))).toBe('Pitched 4 ideas (1 rejected by the channel guide, 0 repeats)');
+    expect(activityWhat(row('IDEA_DECIDED', { status: 'STARTED', title: 'The Emu War' }))).toBe('Approved the idea "The Emu War"');
+    expect(activityWhat(row('CHANNEL_STATUS', { to: 'ACTIVE', reason: null }))).toBe('Resumed the channel');
+  });
+
+  it('says who did it', () => {
+    expect(activityWho({ source: 'AUTOPILOT_ACTION', actor: null })).toBe('AUTOPILOT');
+    expect(activityWho({ source: 'JUDGEMENT_RECORDED', actor: null })).toBe('JUDGE');
+    expect(activityWho({ source: 'JOB_FAILED', actor: 'dashboard' })).toBe('SYSTEM');
+    expect(activityWho({ source: 'STATUS_CHANGED', actor: 'autopilot' })).toBe('AUTOPILOT');
+    expect(activityWho({ source: 'APPROVAL_RECORDED', actor: 'judge' })).toBe('JUDGE');
+    expect(activityWho({ source: 'IDEA_BATCH', actor: 'scheduler' })).toBe('SCHEDULER');
+    expect(activityWho({ source: 'PUBLICATION_APPROVED', actor: 'owner@example' })).toBe('OWNER');
+  });
+});

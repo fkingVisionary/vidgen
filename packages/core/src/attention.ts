@@ -292,12 +292,16 @@ export const ACTIVITY_WORDS = {
     ideaRejected: 'The channel guide rejected the idea "{title}"',
     ideaExpired: 'The idea "{title}" expired',
   },
-  cost: '{usd}',
   noChannel: 'No channel',
+  channelLabel: 'Channel',
   allChannels: 'All channels',
   empty: 'Nothing has happened yet.',
   older: 'Show older',
   loading: 'Loading…',
+  failed: 'Could not load the activity: {reason}',
+  back: '← More',
+  /** The link from a channel's page to its slice of the feed. */
+  channelLink: "This channel's activity",
 } as const;
 
 /** "Moved from Script review to Script approved". */
