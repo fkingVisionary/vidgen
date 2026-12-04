@@ -170,7 +170,7 @@ describe('EPISODE_PITCH', () => {
     // What the web has, each published since the decisions: the survey and the records among what a search for the
     // story shows, the history once it is searched for by its title.
     const survey = { title: 'Lake Nyos: the gas survey', url: 'https://www.jstor.org/stable/nyos-gas-survey', snippet: 'test page', publishedDate: since };
-    const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page', publishedDate: since };
+    const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'The Great Molasses Flood of 1919, a century on.', publishedDate: since };
     const records = { title: 'The demon core records', url: 'https://www.jstor.org/stable/demon-core-records', snippet: 'test page', publishedDate: since };
     s.search.pages = (q) => (q.query === '"Lake Nyos disaster, 1986"' ? [survey] : q.query.startsWith('"The Boston Molasses Disaster Revisited"') ? [revisited] : q.query.includes('Demon core') || q.query.includes('demon-core-records') ? [records] : []);
     const { job, result } = await runPitch(s, ep);
@@ -258,23 +258,25 @@ describe('EPISODE_PITCH', () => {
     cite(7, 'See http://navy-records.org/logbook/?utm_source=pitch');
     // One survivor of eight: the pitch's one top-up is asked for.
     s.ai.queue(pitch, varied(7));
-    const page = (title: string, url: string, publishedDate?: string) => ({ title, url, snippet: 'test page', ...(publishedDate ? { publishedDate } : {}) });
+    // A page as a search gives it: an excerpt with it (a page is about a story by two of its words, wherever it carries them).
+    const page = (title: string, url: string, publishedDate?: string, snippet = 'test page') => ({ title, url, snippet, ...(publishedDate ? { publishedDate } : {}) });
+    const utopia = "John Calhoun's Universe 25 experiment gave mice everything they needed.";
     const web: Record<string, ReturnType<typeof page>[]> = {
       // What a search for each story shows first, as a search gives it: undated, or as old as it is.
       '"Lake Nyos disaster, 1986"': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster'), page('Lake Nyos disaster | Britannica', 'https://www.britannica.com/event/Lake-Nyos-disaster')],
       // A page published since the decision that carries the story's name: were the name searched for, this would
       // show it as found and new.
       '"Great Molasses Flood, 1919"': [page('Great Molasses Flood: the anniversary', 'https://news.example.org/great-molasses-flood', day(3))],
-      '"Universe 25 experiment, 1968"': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
+      '"Universe 25 experiment, 1968"': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26', utopia)],
       '"Demon core criticality accidents, 1945"': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core')],
       // And what the one search for the cited source shows.
       // An encyclopedia's page as a search dates it, by its last edit: were it searched for, this would show it as new.
       'https://en.wikipedia.org/wiki/Lake_Nyos_disaster': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster', day(2))],
       '"Great Molasses Flood" Great Molasses Flood, 1919': [page('Great Molasses Flood: the anniversary', 'https://news.example.org/great-molasses-flood', day(3))],
-      '"The Doomed Mouse Utopia That Inspired the Rats of NIMH" Universe 25 experiment, 1968': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
+      '"The Doomed Mouse Utopia That Inspired the Rats of NIMH" Universe 25 experiment, 1968': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26', utopia)],
       'https://en.wikipedia.org/wiki/Demon_core': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core', day(2))],
       'https://www.jstor.org/stable/darvaza-survey': [page('Darvaza: the crater survey', 'https://www.jstor.org/stable/darvaza-survey', day(5))],
-      'https://www.jstor.org/stable/whale-report': [page('The whale report', 'https://www.jstor.org/stable/whale-report')],
+      'https://www.jstor.org/stable/whale-report': [page('The whale report', 'https://www.jstor.org/stable/whale-report', undefined, 'What the exploding whale of Florence left behind.')],
       'https://www.jstor.org/stable/plague-study': [page('The dancing plague, a study', 'https://www.jstor.org/stable/plague-study', day(45))],
     };
     s.search.pages = (q) => web[q.query] ?? [];
@@ -325,7 +327,7 @@ describe('EPISODE_PITCH', () => {
         throw new ProviderError('fake-search', 'timeout (test)', true);
       }
     };
-    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses') ? [{ title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page', publishedDate: new Date(Date.now() - 60_000).toISOString() }] : []);
+    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses') ? [{ title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'The Great Molasses Flood of 1919, a century on.', publishedDate: new Date(Date.now() - 60_000).toISOString() }] : []);
     const { job, result } = await runPitch(s, ep);
     expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
     // Two searches a story, and one more for K2's source.
@@ -696,10 +698,16 @@ describe('EPISODE_PITCH', () => {
     await reject(3, 'universe-25-experiment-1968');
     const core = await reject(4, 'demon-core-criticality-accidents-1945');
     const ship = await reject(8, 'philadelphia-experiment-1943', research.id);
+    // A story whose research holds, as research does, a page titled with the story's name.
+    const whaleResearch = await s.projects.createProject({ ...tulipInput, title: 'Florence exploding whale, research' }, 'test');
+    await db.source.create({ data: { projectId: whaleResearch.id, sourceType: 'REPUTABLE_SECONDARY', title: 'Florence exploding whale', url: 'https://www.oregonhistory.example.org/exploding-whale', normalizedUrl: 'https://www.oregonhistory.example.org/exploding-whale', citation: 'Florence exploding whale (test).' } });
+    const whale = await reject(6, 'florence-exploding-whale-1970', whaleResearch.id);
 
     const ep = await s.episodes.pitch('say-what', 'owner');
     const pitch = experimentsPitch();
     const cite = (i: number, newEvidence: string) => (pitch.candidates[i]!.newEvidence = newEvidence);
+    const footage = 'https://www.kgw-news.example.org/2026/exploding-whale-footage-restored';
+    cite(5, `See ${footage}`); // the re-check: a new article whose title names the story
     cite(0, 'Records were released in "March 2026".'); // M1: a date in quotes
     cite(1, 'A "new study" came out.'); // M1: two common words
     const notes = 'https://www.nih-archive.org/calhoun/lab-notes-2026';
@@ -714,6 +722,7 @@ describe('EPISODE_PITCH', () => {
       if (q.query.startsWith('"new study"')) return [page('New study finds coffee is good for you', 'https://example.org/coffee', 'Three cups a day, researchers say.')];
       if (q.query === 'https://m.navy-records.org/logbook') return [page('The Ship Logbook of 1943 | Navy Records', 'https://m.navy-records.org/logbook', 'The deck log, day by day.')];
       if (q.query === notes) return [page('Calhoun lab notes released', notes, 'The notes of the Universe 25 experiment, in full.')];
+      if (q.query === footage) return [page('Florence exploding whale footage restored in 4K', footage, 'The station has restored its 1970 film.')];
       return [];
     };
     const { job, result } = await runPitch(s, ep);
@@ -727,8 +736,12 @@ describe('EPISODE_PITCH', () => {
       K8: `resurfaced: the source it names is one the channel already has on the story (ledger ${ship.id})`,
     });
     expect(drops.K4).toContain(core.id);
-    // The one story admitted: its address was searched for first and shown as new, so its quoted phrase never was.
-    expect(result!.admittedOver).toEqual([{ key: 'K3', storyKey: 'universe-25-experiment-1968', over: 'NEW_EVIDENCE', priorDecisionId: expect.any(String), source: notes, found: { url: notes, publishedDate: yesterday } }]);
+    // Two stories admitted. K3: its address was searched for first and shown as new, so its quoted phrase never was.
+    // K6: a new article that names the story is not the page of its research that is titled with the story's name.
+    expect(result!.admittedOver).toEqual([
+      { key: 'K3', storyKey: 'universe-25-experiment-1968', over: 'NEW_EVIDENCE', priorDecisionId: expect.any(String), source: notes, found: { url: notes, publishedDate: yesterday } },
+      { key: 'K6', storyKey: 'florence-exploding-whale-1970', over: 'NEW_EVIDENCE', priorDecisionId: whale.id, source: footage, found: { url: footage, publishedDate: yesterday } },
+    ]);
     const probes = Object.fromEntries(result!.candidates.slice(0, 8).map((c) => [c.key, [c.status, c.dropped, c.probe.searches]]));
     expect(probes).toMatchObject({ K1: ['DROPPED', 'GUARD', 0], K2: ['DROPPED', 'GUARD', 2], K3: ['PITCHED', null, 3], K4: ['DROPPED', 'GUARD', 4], K8: ['DROPPED', 'GUARD', 2] });
     const queries = s.search.queries.map((q) => q.query);
