@@ -1310,12 +1310,14 @@ export class Autopilot {
     }
     let maxCostUsd: number;
     try {
-      const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again');
-      const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the render again');
+      const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the render again', rendered);
+      const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the render again', rendered);
       maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
     } catch (err) {
-      if (err instanceof BudgetRefused) return false;
-      throw err;
+      if (!(err instanceof BudgetRefused)) throw err;
+      // Told on the judgement too, as a refused send-back at a gate is: the person sees what the Judge asked for and why it was not done.
+      await this.escalated(ctx, 'ANIMATION', j.id, err.code, `Judge sent ${artifact.label} back, but ${short(err.message, 600)}`);
+      return false;
     }
     const again = async (): Promise<false> => {
       await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
@@ -1436,21 +1438,25 @@ export class Autopilot {
     return reason;
   }
 
-  /** Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused. */
-  private async budget(ctx: Ctx, step: BudgetStep, estimateUsd: number | null, what: string) {
+  /**
+   * Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused.
+   * `renders`: how many renders of the storyboard exist when the step is a render again — a render never moves the
+   * project, so without it a refused render again would read as the first render's refusal and be told to nobody.
+   */
+  private async budget(ctx: Ctx, step: BudgetStep, estimateUsd: number | null, what: string, renders = 0) {
     const caps = await this.caps(ctx);
     const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, caps.videoUsd, what, caps.videoName);
     if (check.ok) return check;
-    await this.escalate(ctx, null, 'budget', `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}`);
+    await this.escalate(ctx, null, 'budget', `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}${renders > 0 ? `:r${renders}` : ''}`);
     throw new BudgetRefused(check.reason);
   }
 
   /** The most a render may be given (the per-render cap that applied), or an escalation and BudgetRefused when its estimate is above it. */
-  private async renderCeiling(ctx: Ctx, estimateUsd: number | null, what: string): Promise<{ usd: number; source: ProjectCaps['animation'] }> {
+  private async renderCeiling(ctx: Ctx, estimateUsd: number | null, what: string, renders = 0): Promise<{ usd: number; source: ProjectCaps['animation'] }> {
     const caps = await this.caps(ctx);
     if (estimateUsd !== null && estimateUsd > caps.animationUsd) {
       const reason = `${what} (about ${usd(estimateUsd)}) is above the cap per render of ${usd(caps.animationUsd)} (${ANIMATION_CAP_NAMES[caps.animation]})`;
-      await this.escalate(ctx, null, 'budget', `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}`);
+      await this.escalate(ctx, null, 'budget', `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}${renders > 0 ? `:r${renders}` : ''}`);
       throw new BudgetRefused(reason);
     }
     return { usd: caps.animationUsd, source: caps.animation };

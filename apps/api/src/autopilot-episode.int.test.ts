@@ -879,3 +879,56 @@ describe("the frame's SCRIPT gate: the Autopilot takes the revision path the Jud
     expect((await scriptJobs(other.frameProjectId)).map((j) => j.status)).toEqual(['SUCCEEDED']);
   });
 });
+
+describe('a single film: a render again that is refused is told, although its first render was refused before', () => {
+  it('escalates the refused render again by its own key, and on the judgement that asked for it', async () => {
+    const requested: string[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 1 }),
+      render: async (projectId: string) => {
+        requested.push(projectId);
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 9 } });
+      },
+    } as unknown as AppContainer['animation'];
+    const spend = (projectId: string, usd: number) => db.providerCall.create({ data: { projectId, kind: 'AI', provider: 'test', operation: 'generateObject', status: 'SUCCEEDED', actualCostUsd: usd } });
+    // A film at L1 with an approved storyboard, $1.50 spent, under a cap of $2: its first render ($1) is refused.
+    const tight = start({ STUDIO_MAX_VIDEO_COST_USD: '2' }, { animation });
+    const { channelId } = await seedAnimationLibrary(db);
+    const film = await tight.c.projects.createProject({ ...tulipInput, targetMinutesMin: 2, targetMinutesMax: 4 }, 'test');
+    await setProjectChannel(db, film.id, channelId);
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    await db.project.update({ where: { id: film.id }, data: { status: 'STORYBOARD_APPROVED', phaseSeq: 9, statusChangedAt: new Date() } });
+    const script = await db.script.create({ data: { projectId: film.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: film.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    await spend(film.id, 1.5);
+    await tight.autopilot.advance(film.id, 'nudge');
+    expect(requested).toEqual([]);
+    expect((await actions(film.id)).map((a) => [a.action, a.code, a.key])).toEqual([['ESCALATED', 'budget', 'budget:STORYBOARD_APPROVED:ANIMATION_RENDER:9']]);
+
+    // The person raises the cap to $3 and nudges: the render runs ($1), and the Judge sends it back.
+    const raised = start({ STUDIO_MAX_VIDEO_COST_USD: '3' }, { animation });
+    await raised.autopilot.advance(film.id, 'nudge');
+    expect(requested).toEqual([film.id]);
+    await db.job.updateMany({ where: { projectId: film.id, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.animationRender.create({ data: { projectId: film.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', report: REPORT, maxCostUsd: 3, costUsd: 1, checksPassed: true, createdBy: 'autopilot', finishedAt: new Date() } });
+    await spend(film.id, 1);
+    raised.ai.judgements.ANIMATION = [{ verdict: 'SEND_BACK', score: 6, summary: 'The last shot cuts away too soon (test).', fixes: [{ instruction: 'Hold the last shot a second longer (test).', target: 'SH003' }] }];
+    for (const trigger of ['ANIMATION_RENDER succeeded', 'nudge']) await raised.autopilot.advance(film.id, trigger);
+
+    // The render again ($1 on $2.50 spent, cap $3) is refused, and the person is told: nothing is rendered.
+    expect(requested).toEqual([film.id]);
+    expect(raised.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    const acted = await actions(film.id);
+    expect(acted.map((a) => [a.action, a.code, a.key ?? null])).toEqual([
+      ['ESCALATED', 'budget', 'budget:STORYBOARD_APPROVED:ANIMATION_RENDER:9'],
+      ['STARTED', undefined, null],
+      ['ESCALATED', 'budget', 'budget:STORYBOARD_APPROVED:ANIMATION_RENDER:9:r1'],
+      ['ESCALATED', 'budget', null],
+    ]);
+    expect(acted[2]!.message).toMatch(/^Cost overrun: the render again \(about \$1\.00\) would take this video to \$3\.50, over its budget of \$3\.00/);
+    expect(acted[3]!.message).toMatch(/^Judge sent the animated render of storyboard v1 \(render 1\) back, but the render again \(about \$1\.00\) would take this video to \$3\.50/);
+    expect(acted[3]!.gate).toBe('ANIMATION');
+    // The panel still sends the person to the finished video (Gate 2 is theirs); the refusal is in the activity beside it.
+    expect(await raised.autopilot.state(film.id)).toMatchObject<Partial<AutopilotStateView>>({ state: 'WAITING', stage: 'Gate 2: the finished video' });
+  });
+});
