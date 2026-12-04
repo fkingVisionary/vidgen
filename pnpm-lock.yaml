@@ -242,6 +242,9 @@ importers:
       '@docengine/providers':
         specifier: workspace:*
         version: link:../../packages/providers
+      '@docengine/research':
+        specifier: workspace:*
+        version: link:../research
       '@docengine/script':
         specifier: workspace:*
         version: link:../script

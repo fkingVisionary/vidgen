@@ -1,0 +1,353 @@
+import { createHash } from 'node:crypto';
+import type { CommissioningOutcome, CommissioningStage, EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
+import type { Database, Tx } from '@docengine/database';
+import { normalizeUrl } from '@docengine/research';
+import { repeats } from '../ideas.ts';
+
+/**
+ * The resurfacing guard (docs/design/ANTHOLOGY_EPISODES.md §3.4): a story the channel rejected, retired, already made
+ * or is making in another episode is not pitched again, unless what the pitch says is new answers what held it back.
+ * The guard is pure over a snapshot of the channel (loadGuardSnapshot): the newest commissioning ledger row of every
+ * story, the catalogue, and the stories of its other open episodes. A story matches a prior one when their story keys
+ * are equal, or when repeats() (the rule single-film ideas use) finds the prior title or subject in the candidate's
+ * title and subject. Themes have a guard of their own (themeGuard).
+ */
+
+/** A story key is at most this long (storyKeyOf). */
+export const STORY_KEY_MAX = 80;
+/** A theme denied this recently is not pitched again (themeGuard). */
+export const THEME_DENIAL_DAYS = 90;
+
+const KEY_STOPWORDS = new Set(['a', 'an', 'the', 'of', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'by', 'with', 'from', 'into', 'as', 'is', 'was', 'were', 'be', 'it', 'its', 'that', 'this']);
+
+/**
+ * A story's identity across episodes, from the canonical name the pitch gives it ("Dyatlov Pass incident, 1959" →
+ * "dyatlov-pass-incident-1959"): accents and punctuation removed, lower case, stop words dropped, digits kept, words
+ * joined by hyphens, at most STORY_KEY_MAX characters (cut at a word). A name of stop words only keeps them; one with
+ * no letter or digit at all is keyed by its hash.
+ */
+export function storyKeyOf(text: string): string {
+  const words = text
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/['’‘`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const content = words.filter((w) => !KEY_STOPWORDS.has(w));
+  const kept = content.length ? content : words;
+  if (!kept.length) return `x-${createHash('sha256').update(text).digest('hex').slice(0, 12)}`;
+  let key = '';
+  for (const w of kept) {
+    const next = key ? `${key}-${w}` : w;
+    if (next.length > STORY_KEY_MAX) {
+      if (!key) key = w.slice(0, STORY_KEY_MAX);
+      break;
+    }
+    key = next;
+  }
+  return key;
+}
+
+/** A theme's key: the story key's rule ("Experiments That Went Horribly Wrong" → "experiments-went-horribly-wrong"). */
+export function themeKeyOf(theme: string): string {
+  return storyKeyOf(theme);
+}
+
+// ── The snapshot ─────────────────────────────────────────────────────────────
+
+/** The newest ledger row on a story. */
+export interface LedgerEntry {
+  id: string;
+  stage: CommissioningStage;
+  outcome: CommissioningOutcome;
+  resolvable: boolean;
+  retired: boolean;
+  reason: string;
+  /** The decision's date: new evidence dated after it is new. */
+  createdAt: Date;
+  /** What the decision rests on: its source ids, and the URL and title of each that names a stored source. */
+  evidence: { sourceIds: string[]; sources: { url: string | null; title: string | null }[] };
+}
+
+/** A story the channel has seen before: pitched, decided, made or in production. */
+export interface PriorStory {
+  storyKey: string;
+  /** The titles and subjects it was pitched or made under, matched with repeats(). */
+  texts: string[];
+  /** Its newest ledger row (null: never decided). */
+  ledger: LedgerEntry | null;
+  /** Made: its title in the catalogue. */
+  catalogue: string | null;
+  /** In another episode that is still open, as one of its live candidates. */
+  openIn: { episodeId: string; candidateKey: string; title: string } | null;
+}
+
+/** One of the channel's other episodes, by its theme. */
+export interface ThemeEntry {
+  episodeId: string;
+  theme: string;
+  themeKey: string;
+  status: EpisodeStatus;
+  /** Gate 1's reason (a denial's is the owner's lesson). */
+  reason: string | null;
+  decidedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface GuardSnapshot {
+  stories: PriorStory[];
+  /** The channel's other episodes, newest first. */
+  themes: ThemeEntry[];
+}
+
+/** An episode in one of these is over: its theme and its stories are not open. */
+export const CLOSED_EPISODE_STATUSES: readonly EpisodeStatus[] = ['DENIED', 'REJECTED', 'CANCELLED', 'PUBLISHED'];
+/** A candidate in one of these is live in its episode (pitched, in research, accepted, standing by or in reserve). */
+export const LIVE_CANDIDATE_STATUSES: readonly EpisodeCandidateStatus[] = ['PITCHED', 'RESEARCHING', 'ACCEPTED', 'STANDBY', 'RESERVE'];
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function stringsIn(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/**
+ * The channel as the guard reads it, apart from `episodeId` (the episode being pitched: its own candidates are its
+ * pitch, not prior stories). Every ledger row of the channel counts, this episode's included.
+ */
+export async function loadGuardSnapshot(db: Database | Tx, channelId: string, opts: { episodeId?: string } = {}): Promise<GuardSnapshot> {
+  const rows = await db.commissioningDecision.findMany({
+    where: { channelId },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, storyKey: true, stage: true, outcome: true, resolvable: true, retired: true, reason: true, evidence: true, createdAt: true },
+  });
+  const newest = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) if (!newest.has(r.storyKey)) newest.set(r.storyKey, r);
+  // The sources a resolvable rejection rests on, by id (an id that names no stored source is compared as it is).
+  const ids = [...new Set([...newest.values()].filter((r) => r.outcome === 'REJECTED' && r.resolvable).flatMap((r) => stringsIn((r.evidence as { sourceIds?: unknown } | null)?.sourceIds)))];
+  const sources = new Map((await db.source.findMany({ where: { id: { in: ids.filter((i) => UUID.test(i)) } }, select: { id: true, url: true, title: true } })).map((s) => [s.id, s]));
+  const candidates = await db.episodeCandidate.findMany({
+    where: { episode: { channelId }, ...(opts.episodeId ? { episodeId: { not: opts.episodeId } } : {}) },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { storyKey: true, title: true, subjectKey: true, candidateKey: true, status: true, episodeId: true, episode: { select: { status: true } } },
+  });
+  const catalogue = await db.catalogueStory.findMany({ where: { channelId }, orderBy: { approvedAt: 'asc' }, select: { storyKey: true, title: true } });
+  const episodes = await db.episode.findMany({
+    where: { channelId, ...(opts.episodeId ? { id: { not: opts.episodeId } } : {}) },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, theme: true, themeKey: true, status: true, themeReason: true, themeDecidedAt: true, createdAt: true },
+  });
+
+  const stories = new Map<string, PriorStory & { textSet: Set<string> }>();
+  const story = (storyKey: string) => {
+    let s = stories.get(storyKey);
+    if (!s) {
+      s = { storyKey, texts: [], textSet: new Set(), ledger: null, catalogue: null, openIn: null };
+      stories.set(storyKey, s);
+    }
+    return s;
+  };
+  const text = (s: PriorStory & { textSet: Set<string> }, t: string) => {
+    if (t && !s.textSet.has(t)) {
+      s.textSet.add(t);
+      s.texts.push(t);
+    }
+  };
+  for (const [key, r] of newest) {
+    const sourceIds = stringsIn((r.evidence as { sourceIds?: unknown } | null)?.sourceIds);
+    story(key).ledger = {
+      id: r.id,
+      stage: r.stage,
+      outcome: r.outcome,
+      resolvable: r.resolvable,
+      retired: r.retired,
+      reason: r.reason,
+      createdAt: r.createdAt,
+      evidence: { sourceIds, sources: sourceIds.map((i) => sources.get(i)).filter((s) => s !== undefined).map((s) => ({ url: s.url, title: s.title })) },
+    };
+  }
+  for (const c of candidates) {
+    const s = story(c.storyKey);
+    text(s, c.title);
+    text(s, c.subjectKey);
+    if (!s.openIn && !CLOSED_EPISODE_STATUSES.includes(c.episode.status) && LIVE_CANDIDATE_STATUSES.includes(c.status)) s.openIn = { episodeId: c.episodeId, candidateKey: c.candidateKey, title: c.title };
+  }
+  for (const c of catalogue) {
+    const s = story(c.storyKey);
+    s.catalogue ??= c.title;
+    text(s, c.title);
+  }
+  // A story decided under its key alone is matched by its key's words too.
+  for (const s of stories.values()) text(s, s.storyKey.replace(/-/g, ' '));
+  return {
+    stories: [...stories.values()].map(({ textSet: _textSet, ...s }) => s),
+    themes: episodes.map((e) => ({ episodeId: e.id, theme: e.theme, themeKey: e.themeKey, status: e.status, reason: e.themeReason, decidedAt: e.themeDecidedAt, createdAt: e.createdAt })),
+  };
+}
+
+// ── The guard (pure) ─────────────────────────────────────────────────────────
+
+/** A story as the guard reads it from the pitch. */
+export interface GuardCandidate {
+  key: string;
+  storyKey: string;
+  title: string;
+  subjectKey: string;
+  /** What the pitch says is new since a rejection (or, for a story already made, its new angle). */
+  newEvidence: string | null;
+}
+
+/**
+ * Why the guard dropped a story: it is retired; it was rejected for good; it was rejected as resolvable and the pitch
+ * names nothing new; it was made and the pitch gives no new angle; it is live in another open episode.
+ */
+export const GUARD_RULES = ['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE', 'CATALOGUE', 'OPEN_EPISODE'] as const;
+export type GuardRule = (typeof GUARD_RULES)[number];
+
+/** A story the guard dropped, with what the Director writes in the ledger for it (§2.7: `guard:<episodeId>:<candidateKey>`). */
+export interface GuardDrop {
+  key: string;
+  rule: GuardRule;
+  /** The prior story it repeats. */
+  matchedStoryKey: string;
+  /** How: the same story key, or repeats() on a title or subject (the text matched). */
+  matchedBy: 'KEY' | 'TITLE';
+  matched: string;
+  /** The prior story's newest ledger row (null: none, a story made or open elsewhere without one). */
+  priorDecisionId: string | null;
+  /** Copied from the prior row; a story made or open elsewhere: resolvable, not retired. */
+  resolvable: boolean;
+  retired: boolean;
+  reason: string;
+}
+
+/** A story admitted over a prior one: rejected as resolvable and now with new evidence, or made and now with a new angle. */
+export interface GuardAdmission {
+  storyKey: string;
+  over: 'NEW_EVIDENCE' | 'NEW_ANGLE';
+  priorDecisionId: string | null;
+}
+
+export interface GuardVerdict {
+  key: string;
+  drop: GuardDrop | null;
+  admittedOver: GuardAdmission[];
+}
+
+const DAY_MS = 86_400_000;
+
+function normalizedTitle(t: string): string {
+  return t
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function urlKey(raw: string): string {
+  return normalizeUrl(raw) ?? raw.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/+$/, '');
+}
+
+/**
+ * The dates a text names, each as the earliest moment it could mean (a full date: the start of its day; a bare year:
+ * its first day), so a date is after a decision only when it must be.
+ */
+function datesIn(text: string): Date[] {
+  const dates: Date[] = [];
+  for (const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    if (!Number.isNaN(d.getTime())) dates.push(d);
+  }
+  for (const m of text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ').matchAll(/\b(1[0-9]{3}|2[0-9]{3})\b/g)) dates.push(new Date(Date.UTC(Number(m[1]), 0, 1)));
+  return dates;
+}
+
+const URLS = /https?:\/\/[^\s<>"'()[\]{}]+/gi;
+
+/**
+ * Whether a pitch's new evidence names something a rejection did not rest on (§3.4): a source URL or a quoted title
+ * not among its sources, or a date after the decision. Empty, or only what the rejection already had: false.
+ */
+export function namesNewEvidence(newEvidence: string | null, ledger: Pick<LedgerEntry, 'createdAt' | 'evidence'>): boolean {
+  const text = newEvidence?.trim();
+  if (!text) return false;
+  const knownUrls = new Set([...ledger.evidence.sources.map((s) => s.url), ...ledger.evidence.sourceIds].filter((u): u is string => !!u && /^https?:\/\//i.test(u)).map(urlKey));
+  for (const m of text.matchAll(URLS)) if (!knownUrls.has(urlKey(m[0].replace(/[.,;:!?]+$/, '')))) return true;
+  // Titles and dates are read from the words, not from inside the URLs.
+  const words = text.replace(URLS, ' ');
+  const knownTitles = [...ledger.evidence.sources.map((s) => s.title), ...ledger.evidence.sourceIds.filter((i) => !UUID.test(i))].filter((t): t is string => !!t).map(normalizedTitle).filter(Boolean);
+  for (const m of words.matchAll(/["“”«]([^"“”«»]{3,200})["“”»]/g)) {
+    const title = normalizedTitle(m[1]!);
+    if (title.split(' ').length < 2) continue;
+    if (!knownTitles.some((k) => k === title || k.includes(title) || title.includes(k))) return true;
+  }
+  return datesIn(words).some((d) => d.getTime() > ledger.createdAt.getTime());
+}
+
+function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: PriorStory; by: 'KEY' | 'TITLE'; text: string }[] {
+  const probe = `${c.title} ${c.subjectKey}`;
+  const out: { story: PriorStory; by: 'KEY' | 'TITLE'; text: string }[] = [];
+  for (const s of stories) {
+    if (s.storyKey === c.storyKey) out.push({ story: s, by: 'KEY', text: s.storyKey });
+    else {
+      const hit = repeats(probe, s.texts);
+      if (hit !== null) out.push({ story: s, by: 'TITLE', text: hit });
+    }
+  }
+  return out;
+}
+
+/**
+ * The guard's verdict on each candidate (§3.4): every prior story it matches is weighed, and the first rule that drops
+ * it wins (retired, rejected for good, rejected as resolvable without new evidence, made without a new angle, open in
+ * another episode). A rejection that more research could resolve is admitted only when the pitch's new evidence names
+ * something the rejection did not rest on; a story already made only with a new angle (its new evidence: the Judge's
+ * originality score at COMMISSION decides it then).
+ */
+export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candidates: readonly GuardCandidate[]): GuardVerdict[] {
+  return candidates.map((c) => {
+    const admittedOver: GuardAdmission[] = [];
+    const drops: GuardDrop[] = [];
+    for (const m of matchesOf(c, snapshot.stories)) {
+      const { story, by, text } = m;
+      const l = story.ledger;
+      const base = { key: c.key, matchedStoryKey: story.storyKey, matchedBy: by, matched: text };
+      if (l?.retired) drops.push({ ...base, rule: 'RETIRED', priorDecisionId: l.id, resolvable: l.resolvable, retired: true, reason: `resurfaced: the story is retired (ledger ${l.id})` });
+      else if (l?.outcome === 'REJECTED' && !l.resolvable) drops.push({ ...base, rule: 'REJECTED', priorDecisionId: l.id, resolvable: false, retired: false, reason: `resurfaced: rejected for good (ledger ${l.id})` });
+      else if (l?.outcome === 'REJECTED' && !namesNewEvidence(c.newEvidence, l)) drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason: `resurfaced without new evidence (ledger ${l.id})` });
+      else {
+        if (l?.outcome === 'REJECTED') admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id });
+        if (story.catalogue !== null) {
+          if (c.newEvidence?.trim()) admittedOver.push({ storyKey: story.storyKey, over: 'NEW_ANGLE', priorDecisionId: l?.id ?? null });
+          else drops.push({ ...base, rule: 'CATALOGUE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: already made ("${story.catalogue}") and pitched without a new angle` });
+        }
+        if (story.openIn) drops.push({ ...base, rule: 'OPEN_EPISODE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: open in another episode (${story.openIn.candidateKey} of episode ${story.openIn.episodeId})` });
+      }
+    }
+    const drop = GUARD_RULES.map((rule) => drops.find((d) => d.rule === rule)).find((d) => d !== undefined) ?? null;
+    return { key: c.key, drop, admittedOver: drop ? [] : admittedOver };
+  });
+}
+
+/** Why a theme cannot be pitched: an open episode has it, or the owner denied it less than THEME_DENIAL_DAYS ago. */
+export interface ThemeProblem {
+  why: 'OPEN' | 'DENIED';
+  episodeId: string;
+  theme: string;
+  reason: string | null;
+}
+
+/** The theme guard (§3.4): a theme key equal to an open episode's, or to one denied in the last THEME_DENIAL_DAYS days. */
+export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, themeKey: string, now: Date): ThemeProblem | null {
+  if (!themeKey) return null;
+  for (const t of snapshot.themes) {
+    if (t.themeKey !== themeKey) continue;
+    if (!CLOSED_EPISODE_STATUSES.includes(t.status)) return { why: 'OPEN', episodeId: t.episodeId, theme: t.theme, reason: null };
+    if (t.status === 'DENIED' && (t.decidedAt ?? t.createdAt).getTime() > now.getTime() - THEME_DENIAL_DAYS * DAY_MS) return { why: 'DENIED', episodeId: t.episodeId, theme: t.theme, reason: t.reason };
+  }
+  return null;
+}
