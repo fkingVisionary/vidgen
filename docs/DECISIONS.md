@@ -649,6 +649,25 @@ wait. The owner may change any of them later.
 - For comparison, today he is on screen 0% of a single film and about 8% of
   an anthology episode.
 
+## SW-028: One start-to-finish path; Start is the go-ahead; nothing starts on its own before the pilot
+
+Date: 2026-12-04. Decided by: the owner ("1 yes 2 sure 3 sure for now"),
+on the journey design (phone mockups) and its three questions.
+
+- The dashboard gives each video one path: New video, the video's own page
+  (six plain steps, a lane per story, one "now" sentence, the cost against
+  its cap), one card when it needs the owner, then Watch and approve. The
+  sixteen steps and the stage pages stay one tap away ("All the details").
+  It is built as packages V1 to V7, which reorder dashboard wave 2.
+- Picking the stories and tapping Start is the Gate 1 go-ahead. A card
+  asks again only if a check drops or swaps a story.
+- Nothing starts on its own until the pilot is published: no automatic
+  pitching, even at L1 (`EPISODES_AUTOPITCH` stays off); suggestions appear
+  only when the owner opens New video. To be decided again after the pilot.
+- Approve for the pilot sends it out private on the proposed date. From
+  episode 2, Approve means public at the proposed time. "For now": the owner
+  may revisit it.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
