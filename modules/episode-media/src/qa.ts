@@ -26,7 +26,7 @@ import {
 import { z } from 'zod';
 import { CutAssemblyRecord, manifestAssets, segmentNarrationWords } from './assemble.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
-import { aiCallEstimateUsd, ledgerSpendUsd } from './spend.ts';
+import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, ledgerSpendUsd } from './spend.ts';
 import { removeDir } from './tools.ts';
 import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, capReviewFrames, reviewFrames, segmentMapOf, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
 
@@ -46,8 +46,12 @@ import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, capReview
  * them with a pass mark.
  *
  * The vision review is the stage's only paid call. It is held to
- * `maxReviewCostUsd` for the job (every attempt of it), each call estimated
- * before it is made, and to MAX_REVIEW_SHEETS sheets (vision-review.ts).
+ * `maxReviewCostUsd` for the job (every attempt of it) and to what is left of
+ * the frame project's cap (`frameCapUsd`), every call estimated before the
+ * first is made, and to MAX_REVIEW_SHEETS sheets (vision-review.ts). A review
+ * that does not fit, or has no price, is not started; QA reports it as its
+ * own blocking finding (`vision-review-budget`, aimed at EPISODE): running QA
+ * again changes nothing, so it is the owner's to settle, never re-run.
  */
 
 export const EPISODE_QA_VERSION = 'episode-qa.1';
@@ -73,7 +77,7 @@ export const PART_LENGTH_MARGIN = 0.25;
 /** A story's floor and ceiling from the format (§3.6): minutesEach.min × 60 × 0.9, minutesEach.max × 60 × 1.1. */
 export const STORY_LENGTH_FACTORS = { floor: 0.9, ceiling: 1.1 } as const;
 
-export type EpisodeQaCheck = DetectFinding['check'] | 'duration' | 'runtime' | 'av' | 'segment-av' | 'stream' | 'coverage' | 'story-length' | 'part-length' | 'captions' | 'vision' | 'vision-review';
+export type EpisodeQaCheck = DetectFinding['check'] | 'duration' | 'runtime' | 'av' | 'segment-av' | 'stream' | 'coverage' | 'story-length' | 'part-length' | 'captions' | 'vision' | 'vision-review' | 'vision-review-budget';
 
 /** One QA finding: the QaFindings item (category, message, ref) with the measurement behind it. */
 export interface EpisodeQaFinding {
@@ -89,7 +93,10 @@ export interface EpisodeQaFinding {
    * escalated). QA is not a rejection target and never goes into one.
    *
    * EPISODE is the target of a vision warning whose frame names no segment of the episode. Such a finding never
-   * blocks by itself (the review that made it is failed instead).
+   * blocks by itself (the review that made it is failed instead). It is also the target of the one blocking finding
+   * `vision-review-budget`: the review was not made in full because it has no price or does not fit a ceiling.
+   * Nothing of the cut is at fault and a re-run as it is changes nothing: it is escalated to the owner, never re-run
+   * and never sent back as a rejection.
    */
   target: string;
   segmentKey?: string;
@@ -312,7 +319,8 @@ export function captionFindings(srt: readonly Cue[], vtt: readonly Cue[], durati
  * The vision review's findings, and its failure, as QA findings. Only a brand finding at severity blocking, placed on
  * a segment, blocks by itself. One whose frame names no segment is a warning aimed at EPISODE: nothing could be fixed
  * for it, so the review is failed instead (vision-review.ts). A failed review is the one finding aimed at QA: it
- * blocks, and running QA again is what clears it.
+ * blocks, and running QA again is what clears it. A review that failed for its price (no price, or over a ceiling)
+ * is `vision-review-budget`, aimed at EPISODE: running QA again as it is clears nothing.
  */
 export function fromReview(review: VisionReviewResult): EpisodeQaFinding[] {
   const out: EpisodeQaFinding[] = review.findings.map((v) => {
@@ -334,11 +342,14 @@ export function fromReview(review: VisionReviewResult): EpisodeQaFinding[] {
   if (review.status === 'failed')
     out.push(
       finding({
-        check: 'vision-review',
+        check: review.budget ? 'vision-review-budget' : 'vision-review',
         area: 'visuals',
         severity: 'blocking',
-        target: 'QA',
-        detail: `the vision review is not complete, so the episode cannot pass: ${review.failures.join('; ') || 'it did not answer'}. Run QA again`.slice(0, 1500),
+        target: review.budget ? 'EPISODE' : 'QA',
+        detail: (review.budget
+          ? `the vision review was not made in full, so the episode cannot pass: ${review.failures.join('; ')}. Running QA again as it is changes nothing: the review's ceiling, the frame project's cap or the QA model has to change first`
+          : `the vision review is not complete, so the episode cannot pass: ${review.failures.join('; ') || 'it did not answer'}. Run QA again`
+        ).slice(0, 1500),
         measured: review.failures.length,
         threshold: 0,
         source: 'vision',
@@ -392,6 +403,12 @@ export interface EpisodeQaDeps {
   maxReviewCostUsd?: number;
   /** The most frames the review looks at (default MAX_REVIEW_FRAMES: 36 sheets); a longer cut's are sampled evenly down to it. */
   maxReviewFrames?: number;
+  /**
+   * The frame project's whole cap in USD (design §11.1: its reserve and its grants), as the Director's budget has it and
+   * as the frame render is given it; default DEFAULT_FRAME_CAP_USD, the reserve alone. The review is not started when it
+   * would take the project's ledger past it.
+   */
+  frameCapUsd?: (ctx: StageContext) => number | Promise<number>;
 }
 
 export function createEpisodeQaStage(deps: EpisodeQaDeps): StageHandler & { type: 'EPISODE_QA' } {
@@ -538,6 +555,7 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     const frames: ReviewFrame[] = extracted.map((x) => ({ sample: x, label: frameLabel(x), transcript: spokenAt(srt, x.atMs) }));
     const sheets = await contactSheets(extracted.map((x) => ({ image: x.file, label: frameLabel(x) })));
     const ceilingUsd = deps.maxReviewCostUsd ?? DEFAULT_MAX_REVIEW_COST_USD;
+    const frameCapUsd = deps.frameCapUsd ? await deps.frameCapUsd(ctx) : DEFAULT_FRAME_CAP_USD;
     const review = await reviewFrames(ctx, {
       qaModel: deps.qaModel,
       sheets,
@@ -551,6 +569,7 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
         ceilingUsd,
         spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id, jobId: ctx.job.id }),
         estimateUsd: (tokens) => aiCallEstimateUsd(ctx.providers.ai.info, deps.qaModel, tokens),
+        project: { capUsd: frameCapUsd, spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id }) },
       },
     });
     findings.push(...fromReview(review));
@@ -579,17 +598,20 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
         failures: review.failures,
         estimatedUsd: review.estimatedUsd,
         ceilingUsd,
+        frameCapUsd,
+        // True: the review failed for its price (no price, or over a ceiling), and a re-run as it is changes nothing.
+        budgetRefused: review.budget,
       },
     });
     const blocking = doc.blockingErrors.length;
     const report = await saveReport(ctx, cut.id, own?.id ?? null, { overallScore: doc.overallScore, hasBlockingErrors: blocking > 0, reviewerModel: deps.qaModel, findings: doc });
-    await ctx.progress(`QA of cut v${cut.version}: ${blocking ? `${blocking} blocking finding(s)` : 'nothing blocks'}, ${doc.warnings.length} warning(s), score ${doc.overallScore} (for display)${review.status === 'failed' ? '; the vision review is not complete' : ''}${leftOut ? `; ${leftOut} sampled frame(s) were not looked at` : ''}`, {
+    await ctx.progress(`QA of cut v${cut.version}: ${blocking ? `${blocking} blocking finding(s)` : 'nothing blocks'}, ${doc.warnings.length} warning(s), score ${doc.overallScore} (for display)${review.status === 'failed' ? (review.budget ? '; the vision review was not made in full (its price)' : '; the vision review is not complete') : ''}${leftOut ? `; ${leftOut} sampled frame(s) were not looked at` : ''}`, {
       cutId: cut.id,
       reportId: report.id,
       blocking,
       warnings: doc.warnings.length,
     });
-    return { cutId: cut.id, reportId: report.id, hasBlockingErrors: blocking > 0, blocking, warnings: doc.warnings.length, overallScore: doc.overallScore, scoreUse: QA_SCORE_USE, review: review.status, framesLeftOut: leftOut };
+    return { cutId: cut.id, reportId: report.id, hasBlockingErrors: blocking > 0, blocking, warnings: doc.warnings.length, overallScore: doc.overallScore, scoreUse: QA_SCORE_USE, review: review.status, reviewBudgetRefused: review.budget, framesLeftOut: leftOut };
   } finally {
     await removeDir(dir);
   }

@@ -62,17 +62,20 @@ function contextOf(answer: (call: number, req: ObjectGenerationRequest<unknown>)
  * A ceiling the review's calls are held to: each call estimated at `perCall` (null: the model has no price). What the
  * job has spent is `spent` plus `perCall` for each call a test counts in `made` (the ledger, in the stage).
  */
-function budgetOf(o: { perCall?: number | null; ceilingUsd?: number; spent?: number } = {}) {
+function budgetOf(o: { perCall?: number | null; ceilingUsd?: number; spent?: number; booked?: number; project?: { capUsd: number; spent: number } } = {}) {
   const asked: { input: number; output: number }[] = [];
   const made = { n: 0 };
   const perCall = o.perCall === undefined ? 0.1 : o.perCall;
+  // What a call made is booked at (default: its estimate).
+  const booked = o.booked ?? perCall ?? 0;
   const budget: ReviewBudget = {
     ceilingUsd: o.ceilingUsd ?? DEFAULT_MAX_REVIEW_COST_USD,
-    spentUsd: async () => (o.spent ?? 0) + made.n * (perCall ?? 0),
+    spentUsd: async () => (o.spent ?? 0) + made.n * booked,
     estimateUsd: (tokens) => {
       asked.push(tokens);
       return perCall;
     },
+    ...(o.project ? { project: { capUsd: o.project.capUsd, spentUsd: async () => o.project!.spent + made.n * booked } } : {}),
   };
   return { budget, asked, made };
 }
@@ -104,7 +107,7 @@ describe('the frame-sample vision review', () => {
   it("sends the sheets three to a call, each frame's label with the words spoken there, on the QA model", async () => {
     const { ctx, requests, ledger } = contextOf(() => ({ findings: [] }));
     const out = await review(ctx);
-    expect(out).toEqual({ status: 'done', findings: [], calls: 2, sheets: 4, frames: 5, failures: [], estimatedUsd: 0.2 });
+    expect(out).toEqual({ status: 'done', findings: [], calls: 2, sheets: 4, frames: 5, failures: [], estimatedUsd: 0.2, budget: false });
     expect(SHEETS_PER_CALL).toBe(3);
     expect(requests.map((r) => r.messages[0]!.images!.map((i) => [i.mimeType, i.label]))).toEqual([
       [
@@ -199,7 +202,7 @@ describe('the frame-sample vision review', () => {
     });
     const out = await review(ctx);
     expect(requests).toHaveLength(1);
-    expect(out).toEqual({ status: 'failed', findings: [], calls: 1, sheets: 4, frames: 5, failures: ['call 1 (sheets 1–3): [mock] The answer did not fit the schema'], estimatedUsd: 0.1 });
+    expect(out).toEqual({ status: 'failed', findings: [], calls: 1, sheets: 4, frames: 5, failures: ['call 1 (sheets 1–3): [mock] The answer did not fit the schema'], estimatedUsd: 0.1, budget: false });
 
     // A later call that fails keeps what the earlier ones found.
     const second = contextOf((call) => {
@@ -234,6 +237,7 @@ describe('the frame-sample vision review', () => {
       frames: 5,
       failures: ['the reviewer could not be priced: test-qa-model has no price with the AI provider, and a call that cannot be priced is never made (call 1 (sheets 1–3) was not made)'],
       estimatedUsd: 0,
+      budget: true,
     });
   });
 
@@ -246,22 +250,43 @@ describe('the frame-sample vision review', () => {
     expect(priced.asked).toEqual(all.requests.map((r, i) => reviewCallTokens(i === 0 ? sheets.slice(0, 3) : sheets.slice(3), system.length + r.messages[0]!.content.length)));
     expect(reviewCallTokens([{ width: 1920, height: 1600 }, { width: 1920, height: 1600 }], 3001)).toEqual({ input: 2 * 4096 + 1001, output: REVIEW_MAX_TOKENS });
 
-    // A ceiling with room for one call: the second is not made, and the review says what it would have cost.
+    // A ceiling with room for one call of the two: the review is not started, so nothing is paid for a review that could not be finished.
     const tight = budgetOf({ ceilingUsd: 0.15 });
-    const { ctx, requests } = contextOf(() => {
+    const { ctx, requests, ledger } = contextOf(() => {
       tight.made.n++;
-      return { findings: [{ frame: 'S1 @ 00:20', kind: 'continuity', severity: 'warning', detail: 'a jump' }] };
+      return { findings: [] };
     });
     const out = await review(ctx, false, tight);
-    expect(requests).toHaveLength(1);
-    expect(out).toMatchObject({ status: 'failed', calls: 1, estimatedUsd: 0.1, failures: ['call 2 (sheets 4–4) was not made: it is estimated at $0.10, and this QA has spent $0.10 of the $0.15 its review may cost'] });
-    expect(out.findings).toHaveLength(1);
+    expect(requests).toHaveLength(0);
+    expect(ledger).toHaveLength(0);
+    expect(out).toMatchObject({ status: 'failed', budget: true, calls: 0, estimatedUsd: 0, findings: [], failures: ['the review was not started: its 2 call(s) are estimated at $0.20 together, and this QA has spent $0.0000 of the $0.15 its review may cost'] });
+    // Both calls were estimated before that.
+    expect(tight.asked).toHaveLength(2);
 
-    // What an earlier attempt of the job spent counts: nothing is asked for at all.
+    // What an earlier attempt of the job spent counts.
     const spent = contextOf(() => ({ findings: [] }));
-    const none = await review(spent.ctx, false, budgetOf({ spent: 0.95 }));
+    const none = await review(spent.ctx, false, budgetOf({ spent: 0.85 }));
     expect(spent.requests).toHaveLength(0);
-    expect(none).toMatchObject({ status: 'failed', calls: 0, estimatedUsd: 0, failures: ['call 1 (sheets 1–3) was not made: it is estimated at $0.10, and this QA has spent $0.95 of the $1.00 its review may cost'] });
+    expect(none).toMatchObject({ status: 'failed', budget: true, calls: 0, estimatedUsd: 0, failures: ['the review was not started: its 2 call(s) are estimated at $0.20 together, and this QA has spent $0.85 of the $1.00 its review may cost'] });
+
+    // The frame project's cap counts too: everything the project has spent, not this job alone.
+    const capped = contextOf(() => ({ findings: [] }));
+    const refused = await review(capped.ctx, false, budgetOf({ project: { capUsd: 6, spent: 5.9 } }));
+    expect(capped.requests).toHaveLength(0);
+    expect(refused).toMatchObject({ status: 'failed', budget: true, calls: 0, failures: ['the review was not started: its 2 call(s) are estimated at $0.20 together, and the frame project has spent $5.90 of its cap of $6.00'] });
+    const room = contextOf(() => ({ findings: [] }));
+    expect(await review(room.ctx, false, budgetOf({ project: { capUsd: 6, spent: 5.8 } }))).toMatchObject({ status: 'done', budget: false, calls: 2 });
+
+    // Each call is checked again before it is made, against what the ledger holds by then: a first call booked above its estimate stops the second.
+    const dear = budgetOf({ ceilingUsd: 0.25, booked: 0.2 });
+    const late = contextOf(() => {
+      dear.made.n++;
+      return { findings: [{ frame: 'S1 @ 00:20', kind: 'continuity', severity: 'warning', detail: 'a jump' }] };
+    });
+    const stopped = await review(late.ctx, false, dear);
+    expect(late.requests).toHaveLength(1);
+    expect(stopped).toMatchObject({ status: 'failed', budget: true, calls: 1, estimatedUsd: 0.1, failures: ['call 2 (sheets 4–4) was not made: it is estimated at $0.10, and this QA has spent $0.20 of the $0.25 its review may cost'] });
+    expect(stopped.findings).toHaveLength(1);
   });
 
   it('does not pass a master it could not look at', async () => {

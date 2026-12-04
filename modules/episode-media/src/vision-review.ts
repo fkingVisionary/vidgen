@@ -23,11 +23,18 @@ import { fitsUnder, imageTokens, usd } from './spend.ts';
  * first such failure: it will be made again in full, so nothing more is paid
  * for this one.
  *
- * What it may spend (design §11): every call is estimated before it is made
- * (its sheets as image tokens, its prompt, the answer's limit, at the QA
- * model's rates) and made only while the job's ledger plus that estimate
- * stays under the ceiling. The frames looked at are capped (MAX_REVIEW_SHEETS
- * sheets, sampled evenly across the cut), and the cap is reported.
+ * What it may spend (design §11): every call is estimated before the first is
+ * made (its sheets as image tokens, its prompt, the answer's limit, at the QA
+ * model's rates). A review whose calls do not all fit together, under the
+ * job's ceiling and under what is left of the frame project's cap, is not
+ * started: nothing is paid for a review that could not be finished. Each call
+ * is then checked again before it is made, against what the ledger holds by
+ * then. The frames looked at are capped (MAX_REVIEW_SHEETS sheets, sampled
+ * evenly across the cut), and the cap is reported.
+ *
+ * A review that failed for its price (`budget` true: no price, or over a
+ * ceiling) fails the same way on every run until a ceiling, the cap or the
+ * model changes: QA reports it apart from a review that did not answer.
  */
 
 /** The AI task of the vision review (mock fixtures and the ledger are keyed by it). */
@@ -53,6 +60,8 @@ export interface ReviewBudget {
   spentUsd: () => Promise<number>;
   /** A call's estimate at the QA model's rates before it is made; null when the model has no price. */
   estimateUsd: (tokens: { input: number; output: number }) => number | null;
+  /** The frame project's cap (design §11.1: its reserve and grants) and everything its ledger holds: no call takes the project past it. */
+  project?: { capUsd: number; spentUsd: () => Promise<number> };
 }
 
 /** A call's tokens as the ceiling counts them: each sheet as image tokens, the prompt at three characters a token, the answer at its limit. */
@@ -114,6 +123,8 @@ export interface VisionReviewResult {
   failures: string[];
   /** The estimates of the calls made, together (USD). */
   estimatedUsd: number;
+  /** Failed for its price: a call had no price, or did not fit a ceiling. Running it again as it is changes nothing. */
+  budget: boolean;
 }
 
 /** One sampled frame as the reviewer sees it: its label, its time and the words spoken there. */
@@ -194,9 +205,10 @@ export function placeFinding(frame: string, frames: readonly ReviewFrame[], segm
 }
 
 /**
- * The review: `SHEETS_PER_CALL` sheets per call, each estimated first and made through the job's ledger on the QA
- * model only while it fits the ceiling. A call that fails is not retried here (a retryable error is the job's to
- * retry: `retry` true rethrows it). The review stops at the first thing that leaves it failed.
+ * The review: `SHEETS_PER_CALL` sheets per call, all of them estimated before the first is made, and each made
+ * through the job's ledger on the QA model only while it fits the ceilings. A call that fails is not retried here (a
+ * retryable error is the job's to retry: `retry` true rethrows it). The review stops at the first thing that leaves
+ * it failed.
  */
 export async function reviewFrames(
   ctx: StageContext,
@@ -212,24 +224,45 @@ export async function reviewFrames(
     budget: ReviewBudget;
   },
 ): Promise<VisionReviewResult> {
-  const out: VisionReviewResult = { status: 'done', findings: [], calls: 0, sheets: a.sheets.length, frames: a.frames.length, failures: [], estimatedUsd: 0 };
+  const out: VisionReviewResult = { status: 'done', findings: [], calls: 0, sheets: a.sheets.length, frames: a.frames.length, failures: [], estimatedUsd: 0, budget: false };
   const fail = (why: string) => {
     out.status = 'failed';
     out.failures.push(why.slice(0, 400));
     return out;
   };
+  const unaffordable = (why: string) => {
+    out.budget = true;
+    return fail(why);
+  };
+  /** Which ceiling a spend estimated at `ask` would pass, in words; null when it fits both. */
+  const over = async (ask: number): Promise<string | null> => {
+    const spent = await a.budget.spentUsd();
+    if (!fitsUnder(spent, ask, a.budget.ceilingUsd)) return `this QA has spent ${usd(spent)} of the ${usd(a.budget.ceilingUsd)} its review may cost`;
+    if (!a.budget.project) return null;
+    const all = await a.budget.project.spentUsd();
+    return fitsUnder(all, ask, a.budget.project.capUsd) ? null : `the frame project has spent ${usd(all)} of its cap of ${usd(a.budget.project.capUsd)}`;
+  };
   // Nothing to look at is not a pass.
   if (!a.sheets.length || !a.frames.length) return fail('no frame of the master could be sampled, so nothing was looked at');
   const system = reviewSystemPrompt(a.brandRules);
+  // Every call and its price, before the first is made.
+  const plan: { which: string; group: readonly ContactSheet[]; content: string; estimate: number }[] = [];
   for (let first = 0; first < a.sheets.length; first += SHEETS_PER_CALL) {
     const group = a.sheets.slice(first, first + SHEETS_PER_CALL);
     const content = reviewPrompt({ segmentMap: a.segmentMap, claims: a.claims, frames: a.frames, sheetLabels: group.map((s) => s.labels) });
-    const which = `call ${out.calls + 1} (sheets ${first + 1}–${first + group.length})`;
-    // The call's price before it is made: no price, or over the ceiling, and it is not made.
+    const which = `call ${plan.length + 1} (sheets ${first + 1}–${first + group.length})`;
     const estimate = a.budget.estimateUsd(reviewCallTokens(group, system.length + content.length));
-    if (estimate === null) return fail(`the reviewer could not be priced: ${a.qaModel} has no price with the AI provider, and a call that cannot be priced is never made (${which} was not made)`);
-    const spent = await a.budget.spentUsd();
-    if (!fitsUnder(spent, estimate, a.budget.ceilingUsd)) return fail(`${which} was not made: it is estimated at ${usd(estimate)}, and this QA has spent ${usd(spent)} of the ${usd(a.budget.ceilingUsd)} its review may cost`);
+    if (estimate === null) return unaffordable(`the reviewer could not be priced: ${a.qaModel} has no price with the AI provider, and a call that cannot be priced is never made (${which} was not made)`);
+    plan.push({ which, group, content, estimate });
+  }
+  // A review that cannot be finished under its ceilings is not started: its first calls would be paid for nothing.
+  const whole = +plan.reduce((n, c) => n + c.estimate, 0).toFixed(6);
+  const short = await over(whole);
+  if (short) return unaffordable(`the review was not started: its ${plan.length} call(s) are estimated at ${usd(whole)} together, and ${short}`);
+  for (const { which, group, content, estimate } of plan) {
+    // Again before each call, against what the ledger holds by now (a call may be booked above its estimate).
+    const stop = await over(estimate);
+    if (stop) return unaffordable(`${which} was not made: it is estimated at ${usd(estimate)}, and ${stop}`);
     out.calls++;
     out.estimatedUsd = +(out.estimatedUsd + estimate).toFixed(6);
     try {

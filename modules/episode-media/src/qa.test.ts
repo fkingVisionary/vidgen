@@ -214,6 +214,7 @@ describe('the vision findings and the report', () => {
       frames: 40,
       failures: ['call 2 (sheets 4–4): refused'],
       estimatedUsd: 0.2,
+      budget: false,
       findings: [
         { frame: 'S1 @ 00:20', kind: 'photoreal', severity: 'blocking', blocks: true, detail: 'a photo', segmentKey: 'S1', atMs: 20_300 },
         { frame: 'T1 @ 00:27', kind: 'text-artifact', severity: 'blocking', blocks: false, detail: 'garbled', segmentKey: 'T1', atMs: 27_900 },
@@ -229,8 +230,17 @@ describe('the vision findings and the report', () => {
     expect(out.every((f) => f.area === 'visuals' && f.source === 'vision')).toBe(true);
     // QA is the target of the review-failed finding only; a review that answered names none.
     expect(out.filter((f) => f.target === 'QA').map((f) => f.check)).toEqual(['vision-review']);
-    const done = fromReview({ status: 'done', calls: 1, sheets: 1, frames: 3, failures: [], estimatedUsd: 0.1, findings: [{ frame: 'nowhere', kind: 'other', severity: 'warning', blocks: false, detail: '?' }] });
+    const done = fromReview({ status: 'done', calls: 1, sheets: 1, frames: 3, failures: [], estimatedUsd: 0.1, budget: false, findings: [{ frame: 'nowhere', kind: 'other', severity: 'warning', blocks: false, detail: '?' }] });
     expect(brief(done)).toEqual(['vision warning EPISODE ']);
+  });
+
+  it('aims a review that failed for its price at EPISODE, under its own check: running QA again would clear nothing', () => {
+    const out = fromReview({ status: 'failed', calls: 0, sheets: 36, frames: 432, failures: ['the review was not started: its 12 call(s) are estimated at $1.03 together, and this QA has spent $0.0000 of the $1.00 its review may cost'], estimatedUsd: 0, budget: true, findings: [] });
+    expect(brief(out)).toEqual(['vision-review-budget blocking EPISODE ']);
+    expect(out[0]!.detail).toBe(
+      "the vision review was not made in full, so the episode cannot pass: the review was not started: its 12 call(s) are estimated at $1.03 together, and this QA has spent $0.0000 of the $1.00 its review may cost. Running QA again as it is changes nothing: the review's ceiling, the frame project's cap or the QA model has to change first",
+    );
+    expect(out.some((f) => f.target === 'QA')).toBe(false);
   });
 
   it('scores each area 100 less 50 per blocking finding and 10 per warning, and caps the whole at 49 while anything blocks', () => {

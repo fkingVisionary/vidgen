@@ -253,7 +253,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     // One review call (the frames fit on 2 sheets, 3 per call) on the QA model: the sheets, each frame's label and the
     // words spoken there, the segment map, the approved claims and the brand rules.
     const labels = sampleFrameTimes(timelineOf(manifest), TEST_TARGET.fps).map(frameLabel);
-    expect(doc.review).toEqual({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), framesSampled: labels.length, framesLeftOut: 0, failures: [], estimatedUsd: 0, ceilingUsd: 1 });
+    expect(doc.review).toEqual({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), framesSampled: labels.length, framesLeftOut: 0, failures: [], estimatedUsd: 0, ceilingUsd: 1, frameCapUsd: 6, budgetRefused: false });
     // The scores are for display: the gate is hasBlockingErrors.
     expect(doc.scoreUse).toBe('display-only');
     expect(job.result).toMatchObject({ hasBlockingErrors: false, scoreUse: 'display-only', review: 'done', framesLeftOut: 0 });
@@ -634,17 +634,29 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(unpriced.status, unpriced.error ?? '').toBe('SUCCEEDED');
     const first = await reportOf(cutId);
     expect(first.report.hasBlockingErrors).toBe(true);
-    expect(first.doc.review).toMatchObject({ status: 'failed', calls: 0, estimatedUsd: 0, ceilingUsd: 1 });
-    expect(first.doc.blockingErrors.map((x) => [x.check, x.target, x.severity])).toEqual([['vision-review', 'QA', 'blocking']]);
+    expect(first.doc.review).toMatchObject({ status: 'failed', budgetRefused: true, calls: 0, estimatedUsd: 0, ceilingUsd: 1, frameCapUsd: 6 });
+    // A failure of price is its own finding, aimed at EPISODE: running QA again would clear nothing, so QA is not its target.
+    expect(first.doc.blockingErrors.map((x) => [x.check, x.target, x.severity])).toEqual([['vision-review-budget', 'EPISODE', 'blocking']]);
+    expect(unpriced.result).toMatchObject({ hasBlockingErrors: true, review: 'failed', reviewBudgetRefused: true });
     expect(first.doc.blockingErrors[0]!.detail).toContain('the reviewer could not be priced: unlisted-qa-model has no price with the AI provider, and a call that cannot be priced is never made');
     expect(await ledger(unpriced.id)).toEqual([]);
 
-    // A ceiling the first call does not fit: not made either, and the report says what it would have cost.
+    // A ceiling the review does not fit: it is not started, and the report says what it would have cost.
     const over = await qaJob(f, cutId, reviewer, 1, { qaModel: SCRIPTED_QA.model, maxReviewCostUsd: 0.001 });
     expect(over.status, over.error ?? '').toBe('SUCCEEDED');
     const second = await reportOf(cutId);
-    expect(second.doc.review).toMatchObject({ status: 'failed', calls: 0, ceilingUsd: 0.001 });
-    expect(second.doc.blockingErrors[0]!.detail).toMatch(/call 1 \(sheets 1–2\) was not made: it is estimated at \$0\.\d{4}, and this QA has spent \$0\.0000 of the \$0\.0010 its review may cost/);
+    expect(second.doc.review).toMatchObject({ status: 'failed', budgetRefused: true, calls: 0, ceilingUsd: 0.001 });
+    expect(second.doc.blockingErrors.map((x) => [x.check, x.target])).toEqual([['vision-review-budget', 'EPISODE']]);
+    expect(second.doc.blockingErrors[0]!.detail).toMatch(/the review was not started: its 1 call\(s\) are estimated at \$0\.\d{4} together, and this QA has spent \$0\.0000 of the \$0\.0010 its review may cost/);
+    expect(reviewer.requests).toHaveLength(0);
+
+    // The frame project's cap counts as it does for the frame render: everything the project has spent, not this job alone.
+    const capped0 = await qaJob(f, cutId, reviewer, 1, { qaModel: SCRIPTED_QA.model, frameCapUsd: () => 0.01 });
+    expect(capped0.status, capped0.error ?? '').toBe('SUCCEEDED');
+    const atCap = await reportOf(cutId);
+    expect(atCap.doc.review).toMatchObject({ status: 'failed', budgetRefused: true, calls: 0, ceilingUsd: 1, frameCapUsd: 0.01 });
+    expect(atCap.doc.blockingErrors.map((x) => [x.check, x.target])).toEqual([['vision-review-budget', 'EPISODE']]);
+    expect(atCap.doc.blockingErrors[0]!.detail).toMatch(/the review was not started: its 1 call\(s\) are estimated at \$0\.\d{4} together, and the frame project has spent \$0\.\d{4} of its cap of \$0\.0100/);
     expect(reviewer.requests).toHaveLength(0);
 
     // Under the default ceiling, with the frames capped at 6: they are sampled evenly across the cut, the rest are

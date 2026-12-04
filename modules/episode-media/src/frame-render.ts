@@ -58,7 +58,7 @@ import {
   type PresenterBackdrop,
   type PresenterSetName,
 } from './presenter-spec.ts';
-import { aiCallEstimateUsd, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
+import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
 import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg, secs } from './tools.ts';
 
 /**
@@ -116,8 +116,7 @@ import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg,
 /** What one frame render (a job, every attempt of it) may spend on presenter sets, in USD: three sets at their first attempt cost a small part of it. */
 export const DEFAULT_MAX_SET_COST_USD = 0.5;
 
-/** The frame project's cap when the stage is not given one: the design's frame reserve (§11.1), no grants. */
-export const DEFAULT_FRAME_CAP_USD = 6;
+export { DEFAULT_FRAME_CAP_USD };
 
 /** A presenter set's asset QA as the ceiling counts it: the anchor and the candidate, the prompt, and the answer's limit. */
 const SET_QA_TOKENS = { input: 2 * 1600 + 2500, output: 4000 } as const;

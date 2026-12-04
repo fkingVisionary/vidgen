@@ -13,6 +13,9 @@ import type { ProviderSet } from '@docengine/providers';
  * job and across the jobs of a project.
  */
 
+/** The frame project's cap when a stage is not given one: the design's frame reserve (§11.1), no grants. */
+export const DEFAULT_FRAME_CAP_USD = 6;
+
 /** Tokens a picture costs a vision model: about one per 750 pixels (a 1568×1568 picture is about 3,300). */
 export const PIXELS_PER_IMAGE_TOKEN = 750;
 export const imageTokens = (width: number, height: number) => Math.ceil((width * height) / PIXELS_PER_IMAGE_TOKEN);
