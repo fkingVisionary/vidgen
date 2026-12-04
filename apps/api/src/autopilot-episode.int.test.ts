@@ -1,0 +1,357 @@
+import { ChannelProfile, EpisodeSettings, formatOf, type AutopilotStateView } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { Autopilot, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
+import { FakeStudioAI } from '@docengine/judge/testing';
+import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
+import { createScriptStage, loadFrameVersion } from '@docengine/script';
+import { pino } from 'pino';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FRAME_TASKS, frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
+import { useTestDatabase } from '../../../test/helpers.ts';
+import { createContainer, type AppContainer } from './container.ts';
+import { parseEnv } from './env.ts';
+
+/**
+ * The Autopilot's episode rules on the production wiring (docs/design/ANTHOLOGY_EPISODES.md §6.4, §6.6): a story of an
+ * anthology episode is commissioned by the Judge (COMMISSION, decided by code), waits where its episode is not ready
+ * for it, is held to its episode's cap for it plus the Director's grants, renders one at a time, and ends as a story
+ * segment (no packaging, no Gate 2); the frame stops at its narration; names are decided by the pronunciation pass.
+ * A scripted model, MOCK providers, a real database: nothing is paid. A single film's behaviour is frozen separately
+ * (autopilot-film-snapshot.int.test.ts).
+ */
+
+const db = useTestDatabase();
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+let open: AppContainer[] = [];
+
+afterEach(async () => {
+  for (const c of open) await c.close();
+  open = [];
+});
+
+/** The studio with its own Autopilot (the container's, pronunciation pass wired) and one that records its nudges to the Director. */
+function start(extra: Record<string, string> = {}) {
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true', ...extra });
+  const ai = new FakeStudioAI();
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai } });
+  open.push(c);
+  const nudges: string[] = [];
+  const autopilot = new Autopilot({
+    db,
+    projects: c.projects,
+    judge: c.judge,
+    voice: c.voice,
+    storyboards: c.storyboards,
+    animation: c.animation,
+    packager: c.packager,
+    pronunciations: new PronunciationPass({ db, providers: c.providers, voice: c.voice }),
+    nudgeEpisode: (episodeId) => void nudges.push(episodeId),
+    config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
+  });
+  return { c, ai, autopilot, nudges };
+}
+
+const BRIEF = 'Find the parliamentary record of the 1932 campaign and a primary account of the second operation.';
+
+/** Say What? at L1 with an episode commissioning its stories, and one story researched and waiting at COMMISSION (RESEARCH_REVIEW). */
+async function storyAtCommission(o: { storyCapUsd?: number; level?: 'L0' | 'L1' } = {}) {
+  const projects = new ProjectService({ db });
+  const channel = await seedSayWhatChannel(db);
+  await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: o.level ?? 'L1' } });
+  const profile = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+  const format = formatOf(profile, 'ANTHOLOGY');
+  const settings = EpisodeSettings.parse({ format, commissioning: profile.editorial.commissioning, pilot: false, runtimeMinutes: format.totalMinutes, research: null, estimates: null });
+  const pin = { channelId: channel.channelId, channelGuideId: channel.guideId, format: 'ANTHOLOGY' as const };
+  const frame = await projects.createProject({ title: 'Episode (commissioning)', topic: 'An anthology of true stories' }, 'director', { kind: 'EPISODE_FRAME', ...pin });
+  const episode = await db.episode.create({ data: { channelId: channel.channelId, channelGuideId: channel.guideId, frameProjectId: frame.id, status: 'COMMISSIONING', storyCapUsd: o.storyCapUsd ?? 16, episodeCapUsd: 110, createdBy: 'director', settings: json(settings) } });
+  await db.project.update({ where: { id: frame.id }, data: { episodeId: episode.id } });
+  const story = await projects.createProject({ title: 'The Great Emu War', topic: 'Australia, 1932', targetMinutesMin: 4, targetMinutesMax: 7 }, 'director', { kind: 'EPISODE_STORY', episodeId: episode.id, ...pin });
+  await db.project.update({ where: { id: story.id }, data: { status: 'RESEARCH_REVIEW' } });
+  const candidate = await db.episodeCandidate.create({
+    data: {
+      episodeId: episode.id,
+      candidateKey: 'K1',
+      storyKey: 'great-emu-war-1932',
+      status: 'RESEARCHING',
+      title: 'The Great Emu War',
+      subjectKey: 'Great Emu War, 1932',
+      hook: 'An army went to war with birds, and the birds won.',
+      premise: 'In 1932 soldiers with machine guns were sent against twenty thousand emus in Western Australia.',
+      angle: 'What the official reports admit about who won.',
+      evidenceNotes: 'Parliamentary debates and newspaper reports of the time.',
+      subject: 'history',
+      era: '1930s',
+      region: 'Australia',
+      tone: 'ABSURD',
+      pitchScores: json({ curiosity: 8, 'narrative-depth': 7, evidence: 6, 'visual-potential': 9, originality: 5, runtime: 7 }),
+      pitchScore: 7.05,
+      probe: json({ searches: 2, results: 17, preferredHits: 3, coverageHits: 6 }),
+      rank: 1,
+      projectId: story.id,
+    },
+  });
+  const job = await db.job.create({ data: { projectId: story.id, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 1 } });
+  const source = (n: number, sourceType: 'PRIMARY' | 'GENERAL_WEB', title: string) =>
+    db.source.create({ data: { projectId: story.id, sourceType, title, url: `https://example.org/${n}`, normalizedUrl: `example.org/${n}`, domain: 'example.org', publishedDate: '1932', citation: title } });
+  const hansard = await source(1, 'PRIMARY', 'Parliamentary debates, 1932');
+  const blog = await source(2, 'GENERAL_WEB', 'Ten wars you never heard of');
+  const dossier = await db.researchDossier.create({
+    data: {
+      projectId: story.id,
+      version: 1,
+      status: 'IN_REVIEW',
+      summary: 'In November 1932 a small army unit was sent against emus; the birds scattered and the operation was withdrawn.',
+      content: json({ timeline: ['1932-11-02 first operation', '1932-11-13 second operation'] }),
+      qualityReport: json({ passed: true, checks: [{ id: 'claims', status: 'PASS', label: 'Claims', detail: '14 claims' }], coherenceIssues: [] }),
+      qualityPassed: true,
+      stats: json({ config: { maxCostUsd: 18.67, minutes: { min: 4, max: 7 } } }),
+      jobId: job.id,
+    },
+  });
+  const claim = (claimKey: string, importance: 'KEY' | 'SUPPORTING', verdict: 'ESTABLISHED' | 'DISPUTED', statement: string, cites: { sourceId: string; stance?: 'SUPPORTS' | 'CONTRADICTS' }[], sortOrder: number) =>
+    db.researchClaim.create({ data: { dossierId: dossier.id, claimKey, importance, statement, claimType: 'EVENT', verdict, confidence: verdict === 'ESTABLISHED' ? 'HIGH' : 'LOW', sortOrder, citations: { create: cites.map((c) => ({ sourceId: c.sourceId, stance: c.stance ?? 'SUPPORTS' })) } } });
+  await claim('C001', 'KEY', 'ESTABLISHED', 'Soldiers with two machine guns were sent against the emus in November 1932.', [{ sourceId: hansard.id }], 1);
+  await claim('C002', 'KEY', 'DISPUTED', 'Nearly a thousand emus were killed in the first operation.', [{ sourceId: blog.id }, { sourceId: hansard.id, stance: 'CONTRADICTS' }], 2);
+  await claim('C003', 'SUPPORTING', 'ESTABLISHED', 'The operation was withdrawn after a week.', [{ sourceId: hansard.id }], 3);
+  return { channel, episodeId: episode.id, frameId: frame.id, storyId: story.id, candidateId: candidate.id, dossierId: dossier.id };
+}
+
+/** An episode of `n` approved, narrated stories with its frame (test/fixtures/episode-frame.ts), its channel at L1. */
+async function episode(o: Parameters<typeof seedEpisodeFrame>[1] = {}): Promise<EpisodeFrameFixture> {
+  const channel: SayWhatChannel = o.channel ?? (await seedSayWhatChannel(db));
+  await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
+  return seedEpisodeFrame(db, { stories: 2, ...o, channel });
+}
+
+type Action = { action: string; gate: string | null; code?: string; key?: string; step?: string; outcome?: string; segment?: boolean; revision?: string; message: string };
+const actions = async (id: string): Promise<Action[]> => (await db.projectEvent.findMany({ where: { projectId: id, type: 'AUTOPILOT_ACTION' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map((e) => ({ ...(e.data as Omit<Action, 'message'>), message: e.message }));
+const project = (id: string) => db.project.findUniqueOrThrow({ where: { id } });
+const jobs = async (id: string) => (await db.job.findMany({ where: { projectId: id }, orderBy: { createdAt: 'asc' } })).map((j) => `${j.type} ${j.status}`);
+const commissions = (ai: FakeStudioAI) => ai.calls[judgeTask('COMMISSION')] ?? 0;
+const grant = (frameProjectId: string, projectId: string, usd: unknown) =>
+  db.projectEvent.create({ data: { projectId: frameProjectId, type: 'EPISODE_BUDGET_GRANTED', message: `The Director granted the project more budget (test).`, data: json({ projectId, usd, reason: 'A further research round (test).' }) } });
+
+describe('the COMMISSION gate of an episode story (the Autopilot acts on what code decided)', () => {
+  it("commissions a strong story: its research is approved as the Judge, story mining starts within the story's cap, and the Director is told", async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+
+    expect(commissions(s.ai)).toBe(1);
+    const judgement = await db.judgement.findFirstOrThrow({ where: { projectId: f.storyId, gate: 'COMMISSION' } });
+    expect((await commissionRecordFor(db, judgement.id))!).toMatchObject({ outcome: 'ACCEPTED', advisory: false });
+    // The story's research approval, recorded by the Judge (never a person's Gate 1: the theme was).
+    const approvals = await db.approval.findMany({ where: { projectId: f.storyId } });
+    expect(approvals).toEqual([expect.objectContaining({ gate: 'RESEARCH', decision: 'APPROVED', decidedBy: 'judge', dossierId: f.dossierId })]);
+    expect((await db.researchDossier.findUniqueOrThrow({ where: { id: f.dossierId } })).status).toBe('APPROVED');
+    const acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.gate])).toEqual([['APPROVED', 'COMMISSION'], ['STARTED', null]]);
+    // A commission's score is shown with two decimals.
+    expect(acted[0]!.message).toMatch(/^Judge approved the commission of "The Great Emu War" \(research dossier v1\) \(9\.00\/10\): /);
+    expect(acted[1]).toMatchObject({ step: 'STORY_MINING' });
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED', 'STORY_MINING QUEUED']);
+    expect((await project(f.storyId)).archivedAt).toBeNull();
+    // The Director derives the candidate from the judgement: it is told to look now.
+    expect(s.nudges).toEqual([f.episodeId]);
+    // Not the autopilot's to set: the candidate is the Director's row.
+    expect((await db.episodeCandidate.findUniqueOrThrow({ where: { id: f.candidateId } })).status).toBe('RESEARCHING');
+  });
+
+  it("asks for the one further research round: the decision's brief joins the project's editorial brief, the research is rejected as the Judge, RESEARCH is queued", async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    await db.project.update({ where: { id: f.storyId }, data: { metadata: json({ editorialBrief: ['Tell it from the soldiers\' side (pitch).'], other: 'kept' }) } });
+    s.ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+
+    const judgement = await db.judgement.findFirstOrThrow({ where: { projectId: f.storyId, gate: 'COMMISSION' } });
+    expect((await commissionRecordFor(db, judgement.id))!).toMatchObject({ outcome: 'MORE_RESEARCH', brief: BRIEF });
+    const p = await project(f.storyId);
+    expect(p.status).toBe('RESEARCHING');
+    expect(p.metadata).toEqual({ editorialBrief: ["Tell it from the soldiers' side (pitch).", BRIEF], other: 'kept' });
+    const approvals = await db.approval.findMany({ where: { projectId: f.storyId } });
+    expect(approvals).toEqual([expect.objectContaining({ gate: 'RESEARCH', decision: 'REJECTED', decidedBy: 'judge', dossierId: f.dossierId })]);
+    expect(approvals[0]!.notes).toContain(`more research — ${BRIEF}`);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED', 'RESEARCH QUEUED']);
+    const acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.gate])).toEqual([['SENT_BACK', 'COMMISSION']]);
+    expect(acted[0]!.message).toMatch(/back \(1 of 1\) for a further research round: /);
+    expect(s.nudges).toEqual([f.episodeId]);
+
+    // Nudged again while the research is queued: nothing more, and the brief is there once.
+    await s.autopilot.advance(f.storyId, 'nudge');
+    expect(commissions(s.ai)).toBe(1);
+    expect((await project(f.storyId)).metadata).toEqual({ editorialBrief: ["Tell it from the soldiers' side (pitch).", BRIEF], other: 'kept' });
+    expect(await actions(f.storyId)).toHaveLength(1);
+  });
+
+  it('does not commission a rejected story or one kept in reserve: the project is archived once, the status stays, and an archived project is left alone', async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    // 8, 8, 7, 8, 7, 6 on Say What?'s weights: 7.45, under the review bar of 7.5 (never shown as 7.5).
+    s.ai.commissions.push({ scores: { curiosity: 8, 'narrative-depth': 8, evidence: 7, 'visual-potential': 8, originality: 7, runtime: 6 } });
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+
+    const first = await project(f.storyId);
+    expect(first.archivedAt).toBeInstanceOf(Date);
+    expect(first.status).toBe('RESEARCH_REVIEW');
+    const acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.gate, a.outcome])).toEqual([['REJECTED', 'COMMISSION', 'REJECTED']]);
+    expect(acted[0]!.message).toMatch(/^Judge did not commission the commission of "The Great Emu War" \(research dossier v1\) \(7\.45\/10\): rejected — .*under the review bar of 7\.5.*The project is archived\.$/);
+    expect(await db.approval.count({ where: { projectId: f.storyId } })).toBe(0);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+    expect(s.nudges).toEqual([f.episodeId]);
+
+    // Archived: every later look does nothing (no Judge call, no action, no nudge), and the archive time is not moved.
+    for (const trigger of ['nudge', 'sweep', 'ANIMATION_RENDER succeeded']) await s.autopilot.advance(f.storyId, trigger);
+    expect(commissions(s.ai)).toBe(1);
+    expect(await actions(f.storyId)).toHaveLength(1);
+    expect((await project(f.storyId)).archivedAt).toEqual(first.archivedAt);
+    expect(s.nudges).toEqual([f.episodeId]);
+    expect(await s.autopilot.state(f.storyId)).toMatchObject({ state: 'OFF', reason: expect.stringMatching(/archived/) });
+
+    // Kept in reserve (the review band, and more research could not resolve it): archived the same way.
+    const g = await storyAtCommission();
+    s.ai.commissions.push({ scores: { evidence: 7 }, resolvable: false });
+    await s.autopilot.advance(g.storyId, 'RESEARCH succeeded');
+    expect((await project(g.storyId)).archivedAt).toBeInstanceOf(Date);
+    const reserve = await actions(g.storyId);
+    expect(reserve.map((a) => [a.action, a.outcome])).toEqual([['REJECTED', 'RESERVE']]);
+    expect(reserve[0]!.message).toMatch(/: kept in reserve — /);
+  });
+
+  it('never acts on a commission that only advised: with the autopilot on, the story is judged again and that decision is acted on', async () => {
+    const off = start({ AUTOPILOT_ENABLED: 'false' });
+    const f = await storyAtCommission();
+    await off.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+    expect(commissions(off.ai)).toBe(1);
+    const advised = await db.judgement.findFirstOrThrow({ where: { projectId: f.storyId, gate: 'COMMISSION' } });
+    expect(advised.advisory).toBe(true);
+    expect((await commissionRecordFor(db, advised.id))!).toMatchObject({ advisory: true });
+    expect((await actions(f.storyId)).map((a) => a.action)).toEqual(['ADVISED']);
+    expect((await project(f.storyId)).status).toBe('RESEARCH_REVIEW');
+    expect(await db.approval.count({ where: { projectId: f.storyId } })).toBe(0);
+
+    // The advisory answer would have rejected it; the decisive one (asked again) commissions it.
+    await db.judgement.update({ where: { id: advised.id }, data: { verdict: 'REJECT' } });
+    const on = start();
+    await on.autopilot.advance(f.storyId, 'nudge');
+    expect(commissions(on.ai)).toBe(1);
+    const all = await db.judgement.findMany({ where: { projectId: f.storyId, gate: 'COMMISSION' }, orderBy: { createdAt: 'asc' } });
+    expect(all.map((j) => j.advisory)).toEqual([true, false]);
+    expect((await actions(f.storyId)).map((a) => a.action)).toEqual(['ADVISED', 'APPROVED', 'STARTED']);
+    expect(await db.approval.count({ where: { projectId: f.storyId, gate: 'RESEARCH', decision: 'APPROVED' } })).toBe(1);
+  });
+
+  it("acts on the record's outcome, never the band or the model's words: a story the band would pass is rejected on a hard failure", async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    // Every score 9 (the strong band), and the rights screen cannot be resolved: code rejects it.
+    s.ai.commissions.push({ rights: { livingPrivatePersons: ['A named private person (test)'], minorsIdentified: true, activeLitigation: false, defamationRisk: 'HIGH', recentTragedy: false, needsThirdPartyMedia: false, realPersonLikeness: false, policyFlags: [], needsCounsel: false } });
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+    const judgement = await db.judgement.findFirstOrThrow({ where: { projectId: f.storyId, gate: 'COMMISSION' } });
+    const record = (await commissionRecordFor(db, judgement.id))!;
+    expect(record.band).toBe('STRONG');
+    expect(record.outcome).toBe('REJECTED');
+    expect((await actions(f.storyId)).map((a) => [a.action, a.outcome])).toEqual([['REJECTED', 'REJECTED']]);
+    expect((await project(f.storyId)).archivedAt).toBeInstanceOf(Date);
+    expect(await db.approval.count({ where: { projectId: f.storyId } })).toBe(0);
+  });
+});
+
+describe("a member project's budget: its episode's cap for it, plus what the Director granted", () => {
+  it("holds the further research round to the story's cap, and names the cap in the escalation (code budget)", async () => {
+    const s = start();
+    const f = await storyAtCommission({ storyCapUsd: 4 });
+    s.ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+    const acted = await actions(f.storyId);
+    // As a film's refused send-back: the cost overrun, and the judgement it stopped (both code budget).
+    expect(acted.map((a) => [a.action, a.gate, a.code])).toEqual([['ESCALATED', null, 'budget'], ['ESCALATED', 'COMMISSION', 'budget']]);
+    expect(acted[0]!.message).toMatch(/^Cost overrun: a further research round \(about \$4\.50\) would take this video to \$\d+\.\d\d, over its budget of \$4\.00 \(the episode's cap per story; /);
+    expect(acted[1]!.message).toMatch(/^Judge sent the commission of "The Great Emu War" \(research dossier v1\) back, but a further research round \(about \$4\.50\) would take this video to /);
+    // Nothing was changed for a round that cannot be paid: no brief, no rejection, no job.
+    const p = await project(f.storyId);
+    expect(p.status).toBe('RESEARCH_REVIEW');
+    expect((p.metadata as { editorialBrief?: unknown } | null)?.editorialBrief).toBeUndefined();
+    expect(await db.approval.count({ where: { projectId: f.storyId } })).toBe(0);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+    expect(await s.autopilot.state(f.storyId)).toMatchObject({ state: 'WAITING', budget: { capUsd: 4, capSource: 'episode' } });
+  });
+
+  it("holds the Judge's own call to the story's cap too: over it, the Judge is not asked (code budget)", async () => {
+    const s = start();
+    const f = await storyAtCommission({ storyCapUsd: 0.1 });
+    await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+    expect(commissions(s.ai)).toBe(0);
+    const acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.gate, a.code])).toEqual([['ESCALATED', 'COMMISSION', 'budget']]);
+    expect(acted[0]!.message).toMatch(/over its budget of \$0\.10 \(the episode's cap per story/);
+  });
+
+  it('adds the grants that name the project: a step over the cap waits (one escalation), and starts once the Director has granted enough', async () => {
+    const s = start();
+    const f = await storyAtCommission({ storyCapUsd: 1 });
+    // The story's research is approved (as the Judge would have): story mining ($1.50) is next.
+    await db.researchDossier.update({ where: { id: f.dossierId }, data: { status: 'APPROVED' } });
+    await db.project.update({ where: { id: f.storyId }, data: { status: 'RESEARCH_COMPLETE', statusChangedAt: new Date() } });
+    for (let i = 0; i < 3; i++) await s.autopilot.advance(f.storyId, 'nudge');
+    const refused = await actions(f.storyId);
+    expect(refused.map((a) => [a.action, a.code])).toEqual([['ESCALATED', 'budget']]);
+    expect(refused[0]!.message).toMatch(/^Cost overrun: story mining \(about \$1\.50\) would take this video to \$1\.50, over its budget of \$1\.00 \(the episode's cap per story; \$0\.00 spent so far\)/);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+
+    // Grants that do not count: another project's, one whose amount cannot be read, one that is not positive.
+    await grant(f.frameId, f.frameId, 5);
+    await grant(f.frameId, f.storyId, 'five');
+    await grant(f.frameId, f.storyId, -3);
+    await grant(f.frameId, f.storyId, 0.25);
+    await s.autopilot.advance(f.storyId, 'nudge');
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+    expect((await s.autopilot.state(f.storyId)).budget).toMatchObject({ capUsd: 1.25, capSource: 'episode' });
+
+    // Enough: $1.00 + $0.25 + $0.50 covers it. The refusal is not written again; the step starts.
+    await grant(f.frameId, f.storyId, 0.5);
+    await s.autopilot.advance(f.storyId, 'nudge');
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED', 'STORY_MINING QUEUED']);
+    expect((await actions(f.storyId)).map((a) => a.action)).toEqual(['ESCALATED', 'STARTED']);
+    expect((await s.autopilot.state(f.storyId)).budget).toMatchObject({ capUsd: 1.75, capSource: 'episode' });
+    // The frame's own cap is its reserve of $6 (whatever the episode's cap per story), plus the $5 granted to it above.
+    expect((await s.autopilot.state(f.frameId)).budget).toMatchObject({ capUsd: 11, capSource: 'episode' });
+  });
+});
+
+describe('who the Autopilot acts for', () => {
+  it('treats a channel that is not active as L0, whatever level its row holds: nothing is judged, nothing starts', async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    for (const status of ['PAUSED', 'ARCHIVED'] as const) {
+      await db.channel.update({ where: { id: f.channel.channelId }, data: { status } });
+      await s.autopilot.advance(f.storyId, 'RESEARCH succeeded');
+      expect(commissions(s.ai)).toBe(0);
+      expect(await actions(f.storyId)).toEqual([]);
+      expect(await s.autopilot.state(f.storyId)).toMatchObject<Partial<AutopilotStateView>>({ level: 'L0', state: 'OFF' });
+    }
+    expect((await db.channel.findUniqueOrThrow({ where: { id: f.channel.channelId } })).autonomyLevel).toBe('L1');
+    // Active again: the level its row holds applies.
+    await db.channel.update({ where: { id: f.channel.channelId }, data: { status: 'ACTIVE' } });
+    await s.autopilot.advance(f.storyId, 'nudge');
+    expect(commissions(s.ai)).toBe(1);
+    expect((await actions(f.storyId)).map((a) => a.action)).toEqual(['APPROVED', 'STARTED']);
+  });
+
+  it('tells a person once about a member whose episode cannot be found (code hold): nothing would ever release it', async () => {
+    const s = start();
+    const f = await storyAtCommission();
+    await db.researchDossier.update({ where: { id: f.dossierId }, data: { status: 'APPROVED' } });
+    await db.project.update({ where: { id: f.storyId }, data: { status: 'RESEARCH_COMPLETE', statusChangedAt: new Date(), episodeId: null } });
+    for (let i = 0; i < 3; i++) await s.autopilot.advance(f.storyId, 'nudge');
+    const acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.code])).toEqual([['ESCALATED', 'hold']]);
+    expect(acted[0]!.message).toMatch(/^The project is a member of an episode that cannot be found: nothing starts on it/);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+    expect(s.nudges).toEqual([]);
+  });
+});
