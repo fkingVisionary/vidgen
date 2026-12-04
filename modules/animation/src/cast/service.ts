@@ -23,7 +23,7 @@ import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
 import { castSeed, characterPrompt, defaultLikenessRule, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
-import { QA_PROMPT_VERSION, QA_TASK, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
+import { QA_PROMPT_VERSION, QA_TASK, checksFigures, faceCloseUp, forVision, keyoutChecks, onGrey, placeUnanswered, qaPrompt, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons, type QaKind, type QaVerdict } from './qa.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -54,6 +54,12 @@ export const imageModelOf = (guide: Pick<EffectiveGuide, 'content'>): string | n
  * for the renders that used them); a regenerated character's poses are
  * retired with it. A REJECTED item is tried again only under a newer guide
  * version (new anchors or rules), or when forced (the contact-sheet review).
+ *
+ * An APPROVED character, pose or prop the look judge saw a drawing defect in
+ * on screen (markDefect: two pupils in one eye) is drawn again by the next
+ * call that asks for it, told the defect, in one bounded round: a picture that
+ * passes replaces it (the mark goes with the old record); when none passes,
+ * the approved picture stays and the mark is cleared.
  *
  * Every paid call goes through the provider_calls ledger and, inside a job,
  * the budget hook first (the render's ceiling). A real image call whose
@@ -136,6 +142,28 @@ export function rejectionReasons(qa: unknown): string[] {
   const attempts = (qa as CastQaRecord | null)?.attempts;
   return Array.isArray(attempts) ? [...new Set(attempts.flatMap((a) => a.reasons ?? []))] : [];
 }
+
+/** The drawing defects the look judge marked on an item (its stored QA record's lookDefects), if any. */
+export function markedDefects(qa: unknown): string[] {
+  const marks = (qa as { lookDefects?: unknown } | null)?.lookDefects;
+  return Array.isArray(marks) ? marks.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+}
+
+/** A stored QA record without its marks. */
+const unmarked = (qa: unknown): unknown => {
+  if (!qa || typeof qa !== 'object') return qa;
+  const { lookDefects: _gone, ...rest } = qa as Record<string, unknown>;
+  return rest;
+};
+
+/** The marks an approved row is drawn again for (none on any other row: a draft or a rejected one is painted anyway). */
+const marksOf = (row: { status: string; qa: unknown } | null): string[] => (row?.status === 'APPROVED' ? markedDefects(row.qa) : []);
+
+/** How a marked defect reads among the notes a redraw is told (and its QA record's reviewNotes keep). */
+export const SEEN_ON_SCREEN = 'a drawing defect seen on screen: ';
+
+/** The notes a redraw is told: the caller's, then the defects the look judge marked (at most eight in all, as a record holds). */
+const notesWith = (notes: string[] | undefined, marks: readonly string[]): string[] | undefined => (marks.length ? [...(notes ?? []), ...marks.map((m) => `${SEEN_ON_SCREEN}${m}`)].slice(0, 8) : notes);
 
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
 export class CastPresenterError extends Error {
@@ -226,13 +254,16 @@ export class CastLibrary {
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
     if (existing && !(await this.shouldPaint(existing, guide, opts, `character ${spec.key}`))) return { item: existing, created: false };
+    const marks = marksOf(existing);
+    const notes = notesWith(opts.notes, marks);
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
-    const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), opts.notes);
+    const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
     const description = `${spec.basis === 'REAL_LABELLED' ? spec.genericFigure : spec.description}; costume: ${spec.costume}; features: ${spec.features}`;
-    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes: opts.notes, model: imageModelOf(guide) });
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const done = await this.generate({ kind: 'character', item: `character:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['character', spec.key, guide.guideId], description, notes, model: imageModelOf(guide) });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
+    // of a marked defect, and its mark is cleared (one bounded round a mark).
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `character:${spec.key}`);
     const data = {
       name: spec.name,
@@ -279,12 +310,16 @@ export class CastLibrary {
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
     if (existing && !(await this.shouldPaint(existing, guide, opts, `pose ${character.key}/${key}`, character.styleGuideId))) return { item: existing, created: false };
+    // A marked pose of a character that can have no new poses stays as it is.
+    if (existing?.status === 'APPROVED' && !opts.force && (character.status === 'RETIRED' || character.status === 'REJECTED')) return { item: existing, created: false };
     if (character.status === 'RETIRED') throw new ConflictError(`${character.name} is retired: no new poses`);
     if (character.status === 'REJECTED') throw new CastRejectedError(`character ${character.key}`, ['its base drawing failed the QA: no poses']);
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const description = poseDescription(key, opts.description);
-    const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), opts.notes);
+    const marks = marksOf(existing);
+    const notes = notesWith(opts.notes, marks);
+    const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
     const done = await this.generate({
       kind: 'pose',
@@ -297,11 +332,12 @@ export class CastLibrary {
       seedParts: ['pose', character.key, key, character.id, guide.guideId],
       identity: base,
       description: `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`,
-      notes: opts.notes,
+      notes,
       model: imageModelOf(guide),
     });
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
+    // of a marked defect, and its mark is cleared (one bounded round a mark).
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castPose.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `pose:${character.key}/${key}`);
     const data = {
       description,
@@ -339,10 +375,13 @@ export class CastLibrary {
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
-    const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), opts.notes);
-    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    const marks = marksOf(existing);
+    const notes = notesWith(opts.notes, marks);
+    const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), spec.description), notes);
+    const done = await this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide) });
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
+    // of a marked defect, and its mark is cleared (one bounded round a mark).
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: marks.length ? await db.castProp.update({ where: { id: existing.id }, data: { qa: json(unmarked(existing.qa)) } }) : existing, created: false, qa: done.qa };
     const stored = await this.keyed(done, `prop:${spec.key}`);
     const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json(done.qa), status: done.status };
     try {
@@ -495,6 +534,37 @@ export class CastLibrary {
     }
   }
 
+  /**
+   * A drawing defect the look judge saw on screen in an APPROVED character, pose (key "character/pose") or prop: kept
+   * on its QA record (lookDefects, at most eight, once each), so the next call that asks for the item draws it again,
+   * told the defect (shouldPaint). False: there is no such approved item, and nothing was marked. A set is never marked
+   * (a set is judged as a place, by its own QA).
+   */
+  async markDefect(item: { kind: 'character' | 'pose' | 'prop'; key: string }, defects: readonly string[]): Promise<boolean> {
+    const { db } = this.deps;
+    const add = defects.map((d) => d.trim()).filter(Boolean);
+    if (!add.length) return false;
+    const marked = (qa: unknown) => json({ ...((qa && typeof qa === 'object' ? qa : {}) as Record<string, unknown>), lookDefects: [...new Set([...markedDefects(qa), ...add])].slice(0, 8) });
+    if (item.kind === 'prop') {
+      const row = await db.castProp.findUnique({ where: { channelId_key: { channelId: this.channelId, key: item.key } } });
+      if (row?.status !== 'APPROVED') return false;
+      await db.castProp.update({ where: { id: row.id }, data: { qa: marked(row.qa) } });
+      return true;
+    }
+    const [characterKey, poseKey] = item.key.split('/') as [string, string | undefined];
+    const character = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key: characterKey } } });
+    if (!character) return false;
+    if (item.kind === 'character') {
+      if (character.status !== 'APPROVED') return false;
+      await db.castCharacter.update({ where: { id: character.id }, data: { qa: marked(character.qa) } });
+      return true;
+    }
+    const pose = poseKey ? await db.castPose.findUnique({ where: { characterId_poseKey: { characterId: character.id, poseKey } } }) : null;
+    if (pose?.status !== 'APPROVED') return false;
+    await db.castPose.update({ where: { id: pose.id }, data: { qa: marked(pose.qa) } });
+    return true;
+  }
+
   /** A character with its poses, by key. */
   async character(key: string): Promise<(CastCharacter & { poses: CastPose[] }) | null> {
     return this.deps.db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { poses: { orderBy: { createdAt: 'asc' } } } });
@@ -538,7 +608,8 @@ export class CastLibrary {
 
   /**
    * Whether an existing row is painted (again): never an APPROVED one unless
-   * forced; a REJECTED one only by a guide version newer than the one it was
+   * forced, or marked with a drawing defect the look judge saw on screen
+   * (markDefect); a REJECTED one only by a guide version newer than the one it was
    * made with (else CastRejectedError: a project pinned to an older version
    * never repaints, and so never overwrites, what a newer version rejected);
    * anything else (a draft, a retired one) always. The library is one row per
@@ -547,7 +618,7 @@ export class CastLibrary {
    */
   private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string): Promise<boolean> {
     if (opts.force) return true;
-    if (row.status === 'APPROVED') return false;
+    if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0;
     if (row.status === 'REJECTED') {
       const madeWith = row.styleGuideId ?? guideOf;
       const made = madeWith === undefined ? null : madeWith === guide.guideId ? { version: guide.version } : await this.deps.db.channelStyleGuide.findUnique({ where: { id: madeWith }, select: { version: true } });
@@ -650,12 +721,15 @@ export class CastLibrary {
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
     const system = qaSystemPrompt(guide.content);
-    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor });
+    // A figure's face enlarged, where its drawing defects are checked: one more image in the same call.
+    const closeUp = sprite && checksFigures(guide.content, a.kind) ? await faceCloseUp(sprite) : null;
+    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ...(closeUp ? { closeUp: true } : {}) });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
       ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),
       { mimeType: 'image/png' as const, data: await forVision(original), label: 'CANDIDATE' },
       ...(sprite ? [{ mimeType: 'image/png' as const, data: await onGrey(sprite), label: 'KEYED SPRITE' }] : []),
+      ...(closeUp ? [{ mimeType: 'image/png' as const, data: closeUp, label: 'FACE CLOSE-UP' }] : []),
     ];
     const tokens = qaCallTokens(images.length, system.length + content.length);
     if (this.deps.budget && !(await this.deps.budget('ai', qaUsd(providers.ai.info, this.deps.qaModel, tokens)))) return 'unchecked';

@@ -215,7 +215,8 @@ const PHYSICIAN = 'the-physician';
  * every person is drawn doing what the shot says, each pose a request the
  * pose painter paints; the legend is an insert card (the clog on a sunburst
  * under "THE LEGEND SAYS…"); the shoes rest on a surface of the chapel under
- * a thought bubble; the physician holds up his paper, then shrugs; the
+ * a "?" (no thought bubble: nobody is there to think it); the physician holds
+ * up his paper under a thought bubble with his diagnosis, then shrugs; the
  * musician saws at his fiddle while the seamstress dances, then wilts. The
  * fictional seamstress stands apart from the people of the record.
  */
@@ -248,14 +249,15 @@ export const SAY_WHAT_BENCH_DIRECTION: ChoreographyOutput = {
       camera: [beat('w16', 1.1, 0, 0, 'smooth')],
     },
     {
-      // Nobody (ABSENCE): the shoes rest on a surface of the chapel (code puts them on the one under their x), a thought bubble over them.
+      // Nobody (ABSENCE): the shoes rest on a surface of the chapel (code puts them on the one under their x), a "?" over them.
+      // No thought bubble: there is nobody to think it (the second live run hung one in the empty chapel).
       shotKey: 'SH003',
       set: 'set-the-empty-chapel-of-a-saint-s',
       colour: null,
       actors: [],
       props: [{ id: 'shoes', prop: 'pair-of-small-red-shoes', height: 0.1, keys: [{ at: 'w22', x: 0.5, y: 0.8, rotation: 0 }], arc: 0, landing: 'none', placement: 'rests' }],
       pops: [pop('w24', '?', 0.66, 0.3, 150, 0)],
-      shapes: [{ id: 'think', kind: 'bubble', x: 0.66, y: 0.3, w: 0.2, h: 0.24, fill: '#ffffff', at: 'w24', until: null }],
+      shapes: [],
       camera: [beat('w23', 1.1, 0, 0, 'smooth'), beat('w28', 1.25, 0, 0.05, 'smooth')],
     },
     {
@@ -266,8 +268,9 @@ export const SAY_WHAT_BENCH_DIRECTION: ChoreographyOutput = {
       // His base drawing stays the first pose (what a pose that cannot be had falls back to): the paper comes up a beat in.
       actors: [actor('physician', PHYSICIAN, 'CS04', 0.4, ['w31', 'left'], [['w32', 'holding-paper'], ['w36', 'shrugging']], ['w37'], [['w32', 'w35']])],
       props: [],
-      pops: [pop('w33', 'HOT BLOOD?', 0.7, 0.24, 96, 6), pop('w36', '!!', 0.22, 0.26, 130, -8, '#ffffff')],
-      shapes: [],
+      // His diagnosis is his thought: in a thought bubble whose tail code trails to his head.
+      pops: [pop('w33', 'HOT BLOOD?', 0.66, 0.25, 84, 0, '#e53935'), pop('w36', '!!', 0.22, 0.26, 130, -8, '#ffffff')],
+      shapes: [{ id: 'think', kind: 'bubble', x: 0.66, y: 0.25, w: 0.36, h: 0.24, fill: '#ffffff', at: 'w33', until: null }],
       camera: [beat('w34', 1.2, -0.04, 0)],
     },
     {

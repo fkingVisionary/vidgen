@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { groupWords, type StageActor, type StageCameraKey, type StagePop, type StageProp } from '@docengine/core';
-import { lightOf, tintOf, type TimeOfDayLight } from '../cast/prompts.ts';
+import { lightOf, tintOf, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
 
 /**
@@ -18,7 +18,9 @@ import type { CastPlanCharacter, ShotInput } from './types.ts';
  *   legend gets "THE LEGEND SAYS…" and a document, an ABSENCE shot question
  *   marks), with a camera move across the set;
  * - time of day is a tint on the set, never painted (flat even light; under
- *   dramatic light the set is drawn in its own light and gets no tint);
+ *   dramatic light the set is drawn in its own light and gets no tint); on
+ *   the cut-out cartoon without a guide it is a grade, strong enough to be
+ *   seen at a glance, laid under the pops;
  * - the only scene without a set is the insert card of the cut-out cartoon
  *   without a guide: one object, large, on a sunburst.
  */
@@ -29,7 +31,7 @@ export const MAX_ACTORS = 4;
 export const MAX_OVERLAP = 0.15;
 /** A standing cartoon figure's width as a share of its height (giant head, stick limbs). */
 const FIGURE_ASPECT = 0.55;
-const FRAME_ASPECT = 16 / 9;
+export const FRAME_ASPECT = 16 / 9;
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -190,9 +192,9 @@ export function panAcross(sceneMs: number): StageCameraKey[] {
   ];
 }
 
-/** The tint a shot's light asks for (night, dusk, candlelight), from its lighting, environment and mood. */
-export function shotTint(shot: ShotInput): { colour: string; opacity: number } | null {
-  return tintOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '));
+/** The tint a shot's light asks for (night, dusk, candlelight), from its lighting, environment and mood; `graded`: as a grade seen at a glance (see tintOf). */
+export function shotTint(shot: ShotInput, graded = false): StageTint | null {
+  return tintOf([shot.spec.lighting, shot.spec.environment.description, shot.spec.mood].join(' '), graded);
 }
 
 /** The time-of-day light a shot names (the words shotTint reads; null: daylight). */

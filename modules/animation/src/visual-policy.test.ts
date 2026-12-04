@@ -286,9 +286,10 @@ describe("the channel's presenter", () => {
     // With the presenter check (and, its anchors being style only, the right-place check of a set).
     const asked = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] };
     expect(CastQaVisionWithPresenter.safeParse({ ...asked, resemblesPresenter: false }).success).toBe(true);
-    expect(qaVisionSchema(illustrated).safeParse({ ...asked, resemblesPresenter: false, rightPlace: null }).success).toBe(true);
-    expect(qaVisionSchema(illustrated).safeParse({ ...asked, rightPlace: null }).success).toBe(false);
-    expect(qaVisionSchema(illustrated).safeParse({ ...asked, resemblesPresenter: false }).success).toBe(false);
+    const figure = { matchesProportions: null, drawingDefects: [] };
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, ...figure, resemblesPresenter: false, rightPlace: null }).success).toBe(true);
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, ...figure, rightPlace: null }).success).toBe(false);
+    expect(qaVisionSchema(illustrated).safeParse({ ...asked, ...figure, resemblesPresenter: false }).success).toBe(false);
     expect(qaVisionSchema(he)).toBe(CastQaVision);
     const fine = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, sameCharacter: null, issues: [] };
     for (const kind of ['character', 'pose', 'prop', 'set'] as const) {

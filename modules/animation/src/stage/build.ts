@@ -1,6 +1,6 @@
 import { RenderStageParams, stageIssues, type AnimationRenderReport, type StageMotion } from '@docengine/core';
 import { longestStillMs } from '@docengine/render';
-import { ensureMotion, finalizeStage, keepActorsInFrame, withSets } from './motion.ts';
+import { ensureMotion, finalizeStage, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
 import type { PlannedScene } from './plan.ts';
 import type { SpecScene } from './spec.ts';
 import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surfaces.ts';
@@ -17,7 +17,9 @@ import { groundProps, settleProps, type Ambient, type SetSurfaces } from './surf
  *   own actors cannot be had).
  * - The cast is graded to its set's own light; no prop floats (each rests on
  *   a surface of its set, or lands on one, or leaves the frame); no actor is
- *   cut off by the camera; something moves at least every `maxHold` ms.
+ *   cut off, across or from head to feet, by the set's edge or the camera
+ *   (with `spriteAspect`, by the real width of its widest pose); something
+ *   moves at least every `maxHold` ms.
  * - The prop precheck, on every scene after settling: a prop that would still
  *   hang in mid-air is left out, and with `maxPropHeight` a prop larger than
  *   that is brought down to it and set down. What it caught is in `caught`
@@ -53,6 +55,8 @@ export function buildScenes(a: {
   motion: StageMotion;
   /** The tallest a prop in a place may be (a share of the frame); absent: sizes are not checked. */
   maxPropHeight?: number;
+  /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
+  spriteAspect?: SpriteAspect;
 }): BuiltScenes {
   const { has, maxHold, motion } = a;
   const stills: BuiltScenes['stills'] = [];
@@ -86,14 +90,14 @@ export function buildScenes(a: {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
     }
-    const pre = guarded(grounded.params, 'framing the actors', keepActorsInFrame(grounded.params));
+    const pre = guarded(grounded.params, 'framing the actors', keepActorsInFrame(grounded.params, a.spriteAspect));
     const moved = ensureMotion(pre.params, sceneMs, maxHold, motion);
-    const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params));
-    const framed = { params: post.params, changed: pre.changed + post.changed };
+    const post = guarded(moved.params, 'framing the actors', keepActorsInFrame(moved.params, a.spriteAspect));
+    const framed = { params: post.params, changed: pre.changed + post.changed, stoodIn: pre.params === grounded.params ? 0 : pre.moved };
     const m = { ...moved, params: framed.params, longestStillMs: post.changed ? longestStillMs(post.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     if (f.fallbackReasons.length && f.source === 'fallback') fallbacks.push({ shotKey: x.shotKey ?? x.id, reasons: f.fallbackReasons });
-    reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
+    reports.push({ id: x.id, shotKey: x.shotKey, template: 'stage', source: f.source, startMs: 0, endMs: 0, notes: [...x.notes, ...f.notes, ...(m.fixed ? [`${motion === 'calm' ? 'slow camera moves' : 'camera punch-ins or idle hops'} added: the longest still stretch is now ${m.longestStillMs} ms`] : []), ...(framed.stoodIn ? [`${framed.stoodIn} actor(s) stood further in: their widest pose would have been cut off at the edge`] : []), ...(framed.changed ? [`${framed.changed} camera key(s) eased so no actor is cut off`] : [])] });
     return { id: x.id, shotKey: x.shotKey, startMs: x.startMs, endMs: x.endMs, template: 'stage', params: m.params };
   });
   return { final, stills, reports, fallbacks, notes: dressed.notes, caught };

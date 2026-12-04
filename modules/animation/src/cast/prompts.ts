@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CAST_POSE_DESCRIPTIONS, CAST_POSE_KEYS, REAL_LIKENESS_RULE, type CastBasis, type CastPoseKey, type ChannelStylePack } from '@docengine/core';
-import { DEFAULT_VISUAL_POLICY, anchorIsStyleOnly, flatLook, type VisualPolicy } from '../visual-policy.ts';
+import { DEFAULT_VISUAL_POLICY, anchorIsStyleOnly, cartoonWithoutGuide, flatLook, type VisualPolicy } from '../visual-policy.ts';
 
 /**
  * Cast prompts are deterministic (no model call): the channel's style pack,
@@ -109,6 +109,30 @@ const SECOND_IS_STYLE_ONLY = 'the second reference image shows ONLY the drawing 
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
+/**
+ * The cut-out cartoon that acts without a stand-in (Say What?): its figures
+ * are built as its anchor's is, said in the prompt itself. The look's words
+ * alone ("giant round heads, stick-thin arms and legs") drew a chunkier cast
+ * than the anchor in the second live look test: thick arms, heavy faces.
+ * History & Economics (a guide in every scene) is not one: its prompts are
+ * frozen.
+ */
+const stickFigures = (s: PromptStyle): boolean => {
+  const v = policyOf(s);
+  return v.presence !== undefined && cartoonWithoutGuide({ lighting: v.lighting, shading: v.shading, presence: v.presence });
+};
+/** How such a figure is built, in the order the eye reads it. */
+export const STICK_BUILD =
+  'a giant round head about as tall as all the rest of the figure, a small simple body, arms and legs as thin as sticks (each one thin line of even width, never thick, rounded, muscular or realistically shaped), small simple hands and feet, a face of very few lines with small dot eyes';
+/** What such a figure is never drawn as. */
+const STICK_AVOID = ['thick arms', 'thick legs', 'muscular limbs', 'realistic anatomy', 'realistic body proportions', 'small head', 'detailed realistic face'];
+/**
+ * A pose on this look: whatever the person holds or wears is drawn in the hand or on the body. The live run's drum
+ * hung in the air beside the musician and the physician's paper beside his hands.
+ */
+export const HELD_IN_HAND =
+  'anything the person holds is gripped in the hand with the fingers closed around it, anything worn or carried hangs from a strap or belt and touches the body: no object floats in the air beside the figure, and no object is added that the pose does not name';
+
 const styleOpening = (s: PromptStyle, plural = false) =>
   s.anchored ? `in exactly the same ${flatLook(policyOf(s)) ? 'cartoon ' : ''}drawing style as the reference image${plural ? 's' : ''}: ${clean(s.pack.promptFragment)}` : clean(s.pack.promptFragment);
 
@@ -175,8 +199,8 @@ export function characterPrompt(style: ChannelStylePack | PromptStyle, c: Charac
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
-    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
+    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s))}. ${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
 
@@ -195,10 +219,11 @@ export function poseDescription(poseKey: string, given?: string | null): string 
 export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null; features?: string | null }, description: string): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
+  const stick = stickFigures(s);
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}, one single person, full body, ${spriteFraming(policyOf(s))}`,
-    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
+    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${c.features?.trim() ? ` (${withoutLighting(c.features)})` : ''}, same clothes${c.costume?.trim() ? ` (${withoutLighting(c.costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(description)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person, full body, ${spriteFraming(policyOf(s))}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
 
@@ -260,14 +285,26 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   };
 }
 
-/** The light of a time of day, in the order its words are looked for, with the tint the flat look lays over the stage. */
+/**
+ * The light of a time of day, in the order its words are looked for, with the tint the flat look lays over the stage,
+ * and the grade: the same thing strong enough to be seen at a glance. The second live look test rendered "night" and
+ * "dusk" as plain daylight: the dusk tint multiplied the picture by about 0.85, which nobody reads as a time of day.
+ * A grade multiplies it down to about 0.4 to 0.7 for night (deep blue) and 0.6 to 0.9 for dusk (a low red sun).
+ */
 const LIGHTS = [
-  { light: 'night', words: /\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/, tint: { colour: '#1d2b5c', opacity: 0.42 } },
-  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening)\b/, tint: { colour: '#8a4f7d', opacity: 0.28 } },
-  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/, tint: { colour: '#ffb15e', opacity: 0.24 } },
-  { light: 'dawn', words: /\b(dawn|sunrise|early morning)\b/, tint: { colour: '#ffcfa3', opacity: 0.18 } },
+  { light: 'night', words: /\b(night|midnight|moonlit|moonlight|darkness|in the dark)\b/, tint: { colour: '#1d2b5c', opacity: 0.42 }, grade: { colour: '#3d4f9e', opacity: 0.8 } },
+  { light: 'dusk', words: /\b(dusk|twilight|sunset|evening)\b/, tint: { colour: '#8a4f7d', opacity: 0.28 }, grade: { colour: '#d9705f', opacity: 0.62 } },
+  { light: 'candlelight', words: /\b(candle-?lit|candlelight|lamplight|torchlight|lantern|firelight)\b/, tint: { colour: '#ffb15e', opacity: 0.24 }, grade: { colour: '#e89a4a', opacity: 0.6 } },
+  { light: 'dawn', words: /\b(dawn|sunrise|early morning)\b/, tint: { colour: '#ffcfa3', opacity: 0.18 }, grade: { colour: '#ffc08f', opacity: 0.45 } },
 ] as const;
 export type TimeOfDayLight = (typeof LIGHTS)[number]['light'];
+/** A set's time-of-day tint as the stage draws it. */
+export interface StageTint {
+  colour: string;
+  opacity: number;
+  /** A grade: laid under the pops, which keep their own colours. */
+  keepPops?: boolean;
+}
 
 /** The time-of-day light a shot's words name (null: daylight, none), from its lighting/environment/mood words. */
 export function lightOf(text: string): TimeOfDayLight | null {
@@ -275,11 +312,15 @@ export function lightOf(text: string): TimeOfDayLight | null {
   return LIGHTS.find((l) => l.words.test(t))?.light ?? null;
 }
 
-/** The tint a shot's light asks for (null: daylight, none), from its lighting/environment/mood words. */
-export function tintOf(text: string): { colour: string; opacity: number } | null {
+/**
+ * The tint a shot's light asks for (null: daylight, none), from its lighting/environment/mood words. `graded`: the
+ * grade instead (seen at a glance, under the pops); the plain tint is History & Economics', as it always was.
+ */
+export function tintOf(text: string, graded = false): StageTint | null {
   const light = lightOf(text);
-  const tint = LIGHTS.find((l) => l.light === light)?.tint;
-  return tint ? { ...tint } : null;
+  const found = LIGHTS.find((l) => l.light === light);
+  if (!found) return null;
+  return graded ? { ...found.grade, keepPops: true } : { ...found.tint };
 }
 
 /** A stable seed per library item (same channel, item and pose → same seed), a positive 31-bit integer. */

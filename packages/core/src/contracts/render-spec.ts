@@ -329,8 +329,10 @@ export const StageSet = z.object({
   /**
    * Revision 2: time of day is a set-level tint the renderer lays over the whole stage (multiply), never painted
    * into the sprites (which are always drawn in flat even light on white): night, dusk, candlelight.
+   * keepPops: the tint lies under the pops (comic text is drawn in the edit, like the captions, and keeps its own
+   * colours under a strong grade); absent: over everything on the stage, pops included, as it always was.
    */
-  tint: z.object({ colour: Colour, opacity: z.number().min(0).max(0.8) }).optional(),
+  tint: z.object({ colour: Colour, opacity: z.number().min(0).max(0.8), keepPops: z.boolean().optional() }).optional(),
   /**
    * The background's own light, measured from its picture: the sprites (always drawn in flat daylight) are graded
    * with these channel gains so they sit in a dark or warm painted set instead of looking pasted on.
@@ -470,6 +472,12 @@ const StageParamsObject = z.object({
   effects: z.array(RenderEffect).max(6),
   /** On-screen label such as a fiction label. */
   label: Text(120).optional(),
+  /**
+   * How the label is drawn. Absent or 'plain': small italic text with a soft shadow, as it always was. 'tag': larger
+   * upright text on a dark rounded tag, which stays readable over a bright cartoon set and on a phone held upright
+   * (the plain one is about 5 pt tall there, and white on a pale sky).
+   */
+  labelStyle: z.enum(['plain', 'tag']).optional(),
 });
 
 const ascending = (times: readonly number[], strict: boolean) => times.every((t, i) => i === 0 || (strict ? t > times[i - 1]! : t >= times[i - 1]!));
