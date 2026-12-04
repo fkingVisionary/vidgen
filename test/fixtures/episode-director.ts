@@ -123,6 +123,16 @@ export async function seedGate1Approved(db: Database, o: Gate1Options = {}): Pro
   return { channelId: channel.channelId, channelSlug: slug, episodeId: ep.id, frameProjectId: ep.frameProjectId, candidates, episodes, projects };
 }
 
+/** Say What? with an episode just made to be pitched (PITCHING, no pitch job yet: the Director's to ensure). */
+export async function seedPitching(db: Database): Promise<Omit<Gate1Episode, 'candidates'>> {
+  const slug = `say-what-${uid()}`;
+  const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
+  const projects = new ProjectService({ db });
+  const episodes = new EpisodeService({ db, projects, videoCeilingUsd: 20 });
+  const ep = await episodes.pitch(slug, 'owner');
+  return { channelId: channel.channelId, channelSlug: slug, episodeId: ep.id, frameProjectId: ep.frameProjectId, episodes, projects };
+}
+
 // ── A story's facts ──────────────────────────────────────────────────────────
 
 /** The story project commissioned for a candidate (throws when it has none). */
@@ -139,7 +149,28 @@ export async function researched(db: Database, projectId: string): Promise<{ dos
     ? await db.job.update({ where: { id: queued.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } })
     : await db.job.create({ data: { projectId, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 1, completedAt: new Date() } });
   const version = (await db.researchDossier.count({ where: { projectId } })) + 1;
-  const dossier = await db.researchDossier.create({ data: { projectId, version, status: 'IN_REVIEW', summary: 'What the sources say (test).', content: json({}), qualityPassed: true, jobId: job.id } });
+  const dossier = await db.researchDossier.create({
+    data: {
+      projectId,
+      version,
+      status: 'IN_REVIEW',
+      summary: 'What the sources say happened, in order (test).',
+      content: json({ timeline: ['1932-11-02 first event (test)', '1932-11-13 second event (test)'] }),
+      qualityReport: json({ passed: true, checks: [{ id: 'claims', status: 'PASS', label: 'Claims', detail: '3 claims' }], coherenceIssues: [] }),
+      qualityPassed: true,
+      jobId: job.id,
+    },
+  });
+  const n = uid();
+  const primary = await db.source.create({ data: { projectId, sourceType: 'PRIMARY', title: 'The record of the time (test)', url: `https://example.org/${n}/1`, normalizedUrl: `example.org/${n}/1`, domain: 'example.org', publishedDate: '1932', citation: 'The record of the time (test)' } });
+  const claims: [string, 'KEY' | 'SUPPORTING', string][] = [
+    ['C001', 'KEY', 'The first event happened as the record says (test).'],
+    ['C002', 'KEY', 'The second event followed eleven days later (test).'],
+    ['C003', 'SUPPORTING', 'It was over within a week (test).'],
+  ];
+  for (const [i, [claimKey, importance, statement]] of claims.entries()) {
+    await db.researchClaim.create({ data: { dossierId: dossier.id, claimKey, importance, statement, claimType: 'EVENT', verdict: 'ESTABLISHED', confidence: 'HIGH', sortOrder: i + 1, citations: { create: [{ sourceId: primary.id, stance: 'SUPPORTS' }] } } });
+  }
   await db.project.update({ where: { id: projectId }, data: { status: 'RESEARCH_REVIEW', statusChangedAt: new Date() } });
   return { dossierId: dossier.id, jobId: job.id };
 }
