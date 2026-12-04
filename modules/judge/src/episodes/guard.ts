@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CommissioningOutcome, CommissioningStage, EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
-import { normalizeUrl } from '@docengine/research';
+import { isValidSourceUrl, normalizeUrl } from '@docengine/research';
 import { repeats } from '../ideas.ts';
 
 /**
@@ -61,6 +61,8 @@ export function themeKeyOf(theme: string): string {
 /** The newest ledger row on a story. */
 export interface LedgerEntry {
   id: string;
+  /** Which decision it records (DECISION_KEYS): a Gate 1 strike (`strike:`) is lifted only by a source a search finds. */
+  decisionKey: string;
   stage: CommissioningStage;
   outcome: CommissioningOutcome;
   resolvable: boolean;
@@ -122,7 +124,7 @@ export async function loadGuardSnapshot(db: Database | Tx, channelId: string, op
   const rows = await db.commissioningDecision.findMany({
     where: { channelId },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, storyKey: true, stage: true, outcome: true, resolvable: true, retired: true, reason: true, evidence: true, createdAt: true },
+    select: { id: true, decisionKey: true, storyKey: true, stage: true, outcome: true, resolvable: true, retired: true, reason: true, evidence: true, createdAt: true },
   });
   const newest = new Map<string, (typeof rows)[number]>();
   for (const r of rows) if (!newest.has(r.storyKey)) newest.set(r.storyKey, r);
@@ -160,6 +162,7 @@ export async function loadGuardSnapshot(db: Database | Tx, channelId: string, op
     const sourceIds = stringsIn((r.evidence as { sourceIds?: unknown } | null)?.sourceIds);
     story(key).ledger = {
       id: r.id,
+      decisionKey: r.decisionKey,
       stage: r.stage,
       outcome: r.outcome,
       resolvable: r.resolvable,
@@ -229,12 +232,31 @@ export interface GuardAdmission {
   storyKey: string;
   over: 'NEW_EVIDENCE' | 'NEW_ANGLE';
   priorDecisionId: string | null;
+  /** The cited source a search found, which lifted the rejection (null: a date since the decision, or a new angle). */
+  source: string | null;
+}
+
+/**
+ * New evidence that cites sources: the candidate is admitted over the rejection only once a search finds one of them
+ * (confirmNewEvidence). A pitch writer can name a source that does not exist; a search cannot find one.
+ */
+export interface EvidenceCheck {
+  /** The prior story, and the rejection the sources are to lift. */
+  storyKey: string;
+  priorDecisionId: string;
+  matchedBy: 'KEY' | 'TITLE';
+  matched: string;
+  /** The cited URLs and quoted titles the rejection did not rest on. */
+  urls: string[];
+  titles: string[];
 }
 
 export interface GuardVerdict {
   key: string;
   drop: GuardDrop | null;
   admittedOver: GuardAdmission[];
+  /** Sources to find before the admission stands (empty: nothing to verify). */
+  verify: EvidenceCheck[];
 }
 
 const DAY_MS = 86_400_000;
@@ -252,41 +274,70 @@ function urlKey(raw: string): string {
   return normalizeUrl(raw) ?? raw.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/+$/, '');
 }
 
+const MONTH = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+/** A full date: 2027-03-01. */
+const FULL_DATE = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
 /**
- * The dates a text names, each as the earliest moment it could mean (a full date: the start of its day; a bare year:
- * its first day), so a date is after a decision only when it must be.
+ * A year in a date's words: after a preposition or a month ("in 2027", "since 2027", "mid-2027", "March 2027",
+ * "on 3 March 2027"), or in brackets ("(2027)"). A bare number elsewhere is not read as a year ("2500 pages").
  */
-function datesIn(text: string): Date[] {
-  const dates: Date[] = [];
-  for (const m of text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+const YEAR_IN_A_DATE = new RegExp(`\\b(?:in|since|during|from|until|till|by|on|of|early|late|mid|${MONTH})\\.?[\\s-]+(?:\\d{1,2}(?:st|nd|rd|th)?,?\\s+)?([12]\\d{3})\\b|\\(([12]\\d{3})\\)`, 'gi');
+
+/**
+ * The dates a text names that fall after a decision and not after now (§3.4): a full date after the decision's day,
+ * or a year in a date's words after the decision's year. A future date names nothing that has happened.
+ */
+function datesSince(text: string, decided: Date, now: Date): string[] {
+  const dates: string[] = [];
+  for (const m of text.matchAll(FULL_DATE)) {
     const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    if (!Number.isNaN(d.getTime())) dates.push(d);
+    if (!Number.isNaN(d.getTime()) && d.getTime() > decided.getTime() && d.getTime() <= now.getTime()) dates.push(m[0]);
   }
-  for (const m of text.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ').matchAll(/\b(1[0-9]{3}|2[0-9]{3})\b/g)) dates.push(new Date(Date.UTC(Number(m[1]), 0, 1)));
+  for (const m of text.replace(FULL_DATE, ' ').matchAll(YEAR_IN_A_DATE)) {
+    const year = Number(m[1] ?? m[2]);
+    if (year > decided.getUTCFullYear() && year <= now.getUTCFullYear()) dates.push(String(year));
+  }
   return dates;
 }
 
 const URLS = /https?:\/\/[^\s<>"'()[\]{}]+/gi;
 
-/**
- * Whether a pitch's new evidence names something a rejection did not rest on (§3.4): a source URL or a quoted title
- * not among its sources, or a date after the decision. Empty, or only what the rejection already had: false.
- */
-export function namesNewEvidence(newEvidence: string | null, ledger: Pick<LedgerEntry, 'createdAt' | 'evidence'>): boolean {
+/** What a pitch's new evidence names that a rejection did not rest on (§3.4). */
+export interface NewEvidence {
+  /** Public source URLs not among the rejection's sources (a URL that cannot be a public source names nothing). */
+  urls: string[];
+  /** Quoted titles of two words or more that are not one of its sources' titles, reworded or not. */
+  titles: string[];
+  /** Dates after the decision and not after now. */
+  dates: string[];
+}
+
+/** What new evidence names that the rejection did not have: cited sources, and dates since the decision. */
+export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEntry, 'createdAt' | 'evidence'>, now: Date): NewEvidence {
+  const out: NewEvidence = { urls: [], titles: [], dates: [] };
   const text = newEvidence?.trim();
-  if (!text) return false;
+  if (!text) return out;
   const knownUrls = new Set([...ledger.evidence.sources.map((s) => s.url), ...ledger.evidence.sourceIds].filter((u): u is string => !!u && /^https?:\/\//i.test(u)).map(urlKey));
-  for (const m of text.matchAll(URLS)) if (!knownUrls.has(urlKey(m[0].replace(/[.,;:!?]+$/, '')))) return true;
+  for (const m of text.matchAll(URLS)) {
+    const url = m[0].replace(/[.,;:!?]+$/, '');
+    if (isValidSourceUrl(url) && !knownUrls.has(urlKey(url)) && !out.urls.includes(url)) out.urls.push(url);
+  }
   // Titles and dates are read from the words, not from inside the URLs.
   const words = text.replace(URLS, ' ');
-  const knownTitles = [...ledger.evidence.sources.map((s) => s.title), ...ledger.evidence.sourceIds.filter((i) => !UUID.test(i))].filter((t): t is string => !!t).map(normalizedTitle).filter(Boolean);
+  const knownTitles = [...ledger.evidence.sources.map((s) => s.title), ...ledger.evidence.sourceIds.filter((i) => !UUID.test(i) && !/^https?:\/\//i.test(i))].filter((t): t is string => !!t).map(normalizedTitle).filter(Boolean);
   for (const m of words.matchAll(/["“”«]([^"“”«»]{3,200})["“”»]/g)) {
     const title = normalizedTitle(m[1]!);
     if (title.split(' ').length < 2) continue;
-    if (!knownTitles.some((k) => k === title || k.includes(title) || title.includes(k))) return true;
+    // One of the rejection's own sources, as it was titled or reworded ("Tunguska Impact Revisited, NASA").
+    if (knownTitles.some((k) => k === title || k.includes(title) || title.includes(k)) || repeats(title, knownTitles) !== null) continue;
+    if (!out.titles.includes(m[1]!.trim())) out.titles.push(m[1]!.trim());
   }
-  return datesIn(words).some((d) => d.getTime() > ledger.createdAt.getTime());
+  out.dates = datesSince(words, ledger.createdAt, now);
+  return out;
 }
+
+/** A row of the owner's strikes at Gate 1 (DECISION_KEYS.strike). */
+export const isStrike = (decisionKey: string) => decisionKey.startsWith('strike:');
 
 function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: PriorStory; by: 'KEY' | 'TITLE'; text: string }[] {
   const probe = `${c.title} ${c.subjectKey}`;
@@ -304,33 +355,96 @@ function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: 
 /**
  * The guard's verdict on each candidate (§3.4): every prior story it matches is weighed, and the first rule that drops
  * it wins (retired, rejected for good, rejected as resolvable without new evidence, made without a new angle, open in
- * another episode). A rejection that more research could resolve is admitted only when the pitch's new evidence names
- * something the rejection did not rest on; a story already made only with a new angle (its new evidence: the Judge's
- * originality score at COMMISSION decides it then).
+ * another episode). A rejection that more research could resolve is lifted by new evidence only: a cited source the
+ * rejection did not rest on (admitted once a search finds it: `verify`, confirmNewEvidence), or, without one, a date
+ * since the decision and not after `now`. The owner's strike at Gate 1 is lifted by a found source only, never by a
+ * date alone. A story already made comes back only with a new angle (its new evidence: the Judge's originality score
+ * at COMMISSION decides it then).
  */
-export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candidates: readonly GuardCandidate[]): GuardVerdict[] {
+export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candidates: readonly GuardCandidate[], now: Date = new Date()): GuardVerdict[] {
   return candidates.map((c) => {
     const admittedOver: GuardAdmission[] = [];
+    const verify: EvidenceCheck[] = [];
     const drops: GuardDrop[] = [];
     for (const m of matchesOf(c, snapshot.stories)) {
       const { story, by, text } = m;
       const l = story.ledger;
       const base = { key: c.key, matchedStoryKey: story.storyKey, matchedBy: by, matched: text };
-      if (l?.retired) drops.push({ ...base, rule: 'RETIRED', priorDecisionId: l.id, resolvable: l.resolvable, retired: true, reason: `resurfaced: the story is retired (ledger ${l.id})` });
-      else if (l?.outcome === 'REJECTED' && !l.resolvable) drops.push({ ...base, rule: 'REJECTED', priorDecisionId: l.id, resolvable: false, retired: false, reason: `resurfaced: rejected for good (ledger ${l.id})` });
-      else if (l?.outcome === 'REJECTED' && !namesNewEvidence(c.newEvidence, l)) drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason: `resurfaced without new evidence (ledger ${l.id})` });
-      else {
-        if (l?.outcome === 'REJECTED') admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id });
-        if (story.catalogue !== null) {
-          if (c.newEvidence?.trim()) admittedOver.push({ storyKey: story.storyKey, over: 'NEW_ANGLE', priorDecisionId: l?.id ?? null });
-          else drops.push({ ...base, rule: 'CATALOGUE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: already made ("${story.catalogue}") and pitched without a new angle` });
-        }
-        if (story.openIn) drops.push({ ...base, rule: 'OPEN_EPISODE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: open in another episode (${story.openIn.candidateKey} of episode ${story.openIn.episodeId})` });
+      if (l?.retired) {
+        drops.push({ ...base, rule: 'RETIRED', priorDecisionId: l.id, resolvable: l.resolvable, retired: true, reason: `resurfaced: the story is retired (ledger ${l.id})` });
+        continue;
       }
+      if (l?.outcome === 'REJECTED' && !l.resolvable) {
+        drops.push({ ...base, rule: 'REJECTED', priorDecisionId: l.id, resolvable: false, retired: false, reason: `resurfaced: rejected for good (ledger ${l.id})` });
+        continue;
+      }
+      if (l?.outcome === 'REJECTED') {
+        const e = newEvidenceIn(c.newEvidence, l, now);
+        const struck = isStrike(l.decisionKey);
+        if (e.urls.length || e.titles.length) {
+          admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null });
+          verify.push({ storyKey: story.storyKey, priorDecisionId: l.id, matchedBy: by, matched: text, urls: e.urls, titles: e.titles });
+        } else if (e.dates.length && !struck) {
+          admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null });
+        } else {
+          const reason = struck && e.dates.length ? `resurfaced: struck at Gate 1, and a date alone does not bring it back: a source a search finds does (ledger ${l.id})` : `resurfaced without new evidence (ledger ${l.id})`;
+          drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason });
+          continue;
+        }
+      }
+      if (story.catalogue !== null) {
+        if (c.newEvidence?.trim()) admittedOver.push({ storyKey: story.storyKey, over: 'NEW_ANGLE', priorDecisionId: l?.id ?? null, source: null });
+        else drops.push({ ...base, rule: 'CATALOGUE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: already made ("${story.catalogue}") and pitched without a new angle` });
+      }
+      if (story.openIn) drops.push({ ...base, rule: 'OPEN_EPISODE', priorDecisionId: l?.id ?? null, resolvable: true, retired: false, reason: `resurfaced: open in another episode (${story.openIn.candidateKey} of episode ${story.openIn.episodeId})` });
     }
     const drop = GUARD_RULES.map((rule) => drops.find((d) => d.rule === rule)).find((d) => d !== undefined) ?? null;
-    return { key: c.key, drop, admittedOver: drop ? [] : admittedOver };
+    return drop ? { key: c.key, drop, admittedOver: [], verify: [] } : { key: c.key, drop: null, admittedOver, verify };
   });
+}
+
+/** Whether a page title carries the cited title: as whole words, or (a title of three words or more) inside it. */
+function titleFound(cited: string, page: string): boolean {
+  const c = normalizedTitle(cited);
+  const p = normalizedTitle(page);
+  if (!c || !p) return false;
+  return ` ${p} `.includes(` ${c} `) || (p.split(' ').length >= 3 && ` ${c} `.includes(` ${p} `));
+}
+
+/** The first cited source the search results show (a URL by its canonical form, a title by its words), or null. */
+export function foundCitation(check: Pick<EvidenceCheck, 'urls' | 'titles'>, results: readonly { url: string; title: string }[]): string | null {
+  const urls = new Set(results.map((r) => urlKey(r.url)));
+  for (const u of check.urls) if (urls.has(urlKey(u))) return u;
+  for (const t of check.titles) if (results.some((r) => titleFound(t, r.title))) return t;
+  return null;
+}
+
+/**
+ * The verdict once the searches are in (§3.4): an admission over a rejection on cited sources stands only when the
+ * results show one of them for each rejection it lifts; otherwise the candidate is dropped as NO_NEW_EVIDENCE.
+ */
+export function confirmNewEvidence(verdict: GuardVerdict, results: readonly { url: string; title: string }[]): GuardVerdict {
+  if (verdict.drop || !verdict.verify.length) return verdict;
+  const sources = new Map<string, string>();
+  for (const check of verdict.verify) {
+    const hit = foundCitation(check, results);
+    if (hit === null) {
+      const drop: GuardDrop = {
+        key: verdict.key,
+        rule: 'NO_NEW_EVIDENCE',
+        matchedStoryKey: check.storyKey,
+        matchedBy: check.matchedBy,
+        matched: check.matched,
+        priorDecisionId: check.priorDecisionId,
+        resolvable: true,
+        retired: false,
+        reason: `resurfaced: the new evidence it names could not be found (ledger ${check.priorDecisionId})`,
+      };
+      return { key: verdict.key, drop, admittedOver: [], verify: [] };
+    }
+    sources.set(check.storyKey, hit);
+  }
+  return { ...verdict, admittedOver: verdict.admittedOver.map((a) => (a.over === 'NEW_EVIDENCE' && sources.has(a.storyKey) ? { ...a, source: sources.get(a.storyKey)! } : a)), verify: [] };
 }
 
 /** Why a theme cannot be pitched: an open episode has it, or the owner denied it less than THEME_DENIAL_DAYS ago. */

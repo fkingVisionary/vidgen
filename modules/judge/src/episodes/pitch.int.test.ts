@@ -145,6 +145,87 @@ describe('EPISODE_PITCH', () => {
     expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).message).toBe('Pitched "Experiments that went horribly wrong": 7 candidate stories, 1 the web could not find');
   });
 
+  it('a rejected story comes back only on a source a search finds: a made-up source, a bare date after a strike, a count or a future year do not', async () => {
+    const s = setup();
+    const ch = await channel();
+    const decided = new Date(Date.now() - 30 * 86_400_000);
+    const since = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10);
+    const reject = (storyKey: string, decisionKey: string) =>
+      db.commissioningDecision.create({ data: { decisionKey, channelId: ch.channelId, storyKey, stage: 'RESEARCH', outcome: 'REJECTED', reason: `${storyKey}: the evidence is thin (test)`, resolvable: true, retired: false, guideVersion: 1, decidedBy: 'judge', evidence: { claimKeys: [], sourceIds: [] }, createdAt: decided } });
+    const nyos = await reject('lake-nyos-disaster-1986', 'commission:test-1');
+    const molasses = await reject('great-molasses-flood-1919', 'commission:test-2');
+    const mice = await reject('universe-25-experiment-1968', 'commission:test-3');
+    const core = await reject('demon-core-criticality-accidents-1945', 'strike:00000000-0000-7000-8000-000000000001:K4');
+    const crater = await reject('darvaza-gas-crater-1971', 'commission:test-5');
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    const pitch = experimentsPitch();
+    const cite = (i: number, newEvidence: string) => (pitch.candidates[i]!.newEvidence = newEvidence);
+    cite(0, 'Newly published: https://www.jstor.org/stable/1'); // the probe's own results show it
+    cite(1, 'A new history, "The Boston Molasses Disaster Revisited"'); // one more search finds it
+    cite(2, 'See https://mouse-utopia-archive.org/files/universe-25'); // made up: no search finds it
+    cite(3, `Records released on ${since}`); // struck at Gate 1: a date alone does not bring it back
+    cite(4, 'Over 2500 pages were released; a new expedition is planned in 2031.'); // a count and the future: nothing new
+    s.ai.queue(pitch);
+    const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' };
+    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses Disaster Revisited"') ? [revisited] : []);
+    const { job, result } = await runPitch(s, ep);
+    expect(job.status).toBe('SUCCEEDED');
+
+    expect(result!.admittedOver).toEqual([
+      { key: 'K1', storyKey: 'lake-nyos-disaster-1986', over: 'NEW_EVIDENCE', priorDecisionId: nyos.id, source: 'https://www.jstor.org/stable/1' },
+      { key: 'K2', storyKey: 'great-molasses-flood-1919', over: 'NEW_EVIDENCE', priorDecisionId: molasses.id, source: 'The Boston Molasses Disaster Revisited' },
+    ]);
+    expect(result!.guardDrops.map((d) => [d.key, d.rule, d.priorDecisionId, d.reason])).toEqual([
+      ['K3', 'NO_NEW_EVIDENCE', mice.id, `resurfaced: the new evidence it names could not be found (ledger ${mice.id})`],
+      ['K4', 'NO_NEW_EVIDENCE', core.id, `resurfaced: struck at Gate 1, and a date alone does not bring it back: a source a search finds does (ledger ${core.id})`],
+      ['K5', 'NO_NEW_EVIDENCE', crater.id, `resurfaced without new evidence (ledger ${crater.id})`],
+    ]);
+    // K1 two searches, K2 three (one for its source), K3 two (its source not found: no coverage search), K4 and K5 none.
+    const probes = Object.fromEntries(result!.candidates.map((c) => [c.key, [c.status, c.dropped, c.probe.searches]]));
+    expect(probes).toEqual({ K1: ['PITCHED', null, 2], K2: ['PITCHED', null, 3], K3: ['DROPPED', 'GUARD', 2], K4: ['DROPPED', 'GUARD', 0], K5: ['DROPPED', 'GUARD', 0], K6: ['PITCHED', null, 2], K7: ['PITCHED', null, 2], K8: ['PITCHED', null, 2] });
+    expect(result).toMatchObject({ searches: 13, hold: null, topUp: null });
+    expect(s.search.count).toBe(13);
+    const evidence = s.search.queries.filter((q) => q.query === '"The Boston Molasses Disaster Revisited" Great Molasses Flood, 1919' || q.query === 'https://mouse-utopia-archive.org/files/universe-25');
+    expect(evidence.map((q) => [q.depth, q.excludeDomains?.includes('youtube.com')])).toEqual([
+      ['basic', true],
+      ['basic', true],
+    ]);
+    const calls = await db.providerCall.findMany({ where: { jobId: job.id, kind: 'RESEARCH' }, select: { request: true } });
+    expect(calls.map((c) => c.request as { purpose: string; candidateKey: string }).filter((r) => r.purpose === 'episode-probe:evidence').map((r) => r.candidateKey).sort()).toEqual(['K2', 'K3']);
+    // The writer was told how a rejected story comes back.
+    expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found drops the story; one the owner struck needs a source):\n- ');
+    expect(s.ai.requests[0]!.system).toContain('Never invent a source, a title or a date');
+  });
+
+  it('a retry after the search for a cited source failed searches for nothing else twice', async () => {
+    const s = setup();
+    const ch = await channel();
+    await db.commissioningDecision.create({ data: { decisionKey: 'commission:test-r', channelId: ch.channelId, storyKey: 'great-molasses-flood-1919', stage: 'RESEARCH', outcome: 'REJECTED', reason: 'thin (test)', resolvable: true, guideVersion: 1, decidedBy: 'judge', createdAt: new Date(Date.now() - 86_400_000) } });
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    const pitch = experimentsPitch();
+    pitch.candidates[1]!.newEvidence = 'A new history, "The Boston Molasses Disaster Revisited"';
+    s.ai.queue(pitch);
+    let failed = false;
+    s.search.before = (q) => {
+      if (q.query.startsWith('"The Boston Molasses') && !failed) {
+        failed = true;
+        throw new ProviderError('fake-search', 'timeout (test)', true);
+      }
+    };
+    s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses') ? [{ title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' }] : []);
+    const { job, result } = await runPitch(s, ep);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    // Two searches a story, and one more for K2's source.
+    expect(result).toMatchObject({ resumed: true, calls: 1, searches: 17 });
+    expect(result!.admittedOver).toEqual([expect.objectContaining({ key: 'K2', source: 'The Boston Molasses Disaster Revisited' })]);
+    // Every search but the failed one was made once: the first attempt's finds came from the checkpoint.
+    const queries = s.search.queries.map((q) => q.query);
+    expect(queries.filter((q) => q.startsWith('"The Boston Molasses'))).toHaveLength(2);
+    expect(queries).toHaveLength(18);
+    expect(new Set(queries).size).toBe(17);
+    expect(s.ai.requests).toHaveLength(1);
+  });
+
   it('first stories without variety get exactly one top-up; still lacking, the pitch is held as weak for Gate 1', async () => {
     const s = setup();
     await channel();

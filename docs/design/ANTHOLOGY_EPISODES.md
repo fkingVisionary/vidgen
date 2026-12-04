@@ -976,7 +976,11 @@ The gap between the two (`commission_score − pitch_score` per criterion) is re
 3. Decide per match:
    - Retired → drop.
    - `REJECTED ∧ ¬resolvable` → drop.
-   - `REJECTED ∧ resolvable` → admit only when `newEvidence` is non-empty **and** names something absent from the rejection's `evidence`: a source URL or title not among its `sourceIds`, or a date after the decision. Otherwise drop.
+   - `REJECTED ∧ resolvable` → admit only when `newEvidence` names something absent from the rejection's `evidence`, and only once it is shown to exist (built in A4):
+     - A cited source (a public URL, or a quoted title of two words or more) that is not one of the rejection's sources, as titled or reworded, admits the story only once a search finds it: the probe's own find results, or one more basic search for it (checkpointed, through `ctx.callProvider`). Not found → drop as `NO_NEW_EVIDENCE`, "the new evidence it names could not be found".
+     - Without a cited source, a date admits it: a full date after the decision's day, or a year after the decision's year in a date's words ("in 2027", "March 2027", "(2027)"; not "2500 pages"), and never a date after now.
+     - A Gate 1 strike (`strike:` row) is lifted only by a cited source a search finds, never by a date alone.
+     - Otherwise drop.
    - In the catalogue (already made) → drop unless the pitch marks its `angle` as new **and** the Judge later scores originality ≥ 7. Below that, the profile's hard failure "duplicates existing work without a meaningful new angle" rejects it at COMMISSION.
    - Open in another episode → drop.
 4. Every drop is returned in the job result and becomes a ledger row (`guard:<episodeId>:<candidateKey>`: `PITCH / REJECTED`, `decidedBy 'code'`, reason "resurfaced without new evidence (ledger <id>)", `resolvable` and `retired` copied from the prior row).

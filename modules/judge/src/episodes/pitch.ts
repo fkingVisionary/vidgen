@@ -22,7 +22,7 @@ import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@do
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, repeats } from '../ideas.ts';
-import { GUARD_RULES, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type GuardSnapshot, type GuardVerdict, type ThemeProblem } from './guard.ts';
+import { GUARD_RULES, confirmNewEvidence, foundCitation, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type ThemeProblem } from './guard.ts';
 import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
 
 /**
@@ -31,9 +31,10 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
  * Code keys each story (storyKeyOf), drops the stories the channel must not see again (the resurfacing guard, §3.4)
  * and a theme it has open or denied lately (one more call asks for another), runs the discovery probe (two basic
  * searches per story: one finds it at all, one counts its existing video coverage) and drops a story the web cannot
- * find, weighs the scores with the channel's weights and ranks the stories, then checks the variety of the first
- * stories: when it falls short, one more call asks for what is missing, and after that the pitch is what it is (a weak
- * pitch is held for the owner to see at Gate 1). The pitch never loops.
+ * find. A story brought back over a rejection by a source it cites is admitted only once a search finds that source
+ * (the probe's own results, or one more search for it). Code then weighs the scores with the channel's weights, ranks
+ * the stories and checks the variety of the first ones: when it falls short, one more call asks for what is missing,
+ * and after that the pitch is what it is (a weak pitch is held for the owner to see at Gate 1). The pitch never loops.
  *
  * A TOP_UP (the Director's repitch, §3.7) asks for more stories for the theme as it stands and adds them after the
  * episode's own, without the variety check. Every paid step is saved on the job (jobs.checkpoint): a retry pays for
@@ -43,7 +44,7 @@ import { EPISODE_EVENTS, PITCH_HOLD_PREFIX } from './service.ts';
  */
 
 export const EPISODE_PITCH_TASK = 'episode.pitch';
-export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.0-2026-12-04';
+export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.1-2026-12-04';
 const PITCH_MAX_TOKENS = 16_000;
 /** Results asked of each probe search (a basic search costs one credit whatever it returns, up to 20). */
 export const PROBE_RESULTS = 10;
@@ -125,8 +126,11 @@ export const EpisodePitchResult = z.object({
   /** The stories this job added, in key order. */
   candidates: z.array(PitchResultCandidate),
   guardDrops: z.array(PitchGuardDrop),
-  /** Stories admitted over a prior decision: rejected as resolvable and now with new evidence, or made and now with a new angle. */
-  admittedOver: z.array(z.object({ key: z.string(), storyKey: z.string(), over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']), priorDecisionId: z.string().nullable() })),
+  /**
+   * Stories admitted over a prior decision: rejected as resolvable and now with new evidence (`source`: the cited source
+   * a search found; null: a date since the decision), or made and now with a new angle.
+   */
+  admittedOver: z.array(z.object({ key: z.string(), storyKey: z.string(), over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']), priorDecisionId: z.string().nullable(), source: z.string().nullable() })),
   /** Stories the writer pitched twice (or that repeat one of the episode's own): not kept. */
   duplicates: z.array(z.string()),
   /** Model calls the pitch used (1, or 2 with its top-up), and probe searches. */
@@ -162,7 +166,7 @@ WHAT MAKES A GOOD STORY
 - A turn a viewer feels in the first seconds, a development, and a payoff the record supports.
 - It fits the theme and one of the channel's subjects (subject).
 - Variety: the stories together cover at least three eras (a decade or a century: "1950s", "17th century", "present"), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
-- Never a story the channel retired or rejected for good, or one in another of its open episodes. A story rejected before as one more research could resolve: only with new evidence, said in newEvidence (a source by its URL or its title in quotes, or a dated event since the decision). A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
+- Never a story the channel retired or rejected for good, or one in another of its open episodes. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story), or an event that has happened since the decision, with its date. Never invent a source, a title or a date; a planned or future event is not evidence. A story the owner struck comes back only with such a source. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare): your estimate of how the story will fare once researched
 ${commissioning.criteria.map(criterionLine).join('\n')}
@@ -210,7 +214,7 @@ export function pitchPrompt(a: PitchPromptInput): string {
     '',
     list("THE CHANNEL'S THEMES (newest first; never repeat one; learn from the owner's reasons):", a.themes.map((t) => `"${t.theme}" — ${t.outcome}`)),
     list('STORIES NEVER TO PITCH (retired, or rejected for good):', a.doNotPitch.map((s) => `${s.story} — ${s.why}`), '- none'),
-    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with new evidence, said in newEvidence):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
+    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, or an event dated since the decision, said in newEvidence; a source that cannot be found drops the story; one the owner struck needs a source):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
     list('STORIES THE CHANNEL HAS MADE (never again, unless with a genuinely new angle said in newEvidence):', a.made),
     a.openElsewhere.length ? list("STORIES IN THE CHANNEL'S OTHER OPEN EPISODES (do not pitch):", a.openElsewhere) : null,
     '',
@@ -328,14 +332,17 @@ export function topUpCount(variety: Pick<PitchVariety, 'survivors'>, stories: nu
   return Math.min(8, Math.max(3, short + 2));
 }
 
-/** The probe's counts from its two searches: results and preferred-domain hits, then coverage on the video platform. */
-export function probeCounts(found: readonly { url: string }[], coverage: readonly { url: string }[] | null, preferred: readonly string[]): PitchProbe {
+/**
+ * The probe's counts from its searches: results and preferred-domain hits, then coverage on the video platform
+ * (`evidenceSearches`: the search for a cited source, when one was made).
+ */
+export function probeCounts(found: readonly { url: string }[], coverage: readonly { url: string }[] | null, preferred: readonly string[], evidenceSearches = 0): PitchProbe {
   const on = (url: string, domains: readonly string[]) => {
     const d = domainOf(url);
     return d !== null && matchesDomain(d, domains);
   };
   return {
-    searches: coverage === null ? 1 : 2,
+    searches: 1 + (coverage === null ? 0 : 1) + evidenceSearches,
     results: found.length,
     preferredHits: found.filter((r) => on(r.url, preferred)).length,
     coverageHits: coverage === null ? 0 : coverage.filter((r) => on(r.url, COVERAGE_DOMAINS)).length,
@@ -344,9 +351,15 @@ export function probeCounts(found: readonly { url: string }[], coverage: readonl
 
 const NOT_PROBED: PitchProbe = { searches: 0, results: 0, preferredHits: 0, coverageHits: 0 };
 
+/** The one search for a cited source the probe's results did not show: its title in quotes with the story's name, else its URL. */
+export function evidenceQuery(check: Pick<EvidenceCheck, 'urls' | 'titles'>, subjectKey: string): string {
+  const title = check.titles[0];
+  return title ? `"${title.replace(/"/g, '')}" ${subjectKey.replace(/"/g, '')}` : check.urls[0]!;
+}
+
 // ── The checkpoint ───────────────────────────────────────────────────────────
 
-const CHECKPOINT_VERSION = 1;
+const CHECKPOINT_VERSION = 2;
 
 /** A model call's output as saved: which schema it answered (the first pitch, a new theme, or more stories). */
 interface SavedOutput {
@@ -354,14 +367,21 @@ interface SavedOutput {
   object: unknown;
 }
 
+/** A search result as saved: what the counts and the evidence check read. */
+const Hit = z.object({ url: z.string(), title: z.string() });
+type Hit = z.infer<typeof Hit>;
+/** One story's searches as saved, each once made: it finds the story, then a cited source (if needed), then its coverage. */
+const SavedSearches = z.object({ find: z.array(Hit).optional(), evidence: z.array(Hit).optional(), coverage: z.array(Hit).optional() });
+type SavedSearches = z.infer<typeof SavedSearches>;
+
 interface PitchCheckpoint {
   version: number;
   promptVersion: string;
   episodeId: string;
   mode: 'INITIAL' | 'TOP_UP';
   outputs: SavedOutput[];
-  /** The probe of each story searched, by its story key. */
-  probes: Record<string, PitchProbe>;
+  /** The searches of each story, by its story key. */
+  probes: Record<string, SavedSearches>;
   /** The job's result, saved with the pitch: a re-run of a job that wrote its pitch returns it. */
   done: unknown;
 }
@@ -394,6 +414,8 @@ class PitchRun {
   private usedOutputs = 0;
   private searches = 0;
   private saving: Promise<void> = Promise.resolve();
+  /** The job's clock: the guard reads new evidence's dates against it. */
+  private readonly now = new Date();
 
   constructor(
     private readonly ctx: StageContext,
@@ -445,7 +467,7 @@ class PitchRun {
 
     // INITIAL: the theme and its stories, a new theme once if it repeats an open or recently denied one.
     const count = Math.min(8, Math.max(6, input.want));
-    const now = new Date();
+    const now = this.now;
     let pitch = await this.call<PitchOutput>(0, 'INITIAL', criteria, system, pitchPrompt({ ...base, ask: { kind: 'INITIAL', count } }));
     let topUp: EpisodePitchResult['topUp'] = null;
     let themeProblem = themeGuard(snapshot, themeKeyOf(pitch.theme), now);
@@ -527,11 +549,12 @@ class PitchRun {
     return r.object;
   }
 
-  /** The guard, then the probe for the stories it kept, then the weighted score. */
+  /** The guard, then the probe for the stories it kept (and the search for a source one cites), then the weighted score. */
   private async assess(keyed: readonly Keyed[], snapshot: GuardSnapshot, criteria: CommissioningProfile['criteria'], preferred: readonly string[], episodeId: string): Promise<Assessed[]> {
     const verdicts = resurfacingGuard(
       snapshot,
       keyed.map((k) => ({ key: k.key, storyKey: k.storyKey, title: k.c.title, subjectKey: k.c.subjectKey, newEvidence: k.c.newEvidence })),
+      this.now,
     );
     const out: Assessed[] = keyed.map((k, i) => {
       const verdict = verdicts[i] ?? null;
@@ -539,41 +562,70 @@ class PitchRun {
     });
     const queue = out.filter((a) => !a.dropped);
     let next = 0;
+    // A failed search fails the attempt: the other workers take no more stories, and the attempt ends only once none
+    // is searching or saving, so nothing it started runs on (or writes the checkpoint) while the job is retried.
+    const state: { failure: { err: unknown } | null } = { failure: null };
     const worker = async () => {
-      while (next < queue.length) {
+      while (!state.failure && next < queue.length) {
         const a = queue[next++]!;
-        a.probe = await this.probe(a, preferred, episodeId);
-        if (a.probe.results === 0) a.dropped = 'PROBE';
+        try {
+          const { probe, verdict } = await this.probe(a, preferred, episodeId);
+          a.probe = probe;
+          a.verdict = verdict;
+          if (probe.results === 0) a.dropped = 'PROBE';
+          else if (verdict?.drop) a.dropped = 'GUARD';
+        } catch (err) {
+          state.failure ??= { err };
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, queue.length) }, worker));
+    if (state.failure) {
+      await this.saving.catch(() => undefined);
+      throw state.failure.err;
+    }
     return out;
   }
 
-  /** The discovery probe of one story (§3.1 step 4): saved, so a retry never searches for it again. */
-  private async probe(a: Keyed, preferred: readonly string[], episodeId: string): Promise<PitchProbe> {
-    const saved = this.cp.probes[a.storyKey];
-    if (saved) {
-      this.resumed = true;
-      this.searches += saved.searches;
-      return saved;
-    }
+  /**
+   * The discovery probe of one story (§3.1 step 4), with the search for the new evidence it cites (§3.4): it finds the
+   * story at all (a story the web cannot find is not searched further); a source it cites that those results do not
+   * show is searched for once (not found: the guard drops it); then its existing coverage is counted. Each search is
+   * saved once made, so a retry never pays for one again.
+   */
+  private async probe(a: Assessed, preferred: readonly string[], episodeId: string): Promise<{ probe: PitchProbe; verdict: GuardVerdict | null }> {
     const { ctx } = this;
     const research = ctx.providers.research;
-    const search = (query: string, purpose: 'find' | 'coverage', exclude: readonly string[]) =>
-      ctx.callProvider('research', 'search', () => research.search({ query, maxResults: PROBE_RESULTS, depth: 'basic', ...(exclude.length ? { excludeDomains: [...exclude] } : {}) }), {
-        request: { query, purpose: `episode-probe:${purpose}`, episodeId, candidateKey: a.key },
-        summarize: (r) => ({ results: r.results.length }),
+    const saved: SavedSearches = { ...(this.cp.probes[a.storyKey] ?? {}) };
+    const search = async (step: 'find' | 'evidence' | 'coverage', query: string, exclude: readonly string[]): Promise<Hit[]> => {
+      this.searches += 1;
+      const had = saved[step];
+      if (had) {
+        this.resumed = true;
+        return had;
+      }
+      const r = await ctx.callProvider('research', 'search', () => research.search({ query, maxResults: PROBE_RESULTS, depth: 'basic', ...(exclude.length ? { excludeDomains: [...exclude] } : {}) }), {
+        request: { query, purpose: `episode-probe:${step}`, episodeId, candidateKey: a.key },
+        summarize: (x) => ({ results: x.results.length }),
       });
+      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '' }));
+      saved[step] = hits;
+      this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: { ...saved } } };
+      await this.save();
+      return hits;
+    };
     const quoted = `"${a.c.subjectKey.replace(/"/g, '')}"`;
-    const found = await search(quoted, 'find', EXCLUDED_DOMAINS);
-    // A story the web cannot find is dropped: its coverage is not searched for.
-    const coverage = found.results.length ? await search(`${quoted} site:youtube.com`, 'coverage', []) : null;
-    const probe = probeCounts(found.results, coverage?.results ?? null, preferred);
-    this.searches += probe.searches;
-    this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: probe } };
-    await this.save();
-    return probe;
+    const find = await search('find', quoted, EXCLUDED_DOMAINS);
+    let verdict = a.verdict;
+    let evidence: Hit[] | null = null;
+    if (find.length && verdict && verdict.verify.length) {
+      const missing = verdict.verify.find((check) => foundCitation(check, find) === null);
+      if (missing) evidence = await search('evidence', evidenceQuery(missing, a.c.subjectKey), EXCLUDED_DOMAINS);
+      verdict = confirmNewEvidence(verdict, [...find, ...(evidence ?? [])]);
+    }
+    // A story the web cannot find, or one the guard dropped after all, is not searched for its coverage.
+    const coverage = find.length && !verdict?.drop ? await search('coverage', `${quoted} site:youtube.com`, []) : null;
+    return { probe: probeCounts(find, coverage, preferred, evidence ? 1 : 0), verdict };
   }
 
   private result(
@@ -674,9 +726,9 @@ class PitchRun {
       this.cp = fresh;
       return;
     }
-    const probes: Record<string, PitchProbe> = {};
+    const probes: Record<string, SavedSearches> = {};
     for (const [k, v] of Object.entries(raw.probes!)) {
-      const p = PitchProbe.safeParse(v);
+      const p = SavedSearches.safeParse(v);
       if (p.success) probes[k] = p.data;
     }
     const outputs = raw.outputs!.filter((o): o is SavedOutput => !!o && typeof o === 'object' && ((o as SavedOutput).kind === 'INITIAL' || (o as SavedOutput).kind === 'TOP_UP'));

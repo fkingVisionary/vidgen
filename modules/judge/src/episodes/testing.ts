@@ -153,6 +153,10 @@ export class CountingSearch implements ResearchProvider {
   readonly unknown = new Set<string>();
   /** What a query finds (default: two preferred-domain results, four others, and one video for a coverage search). */
   finds: (q: ResearchQuery) => SearchFinds = () => ({ preferred: 2, general: 4, coverage: 1 });
+  /** Pages a query shows first (a cited source the web has), besides the counted ones. */
+  pages: (q: ResearchQuery) => SearchResult[] = () => [];
+  /** Runs before a search answers: a test can change the world while the pitch is under way. */
+  before: ((q: ResearchQuery) => Promise<void> | void) | null = null;
   /** Fail the next search with a transient error (the job is retried). */
   failNext = false;
 
@@ -166,13 +170,14 @@ export class CountingSearch implements ResearchProvider {
       this.failNext = false;
       throw new ProviderError('fake-search', 'timeout (test)', true);
     }
+    await this.before?.(q);
     const meta = { provider: 'fake-search', model: `search:${q.depth ?? 'basic'}`, mock: false, usage: [{ unit: 'CREDITS' as const, quantity: q.depth === 'advanced' ? 2 : 1 }] };
     if ([...this.unknown].some((u) => q.query.includes(u))) return { results: [], meta };
     const f = this.finds(q);
     const coverage = q.query.includes('site:youtube.com');
     const at = (host: string, n: number, kind: string): SearchResult[] => Array.from({ length: n }, (_, i) => ({ title: `${kind} ${i + 1} for ${q.query} (test)`, url: `https://${host}/${kind}/${i + 1}`, snippet: 'test result' }));
     const results = coverage ? at('www.youtube.com', f.coverage ?? 0, 'watch') : [...at('www.jstor.org', f.preferred ?? 0, 'stable'), ...at('example.org', f.general ?? 0, 'page')];
-    return { results: results.slice(0, q.maxResults ?? 10), meta };
+    return { results: [...this.pages(q), ...results].slice(0, q.maxResults ?? 10), meta };
   }
 
   async fetchDocuments(): Promise<FetchResponse> {
