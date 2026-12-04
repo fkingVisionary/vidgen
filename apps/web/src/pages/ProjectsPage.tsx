@@ -2,14 +2,20 @@ import { DEFAULT_TARGET_MINUTES, LANGUAGE_CODES, SUPPORTED_LANGUAGES, type Langu
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { api } from '../api.ts';
+import { api, lifecycleApi } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
+import { ArchivedToggle } from '../components/lifecycle.tsx';
 import { ProgressBar } from '../components/StagePipeline.tsx';
 import { formatDate, formatRuntime } from '../format.ts';
+import { pickable } from '../lifecycle-plan.ts';
 import { ownMinutes } from '../project-minutes.ts';
 
 export function ProjectsPage() {
-  const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, refetchInterval: 10_000 });
+  // Archived films are left out until they are asked for; the server says how many it left out.
+  const [showArchived, setShowArchived] = useState(false);
+  const listed = useQuery({ queryKey: ['projects', 'lifecycle', showArchived], queryFn: () => lifecycleApi.projects(showArchived), refetchInterval: 10_000, placeholderData: (previous) => previous });
+  const projects = { ...listed, data: listed.data?.items };
+  const archived = showArchived ? (listed.data?.items.filter((p) => p.archivedAt).length ?? 0) : (listed.data?.hiddenArchived ?? 0);
   const [showForm, setShowForm] = useState(false);
 
   return (
@@ -26,8 +32,8 @@ export function ProjectsPage() {
 
       {showForm && <NewProjectForm />}
 
-      {projects.isError && <p className="text-sm text-red-700">Could not load projects: {projects.error.message}</p>}
-      {projects.data?.length === 0 && <p className="text-sm text-stone-500">No projects yet.</p>}
+      {listed.isError && <p className="text-sm text-red-700">Could not load projects: {listed.error.message}</p>}
+      {projects.data?.length === 0 && <p className="text-sm text-stone-500">{archived > 0 ? 'No project in use: every one is archived.' : 'No projects yet.'}</p>}
       {projects.data && projects.data.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-stone-200 bg-white">
           <table className="w-full text-left text-sm">
@@ -44,11 +50,13 @@ export function ProjectsPage() {
             <tbody className="divide-y divide-stone-100">
               {projects.data.map((p) => (
                 <tr key={p.id} className="hover:bg-stone-50">
-                  <td className="px-4 py-3">
+                  <td className="min-w-44 px-4 py-3">
                     <Link to={`/projects/${p.slug}`} className="font-medium text-stone-900 hover:underline">
                       {p.title}
                     </Link>
+                    {p.archivedAt && <span className="ml-2 inline-flex items-center rounded-full bg-stone-200 px-2 py-0.5 align-middle text-xs font-medium whitespace-nowrap text-stone-700">Archived</span>}
                     {p.workingTitle && <div className="text-xs text-stone-500">{p.workingTitle}</div>}
+                    {p.channel && <div className="text-xs text-stone-500">{p.channel.name}{p.channel.status !== 'ACTIVE' ? ` (${p.channel.status.toLowerCase()})` : ''}</div>}
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={p.status} />
@@ -65,6 +73,7 @@ export function ProjectsPage() {
           </table>
         </div>
       )}
+      <ArchivedToggle shown={showArchived} count={archived} onToggle={() => setShowArchived((v) => !v)} />
     </div>
   );
 }
@@ -128,7 +137,7 @@ function NewProjectForm() {
         Channel
         <select className={input} value={form.channel} onChange={(e) => setForm({ ...form, channel: e.target.value })} data-new-project-channel>
           <option value="">No channel</option>
-          {(channels.data ?? []).map((ch) => (
+          {pickable(channels.data ?? []).map((ch) => (
             <option key={ch.id} value={ch.slug}>
               {ch.name} (guide v{ch.guideVersion ?? '?'}: pinned at creation)
             </option>

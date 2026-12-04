@@ -5,6 +5,8 @@ import {
   CreateChannelInput,
   GUIDE_RULE_AREAS,
   GuideRuleId,
+  HIDDEN_ARCHIVED_HEADER,
+  HIDDEN_INTERNAL_HEADER,
   ImportTrackInput,
   SetChannelProfileInput,
   type AnimationEstimateView,
@@ -15,6 +17,7 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  channelListFilter,
   createChannel,
   setChannelProfile,
   setScriptStyle,
@@ -244,9 +247,15 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     return projectGuideStatus(c.db, project.id);
   });
 
-  app.get('/api/channels', async () => {
-    const channels = await c.db.channel.findMany({ orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
-    return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, targetMinutesMin: ch.targetMinutesMin, targetMinutesMax: ch.targetMinutesMax, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
+  /**
+   * The owner's channels: not archived, not internal. `?include=archived,internal` adds each kind; the two headers
+   * count what the list left out (the body stays the array it was).
+   */
+  app.get('/api/channels', async (req, reply) => {
+    const { where, hidden } = await channelListFilter(c.db, req.query);
+    void reply.header(HIDDEN_ARCHIVED_HEADER, String(hidden.archived)).header(HIDDEN_INTERNAL_HEADER, String(hidden.internal));
+    const channels = await c.db.channel.findMany({ where, orderBy: { name: 'asc' }, include: { guides: { orderBy: { version: 'desc' }, take: 1, select: { version: true } }, _count: { select: { projects: true, characters: true } } } });
+    return channels.map((ch) => ({ id: ch.id, slug: ch.slug, name: ch.name, niche: ch.niche, status: ch.status, internal: ch.internal, autonomyLevel: ch.autonomyLevel, voiceProfileFamilyId: ch.voiceProfileFamilyId, targetMinutesMin: ch.targetMinutesMin, targetMinutesMax: ch.targetMinutesMax, guideVersion: ch.guides[0]?.version ?? null, projects: ch._count.projects, characters: ch._count.characters }));
   });
 
   /**

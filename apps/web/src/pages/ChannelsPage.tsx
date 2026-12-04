@@ -1,13 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { api } from '../api.ts';
+import { api, lifecycleApi } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
 import { newChannelGuideTemplate } from '../channel-template.ts';
+import { ArchivedToggle, ChannelActions, ChannelStatePill } from '../components/lifecycle.tsx';
+import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
 
-/** Every channel: its style guide, cast and music are used by the projects in it. /channels */
+/**
+ * Every channel of the owner: its state, and Pause, Resume, Archive or
+ * Bring back, each behind a sheet that says what will happen. Archived
+ * channels are shown only when asked for; a tool's own (internal) channels
+ * never are. /channels
+ */
 export function ChannelsPage() {
-  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels });
+  const [showArchived, setShowArchived] = useState(false);
+  const channels = useQuery({ queryKey: ['channels', 'lifecycle', showArchived], queryFn: () => lifecycleApi.channels(showArchived), placeholderData: (previous) => previous });
+  // The channels in use first, by name as the server lists them; the archived ones, when shown, after them.
+  const list = [...(channels.data?.items ?? [])].sort((a, b) => Number(a.status === 'ARCHIVED') - Number(b.status === 'ARCHIVED'));
+  const archived = showArchived ? list.filter((c) => c.status === 'ARCHIVED').length : (channels.data?.hiddenArchived ?? 0);
   return (
     <div className="space-y-4">
       <div>
@@ -17,23 +28,28 @@ export function ChannelsPage() {
       <NewChannelForm />
       {channels.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {channels.isError && <p className="text-sm text-red-700">Could not load the channels: {channels.error.message}</p>}
-      {channels.data?.length === 0 && <p className="text-sm text-stone-500">No channel yet.</p>}
-      {channels.data && channels.data.length > 0 && (
+      {channels.data && list.length === 0 && <p className="text-sm text-stone-500">{archived > 0 ? 'No channel in use: every one is archived.' : 'No channel yet.'}</p>}
+      {list.length > 0 && (
         <ul className="grid gap-3 sm:grid-cols-2">
-          {channels.data.map((c) => (
-            <li key={c.id}>
-              <Link to={`/channels/${c.slug}`} className="block min-h-10 rounded-lg border border-stone-200 bg-white p-4 hover:bg-stone-50" data-channel-card={c.slug}>
-                <p className="font-medium break-words text-stone-900">{c.name}</p>
-                {c.niche && <p className="mt-0.5 text-sm break-words text-stone-600">{c.niche}</p>}
-                <p className="mt-1 text-xs text-stone-500">
+          {list.map((c) => (
+            <li key={c.id} className={`flex flex-col gap-3 rounded-lg border border-stone-200 p-4 ${c.status === 'ARCHIVED' ? 'bg-stone-50' : 'bg-white'}`} data-channel-card={c.slug} data-status={c.status}>
+              <Link to={`/channels/${c.slug}`} className="block min-h-11 rounded-md hover:bg-stone-50">
+                <span className="flex items-start justify-between gap-2">
+                  <span className="min-w-0 font-medium break-words text-stone-900">{c.name}</span>
+                  <ChannelStatePill status={c.status} />
+                </span>
+                {c.niche && <span className="mt-0.5 block text-sm break-words text-stone-600">{c.niche}</span>}
+                <span className="mt-1 block text-xs text-stone-500">
                   {c.guideVersion ? `Style guide v${c.guideVersion}` : 'No style guide'} · {c.projects} project{c.projects === 1 ? '' : 's'} · {c.characters} character{c.characters === 1 ? '' : 's'} · autonomy {c.autonomyLevel}
-                  {c.status !== 'ACTIVE' ? ` · ${c.status.toLowerCase()}` : ''}
-                </p>
+                </span>
+                {CHANNEL_STATE_LINE[c.status] && <span className="mt-1 block text-xs text-stone-700">{CHANNEL_STATE_LINE[c.status]}</span>}
               </Link>
+              <ChannelActions channel={c} />
             </li>
           ))}
         </ul>
       )}
+      <ArchivedToggle shown={showArchived} count={archived} onToggle={() => setShowArchived((v) => !v)} />
     </div>
   );
 }

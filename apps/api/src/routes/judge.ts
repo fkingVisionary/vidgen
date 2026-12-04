@@ -1,7 +1,7 @@
 import { AskJudgeInput, SetChannelAutonomyInput, type JudgePanelView } from '@docengine/core';
-import { findChannel } from '@docengine/animation';
+import { assertAutonomyAllowed, findChannel } from '@docengine/animation';
 import { GATE_OF_STATUS, JudgeUnavailableError, loadJudgePanel, renderArtifact, toJudgementView } from '@docengine/judge';
-import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
+import { ConflictError, DomainError, NotFoundError, assertProjectOpen } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
@@ -78,6 +78,8 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
   /** Let the autopilot look at the project now (it also does after every job and gate decision). */
   app.post('/api/projects/:id/autopilot/run', async (req) => {
     const project = await requireProject(req.params);
+    // Not for an archived film, nor a film of a channel that is paused or archived: the person is told why (409).
+    await assertProjectOpen(c.db, project.id, 'STAGE_WORK');
     req.log.info({ actor: actorOf(req), projectId: project.id }, 'autopilot nudged');
     await c.autopilot.advance(project.id, 'nudge');
     return loadJudgePanel(c.db, c.autopilot, project.id);
@@ -91,14 +93,19 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
     if (input.voiceProfileFamilyId && !(await c.db.voiceProfileFamily.findUnique({ where: { id: input.voiceProfileFamilyId }, select: { id: true } }))) {
       throw new NotFoundError('Voice profile', input.voiceProfileFamilyId);
     }
-    const updated = await c.db.channel.update({
-      where: { id: channel.id },
-      data: { autonomyLevel: input.level, ...(input.voiceProfileFamilyId !== undefined ? { voiceProfileFamilyId: input.voiceProfileFamilyId } : {}) },
-      select: { id: true, slug: true, name: true, autonomyLevel: true, voiceProfileFamilyId: true, projects: { where: { status: { notIn: ['PUBLISHED'] } }, select: { id: true } } },
+    // A channel that is paused or archived stays at L0: a level above it is refused (409) until it is active again.
+    const updated = await c.db.$transaction(async (tx) => {
+      await assertAutonomyAllowed(tx, channel.id, input.level);
+      return tx.channel.update({
+        where: { id: channel.id },
+        data: { autonomyLevel: input.level, ...(input.voiceProfileFamilyId !== undefined ? { voiceProfileFamilyId: input.voiceProfileFamilyId } : {}) },
+        select: { id: true, slug: true, name: true, autonomyLevel: true, voiceProfileFamilyId: true, projects: { where: { status: { notIn: ['PUBLISHED'] }, archivedAt: null }, select: { id: true } } },
+      });
     });
     const actor = actorOf(req);
     req.log.info({ actor, channelId: updated.id, from: channel.autonomyLevel, to: updated.autonomyLevel, voiceProfileFamilyId: updated.voiceProfileFamilyId }, 'channel autonomy level set');
-    // Raised to L1: the autopilot looks at the channel's productions now.
+    // Raised to L1: the autopilot looks at the channel's productions now. Not at a project with an archive date, of
+    // any kind: an archived film, and an episode's project that its episode archived (the `archivedAt: null` above).
     if (updated.autonomyLevel !== 'L0') for (const p of updated.projects) void c.autopilot.advance(p.id, 'autonomy level');
     const { projects, ...view } = updated;
     return { ...view, projects: projects.length };

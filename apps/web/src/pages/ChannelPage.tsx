@@ -2,7 +2,7 @@ import { AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES,
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
-import { api, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
+import { api, lifecycleApi, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
 import {
   AREA_WORDS,
   BASIS_WORDS,
@@ -25,6 +25,8 @@ import {
 import { BrandSection } from '../components/brand.tsx';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
+import { ChannelStateBanner } from '../components/lifecycle.tsx';
+import { KEPT_IDEAS } from '../lifecycle-plan.ts';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
 import { formatDate } from '../format.ts';
 
@@ -38,11 +40,14 @@ import { formatDate } from '../format.ts';
 export function ChannelPage() {
   const { ref = '' } = useParams();
   const guide = useQuery({ queryKey: ['channel-guide', ref], queryFn: () => api.channelGuide(ref) });
-  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels });
-  if (guide.isPending || channels.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
+  // Read by its ref whatever its state: the list leaves an archived channel out, and this page is how it is brought back.
+  const one = useQuery({ queryKey: ['channels', 'one', ref], queryFn: () => lifecycleApi.channel(ref) });
+  if (guide.isPending || one.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (guide.isError) return <p className="text-sm text-red-700">Could not load the channel: {plainReason(guide.error.message)}</p>;
-  const channel = channels.data?.find((c) => c.slug === ref || c.id === ref) ?? null;
+  const channel = one.data ?? null;
   const name = channel?.name ?? guide.data.channelSlug;
+  // An archived channel is read, not worked in: its guide, rules and cast stay on the page, every action section leaves it.
+  const archived = channel?.status === 'ARCHIVED';
   return (
     <div className="space-y-6">
       <div>
@@ -54,18 +59,23 @@ export function ChannelPage() {
           <span className={`${pill} bg-stone-100 text-stone-700`}>style guide v{guide.data.version}</span>
         </div>
         {channel?.niche && <p className="mt-1 text-sm break-words text-stone-600">{channel.niche}</p>}
+        {channel && channel.status !== 'ACTIVE' && (
+          <div className="mt-3">
+            <ChannelStateBanner channel={channel} />
+          </div>
+        )}
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
       <BrandSection channelRef={ref} />
-      {channel && <AutonomySection channelRef={ref} level={channel.autonomyLevel} />}
-      <ConnectionSection channelRef={ref} />
-      <IdeasSection channelRef={ref} />
-      <ScriptStyleSection guide={guide.data} />
+      {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
+      {!archived && <ConnectionSection channelRef={ref} />}
+      {archived ? <KeptIdeasSection channelRef={ref} /> : <IdeasSection channelRef={ref} />}
+      {!archived && <ScriptStyleSection guide={guide.data} />}
       <GuideSection guide={guide.data} />
-      <RulesSection guide={guide.data} />
-      <NotesSection channelRef={ref} name={name} />
+      <RulesSection guide={guide.data} frozen={archived} />
+      {!archived && <NotesSection channelRef={ref} name={name} />}
       <CastSection channelRef={ref} />
-      <MusicSection channelRef={ref} />
+      {!archived && <MusicSection channelRef={ref} />}
     </div>
   );
 }
@@ -251,6 +261,42 @@ function IdeasSection({ channelRef }: { channelRef: string }) {
   );
 }
 
+/** An archived channel's ideas, kept with it and only read: no new batch, no Approve, no Deny (each card leaves them out for an archived channel). */
+function KeptIdeasSection({ channelRef }: { channelRef: string }) {
+  const ideas = useQuery({ queryKey: ['ideas', channelRef], queryFn: () => api.ideas({ channel: channelRef }) });
+  const list = ideas.data ?? [];
+  const waiting = list.filter((i) => i.status === 'PITCHED');
+  const decided = list.filter((i) => i.status !== 'PITCHED');
+  return (
+    <Section title={KEPT_IDEAS.title}>
+      <div className="space-y-3 text-sm" data-kept-ideas>
+        <p className="text-xs text-stone-500">{KEPT_IDEAS.line}</p>
+        {waiting.length > 0 && (
+          <>
+            <h3 className="text-xs font-semibold tracking-wide text-stone-500 uppercase">Waiting ({waiting.length})</h3>
+            <div className="grid gap-3 lg:grid-cols-2">
+              {waiting.map((i) => (
+                <IdeaCard key={i.id} idea={i} />
+              ))}
+            </div>
+          </>
+        )}
+        {decided.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-xs font-medium text-stone-600">Decided ideas ({decided.length})</summary>
+            <div className="mt-2 grid gap-3 lg:grid-cols-2">
+              {decided.map((i) => (
+                <IdeaCard key={i.id} idea={i} />
+              ))}
+            </div>
+          </details>
+        )}
+        {ideas.isSuccess && list.length === 0 && <p className="text-xs text-stone-500">No idea was pitched for this channel.</p>}
+      </div>
+    </Section>
+  );
+}
+
 /** How the channel's videos are written: every writing stage (story, script, narration, storyboard, Judge) follows it. */
 function ScriptStyleSection({ guide: g }: { guide: EffectiveGuideView }) {
   const current = g.content.scriptStyle ?? 'DOCUMENTARY';
@@ -336,7 +382,7 @@ function GuideSection({ guide: g }: { guide: EffectiveGuideView }) {
   );
 }
 
-function RulesSection({ guide: g }: { guide: EffectiveGuideView }) {
+function RulesSection({ guide: g, frozen = false }: { guide: EffectiveGuideView; frozen?: boolean }) {
   const [area, setArea] = useState<GuideRuleArea>('visual');
   const [text, setText] = useState('');
   const add = useChannelChange(() => api.addGuideRule(g.channelSlug, { area, text: text.trim() }), () => setText(''));
@@ -360,7 +406,7 @@ function RulesSection({ guide: g }: { guide: EffectiveGuideView }) {
           ))}
         </ul>
       )}
-      <details className="text-sm" data-add-rule>
+      <details className="text-sm" data-add-rule hidden={frozen}>
         <summary className={summary}>Add a rule by hand</summary>
         <form
           className="mt-2 space-y-2"

@@ -102,6 +102,8 @@ export interface SayWhatSeeded {
 export interface SayWhatSkipped {
   skipped: true;
   reason: string;
+  /** Set when the channel exists and a person archived it: it is left as it is on every deploy, until it is brought back. */
+  archived?: true;
 }
 
 /** A brand file read from disk, ready to store and register. */
@@ -331,6 +333,10 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
   const root = opts.root ?? brandRoot();
   for (let attempt = 0; ; attempt++) {
     const found = await findSayWhat(db);
+    // An archived channel is left completely alone: nothing registered, no voice family, no presenter, no guide version.
+    if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
+      return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
+    }
     if (found.kind === 'channel') return complete(db, storage, opts, root, found);
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).

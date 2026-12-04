@@ -1,14 +1,15 @@
-import { ApprovalInput, CreateProjectInput, EPISODE_JOB_TYPES, EnqueueJobInput, RewindInput } from '@docengine/core';
+import { ApprovalInput, ArchiveProjectInput, CreateProjectInput, EPISODE_JOB_TYPES, EnqueueJobInput, HIDDEN_ARCHIVED_HEADER, PROJECT_LIST_INCLUDES, RewindInput, UnarchiveProjectInput, listIncludes } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
-import { VISUAL_GENERATION_HELD, visualGenerationHeld, type AppContainer } from '../container.ts';
+import { VISUAL_GENERATION_HELD, nudgeAfterDecision, visualGenerationHeld, type AppContainer } from '../container.ts';
 import { loadResearchView } from '../research-views.ts';
 import { architecturePreflight } from '../story-views.ts';
 import { findProject, listProjects, loadProjectDetail, toJobView } from '../views.ts';
 
 const Params = z.object({ id: z.string().trim().min(1).max(100) });
+const ListQuery = z.object({ include: listIncludes(PROJECT_LIST_INCLUDES) });
 
 export async function projectRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   const requireProject = async (raw: unknown) => {
@@ -23,7 +24,13 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     return d;
   };
 
-  app.get('/api/projects', async () => listProjects(c.db));
+  /** The projects; archived films are left out unless ?include=archived (the header says how many were left out). */
+  app.get('/api/projects', async (req, reply) => {
+    const { include } = ListQuery.parse(req.query ?? {});
+    const { projects, hiddenArchived } = await listProjects(c.db, { archived: include.includes('archived') });
+    void reply.header(HIDDEN_ARCHIVED_HEADER, String(hiddenArchived));
+    return projects;
+  });
 
   app.post('/api/projects', async (req, reply) => {
     const body = req.body ?? {};
@@ -74,8 +81,8 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/approvals', async (req, reply) => {
     const project = await requireProject(req.params);
     await c.projects.recordApproval(project.id, ApprovalInput.parse(req.body ?? {}), actorOf(req));
-    // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it.
-    void c.autopilot.advance(project.id, 'approval');
+    // A person's decision (Gate 1, or a gate the Judge escalated): a project at L1 moves on from it. Not a held one.
+    await nudgeAfterDecision(c.db, c.autopilot, req.log)(project.id, 'approval');
     return reply.code(201).send(await detail(project.id));
   });
 
@@ -92,6 +99,30 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/rewind', async (req) => {
     const project = await requireProject(req.params);
     await c.projects.rewind(project.id, RewindInput.parse(req.body ?? {}), actorOf(req));
+    return detail(project.id);
+  });
+
+  /**
+   * Archive a film ({ reason }): it starts nothing and is left out of the default lists and the inbox until it is
+   * brought back. Every row is kept. 409 while it has a queued or running job or a video waiting to upload, and for
+   * an episode's project (its episode archives it).
+   */
+  app.post('/api/projects/:id/archive', async (req) => {
+    const project = await requireProject(req.params);
+    const input = ArchiveProjectInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    await c.projects.archiveProject(project.id, input, actor);
+    req.log.info({ actor, projectId: project.id, reason: input.reason }, 'film archived');
+    return detail(project.id);
+  });
+
+  /** Bring an archived film back ({ reason? }): it is where it was, and behaves as before. */
+  app.post('/api/projects/:id/unarchive', async (req) => {
+    const project = await requireProject(req.params);
+    const input = UnarchiveProjectInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    await c.projects.unarchiveProject(project.id, input, actor);
+    req.log.info({ actor, projectId: project.id, reason: input.reason ?? null }, 'film brought back');
     return detail(project.id);
   });
 }

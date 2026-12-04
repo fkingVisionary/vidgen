@@ -13,7 +13,7 @@ import {
 } from '@docengine/core';
 import type { Approval, Database, Job, Project, ProjectEvent } from '@docengine/database';
 import type { Autopilot } from '@docengine/judge';
-import type { ProjectService } from '@docengine/pipeline';
+import { filmArchiveBlockers, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
 import { loadNarrationSummary } from '@docengine/voice';
@@ -67,7 +67,11 @@ const toEventView = (e: ProjectEvent): ProjectEventView => ({
   createdAt: e.createdAt.toISOString(),
 });
 
-function toSummary(p: Project, runtimeSec: number | null, phaseJobsComplete = false): ProjectSummaryView {
+/** The channel columns a project's summary names its channel by. */
+const SUMMARY_CHANNEL = { id: true, slug: true, name: true, status: true } as const;
+type SummaryChannel = ProjectSummaryView['channel'];
+
+function toSummary(p: Project, channel: SummaryChannel, runtimeSec: number | null, phaseJobsComplete = false): ProjectSummaryView {
   const stages = deriveStages(p.status, { failedFrom: p.failedFromStatus, phaseJobsComplete });
   return {
     id: p.id,
@@ -82,6 +86,9 @@ function toSummary(p: Project, runtimeSec: number | null, phaseJobsComplete = fa
     targetMinutesMax: p.targetMinutesMax,
     runtimeSec,
     masterLanguage: p.masterLanguage,
+    channel,
+    kind: p.kind,
+    archivedAt: iso(p.archivedAt),
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };
@@ -98,10 +105,20 @@ async function runtimes(db: Database, projectIds: string[]): Promise<Map<string,
   return out;
 }
 
-export async function listProjects(db: Database): Promise<ProjectSummaryView[]> {
-  const projects = await db.project.findMany({ orderBy: { updatedAt: 'desc' } });
+/** An archived film: what the default project list leaves out. (An episode's projects are archived by their episode, and listed as before.) */
+const ARCHIVED_FILM = { kind: 'FILM', archivedAt: { not: null } } as const;
+
+/**
+ * The projects, newest change first. Archived films are left out unless `archived` is asked for; `hiddenArchived`
+ * says how many the list left out.
+ */
+export async function listProjects(db: Database, opts: { archived?: boolean } = {}): Promise<{ projects: ProjectSummaryView[]; hiddenArchived: number }> {
+  const [projects, archivedFilms] = await Promise.all([
+    db.project.findMany({ where: opts.archived ? {} : { NOT: ARCHIVED_FILM }, orderBy: { updatedAt: 'desc' }, include: { channel: { select: SUMMARY_CHANNEL } } }),
+    db.project.count({ where: ARCHIVED_FILM }),
+  ]);
   const rt = await runtimes(db, projects.map((p) => p.id));
-  return projects.map((p) => toSummary(p, rt.get(p.id) ?? null));
+  return { projects: projects.map(({ channel, ...p }) => toSummary(p, channel, rt.get(p.id) ?? null)), hiddenArchived: opts.archived ? 0 : archivedFilms };
 }
 
 async function costSummary(db: Database, project: Project): Promise<CostSummaryView> {
@@ -152,7 +169,7 @@ export async function loadProjectDetail(
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
 
-  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState] = await Promise.all([
+  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers] = await Promise.all([
     db.languageVersion.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'asc' } }),
     db.job.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50, omit: JOB_VIEW_OMIT }),
     db.approval.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50 }),
@@ -166,12 +183,15 @@ export async function loadProjectDetail(
     storyboards.summary(project.id),
     loadNarrationSummary({ db, providers }, project),
     autopilot.state(project.id),
+    project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
+    project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],
   ]);
 
   // An episode's frame project is offered only its own jobs and rewinds (a film's kind changes nothing).
   const actions = getAvailableActions(project.status, { failedFrom: project.failedFromStatus, projectKind: project.kind });
   return {
-    ...toSummary(project, rt.get(project.id) ?? null, phaseJobsComplete),
+    ...toSummary(project, channel, rt.get(project.id) ?? null, phaseJobsComplete),
+    archiveBlockers,
     description: project.description,
     style: project.style,
     failedFromStatus: project.failedFromStatus,

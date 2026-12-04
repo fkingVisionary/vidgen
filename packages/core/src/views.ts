@@ -26,6 +26,7 @@ import type {
   JobStatus,
   JobType,
   LanguageVersionStatus,
+  ProjectKind,
   ProjectStatus,
   ProviderKind,
   RetrievalStatus,
@@ -54,6 +55,7 @@ import type {
 } from './contracts/story.ts';
 import type { ScriptAssessmentItem, ScriptBlockContent, ScriptChangeLog, ScriptContent, ScriptSectionPlan } from './contracts/script.ts';
 import type { CorpusManifest, Diagnostics, NarrationRecord, ScriptChangeReport, WritingCorpusExample } from './contracts/writing.ts';
+import type { ChannelStatus } from './contracts/channel.ts';
 import type { AutopilotStateView } from './contracts/judge.ts';
 import type { AvailableActions } from './pipeline.ts';
 import type { ScriptTiming } from './script.ts';
@@ -81,6 +83,12 @@ export interface ProjectSummaryView {
   /** Runtime of the latest successful render, if any. */
   runtimeSec: number | null;
   masterLanguage: string;
+  /** The channel it is made for (null: none). */
+  channel: { id: string; slug: string; name: string; status: ChannelStatus } | null;
+  /** A film, or one of an episode's projects. */
+  kind: ProjectKind;
+  /** When it was archived (null: it is not): an archived film starts nothing and is left out of the default list. */
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -141,6 +149,8 @@ export interface CostSummaryView {
 }
 
 export interface ProjectDetailView extends ProjectSummaryView {
+  /** What would refuse archiving this film now, each in plain words (empty: it can be archived, is archived already, or is an episode's project). */
+  archiveBlockers: string[];
   description: string | null;
   style: string | null;
   failedFromStatus: ProjectStatus | null;

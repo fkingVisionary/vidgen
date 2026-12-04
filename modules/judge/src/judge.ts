@@ -2,7 +2,7 @@ import { CommissionOutput, JudgeOutput, type AutonomyLevel, type ChannelFormat, 
 import { libraryCaller } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
-import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { commissioningSource, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
@@ -133,6 +133,7 @@ export class Judge {
   /** Judge the artifact under review at `gate` (null: nothing is under review there). */
   async judge(projectId: string, gate: JudgeGate, o: JudgeOptions): Promise<JudgementResult | null> {
     const { db } = this.deps;
+    await assertProjectOpen(db, projectId, 'JUDGE'); // a paid call: not an archived film, nor one of a paused or archived channel
     const project = await db.project.findUnique({ where: { id: projectId }, include: { channel: { select: { slug: true, name: true } } } });
     if (!project) throw new NotFoundError('Project', projectId);
     const artifact = o.artifact ?? (await loadGateArtifact(this.deps, projectId, gate));

@@ -1,7 +1,7 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
 import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
-import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
+import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
 import { createResearchStage, type ResearchConfig } from '@docengine/research';
@@ -144,6 +144,37 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
   return { done, current: () => result };
 }
 
+/**
+ * What the job runner calls once a job has settled. A settled job is where a project at L1 moves on: the autopilot
+ * looks at it then. Not at a held project (an archived film, or a film of a channel that is paused or archived): the
+ * job that was running finished and its result is kept, and nothing follows on its own, the Judge's advice on a
+ * finished render included.
+ */
+export const nudgeAfterJob =
+  (db: Database, autopilot: Pick<Autopilot, 'advance'>) =>
+  async (job: { projectId: string; type: string; status: string }): Promise<void> => {
+    if (await projectHold(db, job.projectId, 'JUDGE')) return;
+    await autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`);
+  };
+
+/**
+ * The autopilot's look at a project after a person's decision (a gate decision, an approved idea). The same rule as
+ * after a job: not at a held project. A rejection or a flag is still taken on one, and nothing follows it on its own
+ * (above all not a claim on one of a finished render's attempts at the Judge's advice, which the Judge would refuse).
+ * Resolves once the look has started (or was skipped), not when it ends: the caller answers the person without waiting.
+ */
+export const nudgeAfterDecision =
+  (db: Database, autopilot: Pick<Autopilot, 'advance'>, logger: Pick<Logger, 'warn'>) =>
+  async (projectId: string, trigger: string): Promise<void> => {
+    try {
+      if (await projectHold(db, projectId, 'JUDGE')) return;
+    } catch (err) {
+      logger.warn({ projectId, trigger, err: err instanceof Error ? err.message : String(err) }, 'could not tell whether the project is held: the autopilot does not look');
+      return;
+    }
+    void autopilot.advance(projectId, trigger);
+  };
+
 export function createContainer(
   env: Env,
   logger: Logger,
@@ -209,7 +240,7 @@ export function createContainer(
   const youtube = env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null;
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
   const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
-  const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => void autopilot.advance(projectId, 'idea approved') });
+  const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
   const ideasScheduler = new IdeasScheduler({ db, ideas, logger }, { enabled: env.AUTOPILOT_ENABLED && env.IDEAS_AUTOGENERATE, intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000, minWaiting: env.IDEAS_MIN_WAITING, batchSize: 5 });
   const runner = new JobRunner({
     db,
@@ -221,8 +252,7 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    // A settled job is where a project at L1 moves on: the autopilot looks at it then.
-    onJobSettled: (job) => autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`),
+    onJobSettled: nudgeAfterJob(db, autopilot),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);

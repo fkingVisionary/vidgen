@@ -22,7 +22,7 @@ import {
 import { libraryCaller, type CallProvider } from '@docengine/animation';
 import { brandRole, channelBrandAssets, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type ProviderSet } from '@docengine/providers';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
@@ -728,6 +728,7 @@ export class Packager {
   /** Packages the project's newest finished render (one model call, the thumbnails composed by code; with honest titles, a second call checks them). */
   async package(projectId: string): Promise<VideoPackageView> {
     const { db, providers } = this.deps;
+    await assertProjectOpen(db, projectId, 'PACKAGE'); // a paid call: not an archived film, nor one of a paused or archived channel
     const project = await db.project.findUnique({ where: { id: projectId }, include: { channel: true, idea: true } });
     if (!project) throw new NotFoundError('Project', projectId);
     // An anthology episode's story or frame is packaged only as the whole episode (packageEpisode): nothing is paid for a package nobody can publish.

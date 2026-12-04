@@ -2554,8 +2554,16 @@ model Channel {
   slug                 String        @unique
   name                 String
   niche                String?
+  /// ACTIVE; PAUSED (nothing new starts on its own or by a tap; work already running finishes); ARCHIVED (as paused,
+  /// plus no new guide version and no publishing sign-in, and hidden from the default lists, pickers and the inbox).
+  /// Changed only by the channel service (setChannelStatus), which records every change in channel_status_changes.
   status               ChannelStatus @default(ACTIVE)
+  /// An internal channel (the look bench's): never in the owner's lists, pickers or inbox. Set by code only.
+  internal             Boolean       @default(false)
+  /// The channel this one was folded into when it was archived (null: none, or not archived).
+  foldedIntoId         String?       @map("folded_into_id") @db.Uuid
   /// Who decides the stage gates of the channel's productions (its projects inherit it). L0 until a person changes it.
+  /// A channel that is not ACTIVE is at L0: pausing or archiving sets it, and no level above L0 is taken until it is active.
   autonomyLevel        AutonomyLevel @default(L0) @map("autonomy_level")
   /// The voice profile the autopilot narrates the channel's films with (null: each project's own choice).
   voiceProfileFamilyId String?       @map("voice_profile_family_id") @db.Uuid
@@ -2566,6 +2574,9 @@ model Channel {
   updatedAt            DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   voiceProfileFamily     VoiceProfileFamily?     @relation(fields: [voiceProfileFamilyId], references: [id], onDelete: SetNull)
+  foldedInto             Channel?                @relation("ChannelFold", fields: [foldedIntoId], references: [id], onDelete: SetNull)
+  foldedFrom             Channel[]               @relation("ChannelFold")
+  statusChanges          ChannelStatusChange[]
   ideas                  ChannelIdea[]
   ideaBatches            IdeaBatch[]
   connection             ChannelConnection?
@@ -2581,6 +2592,26 @@ model Channel {
   commissioningDecisions CommissioningDecision[]
 
   @@map("channels")
+}
+
+/// Append-only: every change of a channel's status (pause, resume, archive, bring back), with who, when and why.
+model ChannelStatusChange {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  channelId    String        @map("channel_id") @db.Uuid
+  fromStatus   ChannelStatus @map("from_status")
+  toStatus     ChannelStatus @map("to_status")
+  /// The autonomy level the channel had before the change (every change leaves it at L0).
+  fromLevel    AutonomyLevel @map("from_level")
+  actor        String
+  reason       String?
+  /// The channel it was folded into, as named with an archive (kept here when the channel is brought back).
+  foldedIntoId String?       @map("folded_into_id") @db.Uuid
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  channel Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, createdAt])
+  @@map("channel_status_changes")
 }
 
 /// One version of a channel's style guide. Never edited once created: a new rule (or any change) is a new version, so

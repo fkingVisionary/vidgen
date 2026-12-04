@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ChannelStatus } from './channel.ts';
 
 /**
  * Studio contracts (STUDIO_PLAN §2–§3, §6): the Ideas agent's pitches, the
@@ -54,7 +55,8 @@ export type IdeaDecisionInput = z.infer<typeof IdeaDecisionInput>;
 
 export interface IdeaView {
   id: string;
-  channel: { id: string; slug: string; name: string };
+  /** Its channel, with the channel's status: a paused channel's idea can be denied but not approved, an archived channel's is only read. */
+  channel: { id: string; slug: string; name: string; status: ChannelStatus };
   batchId: string | null;
   status: IdeaStatus;
   title: string;

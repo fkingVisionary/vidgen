@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
 import { EpisodeApproveInput, type VideoPackageView } from '@docengine/core';
 import type { Database, EpisodeCut, Prisma, Publication, VideoPackage } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
 import { fileStorage, type ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
@@ -241,6 +241,7 @@ export class Publisher {
   // ── The connection ────────────────────────────────────────────────────────
 
   async connectUrl(channelRef: string, redirectUri: string): Promise<string> {
+    await assertChannelAllows(this.deps.db, channelRef, 'SIGN_IN'); // an archived channel connects no account
     const channel = await this.channel(channelRef);
     return this.yt().consentUrl(redirectUri, signState(this.deps.key, { channelId: channel.id, redirectUri, at: Date.now() }));
   }
@@ -249,6 +250,7 @@ export class Publisher {
   async completeConnect(code: string, state: string, actor: string): Promise<string> {
     const { db, key } = this.deps;
     const s = readState(key, state);
+    await assertChannelAllows(db, s.channelId, 'SIGN_IN'); // archived since the sign-in was started
     const yt = this.yt();
     const t = await yt.exchangeCode(code, s.redirectUri);
     const me = await yt.myChannel(t.accessToken);
@@ -279,6 +281,7 @@ export class Publisher {
   async approve(projectId: string, raw: ApprovePublishInput, actor: string): Promise<PublicationView> {
     const input = ApprovePublishInput.parse(raw ?? {});
     const { db } = this.deps;
+    await assertProjectOpen(db, projectId, 'PUBLISH'); // not an archived film, nor one of a paused or archived channel
     const project = await db.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundError('Project', projectId);
     // Gate 2 is absolute: an anthology episode's story or frame is published only as the whole episode, at its own Gate 2.
@@ -309,7 +312,13 @@ export class Publisher {
     if (pkg.thumbnails.length && !pkg.thumbnailUrl) throw new ConflictError(pkg.payOffCheck?.status === 'FAILED' ? 'The pays-off check could not run, so no thumbnail is used by default: choose one' : "The thumbnail's words failed the pays-off check: choose a thumbnail anyway, or package again");
     const publishAt = input.publishAt ? new Date(input.publishAt) : null;
     if (publishAt && publishAt.getTime() < Date.now() + 60_000) throw new ConflictError('The publish time is in the past');
-    const row = await db.publication.create({ data: { projectId, channelId: project.channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
+    // Asked again with the write, under the project's row lock (the lock an archive takes): an archive or a pause that
+    // landed while the video was being packaged refuses here, and one that comes after sees this publication.
+    const channelId = project.channelId;
+    const row = await db.$transaction(async (tx) => {
+      await assertProjectOpen(tx, projectId, 'PUBLISH', { lock: true });
+      return tx.publication.create({ data: { projectId, channelId, renderId: render.id, packageId: pkg.id, title, privacy, publishAt, approvedBy: actor, notBefore: new Date() } });
+    });
     this.logger.info({ projectId, publicationId: row.id, publishAt, privacy }, 'video approved for publishing');
     void this.tick();
     return toPublicationView(row);
@@ -415,6 +424,8 @@ export class Publisher {
     const row = await db.$transaction(async (tx) => {
       // The cut's row is locked while the decision is made: of two approvals at once, the second sees the first's.
       await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${cut.id}::uuid FOR UPDATE`;
+      // Asked under the frame project's row lock (the lock an archive or a pause takes): neither slips past an approval.
+      await assertProjectOpen(tx, frame.id, 'PUBLISH', { lock: true });
       const now = await tx.episodeCut.findUniqueOrThrow({ where: { id: cut.id }, select: { status: true } });
       if (now.status !== cut.status) throw new ConflictError(`Cut v${cut.version} changed while it was approved (now ${now.status})`);
       if (await tx.episodeCut.findFirst({ where: { episodeId, version: { gt: cut.version } }, select: { id: true } })) throw new ConflictError(`Cut v${cut.version} is no longer the episode's newest`);
@@ -536,7 +547,8 @@ export class Publisher {
         // An interrupted upload is released first; a failure to look for one never stops what is due.
         await this.releaseInterrupted().catch((err: unknown) => this.logger.error({ err: err instanceof Error ? err.message : String(err) }, 'the interrupted uploads could not be looked for'));
         for (let i = 0; i < 5; i++) {
-          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
+          // An upload not started yet waits while its channel is paused or its film is archived (one in progress finishes); it goes out once the channel is active again and the film is brought back.
+          const due = await this.deps.db.publication.findFirst({ where: { status: { in: ['SCHEDULED', 'WAITING'] }, channel: { status: 'ACTIVE' }, project: { archivedAt: null }, OR: [{ notBefore: null }, { notBefore: { lte: new Date() } }] }, orderBy: { createdAt: 'asc' } });
           if (!due) break;
           await this.upload(due);
         }

@@ -9,6 +9,7 @@ import {
   ScriptStyleKeySchema,
   SetChannelProfileInput,
   SetStyleAnchorsInput,
+  channelRefusal,
   statusIndex,
   type ChannelGuideRef,
   type ChannelProfile,
@@ -18,7 +19,7 @@ import {
   type GuideRuleSource,
 } from '@docengine/core';
 import type { Channel, ChannelStyleGuide, Database, Prisma, ReviewNote, Tx } from '@docengine/database';
-import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows } from '@docengine/pipeline';
 import type { ImageProvider } from '@docengine/providers';
 import { CAST_IMPORT_SELECT, isImportedVectorMaster } from '../cast/import.ts';
 import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
@@ -85,15 +86,25 @@ async function checkVisualFamily(db: Db, familyId: string | null): Promise<void>
   if (found.archivedAt) throw new ConflictError(`The visual profile "${found.name}" is archived`);
 }
 
-/** A new channel with its first guide version; the visual profile family its profile names is one the storyboard library has and has not archived. */
-export async function createChannel(db: Db, input: CreateChannelInput, actor: string): Promise<EffectiveGuide> {
+/** What only code may say of a new channel: no HTTP route passes it. */
+export interface CreateChannelOptions {
+  /** An internal channel (a tool's own, as the look bench's): never in the owner's lists, pickers or inbox. */
+  internal?: boolean;
+}
+
+/**
+ * A new channel with its first guide version; the visual profile family its profile names is one the storyboard
+ * library has and has not archived. `opts` is the caller's code speaking, never a request body: the input's schema
+ * has no `internal` key (an unknown key is dropped), so a person cannot make a channel internal.
+ */
+export async function createChannel(db: Db, input: CreateChannelInput, actor: string, opts: CreateChannelOptions = {}): Promise<EffectiveGuide> {
   const v = CreateChannelInput.parse(input);
   const taken = () => new ConflictError(`A channel "${v.slug}" already exists`);
   try {
     return await inTx(db, async (tx) => {
       if (await tx.channel.findUnique({ where: { slug: v.slug }, select: { id: true } })) throw taken();
       await checkVisualFamily(tx, v.guide.profile.visual.visualProfileFamilyId);
-      const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche } });
+      const channel = await tx.channel.create({ data: { slug: v.slug, name: v.name, niche: v.niche, ...(opts.internal ? { internal: true } : {}) } });
       const row = await tx.channelStyleGuide.create({ data: guideData(channel.id, 1, v.guide, { note: 'first version', basedOnId: null, createdBy: actor }) });
       return effective(channel, row);
     });
@@ -169,6 +180,8 @@ export async function setProjectChannel(db: Db, projectId: string, channelRef: s
           `Project ${project.slug} is ${at}, made under ${project.channel.name}'s guide, so it cannot ${channelId ? 'move to another channel' : 'leave its channel'}: rewind it to IDEA first (or start a new project for the other channel)`,
         );
       }
+      // A channel that is paused or archived takes no new project (leaving one, with null, is always allowed).
+      if (channelId) await assertChannelAllows(tx, channelId, 'PROJECT_JOIN', { lock: true });
       // The pin and the format belonged to the channel it leaves.
       await tx.project.update({ where: { id: projectId }, data: { channelId, channelGuideId: null, ...(project.channelId ? { format: null } : {}) } });
       return await pinProjectGuide(tx, projectId, pin);
@@ -179,10 +192,16 @@ export async function setProjectChannel(db: Db, projectId: string, channelRef: s
   });
 }
 
-/** Makes the next guide version from the newest one, under the channel's lock. */
+/**
+ * Makes the next guide version from the newest one, under the channel's lock. Every new version of a guide is made
+ * here (a rule, the script style, the profile, the anchors, a note turned into a rule, the seed's rules), so this is
+ * where an archived channel refuses one: its guide is frozen until it is brought back. A paused channel takes them.
+ */
 async function nextVersion(tx: Tx, channelId: string, change: (content: ChannelStyleGuideContent) => { content: ChannelStyleGuideContent; note: string }, actor: string): Promise<EffectiveGuide> {
   await lockChannel(tx, channelId);
   const channel = await tx.channel.findUniqueOrThrow({ where: { id: channelId } });
+  const refusal = channelRefusal(channel, 'GUIDE_VERSION');
+  if (refusal) throw new ConflictError(refusal);
   const current = await tx.channelStyleGuide.findFirst({ where: { channelId }, orderBy: { version: 'desc' } });
   if (!current) throw new ConflictError(`Channel ${channel.slug} has no style guide`);
   const { content, note } = change(guideContent(current));

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
+import { ideaDecisions } from '../lifecycle-plan.ts';
 
 const pill = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap';
 const RISK_LABELS: Record<string, string> = {
@@ -39,13 +40,17 @@ export function useIdeaRefresh() {
   };
 }
 
-/** One idea: what it is, why it would work, its scores and risks; approve or deny with a reason while it waits. */
+/**
+ * One idea: what it is, why it would work, its scores and risks; approve or deny with a reason while it waits. In a
+ * paused channel it is denied but not approved (a line says how to); in an archived one it is only read.
+ */
 export function IdeaCard({ idea: i, showChannel = false }: { idea: IdeaView; showChannel?: boolean }) {
   const refresh = useIdeaRefresh();
   const [reason, setReason] = useState('');
   const [denying, setDenying] = useState(false);
   const decide = useMutation({ mutationFn: (decision: 'APPROVE' | 'DENY') => api.decideIdea(i.id, { decision, ...(reason.trim() ? { reason: reason.trim() } : {}) }), onSuccess: refresh });
   const s = i.scores;
+  const offers = ideaDecisions(i.channel);
   return (
     <article className="rounded-lg border border-stone-200 bg-white p-4" data-idea={i.id}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -108,7 +113,15 @@ export function IdeaCard({ idea: i, showChannel = false }: { idea: IdeaView; sho
       )}
       {i.status === 'PITCHED' ? (
         <div className="mt-3 space-y-2">
-          {denying && (
+          {offers.line && (
+            <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm break-words text-amber-950" data-idea-held={i.channel.status}>
+              <Link to={`/channels/${i.channel.slug}`} className="font-medium underline">
+                {offers.line}
+              </Link>
+              . You can still deny it.
+            </p>
+          )}
+          {offers.deny && denying && (
             <textarea
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -119,20 +132,25 @@ export function IdeaCard({ idea: i, showChannel = false }: { idea: IdeaView; sho
               aria-label={`Why deny ${i.title}`}
             />
           )}
-          <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={decide.isPending} onClick={() => decide.mutate('APPROVE')} className="min-h-10 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white disabled:opacity-40">
-              Approve and start
-            </button>
-            {denying ? (
-              <button type="button" disabled={decide.isPending} onClick={() => decide.mutate('DENY')} className="min-h-10 rounded-md bg-stone-800 px-4 text-sm font-medium text-white disabled:opacity-40">
-                Deny{reason.trim() ? ' with this reason' : ''}
-              </button>
-            ) : (
-              <button type="button" onClick={() => setDenying(true)} className="min-h-10 rounded-md border border-stone-300 px-4 text-sm font-medium text-stone-800">
-                Deny…
-              </button>
-            )}
-          </div>
+          {(offers.approve || offers.deny) && (
+            <div className="flex flex-wrap gap-2">
+              {offers.approve && (
+                <button type="button" disabled={decide.isPending} onClick={() => decide.mutate('APPROVE')} className="min-h-10 rounded-md bg-emerald-700 px-4 text-sm font-medium text-white disabled:opacity-40" data-idea-approve>
+                  Approve and start
+                </button>
+              )}
+              {offers.deny &&
+                (denying ? (
+                  <button type="button" disabled={decide.isPending} onClick={() => decide.mutate('DENY')} className="min-h-10 rounded-md bg-stone-800 px-4 text-sm font-medium text-white disabled:opacity-40" data-idea-deny>
+                    Deny{reason.trim() ? ' with this reason' : ''}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setDenying(true)} className="min-h-10 rounded-md border border-stone-300 px-4 text-sm font-medium text-stone-800" data-idea-deny>
+                    Deny…
+                  </button>
+                ))}
+            </div>
+          )}
           {decide.error && <p className="text-xs break-words text-red-700">{plainReason(decide.error.message)}</p>}
         </div>
       ) : (

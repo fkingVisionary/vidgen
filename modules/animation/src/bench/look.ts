@@ -528,11 +528,12 @@ export function guideContentHash(content: ChannelStyleGuideContent): string {
 
 /** The bench channel of a profile: created with the profile's guide (followed when it changes), pinned PAUSED at L0, its anchors (approved files) in place. */
 async function benchChannel(db: Database, providers: ProviderSet, bench: BenchProfile, fresh: boolean, notes: string[]): Promise<string> {
-  const existing = await db.channel.findUnique({ where: { slug: bench.channel.slug }, select: { id: true, status: true, autonomyLevel: true } });
-  const channelId = existing?.id ?? (await createChannel(db, { ...bench.channel, guide: bench.guide() }, 'bench')).channelId;
+  const existing = await db.channel.findUnique({ where: { slug: bench.channel.slug }, select: { id: true, status: true, autonomyLevel: true, internal: true } });
+  // Internal: the bench's own channel is never in the owner's lists, pickers or inbox (one made before the column is marked now).
+  const channelId = existing?.id ?? (await createChannel(db, { ...bench.channel, guide: bench.guide() }, 'bench', { internal: true })).channelId;
   // It never spends on its own: the scheduler and the idea generation take only ACTIVE channels above L0, the
   // autopilot advances only projects of a channel above L0 (and the bench channel has none).
-  if (existing?.status !== 'PAUSED' || existing.autonomyLevel !== 'L0') await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED', autonomyLevel: 'L0' } });
+  if (existing?.status !== 'PAUSED' || existing.autonomyLevel !== 'L0' || !existing.internal) await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED', autonomyLevel: 'L0', internal: true } });
   // The channel's guide changed since the bench channel was made: the bench follows it (a new version keeping the
   // bench's anchors), and the cast is drawn again under it, so a run judges the look the channel has now.
   if (existing && bench.followsGuide) {

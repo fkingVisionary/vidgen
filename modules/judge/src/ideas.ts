@@ -19,7 +19,7 @@ import {
 import { libraryCaller, setProjectChannel } from '@docengine/animation';
 import { ChannelConfigError, channelConfigById, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { ChannelIdea, Database, IdeaBatch, Prisma } from '@docengine/database';
-import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { channelFramingBlock } from './framing.ts';
@@ -53,8 +53,8 @@ export const IDEAS_TASK = 'studio.ideas';
 export const COMMISSIONING_ACTOR = 'commissioning';
 export const IDEAS_PROMPT_VERSION = 'studio-ideas-1.0-2026-12-07';
 const IDEAS_MAX_TOKENS = 16_000;
-/** A batch still RUNNING after this long is taken as failed (the process stopped under it). */
-const STALE_BATCH_MS = 15 * 60_000;
+/** A batch still RUNNING after this long is taken as failed (the process stopped under it). Exported for the parity test with the channel lifecycle's copy. */
+export const STALE_BATCH_MS = 15 * 60_000;
 /** Title/premise word overlap at which an idea repeats one in the channel's history. */
 const DUPLICATE_OVERLAP = 0.5;
 /** A channel whose last this many batches pitched nothing to decide… */
@@ -147,12 +147,12 @@ export function rejectionReason(score: number, flagged: readonly string[], c: Pi
 export interface IdeasDeps {
   db: Database;
   providers: Pick<ProviderSet, 'ai'>;
-  projects: Pick<ProjectService, 'createProject' | 'enqueueJob'>;
+  projects: Pick<ProjectService, 'createProject' | 'enqueueJob' | 'jobQueued'>;
   /** The model the Ideas agent uses (unset: the provider's default). */
   model?: string;
   logger?: Logger;
   /** Called once an approved idea's project has started (the autopilot looks at it). */
-  onStarted?: (projectId: string) => void;
+  onStarted?: (projectId: string) => void | Promise<void>;
   /**
    * Anthology episodes are on (EPISODES_ENABLED): a channel whose guide makes anthology episodes gets no batch of ideas
    * and no project from an idea (docs/design/ANTHOLOGY_EPISODES.md §3.1, channel isolation). Off (the default): both as
@@ -263,13 +263,13 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const StoredScores = z.record(z.string(), z.number());
 const StoredHardFailures = z.array(z.string());
 
-export function toIdeaView(row: ChannelIdea & { channel: { id: string; slug: string; name: string } }): IdeaView {
+export function toIdeaView(row: ChannelIdea & { channel: IdeaView['channel'] }): IdeaView {
   const scores = StoredScores.safeParse(row.scores);
   const risks = z.array(IdeaRisk).safeParse(row.risks);
   const hardFailures = StoredHardFailures.safeParse(row.hardFailures);
   return {
     id: row.id,
-    channel: { id: row.channel.id, slug: row.channel.slug, name: row.channel.name },
+    channel: { id: row.channel.id, slug: row.channel.slug, name: row.channel.name, status: row.channel.status },
     batchId: row.batchId,
     status: row.status,
     title: row.title,
@@ -339,7 +339,7 @@ export async function ideasPause(db: Database, channel: { id: string; slug: stri
   return { channel: { slug: channel.slug, name: channel.name }, batches: last.length, rejected, duplicates, failed, message, until: until.toISOString() };
 }
 
-const channelSelect = { select: { id: true, slug: true, name: true } } as const;
+const channelSelect = { select: { id: true, slug: true, name: true, status: true } } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class IdeasService {
@@ -366,15 +366,22 @@ export class IdeasService {
     const input = GenerateIdeasInput.parse(raw ?? {});
     const { db } = this.deps;
     const channel = await this.channel(channelRef);
+    // A channel that is paused or archived asks for no new ideas (a batch already running finishes).
+    await assertChannelAllows(db, channel.id, 'IDEAS_BATCH');
     if (this.deps.episodesEnabled === true) {
       const config = await channelConfigById(db, channel.id);
       if (config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY') {
         throw new ConflictError(`${channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide.version}), so its Ideas agent makes no ideas for films of their own: its stories are pitched in episodes`);
       }
     }
-    await db.ideaBatch.updateMany({ where: { channelId: channel.id, status: 'RUNNING', createdAt: { lt: new Date(Date.now() - STALE_BATCH_MS) } }, data: { status: 'FAILED', error: 'stopped (the process restarted under it)', finishedAt: new Date() } });
-    if (await db.ideaBatch.findFirst({ where: { channelId: channel.id, status: 'RUNNING' }, select: { id: true } })) throw new ConflictError(`${channel.name}'s Ideas agent is already working on a batch`);
-    const batch = await db.ideaBatch.create({ data: { channelId: channel.id, requested: input.count, requestedBy: actor } });
+    // The batch is made under the channel's lock, with the hold asked again inside it: a pause or an archive that lands
+    // after the check above waits for this transaction (and an archive then counts the batch), or is seen here.
+    const batch = await db.$transaction(async (tx) => {
+      await assertChannelAllows(tx, channel.id, 'IDEAS_BATCH', { lock: true });
+      await tx.ideaBatch.updateMany({ where: { channelId: channel.id, status: 'RUNNING', createdAt: { lt: new Date(Date.now() - STALE_BATCH_MS) } }, data: { status: 'FAILED', error: 'stopped (the process restarted under it)', finishedAt: new Date() } });
+      if (await tx.ideaBatch.findFirst({ where: { channelId: channel.id, status: 'RUNNING' }, select: { id: true } })) throw new ConflictError(`${channel.name}'s Ideas agent is already working on a batch`);
+      return tx.ideaBatch.create({ data: { channelId: channel.id, requested: input.count, requestedBy: actor } });
+    });
     const work = this.run(batch.id, channel.id, input.count).catch((err: unknown) => this.logger.error({ batchId: batch.id, err: err instanceof Error ? err.message : String(err) }, 'ideas batch crashed'));
     this.running.add(work);
     void work.finally(() => this.running.delete(work));
@@ -503,36 +510,43 @@ export class IdeasService {
       const row = await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'DENIED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() }, include: { channel: channelSelect } });
       return toIdeaView(row);
     }
+    // Approving starts paid research: not in a channel that is paused or archived (denying, above, is always allowed).
+    await assertChannelAllows(db, idea.channelId, 'IDEA_APPROVAL');
     // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
     const config = await channelConfigById(db, idea.channelId);
     // Channel isolation: a channel whose guide makes anthology episodes makes nothing else (an idea pitched before its guide changed included).
     const anthology = this.deps.episodesEnabled === true && config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY';
     if (anthology) throw new ConflictError(`${idea.channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide!.version}), so "${idea.title}" is not made into a project of its own: deny it, or pitch its story in an episode`);
-    const claimed = await db.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
-    if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
     // Its length: a channel with a guide makes it in the guide's format, so the project names no target of its own and
     // follows the format's minutes once pinned (one story of an anthology, a single film's total); a channel without a
     // guide has no format, and the project keeps the length the idea was pitched at as its own target.
     const length = config.guide ? {} : { targetMinutesMin: idea.targetMinutesMin, targetMinutesMax: idea.targetMinutesMax };
-    const project = await projects.createProject(
-      {
-        title: idea.title,
-        topic: idea.premise.slice(0, 500),
-        description: [`Hook: ${idea.hook}`, `Angle: ${idea.angle}`, idea.whyNow ? `Why now: ${idea.whyNow}` : null, `Evidence: ${idea.evidenceNotes}`].filter(Boolean).join('\n\n').slice(0, 5000),
-        ...length,
-      },
-      actor,
-      { metadata: { ideaId: idea.id, channel: idea.channel.slug } },
-    );
-    // Put in the channel and pinned to its newest guide version: the guide the video is made with from research to render.
-    await setProjectChannel(db, project.id, idea.channelId, { refuseAnthologyFilm: this.deps.episodesEnabled === true });
-    await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'STARTED', projectId: project.id } });
-    try {
-      await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, actor);
-    } catch (err) {
-      this.logger.warn({ ideaId, projectId: project.id, err: err instanceof Error ? err.message : String(err) }, 'the approved idea\'s research could not start');
-    }
-    this.deps.onStarted?.(project.id);
+    // One transaction under the channel's lock, with the hold asked again inside it: the idea is marked, its project is
+    // created and put in the channel, and the research is queued, or none of it happens and the idea stays undecided.
+    // A pause or an archive that lands after the check above waits for this transaction, or is seen here.
+    const { project, job } = await db.$transaction(async (tx) => {
+      await assertChannelAllows(tx, idea.channelId, 'IDEA_APPROVAL', { lock: true });
+      const claimed = await tx.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
+      if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
+      const project = await projects.createProject(
+        {
+          title: idea.title,
+          topic: idea.premise.slice(0, 500),
+          description: [`Hook: ${idea.hook}`, `Angle: ${idea.angle}`, idea.whyNow ? `Why now: ${idea.whyNow}` : null, `Evidence: ${idea.evidenceNotes}`].filter(Boolean).join('\n\n').slice(0, 5000),
+          ...length,
+        },
+        actor,
+        { metadata: { ideaId: idea.id, channel: idea.channel.slug } },
+        tx,
+      );
+      // Put in the channel and pinned to its newest guide version: the guide the video is made with from research to render.
+      await setProjectChannel(tx, project.id, idea.channelId, { refuseAnthologyFilm: this.deps.episodesEnabled === true });
+      await tx.channelIdea.update({ where: { id: ideaId }, data: { status: 'STARTED', projectId: project.id } });
+      const job = await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, actor, tx);
+      return { project, job };
+    });
+    await projects.jobQueued(job);
+    await this.deps.onStarted?.(project.id);
     const row = await db.channelIdea.findUniqueOrThrow({ where: { id: ideaId }, include: { channel: channelSelect } });
     return toIdeaView(row);
   }
@@ -540,12 +554,14 @@ export class IdeasService {
   /** The approvals inbox: ideas waiting (best first), finished videos waiting to be watched, the newest batches, the autonomous channels whose Ideas agent rests. */
   async inbox(): Promise<InboxView> {
     const { db } = this.deps;
-    const ideas = (await db.channelIdea.findMany({ where: { status: 'PITCHED' }, orderBy: [{ score: 'desc' }, { createdAt: 'desc' }], take: 100, include: { channel: channelSelect } })).map(toIdeaView);
-    const batches = (await db.ideaBatch.findMany({ orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
+    // Only the owner's open channels: an archived or internal channel's ideas, batches and videos are not in the inbox, nor is an archived film's video.
+    const open = { status: { not: 'ARCHIVED' }, internal: false } as const;
+    const ideas = (await db.channelIdea.findMany({ where: { status: 'PITCHED', channel: open }, orderBy: [{ score: 'desc' }, { createdAt: 'desc' }], take: 100, include: { channel: channelSelect } })).map(toIdeaView);
+    const batches = (await db.ideaBatch.findMany({ where: { channel: open }, orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
     const autonomous = await db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true }, orderBy: { name: 'asc' } });
     const ideasPaused = (await Promise.all(autonomous.map((c) => ideasPause(db, c)))).filter((p): p is IdeasPauseView => p !== null);
     // Gate 2: each project's newest finished render that no approval of a later phase has passed.
-    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
+    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED', project: { NOT: { kind: 'FILM', archivedAt: { not: null } }, OR: [{ channelId: null }, { channel: open }] } }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
     const seen = new Set<string>();
     const videos: InboxVideoView[] = [];
     for (const r of renders) {

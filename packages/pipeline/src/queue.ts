@@ -13,7 +13,10 @@ export interface JobQueue {
   readonly name: string;
   /** A job row was committed as QUEUED (new, or rescheduled for retry). */
   notify(job: Job): Promise<void>;
-  /** Atomically claim the next runnable job: QUEUED → RUNNING, attempts + 1, locked by `workerId`. */
+  /**
+   * Atomically claim the next runnable job: QUEUED → RUNNING, attempts + 1, locked by `workerId`. Never a job of a
+   * project whose channel is not ACTIVE (paused or archived): it waits, QUEUED, until the channel is active again.
+   */
   claim(workerId: string): Promise<Job | null>;
   /** Refresh the lock of a running job so it is not treated as abandoned. */
   heartbeat(jobId: string, workerId: string): Promise<void>;
@@ -33,6 +36,9 @@ export class PostgresJobQueue implements JobQueue {
   async claim(workerId: string): Promise<Job | null> {
     // SKIP LOCKED lets any number of workers poll concurrently without ever
     // claiming the same job twice. Times use the database clock throughout.
+    // A job of a project whose channel is paused or archived is not claimed:
+    // it stays QUEUED, and is claimed as normal once the channel is active
+    // again. A project in no channel is held by nothing.
     const rows = await this.db.$queryRaw<{ id: string }[]>`
       UPDATE jobs
          SET status = 'RUNNING',
@@ -42,10 +48,14 @@ export class PostgresJobQueue implements JobQueue {
              started_at = now(),
              updated_at = now()
        WHERE id = (
-         SELECT id FROM jobs
-          WHERE status = 'QUEUED' AND run_after <= now()
-          ORDER BY run_after, created_at
-          FOR UPDATE SKIP LOCKED
+         SELECT j.id FROM jobs j
+          WHERE j.status = 'QUEUED' AND j.run_after <= now()
+            AND NOT EXISTS (
+              SELECT 1 FROM projects p JOIN channels c ON c.id = p.channel_id
+               WHERE p.id = j.project_id AND c.status <> 'ACTIVE'
+            )
+          ORDER BY j.run_after, j.created_at
+          FOR UPDATE OF j SKIP LOCKED
           LIMIT 1
        )
       RETURNING id`;

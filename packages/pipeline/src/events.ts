@@ -75,6 +75,10 @@ export const EVENT = {
   AUTOPILOT_ACTION: 'AUTOPILOT_ACTION',
   /** A mock job succeeded where the transition requires real providers (e.g. publishing). */
   PHASE_BLOCKED_MOCK: 'PHASE_BLOCKED_MOCK',
+  /** A person archived the film (who and why): it starts nothing and is left out of the default lists until it is brought back. */
+  PROJECT_ARCHIVED: 'PROJECT_ARCHIVED',
+  /** A person brought an archived film back. */
+  PROJECT_UNARCHIVED: 'PROJECT_UNARCHIVED',
   /** The project was put in a channel and pinned to the channel's newest guide version (written by @docengine/channel). */
   CHANNEL_GUIDE_PINNED: CHANNEL_GUIDE_EVENTS.PINNED,
   /** A person moved the project to its channel's newest guide version (written by @docengine/channel). */

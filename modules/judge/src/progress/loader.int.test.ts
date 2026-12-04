@@ -348,16 +348,15 @@ describe('a mixed board', () => {
     expect(archived).toMatchObject({ flags: { archived: true }, waitingOn: { who: 'NOBODY', reason: 'Archived' }, health: 'OK' });
   });
 
-  it('leaves the films of an internal channel out once channels has that column, and reads the same without it', async () => {
+  it('leaves the films of a channel marked internal out, and lists them when asked', async () => {
     const s = await seed();
     const before = (await loadProductionSnapshots(db, {}, 15)).map((l) => l.snapshot.project.title).sort();
-    // The column another package adds (channels.internal), inside a transaction that is rolled back.
+    // The channel is marked internal inside a transaction that is rolled back.
     const rollback = new Error('roll back');
     let inside: string[] = [];
     let asked: string[] = [];
     await expect(
       db.$transaction(async (tx) => {
-        await tx.$executeRaw`ALTER TABLE channels ADD COLUMN internal boolean NOT NULL DEFAULT false`;
         expect((await loadProductionSnapshots(tx, {}, 15)).map((l) => l.snapshot.project.title).sort()).toEqual(before);
         await tx.$executeRaw`UPDATE channels SET internal = true WHERE id = ${s.manual.id}::uuid`;
         inside = (await loadProductionSnapshots(tx, {}, 15)).map((l) => l.snapshot.project.title);
