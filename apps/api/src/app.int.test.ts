@@ -743,6 +743,18 @@ describe('script API', () => {
     expect((await script(app, frame.frameProjectId)).editorial.factCheck).toEqual({ allowed: false, reason: 'A script job is running' });
     await db.job.update({ where: { id: job.id }, data: { status: 'CANCELLED' } });
 
+    // Offered where ProjectService takes it (its frame script statuses): not while the narration is under way; once it
+    // is complete, the fact check rewinds the frame to the script phase.
+    await db.project.update({ where: { id: frame.frameProjectId }, data: { status: 'VOICE_REVIEW' } });
+    expect((await script(app, frame.frameProjectId)).editorial.factCheck).toEqual({ allowed: false, reason: "Not while the project is in VOICE_REVIEW: a frame's script is checked from its first draft until its narration is complete" });
+    expect((await app.inject({ method: 'POST', url: `/api/projects/${frame.frameProjectId}/script/fact-check`, payload: { baseVersion: 1 } })).statusCode).toBe(409);
+    await db.project.update({ where: { id: frame.frameProjectId }, data: { status: 'VOICE_COMPLETE' } });
+    expect((await script(app, frame.frameProjectId)).editorial.factCheck).toEqual({ allowed: true, reason: null });
+    const voiced = await app.inject({ method: 'POST', url: `/api/projects/${frame.frameProjectId}/script/fact-check`, payload: { baseVersion: 1 } });
+    expect(voiced.statusCode).toBe(202);
+    expect(await db.project.findUniqueOrThrow({ where: { id: frame.frameProjectId }, select: { status: true } })).toEqual({ status: 'SCRIPT_DRAFT' });
+    await db.job.update({ where: { id: voiced.json<JobView>().id }, data: { status: 'CANCELLED' } });
+
     // A running order that moved on: the version is not fact-checked for it (a 409).
     await db.episode.update({ where: { id: frame.episodeId }, data: { orderVersion: 2 } });
     const stale = await app.inject({ method: 'POST', url: `/api/projects/${frame.frameProjectId}/script/fact-check`, payload: { baseVersion: 1 } });

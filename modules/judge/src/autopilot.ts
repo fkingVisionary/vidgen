@@ -131,7 +131,7 @@ export function briefOf(fixes: readonly JudgeFix[], summary: string, max = 5000)
 }
 
 /** The checks a fact check of a script version as it stands can settle: the fact checker's answer, and its critical issues on narration changed since. */
-const FACT_CHECK_SETTLES: readonly string[] = ['fact_checked', 'fact_check'];
+const FACT_CHECK_SETTLES: readonly string[] = ['fact_checked', 'fact_check', 'episode.fact-checked'];
 
 /** How a script sent back is revised (the autopilot's activity records which). */
 export type ScriptRevisionPath = 'FACT_CHECK' | 'REVISION';

@@ -28,6 +28,15 @@ describe('how a script the Judge sends back is revised', () => {
     expect(precheck(script({ failedChecks: [FACT_CHECK], factFindings: ['FACT_RECHECK_REQUIRED'] }))).toMatchObject({ verdict: 'SEND_BACK', fixes: [{ instruction: `${FACT_CHECK.label}: ${FACT_CHECK.detail}` }] });
   });
 
+  it("an episode frame's version no fact check that answered has covered: a fact check of it as it stands", () => {
+    const FRAME_FACT_CHECKED = { id: 'episode.fact-checked', label: 'Every part covered by a fact check that answered', detail: 'Not fact-checked: sections 3, 4 unchecked: approval waits until a fact check of this version answers (run a fact check, or make a new version)' };
+    const FRAME_FACT_CHECK = { id: 'episode.fact-check', label: 'Fact check', detail: '3.2: The total was 90,000 guilders (test). (open: left for the editor)' };
+    expect(scriptRevisionPath(script({ failedChecks: [FRAME_FACT_CHECKED], factFindings: [] }))).toBe('FACT_CHECK');
+    // An open critical issue under episode.fact-check needs new words: a revision, alone or beside the unchecked parts.
+    expect(scriptRevisionPath(script({ failedChecks: [FRAME_FACT_CHECK], factFindings: ['OPEN_CRITICAL_FACT_ISSUE'] }))).toBe('REVISION');
+    expect(scriptRevisionPath(script({ failedChecks: [FRAME_FACT_CHECKED, FRAME_FACT_CHECK], factFindings: ['OPEN_CRITICAL_FACT_ISSUE'] }))).toBe('REVISION');
+  });
+
   it('a revision for anything else', () => {
     // Words the fact checker found wrong are still spoken (alone, or beside changed ones): they need new words.
     expect(scriptRevisionPath(script({ failedChecks: [FACT_CHECK], factFindings: ['OPEN_CRITICAL_FACT_ISSUE'] }))).toBe('REVISION');

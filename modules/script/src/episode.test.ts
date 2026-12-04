@@ -23,6 +23,7 @@ import {
   estimatedPayoffBlockKeys,
   framePrechecks,
   frameReport,
+  frameRulesOf,
   keepRepair,
   lowEnd,
   payoffBlockKeys,
@@ -36,6 +37,7 @@ import {
   type FrameCheckBlock,
   type FrameCheckSection,
   type FrameRules,
+  type FrameRulesContext,
 } from './episode.ts';
 import { DEFAULT_SCRIPT_CONFIG } from './config.ts';
 import type { FactCheckOutput } from './schemas.ts';
@@ -123,7 +125,7 @@ describe('the frame checks', () => {
   it("FRAMING with a figure: the presenter's own lines carry no figures, numbers or dates, but the story count", () => {
     const intro = section('INTRO', 2, [framing('Welcome back (test).'), framing('Tonight: 90,000 guilders for a flower, in 1637.')]);
     expect(checkFramingFigures(intro)).toEqual([
-      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90,000", "1637": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)' },
+      { kind: 'FRAMING_FIGURE', severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.2', detail: 'Section 2 (INTRO), block 2.2: a FRAMING block says "90,000", "1637": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)', count: 2 },
     ]);
     // Every number, small or spelled out, and every date; the number of stories is the presenter's own.
     const said = (text: string, storyCount?: number) => checkFramingFigures(section('INTRO', 2, [framing(text)]), [], storyCount).map((f) => f.detail.replace(/^.*a FRAMING block says (.*): framing.*$/, '$1'));
@@ -132,6 +134,14 @@ describe('the frame checks', () => {
     expect(said('Three stories tonight.', 3)).toEqual([]);
     expect(said('Three stories tonight.')).toEqual(['"Three"']);
     expect(said('Our first story is one of the strangest I know.', 3)).toEqual([]);
+    // The common number idioms say no figure; the same words with any other number do.
+    for (const line of ['One in a million.', 'A hundred years later…', 'It was a million to one.', 'A thousand times no.', 'Nine times out of ten, it is a mistake.', 'I am a hundred percent sure.', 'Not in a million years.', 'Two of a kind.', 'I was in two minds about this one.', 'You learn a thing or two.', 'They were on cloud nine.', 'A picture is worth a thousand words.']) {
+      expect(said(line, 3), line).toEqual([]);
+    }
+    expect(said('One in five buyers lost everything.', 3)).toEqual(['"five"']);
+    expect(said('Two hundred years later, the bulbs were forgotten.', 3)).toEqual(['"Two hundred"']);
+    expect(said('The horse started at a hundred to one.', 3)).toEqual(['"a hundred"']);
+    expect(said('Nine out of ten florists lost money.', 3)).toEqual(['"Nine", "ten"']);
     // A cited block's figures are the sourcing check's.
     expect(checkFramingFigures(section('INTRO', 2, [doc('It sold for 90,000 guilders.', ['S1:C003'])]))).toEqual([]);
     // Sourcing does not report a FRAMING block's figures again.
@@ -156,6 +166,31 @@ describe('the frame checks', () => {
     for (const line of ['Three stories tonight.', 'Our first story begins in a tavern.', 'It is one of the strangest stories I know.', "Tonight's theme: Things that refused to behave.", 'Our first story is called The Clock That Ran Backwards.', 'Hello, and welcome to Say What? That Actually Happened.']) {
       expect(found(framing(line)), line).toEqual([]);
     }
+  });
+
+  it("a sentence's first word, in any block, a presenter's line included: a name the dossiers know, or one a person's verb follows; never a common noun", () => {
+    const found = (b: FrameCheckBlock) => checkSourcing(section('CONCLUSION', 5, [b]), union).map((f) => f.detail.replace(/^Section 5 \(CONCLUSION\), block 5\.1: /, ''));
+    // Sound presenter lines, whatever verb follows the noun (S1:C002 gives no name, number or date).
+    for (const line of ['Greed won.', 'Luck ran out.', 'Fortune smiled on nobody.', 'Nature took its course.', 'Word got out.', 'Trouble began with a flower.', 'History made fools of them.', 'Money talks.', 'Reason left the room.']) {
+      expect(found(framing(line)), line).toEqual([]);
+      expect(found(doc(line, ['S1:C002'])), line).toEqual([]);
+    }
+    // A real unsourced name fails in any tense and in any block: where facts are stated, and in a presenter's line,
+    // where code is all that judges a fact checker's own edit (applyFramePatch); a name the dossiers know (S1:C004's
+    // innkeeper) too.
+    expect(found(doc('Rembrandt bought a bulb in a tavern.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.")']);
+    expect(found(unc('Rembrandt walks into a tavern, reportedly.', ['S1:C002']))).toEqual(['the name "Rembrandt" is in no claim the block cites ("Rembrandt walks into a tavern, reportedly.")']);
+    for (const [line, name] of [
+      ['Rembrandt bought a bulb in a tavern.', 'Rembrandt'],
+      ['Rembrandt walks into a tavern.', 'Rembrandt'],
+      ['Rembrandt feared the worst.', 'Rembrandt'],
+      ['Vermeer lost everything.', 'Vermeer'],
+    ] as const) {
+      expect(found(framing(line)), line).toEqual([`the name "${name}" is in no claim the block cites ("${line}")`]);
+    }
+    expect(found(framing('Testbroek kept a tavern.'))).toEqual(['the name "Testbroek" is in no claim the block cites ("Testbroek kept a tavern.")']);
+    // Inside a sentence, a capitalised word is a name in any block.
+    expect(found(framing('Then Pieter Graanhout won.'))).toEqual(['the names "Pieter", "Graanhout" are in no claim the block cites ("Then Pieter Graanhout won.")']);
   });
 
   it('numbers as they are said: digits of any size, spelled-out numbers, but not a lone "one", an ordinal or a fraction', () => {
@@ -230,6 +265,13 @@ describe('the frame checks', () => {
     ]) {
       expect(found(b), b.text).toEqual([]);
     }
+    // The presenter, named in the channel profile with its aliases, speaks for themself; a person of the story does not.
+    const hosted = (b: FrameCheckBlock, presenter = ['Professor Quill', 'the Professor']) => checkWording(section('INTRO', 2, [b]), union, ['Professor Quill', 'the Professor'], presenter).map((f) => f.kind);
+    expect(hosted(framing('Professor Quill thinks you will love this one.'))).toEqual([]);
+    expect(hosted(framing('Tonight the Professor hopes you stay for all three.'))).toEqual([]);
+    expect(hosted(framing('Professor Quill thinks you will love this one.'), [])).toEqual(['INTERIORITY']);
+    expect(hosted(doc('In Alkmaar, Jan Testbroek thought his bulbs were worth a fortune.', ['S1:C004']))).toEqual(['INTERIORITY']);
+    expect(hosted(doc('Professor Quill thinks Jan Testbroek feared the worst.', ['S1:C004']))).toEqual(['INTERIORITY']);
   });
 
   it('every part asked for, once; nothing outside the running order', () => {
@@ -254,10 +296,12 @@ describe('the frame checks', () => {
       resolvable: new Set(['S1:C003', 'S1:C005']),
       payoff: new Set(['S1:C005']),
       evidence: union,
-      ownWords: ['Say What?'],
+      ownWords: ['Say What?', 'Professor Quill'],
+      presenter: ['Professor Quill'],
     };
-    const ok = [section('COLD_OPEN', 1, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What?')])];
+    const ok = [section('COLD_OPEN', 1, [doc('In Alkmaar, in 1637, the bulbs sold for 90,000 guilders.', ['S1:C003'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What?'), framing('Professor Quill thinks you will love this one.')])];
     expect(validateFrame(ok, rules)).toEqual([]);
+    expect(validateFrame(ok, { ...rules, presenter: [] }).map((f) => [f.kind, f.ref])).toEqual([['INTERIORITY', '2.2']]);
     const bad = [section('COLD_OPEN', 1, [doc('In the first week of February 1637 nobody came.', ['S1:C005'])]), section('INTRO', 2, [framing('Hello, and welcome to Say What? Tonight: 1637.')])];
     expect(validateFrame(bad, rules).map((f) => [f.kind, f.ref])).toEqual([
       ['SPOILER', '1.1'],
@@ -299,6 +343,26 @@ describe('payoff and tease-able claims', () => {
       teaseable: ['C001', 'C002', 'C003'],
       other: ['C004'],
     });
+  });
+});
+
+describe("a frame run's rules (frameRulesOf)", () => {
+  it("names the presenter from the channel profile's presenter and its aliases, among the presenter's own words", () => {
+    const c: FrameRulesContext = {
+      parts: [{ seq: 2, key: 'INTRO', words: { min: 1, max: 60, target: 20 }, ahead: ['S1'] }],
+      stories: [{ key: 'S1', title: 'The Tulip Crash', cited: ['C003', 'C005'], payoff: ['C005'] }],
+      union,
+      episode: { theme: 'Things that refused to behave', logline: 'Three true stories.' },
+      channel: { name: 'Say What?', tagline: 'That Actually Happened.', presenter: { castKey: 'quill', name: 'Professor Quill', aliases: ['the Professor', ' Professor Quill '] } },
+    };
+    const rules = frameRulesOf(c);
+    expect(rules.presenter).toEqual(['Professor Quill', 'the Professor']);
+    expect(rules.ownWords).toEqual(['Say What?', 'That Actually Happened.', 'Professor Quill', 'the Professor', 'Things that refused to behave', 'Three true stories.', 'The Tulip Crash']);
+    expect(rules).toMatchObject({ resolvable: new Set(['S1:C003', 'S1:C005']), payoff: new Set(['S1:C005']), storyCount: 1, evidence: union });
+    // The presenter speaks for themself; a channel with no presenter in its profile has nobody to exempt.
+    const intro = [section('INTRO', 2, [framing('Professor Quill thinks you will love this one.')])];
+    expect(validateFrame(intro, rules)).toEqual([]);
+    expect(validateFrame(intro, frameRulesOf({ ...c, channel: { ...c.channel, presenter: null } })).map((f) => f.kind)).toEqual(['UNSOURCED', 'INTERIORITY']);
   });
 });
 
@@ -445,6 +509,34 @@ describe("the fact checker's patch on a frame", () => {
     }
   });
 
+  it('counts the problems of a kind in a block: a change that adds a figure, a name or a thought to a block already flagged for the kind adds a problem', () => {
+    // 1.2's "95,000" is in no claim it cites (S1:C003 gives 90,000): flagged before the fact check.
+    const tried = (d: ScriptDraft, text: string, check = problems) => applyFramePatch(d, { verdict: 'test', issues: [], edits: [edit('1.2', text)], removals: [], insertions: [] }, new Set([1]), check).changes.map((c) => [c.status, c.rejectionReason]);
+    const at = 'Adds a problem the checks find — Section 1 (COLD_OPEN), block 1.2:';
+    // A second sentence with a figure no claim gives; a second figure in the same sentence; a name no claim gives.
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. A single bulb fetched 5,200.')).toEqual([['REJECTED', `${at} "5,200" is in no claim the block cites ("A single bulb fetched 5,200.") [UNSOURCED]`]]);
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.')).toEqual([['REJECTED', `${at} "95,000", "400" are in no claim the block cites ("In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.") [UNSOURCED]`]]);
+    expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. Rembrandt bought one.')).toEqual([['REJECTED', `${at} the name "Rembrandt" is in no claim the block cites ("Rembrandt bought one.") [UNSOURCED]`]]);
+    // The flagged sentence reworded, its figure kept: as many as before, no problem added.
+    expect(tried(draft, 'In Alkmaar, all the bulbs sold for 95,000 guilders.')).toEqual([['ACCEPTED', null]]);
+    // A second thought nobody recorded, in a block that already gives one.
+    const felt: ScriptDraft = { ...draft, sections: [part(1, 'COLD_OPEN', [draft.sections[0]!.blocks[0]!, block('1.2', 'DOCUMENTED', ['S1:C004'], 'Jan Testbroek kept a tavern. He feared the worst.')])] };
+    const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), { ...rules, resolvable: new Set(['S1:C004']) });
+    expect(check(felt).map((f) => [f.kind, f.ref])).toEqual([['INTERIORITY', '1.2']]);
+    expect(tried(felt, 'Jan Testbroek kept a tavern. He feared the worst. He regretted every bulb.', check)).toEqual([
+      ['REJECTED', `${at} "He regretted every bulb." gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows [INTERIORITY]`],
+    ]);
+    expect(tried(felt, 'Jan Testbroek kept a tavern. Nobody knows what he feared.', check)).toEqual([['ACCEPTED', null]]);
+  });
+
+  it("rejects a fact checker's edit that puts a real person's unsourced name at the start of a presenter's line", () => {
+    const out = applyFramePatch(draft, { verdict: 'test', issues: [], edits: [edit('1.1', 'Some stories sound made up (test). Rembrandt bought a bulb in a tavern.')], removals: [], insertions: [] }, new Set([1]), problems);
+    expect(out.changes.map((c) => [c.status, c.rulesImpacted, c.rejectionReason])).toEqual([
+      ['REJECTED', ['UNSOURCED'], 'Adds a problem the checks find — Section 1 (COLD_OPEN), block 1.1: the name "Rembrandt" is in no claim the block cites ("Rembrandt bought a bulb in a tavern.") [UNSOURCED]'],
+    ]);
+    expect(out.draft.sections[0]!.blocks[0]!.text).toBe('Some stories sound made up (test).');
+  });
+
   it('a change that moves a part from within 15% of its budget to outside it adds a problem; one that keeps it within adds none', () => {
     // 1.1 and 1.2 speak 6 + 10 words, within a budget of 14–18: "in all" makes it 18, "at a single auction" 22 (22% over).
     const sized: FrameRules = { ...rules, parts: [{ seq: 1, key: 'COLD_OPEN', words: { min: 14, max: 18, target: 16 }, ahead: ['S1'] }] };
@@ -560,28 +652,45 @@ describe('the quality report', () => {
       'episode.quotes': 'PASS',
       'episode.interiority': 'PASS',
       'episode.fact-check': 'PASS',
+      'episode.fact-checked': 'PASS',
       'episode.narration': 'WARN',
     });
     expect(report.checks.find((c) => c.id === 'episode.narration')!.detail).toBe("No measured narration for S2: payoff claims taken from the script's estimated timing");
 
+    // An open critical issue fails the fact check (the words need fixing); the version is fact-checked all the same.
     const open = { ref: '1.2', severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER', note: 'wrong (test)', resolution: 'open: for the editor' };
-    expect(frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] }).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 1 });
-    expect(frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', stories: [] }).passed).toBe(false);
+    const issue = frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] });
+    expect(issue.passed).toBe(false);
+    expect(issue.checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status, c.metric, c.detail])).toEqual([
+      ['episode.fact-check', 'FAIL', 1, '1.2: wrong (test) (open: for the editor)'],
+      ['episode.fact-checked', 'PASS', 0, 'Every part covered'],
+    ]);
+    // A carried open issue on a version whose own fact check did not answer fails both.
+    const both = frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', unchecked: [1], stories: [] });
+    expect(both.checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.fact-check', 'episode.fact-checked']);
   });
 
-  it('fails closed: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
+  it('fails closed, under its own check: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
     const unavailable = frameReport([], { factCheck: null, carried: [], unavailable: 'down (test)', unchecked: [1, 2, 3], stories: [] });
     expect(unavailable.passed).toBe(false);
-    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-checked')).toMatchObject({
       status: 'FAIL',
+      label: 'Every part covered by a fact check that answered',
       detail: 'Not fact-checked (down (test)): sections 1, 2, 3 unchecked: approval waits until a fact check of this version answers (run a fact check, or make a new version)',
       metric: 3,
     });
+    // No open fact issue: what is missing is a fact check (a fact check alone settles it), not a fix of the words.
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', detail: 'No open fact issue', metric: 0 });
     // A version written on a base with unchecked parts, whose own fact check answered for what it rewrote only.
     const inherited = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [4], stories: [] });
-    expect(inherited.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Not fact-checked: section 4 unchecked: approval waits until a fact check of this version answers/) });
+    expect(inherited.passed).toBe(false);
+    expect(inherited.checks.find((c) => c.id === 'episode.fact-checked')).toMatchObject({ status: 'FAIL', metric: 1, detail: expect.stringMatching(/^Not fact-checked: section 4 unchecked: approval waits until a fact check of this version answers/) });
     const answered = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [], stories: [] });
-    expect(answered.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', detail: 'fine (test)', metric: 0 });
+    expect(answered.passed).toBe(true);
+    expect(answered.checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status, c.detail, c.metric])).toEqual([
+      ['episode.fact-check', 'PASS', 'fine (test)', 0],
+      ['episode.fact-checked', 'PASS', 'Every part covered', 0],
+    ]);
   });
 });
 

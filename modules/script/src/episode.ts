@@ -36,7 +36,7 @@ import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDra
 import { EPISODE_PROMPT_VERSION, FRAME_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import { withFictionPolicy } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
-import { WORDING, inventedInteriority } from './rules.ts';
+import { WORDING, inventedInteriorities } from './rules.ts';
 import { FactCheckOutput } from './schemas.ts';
 import { loadById, saveVersion, toDraft } from './store.ts';
 
@@ -144,6 +144,11 @@ export interface FrameFinding {
   /** The block it concerns ("3.2"), if one. */
   ref: string | null;
   detail: string;
+  /**
+   * How many things it reports, when more than one (figures, names or claims): a fact-check change that adds one to a
+   * block already flagged for the kind adds a problem. Absent: one.
+   */
+  count?: number;
 }
 
 /** The evidence the sourcing and class checks read (an EvidenceBase union satisfies it). */
@@ -173,6 +178,11 @@ export interface FrameRules {
    * theme and logline, and the stories' titles.
    */
   ownWords?: readonly string[];
+  /**
+   * The presenter's names (the channel profile's presenter, with its aliases): the presenter speaks for themself, so
+   * "Professor Quill thinks you will love this one." gives nobody an invented thought.
+   */
+  presenter?: readonly string[];
   /** How many stories the episode tells: a number the presenter may say without a claim ("three stories tonight"). */
   storyCount?: number;
 }
@@ -182,7 +192,15 @@ const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
 const AWAITS_FACT_CHECK = 'approval waits until a fact check of this version answers (run a fact check, or make a new version)';
 const refOf = (s: FrameCheckSection, b: FrameCheckBlock, i: number) => b.key ?? `${s.seq}.${i + 1}`;
 const pct = (n: number) => `${Math.round(n * 100)}%`;
-const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string): FrameFinding => ({ kind, severity, section: s?.seq ?? null, part: s?.key ?? null, ref, detail });
+const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: FrameCheckSection | null, ref: string | null, detail: string, count = 1): FrameFinding => ({
+  kind,
+  severity,
+  section: s?.seq ?? null,
+  part: s?.key ?? null,
+  ref,
+  detail,
+  ...(count > 1 ? { count } : {}),
+});
 
 /** Spoken words of a part (a figure counts as it is read aloud). */
 export const sectionWordCount = (s: FrameCheckSection) => s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
@@ -224,18 +242,22 @@ export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>,
     if (!spoiled.length) return [];
     const stories = [...new Set(spoiled.map(storyOfKey))];
     const of = stories.length > 1 ? `the payoffs of ${stories.join(' and ')}` : `${stories[0]}'s payoff`;
-    return [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, ${of} (told in the last 20% of its narration), before the story plays: tease without giving it away`)];
+    return [finding('SPOILER', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: cites ${spoiled.join(', ')}, ${of} (told in the last 20% of its narration), before the story plays: tease without giving it away`, spoiled.length)];
   });
 }
 
-/** A FRAMING block (the presenter's own line) says no figure, number or date: only the presenter's own numbers (the story count). */
+/**
+ * A FRAMING block (the presenter's own line) says no figure, number or date: only the presenter's own numbers (the
+ * story count), and the common number idioms, which say none ("One in a million.", "A hundred years later…").
+ */
 export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
   const own = ownTextOf(ownWords, storyCount);
   return s.blocks.flatMap((b, i) => {
     if (b.infoClass !== 'FRAMING') return [];
-    const dates = calendarDates(b.text);
-    const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(b.text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
-    return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`)] : [];
+    const text = withoutIdioms(b.text);
+    const dates = calendarDates(text);
+    const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
+    return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`, said.length)] : [];
   });
 }
 
@@ -266,11 +288,15 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
             .filter((n) => !numbers.has(n.value) && !own.numbers.has(n.value))
             .map((n) => n.text),
         ]);
-        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
+        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, loose.length));
       }
+      // A sentence's first word is firstWordName's to read (the shared check would read it as a name before any
+      // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
+      const words = rawWords(sentence);
+      const inside = unknownProperNouns(sentence, known).filter((w) => w !== words[0] || words.indexOf(w, 1) > 0);
       const first = firstWordName(sentence, known, names, dossier);
-      const unknown = unique([...(first ? [first] : []), ...unknownProperNouns(sentence, known)]);
-      if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`));
+      const unknown = unique([...(first ? [first] : []), ...inside]);
+      if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
     return out;
   });
@@ -403,6 +429,36 @@ function withoutDates(text: string, dates: readonly CalendarDate[]): string {
   return out;
 }
 
+/**
+ * Common number idioms, figures of speech that state no figure: "one in a million", "a million to one", "a hundred
+ * years later", "nine times out of ten", "a hundred percent", "two of a kind", "in two minds", "on cloud nine". Only
+ * the idiom's own number: "one in five", "two hundred years later" or "a hundred to one" (a horse's odds) are figures.
+ */
+const NUMBER_IDIOMS = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${[
+    'one in a (?:hundred|thousand|million|billion)',
+    '(?:a|one) (?:thousand|million|billion)[- ]to[- ]one',
+    'a thousand times (?:no|yes)',
+    'nine times out of ten',
+    'ten out of ten',
+    'a hundred(?: and ten)? per ?cent',
+    'a (?:hundred|thousand) years (?:later|on)',
+    'in a million years',
+    '(?:two|three) of a kind',
+    '(?:in|of) two minds',
+    'a (?:thing|trick) or two',
+    'on cloud nine',
+    'the whole nine yards',
+    'worth a thousand words',
+    'put two and two together',
+    'forty winks',
+  ].join('|')})(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+
+/** A text with its number idioms blanked out. */
+const withoutIdioms = (text: string) => text.replace(NUMBER_IDIOMS, (m) => ' '.repeat(m.length));
+
 /** The presenter's own words as tokens, and the numbers they say (with the story count). */
 function ownTextOf(ownWords: readonly string[], storyCount?: number): { tokens: Set<string>; numbers: Set<number> } {
   return {
@@ -451,11 +507,23 @@ const actsLikePerson = (verb: string | undefined): boolean => {
 };
 
 /**
- * A sentence's first word when it is a name, for the sourcing check (the shared check reads a first word as a name
- * only before a present-tense person verb, since sentences start with capitals anyway): a word the dossiers know as a
- * name, or one that acts like a person (a person's verb follows it, in any tense: "Rembrandt bought") and is no word of
- * the dossiers, no plural and no -ing form. Calendar words, pronouns and the known words are never names (the shared
- * check decides that, reading the word as it reads one inside a sentence), nor is a number word.
+ * Common nouns that open a sentence as its subject, a person's verb or not ("Greed won.", "Word got out.", "Money
+ * talks.", "History made fools of them."): never read as names.
+ */
+const COMMON_SUBJECTS = new Set(
+  'greed luck fortune fate destiny chance nature word news rumour rumor gossip trouble history money wealth poverty reason sense logic time night day dawn dusk morning evening winter summer spring autumn weather silence darkness light fear hope panic chaos madness envy pride ambition curiosity temptation love hate anger shame guilt grief sorrow joy hunger famine plague disease death life war peace disaster tragedy fame glory victory defeat revenge justice truth reality law power faith science progress demand business trade everything nothing something mankind humanity society'.split(
+    ' ',
+  ),
+);
+
+/**
+ * A sentence's first word when it is a name, for the sourcing check (sentences start with capitals anyway), in every
+ * block, a presenter's FRAMING line included: a word the dossiers know as a name; or one that acts like a person — a
+ * person's verb follows it, in any tense ("Rembrandt bought", "Rembrandt walks in", "Vermeer lost") — and is no common
+ * noun, no word of the dossiers, no plural and no -ing form, so a presenter's line may open on "Greed won." or "Luck ran
+ * out." but not on "Rembrandt bought a bulb in a tavern." Calendar words, pronouns and the known words (the presenter's
+ * own among them) are never names (the shared check decides that, reading the word as it reads one inside a
+ * sentence), nor is a number word.
  */
 function firstWordName(sentence: string, known: ReadonlySet<string>, names: ReadonlySet<string>, dossier: { has(word: string): boolean }): string | null {
   const words = rawWords(sentence);
@@ -464,7 +532,9 @@ function firstWordName(sentence: string, known: ReadonlySet<string>, names: Read
   if (!first || !lower || !/^\p{Lu}/u.test(first) || isNumberWord(lower)) return null;
   if (!unknownProperNouns(`and ${sentence}`, known).includes(first)) return null;
   if (names.has(lower)) return first;
-  return actsLikePerson(words[1]?.toLowerCase()) && !dossier.has(lower) && !/(?:s|ing)$/.test(lower) ? first : null;
+  if (COMMON_SUBJECTS.has(lower) || dossier.has(lower) || /(?:s|ing)$/.test(lower)) return null;
+  // A person's verb in any tense; the shared check's reading of a first word (a present-tense person verb) included.
+  return actsLikePerson(words[1]?.toLowerCase()) || unknownProperNouns(sentence, known).includes(first) ? first : null;
 }
 
 /**
@@ -475,7 +545,7 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     if (b.infoClass === 'FRAMING') {
-      return b.claimKeys.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a FRAMING block cites ${b.claimKeys.join(', ')}: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)`)] : [];
+      return b.claimKeys.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a FRAMING block cites ${b.claimKeys.join(', ')}: framing states no facts (make it DOCUMENTED or UNCERTAIN, worded as its claims' verdicts allow, or cut the facts)`, b.claimKeys.length)] : [];
     }
     if (!b.claimKeys.length) return [finding('UNCITED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: a ${b.infoClass} block cites no claim: cite the claims it states, or make it a FRAMING line without facts`)];
     if (b.infoClass !== 'DOCUMENTED' || !evidence) return [];
@@ -483,7 +553,7 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
       const verdict = evidence.claim(k)?.verdict;
       return verdict && verdict !== 'ESTABLISHED' ? [`${k} (${verdict})`] : [];
     });
-    return weaker.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`)] : [];
+    return weaker.length ? [finding('CLASS', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: DOCUMENTED, but cites ${weaker.join(', ')}: say it as its verdict allows, as UNCERTAIN`, weaker.length)] : [];
   });
 }
 
@@ -492,10 +562,12 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
  * worded as its verdict requires (the script rules' WORDING: PROBABLE hedged, DISPUTED contested, UNVERIFIED
  * unconfirmed, MYTH told as the story people tell, and only in an UNCERTAIN block); every quotation a verified
  * quotation of a cited claim (or the presenter's own words); and no thought, feeling or motive given to anyone the
- * sources do not record (the script rules' inventedInteriority: the channel invents none).
+ * sources do not record (the script rules' inventedInteriority: the channel invents none). The presenter (`presenter`:
+ * their names) speaks for themself: "Professor Quill thinks you will love this one." invents nobody's thought.
  */
-export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = []): FrameFinding[] {
+export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], presenter: readonly string[] = []): FrameFinding[] {
   const names = evidenceNames(evidence);
+  const host = new Set(presenter.flatMap((n) => wordTokens(n)));
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     const at = `${where(s)}, block ${ref}`;
@@ -512,8 +584,9 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
     }
-    const invented = inventedInteriority(b.text, subjectsOf(b.text, names));
-    if (invented) out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
+    for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names).filter((w) => !host.has(w)))) {
+      out.push(finding('INTERIORITY', 'PROBLEM', s, ref, `${at}: "${clip(invented, 90)}" gives someone a thought, feeling or motive no source records: say what the record shows, or that nobody knows`));
+    }
     return out;
   });
 }
@@ -557,7 +630,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     const words = checkWordBudget(s, part.words);
     if (words) out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
-    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords));
+    if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords, rules.presenter));
   }
   return out;
 }
@@ -714,6 +787,35 @@ export interface EpisodeFrameContext {
   style: ScriptStyleProfile;
   fictionDevices: FictionDevicePolicy;
   union: EvidenceBase;
+}
+
+/** What a frame run checks its draft against, from its context (the parts of it the rules read). */
+export interface FrameRulesContext {
+  parts: readonly Pick<FramePart, 'seq' | 'key' | 'words' | 'ahead'>[];
+  stories: readonly Pick<FrameStory, 'key' | 'title' | 'cited' | 'payoff'>[];
+  union: FrameEvidence;
+  episode: Pick<EpisodeFrameContext['episode'], 'theme' | 'logline'>;
+  channel: Pick<EpisodeFrameContext['channel'], 'name' | 'tagline' | 'presenter'>;
+}
+
+/**
+ * The rules a frame run checks its draft against: each part's budget and the stories after it, the claims the stories'
+ * approved scripts cite and their payoffs, the union evidence base, the presenter's names (the channel profile's
+ * presenter and its aliases, who speaks for themself), and what the presenter may say without a claim: the channel's
+ * and the presenter's names, the tagline, the episode's theme and logline, the stories' titles and their number.
+ */
+export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: string[]; presenter: string[] } {
+  const presenter = unique([c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].map((x) => clean(x)).filter(Boolean));
+  const ownWords = unique([c.channel.name, c.channel.tagline, ...presenter, c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
+  return {
+    parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+    resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
+    payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
+    evidence: c.union,
+    ownWords,
+    presenter,
+    storyCount: c.stories.length,
+  };
 }
 
 /** The architecture fields the context reads (the rest of a Story Engine 2.0 architecture is not needed here). */
@@ -1092,7 +1194,21 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
     const block = f.ref ? d.sections.flatMap((s) => s.blocks).find((b) => b.key === f.ref) : undefined;
     return `${f.kind}|${block ? `block ${uids.get(block)}` : f.section !== null ? `part ${f.section}` : 'script'}`;
   };
-  const judge = (d: ScriptDraft) => new Map(problems(d).filter((f) => f.severity === 'PROBLEM').map((f) => [keyOf(f, d), f] as const));
+  // Counted per key, finding by finding and item by item: a change that adds a sentence, figure, name or claim to a
+  // block already flagged for the kind adds a problem.
+  type Judged = Map<string, { n: number; fs: FrameFinding[] }>;
+  const judge = (d: ScriptDraft): Judged => {
+    const out: Judged = new Map();
+    for (const f of problems(d).filter((x) => x.severity === 'PROBLEM')) {
+      const k = keyOf(f, d);
+      const at = out.get(k) ?? { n: 0, fs: [] };
+      out.set(k, { n: at.n + (f.count ?? 1), fs: [...at.fs, f] });
+    }
+    return out;
+  };
+  // The problems `after` has more of than `before`: each told by a finding `before` has not, else by its first.
+  const added = (before: Judged, after: Judged) =>
+    [...after].filter(([k, v]) => v.n > (before.get(k)?.n ?? 0)).map(([k, v]) => v.fs.find((f) => !before.get(k)?.fs.some((g) => g.detail === f.detail)) ?? v.fs[0]!);
   const renumbered = (d: ScriptDraft): ScriptDraft => ({
     ...d,
     sections: d.sections.map((s) => ({
@@ -1120,12 +1236,12 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
     }
     const next = renumbered(tried.draft);
     const after = judge(next);
-    const introduced = [...after].filter(([k]) => !current.has(k)).map(([, f]) => f);
+    const introduced = added(current, after);
     if (introduced.length) {
       changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'REJECTED', rulesImpacted: [...new Set(introduced.map((f) => f.kind))], rejectionReason: `Adds a problem the checks find — ${introduced[0]!.detail} [${introduced[0]!.kind}]${introduced.length > 1 ? ` (and ${introduced.length - 1} more)` : ''}` });
       continue;
     }
-    const resolved = [...current].filter(([k]) => !after.has(k)).map(([, f]) => `resolves ${f.kind}`);
+    const resolved = added(after, current).map((f) => `resolves ${f.kind}`);
     changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'ACCEPTED', rulesImpacted: [...new Set(resolved)], rejectionReason: null });
     kept.set(c.id, tried.uid);
     work = next;
@@ -1133,7 +1249,7 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
   }
 
   // The kept changes together add no problem either.
-  const broken = [...current].filter(([k]) => !start.has(k)).map(([, f]) => f);
+  const broken = added(start, current);
   if (broken.length && changes.some((c) => c.status === 'ACCEPTED')) {
     for (const c of changes) if (c.status === 'ACCEPTED') Object.assign(c, { status: 'REJECTED', rulesImpacted: [...new Set(broken.map((f) => f.kind))], rejectionReason: `Final validation: the kept changes together add a problem — ${broken[0]!.detail}` });
     work = draft;
@@ -1343,17 +1459,8 @@ class FrameRun {
       { mode, sections: [...write], factCheck: [...covered], storiesSec: c.storiesSec, window: c.window, tight: c.tight },
     );
 
-    // What the presenter may say without a claim: the channel's and the presenter's names, the tagline, the episode's
-    // theme and logline, and the stories' titles.
-    const ownWords = unique([c.channel.name, c.channel.tagline, c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? []), c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
-    const rules: FrameRules = {
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
-      resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
-      payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
-      evidence: c.union,
-      ownWords,
-      storyCount: c.stories.length,
-    };
+    const rules = frameRulesOf(c);
+    const ownWords = rules.ownWords;
     const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);
     const inWritten = (fs: readonly FrameFinding[]) => fs.filter((f) => f.severity === 'PROBLEM' && (f.section === null || write.has(f.section)));
     const assemble = (written: readonly DraftSection[]): ScriptDraft => ({
@@ -1664,20 +1771,28 @@ export function frameReport(
     const status = problems.length ? 'FAIL' : fs.length ? 'WARN' : 'PASS';
     return { id: c.id, label: c.label, status, detail: fs.length ? fs.map((f) => f.detail).join('; ') : 'None found', metric: fs.length, threshold: 0 };
   });
-  // Fail closed: a fact checker that did not answer, or parts no fact check that answered has covered, stop approval.
+  // The fact check's open critical issues, its own and those carried from the base: settled by fixing the words.
   const open = [...(extra.factCheck?.issues ?? []), ...extra.carried].filter(openCritical);
-  const unchecked = extra.unchecked ?? [];
-  const notChecked =
-    extra.unavailable !== null || unchecked.length
-      ? `Not fact-checked${extra.unavailable !== null ? ` (${extra.unavailable})` : ''}${unchecked.length ? `: section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked` : ''}: ${AWAITS_FACT_CHECK}`
-      : null;
-  const failing = [...open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`), ...(notChecked ? [notChecked] : [])];
   checks.push({
     id: 'episode.fact-check',
     label: 'Fact check',
-    status: failing.length ? 'FAIL' : 'PASS',
-    detail: failing.length ? failing.join('; ') : (extra.factCheck?.verdict ?? 'No issues'),
-    metric: open.length + unchecked.length,
+    status: open.length ? 'FAIL' : 'PASS',
+    detail: open.length ? open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`).join('; ') : (extra.factCheck?.verdict ?? 'No open fact issue'),
+    metric: open.length,
+    threshold: 0,
+  });
+  // Fail closed, under its own id: a fact checker that did not answer, or parts no fact check that answered has
+  // covered, stop approval too, and a fact check alone of the version (revise.factCheck) settles them, not a rewrite.
+  const unchecked = extra.unchecked ?? [];
+  const notChecked = extra.unavailable !== null || unchecked.length > 0;
+  checks.push({
+    id: 'episode.fact-checked',
+    label: 'Every part covered by a fact check that answered',
+    status: notChecked ? 'FAIL' : 'PASS',
+    detail: notChecked
+      ? `Not fact-checked${extra.unavailable !== null ? ` (${extra.unavailable})` : ''}${unchecked.length ? `: section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked` : ''}: ${AWAITS_FACT_CHECK}`
+      : 'Every part covered',
+    metric: unchecked.length,
     threshold: 0,
   });
   const estimated = extra.stories.filter((s) => !s.measured).map((s) => s.key);
