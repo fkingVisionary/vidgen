@@ -1,6 +1,6 @@
 import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
-import { decideCommission, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
+import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
 export type { FrameFinding };
 
@@ -75,7 +75,9 @@ const REGENERABLE = new Set<VoiceQaFinding['kind']>(['MISSING_AUDIO', 'MISSING_A
 /** Voice findings that are the autopilot's own business (it approves the takes that pass QA) or no fault (MOCK audio). */
 const NOT_A_FAULT = new Set<VoiceQaFinding['kind']>(['TAKE_UNREVIEWED', 'MOCK_AUDIO']);
 
-const fix = (instruction: string, target: string | null = null): JudgeFix => ({ instruction: instruction.slice(0, 1500), target });
+/** A fix instruction's bound, in characters (JudgeFix). */
+const MAX_FIX = 1500;
+const fix = (instruction: string, target: string | null = null): JudgeFix => ({ instruction: instruction.slice(0, MAX_FIX), target });
 const list = (xs: readonly string[], n = 4) => `${xs.slice(0, n).join('; ')}${xs.length > n ? '; …' : ''}`;
 
 /** The deterministic verdict, when the artifact's own checks decide it (null: the Judge's model is asked). */
@@ -330,8 +332,9 @@ function finalizeCommission(rubric: Rubric, out: JudgeOutput | CommissionOutput,
   if (!facts?.profile) return undecided(`the commission cannot be decided: ${facts?.problem ?? 'no commissioning profile applies'}`);
   const d = decideCommission(facts.profile, out, { moreResearchUsed: facts.moreResearchUsed, sources: facts.sources });
   const verdict: JudgeVerdict = d.outcome === null ? 'ESCALATE' : COMMISSION_VERDICTS[d.outcome];
-  // The brief, in fix-sized pieces (the Autopilot appends it to the editorial brief of the further round).
-  const brief = d.outcome === 'MORE_RESEARCH' && d.brief ? (d.brief.match(/[\s\S]{1,1500}/g) ?? []).map((x) => fix(x)) : [];
+  // The brief, in fix-sized pieces cut between sentences or words (the Autopilot appends the record's whole brief to
+  // the editorial brief of the further round).
+  const brief = d.outcome === 'MORE_RESEARCH' && d.brief ? textPieces(d.brief, MAX_FIX).map((x) => fix(x)) : [];
   const overrides = [d.reason, ...d.notes];
   return { verdict, summary: `${out.summary} [${overrides.join('; ')}]`.slice(0, 1000), score: d.score, scores: d.scores, fixes: brief, risks: d.risks, overrides, commission: d };
 }

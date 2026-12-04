@@ -210,6 +210,29 @@ function evidenceText(e: FailureEvidence, sources: readonly string[]): string {
 const MAX_BRIEF = 2000;
 
 /**
+ * A text in pieces of at most `max` characters, never cut inside a word: each piece ends at the last sentence's end
+ * in the second half of what fits, else at the last word's end (a word longer than `max` alone is cut). The
+ * whitespace between pieces is dropped, so the pieces joined with a space read as the text.
+ */
+export function textPieces(text: string, max: number): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    const fits = rest.slice(0, max + 1);
+    const sentence = [...fits.matchAll(/[.!?]['")\]]*(?=\s)/g)].map((m) => m.index + m[0].length).filter((i) => i >= max / 2).at(-1);
+    const word = fits.search(/\s\S*$/);
+    const cut = sentence ?? (word > 0 ? word : max);
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/** A text cut to `max` characters at a sentence's or a word's end (textPieces' first piece). */
+const clipText = (text: string, max: number) => textPieces(text, max)[0] ?? '';
+
+/**
  * The commission as code decides it (§3.2), from the profile, the Judge's answer and the rounds used. In order:
  * - any hard failure (one the Judge flagged from the profile's list, the rights screen's, a fatal floor) rejects the
  *   story whatever it scores: REJECTED, resolvable only as the Judge says and never with a rights failure;
@@ -302,13 +325,13 @@ export function decideCommission(profile: CommissioningProfile, out: CommissionO
 
 /** The further round's brief: the Judge's, else what holds the story back (the criteria under their floor, else under the strong bar) with the Judge's reasons. */
 function researchBrief(out: CommissionOutput, profile: CommissioningProfile, scores: readonly JudgeScore[], belowFloor: readonly { criterion: string }[], strongAt: number): string {
-  if (out.moreResearch.trim()) return out.moreResearch.trim().slice(0, MAX_BRIEF);
+  if (out.moreResearch.trim()) return clipText(out.moreResearch, MAX_BRIEF);
   const weak = belowFloor.length ? new Set(belowFloor.map((b) => b.criterion)) : new Set(scores.filter((s) => s.score < strongAt).map((s) => s.criterion));
   const lines = profile.criteria.flatMap((c) => {
     const s = scores.find((x) => x.criterion === c.key);
     return s && weak.has(c.key) ? [`${c.label} (${s.score}/10): ${s.reason}`] : [];
   });
-  return `Research what holds the story back: ${lines.join(' ')}`.slice(0, MAX_BRIEF);
+  return clipText(`Research what holds the story back: ${lines.join(' ')}`, MAX_BRIEF);
 }
 
 // ── The record (what the Director derives the ledger from) ───────────────────

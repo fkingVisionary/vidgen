@@ -334,8 +334,16 @@ describe('the COMMISSION prompt', () => {
     const answer = await ask({ scores: { evidence: 7 }, moreResearch: brief });
     const back = finalizeJudgement(rubric, answer, commissionFacts());
     expect(back).toMatchObject({ verdict: 'SEND_BACK', commission: { outcome: 'MORE_RESEARCH', brief } });
-    expect(back.fixes.map((f) => f.instruction).join('')).toBe(brief);
-    expect(back.fixes.every((f) => f.instruction.length <= 1500 && f.target === null)).toBe(true);
+    // In fix-sized pieces cut between sentences, never inside a word.
+    expect(back.fixes.map((f) => f.instruction)).toEqual([brief.slice(0, 26 * 56 - 1), brief.slice(26 * 56)]);
+    expect(back.fixes.map((f) => f.instruction).join(' ')).toBe(brief);
+    expect(back.fixes.every((f) => f.instruction.length <= 1500 && f.instruction.endsWith('campaign.') && f.target === null)).toBe(true);
+    // With no sentence end where it is cut, between words.
+    const words = 'archives parliamentary diaries newspapers soldiers emus '.repeat(30).trim();
+    const split = finalizeJudgement(rubric, await ask({ scores: { evidence: 7 }, moreResearch: words }), commissionFacts()).fixes.map((f) => f.instruction);
+    expect(split).toHaveLength(2);
+    expect(split.join(' ')).toBe(words);
+    expect(split.flatMap((x) => x.split(' '))).toEqual(words.split(' '));
     const reserve = finalizeJudgement(rubric, answer, commissionFacts({ moreResearchUsed: 1 }));
     expect(reserve).toMatchObject({ verdict: 'REJECT', fixes: [], commission: { outcome: 'RESERVE', band: 'REVIEW' } });
   });

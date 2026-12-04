@@ -23,6 +23,7 @@ import {
   rightsHardFailures,
   rightsRisks,
   shownMean,
+  textPieces,
   type CommissionFacts,
 } from './commissioning.ts';
 import { finalizeJudgement, weightedScore } from './verdict.ts';
@@ -164,6 +165,29 @@ describe('decideCommission: the mean', () => {
     expect(d.mean).toBe(7.496);
     expect(d).toMatchObject({ band: 'REJECT', outcome: 'REJECTED' });
     expect(d.reason).toBe('Rejected: it scored 7.4960, under the review bar of 7.5');
+  });
+});
+
+describe('textPieces (a brief in fix-sized pieces)', () => {
+  it('cuts at the last sentence end in the second half of what fits, else between words, never inside a word', () => {
+    expect(textPieces('Short enough.', 20)).toEqual(['Short enough.']);
+    expect(textPieces('  padded  ', 20)).toEqual(['padded']);
+    expect(textPieces('', 20)).toEqual([]);
+    // A sentence end in the second half: the piece ends there.
+    expect(textPieces('One two three. Four five six seven.', 20)).toEqual(['One two three.', 'Four five six seven.']);
+    // Only one in the first half: between words, as close to the bound as fits.
+    expect(textPieces('One. Two three four five six seven.', 20)).toEqual(['One. Two three four', 'five six seven.']);
+    // A closing quote or bracket stays with its sentence; a question or an exclamation ends one too.
+    expect(textPieces('Who won? (The emus.) Then the army left.', 22)).toEqual(['Who won? (The emus.)', 'Then the army left.']);
+    // A word longer than the bound is cut, alone.
+    expect(textPieces('Supercalifragilistic word', 10)).toEqual(['Supercalif', 'ragilistic', 'word']);
+    // Whatever the text, no piece is longer than the bound, and the pieces joined with a space read as the text.
+    const text = Array.from({ length: 400 }, (_, i) => (i % 7 === 6 ? `word${i}.` : `w${i}`)).join(' ');
+    for (const max of [15, 40, 99, 1500]) {
+      const pieces = textPieces(text, max);
+      expect(pieces.every((x) => x.length <= max && x === x.trim() && x.length > 0)).toBe(true);
+      expect(pieces.join(' ')).toBe(text);
+    }
   });
 });
 
