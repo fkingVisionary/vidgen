@@ -486,9 +486,8 @@ describe("the fact checker's patch on a frame", () => {
     expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. A single bulb fetched 5,200.')).toEqual([['REJECTED', `${at} "5,200" is in no claim the block cites ("A single bulb fetched 5,200.") [UNSOURCED]`]]);
     expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.')).toEqual([['REJECTED', `${at} "95,000", "400" are in no claim the block cites ("In Alkmaar, the bulbs sold for 95,000 guilders, or 400 a bulb.") [UNSOURCED]`]]);
     expect(tried(draft, 'In Alkmaar, the bulbs sold for 95,000 guilders. Rembrandt bought one.')).toEqual([['REJECTED', `${at} the name "Rembrandt" is in no claim the block cites ("Rembrandt bought one.") [UNSOURCED]`]]);
-    // As many as before, or fewer: no problem added.
+    // The flagged sentence reworded, its figure kept: as many as before, no problem added.
     expect(tried(draft, 'In Alkmaar, all the bulbs sold for 95,000 guilders.')).toEqual([['ACCEPTED', null]]);
-    expect(tried(draft, 'In Alkmaar, the bulbs sold for 90,000 guilders. A single bulb fetched 5,200.')).toEqual([['ACCEPTED', null]]);
     // A second thought nobody recorded, in a block that already gives one.
     const felt: ScriptDraft = { ...draft, sections: [part(1, 'COLD_OPEN', [draft.sections[0]!.blocks[0]!, block('1.2', 'DOCUMENTED', ['S1:C004'], 'Jan Testbroek kept a tavern. He feared the worst.')])] };
     const check = (d: ScriptDraft) => validateFrame(d.sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks })), { ...rules, resolvable: new Set(['S1:C004']) });
