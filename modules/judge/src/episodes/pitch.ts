@@ -699,8 +699,10 @@ class PitchRun {
    * pitch's theme with the episode PITCHED (held when weak), the event, and the result in the checkpoint, so a re-run
    * returns it. Under the locks, before anything is written: a run of this same job that wrote first has its result
    * returned; an episode that left the state the job pitches for meanwhile is skipped (reporting what was paid for);
-   * stories keyed `after` the episode's own that another pitch has since added to are not written (PitchRaceError).
-   * A story is never overwritten: a key another pitch wrote fails the create, and the job is retried the same way.
+   * stories keyed and ranked `after` the episode's own are not written once those have changed (PitchRaceError):
+   * another pitch added to them, or their ranks moved with no story added, which no story key would show (ranks are
+   * not unique, so nothing else would refuse a second story at a rank). A story is never overwritten: a key another
+   * pitch wrote fails the create, and the job is retried the same way.
    */
   private async persist(
     episode: Loaded,

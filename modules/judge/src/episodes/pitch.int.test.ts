@@ -599,6 +599,42 @@ describe('EPISODE_PITCH', () => {
     expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(3);
   });
 
+  it("a repitch whose episode's stories were re-ranked while it ran, with no story added, is retried: it ranks its stories after the episode's own as they now stand, paying for nothing again", async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    s.ai.queue(experimentsPitch());
+    await runPitch(s, ep);
+    await s.episodes.decide(ep.id, { decision: 'APPROVE' }, 'owner');
+    s.ai.queue({
+      candidates: [story('The Radium Girls', 'Radium Girls poisoning, 1917', '1910s', 'United States, New Jersey', 'TRAGEDY', 8), story('The Kite That Caught Lightning', 'Franklin kite experiment, 1752', '18th century', 'British America', 'WONDER', 8.5)],
+    });
+    // The repitch read the episode's eight stories (the last is K8, rank 8). While it searches, another writer moves K8
+    // one place down: the last rank changes and no key is added, so no story key of the repitch's would collide.
+    let moved = false;
+    s.search.before = async () => {
+      if (moved) return;
+      moved = true;
+      await db.episodeCandidate.update({ where: { episodeId_candidateKey: { episodeId: ep.id, candidateKey: 'K8' } }, data: { rank: 9 } });
+    };
+    const before = { searches: s.search.count, calls: s.ai.requests.length };
+    const { job, result } = await runPitch(s, ep, { mode: 'TOP_UP', want: 2 });
+
+    // The first attempt wrote nothing (its ranks 9 and 10 would have put a story at K8's rank); the second ranked after K8.
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(result).toMatchObject({ outcome: 'TOPPED_UP', resumed: true, calls: 1, searches: 4 });
+    expect(result!.candidates.map((c) => [c.key, c.title, c.rank])).toEqual([
+      ['K9', 'The Radium Girls', 11],
+      ['K10', 'The Kite That Caught Lightning', 10],
+    ]);
+    const all = await db.episodeCandidate.findMany({ where: { episodeId: ep.id }, orderBy: { rank: 'asc' }, select: { candidateKey: true, rank: true } });
+    expect(all.map((c) => [c.candidateKey, c.rank])).toEqual([['K1', 1], ['K2', 2], ['K3', 3], ['K4', 4], ['K5', 5], ['K6', 6], ['K7', 7], ['K8', 9], ['K10', 10], ['K9', 11]]);
+    // The retry asked the writer and searched for nothing again, and the stories were written once.
+    expect(s.ai.requests.length - before.calls).toBe(1);
+    expect(s.search.count - before.searches).toBe(4);
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).toBe(2);
+  });
+
   it('an initial pitch for an episode no longer being pitched is skipped, writing nothing', async () => {
     const s = setup();
     await channel();
