@@ -142,6 +142,22 @@ export function sizingMinutes(format: MinuteRange, project: { targetMinutesExpli
   return project.targetMinutesExplicit && project.targetMinutesMax > format.max ? { min: project.targetMinutesMin, max: project.targetMinutesMax } : format;
 }
 
+/** How a binding pins (pinProjectGuide, and the channel service's setProjectChannel, which passes them on). */
+export interface PinOptions {
+  /**
+   * Channel isolation for anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §3.1; EPISODES_ENABLED): a single film
+   * (kind FILM) is never pinned to a guide version that would make it in the ANTHOLOGY format. Only the episode's
+   * Director makes anthology productions, with their kind and format set at insert. Off (the default): pinned as
+   * before episodes.
+   */
+  refuseAnthologyFilm?: boolean;
+}
+
+/** Why a single film is not made with a channel's guide version (PinOptions.refuseAnthologyFilm). */
+export function anthologyFilmRefusal(channelName: string, projectSlug: string, version: number): string {
+  return `${channelName} makes anthology episodes: project ${projectSlug}, a single film, is not made with its guide v${version} (an anthology's stories are made only by the channel's episodes)`;
+}
+
 /**
  * Pins a project that is in a channel but not pinned to the channel's newest
  * guide version, and fixes its format (the project's own, else that version's
@@ -150,10 +166,12 @@ export function sizingMinutes(format: MinuteRange, project: { targetMinutesExpli
  * versions keeps it (moving it on is adoptLatestGuide's job). The version must
  * be readable and have the format, so a bind that could only fail later fails
  * here. Run it in the binding's transaction (pass the transaction as `db`).
- * Returns the version pinned (null: no channel, or a channel without a guide).
+ * With `refuseAnthologyFilm`, a single film whose format there would be the
+ * anthology is refused (409). Returns the version pinned (null: no channel,
+ * or a channel without a guide).
  */
-export async function pinProjectGuide(db: Db, projectId: string): Promise<ChannelGuideRef | null> {
-  const project = await db.project.findUnique({ where: { id: projectId }, select: { slug: true, format: true, targetMinutesExplicit: true, channelGuide: { select: { id: true, version: true, channelId: true } }, channel: { select: { id: true, slug: true, name: true } } } });
+export async function pinProjectGuide(db: Db, projectId: string, opts: PinOptions = {}): Promise<ChannelGuideRef | null> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { slug: true, kind: true, format: true, targetMinutesExplicit: true, channelGuide: { select: { id: true, version: true, channelId: true } }, channel: { select: { id: true, slug: true, name: true } } } });
   if (!project) throw notFound('Project', projectId);
   if (project.channel && project.channelGuide?.channelId === project.channel.id) return { id: project.channelGuide.id, version: project.channelGuide.version };
   const newest = project.channel ? await newestGuide(db, project.channel.id) : null;
@@ -163,6 +181,7 @@ export async function pinProjectGuide(db: Db, projectId: string): Promise<Channe
     return null;
   }
   const format = formatFor(guideContent(newest).profile, project.format, `Project ${project.slug} cannot be pinned to ${project.channel.name}'s guide v${newest.version}`);
+  if (opts.refuseAnthologyFilm && project.kind === 'FILM' && format.key === 'ANTHOLOGY') throw new ChannelConfigError(anthologyFilmRefusal(project.channel.name, project.slug, newest.version));
   await db.project.update({ where: { id: projectId }, data: { channelGuideId: newest.id, format: format.key, ...followedTarget(project, format) } });
   await db.projectEvent.create({
     data: {

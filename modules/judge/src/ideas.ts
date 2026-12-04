@@ -153,7 +153,15 @@ export interface IdeasDeps {
   logger?: Logger;
   /** Called once an approved idea's project has started (the autopilot looks at it). */
   onStarted?: (projectId: string) => void;
+  /**
+   * Anthology episodes are on (EPISODES_ENABLED): a channel whose guide makes anthology episodes gets no project from
+   * an idea (docs/design/ANTHOLOGY_EPISODES.md §3.1, channel isolation). Off (the default): approved as before.
+   */
+  episodesEnabled?: boolean;
 }
+
+/** Why an idea of a channel that makes anthology episodes is not made into a project (with episodes on). */
+export const ANTHOLOGY_IDEA_REFUSAL = 'this channel makes anthology episodes';
 
 /**
  * The Ideas agent's instructions for a channel: framed by its profile's identity, scored on its commissioning
@@ -486,6 +494,9 @@ export class IdeasService {
     }
     // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
     const config = await channelConfigById(db, idea.channelId);
+    // Channel isolation: a channel whose guide makes anthology episodes makes nothing else (an idea pitched before its guide changed included).
+    const anthology = this.deps.episodesEnabled === true && config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY';
+    if (anthology) throw new ConflictError(`${idea.channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide!.version}), so "${idea.title}" is not made into a project of its own: deny it, or pitch its story in an episode`);
     const claimed = await db.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
     if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
     // Its length: a channel with a guide makes it in the guide's format, so the project names no target of its own and
@@ -503,7 +514,7 @@ export class IdeasService {
       { metadata: { ideaId: idea.id, channel: idea.channel.slug } },
     );
     // Put in the channel and pinned to its newest guide version: the guide the video is made with from research to render.
-    await setProjectChannel(db, project.id, idea.channelId);
+    await setProjectChannel(db, project.id, idea.channelId, { refuseAnthologyFilm: this.deps.episodesEnabled === true });
     await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'STARTED', projectId: project.id } });
     try {
       await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, actor);
