@@ -1,33 +1,45 @@
+import { ATTENTION_WORDS, HOME_ANCHORS } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { AttentionQueue } from '../components/attention.tsx';
 import { IdeaCard } from '../components/ideas.tsx';
+import { useAnchor } from '../components/NextStep.tsx';
 import { PackagePanel } from '../components/package.tsx';
+import { useServerNow } from '../components/progress.tsx';
 import { PublishControl } from '../components/publish.tsx';
+import { clockOffset } from '../making-plan.ts';
 
 const VERDICT_TONE: Record<string, string> = { PASS: 'bg-emerald-100 text-emerald-800', SEND_BACK: 'bg-amber-100 text-amber-800', ESCALATE: 'bg-red-100 text-red-800' };
 
 /**
- * The approvals inbox (STUDIO_PLAN §6, phone-first): ideas waiting for Gate 1 (best first, approve or deny with a
- * reason) and finished videos waiting to be watched (Gate 2), with the Judge's verdict. /inbox
+ * Home (STUDIO_DASHBOARD_AND_CHANNELS §6, dashboard S5): "what needs me?" as one list. The queue comes first: one card
+ * for each failure, stop, escalation and decision, in the server's order, each with its one action. Under it, the two
+ * lists where Gate 1 and Gate 2 are decided (the ideas waiting, the videos to watch): a Gate 1 or Gate 2 card opens
+ * its idea or video there, so the decision is made with the whole idea or the video itself in view, never from a
+ * card.
  */
 export function InboxPage() {
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: (q) => (q.state.data?.batches.some((b) => b.status === 'RUNNING') ? 5000 : 30_000) });
   const d = inbox.data;
+  const now = useServerNow(clockOffset(d?.attention?.serverNow, inbox.dataUpdatedAt));
+  // A card's link to an idea or a video on this page lands on it once the lists are on screen.
+  useAnchor(d !== undefined);
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Inbox</h1>
-        <p className="mt-1 text-xs text-stone-500">Your two gates: approve or deny each channel's ideas (an approved idea starts its research at once), and watch each finished video before it goes anywhere.</p>
-      </div>
+      <h1 className="text-2xl font-semibold">{ATTENTION_WORDS.title}</h1>
       {inbox.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {inbox.isError && <p className="text-sm text-red-700">Could not load the inbox: {inbox.error.message}</p>}
       {d && (
         <>
-          <section className="space-y-3" data-inbox-ideas>
-            <h2 className="text-lg font-semibold">
-              Ideas waiting <span className="text-sm font-normal text-stone-500">({d.ideas.length})</span>
-            </h2>
+          <AttentionQueue inbox={d} now={now} />
+          <section className="space-y-3 border-t border-stone-200 pt-5" data-inbox-ideas>
+            <div>
+              <h2 className="text-lg font-semibold">
+                {ATTENTION_WORDS.ideasTitle} <span className="text-sm font-normal text-stone-500">({d.ideas.length})</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.ideasNote}</p>
+            </div>
             {d.batches.some((b) => b.status === 'RUNNING') && <p className="text-sm text-stone-600">An Ideas agent is working on a batch…</p>}
             {d.batches[0]?.status === 'FAILED' && <p className="text-sm break-words text-red-700">The last batch failed: {d.batches[0].error}</p>}
             {(d.ideasPaused ?? []).map((p) => (
@@ -46,21 +58,26 @@ export function InboxPage() {
             ) : (
               <div className="grid gap-3 lg:grid-cols-2">
                 {d.ideas.map((i) => (
-                  <IdeaCard key={i.id} idea={i} showChannel />
+                  <div key={i.id} id={HOME_ANCHORS.idea(i.id)} className="scroll-mt-16 rounded-lg">
+                    <IdeaCard idea={i} showChannel />
+                  </div>
                 ))}
               </div>
             )}
           </section>
-          <section className="space-y-3" data-inbox-videos>
-            <h2 className="text-lg font-semibold">
-              Videos to watch <span className="text-sm font-normal text-stone-500">({d.videos.length})</span>
-            </h2>
+          <section className="space-y-3 border-t border-stone-200 pt-5" data-inbox-videos>
+            <div>
+              <h2 className="text-lg font-semibold">
+                {ATTENTION_WORDS.videosTitle} <span className="text-sm font-normal text-stone-500">({d.videos.length})</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.videosNote}</p>
+            </div>
             {d.videos.length === 0 ? (
               <p className="text-sm text-stone-500">No finished video is waiting.</p>
             ) : (
               <ul className="grid gap-3 lg:grid-cols-2">
                 {d.videos.map((v) => (
-                  <li key={v.renderId} className="space-y-2 rounded-lg border border-stone-200 bg-white p-4">
+                  <li key={v.renderId} id={HOME_ANCHORS.video(v.projectId)} className="scroll-mt-16 space-y-2 rounded-lg border border-stone-200 bg-white p-4">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         {v.channel && <p className="text-xs text-stone-500">{v.channel.name}</p>}

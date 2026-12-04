@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { ApiError, api } from '../api.ts';
+import { badgeCount } from '../attention-plan.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
 import { PRODUCT_NAME } from '../product.ts';
 
@@ -141,10 +142,11 @@ export function Layout({ children }: { children: ReactNode }) {
   const current = activeTab(pathname);
   const health = useQuery({ queryKey: HEALTH_KEY, queryFn: fetchHealth, refetchInterval: 30_000 });
   const tone = healthTone(health.data, health.isError);
-  // The Home badge is the inbox's count, as the old Inbox link had it: ideas waiting, and finished videos the Judge did
-  // not send back. It counts what Home shows; the board's own "needs you" count is on the Making page.
+  // The Home badge is the number of cards in Home's "Needs you" queue: every film the Making board counts as "needs
+  // you" (the same rule over the same films), and the ideas waiting at Gate 1 and the channels whose publishing account
+  // is in error, which are not productions and so are not on the board.
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 60_000 });
-  const waiting = (inbox.data?.ideas.length ?? 0) + (inbox.data?.videos.filter((v) => v.judge?.verdict !== 'SEND_BACK').length ?? 0);
+  const waiting = badgeCount(inbox.data);
 
   const tabs = TABS.map((t) => ({ ...t, active: current === t.key, badge: t.key === 'home' && waiting > 0 ? waiting : null }));
 
