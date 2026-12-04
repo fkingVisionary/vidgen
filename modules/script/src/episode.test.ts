@@ -460,6 +460,14 @@ describe("the fact checker's patch on a frame", () => {
     expect(out.changes[0]!.rejectionReason).toMatch(/^Adds a problem the checks find — Section 1 \(COLD_OPEN\): 22 words for a budget of 14–18 \(22% over the maximum\)/);
   });
 
+  it("skips an edit that only reorders a block's claims: the claims are compared as sets", () => {
+    const cited = { ...draft, sections: [part(1, 'COLD_OPEN', [block('1.1', 'DOCUMENTED', ['S1:C003', 'S1:C020'], 'In Alkmaar, the bulbs sold for 90,000 guilders.')])] };
+    const same = edit('1.1', 'In Alkmaar, the bulbs sold for 90,000 guilders.', ['S1:C020', 'S1:C003']);
+    const out = applyFramePatch(cited, { verdict: 'test', issues: [], edits: [same], removals: [], insertions: [] }, new Set([1]), problems);
+    expect(out.changes.map((c) => [c.ref, c.status, c.rejectionReason])).toEqual([['1.1', 'SKIPPED', 'It changes nothing']]);
+    expect(out.draft.sections[0]!.blocks[0]!.claimKeys).toEqual(['S1:C003', 'S1:C020']);
+  });
+
   it('changes only the sections the run may change, and removes a block from a part that keeps others', () => {
     const patch: FactCheckOutput = { verdict: 'test', issues: [], edits: [edit('2.1', 'Hello there (test).')], removals: [{ ref: '1.1', reason: 'test' }], insertions: [] };
     const out = applyFramePatch(draft, patch, new Set([1]), problems);
