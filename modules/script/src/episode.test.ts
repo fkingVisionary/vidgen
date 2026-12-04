@@ -1,4 +1,4 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, Rubric, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { EvidenceBase } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
@@ -615,6 +615,7 @@ describe('the token budgets', () => {
 
 describe('the rubric and the prompts', () => {
   it("episode-script.1 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
+    expect(Rubric.parse(EPISODE_SCRIPT_RUBRIC)).toEqual(EPISODE_SCRIPT_RUBRIC);
     expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.1', passScore: 7.5 });
     expect(EPISODE_SCRIPT_RUBRIC.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
       ['cold-open-tease', 2, 7],

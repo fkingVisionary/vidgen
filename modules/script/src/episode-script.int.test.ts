@@ -314,6 +314,23 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('# Evidence: the 7 claims the frame cites, with their verdicts');
     expect(prompt).toContain('S1:C001 [ESTABLISHED · HIGH] In March 1892 the town hall clock of Veldmoor began to run backwards after a repair.\n   evidence: "the hands of the town hall clock were seen to turn backwards"');
     expect(prompt).toContain(`[1.2 DOCUMENTED · S1:C001, S1:C002 · investigating/investigating] ${s1Tease}`);
+
+    // A revision of T1 alone copies the cold open, and with it the open CRITICAL issue: carried to v2, which fails until
+    // it is dealt with, though v2's own fact check (of T1) finds nothing.
+    fixtures[FRAME_TASKS.write] = {
+      parts: [{ key: 'T1', blocks: [framingBlock('A town that trusted its clock, whichever way it ran.', 'thinking', 'front'), storyBlock('S2', { infoClass: 'DOCUMENTED', claimKeys: ['C002'], text: 'On Saltrock, the fishermen logged the beam turning on schedule, every night.' })] }],
+    };
+    fixtures[FRAME_TASKS.factCheck] = cleanFrameFactCheck();
+    const revised = await runJob(s, frame, { notes: 'A warmer bridge (test).', revise: { baseVersion: 1, sections: [3] } });
+    expect(revised.status, revised.error ?? '').toBe('SUCCEEDED');
+    const v2 = (await loadFrameVersion(db, frame.frameProjectId, 2))!;
+    const c2 = ScriptContent.parse(v2.row.content);
+    expect(c2.factCheck?.issues).toEqual([]);
+    expect(c2.carriedFactIssues).toEqual([expect.objectContaining({ ref: '1.3', severity: 'CRITICAL', kind: 'UNSUPPORTED_STATEMENT', note: 'Who kept the lamp is the story (test).' })]);
+    expect(c2.carriedFactIssues?.[0]?.resolution).toMatch(/^open/);
+    expect(v2.draft.sections[0]!.blocks.map((b) => b.text)).toEqual(v1.draft.sections[0]!.blocks.map((b) => b.text));
+    expect(v2.row.qualityPassed).toBe(false);
+    expect(QualityReport.parse(v2.row.qualityReport).checks.filter((c) => c.status !== 'PASS').map((c) => [c.id, c.status])).toEqual([['episode.fact-check', 'FAIL']]);
   });
 
   it('revising section 4 rewrites that transition alone: the other parts are copied byte-identical, claim links included', async () => {
