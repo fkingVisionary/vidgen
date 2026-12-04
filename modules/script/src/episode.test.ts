@@ -132,6 +132,14 @@ describe('the frame checks', () => {
     expect(said('Three stories tonight.', 3)).toEqual([]);
     expect(said('Three stories tonight.')).toEqual(['"Three"']);
     expect(said('Our first story is one of the strangest I know.', 3)).toEqual([]);
+    // The common number idioms say no figure; the same words with any other number do.
+    for (const line of ['One in a million.', 'A hundred years later…', 'It was a million to one.', 'A thousand times no.', 'Nine times out of ten, it is a mistake.', 'I am a hundred percent sure.', 'Not in a million years.', 'Two of a kind.', 'I was in two minds about this one.', 'You learn a thing or two.', 'They were on cloud nine.', 'A picture is worth a thousand words.']) {
+      expect(said(line, 3), line).toEqual([]);
+    }
+    expect(said('One in five buyers lost everything.', 3)).toEqual(['"five"']);
+    expect(said('Two hundred years later, the bulbs were forgotten.', 3)).toEqual(['"Two hundred"']);
+    expect(said('The horse started at a hundred to one.', 3)).toEqual(['"a hundred"']);
+    expect(said('Nine out of ten florists lost money.', 3)).toEqual(['"Nine", "ten"']);
     // A cited block's figures are the sourcing check's.
     expect(checkFramingFigures(section('INTRO', 2, [doc('It sold for 90,000 guilders.', ['S1:C003'])]))).toEqual([]);
     // Sourcing does not report a FRAMING block's figures again.

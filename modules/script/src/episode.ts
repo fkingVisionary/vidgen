@@ -241,13 +241,17 @@ export function checkSpoilers(s: FrameCheckSection, payoff: ReadonlySet<string>,
   });
 }
 
-/** A FRAMING block (the presenter's own line) says no figure, number or date: only the presenter's own numbers (the story count). */
+/**
+ * A FRAMING block (the presenter's own line) says no figure, number or date: only the presenter's own numbers (the
+ * story count), and the common number idioms, which say none ("One in a million.", "A hundred years later…").
+ */
 export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
   const own = ownTextOf(ownWords, storyCount);
   return s.blocks.flatMap((b, i) => {
     if (b.infoClass !== 'FRAMING') return [];
-    const dates = calendarDates(b.text);
-    const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(b.text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
+    const text = withoutIdioms(b.text);
+    const dates = calendarDates(text);
+    const said = unique([...dates.map((d) => d.text), ...spokenNumbers(withoutDates(text, dates)).filter((n) => !own.numbers.has(n.value)).map((n) => n.text)]);
     return said.length ? [finding('FRAMING_FIGURE', 'PROBLEM', s, refOf(s, b, i), `${where(s)}, block ${refOf(s, b, i)}: a FRAMING block says ${quoted(said)}: framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)`, said.length)] : [];
   });
 }
@@ -419,6 +423,36 @@ function withoutDates(text: string, dates: readonly CalendarDate[]): string {
   for (const d of dates) out = `${out.slice(0, d.at)}${' '.repeat(d.text.length)}${out.slice(d.at + d.text.length)}`;
   return out;
 }
+
+/**
+ * Common number idioms, figures of speech that state no figure: "one in a million", "a million to one", "a hundred
+ * years later", "nine times out of ten", "a hundred percent", "two of a kind", "in two minds", "on cloud nine". Only
+ * the idiom's own number: "one in five", "two hundred years later" or "a hundred to one" (a horse's odds) are figures.
+ */
+const NUMBER_IDIOMS = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${[
+    'one in a (?:hundred|thousand|million|billion)',
+    '(?:a|one) (?:thousand|million|billion)[- ]to[- ]one',
+    'a thousand times (?:no|yes)',
+    'nine times out of ten',
+    'ten out of ten',
+    'a hundred(?: and ten)? per ?cent',
+    'a (?:hundred|thousand) years (?:later|on)',
+    'in a million years',
+    '(?:two|three) of a kind',
+    '(?:in|of) two minds',
+    'a (?:thing|trick) or two',
+    'on cloud nine',
+    'the whole nine yards',
+    'worth a thousand words',
+    'put two and two together',
+    'forty winks',
+  ].join('|')})(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+
+/** A text with its number idioms blanked out. */
+const withoutIdioms = (text: string) => text.replace(NUMBER_IDIOMS, (m) => ' '.repeat(m.length));
 
 /** The presenter's own words as tokens, and the numbers they say (with the story count). */
 function ownTextOf(ownWords: readonly string[], storyCount?: number): { tokens: Set<string>; numbers: Set<number> } {
