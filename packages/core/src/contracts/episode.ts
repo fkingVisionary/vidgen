@@ -141,13 +141,20 @@ export function scaledEpisodeCapUsd(episodeCapUsd: number | null | undefined, fo
 // ── Inputs ───────────────────────────────────────────────────────────────────
 
 /**
+ * The owner's brief on a pitch, in the owner's words: the stories to consider first (10 to 2000 characters once
+ * trimmed). The pitch writer reads it as data: it changes which stories are pitched, never a rule they are held to.
+ */
+const PitchBrief = z.string().trim().min(10).max(2000);
+
+/**
  * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
- * maximum; absent: the format's count) and may name a lower episode cap. The service checks the count against the
- * format.
+ * maximum; absent: the format's count) and may name a lower episode cap. The owner may add a brief. The service checks
+ * the count against the format.
  */
 export const EpisodePitchInput = z.strictObject({
   stories: z.number().int().min(PILOT_MIN_STORIES).max(12).optional(),
   capUsd: z.number().min(1).max(1000).optional(),
+  brief: PitchBrief.optional(),
 });
 export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
 
@@ -428,6 +435,8 @@ export const EpisodeSettings = z.looseObject({
   research: z.record(z.string(), z.unknown()).nullable().default(null),
   /** The expected costs the cost report compares against (USD by stage). */
   estimates: z.strictObject({ perStory: z.record(z.string(), z.number().nonnegative()), perEpisode: z.record(z.string(), z.number().nonnegative()) }).nullable().default(null),
+  /** The owner's brief the episode was pitched with (absent: none). Every pitch job of the episode reads it from here. */
+  brief: PitchBrief.optional(),
 });
 export type EpisodeSettings = z.infer<typeof EpisodeSettings>;
 

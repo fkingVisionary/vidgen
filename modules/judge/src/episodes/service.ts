@@ -77,6 +77,8 @@ export interface PitchedEpisode {
   runtimeMinutes: MinuteRange;
   storyCapUsd: number;
   episodeCapUsd: number;
+  /** The owner's brief the episode is pitched with (null: none). */
+  brief: string | null;
   createdBy: string;
   createdAt: string;
 }
@@ -143,6 +145,7 @@ function toPitched(e: Episode, guideVersion: number): PitchedEpisode {
     runtimeMinutes: settings.success ? settings.data.runtimeMinutes : { min: 0, max: 0 },
     storyCapUsd: Number(e.storyCapUsd),
     episodeCapUsd: Number(e.episodeCapUsd),
+    brief: settings.success ? (settings.data.brief ?? null) : null,
     createdBy: e.createdBy,
     createdAt: e.createdAt.toISOString(),
   };
@@ -185,8 +188,10 @@ export class EpisodeService {
    * channel's newest guide version, in the anthology format, its slug from the episode's id), the episode in PITCHING
    * with the settings and both caps snapshotted from that version (§11.1), then the frame's episode. The EPISODE_PITCH
    * job is the Director's to ensure. A pilot names its story count (`input.stories`, 3 to the format's maximum; §5.7)
-   * and may name a lower cap. Refused (409) for a channel that pitches no episode (no guide, not an anthology, no
-   * episode budget, archived) or while one is open (PITCHING or PITCHED): two pitches at once leave one.
+   * and may name a lower cap. The owner's brief (`input.brief`) is snapshotted into the settings, where every pitch job
+   * of the episode reads it, and recorded on the EPISODE_CREATED event; without one, neither has the key. Refused
+   * (409) for a channel that pitches no episode (no guide, not an anthology, no episode budget, archived) or while one
+   * is open (PITCHING or PITCHED): two pitches at once leave one.
    */
   async pitch(channelRef: string, actor: string, raw: EpisodePitchInput = {}): Promise<PitchedEpisode> {
     const input = EpisodePitchInput.parse(raw ?? {});
@@ -215,6 +220,7 @@ export class EpisodeService {
       runtimeMinutes: scaledRuntimeWindow(format, stories),
       research: this.deps.researchFor ? this.deps.researchFor(productionMinutes(format)) : null,
       estimates: null,
+      ...(input.brief ? { brief: input.brief } : {}),
     });
 
     const id = uuidv7();
@@ -246,7 +252,7 @@ export class EpisodeService {
           data: {
             projectId: frame.id,
             type: EPISODE_EVENTS.CREATED,
-            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${settings.pilot ? ' (a pilot)' : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story (${storyCapNote(caps.video, channelVideoCapUsd)}) and $${episodeCapUsd} the episode (guide v${guide.version})`,
+            message: `Episode made to be pitched for ${channel.name}: ${stories} stories${settings.pilot ? ' (a pilot)' : ''}, ${settings.runtimeMinutes.min}–${settings.runtimeMinutes.max} minutes, caps $${storyCapUsd} a story (${storyCapNote(caps.video, channelVideoCapUsd)}) and $${episodeCapUsd} the episode (guide v${guide.version})${settings.brief ? `. With the owner's brief (${settings.brief.length} characters): it names the stories to consider first, and changes no rule` : ''}`,
             data: json({
               episodeId: id,
               actor,
@@ -259,12 +265,13 @@ export class EpisodeService {
               videoCeilingUsd: this.deps.videoCeilingUsd,
               episodeCapUsd,
               guideVersion: guide.version,
+              ...(settings.brief ? { brief: settings.brief } : {}),
             }),
           },
         });
         return row;
       });
-      this.logger.info({ channel: channel.slug, episodeId: id, stories, actor }, 'episode made to be pitched');
+      this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}) }, 'episode made to be pitched');
       return toPitched(episode, guide.version);
     } catch (err) {
       // Another pitch of the channel won the race (the partial unique index refused this one): a 409, even when the

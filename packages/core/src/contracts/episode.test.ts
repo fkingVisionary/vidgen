@@ -87,6 +87,19 @@ describe('the pilot: fewer stories, a scaled window and cap (§5.7, SW-012)', ()
     // A key added later (the frozen cost report) is kept.
     expect(EpisodeSettings.parse({ ...settings, finalCost: { totals: {} } })).toHaveProperty('finalCost');
   });
+
+  it("takes the owner's brief on a pitch: optional, trimmed, 10 to 2000 characters, and absent from the settings unless given", () => {
+    const brief = 'Pitch the Hanoi rat bounty of 1902 first.';
+    expect(EpisodePitchInput.parse({ stories: 3, brief: `  ${brief}\n ` })).toEqual({ stories: 3, brief });
+    expect(EpisodePitchInput.parse({ brief: 'x'.repeat(2000) }).brief).toHaveLength(2000);
+    expect(EpisodePitchInput.parse({ brief: 'Ten chars.' }).brief).toBe('Ten chars.');
+    for (const bad of [{ brief: '' }, { brief: '   ' }, { brief: 'Too short' }, { brief: `   Too short   ` }, { brief: 'x'.repeat(2001) }, { brief: 42 }, { brief: null }]) expect(EpisodePitchInput.safeParse(bad).success, JSON.stringify(bad).slice(0, 40)).toBe(false);
+    // The settings: no key without a brief (an episode pitched before briefs parses as it did), the brief when given.
+    const base = { format: ANTHOLOGY, commissioning: SAY_WHAT.editorial.commissioning, pilot: true, runtimeMinutes: scaledRuntimeWindow(ANTHOLOGY, 3) };
+    expect(EpisodeSettings.parse(base)).not.toHaveProperty('brief');
+    expect(EpisodeSettings.parse({ ...base, brief }).brief).toBe(brief);
+    expect(EpisodeSettings.safeParse({ ...base, brief: 'short' }).success).toBe(false);
+  });
 });
 
 describe('Gate 1: the theme', () => {
