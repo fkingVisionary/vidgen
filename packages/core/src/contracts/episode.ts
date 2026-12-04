@@ -684,8 +684,11 @@ export type EpisodeStageFactory<Deps, Ctx, T extends EpisodeMediaJobType> = (dep
 export interface EpisodeScriptJobInput {
   episodeFrame: EpisodeFrameRef;
   notes?: string;
-  /** A revision of the named sections (scene sequence numbers) of a base version. */
-  revise?: { baseVersion: number; sections: number[]; brief: string };
+  /**
+   * A revision of the named sections (scene sequence numbers) of a base version; with `factCheck`, the fact checker
+   * alone over every part of the base as it stands (no writer; `sections` is empty).
+   */
+  revise?: { baseVersion: number; sections: number[]; brief: string; factCheck?: boolean };
 }
 
 /**

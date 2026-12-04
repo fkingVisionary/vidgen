@@ -1,7 +1,7 @@
 # Implementation plan: Say What? on the platform
 
-Last updated: 2026-12-03 (Stages 2A and 2B merged at `ad93ccd`; Stage 4's A1,
-B1, B2 and B3 merged at `485509c`; the Stage 3 seed, A2 and B4 under way). First written after the Stage 1 audit at HEAD `fe2d081`.
+Last updated: 2026-12-04 (Stages 2A and 2B merged at `ad93ccd`; Stage 3 merged at `2a7ba31` and seeded on
+Railway; Stage 4's A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way). First written after the Stage 1 audit at HEAD `fe2d081`.
 
 This file sets the build order for the owner's build mandate (§15 roadmap, §16
 acceptance). Each item lists the Stage 1 audit gap ids it closes and the files
@@ -114,7 +114,7 @@ the same item as work package A3 of the anthology design (Stage 4).
 Done when every stage reads its section through the resolver, the History &
 Economics snapshots are unchanged, and the tests pass.
 
-## Stage 3: Say What? configuration and brand (BUILT on `saywhat/3-s3-seed`, review fixes applied: #1, #2, #4 and #6; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths approved by the owner, SW-014)
+## Stage 3: Say What? configuration and brand (DONE: merged at `2a7ba31` and seeded on Railway on 2026-12-04, 45 brand files registered and stored; #1, #2, #4 and #6 here; #3 done in Stage 2B; #5 is the presenter rig, built as Stage 4's B3; the talking mouths approved by the owner, SW-014)
 
 Built as planned, with these notes:
 - **#1:** the canonical configuration is `modules/channel/src/channels/say-what.ts`
@@ -162,7 +162,7 @@ Built as planned, with these notes:
 | 5 | **DONE in Stage 4 B3 (merged `36a6a6c`).** A React SVG presenter rig in Remotion: expressions, lip-flap from word timings, body motion. A visual regression test per expression. Built: the rig (nods, antenna sway, breathing, face swaps with a cross-fade, the mouth track, pose dissolves), the presenter and clip templates, the lower third and the logo sting, with golden-still tests. The talking mouths it uses are approved (SW-014, 2026-12-03): skeptical closes to a short flat line; at rest every face is its canonical file, tested at 1080p; the mouth talks with restraint and follows the narration's word and character timings when it has them (`packages/render/src/mouth.ts`). | `mascot-presenter-rig` | new `packages/render/src/compositions/presenter.tsx`; `packages/core/src/contracts/render-spec.ts:329-351`; `packages/render/src/compositions/stage-motion.ts:129-133`; `modules/animation/src/stage/plan.ts:65-73` |
 | 6 | A brand thumbnail profile: mascot layouts, variants, and a check that the video pays off the title and thumbnail, against the approved claims (SW-005) | `thumbnail-profile`, `brand-thumbnail-system`, `packaging-brand-variants-and-qa`, `title-exaggeration-check` | `modules/judge/src/packaging.ts:26-47,157-191,324-337`, `rubrics.ts` (new PACKAGING gate), `artifacts.ts:65-84` |
 
-## Stage 4: the anthology (IN PROGRESS: A1, B1, B2 and B3 merged; A2 and B4 under way)
+## Stage 4: the anthology (IN PROGRESS: A1, A2, B1, B2, B3 and B4 merged; A3, A4 and B5 under way)
 
 The design is [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md)
 (v2, revised after an adversarial critique; its Appendix A answers each

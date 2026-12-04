@@ -142,6 +142,38 @@ export class EvidenceBase {
     });
   }
 
+  /**
+   * Several dossiers as one evidence base: an anthology episode's frame script cites the claims of every story it
+   * bridges. Each claim key is prefixed with its part's prefix and a colon ("S2" + "C014" → "S2:C014"); each claim keeps
+   * the text and figures its own dossier gives it, and the figures and words of every dossier are merged. Sources keep
+   * their ids (rows of their own projects). A union has no single dossier: its id is its parts' ids joined by "+", its
+   * version 0, its summary null and its content empty (each dossier's sections stay on its own base).
+   */
+  static union(parts: readonly { prefix: string; base: EvidenceBase }[]): EvidenceBase {
+    const prefixes = parts.map((p) => p.prefix);
+    const bad = prefixes.filter((p) => !/^[A-Za-z0-9_-]+$/.test(p));
+    if (bad.length) throw new Error(`Evidence union: prefixes are letters, digits, "_" or "-" (got ${bad.map((p) => JSON.stringify(p)).join(', ')})`);
+    if (new Set(prefixes).size !== prefixes.length) throw new Error(`Evidence union: prefixes repeat (${prefixes.join(', ')})`);
+    const key = (prefix: string, k: string) => `${prefix}:${k}`;
+    const sources = new Map<string, EvidenceSource>();
+    for (const { base } of parts) for (const s of base.sources.values()) if (!sources.has(s.id)) sources.set(s.id, s);
+    const union = new EvidenceBase({
+      dossierId: parts.map((p) => p.base.dossierId).join('+'),
+      dossierVersion: 0,
+      summary: null,
+      content: EMPTY_DOSSIER_CONTENT,
+      claims: parts.flatMap(({ prefix, base }) => [...base.claims.values()].map((c) => ({ ...c, key: key(prefix, c.key) }))),
+      sources: [...sources.values()],
+    });
+    for (const { prefix, base } of parts) {
+      for (const [k, text] of base.texts) union.texts.set(key(prefix, k), text);
+      for (const [k, figures] of base.figures) union.figures.set(key(prefix, k), new Set(figures));
+      for (const f of base.allFigures) union.allFigures.add(f);
+    }
+    union.dossierIndex = new WordIndex([...parts.flatMap(({ base }) => [base.summary ?? '', JSON.stringify(base.content)]), ...union.texts.values()].join('\n'));
+    return union;
+  }
+
   has(key: string): boolean {
     return this.claims.has(key);
   }
@@ -286,6 +318,20 @@ export class EvidenceBase {
       .join('\n');
   }
 }
+
+/** The content of a union (no single dossier): every section empty. */
+const EMPTY_DOSSIER_CONTENT: ResearchDossierContent = {
+  questions: [],
+  timeline: [],
+  keyFigures: [],
+  priceEvidence: [],
+  myths: [],
+  interpretations: [],
+  bubbleAssessment: { summary: '', argumentsFor: [], argumentsAgainst: [], claimKeys: [] },
+  narrativeHistory: { summary: '', milestones: [], claimKeys: [] },
+  openQuestions: [],
+  missingEvidence: [],
+};
 
 function clip(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim();

@@ -3,6 +3,7 @@ import {
   RENDER_LIMITS,
   RENDER_SPEC_VERSION,
   RenderSpec,
+  TRANSITION_MS,
   type ChannelStyleGuideContent,
   type RenderCaptionWord,
   type RenderCaptions,
@@ -24,7 +25,8 @@ import type { ShotInput, StageWord } from './types.ts';
  */
 
 export const TITLE_CARD_MS = 3000;
-export const TRANSITION_MS = 400;
+/** The scenes' transition: core's, which the episode writer also reads (a story segment's fades). */
+export { TRANSITION_MS };
 export const NARRATION_FILE = 'narration.wav';
 
 /**
