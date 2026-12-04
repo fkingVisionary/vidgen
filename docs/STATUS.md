@@ -164,6 +164,30 @@ within the approved budget (PRODUCTION_READINESS).
   - B5 (episode media): built and reviewed (25 findings, three must-fix,
     two of them paid calls with no ceiling); its fix round is next.
   - A6 (the Autopilot's episode rules): part built; resumes next.
+  - A6, built (branch `saywhat/4-a6-autopilot`, to be reviewed and merged):
+    the Autopilot holds a lease on a project while it advances it, decides
+    a story's research at COMMISSION and acts on what code decided there
+    (commission, one further research round, or archive), holds a member
+    of an episode where its episode is not ready for it, keeps a story to
+    its episode's cap plus its grants, renders one story of an episode at
+    a time, and ends a story at its segment (no packaging, no Gate 2).
+    Before a member is narrated its names are decided in one call (the
+    pronunciation pass); what is left is one owner card per episode. A
+    story's script is checked for standing on its own. Every escalation
+    carries a short code. A channel that is not active is treated as L0.
+    A single film's actions are frozen in a snapshot and unchanged but for
+    that code. Nothing nudges the Director yet (KI-122).
+  - A6, fix round after its review (same branch): a nudge that finds the
+    lease held marks it, and the holder looks again before it lets go; a
+    member that is out of its episode is held at its gates too (no Judge
+    call, nothing queued); a story whose segment is rendered waits for
+    its Director's reopening (`EPISODE_STORY_REOPENED`); a project that
+    is archived, or whose channel is not active, is left alone before
+    any Judge call or advice; grants are read with A5a's `grantsFor`; the
+    pronunciation pass never writes over a person's entry and copies a
+    name the episode already says; a refused render again is told on its
+    judgement; the render turn is tried, never waited for. Open: KI-121
+    to KI-129.
   - A5b (the Director itself): to be planned again, then built in two
     packages once A4b, A5a and A6 are merged.
   - LOOK2 (above). Building.

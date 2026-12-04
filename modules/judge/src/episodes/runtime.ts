@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { EPISODE_LOOPS, RuntimeCheck, TRANSITION_MS, type ChannelFormat, type EpisodeSettings, type RuntimeAction, type RuntimeCheckStage } from '@docengine/core';
+import { EPISODE_LOOPS, RuntimeCheck, TRANSITION_MS, productionMinutes, type ChannelFormat, type EpisodeSettings, type ProjectKind, type RuntimeAction, type RuntimeCheckStage } from '@docengine/core';
 import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts';
 
 /**
@@ -33,6 +33,21 @@ import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts
  *   - the longest story is the largest sec, then the lower commission score, then the later candidate key.
  * Candidate keys follow the pitch's rank, so a tie falls on the story the pitch ranked lower.
  */
+
+/** The shortest a story of the format may be estimated at (seconds): 90% of its shortest length (§3.6: 216 s for 4 minutes). */
+export function runtimeFloorSec(format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): number {
+  return productionMinutes(format as ChannelFormat).min * 60 * 0.9;
+}
+
+/**
+ * Whether a story's approved architecture or script is estimated under the format's floor (§3.6): the runtime would
+ * need padding, so the Autopilot does not start the next paid step and the Director replaces the story. Pure. False
+ * for anything but an episode's story, and for an artifact with no estimate (what is not known is not a rejection).
+ */
+export function belowFloor(project: { kind: ProjectKind }, artifact: { estimatedDurationSec: number | null }, format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): boolean {
+  if (project.kind !== 'EPISODE_STORY' || artifact.estimatedDurationSec === null) return false;
+  return artifact.estimatedDurationSec < runtimeFloorSec(format);
+}
 
 /** The share of the window above its floor where an estimate commissions a standby story (§5.2: 25–27.75 min of 25–36). */
 export const STANDBY_BAND = 0.25;

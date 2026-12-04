@@ -41,6 +41,8 @@ export interface ScriptScope {
   style: ScriptStyleProfile;
   /** The channel's fiction devices (its profile's narrative.fictionDevices; 'allowed' without a channel). */
   fictionDevices: FictionDevicePolicy;
+  /** The script is one story of an anthology episode (its project's kind is EPISODE_STORY): it must stand on its own (rules.ts EPISODE_REFERENCE). */
+  episodeStory?: boolean;
 }
 
 export interface CastInfo {
@@ -71,7 +73,7 @@ const DEFAULT_INSTRUCTION: Record<Presentation, string> = {
   INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
 };
 
-export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy }): ScriptScope {
+export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy; episodeStory?: boolean }): ScriptScope {
   const { architecture: a, evidence } = args;
   const cited = new Set<string>();
   const add = (keys: readonly string[]) => keys.forEach((k) => evidence.has(k) && cited.add(k));

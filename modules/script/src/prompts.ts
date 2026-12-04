@@ -359,6 +359,36 @@ export const NO_FICTION_DEVICES = `THE CHANNEL'S FICTION POLICY: NO FICTION DEVI
 - No invented thoughts, feelings or motives, for real people or anyone else. Say what the records show they did, said or wrote; where the sources are silent, say so ("nobody knows what he thought", "the records don't say why").
 - A fictional or composite figure, if the architecture has one, is narrated about, never voiced, and never given an inner life.`;
 
+/**
+ * One story of an anthology episode (a project of kind EPISODE_STORY; docs/design/ANTHOLOGY_EPISODES.md §6.3): the
+ * paragraph appended to the system prompts that plan, write and edit its narration. A single film's prompts stay as
+ * they were (nothing is added), so PROMPT_VERSION does not change with it; a story's script records
+ * scriptPromptVersion(true).
+ */
+export function episodeStoryRules(minutesEach: { min: number; max: number }): string {
+  return `THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE — ${minutesEach.min} to ${minutesEach.max} minutes long, and complete in itself. It will be shown again in other episodes and on its own, so it must stand without anything around it.
+- It opens on its own hook: the architecture's cold open is the first block, nothing comes before it, and the hook has landed within the first 20 seconds.
+- It has a whole shape inside that length: a beginning, development, escalation and a payoff — the moment that makes the viewer say "wait, what?" and its resolution — and the payoff comes in the last 20% of the runtime.
+- It never refers to the episode, to other stories, to a presenter or host, or to the channel. Never write "welcome back", "next story", "next up", "in this episode", "the previous story", "subscribe" or "like and …": the episode's presenter says what joins the stories, the story never does.`;
+}
+
+/** What a story's script adds to PROMPT_VERSION: its prompts carry the story paragraph. Bump it whenever episodeStoryRules changes. */
+export const EPISODE_STORY_PROMPT_SUFFIX = '+story-1';
+
+/**
+ * The prompt version a script records, and its saved progress is kept under: PROMPT_VERSION for every script but an
+ * anthology story's, whose prompts are a film's with the story paragraph (so a script's record says which it was
+ * written with, and a film's record is what it always was).
+ */
+export function scriptPromptVersion(episodeStory: boolean): string {
+  return episodeStory ? `${PROMPT_VERSION}${EPISODE_STORY_PROMPT_SUFFIX}` : PROMPT_VERSION;
+}
+
+/** A story of an anthology episode gets its paragraph (`story`: its length in minutes); every other script's prompt is returned as it is. */
+export function withEpisodeStory(system: string, story: { min: number; max: number } | null): string {
+  return story ? `${system}\n\n${episodeStoryRules(story)}` : system;
+}
+
 export function withFictionPolicy(system: string, policy: 'allowed' | 'forbidden'): string {
   return policy === 'forbidden' ? `${system}\n\n${NO_FICTION_DEVICES}` : system;
 }

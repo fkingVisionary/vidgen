@@ -1,0 +1,12 @@
+[
+  {
+    "gate": "SCRIPT",
+    "fixes": 1,
+    "level": "L1",
+    "action": "SENT_BACK",
+    "status": "SCRIPT_REVIEW",
+    "revision": "REVISION",
+    "judged": true,
+    "message": "Judge sent the script v1 back (1 of 2) for a revision of the whole script: The fact checker's critical issues are fixed: Block 1.2: the fact checker found \"The block misstates the claim (test).\" and it is not fixed; change the block's narration or rewrite its section"
+  }
+]

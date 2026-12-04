@@ -1,0 +1,58 @@
+{
+  "escalated": [
+    {
+      "gate": null,
+      "step": "STORY_MINING",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "RESEARCH_COMPLETE",
+      "judged": false,
+      "message": "Autopilot started story mining on the approved research dossier (about $1.50)"
+    },
+    {
+      "gate": "STORY_SELECTION",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORY_SELECTION",
+      "judged": true,
+      "message": "Judge approved the story selection (pack v1, 7 units) (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": "STORY",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "STORY_REVIEW",
+      "judged": true,
+      "message": "Judge approved the story architecture v1 (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "SCRIPT",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "STORY_APPROVED",
+      "judged": false,
+      "message": "Autopilot started the script from the approved story architecture (about $2.00)"
+    },
+    {
+      "code": "judge-escalated",
+      "gate": "SCRIPT",
+      "level": "L1",
+      "action": "ESCALATED",
+      "status": "SCRIPT_REVIEW",
+      "judged": true,
+      "message": "Judge escalated the script v1 to you: The death toll in section 2 cannot be settled from the dossier (test)."
+    }
+  ],
+  "handedBack": [
+    {
+      "gate": null,
+      "step": "VOICE",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "SCRIPT_APPROVED",
+      "judged": false,
+      "message": "Autopilot started the whole-script narration (voice run 1, House narrator v1, 1654 characters) (about $0.02)"
+    }
+  ]
+}

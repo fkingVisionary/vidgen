@@ -79,6 +79,8 @@ export const SCRIPT_FINDING_KINDS = [
   'FACT_RECHECK_REQUIRED', // a block whose narration changed after a critical fact issue: it must be fact-checked again
   // Semantic layers (Writing Engine 2)
   'DIRECTION_IN_NARRATION', // a production direction, label, tag or claim key inside the narration text
+  // An anthology episode's story (kind EPISODE_STORY): it stands on its own
+  'EPISODE_REFERENCE', // narration that refers to the episode, another story, the presenter or the channel
   // Warnings: the editor decides
   'BEAT_FROM_OTHER_SEQUENCE', // a block tells a beat of another sequence
   'QUESTION_POSED_LATE', // the central question is posed after the first third
@@ -247,6 +249,18 @@ const STOPWORDS = new Set('the a an of to in and or but that this it is was were
 
 const PAUSE_RANK = { NONE: 0, MICRO: 1, SHORT: 2, MEDIUM: 3, LONG: 4 } as const;
 
+/**
+ * What a story of an anthology episode never says (docs/design/ANTHOLOGY_EPISODES.md §6.3): the episode's presenter
+ * carries the episode, and the story is shown again in other contexts, so it never refers to the episode, another
+ * story, the presenter's segments or the channel. A phrase list, stated as such: it finds the common cases.
+ */
+export const EPISODE_REFERENCE_PATTERN = /\b(welcome back|next (story|up)|this episode|previous story|subscribe|like and)\b/i;
+
+/** The words of a narration that refer to the episode around a story ("welcome back", "next story", "subscribe"…), or null. */
+export function episodeReference(text: string): string | null {
+  return EPISODE_REFERENCE_PATTERN.exec(text)?.[0] ?? null;
+}
+
 // ── Block rules ──────────────────────────────────────────────────────────────
 
 /** Classes a block may take, given the classes of the beats it realises. */
@@ -373,6 +387,12 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
     if (invented) f('INVENTED_INTERIORITY', `"${invented}" gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows`);
   } else if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
     out.push({ kind: 'REAL_INTERIORITY', ref: b.key, detail: `${at} may give a real person thoughts or feelings no source records; frame them ("we can't know what he thought")` });
+  }
+
+  // A story of an anthology episode stands on its own: no word of the episode around it (blocking).
+  if (scope.episodeStory) {
+    const reference = episodeReference(text);
+    if (reference) f('EPISODE_REFERENCE', `"${reference}" speaks of the episode, another story, the presenter or the channel; a story of an anthology stands on its own and is shown again elsewhere: say it without the reference, or cut it`);
   }
 
   // Warnings.

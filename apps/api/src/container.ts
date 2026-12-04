@@ -1,6 +1,6 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
-import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
+import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -239,7 +239,9 @@ export function createContainer(
   const packager = new Packager({ db, providers, logger, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
   const youtube = env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null;
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
-  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
+  // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs it).
+  const pronunciations = new PronunciationPass({ db, providers, voice, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
+  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, pronunciations, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
   const ideasScheduler = new IdeasScheduler({ db, ideas, logger }, { enabled: env.AUTOPILOT_ENABLED && env.IDEAS_AUTOGENERATE, intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000, minWaiting: env.IDEAS_MIN_WAITING, batchSize: 5 });
   const runner = new JobRunner({

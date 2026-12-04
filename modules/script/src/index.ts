@@ -53,7 +53,7 @@ export {
 export { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
 export { EPISODE_PROMPT_VERSION } from './episode-prompts.ts';
 export { DEFAULT_SCRIPT_CONFIG, SCRIPT_MODES, SCRIPT_STEPS, parseNarrationModes, parseScriptModels, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
-export { NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST } from './prompts.ts';
+export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, scriptPromptVersion } from './prompts.ts';
 export { knownNames, moneyUses, narrationBlocks, scopeMoney, scriptNames } from './editorial.ts';
 export { uncertaintyOf } from './narration.ts';
 export { ScriptEditing, scopeFor, recheck, recheckForApproval } from './editing.ts';

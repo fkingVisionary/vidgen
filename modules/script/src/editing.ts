@@ -53,7 +53,9 @@ export async function scopeFor(db: Database | Tx, architectureId: string): Promi
   }
   const { scope, projectId } = await p;
   const config = await resolveChannelConfig(db, projectId);
-  return { ...scope, style: configScriptStyle(config), fictionDevices: config.profile.narrative.fictionDevices };
+  // A story of an anthology episode keeps its own rule when a person edits it (the gate is re-run with it).
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { kind: true } });
+  return { ...scope, style: configScriptStyle(config), fictionDevices: config.profile.narrative.fictionDevices, episodeStory: project?.kind === 'EPISODE_STORY' };
 }
 
 async function lockProject(tx: Tx, projectId: string): Promise<Project> {

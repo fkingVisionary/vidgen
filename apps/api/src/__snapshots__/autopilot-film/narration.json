@@ -1,0 +1,97 @@
+{
+  "once": [
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "runId": "<id>",
+      "takes": 16,
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": false,
+      "message": "Judge approved 16 take(s) of voice run 1 that pass voice QA"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "action": "REGENERATED",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Autopilot asked for new takes of chunk(s) 1 of the narration (voice run 1, assembly v1)"
+    },
+    {
+      "gate": "VOICE",
+      "fixes": 1,
+      "level": "L1",
+      "action": "SENT_BACK",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Judge sent the narration (voice run 1, assembly v1) back (1 of 1): Regenerate chunk #1: Chunk 1 has no usable take yet"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "runId": "<id>",
+      "takes": 1,
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": false,
+      "message": "Judge approved 1 take(s) of voice run 1 that pass voice QA"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Judge approved the narration (voice run 1, assembly v2) (8.0/10): Meets the rubric (test)."
+    },
+    {
+      "gate": null,
+      "step": "VISUAL_PLAN",
+      "level": "L1",
+      "action": "STARTED",
+      "status": "VOICE_COMPLETE",
+      "judged": false,
+      "message": "Autopilot started the storyboard of the whole film on the approved narration (about $1.00)"
+    }
+  ],
+  "always": [
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "runId": "<id>",
+      "takes": 16,
+      "action": "APPROVED",
+      "status": "VOICE_REVIEW",
+      "judged": false,
+      "message": "Judge approved 16 take(s) of voice run 1 that pass voice QA"
+    },
+    {
+      "gate": "VOICE",
+      "level": "L1",
+      "action": "REGENERATED",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Autopilot asked for new takes of chunk(s) 1 of the narration (voice run 1, assembly v1)"
+    },
+    {
+      "gate": "VOICE",
+      "fixes": 1,
+      "level": "L1",
+      "action": "SENT_BACK",
+      "status": "VOICE_REVIEW",
+      "judged": true,
+      "message": "Judge sent the narration (voice run 1, assembly v1) back (1 of 1): Regenerate chunk #1: Chunk 1 has no usable take yet"
+    },
+    {
+      "key": "failed:<id>",
+      "code": "job-failed",
+      "gate": null,
+      "level": "L1",
+      "action": "ESCALATED",
+      "status": "FAILED",
+      "judged": false,
+      "message": "VOICE failed in VOICE_GENERATING: NonRetryableError: No take could be generated (1 failed): see each take's error. Retry it or rewind the project."
+    }
+  ]
+}

@@ -82,10 +82,18 @@ The exceptions:
     screen, with no verdict; code decides with integer floors, fatal levels
     and hard failures (`decideCommission`), and writes REJECT only there.
     The Autopilot (A6) and the Director (A5) act on it.
+  - A6 built the Autopilot's side (branch `saywhat/4-a6-autopilot`): it acts
+    on the commission record's outcome, never its band or the model's words;
+    ACCEPTED approves the story's research as the Judge, MORE_RESEARCH is the
+    one further round (the decision's brief joins the project's editorial
+    brief), RESERVE and REJECTED archive the project once.
 - **#8:** research is still not a budget-checked step (KI-61).
   - A3 made RESEARCH a budget-checked `PaidStep` with an estimate
     (`researchEstimateUsd`) for A6's COMMISSION send-back; nothing calls it
     yet, and the estimate is unmeasured (KI-102).
+  - A6 calls it: a COMMISSION send-back's further research round is checked
+    against the story's cap in its episode (plus its grants) before anything
+    is changed.
 
 Done beyond the plan:
 - KI-01 and KI-02: fact issues are carried across versions, and an
@@ -211,6 +219,17 @@ instead of the owner belongs to the same item. `withdrawEpisodePublication`
 is the service check the Gate 2 rejection (A5) calls. A column for what
 Gate 2 approved (KI-113) and the same handling for a film's upload
 (KI-114) belong to the same stage.
+
+A6 builds the Autopilot's episode rules (`modules/judge/src/autopilot.ts`,
+design §6.4): the project lease, `gateOf` and `APPROVAL_GATE_OF`, the
+COMMISSION gate, a member's holds, the runtime floor (`belowFloor`), a
+member's cap with its grants, one story render per episode at a time, the
+story segment, escalation codes and the stronger escalation dedupe; the
+pronunciation pass (`modules/judge/src/pronunciation.ts`, §6.6); and the
+story-script lint and prompt paragraph (`modules/script/src/rules.ts`,
+`prompts.ts`, §6.3). A single film's actions are frozen in
+`apps/api/src/__snapshots__/autopilot-film/`. Its fix round (after the
+review) is in; KI-120 is fixed. Open: KI-121 to KI-129.
 
 The gap mapping:
 

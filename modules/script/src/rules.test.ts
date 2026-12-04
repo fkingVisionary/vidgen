@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { type DraftBlock, type ScriptDraft } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
-import { DISPUTED_PATTERN, MYTH_PATTERN, SCRIPT_BLOCKING, UNVERIFIED_PATTERN, checkScript, type ScriptFindingKind } from './rules.ts';
+import { DISPUTED_PATTERN, EPISODE_REFERENCE_PATTERN, MYTH_PATTERN, SCRIPT_BLOCKING, UNVERIFIED_PATTERN, checkScript, episodeReference, type ScriptFindingKind } from './rules.ts';
+import type { ScriptScope } from './scope.ts';
 import { fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
 import { allBlocks } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
@@ -332,5 +333,59 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     expect(blocked('He feared the worst.')).toHaveLength(0);
     // A feeling, not a body's state.
     expect(blocked('Testbroek felt the worst was coming.')).toHaveLength(1);
+  });
+});
+
+describe("a story of an anthology episode stands on its own (the story-script lint)", () => {
+  const story = { ...scope, episodeStory: true };
+  const at = (text: string) => withBlock(2, 1, { text, infoClass: 'DOCUMENTED', beatIds: ['2.2'], claimKeys: ['C007'] });
+  const found = (text: string, sc: ScriptScope = story) => checkScript(at(text), sc, { target }).filter((f) => f.kind === 'EPISODE_REFERENCE');
+
+  it('is the pattern the design gives, word for word', () => {
+    expect(EPISODE_REFERENCE_PATTERN.source).toBe(String.raw`\b(welcome back|next (story|up)|this episode|previous story|subscribe|like and)\b`);
+    expect(EPISODE_REFERENCE_PATTERN.flags).toBe('i');
+  });
+
+  it.each([
+    ['Welcome back. In April 1637 the courts sent the contracts back to the towns.', 'Welcome back'],
+    ['Our next story begins where the courts sent the contracts back to the towns.', 'next story'],
+    ['Next up: the courts sent the contracts back to the towns.', 'Next up'],
+    ['In this episode the courts sent the contracts back to the towns.', 'this episode'],
+    ['As in the previous story, the courts sent the contracts back to the towns.', 'previous story'],
+    ['The courts sent the contracts back to the towns. Subscribe for more.', 'Subscribe'],
+    ['The courts sent the contracts back to the towns, so like and share.', 'like and'],
+  ])('blocks %j', (text, words) => {
+    const f = found(text);
+    expect(f).toHaveLength(1);
+    expect(f[0]!.detail).toContain(`"${words}"`);
+    expect(f[0]!.detail).toMatch(/stands on its own/);
+    expect(episodeReference(text)).toBe(words);
+  });
+
+  it('is a blocking issue: the script report fails on it, under "the story, not the film about it"', () => {
+    expect(SCRIPT_BLOCKING).toContain('EPISODE_REFERENCE');
+    const d = at('Welcome back. In April 1637 the courts sent the contracts back to the towns.');
+    const report = computeScriptReport({ findings: checkScript(d, story, { target }), timing: scriptTiming(allBlocks(d), target), content: { editor: null, factCheck: { verdict: 'Sound (test).', issues: [] } }, notes: [] });
+    expect(report.passed).toBe(false);
+    const check = report.checks.find((c) => c.id === 'meta_narration')!;
+    expect(check.status).toBe('FAIL');
+    expect(check.detail).toMatch(/Welcome back/);
+  });
+
+  it('passes a story that says nothing of its episode', () => {
+    expect(found('In April 1637 the courts sent the contracts back to the towns.')).toEqual([]);
+    // Whole words only: "liked and", "subscribed", "the next storey".
+    expect(found('The towns liked and kept the ruling the courts sent back with the contracts.')).toEqual([]);
+    expect(episodeReference('He unsubscribed from the next storey.')).toBeNull();
+    const d = fixtureDraft(story);
+    expect(checkScript(d, story, { target }).filter((f) => SCRIPT_BLOCKING.includes(f.kind))).toEqual([]);
+  });
+
+  it('is never raised for a single film or an episode\'s frame: the same words pass as before', () => {
+    const text = 'Welcome back. In this episode the courts sent the contracts back to the towns. Subscribe.';
+    expect(found(text, scope)).toEqual([]);
+    expect(found(text, { ...scope, episodeStory: false })).toEqual([]);
+    // And a film's findings are the same list with and without the flag unset.
+    expect(checkScript(at(text), { ...scope, episodeStory: false }, { target })).toEqual(checkScript(at(text), scope, { target }));
   });
 });

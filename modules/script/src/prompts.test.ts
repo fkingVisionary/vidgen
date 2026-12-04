@@ -1,6 +1,7 @@
 import { styleBibleText } from '@docengine/writing';
 import { describe, expect, it } from 'vitest';
-import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, withFictionPolicy, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, withEpisodeStory, withFictionPolicy, writerSystemPrompt } from './prompts.ts';
+import { EPISODE_REFERENCE_PATTERN } from './rules.ts';
 
 /**
  * Production prompts are generic: they shape every documentary, so no fact,
@@ -153,5 +154,37 @@ describe("the channel's fiction policy in the script prompts", () => {
     expect(NO_FICTION_DEVICES).toMatch(/no invented dialogue/);
     expect(NO_FICTION_DEVICES).toMatch(/No invented thoughts, feelings or motives/);
     expect(NO_FICTION_DEVICES).not.toMatch(TOPIC);
+  });
+});
+
+describe("an anthology story's paragraph in the script prompts", () => {
+  it('adds nothing for a single film or an episode\'s frame: every prompt is unchanged', () => {
+    for (const text of Object.values(prompts)) expect(withEpisodeStory(text, null)).toBe(text);
+  });
+
+  it('for a story, appends one paragraph: self-contained, within the format\'s minutes, hook in 20 seconds, payoff in the last 20%', () => {
+    const w = withEpisodeStory(prompts.writer, { min: 4, max: 6 });
+    expect(w.startsWith(prompts.writer)).toBe(true);
+    const added = w.slice(prompts.writer.length);
+    expect(added).toBe(`\n\n${episodeStoryRules({ min: 4, max: 6 })}`);
+    expect(added).toMatch(/4 to 6 minutes long, and complete in itself/);
+    expect(added).toMatch(/within the first 20 seconds/);
+    expect(added).toMatch(/payoff comes in the last 20% of the runtime/);
+    expect(added).toMatch(/never refers to the episode, to other stories, to a presenter or host, or to the channel/);
+    expect(added).not.toMatch(TOPIC);
+  });
+
+  it('names every phrase the lint blocks, so the writer is told what the rule will refuse', () => {
+    const rules = episodeStoryRules({ min: 4, max: 6 });
+    for (const phrase of ['welcome back', 'next story', 'next up', 'this episode', 'previous story', 'subscribe', 'like and']) {
+      expect(rules).toContain(phrase);
+      expect(EPISODE_REFERENCE_PATTERN.test(phrase)).toBe(true);
+    }
+  });
+
+  it('comes before the fiction policy, which still has the last word', () => {
+    const w = withFictionPolicy(withEpisodeStory(prompts.writer, { min: 4, max: 6 }), 'forbidden');
+    expect(w.endsWith(`\n\n${NO_FICTION_DEVICES}`)).toBe(true);
+    expect(w.indexOf('ONE STORY OF AN ANTHOLOGY EPISODE')).toBeGreaterThan(prompts.writer.length - 1);
   });
 });

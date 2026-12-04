@@ -88,8 +88,11 @@ export type RiskFlag = (typeof RISK_FLAGS)[number];
 export const RISK_SEVERITIES = ['LOW', 'HIGH'] as const;
 export type RiskSeverity = (typeof RISK_SEVERITIES)[number];
 
-/** What the autopilot did. */
-export const AUTOPILOT_ACTIONS = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'STARTED', 'REGENERATED', 'ADVISED'] as const;
+/**
+ * What the autopilot did. REJECTED: it archived a story the COMMISSION gate did not commission (in reserve, or
+ * rejected: the judgement's commission record says which); never written for a single film.
+ */
+export const AUTOPILOT_ACTIONS = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'STARTED', 'REGENERATED', 'ADVISED', 'REJECTED'] as const;
 export type AutopilotAction = (typeof AUTOPILOT_ACTIONS)[number];
 
 // ── Rubrics ──────────────────────────────────────────────────────────────────
@@ -218,11 +221,12 @@ export interface AutopilotStateView {
   reason: string | null;
   /**
    * The per-video budget: recorded spend and the cap that applies — the channel's (its profile's production
-   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD). When the channel's
+   * section) when it sets a lower one, else the platform's (STUDIO_MAX_VIDEO_COST_USD); for a member of an anthology
+   * episode, its episode's cap for it plus the budget granted to it ('episode'). When the channel's
    * configuration cannot be read there is no cap to show (capUsd null) and capError says why: nothing paid
    * starts until it is fixed.
    */
-  budget: { spentUsd: number; capUsd: number | null; capSource?: 'channel' | 'platform'; capError?: string };
+  budget: { spentUsd: number; capUsd: number | null; capSource?: 'channel' | 'platform' | 'episode'; capError?: string };
 }
 
 export interface JudgePanelView {
@@ -230,4 +234,9 @@ export interface JudgePanelView {
   channel: { id: string; slug: string; name: string; autonomyLevel: AutonomyLevel } | null;
   judgements: JudgementView[];
   actions: AutopilotActionView[];
+  /**
+   * Only on the answer to a nudge (POST …/autopilot/run): whether this process's autopilot looked at the project, or
+   * found it held by another process's autopilot (which was told, and looks again before it lets go), in a sentence.
+   */
+  nudge?: { looked: boolean; message: string };
 }

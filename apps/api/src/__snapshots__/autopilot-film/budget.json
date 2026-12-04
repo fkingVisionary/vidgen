@@ -1,0 +1,12 @@
+[
+  {
+    "key": "budget:RESEARCH_COMPLETE:STORY_MINING:2",
+    "code": "budget",
+    "gate": null,
+    "level": "L1",
+    "action": "ESCALATED",
+    "status": "RESEARCH_COMPLETE",
+    "judged": false,
+    "message": "Cost overrun: story mining (about $1.50) would take this video to $2.40, over its budget of $2.00 (STUDIO_MAX_VIDEO_COST_USD; $0.90 spent so far)"
+  }
+]

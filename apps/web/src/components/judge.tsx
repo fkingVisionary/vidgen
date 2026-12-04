@@ -13,7 +13,7 @@ const VERDICT_TONE: Record<JudgeVerdict, string> = {
   REJECT: 'bg-slate-200 text-slate-800',
 };
 const VERDICT_WORDS: Record<JudgeVerdict, string> = { PASS: 'pass', SEND_BACK: 'send back', ESCALATE: 'escalate', REJECT: 'not commissioned' };
-const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SENT_BACK: 'sent back', ESCALATED: 'escalated', STARTED: 'started', REGENERATED: 'new takes', ADVISED: 'advised' };
+const ACTION_WORDS: Record<AutopilotAction, string> = { APPROVED: 'approved', SENT_BACK: 'sent back', ESCALATED: 'escalated', STARTED: 'started', REGENERATED: 'new takes', ADVISED: 'advised', REJECTED: 'not commissioned' };
 
 /**
  * The project's Judge panel (#judge on the project page): the channel's
@@ -59,7 +59,7 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
           ) : (
             <>
               Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
-              {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
+              {a.budget.capSource === 'channel' ? " (the channel's cap)" : a.budget.capSource === 'episode' ? " (its episode's cap for it)" : ''} spent.
             </>
           )}
         </p>
@@ -82,6 +82,7 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
         )}
       </div>
       {(ask.error || askRender.error || run.error) && <p className="mt-2 text-xs break-words text-red-700">{plainReason((ask.error ?? askRender.error ?? run.error)!.message)}</p>}
+      {run.data?.nudge && !run.data.nudge.looked && <p className="mt-2 text-xs break-words text-stone-600">{run.data.nudge.message}</p>}
       {panel.isError && <p className="mt-2 text-xs text-red-700">Could not load the Judge panel: {plainReason(panel.error.message)}</p>}
       {panel.data && panel.data.judgements.length === 0 && <p className="mt-3 text-sm text-stone-500">No judgement yet.</p>}
       {panel.data && panel.data.judgements.length > 0 && (

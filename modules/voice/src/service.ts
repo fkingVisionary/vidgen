@@ -638,15 +638,22 @@ export class VoiceService {
     return { approved, skipped, alreadyApproved, total: run.chunks.length, blocked, waiting };
   }
 
-  async updatePronunciation(id: string, raw: UpdatePronunciationInput, actor: string): Promise<void> {
+  /**
+   * Decides how a name is said. `onlyIfUndecided`: the write happens only while the entry is still PENDING and nobody
+   * has saved it (an automatic pass never replaces a decision made while it was working); false when it was not made.
+   */
+  async updatePronunciation(id: string, raw: UpdatePronunciationInput, actor: string, opts: { onlyIfUndecided?: boolean } = {}): Promise<boolean> {
     const input = UpdatePronunciationInput.parse(raw);
     const row = await this.db.voicePronunciation.findUnique({ where: { id } });
     if (!row) throw new NotFoundError('Pronunciation', id);
-    await this.db.voicePronunciation.update({
-      where: { id },
-      data: { method: input.method, pronunciation: input.method === 'DEFAULT' ? null : (input.pronunciation ?? null), status: input.status, ...(input.notes !== undefined ? { notes: input.notes } : {}), source: row.source === 'DETECTED' || row.source === 'SCRIPT' ? row.source : 'EDITOR', updatedBy: actor },
-    });
+    const data = { method: input.method, pronunciation: input.method === 'DEFAULT' ? null : (input.pronunciation ?? null), status: input.status, ...(input.notes !== undefined ? { notes: input.notes } : {}), source: row.source === 'DETECTED' || row.source === 'SCRIPT' ? row.source : 'EDITOR', updatedBy: actor };
+    if (opts.onlyIfUndecided) {
+      // Decided by someone since it was read: left as they decided it.
+      const { count } = await this.db.voicePronunciation.updateMany({ where: { id, status: 'PENDING', updatedBy: null }, data });
+      if (!count) return false;
+    } else await this.db.voicePronunciation.update({ where: { id }, data });
     await this.event(this.db, row.projectId, EVENT.VOICE_PRONUNCIATION_UPDATED, `Pronunciation of "${row.term}": ${input.status.toLowerCase()}${input.method !== 'DEFAULT' ? ` (${input.method.toLowerCase()} ${input.pronunciation})` : " (the voice's own reading)"}`, { actor, term: row.term });
+    return true;
   }
 
   // ── The profile library and a project's choice ───────────────────────────

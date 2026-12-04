@@ -79,6 +79,40 @@ export {
   type AutopilotDeps,
   type ScriptRevisionPath,
 } from './autopilot.ts';
+// The Autopilot's episode rules (docs/design/ANTHOLOGY_EPISODES.md §6.4, §6.6; work package A6).
+export { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, gateOf, memberCapUsd, memberHold, memberOut, type AdvanceOutcome, type EscalationCode, type MemberState } from './autopilot.ts';
+export { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
+export {
+  EPISODE_PRONUNCIATION_PASS_FAILED,
+  EPISODE_PRONUNCIATIONS_NEEDED,
+  EpisodePronunciationPassFailedData,
+  EpisodePronunciationsNeededData,
+  PRONUNCIATION_BATCH,
+  PRONUNCIATION_CONFIDENCE,
+  PRONUNCIATION_ESTIMATE_USD,
+  PRONUNCIATION_PASS_EVENT,
+  PRONUNCIATION_PROMPT_VERSION,
+  PRONUNCIATION_RETRY_MS,
+  PRONUNCIATION_TASK,
+  PRONUNCIATION_TRIES,
+  PendingPronunciation,
+  PronunciationOutput,
+  PronunciationPass,
+  PronunciationPassData,
+  decidePronunciations,
+  pendingPronunciations,
+  pronunciationCardKey,
+  pronunciationCardMessage,
+  pronunciationPrompt,
+  pronunciationSystemPrompt,
+  recordPronunciationCard,
+  resolvePronunciations,
+  type PronunciationDecision,
+  type PronunciationDeps,
+  type PronunciationPassOptions,
+  type PronunciationPassResult,
+  type PronunciationTerm,
+} from './pronunciation.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 // Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md): the Director's foundations — the running order, the runtime
 // rules, the committed-cost budget and the cost report (work package A5a).

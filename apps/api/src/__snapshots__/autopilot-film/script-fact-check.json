@@ -1,0 +1,29 @@
+[
+  {
+    "gate": "SCRIPT",
+    "fixes": 1,
+    "level": "L1",
+    "action": "SENT_BACK",
+    "status": "SCRIPT_REVIEW",
+    "revision": "FACT_CHECK",
+    "judged": true,
+    "message": "Judge sent the script v1 back (1 of 2) for a fact check of v1 as it stands: The fact checker's critical issues are fixed: Block 1.2: its narration changed after the fact checker found \"The block misstates the claim (test).\"; run a fact check of this version before approval"
+  },
+  {
+    "gate": "SCRIPT",
+    "level": "L1",
+    "action": "APPROVED",
+    "status": "SCRIPT_REVIEW",
+    "judged": true,
+    "message": "Judge approved the script v2 (8.0/10): Meets the rubric (test)."
+  },
+  {
+    "gate": null,
+    "step": "VOICE",
+    "level": "L1",
+    "action": "STARTED",
+    "status": "SCRIPT_APPROVED",
+    "judged": false,
+    "message": "Autopilot started the whole-script narration (voice run 1, House narrator v1, 1642 characters) (about $0.02)"
+  }
+]

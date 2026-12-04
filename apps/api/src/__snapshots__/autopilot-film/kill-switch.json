@@ -1,0 +1,10 @@
+[
+  {
+    "gate": "STORY_SELECTION",
+    "level": "L1",
+    "action": "ADVISED",
+    "status": "STORY_SELECTION",
+    "judged": true,
+    "message": "Judge advised PASS on the story selection (pack v1, 7 units); the autopilot is off (AUTOPILOT_ENABLED=false), so the decision is yours: Meets the rubric (test)."
+  }
+]
