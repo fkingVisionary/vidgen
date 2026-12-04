@@ -322,6 +322,11 @@ describe('one truth on the project page', () => {
     expect(showNextStep(voice('/projects/t/storyboard#plan'), narrate)).toBe(false);
     expect(showNextStep(voice('/projects/t#judge'), card('t', { step: 'NARRATE', who: 'BUDGET', code: 'BUDGET_STOP' }))).toBe(false);
   });
+  it("hides it when its button is the strip's action in another place (the same verb)", () => {
+    const gate2 = card('t', { step: 'GATE_2', who: 'OWNER', code: 'GATE_2', action: { key: 'WATCH_VIDEO', label: 'Watch the video', href: '/inbox', post: null } });
+    expect(showNextStep({ action: { to: '/projects/t/animation#render', label: 'Watch the animated video' } }, gate2)).toBe(false);
+    expect(showNextStep({ action: { to: '/projects/t/voice#takes', label: 'Listen to the takes' } }, narrate)).toBe(true);
+  });
   it('hides it while the machine has the film, or the channel is paused', () => {
     expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'WORKER', code: 'RUNNING' }))).toBe(false);
     expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'OWNER', code: 'CHANNEL_PAUSED' }))).toBe(false);

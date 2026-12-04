@@ -4,3 +4,13 @@
 html {
   scroll-padding-top: calc(3rem + env(safe-area-inset-top) + 0.5rem);
 }
+
+/* The loading line under the header while a page's code loads. */
+@keyframes shell-loading {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}

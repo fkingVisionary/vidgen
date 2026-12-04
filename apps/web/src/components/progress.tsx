@@ -158,9 +158,12 @@ export function SpendText({ cost, className = '' }: { cost: ProductionProgress['
 
 const buttonClass = 'relative z-10 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-4 text-sm font-medium text-white hover:bg-stone-700';
 
-/** The one action: a link to the page (and anchor) where it is decided. Never a call. */
-export function ActionButton({ p, onCard = false }: { p: ProductionProgress; onCard?: boolean }) {
-  const a = onCard ? cardAction(p) : actionLink(p);
+/**
+ * The one action: a link to the page (and anchor) where it is decided. Never a call. On a card and on the project
+ * page itself, Watch and Open are left off where they would only open the production's own page.
+ */
+export function ActionButton({ p, skipOwnPage = false }: { p: ProductionProgress; skipOwnPage?: boolean }) {
+  const a = skipOwnPage ? cardAction(p) : actionLink(p);
   if (!a) return null;
   return (
     <Link to={a.to} className={buttonClass} data-action={p.waitingOn.action?.key}>
@@ -210,7 +213,7 @@ export function ProductionCard({ p, now }: { p: ProductionProgress; now: number 
       <SpendText cost={p.cost} />
       {cardAction(p) && (
         <div className="pt-1">
-          <ActionButton p={p} onCard />
+          <ActionButton p={p} skipOwnPage />
         </div>
       )}
       {p.children && p.children.length > 0 && <NestedProductions items={p.children} now={now} />}
@@ -379,7 +382,7 @@ export function StepStrip({ p, now, hasPage }: { p: ProductionProgress; now: num
         <WaitingLine p={p} now={now} />
         {running && <p className="text-xs break-words text-stone-600">{running}</p>}
         {p.waitingOn.detail && <p className="text-xs break-words text-stone-600">{p.waitingOn.detail}</p>}
-        <ActionButton p={p} />
+        <ActionButton p={p} skipOwnPage />
         <div className="space-y-1 text-xs text-stone-600">
           {showInStep && <p className="tabular-nums">In this step {inStep}</p>}
           {left && <p>{left}</p>}

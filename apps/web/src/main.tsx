@@ -6,8 +6,8 @@ import { Layout } from './components/Layout.tsx';
 import './index.css';
 
 /**
- * Each page is its own chunk, loaded the first time it is opened (the shell keeps the old page and shows a thin line
- * meanwhile). A chunk that cannot be fetched (a deploy replaced it) fails into the shell's error boundary, which
+ * Each page is its own chunk, loaded the first time it is opened (the new tab is marked at once, and the page's place
+ * shows a thin moving line under the header and "Loading…" meanwhile). A chunk that cannot be fetched (a deploy replaced it) fails into the shell's error boundary, which
  * reloads once.
  */
 const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));

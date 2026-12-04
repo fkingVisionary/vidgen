@@ -1,6 +1,6 @@
 import type { HealthView } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
-import { Component, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Link, useLocation, useNavigationType } from 'react-router';
 import { ApiError, api } from '../api.ts';
 import { CHUNK_RELOAD_KEY, HEALTH_TONE_WORDS, TABS, activeTab, healthTone, isChunkLoadError, shouldReloadForChunk, type TabKey } from '../making-plan.ts';
@@ -75,32 +75,6 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { error: unkn
   }
 }
 
-/**
- * The path the browser is going to while the router still shows the old page (it renders the next page in a
- * transition, so a page whose code is still loading keeps the old one on screen). The URL changes at once; this reads
- * it after every click and Back or Forward, and clears when the new page is shown.
- */
-function usePendingPath(shownPath: string): string | null {
-  const [pending, setPending] = useState<string | null>(null);
-  const shown = useRef(shownPath);
-  shown.current = shownPath;
-  useEffect(() => setPending(null), [shownPath]);
-  useEffect(() => {
-    const check = () => {
-      const now = window.location.pathname;
-      setPending(now !== shown.current ? now : null);
-    };
-    const onClick = () => window.setTimeout(check, 0);
-    document.addEventListener('click', onClick);
-    window.addEventListener('popstate', onClick);
-    return () => {
-      document.removeEventListener('click', onClick);
-      window.removeEventListener('popstate', onClick);
-    };
-  }, []);
-  return pending;
-}
-
 /** Simple line icons, 24 px, drawn in the text colour. */
 const ICON_PATHS: Record<TabKey, ReactNode> = {
   home: <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" />,
@@ -145,9 +119,14 @@ const DOT: Record<ReturnType<typeof healthTone>, string> = { green: 'bg-emerald-
 /** The quiet stand-in while a page's code loads. */
 export function PageLoading() {
   return (
-    <p className="py-8 text-center text-sm text-stone-500" aria-live="polite">
-      Loading…
-    </p>
+    <>
+      <div className="fixed inset-x-0 top-[calc(3rem+env(safe-area-inset-top))] z-40 h-0.5 overflow-hidden bg-sky-100" role="progressbar" aria-label="Loading the page" data-pending>
+        <div className="h-full w-1/3 animate-[shell-loading_1.1s_ease-in-out_infinite] bg-sky-600 motion-reduce:animate-none" />
+      </div>
+      <p className="py-8 text-center text-sm text-stone-500" aria-live="polite">
+        Loading…
+      </p>
+    </>
   );
 }
 
@@ -157,9 +136,9 @@ export function PageLoading() {
  */
 export function Layout({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const pending = usePendingPath(pathname);
-  // A tapped tab is the active one at once, while its page's code is still loading.
-  const current = activeTab(pending ?? pathname);
+  // A tapped tab is the active one at once: the page's place is keyed on the path, so a page whose code is still
+  // loading shows its loading line and "Loading…" under the new tab instead of keeping the old page on screen.
+  const current = activeTab(pathname);
   const health = useQuery({ queryKey: HEALTH_KEY, queryFn: fetchHealth, refetchInterval: 30_000 });
   const tone = healthTone(health.data, health.isError);
   // The Home badge is the inbox's count, as the old Inbox link had it: ideas waiting, and finished videos the Judge did
@@ -172,7 +151,6 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen">
       <ScrollToTop />
-      {pending !== null && <div className="fixed inset-x-0 top-[calc(3rem+env(safe-area-inset-top))] z-40 h-0.5 animate-pulse bg-sky-600" role="progressbar" aria-label="Loading the page" data-pending />}
       <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="flex h-12 items-center justify-between pr-1 pl-4 md:pl-5">
           <Link to="/" className="text-base font-semibold tracking-tight text-stone-900">
