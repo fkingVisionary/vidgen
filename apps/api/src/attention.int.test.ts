@@ -121,7 +121,7 @@ async function seedStudio() {
   await db.videoPackage.create({ data: { projectId: upload.id, renderId: r.id, titles: json([]), description: 'd', chapters: json([]), tags: json([]), createdAt: ago(147) } });
   await db.publication.create({ data: { projectId: upload.id, channelId: l1.id, renderId: r.id, title: 'Upload failed', status: 'FAILED', error: 'The channel is not connected\n  at upload', approvedBy: 'owner', createdAt: ago(12), updatedAt: ago(10) } });
   // The channel's publishing account answers with an error.
-  await db.channelConnection.create({ data: { channelId: l1.id, provider: 'youtube', externalChannelId: 'UC-test', externalTitle: 'Needs L1', refreshTokenEnc: 'x.y.z', scopes: 'upload', status: 'ERROR', lastError: 'invalid_grant: Token has been expired or revoked.\nat refresh' } });
+  await db.channelConnection.create({ data: { channelId: l1.id, provider: 'test-platform', externalChannelId: 'channel-test', externalTitle: 'Needs L1', refreshTokenEnc: 'x.y.z', scopes: 'upload', status: 'ERROR', lastError: 'invalid_grant: Token has been expired or revoked.\nat refresh' } });
   // An idea waiting at Gate 1.
   const idea = await db.channelIdea.create({ data: { channelId: l0.id, title: 'The Emu War', hook: 'h', premise: 'p', angle: 'a', evidenceNotes: 'e', scores: json({ interest: 7, evidence: 7, fit: 7, novelty: 7 }), score: 7, targetMinutesMin: 8, targetMinutesMax: 12, createdAt: ago(100) } });
 
