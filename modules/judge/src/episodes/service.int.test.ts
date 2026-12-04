@@ -127,6 +127,41 @@ describe('EpisodeService.pitch', () => {
     expect(await db.episode.count({ where: { status: { not: 'CANCELLED' } } })).toBe(0);
   });
 
+  it("snapshots the owner's brief into the episode's settings and records it on EPISODE_CREATED; without one, neither has the key", async () => {
+    await sayWhat();
+    const s = service({ videoCeilingUsd: 20 });
+    const brief = "For the pilot: the Hanoi rat bounty of 1902, Diocletian's price edict of 301 AD,\nand the Kipper- und Wipperzeit of the 1620s.";
+    // Trimmed, and kept as the owner wrote it.
+    const ep = await s.pitch('say-what', 'owner', { stories: 3, brief: `  ${brief}\n\n` });
+    expect(ep).toMatchObject({ storiesTarget: 3, pilot: true, brief });
+    const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    expect((row.settings as { brief?: unknown }).brief).toBe(brief);
+    expect(EpisodeSettings.parse(row.settings)).toMatchObject({ pilot: true, brief });
+    const created = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.CREATED } });
+    expect(created.message).toBe(
+      `Episode made to be pitched for Say What?: 3 stories (a pilot), 15–21.5 minutes, caps $16 a story (the channel's video cap) and $66 the episode (guide v1). With the owner's brief (${brief.length} characters): it names the stories to consider first, and changes no rule`,
+    );
+    expect(created.data).toMatchObject({ episodeId: ep.id, actor: 'owner', storiesTarget: 3, pilot: true, brief });
+    // Nothing else of the episode moved: the caps and the window are the pilot's own.
+    expect(ep).toMatchObject({ runtimeMinutes: { min: 15, max: 21.5 }, storyCapUsd: 16, episodeCapUsd: 66 });
+
+    // A brief too short, too long or not text is refused before anything is made.
+    await db.episode.update({ where: { id: ep.id }, data: { status: 'CANCELLED' } });
+    const before = { episodes: await db.episode.count(), projects: await db.project.count() };
+    for (const bad of ['Too short', '   ', 'x'.repeat(2001), 42 as unknown as string]) await expect(s.pitch('say-what', 'owner', { brief: bad })).rejects.toThrow();
+    expect({ episodes: await db.episode.count(), projects: await db.project.count() }).toEqual(before);
+
+    // No brief: the settings and the event are as they were before a pitch could carry one. The scheduler's pitch has none.
+    const plain = await s.ensurePitched((await db.channel.findUniqueOrThrow({ where: { slug: 'say-what' } })).id);
+    if (plain.outcome !== 'PITCHED') throw new Error(`expected a pitch, got ${plain.outcome}`);
+    expect(plain.episode.brief).toBeNull();
+    const plainRow = await db.episode.findUniqueOrThrow({ where: { id: plain.episode.id } });
+    expect(Object.keys(plainRow.settings as object).sort()).toEqual(['commissioning', 'estimates', 'format', 'pilot', 'research', 'runtimeMinutes']);
+    const plainEvent = await db.projectEvent.findFirstOrThrow({ where: { projectId: plain.episode.frameProjectId, type: EPISODE_EVENTS.CREATED } });
+    expect(plainEvent.message).toBe("Episode made to be pitched for Say What?: 5 stories, 25–36 minutes, caps $16 a story (the channel's video cap) and $110 the episode (guide v1)");
+    expect(Object.keys(plainEvent.data as object).sort()).toEqual(['actor', 'channelVideoCapUsd', 'episodeCapUsd', 'episodeId', 'guideVersion', 'pilot', 'runtimeMinutes', 'storiesTarget', 'storyCapSource', 'storyCapUsd', 'videoCeilingUsd']);
+  });
+
   it('refuses a channel that pitches no episode, with why, and makes nothing', async () => {
     const s = service();
     // A single-film channel.
