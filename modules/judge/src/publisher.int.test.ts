@@ -1,0 +1,628 @@
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Database, Prisma } from '@docengine/database';
+import { ConflictError, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
+import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type StorageProvider } from '@docengine/providers';
+import { createScriptStage } from '@docengine/script';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
+import { useTestDatabase } from '../../../test/helpers.ts';
+import { EPISODE_PACKAGE_TASK, Packager } from './packaging.ts';
+import { Publisher } from './publisher.ts';
+import { YouTubeClient, seal } from './youtube.ts';
+
+/**
+ * An anthology episode at Gate 2 (ANTHOLOGY_EPISODES §10): its cut packaged (titles and thumbnail words that pay off,
+ * thumbnails from the stories' own video and the channel's approved vector poses), approved by the owner through
+ * approveEpisode, and uploaded by the loop as a stream from disk to a fake platform (a local HTTP server: nothing
+ * leaves the machine). Gate 2 is absolute: no other path reaches an upload. A film is approved and uploaded as before.
+ */
+
+const db = useTestDatabase();
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const uid = () => randomUUID().slice(0, 8);
+const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
+const KEY = randomBytes(32);
+const EPISODE_MS = 20 * 60_000;
+
+// ── The fake platform ────────────────────────────────────────────────────────
+
+interface PlatformRequest {
+  url: string;
+  method: string;
+  init: RequestInit & { duplex?: string };
+}
+
+/**
+ * The platform's endpoints answered in-process; the upload session's PUT goes over a real socket to a local server,
+ * which hashes the body as it arrives (so a streamed body is really read as a stream).
+ */
+class FakePlatform {
+  readonly requests: PlatformRequest[] = [];
+  readonly received: { bytes: number; sha256: string; chunks: number; headers: IncomingHttpHeaders }[] = [];
+  readonly thumbnails: { videoId: string; png: Uint8Array }[] = [];
+  /** The next session POSTs answer 400 (the platform refuses the upload). */
+  refuseSessions = 0;
+  private server: Server | null = null;
+  private base = '';
+
+  async start(): Promise<void> {
+    this.server = createServer((req, res) => {
+      const hash = createHash('sha256');
+      let bytes = 0;
+      let chunks = 0;
+      req.on('data', (c: Buffer) => {
+        hash.update(c);
+        bytes += c.length;
+        chunks++;
+      });
+      req.on('end', () => {
+        this.received.push({ bytes, sha256: hash.digest('hex'), chunks, headers: req.headers });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: `video-${this.received.length}` }));
+      });
+    });
+    await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve));
+    this.base = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
+
+  async stop(): Promise<void> {
+    await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+  }
+
+  readonly fetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    this.requests.push({ url, method: init?.method ?? 'GET', init: (init ?? {}) as PlatformRequest['init'] });
+    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'access-token' });
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable')) {
+      if (this.refuseSessions > 0) {
+        this.refuseSessions--;
+        return new Response(JSON.stringify({ error: { message: 'invalid title (test)' } }), { status: 400 });
+      }
+      return new Response('', { status: 200, headers: { location: `${this.base}/session/${this.requests.length}` } });
+    }
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set')) {
+      this.thumbnails.push({ videoId: new URL(url).searchParams.get('videoId') ?? '', png: init?.body as Uint8Array });
+      return Response.json({});
+    }
+    if (this.base && url.startsWith(this.base)) return fetch(url, init);
+    throw new Error(`The test platform got an unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  };
+
+  /** The session POSTs (their JSON metadata) and the PUTs of the upload bodies. */
+  sessions() {
+    return this.requests.filter((r) => r.url.includes('uploadType=resumable')).map((r) => JSON.parse(String(r.init.body)) as { snippet: Record<string, unknown>; status: Record<string, unknown> });
+  }
+  puts() {
+    return this.requests.filter((r) => r.method === 'PUT');
+  }
+}
+
+/** Storage that records every whole-object read (`get`): a master must never be read into memory. */
+function watchedStorage(): { storage: StorageProvider; gets: string[] } {
+  const inner = createProviders(ALL_MOCK).storage;
+  const gets: string[] = [];
+  const storage = new Proxy(inner, {
+    get(target, prop) {
+      if (prop === 'get') return async (key: string) => (gets.push(key), target.get(key));
+      const v = Reflect.get(target, prop, target) as unknown;
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+  return { storage, gets };
+}
+
+/** The mock AI with scripted answers per task: queued answers first (one per call), then the fixtures. Records every request. */
+class ScriptedAI extends MockAIProvider {
+  readonly requests: ObjectGenerationRequest<unknown>[] = [];
+  constructor(
+    fixtures: Record<string, unknown>,
+    private readonly queued: Record<string, unknown[]> = {},
+  ) {
+    super(fixtures);
+  }
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    this.requests.push(req as ObjectGenerationRequest<unknown>);
+    const next = this.queued[req.task]?.shift();
+    return next === undefined ? super.generateObject(req) : new MockAIProvider({ [req.task]: next }).generateObject(req);
+  }
+  prompts(task: string): string[] {
+    return this.requests.filter((r) => r.task === task).map((r) => String(r.messages.at(-1)?.content ?? ''));
+  }
+}
+
+function studio(o: { ai?: MockAIProvider; platform: FakePlatform }) {
+  const { storage, gets } = watchedStorage();
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), storage, ...(o.ai ? { ai: o.ai } : {}) };
+  const packager = new Packager({ db, providers });
+  const youtube = new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: o.platform.fetch });
+  const publisher = new Publisher({ db, providers, packager, videoCapUsd: 15, key: KEY, youtube });
+  return { providers, storage, gets, packager, publisher };
+}
+type Studio = ReturnType<typeof studio>;
+
+const platform = new FakePlatform();
+let video: Uint8Array;
+let scratch: string;
+
+beforeAll(async () => {
+  await platform.start();
+  // A short real video for the stories' segments: the key art is a frame of it.
+  scratch = mkdtempSync(join(tmpdir(), 'publisher-int-'));
+  const out = join(scratch, 'story.mp4');
+  execFileSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=10:duration=3', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', out]);
+  video = readFileSync(out);
+});
+
+afterAll(async () => {
+  await platform.stop();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+function resetPlatform() {
+  platform.requests.length = 0;
+  platform.received.length = 0;
+  platform.thumbnails.length = 0;
+  platform.refuseSessions = 0;
+}
+
+// ── Seeds ────────────────────────────────────────────────────────────────────
+
+async function connect(channelId: string, longUploads: string | null = 'allowed') {
+  await db.channelConnection.create({ data: { channelId, provider: 'youtube', externalChannelId: 'UC-test', externalTitle: 'Say What? (test)', refreshTokenEnc: seal(KEY, 'refresh-token'), scopes: 'upload', longUploads } });
+}
+
+async function storedAsset(s: Studio, o: { projectId: string; kind: 'RENDER' | 'IMAGE'; bytes: Uint8Array; mimeType: string; durationMs?: number }) {
+  const id = randomUUID();
+  const storageKey = buildAssetKey({ projectId: o.projectId, kind: o.kind, assetId: id, ext: o.kind === 'RENDER' ? 'mp4' : 'png' });
+  await s.storage.put(storageKey, o.bytes, { contentType: o.mimeType });
+  return db.mediaAsset.create({ data: { id, projectId: o.projectId, kind: o.kind, storageKey, mimeType: o.mimeType, sizeBytes: BigInt(o.bytes.byteLength), durationMs: o.durationMs ?? null, isMock: true } });
+}
+
+/** The channel's approved vector poses, registered as the brand seed registers them (checksum of the stored bytes). */
+async function registerPoses(s: Studio, channelId: string, poses: readonly string[]) {
+  for (const pose of poses) {
+    const svg = readFileSync(`brand/say-what/mascot/poses/pose_${pose}.svg`);
+    const storageKey = `brand/test-${uid()}/pose_${pose}.svg`;
+    await s.storage.put(storageKey, svg, { contentType: 'image/svg+xml' });
+    await db.mediaAsset.create({
+      data: { channelId, kind: 'VECTOR', storageKey, mimeType: 'image/svg+xml', sizeBytes: BigInt(svg.byteLength), checksumSha256: sha256(svg), metadata: json({ registry: 'brand', role: `mascot.pose.${pose}`, brandSet: 'say-what-test', version: 1, licence: 'owner', source: `brand/say-what/mascot/poses/pose_${pose}.svg`, approval: 'approved' }) },
+    });
+  }
+}
+
+/** Each story segment rendered: its video (a real MP4), its render (with the narration it was made from and a look review), the segment RENDERED. */
+async function renderStories(s: Studio, frame: EpisodeFrameFixture) {
+  for (const story of frame.stories) {
+    const asset = await storedAsset(s, { projectId: story.projectId, kind: 'RENDER', bytes: video, mimeType: 'video/mp4', durationMs: 3000 });
+    const board = await db.storyboard.create({ data: { projectId: story.projectId, scriptId: story.scriptId, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    const report = { durationMs: 3000, scenes: { list: [{ id: 'a', startMs: 0, endMs: 1000 }, { id: 'b', startMs: 1000, endMs: 2000 }, { id: 'c', startMs: 2000, endMs: 3000 }] }, look: { scenes: [{ id: 'a', score: 6 }, { id: 'b', score: 9 }, { id: 'c', score: 10 }] } };
+    const render = await db.animationRender.create({ data: { projectId: story.projectId, storyboardId: board.id, storyboardVersion: 1, voiceAssemblyId: story.voiceAssemblyId, status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 3, checksPassed: true, report: json(report) } });
+    await db.episodeSegment.update({ where: { episodeId_orderVersion_segmentKey: { episodeId: frame.episodeId, orderVersion: frame.orderVersion, segmentKey: story.key } }, data: { animationRenderId: render.id, assetId: asset.id, status: 'RENDERED' } });
+  }
+}
+
+/** The frame script written by B4's writer (scripted answers) and approved. */
+async function writeFrame(frame: EpisodeFrameFixture, ai: MockAIProvider) {
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
+  const runner = new JobRunner({ db, queue: new PostgresJobQueue(db), projects: new ProjectService({ db }), providers, handlers: { ...createMockStageHandlers(), SCRIPT: createScriptStage() }, retryBaseDelayMs: 0 });
+  const queued = await queueFrameScriptJob(db, frame);
+  await runner.drain();
+  const job = await db.job.findUniqueOrThrow({ where: { id: queued.id } });
+  expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+  await db.script.updateMany({ where: { projectId: frame.frameProjectId }, data: { status: 'APPROVED' } });
+}
+
+/** The assembled cut (READY, its master stored) with its FINAL judgement; the episode awaits Gate 2. */
+async function readyCut(s: Studio, o: { episodeId: string; frameProjectId: string; master: Uint8Array; version?: number; chapters?: unknown[]; judged?: 'row' | 'field' | false }) {
+  const asset = await storedAsset(s, { projectId: o.frameProjectId, kind: 'RENDER', bytes: o.master, mimeType: 'video/mp4', durationMs: EPISODE_MS });
+  const cut = await db.episodeCut.create({ data: { episodeId: o.episodeId, version: o.version ?? 1, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${uid()}`, assetId: asset.id, chapters: json(o.chapters ?? []), durationMs: EPISODE_MS } });
+  if (o.judged !== false) {
+    const judgement = await db.judgement.create({ data: { projectId: o.frameProjectId, gate: 'EPISODE_FINAL', artifactKind: 'episode_cut', artifactId: cut.id, verdict: 'PASS', summary: 'The episode keeps its promises (test).', rubricVersion: 'test', rubric: {}, autonomyLevel: 'L1' } });
+    if (o.judged === 'field') await db.episodeCut.update({ where: { id: cut.id }, data: { finalJudgementId: judgement.id } });
+  }
+  await db.episode.update({ where: { id: o.episodeId }, data: { status: 'AWAITING_APPROVAL' } });
+  return cut;
+}
+
+const PNG = async (color: string) => sharp({ create: { width: 1280, height: 720, channels: 3, background: color } }).png().toBuffer();
+
+/** A small episode at Gate 2 without stories: the frame project, a READY cut with its FINAL judgement and its package (three variants, the last one dropped by the pays-off check), the channel connected. */
+async function gate2Episode(s: Studio, o: { channel?: SayWhatChannel; connected?: boolean; judged?: 'row' | 'field' | false; packaged?: boolean } = {}) {
+  const channel = o.channel ?? (await seedSayWhatChannel(db));
+  const frame = await db.project.create({ data: { slug: `frame-${uid()}`, title: 'The frame (test)', topic: 'A test episode', kind: 'EPISODE_FRAME', status: 'SCRIPT_DRAFT', channelId: channel.channelId, channelGuideId: channel.guideId, format: 'ANTHOLOGY' } });
+  const episode = await db.episode.create({ data: { channelId: channel.channelId, channelGuideId: channel.guideId, frameProjectId: frame.id, status: 'QA', theme: 'Things that refused to behave', themeKey: `t-${uid()}`, storiesTarget: 3, storyCapUsd: 12, episodeCapUsd: 46, orderVersion: 1, createdBy: 'test' } });
+  await db.project.update({ where: { id: frame.id }, data: { episodeId: episode.id } });
+  const master = randomBytes(1024 * 1024 + 7);
+  const cut = await readyCut(s, { episodeId: episode.id, frameProjectId: frame.id, master, judged: o.judged ?? 'row' });
+  let variants: { layout: string; assetId: string; text: string; paysOff: boolean; reason: string }[] = [];
+  if (o.packaged ?? true) {
+    const colors = { 'subject-dominant': '#203040', 'mascot-reaction': '#402030', 'character-side': '#304020' };
+    for (const [layout, color] of Object.entries(colors)) {
+      const asset = await storedAsset(s, { projectId: frame.id, kind: 'IMAGE', bytes: await PNG(color), mimeType: 'image/png' });
+      const paysOff = layout !== 'character-side';
+      variants.push({ layout, assetId: asset.id, text: paysOff ? '41 DAYS BACKWARDS' : 'KEEPER VANISHED', paysOff, reason: paysOff ? 'It rests on S1:C002, which the episode says' : 'It cites S2:C006, which the episode never says' });
+    }
+    await db.videoPackage.create({ data: { projectId: frame.id, renderId: cut.id, episodeCutId: cut.id, titles: ['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?'], description: 'Three true stories (test).', chapters: [], tags: ['true stories'], thumbnails: json(variants), thumbnailAssetId: variants[0]!.assetId, thumbnailText: variants[0]!.text } });
+  } else variants = [];
+  if (o.connected ?? true) await connect(channel.channelId);
+  return { channel, frame, episode, cut, master, variants };
+}
+
+const APPROVE = { decision: 'APPROVE' } as const;
+
+// ── The scripted Packager ────────────────────────────────────────────────────
+
+/** Five titles (two of them dishonest) and three thumbnails (the last one dishonest) for the Veldmoor, Saltrock and Orlen stories. */
+const PACKAGE_ANSWER = {
+  titles: [
+    { text: 'The Town That Lived 41 Days Backwards', claimKeys: ['S1:C002'] },
+    { text: 'The Lighthouse Keeper Who Vanished in 1911', claimKeys: ['S2:C006'] },
+    { text: 'Who Kept the Saltrock Light Burning?', claimKeys: ['S2:C001'] },
+    { text: "Veldmoor's Clock Turned Back for a Hanged Man", claimKeys: ['S1:C004'] },
+    { text: 'The Parrot Who Gave Away the Vault', claimKeys: ['S3:C005'] },
+  ],
+  lead: 'Three true stories of things that refused to behave, and of the people who lived with them.',
+  summary: 'A clock that ran backwards, a lighthouse that stayed lit, and a parrot that knew too much: every one of them is on the record.',
+  thumbnails: [
+    { layout: 'subject-dominant', text: '19 NIGHTS ALONE', claimKeys: ['S2:C001'], story: 'S2', mascotPose: null },
+    { layout: 'mascot-reaction', text: '41 DAYS BACKWARDS', claimKeys: ['S1:C002'], story: 'S1', mascotPose: 'shocked' },
+    { layout: 'character-side', text: 'KEEPER VANISHED', claimKeys: ['S2:C006'], story: 'S2', mascotPose: 'presenting' },
+  ],
+  tags: ['true stories', 'strange history', 'say what'],
+  notes: ['The backwards clock is the strongest image (test).'],
+};
+
+/** The cut's chapters as the assembler writes them: the transitions are their own entries. */
+function cutChapters(frame: EpisodeFrameFixture) {
+  const [s1, s2, s3] = frame.stories;
+  return [
+    { startMs: 0, title: 'Cold open', segmentKey: 'COLD_OPEN' },
+    { startMs: 60_000, title: 'Introduction', segmentKey: 'INTRO' },
+    { startMs: 120_000, title: s1!.story.title, segmentKey: 'S1' },
+    { startMs: 420_000, title: 'T1', segmentKey: 'T1' },
+    { startMs: 440_000, title: s2!.story.title, segmentKey: 'S2' },
+    { startMs: 740_000, title: 'T2', segmentKey: 'T2' },
+    { startMs: 760_000, title: s3!.story.title, segmentKey: 'S3' },
+    { startMs: 1_060_000, title: 'Conclusion', segmentKey: 'CONCLUSION' },
+  ];
+}
+
+/** A Saltrock claim the research verified but no script block cites: the episode never says it. */
+async function unsaidClaim(frame: EpisodeFrameFixture) {
+  await db.researchClaim.create({ data: { dossierId: frame.stories[1]!.dossierId, claimKey: 'C006', importance: 'SUPPORTING', statement: 'In 1911 the keeper of the Saltrock lighthouse vanished without a trace.', claimType: 'EVENT', verdict: 'ESTABLISHED', confidence: 'HIGH', sortOrder: 5 } });
+}
+
+async function packagerCalls(projectId: string) {
+  const rows = await db.providerCall.findMany({ where: { projectId }, orderBy: { startedAt: 'asc' } });
+  return rows.filter((r) => (r.request as { task?: string } | null)?.task === EPISODE_PACKAGE_TASK);
+}
+
+async function stored(s: Studio, assetId: string) {
+  const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+  return s.storage.get(asset.storageKey);
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+describe('an episode from its packaged cut to the platform', () => {
+  it('packages the cut honestly, and on the owner’s approval streams its master to the platform: PUBLISHED', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: PACKAGE_ANSWER });
+    const s = studio({ ai, platform });
+    await unsaidClaim(frame);
+    await renderStories(s, frame);
+    await registerPoses(s, frame.channel.channelId, ['shocked', 'presenting']);
+    await writeFrame(frame, ai);
+    const master = randomBytes(3 * 1024 * 1024 + 11);
+    const cut = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master, chapters: cutChapters(frame), judged: 'field' });
+    await connect(frame.channel.channelId);
+
+    // ── The package ──
+    const pkg = await s.packager.packageEpisode(frame.episodeId, cut.id);
+    const calls = await packagerCalls(frame.frameProjectId);
+    expect(calls).toHaveLength(1);
+    // The Packager is shown only claims the episode says and the research verified.
+    const prompt = ai.prompts(EPISODE_PACKAGE_TASK)[0]!;
+    expect(prompt).toContain('S1:C002');
+    expect(prompt).not.toContain('S2:C006');
+    expect(prompt).not.toContain('S1:C004');
+
+    // Titles: the two dishonest ones are dropped, each with why.
+    expect(pkg.titles).toEqual(['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?', 'The Parrot Who Gave Away the Vault']);
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+    expect(row).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, providerCallId: calls[0]!.id });
+    const items = (row.payOffCheck as { items: { kind: string; text: string; paysOff: boolean; reason: string }[] }).items;
+    expect(items.find((i) => i.text.includes('Vanished'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S2:C006, which the episode never says') });
+    expect(items.find((i) => i.text.includes('Hanged'))).toMatchObject({ paysOff: false, reason: expect.stringContaining('S1:C004, which the research marks MYTH') });
+
+    // Thumbnails: one per layout, composed and stored; the dishonest one is kept but never the default.
+    const variants = row.thumbnails as { layout: string; assetId: string; text: string; paysOff: boolean; story: string; mascotPose: string | null }[];
+    expect(variants.map((v) => [v.layout, v.text, v.paysOff, v.story, v.mascotPose])).toEqual([
+      ['subject-dominant', '19 NIGHTS ALONE', true, 'S2', null],
+      ['mascot-reaction', '41 DAYS BACKWARDS', true, 'S1', 'shocked'],
+      ['character-side', 'KEEPER VANISHED', false, 'S2', 'presenting'],
+    ]);
+    expect(row.thumbnailAssetId).toBe(variants[0]!.assetId);
+    for (const v of variants) expect(await sharp(await stored(s, v.assetId)).metadata()).toMatchObject({ width: 1280, height: 720, format: 'png' });
+    expect((row.notes as string[]).join(' ')).not.toMatch(/key art|no video/);
+
+    // Chapters: each transition folded into the story after it.
+    const [s1, s2, s3] = frame.stories;
+    expect(row.chapters).toEqual([
+      { startMs: 0, title: 'Cold open' },
+      { startMs: 60_000, title: 'Introduction' },
+      { startMs: 120_000, title: s1!.story.title },
+      { startMs: 420_000, title: s2!.story.title },
+      { startMs: 740_000, title: s3!.story.title },
+      { startMs: 1_060_000, title: 'Conclusion' },
+    ]);
+    expect(row.description).toContain('0:00 Cold open');
+    for (const st of frame.stories) expect(row.description).toContain(st.story.title);
+    expect(row.description).toContain('https://example.org/');
+    const proposal = row.scheduleProposal as { publishAt: string; rule: string };
+    expect(new Date(proposal.publishAt).getUTCHours()).toBe(17);
+    expect(new Date(proposal.publishAt).getTime()).toBeGreaterThanOrEqual(Date.now() + 48 * 3_600_000 - 60_000);
+
+    // Idempotent per cut: no second call.
+    expect((await s.packager.packageEpisode(frame.episodeId, cut.id)).id).toBe(pkg.id);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(1);
+
+    // ── Gate 2: the owner picks the mascot thumbnail and confirms the proposed date ──
+    const view = await s.publisher.approveEpisode(frame.episodeId, { ...APPROVE, thumbnail: 'mascot-reaction', privacy: 'public', publishAt: proposal.publishAt }, 'owner');
+    expect(view).toMatchObject({ projectId: frame.frameProjectId, renderId: cut.id, episodeCutId: cut.id, title: 'The Town That Lived 41 Days Backwards', privacy: 'public', publishAt: proposal.publishAt, approvedBy: 'owner' });
+    await s.publisher.settled();
+
+    const approvals = await db.approval.findMany({ where: { episodeCutId: cut.id } });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({ projectId: frame.frameProjectId, gate: 'FINAL_VIDEO', decision: 'APPROVED', decidedBy: 'owner', renderId: null });
+    expect((await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).status).toBe('APPROVED');
+    expect((await db.episode.findUniqueOrThrow({ where: { id: frame.episodeId } })).status).toBe('APPROVED');
+    expect(await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } })).toMatchObject({ chosenThumbnail: 'mascot-reaction', thumbnailAssetId: variants[1]!.assetId, thumbnailText: '41 DAYS BACKWARDS' });
+
+    // The upload: one session with the channel's metadata, then the master streamed in one PUT with its length.
+    const [session] = platform.sessions();
+    expect(session!.snippet).toMatchObject({ title: 'The Town That Lived 41 Days Backwards', categoryId: '27', defaultLanguage: 'en', tags: PACKAGE_ANSWER.tags });
+    expect(session!.status).toMatchObject({ privacyStatus: 'private', publishAt: new Date(proposal.publishAt).toISOString(), selfDeclaredMadeForKids: false, containsSyntheticMedia: true });
+    const sessionHeaders = platform.requests.find((r) => r.url.includes('uploadType=resumable'))!.init.headers as Record<string, string>;
+    expect(sessionHeaders['x-upload-content-length']).toBe(String(master.byteLength));
+    const [put] = platform.puts();
+    expect(put!.init.body).not.toBeInstanceOf(Uint8Array);
+    expect(put!.init).toMatchObject({ duplex: 'half', redirect: 'error' });
+    expect(platform.received).toHaveLength(1);
+    expect(platform.received[0]).toMatchObject({ bytes: master.byteLength, sha256: sha256(master) });
+    expect(platform.received[0]!.headers['content-length']).toBe(String(master.byteLength));
+    expect(platform.received[0]!.chunks).toBeGreaterThan(1);
+    // The master was never read whole into memory.
+    const masterKey = (await db.mediaAsset.findUniqueOrThrow({ where: { id: cut.assetId! } })).storageKey;
+    expect(s.gets).not.toContain(masterKey);
+    // The chosen thumbnail was set.
+    expect(platform.thumbnails).toHaveLength(1);
+    expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, variants[1]!.assetId)))).toBe(true);
+
+    const publication = await db.publication.findFirstOrThrow({ where: { episodeCutId: cut.id } });
+    expect(publication).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', thumbnailSet: true, error: null, packageId: pkg.id });
+  });
+
+  it('repairs a package once when too few options pay off, and asks again after a PACKAGE send-back; else an earlier cut’s options are re-checked and reused', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const thin = { ...PACKAGE_ANSWER, titles: [PACKAGE_ANSWER.titles[0]!, PACKAGE_ANSWER.titles[1]!, PACKAGE_ANSWER.titles[3]!] };
+    const repair = { ...PACKAGE_ANSWER, titles: [PACKAGE_ANSWER.titles[2]!, PACKAGE_ANSWER.titles[4]!], thumbnails: [{ layout: 'character-side', text: 'THE PARROT REPEATED', claimKeys: ['S3:C002'], story: 'S3', mascotPose: 'presenting' }] };
+    const ai = new ScriptedAI(frameMockFixtures(frame.stories), { [EPISODE_PACKAGE_TASK]: [thin, repair] });
+    const s = studio({ ai, platform });
+    await unsaidClaim(frame);
+    await renderStories(s, frame);
+    await registerPoses(s, frame.channel.channelId, ['shocked', 'presenting']);
+    await writeFrame(frame, ai);
+
+    // Cut v1 was sent back for its package; v2 is packaged afresh, told why.
+    const v1 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), chapters: cutChapters(frame) });
+    await db.episodeCut.update({ where: { id: v1.id }, data: { status: 'REJECTED', rejectedBy: 'judge', rejectionReason: 'The titles promise more than the stories deliver (test).', rejectionTarget: ['PACKAGE'] } });
+    const v2 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version: 2, chapters: cutChapters(frame) });
+    const p2 = await s.packager.packageEpisode(frame.episodeId, v2.id);
+    const prompts = ai.prompts(EPISODE_PACKAGE_TASK);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('The titles promise more than the stories deliver (test).');
+    // The repair is told what was dropped and why.
+    expect(prompts[1]).toContain('The Lighthouse Keeper Who Vanished in 1911');
+    expect(prompts[1]).toContain('S2:C006, which the episode never says');
+    expect(p2.titles).toEqual(['The Town That Lived 41 Days Backwards', 'Who Kept the Saltrock Light Burning?', 'The Parrot Who Gave Away the Vault']);
+    const r2 = await db.videoPackage.findUniqueOrThrow({ where: { id: p2.id } });
+    const calls = await packagerCalls(frame.frameProjectId);
+    expect(calls).toHaveLength(2);
+    expect((r2.payOffCheck as { episode: { repairCallId: string; shortfall: unknown } }).episode).toMatchObject({ repairCallId: calls[1]!.id, shortfall: null });
+    // The repair's thumbnail replaces the dropped one in its layout.
+    expect((r2.thumbnails as { layout: string; text: string; paysOff: boolean }[]).map((v) => [v.layout, v.text, v.paysOff])).toEqual([
+      ['subject-dominant', '19 NIGHTS ALONE', true],
+      ['mascot-reaction', '41 DAYS BACKWARDS', true],
+      ['character-side', 'THE PARROT REPEATED', true],
+    ]);
+
+    // Cut v3 after a segment fix (not the package): v2's options are re-checked and reused, with no call.
+    await db.episodeCut.update({ where: { id: v2.id }, data: { status: 'REJECTED', rejectedBy: 'owner', rejectionReason: 'The S2 picture is too dark (test).', rejectionTarget: ['S2'] } });
+    const v3 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version: 3, chapters: cutChapters(frame) });
+    const p3 = await s.packager.packageEpisode(frame.episodeId, v3.id);
+    expect(await packagerCalls(frame.frameProjectId)).toHaveLength(2);
+    expect(p3.titles).toEqual(p2.titles);
+    const r3 = await db.videoPackage.findUniqueOrThrow({ where: { id: p3.id } });
+    expect((r3.payOffCheck as { episode: { reusedFrom: string } }).episode.reusedFrom).toBe(p2.id);
+    expect(r3).toMatchObject({ episodeCutId: v3.id, providerCallId: null });
+  });
+});
+
+describe('Gate 2 for an episode (approveEpisode)', () => {
+  it('refuses what is not ready to publish, recording nothing', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const approve = (input: Record<string, unknown> = {}) => s.publisher.approveEpisode(e.episode.id, { ...APPROVE, ...input }, 'owner');
+    const refused = async (input: Record<string, unknown>, message: RegExp, arrange?: () => Promise<unknown>, undo?: () => Promise<unknown>) => {
+      await arrange?.();
+      const err = await approve(input).catch((x: unknown) => x);
+      expect(err, String(message)).toBeInstanceOf(ConflictError);
+      expect((err as Error).message).toMatch(message);
+      await undo?.();
+    };
+
+    await expect(s.publisher.approveEpisode(e.episode.id, {} as never, 'owner')).rejects.toThrow();
+    await expect(s.publisher.approveEpisode(randomUUID(), APPROVE, 'owner')).rejects.toThrow(/Episode/);
+    await refused({}, /not awaiting approval/, () => db.episode.update({ where: { id: e.episode.id }, data: { status: 'QA' } }), () => db.episode.update({ where: { id: e.episode.id }, data: { status: 'AWAITING_APPROVAL' } }));
+    await refused({}, /only a READY cut/, () => db.episodeCut.update({ where: { id: e.cut.id }, data: { status: 'ASSEMBLING' } }), () => db.episodeCut.update({ where: { id: e.cut.id }, data: { status: 'READY' } }));
+    await refused({}, /no FINAL judgement/, () => db.judgement.deleteMany({ where: { artifactId: e.cut.id } }), () => db.judgement.create({ data: { projectId: e.frame.id, gate: 'EPISODE_FINAL', artifactKind: 'episode_cut', artifactId: e.cut.id, verdict: 'ESCALATE', summary: 'Too large to judge (test).', rubricVersion: 'test', rubric: {}, autonomyLevel: 'L1', precheck: true } }));
+    await refused({}, /not connected/, () => db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { status: 'ERROR' } }), () => db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { status: 'CONNECTED' } }));
+    await refused({}, /over 15 minutes/, () => db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { longUploads: null } }), () => db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { longUploads: 'allowed' } }));
+    await refused({ thumbnail: 'character-side' }, /failed the pays-off check/);
+    await refused({ thumbnail: 'split-screen' }, /no "split-screen" thumbnail/);
+    await refused({ publishAt: new Date(Date.now() - 60_000).toISOString() }, /in the past/);
+    const pkg = await db.videoPackage.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
+    await refused({}, /No thumbnail paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[2]!.assetId } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { thumbnailAssetId: e.variants[0]!.assetId } }));
+    await refused({}, /No title paid off/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: [] } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { titles: ['The Town That Lived 41 Days Backwards'] } }));
+    await refused({}, /not packaged/, () => db.videoPackage.update({ where: { id: pkg.id }, data: { episodeCutId: null } }), () => db.videoPackage.update({ where: { id: pkg.id }, data: { episodeCutId: e.cut.id } }));
+
+    expect(await db.approval.count()).toBe(0);
+    expect(await db.publication.count()).toBe(0);
+    expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('READY');
+    expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('AWAITING_APPROVAL');
+    expect(platform.requests).toEqual([]);
+
+    // A rejected cut stays rejected: a second decision is a 409.
+    await db.approval.create({ data: { projectId: e.frame.id, gate: 'FINAL_VIDEO', decision: 'REJECTED', notes: 'The S2 picture is too dark (test).', decidedBy: 'owner', projectStatus: 'SCRIPT_DRAFT', episodeCutId: e.cut.id } });
+    await refused({}, /already decided on cut v1 \(rejected\)/);
+    expect(await db.publication.count()).toBe(0);
+  });
+
+  it('records one decision per cut; a failed upload is published again by approving again, with no second decision', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s, { judged: 'field' });
+    platform.refuseSessions = 1;
+
+    // Two approvals at once: one decision, one publication.
+    const both = await Promise.allSettled([s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner'), s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner')]);
+    expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toBeInstanceOf(ConflictError);
+    await s.publisher.settled();
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    // The platform refused it: FAILED. The decision stands; the cut and the episode stay APPROVED.
+    const failed = await db.publication.findFirstOrThrow({ where: { episodeCutId: e.cut.id } });
+    expect(failed).toMatchObject({ status: 'FAILED', privacy: 'private', title: 'The Town That Lived 41 Days Backwards', error: expect.stringContaining('refused') });
+    expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('APPROVED');
+    expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('APPROVED');
+
+    // Approving again publishes it again (with the owner's own title), recording no second decision.
+    const again = await s.publisher.approveEpisode(e.episode.id, { ...APPROVE, title: 'Three Things That Refused to Behave' }, 'owner');
+    await s.publisher.settled();
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    expect(await db.publication.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'PUBLISHED', title: 'Three Things That Refused to Behave', externalVideoId: 'video-1', thumbnailSet: true });
+    expect(platform.received[0]).toMatchObject({ bytes: e.master.byteLength, sha256: sha256(e.master) });
+    // The default thumbnail (the first that paid off) was set.
+    expect(Buffer.from(platform.thumbnails[0]!.png).equals(Buffer.from(await stored(s, e.variants[0]!.assetId)))).toBe(true);
+
+    // Published: a further approval is a 409.
+    await expect(s.publisher.approveEpisode(e.episode.id, APPROVE, 'owner')).rejects.toThrow(/already published/);
+  });
+
+  it('the Gate 2 service may record the decision just before: the publication follows it, without a second one', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    await db.approval.create({ data: { projectId: e.frame.id, gate: 'FINAL_VIDEO', decision: 'APPROVED', notes: 'Approved (test).', decidedBy: 'owner', projectStatus: 'SCRIPT_DRAFT', episodeCutId: e.cut.id } });
+    const view = await s.publisher.approveEpisode(e.episode.id, { ...APPROVE, thumbnail: 'mascot-reaction' }, 'owner');
+    await s.publisher.settled();
+    expect(await db.approval.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
+    expect(await db.publication.findUniqueOrThrow({ where: { id: view.id } })).toMatchObject({ status: 'PUBLISHED' });
+    expect((await db.episodeCut.findUniqueOrThrow({ where: { id: e.cut.id } })).status).toBe('APPROVED');
+    expect((await db.episode.findUniqueOrThrow({ where: { id: e.episode.id } })).status).toBe('APPROVED');
+  });
+});
+
+describe('Gate 2 is absolute: every path to an upload goes through approveEpisode', () => {
+  it('refuses the film approval on an episode’s projects, and fails every publication of theirs without an approved cut, sending nothing', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    // A story project of the episode, with a finished render of its own.
+    const story = await db.project.create({ data: { slug: `story-${uid()}`, title: 'The Clock That Ran Backwards', topic: 'A story (test)', kind: 'EPISODE_STORY', status: 'STORYBOARD_APPROVED', channelId: e.channel.channelId, channelGuideId: e.channel.guideId, format: 'ANTHOLOGY', episodeId: e.episode.id } });
+    const script = await db.script.create({ data: { projectId: story.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: story.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    const storyVideo = await storedAsset(s, { projectId: story.id, kind: 'RENDER', bytes: video, mimeType: 'video/mp4', durationMs: 3000 });
+    const render = await db.animationRender.create({ data: { projectId: story.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', assetId: storyVideo.id, maxCostUsd: 3, checksPassed: true } });
+    await db.videoPackage.create({ data: { projectId: story.id, renderId: render.id, titles: ['The Clock That Ran Backwards'], description: 'd', chapters: [], tags: [] } });
+
+    // The film's Gate 2 refuses both of the episode's projects.
+    await expect(s.publisher.approve(story.id, {}, 'owner')).rejects.toThrow(ConflictError);
+    await expect(s.publisher.approve(e.frame.id, {}, 'owner')).rejects.toThrow(/only as the whole episode/);
+
+    // Publications written past Gate 2 (as a bug or a stale writer might): each fails at the upload, nothing is sent.
+    const base = { channelId: e.channel.channelId, title: 'Not approved (test)', approvedBy: 'nobody', notBefore: new Date() };
+    const unapproved = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: e.cut.id, episodeCutId: e.cut.id } });
+    const noCut = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: e.cut.id } });
+    const storyAlone = await db.publication.create({ data: { ...base, projectId: story.id, renderId: render.id } });
+    const otherRender = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: render.id, episodeCutId: e.cut.id } });
+    await s.publisher.tick();
+    await s.publisher.settled();
+    const after = async (id: string) => db.publication.findUniqueOrThrow({ where: { id } });
+    expect(await after(unapproved.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('cut v1 has no Gate 2 approval') });
+    expect(await after(noCut.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('names no cut') });
+    expect(await after(storyAlone.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('names no cut') });
+    expect(await after(otherRender.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('not a cut of its episode') });
+
+    // A cut approved and then rejected (the newest decision rules), or a cut marked APPROVED with no decision: refused too.
+    await db.approval.create({ data: { projectId: e.frame.id, gate: 'FINAL_VIDEO', decision: 'APPROVED', decidedBy: 'owner', projectStatus: 'SCRIPT_DRAFT', episodeCutId: e.cut.id, createdAt: new Date(Date.now() - 60_000) } });
+    await db.approval.create({ data: { projectId: e.frame.id, gate: 'FINAL_VIDEO', decision: 'REJECTED', notes: 'Changed my mind (test).', decidedBy: 'owner', projectStatus: 'SCRIPT_DRAFT', episodeCutId: e.cut.id } });
+    await db.episodeCut.update({ where: { id: e.cut.id }, data: { status: 'APPROVED' } });
+    const rejected = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: e.cut.id, episodeCutId: e.cut.id } });
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await after(rejected.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('no Gate 2 approval') });
+    await db.approval.deleteMany({ where: { episodeCutId: e.cut.id } });
+    const undecided = await db.publication.create({ data: { ...base, projectId: e.frame.id, renderId: e.cut.id, episodeCutId: e.cut.id } });
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await after(undecided.id)).toMatchObject({ status: 'FAILED', error: expect.stringContaining('no Gate 2 approval') });
+
+    expect(platform.requests).toEqual([]);
+    expect((await db.channelConnection.findUniqueOrThrow({ where: { channelId: e.channel.channelId } })).status).toBe('CONNECTED');
+  });
+});
+
+describe('a film at Gate 2, as before', () => {
+  it('approves the newest render and uploads its bytes in one PUT, as it always did', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const channel = await seedSayWhatChannel(db);
+    await connect(channel.channelId, null);
+    const film = await db.project.create({ data: { slug: `film-${uid()}`, title: 'Tulip Mania', topic: 'The Dutch tulip bulb market of 1636–37', status: 'STORYBOARD_APPROVED', channelId: channel.channelId, channelGuideId: channel.guideId } });
+    expect(film.kind).toBe('FILM');
+    const script = await db.script.create({ data: { projectId: film.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: film.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+    const bytes = randomBytes(300_000);
+    const asset = await storedAsset(s, { projectId: film.id, kind: 'RENDER', bytes, mimeType: 'video/mp4', durationMs: 240_000 });
+    const render = await db.animationRender.create({ data: { projectId: film.id, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 3, checksPassed: true } });
+    await db.videoPackage.create({ data: { projectId: film.id, renderId: render.id, titles: ['The Tulip Crash That Never Happened'], description: 'A film (test).', chapters: [], tags: ['history'] } });
+
+    const view = await s.publisher.approve(film.id, { privacy: 'unlisted' }, 'owner');
+    expect(view).not.toHaveProperty('episodeCutId');
+    expect(view).toMatchObject({ projectId: film.id, renderId: render.id, title: 'The Tulip Crash That Never Happened', privacy: 'unlisted' });
+    await s.publisher.settled();
+
+    const [put] = platform.puts();
+    expect(Object.keys(put!.init)).toEqual(['method', 'headers', 'body']);
+    expect(put!.init.headers).toEqual({ 'content-type': 'video/mp4', 'content-length': String(bytes.byteLength) });
+    expect(put!.init.body).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(put!.init.body as Uint8Array).equals(bytes)).toBe(true);
+    expect(platform.received[0]).toMatchObject({ bytes: bytes.byteLength, sha256: sha256(bytes) });
+    expect(platform.sessions()[0]!.status).toMatchObject({ privacyStatus: 'unlisted' });
+    expect(s.gets).toContain(asset.storageKey);
+    expect(await db.publication.findUniqueOrThrow({ where: { id: view.id } })).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', episodeCutId: null, thumbnailSet: false });
+    expect(await db.approval.count()).toBe(0);
+  });
+});
