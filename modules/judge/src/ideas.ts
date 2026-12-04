@@ -153,7 +153,16 @@ export interface IdeasDeps {
   logger?: Logger;
   /** Called once an approved idea's project has started (the autopilot looks at it). */
   onStarted?: (projectId: string) => void;
+  /**
+   * Anthology episodes are on (EPISODES_ENABLED): a channel whose guide makes anthology episodes gets no batch of ideas
+   * and no project from an idea (docs/design/ANTHOLOGY_EPISODES.md §3.1, channel isolation). Off (the default): both as
+   * before.
+   */
+  episodesEnabled?: boolean;
 }
+
+/** Why an idea of a channel that makes anthology episodes is not made into a project (with episodes on). */
+export const ANTHOLOGY_IDEA_REFUSAL = 'this channel makes anthology episodes';
 
 /**
  * The Ideas agent's instructions for a channel: framed by its profile's identity, scored on its commissioning
@@ -348,11 +357,21 @@ export class IdeasService {
     return channel;
   }
 
-  /** Starts a batch of the channel's Ideas agent (one model call, in the background); 409 while one is running. */
+  /**
+   * Starts a batch of the channel's Ideas agent (one model call, in the background); 409 while one is running, and,
+   * with episodes on, for a channel whose guide makes anthology episodes (its stories are pitched in episodes, so a
+   * paid batch of film ideas it could never approve is not started).
+   */
   async generate(channelRef: string, raw: GenerateIdeasInput, actor: string): Promise<IdeaBatchView> {
     const input = GenerateIdeasInput.parse(raw ?? {});
     const { db } = this.deps;
     const channel = await this.channel(channelRef);
+    if (this.deps.episodesEnabled === true) {
+      const config = await channelConfigById(db, channel.id);
+      if (config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY') {
+        throw new ConflictError(`${channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide.version}), so its Ideas agent makes no ideas for films of their own: its stories are pitched in episodes`);
+      }
+    }
     await db.ideaBatch.updateMany({ where: { channelId: channel.id, status: 'RUNNING', createdAt: { lt: new Date(Date.now() - STALE_BATCH_MS) } }, data: { status: 'FAILED', error: 'stopped (the process restarted under it)', finishedAt: new Date() } });
     if (await db.ideaBatch.findFirst({ where: { channelId: channel.id, status: 'RUNNING' }, select: { id: true } })) throw new ConflictError(`${channel.name}'s Ideas agent is already working on a batch`);
     const batch = await db.ideaBatch.create({ data: { channelId: channel.id, requested: input.count, requestedBy: actor } });
@@ -486,6 +505,9 @@ export class IdeasService {
     }
     // The project is pinned to the channel's newest guide version: one that cannot be read refuses the approval before anything changes.
     const config = await channelConfigById(db, idea.channelId);
+    // Channel isolation: a channel whose guide makes anthology episodes makes nothing else (an idea pitched before its guide changed included).
+    const anthology = this.deps.episodesEnabled === true && config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY';
+    if (anthology) throw new ConflictError(`${idea.channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide!.version}), so "${idea.title}" is not made into a project of its own: deny it, or pitch its story in an episode`);
     const claimed = await db.channelIdea.updateMany({ where: { id: ideaId, status: 'PITCHED' }, data: { status: 'APPROVED', reason: input.reason?.trim() || null, decidedBy: actor, decidedAt: new Date() } });
     if (!claimed.count) throw new ConflictError(`"${idea.title}" was decided by someone else just now`);
     // Its length: a channel with a guide makes it in the guide's format, so the project names no target of its own and
@@ -503,7 +525,7 @@ export class IdeasService {
       { metadata: { ideaId: idea.id, channel: idea.channel.slug } },
     );
     // Put in the channel and pinned to its newest guide version: the guide the video is made with from research to render.
-    await setProjectChannel(db, project.id, idea.channelId);
+    await setProjectChannel(db, project.id, idea.channelId, { refuseAnthologyFilm: this.deps.episodesEnabled === true });
     await db.channelIdea.update({ where: { id: ideaId }, data: { status: 'STARTED', projectId: project.id } });
     try {
       await projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, actor);

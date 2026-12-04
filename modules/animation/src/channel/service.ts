@@ -1,4 +1,4 @@
-import { ChannelConfigError, pinProjectGuide, resolveChannelConfig } from '@docengine/channel';
+import { ChannelConfigError, pinProjectGuide, resolveChannelConfig, type PinOptions } from '@docengine/channel';
 import {
   AddGuideRuleInput,
   AddReviewNoteInput,
@@ -151,9 +151,10 @@ const started = (p: { status: Parameters<typeof statusIndex>[0]; failedFromStatu
  * pinning is pinned now). Once the project's work has started (it left IDEA),
  * moving it to another channel or out of its channel is refused: its research,
  * story, script and pictures are made under that channel's guide. A project in
- * no channel may be put in one at any stage.
+ * no channel may be put in one at any stage. `pin` is passed to pinProjectGuide
+ * (with anthology episodes on, a single film is refused an anthology format).
  */
-export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null): Promise<ChannelGuideRef | null> {
+export async function setProjectChannel(db: Db, projectId: string, channelRef: string | null, pin: PinOptions = {}): Promise<ChannelGuideRef | null> {
   const channelId = channelRef === null ? null : (await findChannel(db, channelRef)).id;
   return inTx(db, async (tx) => {
     // The project's row lock: its status cannot move past the check below until the channel is set.
@@ -161,7 +162,7 @@ export async function setProjectChannel(db: Db, projectId: string, channelRef: s
     if (!locked.length) throw new NotFoundError('Project', projectId);
     const project = await tx.project.findUniqueOrThrow({ where: { id: projectId }, select: { slug: true, status: true, failedFromStatus: true, channelId: true, channel: { select: { name: true } } } });
     try {
-      if (project.channelId === channelId) return await pinProjectGuide(tx, projectId);
+      if (project.channelId === channelId) return await pinProjectGuide(tx, projectId, pin);
       if (project.channel && started(project)) {
         const at = project.status === 'FAILED' ? `failed at ${project.failedFromStatus}` : `at ${project.status}`;
         throw new ConflictError(
@@ -170,7 +171,7 @@ export async function setProjectChannel(db: Db, projectId: string, channelRef: s
       }
       // The pin and the format belonged to the channel it leaves.
       await tx.project.update({ where: { id: projectId }, data: { channelId, channelGuideId: null, ...(project.channelId ? { format: null } : {}) } });
-      return await pinProjectGuide(tx, projectId);
+      return await pinProjectGuide(tx, projectId, pin);
     } catch (err) {
       if (err instanceof ChannelConfigError) throw err.httpStatus === 404 ? new NotFoundError('Project', projectId) : new ConflictError(err.message);
       throw err;

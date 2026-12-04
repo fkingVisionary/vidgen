@@ -9,7 +9,7 @@
  */
 export { ChannelConfigError } from './errors.ts';
 export { guideContent, type GuideRow } from './guide.ts';
-export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
+export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, anthologyFilmRefusal, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type PinOptions, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
 export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBrandAssets, presenterMascotAssets, type BrandAssetMetadata, type BrandFileRef, type PresenterMascotAssets, type RegisteredBrandAsset } from './brand.ts';
 export {
   SAY_WHAT_BRAND_FILES,

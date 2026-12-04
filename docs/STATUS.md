@@ -109,22 +109,38 @@ within the approved budget (PRODUCTION_READINESS).
     wording, quotations and invented thoughts, as for stories. Its fact
     check fails closed: approval waits until a fact check of the version
     answers. Films and stories are unchanged.
-- Under way (2026-12-04, 07:30 UTC):
-  - A3 (commissioning) and A4 (the themed pitch and Gate 1): built,
-    independently reviewed, in their fix rounds.
-    - A3's review: a criterion scored twice let the first score win.
-    - A4's review: made-up "new evidence" could bring back a rejected
-      story, and guard audit rows could mask the decision they repeat.
-  - B4's follow-ups:
-    - sound presenter lines like "Greed won." were flagged as unsourced
-      names;
-    - an unchecked frame needs its own check id, so it is fact-checked
-      again rather than rewritten.
+  - A3: the commissioning core. The COMMISSION gate is decided by code
+    from the Judge's criterion scores: the bands, the hard failures, the
+    rounds used (which survive a crash) and a budget-checked further
+    research round. The Judge never sees the pitch writer's own scores. A
+    criterion scored twice decides nothing and escalates. The frame
+    script's gate runs the episode script writer's own checks first.
+  - A4: the themed pitch (`EPISODE_PITCH`: a theme and 6–8 candidate
+    stories, the resurfacing guard, an existence probe per story, at most
+    one top-up), the theme guard, Gate 1 as service methods, and channel
+    isolation, all behind `EPISODES_ENABLED`. A rejected story comes back
+    only on a source a search finds, and a reworded theme is refused like
+    the same one. Nothing enqueues the pitch until the Director does; no
+    route or inbox card yet (A7).
+  - B4's follow-ups: a presenter's line may open on a common noun ("Greed
+    won."); an unchecked frame is reported under its own check and is
+    fact-checked again, never rewritten.
+- Under way (2026-12-04, 08:40 UTC):
+  - A4b: the guard's second hardening round (SW-018: an owner's strike is
+    the owner's to lift; only a new, dated source lifts a rejection) and
+    the owner's brief on a pitch (SW-017). Building.
+  - A5a (the Director's foundations: the running order, the runtime
+    rules, the committed-cost budget and the cost report): built, in
+    independent review.
+  - A6 (the Autopilot's episode rules: holds, the COMMISSION gate's
+    actions, the frame path, the project lease, the pronunciation pass):
+    building.
   - B5 (episode media: the member variant, the presenter segments with the
-    timed talking mouths, the cold open, assembly and final QA): building.
+    timed talking mouths, the cold open, assembly and final QA): built, in
+    independent review.
   - B6 (episode packaging and publishing: titles, thumbnails with the
     vector mascot, the "pays off" check, the schedule, the streamed upload
-    behind Gate 2): building.
+    behind Gate 2): built, in independent review.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
     image generation from the pilot budget). It has been built and
