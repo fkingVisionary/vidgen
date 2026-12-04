@@ -45,6 +45,12 @@ export interface JudgeOptions {
   capUsd: number;
   /** The artifact under review, when the caller has just loaded it. */
   artifact?: GateArtifact;
+  /**
+   * The project's own cap per video when it is not its channel's (USD, and how a refusal names it): a member of an
+   * anthology episode is held to its episode's cap for it plus the Director's grants (§11.2), and the Judge's call is
+   * checked against that instead of the channel's video cap.
+   */
+  projectCap?: { usd: number; name: string };
 }
 
 export interface JudgementResult {
@@ -152,7 +158,8 @@ export class Judge {
 
     const spent = await spentUsd(db, projectId);
     const caps = capsFor(channel.production, { videoUsd: o.capUsd, animationUsd: Number.POSITIVE_INFINITY });
-    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, caps.videoUsd, "The Judge's call", VIDEO_CAP_NAMES[caps.video]);
+    const cap = o.projectCap ?? { usd: caps.videoUsd, name: VIDEO_CAP_NAMES[caps.video] };
+    const budget = budgetCheck(spent, STEP_ESTIMATES_USD.JUDGE, cap.usd, "The Judge's call", cap.name);
     if (!budget.ok) {
       const risk: JudgeRisk = { flag: 'COST_OVERRUN', severity: 'HIGH', detail: budget.reason.slice(0, 800) };
       return { artifact, judgement: await this.record({ ...base, verdict: 'ESCALATE', summary: budget.reason, score: null, scores: [], fixes: [], risks: [risk], precheck: true, model: null, costUsd: null, providerCallId: null }, artifact) };

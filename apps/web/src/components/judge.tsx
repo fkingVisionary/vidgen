@@ -59,7 +59,7 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
           ) : (
             <>
               Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
-              {a.budget.capSource === 'channel' ? " (the channel's cap)" : ''} spent.
+              {a.budget.capSource === 'channel' ? " (the channel's cap)" : a.budget.capSource === 'episode' ? " (its episode's cap for it)" : ''} spent.
             </>
           )}
         </p>

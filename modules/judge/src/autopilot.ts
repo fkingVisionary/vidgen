@@ -32,7 +32,7 @@ import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { shownMean, type CommissionRecord } from './commissioning.ts';
-import { JudgeUnavailableError, commissionRecordFor, type Judge } from './judge.ts';
+import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
 import type { GateFacts } from './verdict.ts';
 
@@ -184,6 +184,48 @@ const CYCLE_GATE: Readonly<Record<JudgeGate, ApprovalGate>> = { RESEARCH: 'RESEA
 const REVISION_STEP: Readonly<Record<JudgeGate, JobStep | 'RESEARCH' | null>> = { RESEARCH: null, STORY_SELECTION: 'STORY_MINING', STORY: 'STORY_ARCHITECTURE', SCRIPT: 'SCRIPT', VOICE: 'VOICE', STORYBOARD: 'VISUAL_PLAN', ANIMATION: 'ANIMATION_RENDER', COMMISSION: 'RESEARCH', EPISODE: null, EPISODE_FINAL: null };
 
 const ACTED: readonly AutopilotAction[] = ['APPROVED', 'SENT_BACK', 'ESCALATED', 'REJECTED'];
+
+/**
+ * The short stable code of an escalation, stored in its event's data beside its sentence (`code`), so the dashboard
+ * can group and explain escalations without reading their words. Every ESCALATED action carries one.
+ */
+export const ESCALATION_CODES = [
+  /** A paid step would take the project past its cap, or cannot be priced. */
+  'budget',
+  /** The channel's configuration, or the episode's settings, cannot be read: nothing paid starts. */
+  'config',
+  /** The Judge's model could not answer. */
+  'judge-unavailable',
+  /** The Judge's own verdict: it could not decide, or it flagged a risk for a person. */
+  'judge-escalated',
+  /** The gate's send-backs are used up (a render: its renders). */
+  'rounds-exhausted',
+  /** Decided, and still under review: nothing came of the decision. */
+  'stuck',
+  /** A job of the project failed. */
+  'job-failed',
+  /** Nothing is under review at the gate. */
+  'nothing-to-judge',
+  /** The next step was refused when the autopilot started it. */
+  'cannot-start',
+  /** The Judge passed it and the approval was refused. */
+  'cannot-approve',
+  /** The Judge sent it back and the revision was refused. */
+  'cannot-send-back',
+  /** Names block the whole-script narration and wait for a person. */
+  'pronunciation',
+  /** The whole-script narration's plan is blocked by something else (storage, its size, its performance checks). */
+  'narration-blocked',
+  /** No approved narration, or no whole-script run, to go on from. */
+  'no-narration',
+  /** The animated render failed. */
+  'render-failed',
+  /** A render cannot be started (its estimate says why). */
+  'render-blocked',
+  /** A member of an episode that cannot go on where it is held: its episode cannot be found. */
+  'hold',
+] as const;
+export type EscalationCode = (typeof ESCALATION_CODES)[number];
 
 /** How long a project's lease is held without being renewed (seconds): a crashed holder's lease frees itself. */
 export const AUTOPILOT_LEASE_SECONDS = 600;
@@ -341,7 +383,15 @@ export function beatsOf(fixes: readonly JudgeFix[], beatOfShot: Readonly<Record<
   return [...new Set(out.filter((k): k is string => !!k && beats.includes(k)))];
 }
 
-class BudgetRefused extends Error {}
+/** A paid step refused before it started: over the cap (budget), or a cap nobody can read (config, hold). Already escalated. */
+class BudgetRefused extends Error {
+  constructor(
+    message: string,
+    readonly code: EscalationCode = 'budget',
+  ) {
+    super(message);
+  }
+}
 
 /** The project's episode, as the holds and the budget read it. */
 interface EpisodeCtx {
@@ -366,12 +416,26 @@ interface Ctx {
 /** A paid step the budget is checked for: a job's, the Judge's, packaging, a fact check, or the pronunciation pass's call. */
 type BudgetStep = PaidStep | 'PRONOUNCE';
 
+/** The caps a project is held to: per video (and how a refusal names that cap), and per render. */
+interface Caps {
+  videoUsd: number;
+  videoName: string;
+  animationUsd: number;
+  animation: ProjectCaps['animation'];
+}
+
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 /** Why nothing paid starts on a project whose channel configuration cannot be read (a clause: "…, but <reason>"). */
 const unreadableConfig = (problem: string) => `the channel's configuration cannot be read (${problem}): nothing paid starts until the project's channel guide is fixed`;
 const sentence = (clause: string) => clause.charAt(0).toUpperCase() + clause.slice(1);
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** The code of an escalation that is the Judge's own verdict: its call would pass the budget (a COST_OVERRUN risk), else its judgement. */
+function judgeEscalationCode(j: Pick<Judgement, 'risks'>): EscalationCode {
+  const risks = Array.isArray(j.risks) ? (j.risks as { flag?: unknown }[]) : [];
+  return risks.some((r) => r?.flag === 'COST_OVERRUN') ? 'budget' : 'judge-escalated';
+}
 
 export class Autopilot {
   private readonly logger: Logger;
@@ -509,7 +573,8 @@ export class Autopilot {
     return {
       project: rest,
       channel,
-      level: channel?.autonomyLevel ?? 'L0',
+      // A paused or archived channel never acts on its own, whatever level its row holds.
+      level: channel && channel.status === 'ACTIVE' ? channel.autonomyLevel : 'L0',
       episode: episode ? { id: episode.id, status: episode.status, storyCapUsd: Number(episode.storyCapUsd), frameProjectId: episode.frameProjectId, settings: episode.settings } : null,
       candidate: episodeCandidate,
     };
@@ -545,7 +610,7 @@ export class Autopilot {
     const { project } = ctx;
     const format = this.formatOf(ctx);
     if (!format) {
-      await this.escalate(ctx, null, "The episode's settings cannot be read, so the story's runtime floor is unknown: nothing paid starts on it until they are fixed", `settings:${project.status}:${project.phaseSeq}`);
+      await this.escalate(ctx, null, 'config', "The episode's settings cannot be read, so the story's runtime floor is unknown: nothing paid starts on it until they are fixed", `settings:${project.status}:${project.phaseSeq}`);
       return true;
     }
     const where = { projectId: project.id, status: 'APPROVED' as const };
@@ -573,7 +638,7 @@ export class Autopilot {
         return false;
       }
       const job = await db.job.findFirst({ where: { projectId: project.id, status: 'FAILED' }, orderBy: { completedAt: 'desc' }, select: { id: true, type: true, error: true } });
-      await this.escalate(ctx, null, `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
+      await this.escalate(ctx, null, 'job-failed', `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
       return false;
     }
     const gate = gateOf(project.status, project.kind);
@@ -591,7 +656,9 @@ export class Autopilot {
     const frame = project.kind === 'EPISODE_FRAME';
     const hold = memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
     if (hold) {
-      this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
+      // The one hold that is no planned wait: nothing will ever release it, so a person is told, once.
+      if (!ctx.episode) await this.orphaned(ctx);
+      else this.logger.debug({ projectId: project.id, status: project.status, hold }, 'the autopilot holds the episode member');
       return false;
     }
     try {
@@ -627,7 +694,7 @@ export class Autopilot {
     } catch (err) {
       if (err instanceof BudgetRefused) return false;
       if (err instanceof DomainError || err instanceof TransitionError) {
-        await this.escalate(ctx, null, `The autopilot could not start the next step in ${project.status}: ${err.message}`, `start:${project.status}:${err.message.slice(0, 80)}`);
+        await this.escalate(ctx, null, 'cannot-start', `The autopilot could not start the next step in ${project.status}: ${err.message}`, `start:${project.status}:${err.message.slice(0, 80)}`);
         return false;
       }
       throw err;
@@ -642,7 +709,7 @@ export class Autopilot {
     if (gate === 'VOICE' && this.enabled && !(await this.approvePassingTakes(ctx))) return false;
     const artifact = await loadGateArtifact(this.deps, project.id, gate);
     if (!artifact) {
-      await this.escalate(ctx, gate, `Nothing is under review at the gate for ${JUDGE_GATE_LABELS[gate]} (${project.status}): it is yours to look at`, `none:${gate}:${project.phaseSeq}`);
+      await this.escalate(ctx, gate, 'nothing-to-judge', `Nothing is under review at the gate for ${JUDGE_GATE_LABELS[gate]} (${project.status}): it is yours to look at`, `none:${gate}:${project.phaseSeq}`);
       return false;
     }
     // A commission that only advised (the kill switch was off, or a person asked) is never acted on: its record is
@@ -652,7 +719,7 @@ export class Autopilot {
     if (existing) {
       const acted = await this.actionOn(project.id, existing.id);
       if (acted) {
-        if (acted !== 'ESCALATED') await this.escalate(ctx, gate, `${artifact.label} was ${acted === 'APPROVED' ? 'approved by the Judge' : acted === 'REJECTED' ? 'not commissioned by the Judge' : 'sent back'} and is still under review: nothing new came of it, so it is yours now`, `stuck:${existing.id}`);
+        if (acted !== 'ESCALATED') await this.escalate(ctx, gate, 'stuck', `${artifact.label} was ${acted === 'APPROVED' ? 'approved by the Judge' : acted === 'REJECTED' ? 'not commissioned by the Judge' : 'sent back'} and is still under review: nothing new came of it, so it is yours now`, `stuck:${existing.id}`);
         return false;
       }
       if (!this.enabled) return false;
@@ -664,13 +731,13 @@ export class Autopilot {
       if (this.unanswered.get(project.id) === artifact.id) return false;
       try {
         this.worked(project.id);
-        const r = await judge.judge(project.id, gate, { level: ctx.level, advisory: !this.enabled, capUsd: this.deps.config.capUsd, artifact });
+        const r = await judge.judge(project.id, gate, await this.judgeOptions(ctx, !this.enabled, artifact));
         if (!r) return false;
         j = r.judgement;
       } catch (err) {
         if (!(err instanceof JudgeUnavailableError)) throw err;
         this.unanswered.set(project.id, artifact.id);
-        await this.escalate(ctx, gate, `${err.message}. Ask again from the Judge panel, or decide it yourself`, `unavailable:${artifact.id}`);
+        await this.escalate(ctx, gate, 'judge-unavailable', `${err.message}. Ask again from the Judge panel, or decide it yourself`, `unavailable:${artifact.id}`);
         return false;
       }
     }
@@ -699,7 +766,7 @@ export class Autopilot {
     try {
       if (outcome === null) {
         const why = j.verdict === 'ESCALATE' ? short(j.summary, 600) : `its decision cannot be read (the judgement says ${j.verdict}): ${short(j.summary, 500)}`;
-        await this.record(ctx, 'ESCALATED', 'COMMISSION', j.id, `Judge escalated ${artifact.label} to you: ${why}`);
+        await this.escalated(ctx, 'COMMISSION', j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${why}`);
         return false;
       }
       if (outcome === 'RESERVE' || outcome === 'REJECTED') {
@@ -723,7 +790,7 @@ export class Autopilot {
     // A commission's score is shown with two decimals (a 7.45 under a bar of 7.5 never reads as 7.5); a stage gate's with one, as always.
     const score = gate === 'COMMISSION' ? commissionScore(j, commission, artifact) : j.score !== null ? j.score.toFixed(1) : null;
     if (verdict === 'ESCALATE' || verdict === 'REJECT') {
-      await this.record(ctx, 'ESCALATED', gate, j.id, `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
+      await this.escalated(ctx, gate, j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
       return false;
     }
     if (verdict === 'PASS') {
@@ -733,18 +800,18 @@ export class Autopilot {
         return moved;
       } catch (err) {
         if (err instanceof BudgetRefused) {
-          await this.record(ctx, 'ESCALATED', gate, j.id, `Judge passed ${artifact.label}, but ${err.message}`);
+          await this.escalated(ctx, gate, j.id, err.code, `Judge passed ${artifact.label}, but ${err.message}`);
           return false;
         }
         if (!(err instanceof DomainError || err instanceof TransitionError)) throw err;
-        await this.record(ctx, 'ESCALATED', gate, j.id, `Judge passed ${artifact.label}, but it could not be approved: ${short(err.message, 600)}`);
+        await this.escalated(ctx, gate, j.id, 'cannot-approve', `Judge passed ${artifact.label}, but it could not be approved: ${short(err.message, 600)}`);
         return false;
       }
     }
     const used = await this.sendBacks(project.id, gate);
     const limit = SEND_BACK_LIMITS[gate];
     if (!sendBackAllowed(gate, used)) {
-      await this.record(ctx, 'ESCALATED', gate, j.id, `Judge would send ${artifact.label} back again, but it has been sent back ${used} time(s) already (the limit is ${limit}): it is yours now — ${short(j.summary, 500)}`);
+      await this.escalated(ctx, gate, j.id, 'rounds-exhausted', `Judge would send ${artifact.label} back again, but it has been sent back ${used} time(s) already (the limit is ${limit}): it is yours now — ${short(j.summary, 500)}`);
       return false;
     }
     try {
@@ -754,7 +821,7 @@ export class Autopilot {
     } catch (err) {
       const message = err instanceof BudgetRefused ? err.message : err instanceof DomainError || err instanceof TransitionError ? `it could not be sent back: ${err.message}` : null;
       if (message === null) throw err;
-      await this.record(ctx, 'ESCALATED', gate, j.id, `Judge sent ${artifact.label} back, but ${short(message, 600)}`);
+      await this.escalated(ctx, gate, j.id, err instanceof BudgetRefused ? err.code : 'cannot-send-back', `Judge sent ${artifact.label} back, but ${short(message, 600)}`);
       return false;
     }
   }
@@ -866,20 +933,43 @@ export class Autopilot {
     return false;
   }
 
-  /** The whole-script narration with the channel's voice profile (the project's production profile when the channel has none). */
+  /**
+   * The whole-script narration with the channel's voice profile (the project's production profile when the channel has
+   * none). Names that block it: a single film escalates, once; a member of an episode has the pronunciation pass decide
+   * them first (§6.6: one call for the batch, within the budget), then narrates when none is left, and otherwise waits
+   * without an escalation — the names the pass left are on its episode's one owner card.
+   */
   private async startNarration(ctx: Ctx): Promise<false> {
     const { db, voice } = this.deps;
     const { project, channel } = ctx;
     const profile = channel?.voiceProfileFamilyId ? await familyCurrent(db, channel.voiceProfileFamilyId) : null;
     const request = { scope: { kind: 'FULL' as const }, ...(profile ? { profileId: profile.id } : {}) };
-    const plan = await voice.plan(project.id, request, AUTOPILOT_ACTOR);
+    let plan = await voice.plan(project.id, request, AUTOPILOT_ACTOR);
+    const pass = project.kind === 'FILM' ? undefined : this.deps.pronunciations;
+    if (plan.blocked && NAMES_BLOCK.test(plan.blocked) && pass) {
+      const r = await pass.resolve(project.id, {
+        language: plan.configuration.effective.language,
+        terms: plan.unresolvedPronunciations,
+        beforeCall: async () => {
+          await this.budget(ctx, 'PRONOUNCE', PRONUNCIATION_ESTIMATE_USD, 'the pronunciation pass');
+          this.worked(project.id);
+        },
+      });
+      plan = await voice.plan(project.id, request, AUTOPILOT_ACTOR);
+      if (plan.blocked && NAMES_BLOCK.test(plan.blocked)) {
+        this.logger.info({ projectId: project.id, approved: r.approved.length, left: r.left.length, waiting: plan.unresolvedPronunciations.length, card: r.card?.key ?? null }, "names still block the member's narration: it waits for its episode's pronunciation card, or the pass's next batch");
+        if (r.card?.written) this.nudge(ctx, 'names need the owner');
+        return false;
+      }
+    }
     if (plan.blocked) {
-      await this.escalate(ctx, 'VOICE', `The whole-script narration cannot start: ${plan.blocked}`, `voice-blocked:${plan.blocked.slice(0, 120)}`);
+      await this.escalate(ctx, 'VOICE', NAMES_BLOCK.test(plan.blocked) ? 'pronunciation' : 'narration-blocked', `The whole-script narration cannot start: ${plan.blocked}`, `voice-blocked:${plan.blocked.slice(0, 120)}`);
       return false;
     }
-    return this.start(ctx, 'VOICE', plan.estimate.estimatedCostUsd, async () => {
-      const { run } = await voice.createRun(project.id, { ...request, selectionRevision: plan.configuration.selectionRevision, confirm: true }, AUTOPILOT_ACTOR);
-      return `Autopilot started the whole-script narration (voice run ${run}, ${plan.profile.name} v${plan.profile.version}${profile ? ', the channel\'s voice profile' : ''}, ${plan.estimate.characters} characters)`;
+    const narration = plan;
+    return this.start(ctx, 'VOICE', narration.estimate.estimatedCostUsd, async () => {
+      const { run } = await voice.createRun(project.id, { ...request, selectionRevision: narration.configuration.selectionRevision, confirm: true }, AUTOPILOT_ACTOR);
+      return `Autopilot started the whole-script narration (voice run ${run}, ${narration.profile.name} v${narration.profile.version}${profile ? ', the channel\'s voice profile' : ''}, ${narration.estimate.characters} characters)`;
     });
   }
 
@@ -889,7 +979,7 @@ export class Autopilot {
     const { project } = ctx;
     const gate = await db.approval.findFirst({ where: { projectId: project.id, gate: 'VOICE', decision: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { voiceAssembly: { select: { id: true, runId: true } } } });
     if (!gate?.voiceAssembly) {
-      await this.escalate(ctx, 'STORYBOARD', 'No narration is approved at the VOICE gate: the storyboard is planned on it', `no-narration:${project.phaseSeq}`);
+      await this.escalate(ctx, 'STORYBOARD', 'no-narration', 'No narration is approved at the VOICE gate: the storyboard is planned on it', `no-narration:${project.phaseSeq}`);
       return false;
     }
     const production = await storyboards.production(project.id);
@@ -899,7 +989,12 @@ export class Autopilot {
     });
   }
 
-  /** The animated render of the approved storyboard (once: a finished render is Gate 2, a person's). */
+  /**
+   * The animated render of the approved storyboard (once: a finished render is Gate 2, a person's; a story's is its
+   * episode's segment). A story of an episode waits while another story of its episode renders (§6.7: one render per
+   * episode at a time), a planned wait: the check and the request are one turn under the episode's render lock, so two
+   * stories advanced at once never both start.
+   */
   private async startRender(ctx: Ctx): Promise<false> {
     const { db, animation } = this.deps;
     const { project } = ctx;
@@ -909,22 +1004,49 @@ export class Autopilot {
     if (renders.length) {
       const last = renders[0]!;
       const failed = last.status === 'FAILED' || last.job?.status === 'FAILED' || last.job?.status === 'CANCELLED';
-      if (failed) await this.escalate(ctx, null, `The animated render of storyboard v${approved.version} failed: ${short(last.error ?? last.job?.error ?? 'see the Animation page')}. Render it again from the Animation page.`, `render-failed:${last.id}`);
+      if (failed) await this.escalate(ctx, null, 'render-failed', `The animated render of storyboard v${approved.version} failed: ${short(last.error ?? last.job?.error ?? 'see the Animation page')}. Render it again from the Animation page.`, `render-failed:${last.id}`);
       if (last.status === 'SUCCEEDED') return this.judgeRender(ctx, approved, renders.length);
       return false;
     }
+    const episodeId = project.kind === 'EPISODE_STORY' ? project.episodeId : null;
+    if (episodeId && (await this.renderingStory(episodeId, project.id))) return this.holdRender(ctx);
     const estimate = await animation.estimate(project.id, approved.id, approved.version);
     if (estimate.blocked) {
-      await this.escalate(ctx, null, `The animated render cannot start: ${estimate.blocked}`, `render-blocked:${approved.id}:${estimate.blocked.slice(0, 80)}`);
+      await this.escalate(ctx, null, 'render-blocked', `The animated render cannot start: ${estimate.blocked}`, `render-blocked:${approved.id}:${estimate.blocked.slice(0, 80)}`);
       return false;
     }
     const check = await this.budget(ctx, 'ANIMATION_RENDER', estimate.totalUsd, 'the animated render');
     const ceiling = await this.renderCeiling(ctx, estimate.totalUsd, 'the animated render');
     const maxCostUsd = renderMaxCostUsd(Math.min(ceiling.usd, check.remainingUsd), estimate.totalUsd ?? 0);
-    return this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
-      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
-      return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
+    const request = () =>
+      this.start(ctx, 'ANIMATION_RENDER', estimate.totalUsd, async () => {
+        await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR);
+        return `Autopilot requested the animated render of storyboard v${approved.version} (ceiling ${usd(maxCostUsd)}${ceiling.source === 'channel' ? ", the channel's cap per render" : ''})`;
+      });
+    if (!episodeId) return request();
+    // The episode's render turn: looked at again and requested under one lock, held only for the request itself.
+    return db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`episode-render:${episodeId}`}, 0))`;
+        if (await this.renderingStory(episodeId, project.id)) return this.holdRender(ctx);
+        return request();
+      },
+      { maxWait: 20_000, timeout: 60_000 },
+    );
+  }
+
+  /** Another story of the episode whose animated render is queued or running (its project's id), if any. */
+  private async renderingStory(episodeId: string, projectId: string): Promise<string | null> {
+    const job = await this.deps.db.job.findFirst({
+      where: { type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] }, projectId: { not: projectId }, project: { episodeId, kind: 'EPISODE_STORY' } },
+      select: { projectId: true },
     });
+    return job?.projectId ?? null;
+  }
+
+  private holdRender(ctx: Ctx): false {
+    this.logger.debug({ projectId: ctx.project.id, episodeId: ctx.project.episodeId }, "another story of the episode is rendering: this story's render waits its turn");
+    return false;
   }
 
   /** Whether the project was started from an idea the person approved at Gate 1. */
@@ -939,7 +1061,7 @@ export class Autopilot {
    * not asked again on every nudge, and two processes never ask at once.
    */
   private async adviseOnRender(ctx: Ctx): Promise<void> {
-    const { db, judge, config } = this.deps;
+    const { db, judge } = this.deps;
     const { project } = ctx;
     const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return;
@@ -948,7 +1070,7 @@ export class Autopilot {
     const attempt = await this.claimAdvice(project.id, artifact);
     if (attempt === null) return;
     try {
-      const r = await judge.judge(project.id, 'ANIMATION', { level: ctx.level, advisory: true, capUsd: config.capUsd, artifact });
+      const r = await judge.judge(project.id, 'ANIMATION', await this.judgeOptions(ctx, true, artifact));
       if (r) await this.record(ctx, 'ADVISED', 'ANIMATION', r.judgement.id, `Judge on ${artifact.label}: ${r.judgement.verdict} — ${short(r.judgement.summary, 600)}`);
     } catch (err) {
       if (!(err instanceof JudgeUnavailableError)) throw err;
@@ -996,7 +1118,7 @@ export class Autopilot {
    * for the person, never approved on their behalf.
    */
   private async judgeRender(ctx: Ctx, approved: { id: string; version: number }, rendered: number): Promise<false> {
-    const { db, judge, animation, config } = this.deps;
+    const { db, judge, animation } = this.deps;
     const { project } = ctx;
     const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return false;
@@ -1006,17 +1128,24 @@ export class Autopilot {
     if (existing) j = existing;
     else {
       try {
-        const r = await judge.judge(project.id, 'ANIMATION', { level: ctx.level, advisory: !this.enabled, capUsd: config.capUsd, artifact });
+        const r = await judge.judge(project.id, 'ANIMATION', await this.judgeOptions(ctx, !this.enabled, artifact));
         if (!r) return false;
         j = r.judgement;
       } catch (err) {
         if (!(err instanceof JudgeUnavailableError)) throw err;
-        await this.escalate(ctx, 'ANIMATION', `${err.message}. Watch the render yourself`, `unavailable:${artifact.id}`);
+        await this.escalate(ctx, 'ANIMATION', 'judge-unavailable', `${err.message}. Watch the render yourself`, `unavailable:${artifact.id}`);
         return false;
       }
     }
     if (!this.enabled) {
       await this.record(ctx, 'ADVISED', 'ANIMATION', j.id, `Judge advised ${j.verdict} on ${artifact.label}; the autopilot is off, so it is yours: ${short(j.summary)}`);
+      return false;
+    }
+    if (j.verdict === 'PASS' && project.kind === 'EPISODE_STORY') {
+      // A story's render is its episode's segment: nothing is packaged and there is no Gate 2 for it (§1.5). The
+      // Director derives the segment and the catalogue row from this action, and is told now.
+      await this.record(ctx, 'APPROVED', 'ANIMATION', j.id, `Judge passed ${artifact.label}${j.score !== null ? ` (${j.score.toFixed(1)}/10)` : ''}: the story segment is ready for its episode — ${short(j.summary, 500)}`, { segment: true });
+      this.nudge(ctx, 'story segment ready');
       return false;
     }
     if (j.verdict === 'PASS') {
@@ -1036,13 +1165,13 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'ESCALATE') {
-      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
+      await this.escalated(ctx, 'ANIMATION', j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
       return false;
     }
     const used = rendered - 1;
     const fixes = (j.fixes ?? []) as unknown as JudgeFix[];
     if (!sendBackAllowed('ANIMATION', used)) {
-      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge would send ${artifact.label} back again, but it has been rendered ${rendered} time(s) (the limit is ${SEND_BACK_LIMITS.ANIMATION + 1}): it is yours now — ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`);
+      await this.escalated(ctx, 'ANIMATION', j.id, 'rounds-exhausted', `Judge would send ${artifact.label} back again, but it has been rendered ${rendered} time(s) (the limit is ${SEND_BACK_LIMITS.ANIMATION + 1}): it is yours now — ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`);
       return false;
     }
     const byShot: Record<string, string[]> = {};
@@ -1050,7 +1179,7 @@ export class Autopilot {
     for (const k of Object.keys(byShot)) byShot[k] = byShot[k]!.slice(0, 8);
     const estimate = await animation.estimate(project.id, approved.id, approved.version);
     if (estimate.blocked) {
-      await this.record(ctx, 'ESCALATED', 'ANIMATION', j.id, `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
+      await this.escalated(ctx, 'ANIMATION', j.id, 'render-blocked', `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
       return false;
     }
     let maxCostUsd: number;
@@ -1073,7 +1202,7 @@ export class Autopilot {
     const { project } = ctx;
     const run = await this.fullRun(project.id);
     if (!run) {
-      await this.escalate(ctx, 'VOICE', 'There is no whole-script narration of the approved script to approve: narrate the whole script', `no-full-run:${project.phaseSeq}`);
+      await this.escalate(ctx, 'VOICE', 'no-narration', 'There is no whole-script narration of the approved script to approve: narrate the whole script', `no-full-run:${project.phaseSeq}`);
       return false;
     }
     const r = await voice.approveAll(run.id, JUDGE_ACTOR);
@@ -1100,27 +1229,57 @@ export class Autopilot {
   // ── Budget, bounds and the activity log ───────────────────────────────────
 
   /**
-   * The project's caps: its channel's within the platform's. A channel configuration that cannot be read is its own
-   * escalation (not a cost overrun) and BudgetRefused: nothing paid starts on a budget nobody can read.
+   * The project's caps. A single film's: its channel's within the platform's. A member of an episode (§11.2): per
+   * video, its episode's cap for it (a story: the cap per story snapshotted when the episode was pitched; the frame:
+   * its reserve) plus the Director's grants to it; per render, its channel's within the platform's, as a film's. A
+   * channel configuration that cannot be read is its own escalation (not a cost overrun) and BudgetRefused: nothing
+   * paid starts on a budget nobody can read; nor on a member whose episode cannot be found.
    */
-  private async caps(ctx: Ctx): Promise<ProjectCaps> {
+  private async caps(ctx: Ctx): Promise<Caps> {
     const { db, config } = this.deps;
+    let caps: ProjectCaps;
     try {
-      return await projectCaps(db, ctx.project.id, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd });
+      caps = await projectCaps(db, ctx.project.id, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd });
     } catch (err) {
       if (!(err instanceof ChannelConfigError)) throw err;
       const reason = unreadableConfig(err.message);
-      await this.escalate(ctx, null, sentence(reason), `config:${ctx.project.status}:${ctx.project.phaseSeq}`);
-      throw new BudgetRefused(reason);
+      await this.escalate(ctx, null, 'config', sentence(reason), `config:${ctx.project.status}:${ctx.project.phaseSeq}`);
+      throw new BudgetRefused(reason, 'config');
     }
+    if (ctx.project.kind === 'FILM') return { videoUsd: caps.videoUsd, videoName: VIDEO_CAP_NAMES[caps.video], animationUsd: caps.animationUsd, animation: caps.animation };
+    const member = await this.memberCap(ctx);
+    if (!member) throw new BudgetRefused(await this.orphaned(ctx), 'hold');
+    return { videoUsd: member.usd, videoName: member.name, animationUsd: caps.animationUsd, animation: caps.animation };
+  }
+
+  /** What the Judge is asked with: the level, the platform's cap and, for a member of an episode, the member's own cap (its call is checked against it). */
+  private async judgeOptions(ctx: Ctx, advisory: boolean, artifact: GateArtifact): Promise<JudgeOptions> {
+    const member = ctx.project.kind === 'FILM' ? null : await this.memberCap(ctx);
+    return { level: ctx.level, advisory, capUsd: this.deps.config.capUsd, artifact, ...(member ? { projectCap: member } : {}) };
+  }
+
+  /** A member project's cap per video and how a refusal names it (null: its episode cannot be found). */
+  private async memberCap(ctx: Ctx): Promise<{ usd: number; name: string } | null> {
+    if (!ctx.episode) return null;
+    const granted = await grantedUsd(this.deps.db, ctx.episode.frameProjectId, ctx.project.id);
+    const own = memberCapUsd(ctx.project.kind, ctx.episode);
+    const name = `${ctx.project.kind === 'EPISODE_FRAME' ? "the episode's reserve for its frame" : "the episode's cap per story"}${granted > 0 ? `, ${usd(own)}, plus ${usd(granted)} granted to it` : ''}`;
+    return { usd: microsToUsd(usdToMicros(own) + usdToMicros(granted)), name };
+  }
+
+  /** A member whose episode cannot be found goes nowhere: escalated once (code hold); returns the reason as a clause. */
+  private async orphaned(ctx: Ctx): Promise<string> {
+    const reason = "the project is a member of an episode that cannot be found: nothing starts on it until it is attached to its episode again, or archived";
+    await this.escalate(ctx, null, 'hold', sentence(reason), `no-episode:${ctx.project.status}:${ctx.project.phaseSeq}`);
+    return reason;
   }
 
   /** Spent so far + the step's estimate within the per-video cap, or an escalation (COST_OVERRUN) and BudgetRefused. */
-  private async budget(ctx: Ctx, step: PaidStep, estimateUsd: number | null, what: string) {
+  private async budget(ctx: Ctx, step: BudgetStep, estimateUsd: number | null, what: string) {
     const caps = await this.caps(ctx);
-    const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, caps.videoUsd, what, VIDEO_CAP_NAMES[caps.video]);
+    const check = budgetCheck(await spentUsd(this.deps.db, ctx.project.id), estimateUsd, caps.videoUsd, what, caps.videoName);
     if (check.ok) return check;
-    await this.escalate(ctx, null, `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}`);
+    await this.escalate(ctx, null, 'budget', `Cost overrun: ${check.reason}`, `budget:${ctx.project.status}:${step}:${ctx.project.phaseSeq}`);
     throw new BudgetRefused(check.reason);
   }
 
@@ -1129,7 +1288,7 @@ export class Autopilot {
     const caps = await this.caps(ctx);
     if (estimateUsd !== null && estimateUsd > caps.animationUsd) {
       const reason = `${what} (about ${usd(estimateUsd)}) is above the cap per render of ${usd(caps.animationUsd)} (${ANIMATION_CAP_NAMES[caps.animation]})`;
-      await this.escalate(ctx, null, `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}`);
+      await this.escalate(ctx, null, 'budget', `Cost overrun: ${reason}`, `render-cap:${ctx.project.status}:${ctx.project.phaseSeq}:${caps.animationUsd}`);
       throw new BudgetRefused(reason);
     }
     return { usd: caps.animationUsd, source: caps.animation };
@@ -1158,16 +1317,32 @@ export class Autopilot {
     return null;
   }
 
-  /** An escalation that names no judgement, written once for the same situation (`key`). */
-  private async escalate(ctx: Ctx, gate: JudgeGate | null, message: string, key: string): Promise<void> {
-    const last = await this.deps.db.projectEvent.findFirst({ where: { projectId: ctx.project.id, type: EVENT.AUTOPILOT_ACTION }, orderBy: { createdAt: 'desc' }, select: { data: true } });
-    if ((last?.data as { key?: string } | null)?.key === key) return;
-    await this.record(ctx, 'ESCALATED', gate, null, message, { key });
+  /**
+   * An escalation that names no judgement, written once for the same situation (`key`): not again while any ESCALATED
+   * action since the project entered its status has the key (§1.8), whatever was recorded after it.
+   */
+  private async escalate(ctx: Ctx, gate: JudgeGate | null, code: EscalationCode, message: string, key: string): Promise<void> {
+    const seen = await this.deps.db.projectEvent.findFirst({
+      where: { projectId: ctx.project.id, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: ctx.project.statusChangedAt }, AND: [{ data: { path: ['action'], equals: 'ESCALATED' } }, { data: { path: ['key'], equals: key } }] },
+      select: { id: true },
+    });
+    if (seen) return;
+    await this.escalated(ctx, gate, null, code, message, { key });
   }
 
-  /** One log line and one AUTOPILOT_ACTION event. */
-  private async record(ctx: Ctx, action: AutopilotAction, gate: JudgeGate | null, judgementId: string | null, message: string, extra: Record<string, unknown> = {}): Promise<void> {
+  /** An ESCALATED action with its code (ESCALATION_CODES): what a dashboard groups escalations by. */
+  private escalated(ctx: Ctx, gate: JudgeGate | null, judgementId: string | null, code: EscalationCode, message: string, extra: Record<string, unknown> = {}): Promise<void> {
+    return this.write(ctx, 'ESCALATED', gate, judgementId, message, { code, ...extra });
+  }
+
+  /** One log line and one AUTOPILOT_ACTION event (an escalation: escalated(), which gives it its code). */
+  private record(ctx: Ctx, action: Exclude<AutopilotAction, 'ESCALATED'>, gate: JudgeGate | null, judgementId: string | null, message: string, extra: Record<string, unknown> = {}): Promise<void> {
+    return this.write(ctx, action, gate, judgementId, message, extra);
+  }
+
+  private async write(ctx: Ctx, action: AutopilotAction, gate: JudgeGate | null, judgementId: string | null, message: string, extra: Record<string, unknown>): Promise<void> {
     const { project } = ctx;
+    this.worked(project.id);
     await this.deps.db.projectEvent.create({
       data: { projectId: project.id, type: EVENT.AUTOPILOT_ACTION, message: message.slice(0, 2000), data: { action, gate, judgementId, status: project.status, level: ctx.level, ...extra } as Prisma.InputJsonValue },
     });
@@ -1180,27 +1355,36 @@ export class Autopilot {
   async state(projectId: string): Promise<AutopilotStateView> {
     const { db, config } = this.deps;
     const ctx = await this.context(projectId);
-    // The cap shown is the one that applies (the channel's when lower); one that cannot be read shows why, and no cap.
+    // The cap shown is the one that applies (the channel's when lower; a member of an episode: its episode's cap for
+    // it plus its grants); one that cannot be read shows why, and no cap.
     const caps = await projectCaps(db, projectId, { videoUsd: config.capUsd, animationUsd: config.animationCeilingUsd }).catch((err: unknown) => {
       if (err instanceof ChannelConfigError) return err;
       throw err;
     });
     const spent = await spentUsd(db, projectId);
-    const budget: AutopilotStateView['budget'] = caps instanceof ChannelConfigError ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) } : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
+    const member = ctx && ctx.project.kind !== 'FILM' ? await this.memberCap(ctx) : null;
+    const budget: AutopilotStateView['budget'] =
+      caps instanceof ChannelConfigError ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) } : member ? { spentUsd: spent, capUsd: member.usd, capSource: 'episode' } : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
     const base = { level: ctx?.level ?? 'L0', enabled: this.enabled, budget } as const;
     if (!ctx || effectiveLevel(ctx.level) === 'L0') return { ...base, state: 'OFF', stage: null, reason: null };
     const { project } = ctx;
-    const gate = GATE_OF_STATUS[project.status];
+    if (project.archivedAt) return { ...base, state: 'OFF', stage: null, reason: 'The project is archived: it is not in its episode any more, and nothing more happens on it.' };
+    const gate = gateOf(project.status, project.kind);
     const stageOf = (s: ProjectStatus) => {
       const stage = STATUS_DEFINITIONS[s].stage;
       return stage ? STAGE_LABELS[stage].toLowerCase() : null;
     };
     const waiting = (stage: string | null, reason: string): AutopilotStateView => ({ ...base, state: 'WAITING', stage, reason });
-    if (project.status === 'FAILED') return waiting(project.failedFromStatus ? stageOf(project.failedFromStatus) : null, 'A job failed: retry it or rewind the project.');
+    const story = project.kind === 'EPISODE_STORY';
+    if (project.status === 'FAILED') {
+      const stage = project.failedFromStatus ? stageOf(project.failedFromStatus) : null;
+      if (story && project.failedFromStatus === 'RESEARCHING') return { ...base, state: 'WORKING', stage, reason: "The story's research failed: its episode decides whether it is replaced." };
+      return waiting(stage, 'A job failed: retry it or rewind the project.');
+    }
     if (gate && HUMAN_GATES.includes(gate)) return waiting(`Gate 1: ${JUDGE_GATE_LABELS[gate]}`, 'At L1 you approve the idea: the research dossier. The autopilot takes it from there.');
     const active = await db.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' }, select: { type: true } });
     if (active) return { ...base, state: 'WORKING', stage: active.type === 'ANIMATION_RENDER' ? 'animation' : stageOf(project.status), reason: null };
-    if (project.status === 'STORYBOARD_APPROVED') {
+    if (project.status === 'STORYBOARD_APPROVED' && !story) {
       const done = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, select: { id: true } });
       if (done) return waiting('Gate 2: the finished video', 'Watch the animated video and approve it: Gate 2 is yours (publishing comes later).');
     }
@@ -1211,7 +1395,9 @@ export class Autopilot {
       return waiting(stage, lastAction === 'ESCALATED' ? last!.message : 'The autopilot is off (AUTOPILOT_ENABLED=false): the Judge only advises; decide the gate yourself.');
     }
     if (!this.enabled) return waiting(stageOf(project.status), 'The autopilot is off (AUTOPILOT_ENABLED=false): start the next step yourself.');
-    return { ...base, state: 'WORKING', stage: gate ? JUDGE_GATE_LABELS[gate] : stageOf(project.status), reason: null };
+    // A member of an episode that waits where its episode is not ready for it: nobody's turn, so it is not WAITING.
+    const hold = gate ? null : memberHold({ kind: project.kind, status: project.status, episode: ctx.episode, candidate: ctx.candidate });
+    return { ...base, state: 'WORKING', stage: gate ? JUDGE_GATE_LABELS[gate] : stageOf(project.status), reason: hold ? `${sentence(hold)}, so nothing starts on it yet.` : null };
   }
 }
 
