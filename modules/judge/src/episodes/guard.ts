@@ -372,14 +372,17 @@ export function knownSources(ledger: Pick<LedgerEntry, 'evidence' | 'dossierSour
 
 /**
  * The sources new evidence cites that the channel does not have on the story. Nothing else in the text counts: a date,
- * a count or a claim that something happened since the decision admits nothing, because no search can check it.
+ * a count or a claim that something happened since the decision admits nothing, because no search can check it. Nor
+ * does the story's own name in quotes (`storyNames`: the names and titles it is or was pitched under): every page
+ * about the story carries it, the newest ones included, so it cites no source.
  */
-export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEntry, 'evidence' | 'dossierSources'>): NewEvidence {
+export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEntry, 'evidence' | 'dossierSources'>, storyNames: readonly string[] = []): NewEvidence {
   const out: NewEvidence = { urls: [], titles: [] };
   const text = newEvidence?.trim();
   if (!text) return out;
   const known = knownSources(ledger);
   const knownUrls = new Set(known.urls);
+  const ownWords = new Set(storyNames.flatMap((n) => [...ideaWords(n)]));
   for (const m of text.matchAll(URLS)) {
     const url = m[0].replace(/[.,;:!?]+$/, '');
     if (isValidSourceUrl(url) && !knownUrls.has(urlKey(url)) && !out.urls.includes(url)) out.urls.push(url);
@@ -389,6 +392,8 @@ export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEnt
   for (const m of words.matchAll(/["“”«]([^"“”«»]{3,200})["“”»]/g)) {
     const title = normalizedTitle(m[1]!);
     if (title.split(' ').length < 2) continue;
+    // The story's name, whole or in part, and nothing more: no source.
+    if (ownWords.size && [...ideaWords(m[1]!)].every((w) => ownWords.has(w))) continue;
     // One of the known sources, as it was titled or reworded ("Tunguska Impact Revisited, NASA").
     if (known.titles.some((k) => k === title || k.includes(title) || title.includes(k)) || repeats(title, known.titles) !== null) continue;
     if (!out.titles.includes(m[1]!.trim())) out.titles.push(m[1]!.trim());
@@ -416,7 +421,8 @@ function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: 
  * a struck story back, whatever evidence it names. Any other rejection that more research could resolve is lifted by
  * new evidence only: a cited source that is none of those the channel has on the story (the rejection's, and its
  * research's), admitted once a search shows it as found and published after the decision (`verify`,
- * confirmNewEvidence). A date alone never admits a story: a pitch that cites no source names nothing new. A story
+ * confirmNewEvidence). A date alone never admits a story, nor does the story's own name in quotes: a pitch that cites
+ * no source names nothing new. A story
  * already made comes back only with a new angle (its new evidence: the Judge's originality score at COMMISSION decides
  * it then).
  */
@@ -442,7 +448,7 @@ export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candi
         continue;
       }
       if (l?.outcome === 'REJECTED') {
-        const e = newEvidenceIn(c.newEvidence, l);
+        const e = newEvidenceIn(c.newEvidence, l, [c.title, c.subjectKey, ...story.texts]);
         if (e.urls.length || e.titles.length) {
           admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null, found: null });
           verify.push({ storyKey: story.storyKey, priorDecisionId: l.id, matchedBy: by, matched: text, decidedAt: l.createdAt, urls: e.urls, titles: e.titles, known: knownSources(l) });

@@ -189,7 +189,6 @@ describe('the resurfacing guard', () => {
       const pitched = (newEvidence: string, stories: PriorStory[]) => guard(stories, candidate({ subjectKey: 'Tunguska event, 1908', title: 'The Sky That Burned', newEvidence }))[0]!;
       const cases: [string, string, PriorStory[]][] = [
         ["the story's encyclopedia page", 'See https://en.wikipedia.org/wiki/Tunguska_event', unsourced],
-        ["the story's own name in quotes", 'The "Tunguska event" is documented.', unsourced],
         ['a real, old article title', 'Smithsonian\'s "What Blew Up Over Tunguska?"', unsourced],
         ['an encyclopedia page that is not among the stored sources', 'See https://en.wikipedia.org/wiki/Tunguska_event', sourced],
       ];
@@ -205,6 +204,18 @@ describe('the resurfacing guard', () => {
         const old = find.map((r) => ({ ...r, publishedDate: '2008-06-30' }));
         expect(confirmNewEvidence(v, old).drop, label).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced: the source it names is not new: it was published on 2008-06-30, not after the decision of 2025-11-01 (ledger ledger-t)' });
       }
+      // The story's own name in quotes cites no source: every page about the story carries it, the newest included, so
+      // nothing is searched for and a page published since the decision that carries the name changes nothing.
+      const anniversary = [{ url: 'https://news.example.org/tunguska-event-anniversary', title: 'Tunguska event: the anniversary', publishedDate: '2026-06-30' }];
+      for (const named of ['The "Tunguska event" is documented.', 'New: "The Sky That Burned"', 'See "Tunguska event, 1908" and "the Tunguska event of 1908"']) {
+        const v = pitched(named, unsourced);
+        expect(v, named).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-t)' }, verify: [] });
+        expect(confirmNewEvidence(v, anniversary), named).toEqual(v);
+      }
+      // A title that says more than the story's name is a citation, and the same page then lifts the rejection.
+      const more = pitched('The new paper "Tunguska event: the anniversary"', unsourced);
+      expect(more.verify).toMatchObject([{ titles: ['Tunguska event: the anniversary'] }]);
+      expect(confirmNewEvidence(more, anniversary)).toMatchObject({ drop: null, admittedOver: [{ priorDecisionId: 'ledger-t' }] });
       // The rejection's own page under another address, or reworded, is no citation at all.
       expect(pitched('See https://britannica.com/event/Tunguska-event/', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-t)' }, verify: [] });
       expect(pitched('The paper "NASA revisits the Tunguska impact"', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE' }, verify: [] });

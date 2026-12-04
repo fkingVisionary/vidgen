@@ -247,7 +247,7 @@ describe('EPISODE_PITCH', () => {
     const cite = (i: number, newEvidence: string) => (pitch.candidates[i]!.newEvidence = newEvidence);
     // The four ways a story's best-known pages were passed off as new: a search for the story always returns them.
     cite(0, 'See https://en.wikipedia.org/wiki/Lake_Nyos_disaster'); // the story's encyclopedia page
-    cite(1, 'The "Great Molasses Flood" is documented.'); // the story's own name in quotes
+    cite(1, 'The "Great Molasses Flood" is documented.'); // the story's own name in quotes: it cites no source
     cite(2, 'Smithsonian\'s "The Doomed Mouse Utopia That Inspired the Rats of NIMH"'); // a real, old article title
     cite(3, 'See https://en.wikipedia.org/wiki/Demon_core'); // an encyclopedia page that is not among the stored sources
     // One kind of source, three ways a search shows it: published after the decision, with no date, published before it.
@@ -262,12 +262,14 @@ describe('EPISODE_PITCH', () => {
     const web: Record<string, ReturnType<typeof page>[]> = {
       // What a search for each story shows first, as a search gives it: undated, or as old as it is.
       '"Lake Nyos disaster, 1986"': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster'), page('Lake Nyos disaster | Britannica', 'https://www.britannica.com/event/Lake-Nyos-disaster')],
-      '"Great Molasses Flood, 1919"': [page('Great Molasses Flood - Wikipedia', 'https://en.wikipedia.org/wiki/Great_Molasses_Flood')],
+      // A page published since the decision that carries the story's name: were the name searched for, this would
+      // show it as found and new.
+      '"Great Molasses Flood, 1919"': [page('Great Molasses Flood: the anniversary', 'https://news.example.org/great-molasses-flood', day(3))],
       '"Universe 25 experiment, 1968"': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
       '"Demon core criticality accidents, 1945"': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core')],
       // And what the one search for the cited source shows.
       'https://en.wikipedia.org/wiki/Lake_Nyos_disaster': [page('Lake Nyos disaster - Wikipedia', 'https://en.wikipedia.org/wiki/Lake_Nyos_disaster')],
-      '"Great Molasses Flood" Great Molasses Flood, 1919': [page('Great Molasses Flood - Wikipedia', 'https://en.wikipedia.org/wiki/Great_Molasses_Flood')],
+      '"Great Molasses Flood" Great Molasses Flood, 1919': [page('Great Molasses Flood: the anniversary', 'https://news.example.org/great-molasses-flood', day(3))],
       '"The Doomed Mouse Utopia That Inspired the Rats of NIMH" Universe 25 experiment, 1968': [page('The Doomed Mouse Utopia That Inspired the Rats of NIMH | Smithsonian', 'https://www.smithsonianmag.com/smart-news/mouse-utopia', '2015-02-26')],
       'https://en.wikipedia.org/wiki/Demon_core': [page('Demon core - Wikipedia', 'https://en.wikipedia.org/wiki/Demon_core')],
       'https://www.jstor.org/stable/darvaza-survey': [page('Darvaza: the crater survey', 'https://www.jstor.org/stable/darvaza-survey', day(5))],
@@ -283,7 +285,7 @@ describe('EPISODE_PITCH', () => {
     const old = (published: string, id: string) => `resurfaced: the source it names is not new: it was published on ${published}, not after the decision of ${on} (ledger ${id})`;
     expect(result!.guardDrops.map((d) => [d.key, d.rule, d.reason])).toEqual([
       ['K1', 'NO_NEW_EVIDENCE', undated(nyos.id)],
-      ['K2', 'NO_NEW_EVIDENCE', undated(molasses.id)],
+      ['K2', 'NO_NEW_EVIDENCE', `resurfaced without new evidence (ledger ${molasses.id})`],
       ['K3', 'NO_NEW_EVIDENCE', old('2015-02-26', mice.id)],
       ['K4', 'NO_NEW_EVIDENCE', undated(core.id)],
       ['K6', 'NO_NEW_EVIDENCE', undated(whale.id)],
@@ -295,10 +297,10 @@ describe('EPISODE_PITCH', () => {
     expect(result!.admittedOver).toEqual([{ key: 'K5', storyKey: 'darvaza-gas-crater-1971', over: 'NEW_EVIDENCE', priorDecisionId: crater.id, source: survey, found: { url: survey, publishedDate: day(5) } }]);
     expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).result).toMatchObject({ admittedOver: [{ key: 'K5', source: survey, found: { url: survey, publishedDate: day(5) } }] });
     // Each cited source was searched for once (the story's own search did not show it as new), and a story dropped so
-    // is not searched for its coverage; a source of the story's own research is not searched for at all.
+    // is not searched for its coverage; the story's own name and a source of its own research are not searched for.
     const probes = Object.fromEntries(result!.candidates.slice(0, 8).map((c) => [c.key, [c.status, c.dropped, c.probe.searches]]));
-    expect(probes).toEqual({ K1: ['DROPPED', 'GUARD', 2], K2: ['DROPPED', 'GUARD', 2], K3: ['DROPPED', 'GUARD', 2], K4: ['DROPPED', 'GUARD', 2], K5: ['PITCHED', null, 3], K6: ['DROPPED', 'GUARD', 2], K7: ['DROPPED', 'GUARD', 2], K8: ['DROPPED', 'GUARD', 0] });
-    expect(s.search.queries.some((q) => q.query.includes('Philadelphia') || q.query.includes('navy-records'))).toBe(false);
+    expect(probes).toEqual({ K1: ['DROPPED', 'GUARD', 2], K2: ['DROPPED', 'GUARD', 0], K3: ['DROPPED', 'GUARD', 2], K4: ['DROPPED', 'GUARD', 2], K5: ['PITCHED', null, 3], K6: ['DROPPED', 'GUARD', 2], K7: ['DROPPED', 'GUARD', 2], K8: ['DROPPED', 'GUARD', 0] });
+    expect(s.search.queries.some((q) => q.query.includes('Molasses') || q.query.includes('Philadelphia') || q.query.includes('navy-records'))).toBe(false);
     expect(await db.episodeCandidate.findMany({ where: { episodeId: ep.id, candidateKey: { in: ['K1', 'K5'] } }, orderBy: { candidateKey: 'asc' }, select: { candidateKey: true, status: true, newEvidence: true } })).toEqual([
       { candidateKey: 'K1', status: 'DROPPED', newEvidence: 'See https://en.wikipedia.org/wiki/Lake_Nyos_disaster' },
       { candidateKey: 'K5', status: 'PITCHED', newEvidence: 'A new survey: https://www.jstor.org/stable/darvaza-survey' },
