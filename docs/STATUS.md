@@ -1,7 +1,7 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04, at HEAD `974eabc`, after Stages 2A, 2B and 3 and Stage 4's A1, A2, B1, B2 and B3 were
-merged, and the Say What? channel was seeded on Railway.
+Last updated: 2026-12-04, at HEAD `14ff851`, after Stages 2A, 2B and 3 and Stage 4's A1, A2, B1, B2, B3 and B4
+were merged, and the Say What? channel was seeded on Railway.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -16,13 +16,12 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 ## Where things stand (2026-12-04, early UTC)
 
-**Health at `2a7ba31`** (`974eabc` changes only a comment in `scripts/release.sh`). Run by hand; there is no CI
-and no lint.
+**Health at `14ff851`** (the B4 merge). Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
-- 2569 unit tests pass, in 154 files, with 4 skipped.
-- 450 integration tests pass, in 61 files, with one skipped (the
+- 2617 unit tests pass, in 156 files.
+- 466 integration tests pass, in 62 files, with one skipped (the
   large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
-  about 510 s.
+  about 595 s.
 - The dashboard builds, with the usual chunk-size warning.
 - The schema has 71 tables, 69 enums and 34 migrations.
 
@@ -102,9 +101,22 @@ within the approved budget (PRODUCTION_READINESS).
     project (`EPISODE_FRAME`), which keeps to its script and narration;
     every other door is refused, and films are unchanged (a snapshot of the
     whole film transition table holds them).
-- Under way: A3 (commissioning), A4 (the themed pitch and Gate 1), and B4's
-  review fixes (the episode script writer; its review found that an
-  unavailable fact checker let a frame pass, which it now must not).
+  - B4: the episode script writer. A frame's connective script (the cold
+    open, the intro, the transitions and the conclusion) is written in the
+    channel's voice from the union of its stories' evidence. Code checks
+    that every number, date and name it says is sourced, that no part gives
+    a story's payoff away before the story plays, and the uncertainty
+    wording, quotations and invented thoughts, as for stories. Its fact
+    check fails closed: approval waits until a fact check of the version
+    answers. Films and stories are unchanged.
+- Under way:
+  - A3 (commissioning): built; its independent review is next.
+  - A4 (the themed pitch and Gate 1).
+  - B5 (episode media: the member variant, the presenter segments with the
+    timed talking mouths, the cold open, assembly and final QA).
+  - A look bench in production, to test the Say What? illustrated look
+    live within a hard cost cap (approved by the owner: a few dollars of
+    image generation from the pilot budget).
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
@@ -118,7 +130,7 @@ the streamed storage probe, which run on production at every deploy.
 
 | Date | Milestone |
 |---|---|
-| 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up) |
+| 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up). Stage 4's episode script writer (B4), merged and deployed at `14ff851` |
 | 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
 | 2026-11-30 | The Animation Engine (cut-out cartoon render, cast and music libraries, quality system); the Judge and the L1 autopilot; channel script styles |
