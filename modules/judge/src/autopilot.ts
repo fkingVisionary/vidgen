@@ -804,6 +804,13 @@ export class Autopilot {
     } catch (err) {
       if (err instanceof BudgetRefused) return false;
       if (err instanceof DomainError || err instanceof TransitionError) {
+        // The project moved under this look (a person's rewind or decision between the read and the start): the step it
+        // tried no longer applies, and nothing is wrong to tell the owner about. The move itself decides what comes next.
+        const now = await db.project.findUnique({ where: { id: project.id }, select: { status: true } });
+        if (now && now.status !== project.status) {
+          this.logger.debug({ projectId: project.id, read: project.status, now: now.status }, 'the project moved while the autopilot started its next step: nothing to escalate');
+          return false;
+        }
         await this.escalate(ctx, null, 'cannot-start', `The autopilot could not start the next step in ${project.status}: ${err.message}`, `start:${project.status}:${err.message.slice(0, 80)}`);
         return false;
       }
