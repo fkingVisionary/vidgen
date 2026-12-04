@@ -2,7 +2,7 @@ import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, PitchProbe, SOURCE_TIER
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import type { Database } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
-import { factIssueFindings, factIssuesOf } from '@docengine/script';
+import { factIssueFindings, factIssuesOf, framePrechecks, loadFrameById, renderFrameDraft, type FrameCheckSection, type LoadedFrame } from '@docengine/script';
 import { approvedScript } from '@docengine/voice';
 import { z } from 'zod';
 import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
@@ -184,40 +184,80 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
   // The fact checker's open critical issues on the narration as it is now (a person's edits since the report included).
   const stored = storedFactCheck(s.content);
   const factFindings = stored && factIssueFindings(blocks.map((b) => ({ key: b.blockKey, text: b.text, editedAt: b.editedAt?.toISOString() ?? null })), factIssuesOf(stored)).map((f) => f.kind);
+  // An episode's frame (§7.4) is read as the episode script writer saved it, and checked on its own rules too; one
+  // that cannot be read as a frame has no checks (it escalates).
+  const isFrame = s.project?.kind === 'EPISODE_FRAME';
+  const frame = isFrame ? await loadFrameById(db, s.id) : null;
   return {
     gate: 'SCRIPT',
     kind: 'script',
     id: s.id,
     version: s.version,
-    label: `the script v${s.version}`,
-    digest: bounded([
-      section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
-      section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
-      section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
-      section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
-      section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
-      section('Narration', excerpt(text, 14_000)),
-    ]),
+    label: `the ${isFrame ? 'frame script' : 'script'} v${s.version}`,
+    digest: frame
+      ? await frameDigest(db, s, frame, stored)
+      : bounded([
+          section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
+          section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
+          section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
+          section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
+          section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
+          section('Narration', excerpt(text, 14_000)),
+        ]),
     facts: {
       gate: 'SCRIPT',
       qualityPassed: s.qualityPassed,
       failedChecks: failed(s.qualityReport),
       rejectedSections: rejected,
       ...(factFindings ? { factFindings } : {}),
-      // An episode's frame is also checked on its own rules (§7.4).
-      ...(s.project?.kind === 'EPISODE_FRAME' ? { frameFindings: await frameFindings(db, s.id) } : {}),
+      ...(isFrame ? { frameFindings: frame ? framePrechecks(frame.meta, frameSections(frame)) : null } : {}),
     },
   };
 }
 
+/** A frame's sections as its checks read them (each part's section number, segment key and blocks). */
+const frameSections = (frame: LoadedFrame): FrameCheckSection[] => frame.draft.sections.map((x) => ({ seq: x.sequence, key: x.key, blocks: x.blocks }));
+
+/**
+ * What the Judge reads of an episode's frame script (EPISODE_SCRIPT_RUBRIC's artifact): the cold open, the
+ * introduction, each transition (between which stories) and the conclusion as numbered sections, each block with the
+ * story claims it cites, those claims with their verdicts, the parts' word budgets, the quality gate and the fact check.
+ */
+async function frameDigest(
+  db: Database,
+  s: { wordCount: number | null; estimatedDurationSec: number | null; qualityPassed: boolean | null; qualityReport: unknown; content: unknown },
+  frame: LoadedFrame,
+  stored: StoredFactCheck | null,
+): Promise<string> {
+  const storyOf = new Map(frame.meta.stories.map((x) => [x.projectId, x.key] as const));
+  const cited = new Map<string, string>();
+  for (const scene of frame.row.scenes) for (const n of scene.narrations) for (const b of n.blocks) for (const c of b.claims) cited.set(c.claim.id, `${storyOf.get(c.claim.dossier.projectId) ?? '?'}:${c.claim.claimKey}`);
+  const claims = cited.size ? await db.researchClaim.findMany({ where: { id: { in: [...cited.keys()] } }, select: { id: true, verdict: true, confidence: true, statement: true } }) : [];
+  const claimLines = claims
+    .map((c) => ({ key: cited.get(c.id)!, line: `- ${cited.get(c.id)} [${c.verdict} · ${c.confidence}] ${excerpt(c.statement, 300)}` }))
+    .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
+    .map((x) => x.line);
+  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}`);
+  const payoffs = frame.meta.stories.map((x) => `- ${x.key}: ${x.payoff.length ? x.payoff.map((k) => `${x.key}:${k}`).join(', ') : 'none'}`);
+  const stories = frame.meta.stories.map((x) => x.key);
+  return bounded([
+    section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s, in ${frame.meta.parts.length} parts around ${stories.length} stories (${stories.join(', ')})`),
+    section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
+    section('Fact check', excerpt(factCheckRead((s.content as { factCheck?: unknown } | null)?.factCheck, stored), 3000)),
+    section('The parts in playback order, with their word budgets', parts.join('\n') || '- none'),
+    section("Each story's payoff claims (told in the last 20% of its narration)", payoffs.join('\n') || '- none'),
+    section('The frame (each block: its key, class, the story claims it cites, the presenter)', excerpt(renderFrameDraft(frame.draft.sections).replace(/^## /gm, '### '), 12_000)),
+    section(`The story claims it cites (${claimLines.length}), with their verdicts`, excerpt(claimLines.join('\n'), 5000) || '- none'),
+  ]);
+}
+
 /**
  * The frame script's own checks for its SCRIPT gate (§7.4): the episode script writer's framePrechecks over the saved
- * version (modules/script: loadFrameById, then framePrechecks(frame.meta, its sections as FrameCheckSection[])), which
- * are not on this base yet. Wired at merge; until then null (the checks cannot run), so a frame's SCRIPT gate
- * escalates instead of being judged without them.
+ * version. Null when it cannot be read as a frame version (the checks cannot run: the gate escalates).
  */
-export async function frameFindings(_db: Database, _scriptId: string): Promise<FrameFinding[] | null> {
-  return null;
+export async function frameFindings(db: Database, scriptId: string): Promise<FrameFinding[] | null> {
+  const frame = await loadFrameById(db, scriptId);
+  return frame ? framePrechecks(frame.meta, frameSections(frame)) : null;
 }
 
 async function narration(d: ArtifactDeps, projectId: string): Promise<GateArtifact | null> {

@@ -1,5 +1,8 @@
 import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
+
+export type { FrameFinding };
 
 /**
  * The pure side of a judgement: the deterministic pre-checks run before any
@@ -45,21 +48,6 @@ export interface GateFacts {
   commission?: CommissionFacts;
 }
 
-/**
- * A finding of an episode frame's script checks (§7.4: a word budget missed by more than 15%, an unresolved claim key,
- * a payoff before its story, a framing line with a figure, …), as the episode script writer's framePrechecks returns
- * it (modules/script). PROBLEM findings send the frame back without a model call; WARNING findings do not.
- */
-export interface FrameFinding {
-  kind: string;
-  severity: 'PROBLEM' | 'WARNING';
-  /** The section it is in (the part's 1-based playback position), when it is in one. */
-  section: number | null;
-  /** The part's key (COLD_OPEN, INTRO, T1, …, CONCLUSION). */
-  part: string | null;
-  ref: string | null;
-  detail: string;
-}
 
 /** The measured facts of a finished render the ANIMATION pre-checks read. */
 export interface RenderFacts {
@@ -149,14 +137,62 @@ function findingsPrecheck(f: GateFacts, first: readonly JudgeFix[] = []): Preche
 }
 
 /**
- * An episode frame's script (§7.4): its own checks first, each PROBLEM a fix of its section (the frame's parts are
- * numbered sections, so a send-back revises only those), then the stage's findings as for any script. Checks that
- * could not run escalate: a frame is never judged without them.
+ * The frame report's checks (modules/script frameReport) whose failures the frame's own pre-checks report again, by
+ * the kinds of finding they hold: listed once, from the pre-checks. episode.fact-checked is the unchecked parts' own
+ * check (the episode script writer reports them apart from the fact check's open issues).
+ */
+const FRAME_CHECKS_PRECHECKED: ReadonlyMap<string, readonly FrameCheckKind[]> = new Map([
+  ['episode.words', ['WORDS']],
+  ['episode.claim-keys', ['CLAIM_KEY']],
+  ['episode.spoilers', ['SPOILER']],
+  ['episode.framing-figures', ['FRAMING_FIGURE']],
+  ['episode.fact-checked', ['UNCHECKED']],
+]);
+
+/** The fix that settles a frame's unchecked parts: a fact check of the version as it stands, never a rewrite. */
+export const FRAME_FACT_CHECK_FIX = 'Fact-check the frame as it stands';
+
+/** Where the episode script writer's checks say a finding is ("Section 3 (T1)"), which each of their details opens with. */
+const frameWhere = (x: Pick<FrameFinding, 'section' | 'part'>) => (x.section === null ? (x.part ?? 'The frame') : `Section ${x.section}${x.part ? ` (${x.part})` : ''}`);
+/** A finding's detail without the place its fix already names. */
+const frameDetail = (x: FrameFinding) => {
+  const at = frameWhere(x);
+  return x.detail.startsWith(`${at}: `) || x.detail.startsWith(`${at}, `) ? x.detail.slice(at.length + 2) : x.detail;
+};
+/** Where the frame report's fact check states the unchecked parts: last, after its open critical issues. */
+const NOT_FACT_CHECKED = 'Not fact-checked';
+
+/**
+ * An episode frame's script (§7.4): its own checks first, then the stage's findings as for any script. The problems
+ * in each part are one fix of its section (the frame's parts are numbered sections, so a send-back rewrites only
+ * those); parts no fact check that answered has covered are one fix asking for a fact check of the version as it
+ * stands, naming no section to rewrite (the Autopilot routes it to a fact check). A check of the frame report the
+ * pre-checks found again is not listed twice. Checks that could not run escalate: a frame is never judged without them.
  */
 function framePrecheck(findings: readonly FrameFinding[] | null, f: GateFacts): PrecheckResult | null {
-  if (findings === null) return { verdict: 'ESCALATE', summary: "The frame script's own checks could not run (word budgets, claim keys, spoilers, figures): look at it yourself", fixes: [], risks: [] };
+  if (findings === null) return { verdict: 'ESCALATE', summary: "The frame script's own checks could not run (word budgets, claim keys, spoilers, figures, fact-check coverage): look at it yourself", fixes: [], risks: [] };
   const problems = findings.filter((x) => x.severity === 'PROBLEM');
-  return findingsPrecheck(f, problems.map((x) => fix(`${x.part ? `${x.part}: ` : ''}${x.detail}`, x.section === null ? null : String(x.section))));
+  const bySection = new Map<number | null, FrameFinding[]>();
+  for (const p of problems.filter((x) => x.kind !== 'UNCHECKED')) bySection.set(p.section, [...(bySection.get(p.section) ?? []), p]);
+  const fixes = [...bySection].map(([section, ps]) => fix(`${frameWhere(ps[0]!)}: ${ps.map(frameDetail).join('; ')}`, section === null ? null : String(section)));
+  const unchecked = [...new Set(problems.filter((x) => x.kind === 'UNCHECKED').map((x) => x.part ?? `the part at ${x.section ?? '?'}`))];
+  if (unchecked.length) {
+    const parts = unchecked.length > 1 ? `${unchecked.slice(0, -1).join(', ')} and ${unchecked.at(-1)}` : unchecked[0];
+    fixes.push(fix(`${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered ${unchecked.length > 1 ? 'its parts' : 'its part'} ${parts}; a fact check settles this, not a rewrite`));
+  }
+  // The frame report's failing checks, less what the pre-checks found again: a check of the kinds they found, and the
+  // fact check's statement of the unchecked parts (until the episode script writer reports them as a check of their
+  // own, episode.fact-checked), which follows its open critical issues; those stay.
+  const kinds = new Set(problems.map((x) => x.kind));
+  const failedChecks = (f.failedChecks ?? []).flatMap((c) => {
+    if (c.id !== undefined && (FRAME_CHECKS_PRECHECKED.get(c.id) ?? []).some((k) => kinds.has(k))) return [];
+    if (c.id !== 'episode.fact-check' || !unchecked.length) return [c];
+    const at = c.detail.startsWith(NOT_FACT_CHECKED) ? 0 : c.detail.indexOf(`; ${NOT_FACT_CHECKED}`);
+    return at === 0 ? [] : at > 0 ? [{ ...c, detail: c.detail.slice(0, at) }] : [c];
+  });
+  // Every failing check found again: the rest of the quality gate passed.
+  const qualityPassed = f.qualityPassed === false && (f.failedChecks ?? []).length > 0 && !failedChecks.length ? true : f.qualityPassed;
+  return findingsPrecheck({ ...f, qualityPassed, failedChecks }, fixes);
 }
 
 /**

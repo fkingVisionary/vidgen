@@ -1,4 +1,5 @@
 import { HISTORY_ECONOMICS_PROFILE, Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type CommissioningProfile, type GuideRuleArea, type JudgeGate, type MinuteRange, type ProjectKind, type RubricCriterion } from '@docengine/core';
+import { EPISODE_SCRIPT_RUBRIC } from '@docengine/script';
 import { commissionRubric } from './commissioning.ts';
 
 /**
@@ -230,11 +231,9 @@ const STAGED_STYLE_QUESTIONS: Readonly<Record<Exclude<StagePresence, 'every-scen
 
 /**
  * The SCRIPT rubric of an anthology episode's frame (§7.4: the cold open, the introduction, the transitions and the
- * conclusion): the episode script writer's EPISODE_SCRIPT_RUBRIC (modules/script/src/episode-rubric.ts), which is not
- * on this base yet. Wired at merge; until then a frame's SCRIPT gate never reaches the model (its pre-checks escalate
- * it: verdict.ts, frameFindings).
+ * conclusion): the episode script writer's EPISODE_SCRIPT_RUBRIC (modules/script/src/episode-rubric.ts), data it owns.
  */
-export const FRAME_SCRIPT_RUBRIC: Rubric | null = null;
+export const FRAME_SCRIPT_RUBRIC: Rubric = EPISODE_SCRIPT_RUBRIC;
 
 /**
  * The base rubric of a gate for a production's format and its channel's stage: an anthology's story is judged as a
@@ -243,7 +242,7 @@ export const FRAME_SCRIPT_RUBRIC: Rubric | null = null;
  * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC).
  */
 export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM'): Rubric {
-  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME' && FRAME_SCRIPT_RUBRIC) return FRAME_SCRIPT_RUBRIC;
+  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return FRAME_SCRIPT_RUBRIC;
   const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
   const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence)[gate] : undefined;
   return story ?? staged ?? BASE_RUBRICS[gate];

@@ -6,7 +6,7 @@
  * a channel at L1, within the per-video budget, behind a kill switch.
  */
 export { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor, stagePresenceRubrics, type CommissioningSource, type RubricOptions, type StagePresence } from './rubrics.ts';
-export { finalizeJudgement, precheck, weightedScore, type CommissionVerdict, type FinalVerdict, type FrameFinding, type GateFacts, type PrecheckResult } from './verdict.ts';
+export { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type CommissionVerdict, type FinalVerdict, type FrameFinding, type GateFacts, type PrecheckResult } from './verdict.ts';
 export {
   COMMISSION_FLOORS,
   COMMISSION_RUBRIC_VERSION,

@@ -1,4 +1,5 @@
 import { CommissionOutput, CommissioningProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, JUDGE_VERDICTS, JudgeOutput, MODEL_VERDICTS, Rubric, historyEconomicsGuide, type StoryboardQaFinding, type VoiceQaFinding } from '@docengine/core';
+import { EPISODE_SCRIPT_RUBRIC } from '@docengine/script';
 import { describe, expect, it } from 'vitest';
 import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopilot.ts';
 import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
@@ -7,7 +8,7 @@ import { commissionRubric, commissionRuntime, type CommissionFacts } from './com
 import { COMMISSION_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
 import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
 import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
-import { finalizeJudgement, precheck, weightedScore, type FrameFinding } from './verdict.ts';
+import { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type FrameFinding } from './verdict.ts';
 
 const guide = { version: 3, content: historyEconomicsGuide('2026-11-30T00:00:00.000Z') };
 
@@ -278,12 +279,15 @@ describe('the COMMISSION rubric', () => {
     expect(rubricFor('COMMISSION', guide)).toEqual(commissionRubric(HISTORY_ECONOMICS_PROFILE.editorial.commissioning, 3));
   });
 
-  it("takes the project's kind: an episode's frame has a SCRIPT rubric of its own once it is wired, every other kind the format's", () => {
+  it("takes the project's kind: an episode's frame has the episode script writer's SCRIPT rubric, every other kind the format's", () => {
     for (const kind of ['FILM', 'EPISODE_STORY'] as const) expect(rubricFor('SCRIPT', guide, null, 'every-scene', { kind })).toEqual(rubricFor('SCRIPT', guide));
     expect(baseRubricFor('SCRIPT', null, 'every-scene', 'FILM')).toBe(BASE_RUBRICS.SCRIPT);
-    // The frame's rubric is the episode script writer's (not on this base): until it is wired, its gate escalates before any model call.
-    expect(FRAME_SCRIPT_RUBRIC).toBeNull();
-    expect(baseRubricFor('SCRIPT', null, 'every-scene', 'EPISODE_FRAME')).toBe(BASE_RUBRICS.SCRIPT);
+    expect(FRAME_SCRIPT_RUBRIC).toBe(EPISODE_SCRIPT_RUBRIC);
+    expect(baseRubricFor('SCRIPT', null, 'every-scene', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_RUBRIC);
+    // Whatever the channel's format or stage: the frame is judged on its own rubric.
+    expect(baseRubricFor('SCRIPT', { key: 'ANTHOLOGY', stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } } }, 'presenter-only', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_RUBRIC);
+    // Only its SCRIPT gate: its other gates are a film's.
+    expect(baseRubricFor('VOICE', null, 'every-scene', 'EPISODE_FRAME')).toBe(BASE_RUBRICS.VOICE);
   });
 });
 
@@ -391,24 +395,85 @@ describe('pre-checks of the new gates', () => {
     expect(precheck({ gate: 'COMMISSION', commission: commissionFacts({ profile: null, problem: 'channel say-what has no style guide' }) })).toMatchObject({ verdict: 'ESCALATE', summary: 'The commission cannot be decided: channel say-what has no style guide' });
   });
 
-  const finding = (severity: FrameFinding['severity'], section: number | null, detail: string, part: string | null = 'T1'): FrameFinding => ({ kind: 'SPOILER', severity, section, part, ref: null, detail });
+  // Findings as the episode script writer's checks word them (modules/script framePrechecks).
+  const at = (section: number, part: string) => `Section ${section} (${part})`;
+  const finding = (kind: FrameFinding['kind'], severity: FrameFinding['severity'], section: number, part: string, detail: string, ref: string | null = null): FrameFinding => ({
+    kind,
+    severity,
+    section,
+    part,
+    ref,
+    detail: `${at(section, part)}${ref ? `, block ${ref}` : ''}: ${detail}`,
+  });
+  const spoiler = finding('SPOILER', 'PROBLEM', 3, 'T1', 'cites S2:C014, the payoff of S2 (told in the last 20% of its narration), before the story plays: tease without giving it away', '3.2');
+  const words = finding('WORDS', 'PROBLEM', 3, 'T1', '96 words for a budget of 40–60 (60% over the maximum): cut it to about 50 words');
+  const figure = finding('FRAMING_FIGURE', 'PROBLEM', 1, 'COLD_OPEN', 'a FRAMING block says "1892": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)', '1.1');
+  const unchecked = (section: number, part: string) => finding('UNCHECKED', 'PROBLEM', section, part, 'no fact check that answered has covered it: approval waits until a fact check of this version answers (run a fact check, or make a new version)');
+  // The frame report's failing checks for the same problems (modules/script frameReport).
+  const check = (id: string, label: string, ...fs: FrameFinding[]) => ({ id, label, detail: fs.map((x) => x.detail).join('; ') });
+  const notChecked = 'Not fact-checked: sections 1, 2 unchecked: approval waits until a fact check of this version answers (run a fact check, or make a new version)';
 
-  it("SCRIPT of a frame: its own checks' problems send their sections back first; checks that could not run escalate", () => {
+  it("SCRIPT of a frame: its own checks' problems send their sections back first, one fix per section; checks that could not run escalate", () => {
     const facts = { gate: 'SCRIPT' as const, qualityPassed: true, failedChecks: [], rejectedSections: [] };
     expect(precheck({ ...facts, frameFindings: null })).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/could not run/) });
     expect(precheck({ ...facts, frameFindings: [] })).toBeNull();
-    expect(precheck({ ...facts, frameFindings: [finding('WARNING', 3, 'words 12% over')] })).toBeNull();
-    const back = precheck({ ...facts, rejectedSections: [5], frameFindings: [finding('PROBLEM', 3, 'S2:C014 is the payoff of S2, told before S2 plays'), finding('PROBLEM', null, 'no fact check covered part 7', null)] })!;
+    expect(precheck({ ...facts, frameFindings: [{ ...words, severity: 'WARNING' }] })).toBeNull();
+    const back = precheck({ ...facts, rejectedSections: [5], frameFindings: [spoiler, figure, words] })!;
     expect(back.verdict).toBe('SEND_BACK');
     expect(back.fixes).toEqual([
-      { instruction: 'T1: S2:C014 is the payoff of S2, told before S2 plays', target: '3' },
-      { instruction: 'no fact check covered part 7', target: null },
+      {
+        instruction:
+          'Section 3 (T1): block 3.2: cites S2:C014, the payoff of S2 (told in the last 20% of its narration), before the story plays: tease without giving it away; 96 words for a budget of 40–60 (60% over the maximum): cut it to about 50 words',
+        target: '3',
+      },
+      { instruction: 'Section 1 (COLD_OPEN): block 1.1: a FRAMING block says "1892": framing carries no figures, numbers or dates (say it in a DOCUMENTED or UNCERTAIN block that cites its claim, or cut it)', target: '1' },
       { instruction: 'Rewrite section 5: a person rejected it', target: '5' },
     ]);
-    expect(sectionsOf(back.fixes)).toEqual([3, 5]);
+    expect(sectionsOf(back.fixes)).toEqual([1, 3, 5]);
     // Any other script: exactly as before.
     expect(precheck(facts)).toBeNull();
     expect(precheck({ ...facts, rejectedSections: [2] })).toEqual(precheck({ gate: 'STORY', rejectedSections: [2] }));
+  });
+
+  it('SCRIPT of a frame: a problem the frame report also fails on is one fix, not two, and the rest of its quality gate still counts', () => {
+    const failing = [check('episode.spoilers', 'Spoilers', spoiler), check('episode.words', 'Word budgets', words), check('episode.framing-figures', 'Figures in framing', figure)];
+    const back = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: failing, rejectedSections: [], frameFindings: [spoiler, words, figure] })!;
+    expect(back.fixes.map((x) => x.target)).toEqual(['3', '1']);
+    expect(back.fixes.map((x) => x.instruction).join('\n')).not.toMatch(/quality gate failed|^Spoilers|^Word budgets|^Figures/m);
+    // A failing check the pre-checks do not cover stays a fix of its own.
+    const quotes = { id: 'episode.quotes', label: 'Quotations', detail: 'Section 4 (T2), block 4.1: "a quote" is in no claim the block cites' };
+    const more = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [...failing, quotes], rejectedSections: [], frameFindings: [spoiler, words, figure] })!;
+    expect(more.fixes.map((x) => [x.target, x.instruction.slice(0, 12)])).toEqual([['3', 'Section 3 (T'], ['1', 'Section 1 (C'], [null, 'Quotations: ']]);
+    // A report check whose problem the pre-checks no longer find (the frame was edited since) is not dropped.
+    const stale = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [check('episode.spoilers', 'Spoilers', spoiler)], rejectedSections: [], frameFindings: [] })!;
+    expect(stale.fixes).toEqual([{ instruction: `Spoilers: ${spoiler.detail}`, target: null }]);
+    // Twelve fixes at most, and each section's problems in one of them: thirteen parts' problems lose only the last.
+    const many = Array.from({ length: 13 }, (_, i) => finding('CLAIM_KEY', 'PROBLEM', i + 1, `T${i + 1}`, '"S9:C001" is no story of this episode', `${i + 1}.1`));
+    const capped = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [check('episode.claim-keys', 'Claim keys', ...many)], rejectedSections: [], frameFindings: [...many, ...many.map((x) => ({ ...x, ref: `${x.section}.2`, detail: x.detail.replace('.1:', '.2:') }))] })!;
+    expect(capped.fixes.map((x) => x.target)).toEqual(Array.from({ length: 12 }, (_, i) => String(i + 1)));
+  });
+
+  it('SCRIPT of a frame: unchecked parts are one fix that asks for a fact check of the version, naming no section to rewrite', () => {
+    const report = [{ id: 'episode.fact-check', label: 'Fact check', detail: notChecked }];
+    const only = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: report, rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO')] })!;
+    expect(only.verdict).toBe('SEND_BACK');
+    expect(only.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its parts COLD_OPEN and INTRO; a fact check settles this, not a rewrite`, target: null }]);
+    expect(sectionsOf(only.fixes)).toEqual([]);
+    expect(only.fixes[0]!.instruction).not.toMatch(/[Ss]ection|^Rewrite/);
+    // Its own check, when the episode script writer reports it apart: found again, so not listed twice either.
+    const own = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [{ id: 'episode.fact-checked', label: 'Fact-check coverage', detail: notChecked }], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN')] })!;
+    expect(own.fixes).toEqual([{ instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its part COLD_OPEN; a fact check settles this, not a rewrite`, target: null }]);
+    // The fact check's open critical issues stay a fix (without the unchecked parts, said once in the fact-check fix).
+    const issues = '1.2: The record says it began after a repair (REWRITE)';
+    const both = precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [{ id: 'episode.fact-check', label: 'Fact check', detail: `${issues}; ${notChecked}` }], rejectedSections: [], frameFindings: [unchecked(1, 'COLD_OPEN'), unchecked(2, 'INTRO'), spoiler] })!;
+    expect(both.fixes).toEqual([
+      { instruction: spoiler.detail.replace('Section 3 (T1), ', 'Section 3 (T1): '), target: '3' },
+      { instruction: `${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered its parts COLD_OPEN and INTRO; a fact check settles this, not a rewrite`, target: null },
+      { instruction: `Fact check: ${issues}`, target: null },
+    ]);
+    // A fact checker that did not answer with no part left unchecked is the report's to say.
+    const unavailable = { id: 'episode.fact-check', label: 'Fact check', detail: 'Not fact-checked (Fact check unavailable: timeout): approval waits until a fact check of this version answers (run a fact check, or make a new version)' };
+    expect(precheck({ gate: 'SCRIPT', qualityPassed: false, failedChecks: [unavailable], rejectedSections: [], frameFindings: [] })!.fixes).toEqual([{ instruction: `Fact check: ${unavailable.detail}`, target: null }]);
   });
 });
 

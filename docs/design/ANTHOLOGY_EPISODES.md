@@ -1430,7 +1430,7 @@ A stale frame gets `reviseScript` with `sections` set to the sequence numbers of
 
 The digest lists the parts as numbered sections ("3. T1 (S1 → S2)"), and the rubric asks the Judge to name fixes by section number, so `sectionsOf()` reads them unchanged.
 
-**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call, with fixes targeting the section.
+**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call. The problems in one part are one fix targeting its section. The unchecked parts are one fix asking for a fact check of the version as it stands, with no section to rewrite (the Autopilot routes it to `revise: {factCheck: true}`). A failing check of the frame's quality report that the pre-checks found again is not listed a second time.
 
 ### 7.5 Narration in the channel voice
 
