@@ -1,4 +1,8 @@
-import type { JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import type { FrameCheckKind, FrameFinding } from '@docengine/script';
+import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
+
+export type { FrameFinding };
 
 /**
  * The pure side of a judgement: the deterministic pre-checks run before any
@@ -35,7 +39,15 @@ export interface GateFacts {
   rejectedShots?: string[];
   /** ANIMATION: what the render's report measured. */
   render?: RenderFacts;
+  /**
+   * SCRIPT of an episode's frame (kind EPISODE_FRAME): the frame script's own checks (framePrechecks), absent for any
+   * other project. Null: they could not run, and the frame is never judged without them (it escalates).
+   */
+  frameFindings?: FrameFinding[] | null;
+  /** COMMISSION: what code decides the commission with (the profile, the rounds used, the sources), or why it cannot. */
+  commission?: CommissionFacts;
 }
+
 
 /** The measured facts of a finished render the ANIMATION pre-checks read. */
 export interface RenderFacts {
@@ -51,7 +63,8 @@ export interface RenderFacts {
 }
 
 export interface PrecheckResult {
-  verdict: Exclude<JudgeVerdict, 'PASS'>;
+  /** Never REJECT: only code's decision at COMMISSION writes it (finalizeJudgement), never a pre-check. */
+  verdict: Exclude<ModelVerdict, 'PASS'>;
   summary: string;
   fixes: JudgeFix[];
   risks: JudgeRisk[];
@@ -62,7 +75,9 @@ const REGENERABLE = new Set<VoiceQaFinding['kind']>(['MISSING_AUDIO', 'MISSING_A
 /** Voice findings that are the autopilot's own business (it approves the takes that pass QA) or no fault (MOCK audio). */
 const NOT_A_FAULT = new Set<VoiceQaFinding['kind']>(['TAKE_UNREVIEWED', 'MOCK_AUDIO']);
 
-const fix = (instruction: string, target: string | null = null): JudgeFix => ({ instruction: instruction.slice(0, 1500), target });
+/** A fix instruction's bound, in characters (JudgeFix). */
+const MAX_FIX = 1500;
+const fix = (instruction: string, target: string | null = null): JudgeFix => ({ instruction: instruction.slice(0, MAX_FIX), target });
 const list = (xs: readonly string[], n = 4) => `${xs.slice(0, n).join('; ')}${xs.length > n ? '; …' : ''}`;
 
 /** The deterministic verdict, when the artifact's own checks decide it (null: the Judge's model is asked). */
@@ -98,16 +113,89 @@ export function precheck(f: GateFacts): PrecheckResult | null {
     }
     case 'ANIMATION':
       return renderPrecheck(f.render);
-    default: {
-      const fixes: JudgeFix[] = [];
-      if (f.selectionProblem) fixes.push(fix(`${f.selectionProblem}: mine again and propose a selection within the limits`));
-      for (const s of f.rejectedSections ?? []) fixes.push(fix(`Rewrite section ${s}: a person rejected it`, String(s)));
-      if (f.qualityPassed === false) for (const c of f.failedChecks ?? []) fixes.push(fix(`${c.label}: ${c.detail}`));
-      if (f.qualityPassed === false && !(f.failedChecks ?? []).length) fixes.push(fix('The quality gate failed: fix its blocking findings'));
-      if (!fixes.length) return null;
-      return { verdict: 'SEND_BACK', summary: `Blocking findings before any judgement: ${list(fixes.map((x) => x.instruction), 3)}`, fixes: fixes.slice(0, 12), risks: [] };
-    }
+    case 'COMMISSION':
+      // No content pre-checks (a dossier that fails research's quality gate never reaches review); only a commission
+      // code cannot decide is not sent to the model: without the channel's commissioning there is nothing to decide on.
+      if (!f.commission) return { verdict: 'ESCALATE', summary: 'The commission has no commissioning facts to decide on: look at it yourself', fixes: [], risks: [] };
+      if (f.commission.problem !== null || f.commission.profile === null) {
+        return { verdict: 'ESCALATE', summary: `The commission cannot be decided: ${f.commission.problem ?? "the channel's commissioning cannot be read"}`.slice(0, 1800), fixes: [], risks: [] };
+      }
+      return null;
+    case 'SCRIPT':
+      return f.frameFindings === undefined ? findingsPrecheck(f) : framePrecheck(f.frameFindings, f);
+    default:
+      return findingsPrecheck(f);
   }
+}
+
+/** The stage's own blocking findings (a selection outside the limits, rejected sections, a failed quality gate): what every other gate is sent back for before any judgement. */
+function findingsPrecheck(f: GateFacts, first: readonly JudgeFix[] = []): PrecheckResult | null {
+  const fixes: JudgeFix[] = [...first];
+  if (f.selectionProblem) fixes.push(fix(`${f.selectionProblem}: mine again and propose a selection within the limits`));
+  for (const s of f.rejectedSections ?? []) fixes.push(fix(`Rewrite section ${s}: a person rejected it`, String(s)));
+  if (f.qualityPassed === false) for (const c of f.failedChecks ?? []) fixes.push(fix(`${c.label}: ${c.detail}`));
+  if (f.qualityPassed === false && !(f.failedChecks ?? []).length) fixes.push(fix('The quality gate failed: fix its blocking findings'));
+  if (!fixes.length) return null;
+  return { verdict: 'SEND_BACK', summary: `Blocking findings before any judgement: ${list(fixes.map((x) => x.instruction), 3)}`, fixes: fixes.slice(0, 12), risks: [] };
+}
+
+/**
+ * The frame report's checks (modules/script frameReport) whose failures the frame's own pre-checks report again, by
+ * the kinds of finding they hold: listed once, from the pre-checks. episode.fact-checked is the unchecked parts' own
+ * check (the episode script writer reports them apart from the fact check's open issues).
+ */
+const FRAME_CHECKS_PRECHECKED: ReadonlyMap<string, readonly FrameCheckKind[]> = new Map([
+  ['episode.words', ['WORDS']],
+  ['episode.claim-keys', ['CLAIM_KEY']],
+  ['episode.spoilers', ['SPOILER']],
+  ['episode.framing-figures', ['FRAMING_FIGURE']],
+  ['episode.fact-checked', ['UNCHECKED']],
+]);
+
+/** The fix that settles a frame's unchecked parts: a fact check of the version as it stands, never a rewrite. */
+export const FRAME_FACT_CHECK_FIX = 'Fact-check the frame as it stands';
+
+/** Where the episode script writer's checks say a finding is ("Section 3 (T1)"), which each of their details opens with. */
+const frameWhere = (x: Pick<FrameFinding, 'section' | 'part'>) => (x.section === null ? (x.part ?? 'The frame') : `Section ${x.section}${x.part ? ` (${x.part})` : ''}`);
+/** A finding's detail without the place its fix already names. */
+const frameDetail = (x: FrameFinding) => {
+  const at = frameWhere(x);
+  return x.detail.startsWith(`${at}: `) || x.detail.startsWith(`${at}, `) ? x.detail.slice(at.length + 2) : x.detail;
+};
+/** Where the frame report's fact check states the unchecked parts: last, after its open critical issues. */
+const NOT_FACT_CHECKED = 'Not fact-checked';
+
+/**
+ * An episode frame's script (§7.4): its own checks first, then the stage's findings as for any script. The problems
+ * in each part are one fix of its section (the frame's parts are numbered sections, so a send-back rewrites only
+ * those); parts no fact check that answered has covered are one fix asking for a fact check of the version as it
+ * stands, naming no section to rewrite (the Autopilot routes it to a fact check). A check of the frame report the
+ * pre-checks found again is not listed twice. Checks that could not run escalate: a frame is never judged without them.
+ */
+function framePrecheck(findings: readonly FrameFinding[] | null, f: GateFacts): PrecheckResult | null {
+  if (findings === null) return { verdict: 'ESCALATE', summary: "The frame script's own checks could not run (word budgets, claim keys, spoilers, figures, fact-check coverage): look at it yourself", fixes: [], risks: [] };
+  const problems = findings.filter((x) => x.severity === 'PROBLEM');
+  const bySection = new Map<number | null, FrameFinding[]>();
+  for (const p of problems.filter((x) => x.kind !== 'UNCHECKED')) bySection.set(p.section, [...(bySection.get(p.section) ?? []), p]);
+  const fixes = [...bySection].map(([section, ps]) => fix(`${frameWhere(ps[0]!)}: ${ps.map(frameDetail).join('; ')}`, section === null ? null : String(section)));
+  const unchecked = [...new Set(problems.filter((x) => x.kind === 'UNCHECKED').map((x) => x.part ?? `the part at ${x.section ?? '?'}`))];
+  if (unchecked.length) {
+    const parts = unchecked.length > 1 ? `${unchecked.slice(0, -1).join(', ')} and ${unchecked.at(-1)}` : unchecked[0];
+    fixes.push(fix(`${FRAME_FACT_CHECK_FIX}: no fact check that answered has covered ${unchecked.length > 1 ? 'its parts' : 'its part'} ${parts}; a fact check settles this, not a rewrite`));
+  }
+  // The frame report's failing checks, less what the pre-checks found again: a check of the kinds they found, and the
+  // fact check's statement of the unchecked parts (until the episode script writer reports them as a check of their
+  // own, episode.fact-checked), which follows its open critical issues; those stay.
+  const kinds = new Set(problems.map((x) => x.kind));
+  const failedChecks = (f.failedChecks ?? []).flatMap((c) => {
+    if (c.id !== undefined && (FRAME_CHECKS_PRECHECKED.get(c.id) ?? []).some((k) => kinds.has(k))) return [];
+    if (c.id !== 'episode.fact-check' || !unchecked.length) return [c];
+    const at = c.detail.startsWith(NOT_FACT_CHECKED) ? 0 : c.detail.indexOf(`; ${NOT_FACT_CHECKED}`);
+    return at === 0 ? [] : at > 0 ? [{ ...c, detail: c.detail.slice(0, at) }] : [c];
+  });
+  // Every failing check found again: the rest of the quality gate passed.
+  const qualityPassed = f.qualityPassed === false && (f.failedChecks ?? []).length > 0 && !failedChecks.length ? true : f.qualityPassed;
+  return findingsPrecheck({ ...f, qualityPassed, failedChecks }, fixes);
 }
 
 /**
@@ -166,6 +254,24 @@ export function weightedScore(rubric: Pick<Rubric, 'criteria'>, scores: readonly
   return weight === 0 ? null : Math.round((sum / weight) * 100) / 100;
 }
 
+/** A commission's recorded verdict, with code's decision (the outcome the Director derives the candidate and the ledger from). */
+export interface CommissionVerdict extends FinalVerdict {
+  /** Null: no decision (the answer or the commissioning facts were not a commission's). */
+  commission: CommissionDecision | null;
+}
+
+/**
+ * A commission's outcome as the judgement's verdict: ACCEPTED passes, MORE_RESEARCH is a send-back (one further
+ * research round), RESERVE and REJECTED are REJECT. The only place REJECT is ever written: no model answers it
+ * (MODEL_VERDICTS), and CommissionOutput has no verdict at all.
+ */
+const COMMISSION_VERDICTS: Readonly<Record<CommissioningOutcome, JudgeVerdict>> = {
+  ACCEPTED: 'PASS',
+  MORE_RESEARCH: 'SEND_BACK',
+  RESERVE: 'REJECT',
+  REJECTED: 'REJECT',
+};
+
 /**
  * The recorded verdict from the model's answer: scores kept for the
  * rubric's criteria only; a criterion left unscored, or a HIGH risk,
@@ -173,8 +279,15 @@ export function weightedScore(rubric: Pick<Rubric, 'criteria'>, scores: readonly
  * SEND_BACK with the failing criteria as fixes; a SEND_BACK without a fix
  * escalates (nothing to revise with); its fixes are the criteria below their
  * bar, else those below the pass score.
+ *
+ * COMMISSION: the model gives no verdict (CommissionOutput); code decides (decideCommission, from the commissioning
+ * facts) and the outcome is the verdict (COMMISSION_VERDICTS), not decided: ESCALATE. A MORE_RESEARCH send-back's
+ * fixes are the further round's brief.
  */
-export function finalizeJudgement(rubric: Rubric, out: JudgeOutput): FinalVerdict {
+export function finalizeJudgement(rubric: Rubric, out: JudgeOutput): FinalVerdict;
+export function finalizeJudgement(rubric: Rubric, out: CommissionOutput, commission: CommissionFacts | undefined): CommissionVerdict;
+export function finalizeJudgement(rubric: Rubric, out: JudgeOutput | CommissionOutput, commission?: CommissionFacts): FinalVerdict | CommissionVerdict {
+  if (rubric.gate === 'COMMISSION' || !('verdict' in out)) return finalizeCommission(rubric, out, commission);
   const scores = rubric.criteria.flatMap((c) => out.scores.filter((s) => s.criterion === c.id).slice(0, 1));
   const score = weightedScore(rubric, scores);
   const overrides: string[] = [];
@@ -209,4 +322,19 @@ export function finalizeJudgement(rubric: Rubric, out: JudgeOutput): FinalVerdic
   }
   const summary = overrides.length ? `${out.summary} [${overrides.join('; ')}]`.slice(0, 1000) : out.summary;
   return { verdict, summary, score, scores, fixes, risks: out.risks, overrides };
+}
+
+/** The commission's verdict: code's decision on the Judge's scores, flagged failures and rights screen. */
+function finalizeCommission(rubric: Rubric, out: JudgeOutput | CommissionOutput, facts: CommissionFacts | undefined): CommissionVerdict {
+  const undecided = (why: string): CommissionVerdict => ({ verdict: 'ESCALATE', summary: `${out.summary} [${why}]`.slice(0, 1000), score: null, scores: [], fixes: [], risks: [], overrides: [why], commission: null });
+  // A verdict where none belongs, or a commission answer at another gate: nothing a model says decides a commission.
+  if (rubric.gate !== 'COMMISSION' || 'verdict' in out) return undecided(`not a commission: ${rubric.gate} judged with ${'verdict' in out ? "the Judge's verdict" : "a commission's answer"}`);
+  if (!facts?.profile) return undecided(`the commission cannot be decided: ${facts?.problem ?? 'no commissioning profile applies'}`);
+  const d = decideCommission(facts.profile, out, { moreResearchUsed: facts.moreResearchUsed, sources: facts.sources });
+  const verdict: JudgeVerdict = d.outcome === null ? 'ESCALATE' : COMMISSION_VERDICTS[d.outcome];
+  // The brief, in fix-sized pieces cut between sentences or words (the Autopilot appends the record's whole brief to
+  // the editorial brief of the further round).
+  const brief = d.outcome === 'MORE_RESEARCH' && d.brief ? textPieces(d.brief, MAX_FIX).map((x) => fix(x)) : [];
+  const overrides = [d.reason, ...d.notes];
+  return { verdict, summary: `${out.summary} [${overrides.join('; ')}]`.slice(0, 1000), score: d.score, scores: d.scores, fixes: brief, risks: d.risks, overrides, commission: d };
 }

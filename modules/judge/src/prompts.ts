@@ -37,3 +37,41 @@ export function judgePrompt(o: { gate: JudgeGate; label: string; project: { titl
     'verdict, a one-paragraph summary a person reads in the activity log, one score per criterion id above, fixes (empty for a PASS), risks.',
   ].join('\n');
 }
+
+// ── COMMISSION (docs/design/ANTHOLOGY_EPISODES.md §3.2): the Judge scores, flags and screens; code decides ─────────
+
+/** Bumped whenever the commission prompts change (recorded with each call). */
+export const COMMISSION_PROMPT_VERSION = 'commission.1';
+
+export function commissionSystemPrompt(): string {
+  return [
+    "You are the Judge of a documentary studio. A story has been researched for an episode of the channel, and you assess whether it should be commissioned. You give no verdict: code decides from your answer (the weighted score, the bands, each criterion's floor and the hard failures).",
+    'Score every criterion from 0 to 10 in whole numbers, each with a reason grounded in the dossier shown: name the claims by their keys and the sources by their labels (S1, S2, …). Use the criterion keys exactly as given.',
+    'Flag a hard failure only when the dossier shows that it applies: give its number in the list, the claim keys and source labels it rests on, and what they show. Any hard failure rejects the story whatever it scores.',
+    'Fill the rights and legal screen from the dossier: named private (not public) living persons central to the story; an identified minor; active litigation with named living parties; the defamation risk (NONE, LOW or HIGH); deaths less than 10 years ago; whether the story cannot be told without footage or photos the channel cannot license (the channel is fully illustrated); whether real people are central to it; platform-policy concerns (graphic violence, self-harm, …), each marked unresolvable when no telling could resolve it; and needsCounsel when you cannot decide a rights or legal question yourself.',
+    'resolvable: could one further round of research resolve what holds the story back (thin or disputed evidence, a missing primary source)? If so, write that round\'s brief in moreResearch (what to find, and where to look); otherwise leave moreResearch empty.',
+    'Never invent facts: judge the story on the dossier shown.',
+  ].join('\n');
+}
+
+export function commissionPrompt(o: { label: string; project: { title: string; topic: string }; channel: string | null; rubric: Rubric; hardFailures: readonly string[]; digest: string }): string {
+  const criteria = o.rubric.criteria.map((c) => `- ${c.id} (weight ${c.weight}): ${c.label} — ${c.question}`).join('\n');
+  const failures = o.hardFailures.length ? o.hardFailures.map((f, i) => `${i + 1}. ${f}`).join('\n') : 'The channel lists none: the scores and the rights screen decide.';
+  return [
+    `# Gate: ${JUDGE_GATE_LABELS.COMMISSION} — ${o.label}`,
+    `Story: "${o.project.title}" — ${o.project.topic}${o.channel ? ` · channel ${o.channel}` : ''}`,
+    '',
+    `# Criteria ${o.rubric.version} (score each from 0 to 10)`,
+    `What you are shown: ${o.rubric.artifact}`,
+    criteria,
+    '',
+    '# Hard failures (flag one by its number only when the dossier shows that it applies)',
+    failures,
+    '',
+    '# The story',
+    o.digest,
+    '',
+    '# Answer',
+    'One score per criterion key above; the hard failures that apply (by number, with their evidence); the rights screen; resolvable, with the further round\'s brief in moreResearch when it is; a one-paragraph summary a person reads in the activity log.',
+  ].join('\n');
+}

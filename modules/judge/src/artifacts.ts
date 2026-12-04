@@ -1,9 +1,13 @@
-import { ScriptIssue, packSelectionLimits, selectionProblem, type JudgeGate, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import type { Database } from '@docengine/database';
-import { factIssueFindings, factIssuesOf } from '@docengine/script';
+import { EVENT } from '@docengine/pipeline';
+import { factIssueFindings, factIssuesOf, framePrechecks, loadFrameById, renderFrameDraft, type FrameCheckSection, type LoadedFrame } from '@docengine/script';
 import { approvedScript } from '@docengine/voice';
 import { z } from 'zod';
-import type { GateFacts, RenderFacts } from './verdict.ts';
+import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
+import type { CommissioningSource } from './rubrics.ts';
+import type { FrameFinding, GateFacts, RenderFacts } from './verdict.ts';
 
 /**
  * The artifact a gate decides, as the Judge reads it: the exact version
@@ -159,7 +163,7 @@ async function architecture(db: Database, projectId: string): Promise<GateArtifa
 }
 
 async function script(db: Database, projectId: string): Promise<GateArtifact | null> {
-  const s = await db.script.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sortOrder: 'asc' }, select: { sequenceNumber: true, title: true, reviewStatus: true } } } });
+  const s = await db.script.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sortOrder: 'asc' }, select: { sequenceNumber: true, title: true, reviewStatus: true } }, project: { select: { kind: true } } } });
   if (!s) return null;
   const blocks = await db.scriptBlock.findMany({ where: { scriptId: s.id }, orderBy: [{ blockKey: 'asc' }], select: { blockKey: true, text: true, infoClass: true, speakerId: true, editedAt: true } });
   const bySection = new Map<string, typeof blocks>();
@@ -181,22 +185,80 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
   // The fact checker's open critical issues on the narration as it is now (a person's edits since the report included).
   const stored = storedFactCheck(s.content);
   const factFindings = stored && factIssueFindings(blocks.map((b) => ({ key: b.blockKey, text: b.text, editedAt: b.editedAt?.toISOString() ?? null })), factIssuesOf(stored)).map((f) => f.kind);
+  // An episode's frame (§7.4) is read as the episode script writer saved it, and checked on its own rules too; one
+  // that cannot be read as a frame has no checks (it escalates).
+  const isFrame = s.project?.kind === 'EPISODE_FRAME';
+  const frame = isFrame ? await loadFrameById(db, s.id) : null;
   return {
     gate: 'SCRIPT',
     kind: 'script',
     id: s.id,
     version: s.version,
-    label: `the script v${s.version}`,
-    digest: bounded([
-      section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
-      section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
-      section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
-      section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
-      section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
-      section('Narration', excerpt(text, 14_000)),
-    ]),
-    facts: { gate: 'SCRIPT', qualityPassed: s.qualityPassed, failedChecks: failed(s.qualityReport), rejectedSections: rejected, ...(factFindings ? { factFindings } : {}) },
+    label: `the ${isFrame ? 'frame script' : 'script'} v${s.version}`,
+    digest: frame
+      ? await frameDigest(db, s, frame, stored)
+      : bounded([
+          section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
+          section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
+          section("Script editor's review", excerpt(content?.editor ?? null, 3000)),
+          section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
+          section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
+          section('Narration', excerpt(text, 14_000)),
+        ]),
+    facts: {
+      gate: 'SCRIPT',
+      qualityPassed: s.qualityPassed,
+      failedChecks: failed(s.qualityReport),
+      rejectedSections: rejected,
+      ...(factFindings ? { factFindings } : {}),
+      ...(isFrame ? { frameFindings: frame ? framePrechecks(frame.meta, frameSections(frame)) : null } : {}),
+    },
   };
+}
+
+/** A frame's sections as its checks read them (each part's section number, segment key and blocks). */
+const frameSections = (frame: LoadedFrame): FrameCheckSection[] => frame.draft.sections.map((x) => ({ seq: x.sequence, key: x.key, blocks: x.blocks }));
+
+/**
+ * What the Judge reads of an episode's frame script (EPISODE_SCRIPT_RUBRIC's artifact): the cold open, the
+ * introduction, each transition (between which stories) and the conclusion as numbered sections, each block with the
+ * story claims it cites, those claims with their verdicts, the parts' word budgets, the quality gate and the fact check.
+ */
+async function frameDigest(
+  db: Database,
+  s: { wordCount: number | null; estimatedDurationSec: number | null; qualityPassed: boolean | null; qualityReport: unknown; content: unknown },
+  frame: LoadedFrame,
+  stored: StoredFactCheck | null,
+): Promise<string> {
+  const storyOf = new Map(frame.meta.stories.map((x) => [x.projectId, x.key] as const));
+  const cited = new Map<string, string>();
+  for (const scene of frame.row.scenes) for (const n of scene.narrations) for (const b of n.blocks) for (const c of b.claims) cited.set(c.claim.id, `${storyOf.get(c.claim.dossier.projectId) ?? '?'}:${c.claim.claimKey}`);
+  const claims = cited.size ? await db.researchClaim.findMany({ where: { id: { in: [...cited.keys()] } }, select: { id: true, verdict: true, confidence: true, statement: true } }) : [];
+  const claimLines = claims
+    .map((c) => ({ key: cited.get(c.id)!, line: `- ${cited.get(c.id)} [${c.verdict} · ${c.confidence}] ${excerpt(c.statement, 300)}` }))
+    .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
+    .map((x) => x.line);
+  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}`);
+  const payoffs = frame.meta.stories.map((x) => `- ${x.key}: ${x.payoff.length ? x.payoff.map((k) => `${x.key}:${k}`).join(', ') : 'none'}`);
+  const stories = frame.meta.stories.map((x) => x.key);
+  return bounded([
+    section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s, in ${frame.meta.parts.length} parts around ${stories.length} stories (${stories.join(', ')})`),
+    section(`Quality gate (${s.qualityPassed ? 'passed' : 'not passed'})`, reportLines(s.qualityReport)),
+    section('Fact check', excerpt(factCheckRead((s.content as { factCheck?: unknown } | null)?.factCheck, stored), 3000)),
+    section('The parts in playback order, with their word budgets', parts.join('\n') || '- none'),
+    section("Each story's payoff claims (told in the last 20% of its narration)", payoffs.join('\n') || '- none'),
+    section('The frame (each block: its key, class, the story claims it cites, the presenter)', excerpt(renderFrameDraft(frame.draft.sections).replace(/^## /gm, '### '), 12_000)),
+    section(`The story claims it cites (${claimLines.length}), with their verdicts`, excerpt(claimLines.join('\n'), 5000) || '- none'),
+  ]);
+}
+
+/**
+ * The frame script's own checks for its SCRIPT gate (§7.4): the episode script writer's framePrechecks over the saved
+ * version. Null when it cannot be read as a frame version (the checks cannot run: the gate escalates).
+ */
+export async function frameFindings(db: Database, scriptId: string): Promise<FrameFinding[] | null> {
+  const frame = await loadFrameById(db, scriptId);
+  return frame ? framePrechecks(frame.meta, frameSections(frame)) : null;
 }
 
 async function narration(d: ArtifactDeps, projectId: string): Promise<GateArtifact | null> {
@@ -335,11 +397,199 @@ export async function loadGateArtifact(d: ArtifactDeps, projectId: string, gate:
       return storyboard(d, projectId);
     case 'ANIMATION':
       return finishedRender(d.db, projectId);
-    // The anthology episode's gates: nothing of theirs is loaded per project yet (their loaders come with the
-    // commissioning core and the EpisodeDirector), so nothing is under review there.
     case 'COMMISSION':
+      return loadCommission(d.db, projectId);
+    // The episode's own gates: nothing of theirs is loaded per project (the EpisodeDirector judges them).
     case 'EPISODE':
     case 'EPISODE_FINAL':
       return null;
   }
+}
+
+// ── COMMISSION (docs/design/ANTHOLOGY_EPISODES.md §3.2) ──────────────────────
+
+/** A claim's verdicts as the Judge reads them, strongest first. */
+const VERDICT_ORDER = ['ESTABLISHED', 'PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'];
+
+/** The catalogue titles a commission is shown, newest first (for originality). */
+const CATALOGUE_SHOWN = 60;
+/** The briefs a commission is shown (the newest), each whole up to a further round's brief's length. */
+const BRIEFS_SHOWN = 4;
+const BRIEF_MAX_CHARS = 2000;
+/** The dossier summary as a commission is shown it. */
+const SUMMARY_MAX_CHARS = 3000;
+
+/**
+ * The more-research rounds a story's commission has had since its research was last approved, judging dossier version
+ * `version`: the more of the Autopilot's COMMISSION send-backs (as it counts them) and the earlier dossier versions a
+ * COMMISSION judgement that acted sent back. The judgement is written before the send-back's side effects and the
+ * Autopilot's event after them, so a crash in between still counts the round once its new dossier exists; a
+ * send-back on this version has not run yet, and an advisory one never runs.
+ */
+async function moreResearchRounds(db: Database, projectId: string, version: number): Promise<number> {
+  const last = await db.approval.findFirst({ where: { projectId, gate: 'RESEARCH', decision: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+  const since = last ? { createdAt: { gt: last.createdAt } } : {};
+  const [events, sentBack] = await Promise.all([
+    db.projectEvent.count({
+      where: { projectId, type: EVENT.AUTOPILOT_ACTION, ...since, AND: [{ data: { path: ['action'], equals: 'SENT_BACK' } }, { data: { path: ['gate'], equals: 'COMMISSION' } }] },
+    }),
+    db.judgement.findMany({ where: { projectId, gate: 'COMMISSION', verdict: 'SEND_BACK', advisory: false, artifactVersion: { lt: version }, ...since }, distinct: ['artifactId'], select: { artifactId: true } }),
+  ]);
+  return Math.max(events, sentBack.length);
+}
+
+/**
+ * The commissioning that applies to a story: its episode's snapshot (settings.commissioning, taken from the episode's
+ * guide version when it was pitched; later versions never change a running episode), else its channel's pinned guide.
+ * A snapshot or a guide that cannot be read is a problem named, never the defaults.
+ */
+async function commissioningOf(
+  db: Database,
+  projectId: string,
+  episode: { settings: unknown; channelGuide: { version: number } } | null,
+): Promise<{ profile: CommissioningProfile; guideVersion: number | null; minutes: MinuteRange } | { problem: string }> {
+  if (episode) {
+    const settings = EpisodeSettings.safeParse(episode.settings);
+    if (!settings.success) return { problem: `the episode's settings cannot be read (${settings.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).slice(0, 3).join('; ')})` };
+    return { profile: settings.data.commissioning, guideVersion: episode.channelGuide.version, minutes: productionMinutes(settings.data.format) };
+  }
+  try {
+    const config = await resolveChannelConfig(db, projectId);
+    if (config.channel && !config.guide) return { problem: `channel ${config.channel.slug} has no style guide` };
+    return { profile: config.profile.editorial.commissioning, guideVersion: config.guide?.version ?? null, minutes: config.minutes };
+  } catch (err) {
+    if (err instanceof ChannelConfigError) return { problem: err.message };
+    throw err;
+  }
+}
+
+/**
+ * The commissioning a project's COMMISSION gate is decided on (commissioningOf: its episode's snapshot, else its
+ * channel's pinned guide), as its rubric is built from it; or why it cannot be read.
+ */
+export async function commissioningSource(db: Database, projectId: string): Promise<CommissioningSource | { problem: string }> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { episode: { select: { settings: true, channelGuide: { select: { version: true } } } } } });
+  const applies = await commissioningOf(db, projectId, project?.episode ?? null);
+  return 'problem' in applies ? applies : { profile: applies.profile, guideVersion: applies.guideVersion };
+}
+
+/** How a COMMISSION artifact is loaded: the story's research under review (the default), or a re-run (§3.7). */
+export interface CommissionLoad {
+  /**
+   * A re-run of a story's commission on an existing dossier (§3.7: an ACCEPTED reserve story whose COMMISSION
+   * judgement is older than 30 days is judged again before it is re-activated): the named dossier version, under review
+   * or approved. A re-run never sends the story back for more research (its rounds are held at their limit), so
+   * anything but PASS leaves it in reserve.
+   */
+  rerun?: { dossierVersion: number };
+}
+
+/**
+ * A researched story candidate under review (kind EPISODE_STORY, its newest dossier IN_REVIEW; a re-run: the named
+ * version): the dossier summary, its key claims with their verdicts and source tiers, the quality report, the candidate
+ * as pitched (its title, hook, premise and angle: never the pitch writer's self-scores or reasoning, §1.1), the probe
+ * counts, the channel's catalogue titles for originality, and the runtime model by code. The facts carry what code
+ * decides with. The Judge loads the default itself; a re-run is passed to it (JudgeOptions.artifact).
+ */
+export async function loadCommission(db: Database, projectId: string, load: CommissionLoad = {}): Promise<GateArtifact | null> {
+  const project = await db.project.findUnique({
+    where: { id: projectId },
+    select: {
+      kind: true,
+      channelId: true,
+      metadata: true,
+      episode: { select: { settings: true, channelGuide: { select: { version: true } } } },
+      // Never the pitch writer's self-scores or reasoning (its estimate, evidence notes, new-evidence case): the Judge sees the work and the evidence (§1.1).
+      episodeCandidate: { select: { id: true, candidateKey: true, storyKey: true, title: true, subjectKey: true, hook: true, premise: true, angle: true, subject: true, era: true, region: true, tone: true, probe: true } },
+    },
+  });
+  if (!project || project.kind !== 'EPISODE_STORY') return null;
+  const d = load.rerun
+    ? await db.researchDossier.findFirst({ where: { projectId, version: load.rerun.dossierVersion, status: { in: ['IN_REVIEW', 'APPROVED'] } } })
+    : await db.researchDossier.findFirst({ where: { projectId, status: 'IN_REVIEW' }, orderBy: { version: 'desc' } });
+  if (!d) return null;
+  const claims = await db.researchClaim.findMany({
+    where: { dossierId: d.id },
+    orderBy: [{ sortOrder: 'asc' }, { claimKey: 'asc' }],
+    select: { claimKey: true, importance: true, statement: true, claimType: true, verdict: true, confidence: true, citations: { select: { stance: true, quoteVerified: true, source: { select: { id: true, sourceType: true, title: true, url: true, domain: true, publishedDate: true } } } } },
+  });
+  const key = claims.filter((c) => c.importance === 'KEY');
+  const rest = claims.filter((c) => c.importance !== 'KEY');
+  // Sources are labelled S1, S2, … in the order the claims shown first cite them.
+  const labels = new Map<string, string>();
+  const sources: Record<string, string> = {};
+  const sourceLines: string[] = [];
+  for (const c of [...key, ...rest]) {
+    for (const { source: x } of c.citations) {
+      if (labels.has(x.id)) continue;
+      const label = `S${labels.size + 1}`;
+      labels.set(x.id, label);
+      sources[label] = x.url ?? x.title;
+      sourceLines.push(`- ${label} tier ${SOURCE_TIER[x.sourceType]} ${x.sourceType}: "${excerpt(x.title, 160)}"${x.domain ? ` (${x.domain}${x.publishedDate ? `, ${x.publishedDate}` : ''})` : x.publishedDate ? ` (${x.publishedDate})` : ''}`);
+    }
+  }
+  const cites = (c: (typeof claims)[number]) =>
+    c.citations.map((x) => `${labels.get(x.source.id)} tier ${SOURCE_TIER[x.source.sourceType]}${x.stance === 'SUPPORTS' ? '' : ` ${x.stance.toLowerCase()}`}${x.quoteVerified ? ' quote verified' : ''}`).join(', ') || 'no source';
+  const claimLine = (c: (typeof claims)[number]) => `- ${c.claimKey} [${c.verdict} · ${c.confidence}] (${c.claimType}) ${excerpt(c.statement, 400)} · ${cites(c)}`;
+  const tally = VERDICT_ORDER.map((v) => [v, claims.filter((c) => c.verdict === v).length] as const).filter(([, n]) => n > 0);
+
+  const applies = await commissioningOf(db, projectId, project.episode);
+  const runtime = commissionRuntime(key.length, 'problem' in applies ? null : applies.minutes);
+  // The channel's catalogue for originality: the newest titles (a long catalogue must not crowd out the evidence).
+  const made = project.channelId ? { channelId: project.channelId, qaStatus: { not: 'WITHDRAWN' } } : null;
+  const [catalogue, catalogued] = made
+    ? await Promise.all([db.catalogueStory.findMany({ where: made, orderBy: [{ approvedAt: 'desc' }, { id: 'desc' }], take: CATALOGUE_SHOWN, select: { title: true, storyKey: true } }), db.catalogueStory.count({ where: made })])
+    : [[], 0];
+  const c = project.episodeCandidate;
+  const probe = c ? PitchProbe.safeParse(c.probe) : null;
+  const brief = ((project.metadata as { editorialBrief?: unknown } | null)?.editorialBrief ?? []) as unknown;
+  // The newest briefs, whole (a further round's brief is what its dossier is judged against).
+  const briefs = (Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : []).slice(-BRIEFS_SHOWN);
+  const minutes = runtime.minutes ? `${runtime.minutes.min}–${runtime.minutes.max} minutes` : 'an unknown length';
+  const facts: CommissionFacts = {
+    profile: 'problem' in applies ? null : applies.profile,
+    problem: 'problem' in applies ? applies.problem : null,
+    guideVersion: 'problem' in applies ? null : applies.guideVersion,
+    moreResearchUsed: load.rerun ? EPISODE_LOOPS.moreResearch : await moreResearchRounds(db, projectId, d.version),
+    rerun: load.rerun !== undefined,
+    sources,
+    runtime,
+    jobId: d.jobId,
+    candidate: c ? { id: c.id, key: c.candidateKey, storyKey: c.storyKey } : null,
+  };
+  const title = c?.title ?? 'the story';
+  return {
+    gate: 'COMMISSION',
+    kind: 'research_dossier',
+    id: d.id,
+    version: d.version,
+    label: `the commission of "${excerpt(title, 120)}" (research dossier v${d.version}${load.rerun ? ', a re-run' : ''})`,
+    // In order of what must survive the cut (bounded): the candidate and the briefs its research was given first.
+    digest: bounded([
+      section(
+        'The candidate as pitched',
+        c
+          ? [`${c.candidateKey} "${c.title}" (${c.subjectKey}) · ${c.subject} · ${c.era} · ${c.region} · ${c.tone}`, `Hook: ${excerpt(c.hook, 500)}`, `Premise: ${excerpt(c.premise, 800)}`, `Angle: ${excerpt(c.angle, 500)}`].join('\n')
+          : '(no candidate row: judge the dossier alone)',
+      ),
+      ...(briefs.length ? [section('Briefs this research was given', briefs.map((b) => `- ${excerpt(b, BRIEF_MAX_CHARS)}`).join('\n'))] : []),
+      section('Discovery probe', probe?.success ? `${probe.data.searches} searches, ${probe.data.results} results, ${probe.data.preferredHits} on the research's preferred domains, ${probe.data.coverageHits} existing videos on the story` : '(none recorded)'),
+      section('Dossier summary', excerpt(d.summary ?? '(none)', SUMMARY_MAX_CHARS)),
+      section(`Key claims (${key.length} of ${claims.length}; by verdict: ${tally.map(([v, n]) => `${v} ${n}`).join(', ') || 'none'})`, key.map(claimLine).join('\n') || '- none marked KEY'),
+      section(`Sources (tier 1: primary, academic, book, archive; 2: reputable secondary; 3: general reference; 4: general web)`, sourceLines.join('\n') || '- none cited'),
+      section(`Quality report (${d.qualityPassed ? 'passed' : 'not passed'})`, reportLines(d.qualityReport)),
+      section('Coherence issues', excerpt((d.qualityReport as { coherenceIssues?: unknown } | null)?.coherenceIssues ?? [], 2000)),
+      section(
+        'Runtime model (by code: a fact)',
+        `${runtime.keyClaims} key claims × ${DURATION_MODEL.perEventSec} s + a hook of ${DURATION_MODEL.hookSec} s, a reveal of ${DURATION_MODEL.revealSec} s and an ending of ${DURATION_MODEL.endingSec} s = ${runtime.estimatedSec} s (${Math.floor(runtime.estimatedSec / 60)} min ${runtime.estimatedSec % 60} s), against a story of ${minutes}${runtime.fit ? `: ${runtime.fit === 'WITHIN' ? 'within it' : runtime.fit === 'SHORT' ? 'short of it' : 'over it'}` : ''}`,
+      ),
+      section(
+        `The channel's catalogue (${catalogued} ${catalogued === 1 ? 'story' : 'stories'} made${catalogued > catalogue.length ? `, the newest ${catalogue.length} shown` : ''}: for originality)`,
+        catalogue.map((x) => `- ${excerpt(x.title, 160)} (${x.storyKey})`).join('\n') || '- none yet',
+      ),
+      section(`Other claims (${rest.length})`, excerpt(rest.map(claimLine).join('\n'), 5000) || '- none'),
+      section('Content (excerpt)', excerpt(d.content, 4000)),
+    ]),
+    facts: { gate: 'COMMISSION', commission: facts },
+  };
 }

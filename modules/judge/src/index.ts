@@ -5,12 +5,33 @@
  * append-only judgements — and the autopilot that acts on its verdicts for
  * a channel at L1, within the per-video budget, behind a kill switch.
  */
-export { BASE_RUBRICS, rubricFor, stagePresenceRubrics, type StagePresence } from './rubrics.ts';
-export { finalizeJudgement, precheck, weightedScore, type FinalVerdict, type GateFacts, type PrecheckResult } from './verdict.ts';
+export { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor, stagePresenceRubrics, type CommissioningSource, type RubricOptions, type StagePresence } from './rubrics.ts';
+export { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type CommissionVerdict, type FinalVerdict, type FrameFinding, type GateFacts, type PrecheckResult } from './verdict.ts';
+export {
+  COMMISSION_FLOORS,
+  COMMISSION_RUBRIC_VERSION,
+  CommissionRecord,
+  RIGHTS_HARD_FAILURE,
+  commissionRecord,
+  commissionRecordOf,
+  commissionRubric,
+  commissionRuntime,
+  decideCommission,
+  fatalAt,
+  floorOf,
+  rightsHardFailures,
+  rightsRisks,
+  shownMean,
+  type CommissionContext,
+  type CommissionDecision,
+  type CommissionFacts,
+  type CommissionRuntime,
+} from './commissioning.ts';
 export {
   ANIMATION_CAP_NAMES,
   DEFAULT_VIDEO_CAP_USD,
   PAY_OFF_CHECK_ESTIMATE_USD,
+  RESEARCH_ESTIMATE_USD,
   SEND_BACK_LIMITS,
   STEP_ESTIMATES_USD,
   VIDEO_CAP_NAMES,
@@ -22,6 +43,9 @@ export {
   packagingBudget,
   packagingEstimateUsd,
   projectCaps,
+  recordedCeilingUsd,
+  researchEstimateFrom,
+  researchEstimateUsd,
   sendBackAllowed,
   spentUsd,
   stepEstimateUsd,
@@ -33,9 +57,9 @@ export {
   type PlatformCaps,
   type ProjectCaps,
 } from './budget.ts';
-export { DIGEST_MAX_CHARS, excerpt, loadGateArtifact, renderArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
-export { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
-export { Judge, JudgeUnavailableError, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
+export { DIGEST_MAX_CHARS, commissioningSource, excerpt, frameFindings, loadCommission, loadGateArtifact, renderArtifact, type ArtifactDeps, type CommissionLoad, type GateArtifact } from './artifacts.ts';
+export { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+export { Judge, JudgeUnavailableError, commissionRecordFor, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
 export {
   AUTOPILOT_ACTOR,
   Autopilot,

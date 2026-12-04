@@ -1,5 +1,5 @@
 import { IDEAS_TASK } from './ideas.ts';
-import { JUDGE_GATES, type JudgeGate, type JudgeOutput } from '@docengine/core';
+import { JUDGE_GATES, type CommissionOutput, type JudgeGate, type JudgeOutput, type RightsScreen } from '@docengine/core';
 import type { ObjectGenerationRequest, ObjectGenerationResult } from '@docengine/providers';
 import { FakeStoryboardAI } from '@docengine/storyboard/testing';
 import { PACKAGE_CHECK_TASK, PACKAGE_TASK, type PackageOutput } from './packaging.ts';
@@ -37,9 +37,44 @@ export function judgeAnswer(prompt: string, o: Partial<JudgeOutput> & { score?: 
 
 export type ScriptedJudgement = Partial<JudgeOutput> & { score?: number };
 
+/** A rights screen with nothing on it. */
+export const CLEAR_RIGHTS: RightsScreen = {
+  livingPrivatePersons: [],
+  minorsIdentified: false,
+  activeLitigation: false,
+  defamationRisk: 'NONE',
+  recentTragedy: false,
+  needsThirdPartyMedia: false,
+  realPersonLikeness: false,
+  policyFlags: [],
+  needsCounsel: false,
+};
+
+/** A scripted COMMISSION answer: every criterion scored `score` unless `scores` names it (null: left unscored). */
+export type ScriptedCommission = Partial<Omit<CommissionOutput, 'scores'>> & { score?: number; scores?: Record<string, number | null> };
+
+/** A full COMMISSION answer for a prompt (no verdict: code decides): every criterion of its prompt scored, a clear rights screen, resolvable. */
+export function commissionAnswer(prompt: string, o: ScriptedCommission = {}): CommissionOutput {
+  const { score = 9, scores = {}, ...rest } = o;
+  return {
+    scores: criteriaIn(prompt).flatMap((criterion) => {
+      const s = criterion in scores ? scores[criterion]! : score;
+      return s === null ? [] : [{ criterion, score: s, reason: `Scored ${s} (test).` }];
+    }),
+    hardFailures: [],
+    rights: CLEAR_RIGHTS,
+    resolvable: true,
+    moreResearch: '',
+    summary: 'The dossier supports the story (test).',
+    ...rest,
+  };
+}
+
 export class FakeStudioAI extends FakeStoryboardAI {
   /** Answers queued per gate (the next judgement of that gate takes the first). */
   judgements: Partial<Record<JudgeGate, ScriptedJudgement[]>> = {};
+  /** COMMISSION answers queued (the next commission takes the first; the default scores every criterion 9). */
+  commissions: ScriptedCommission[] = [];
   /** Judge prompts by gate, in call order. */
   judgePrompts: Partial<Record<JudgeGate, string[]>> = {};
   /** Make the next Judge call fail (the model could not answer). */
@@ -105,11 +140,10 @@ export class FakeStudioAI extends FakeStoryboardAI {
       this.judgeDown = false;
       throw new Error('overloaded (test)');
     }
+    const meta = { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 800 }] };
+    if (gate === 'COMMISSION') return { object: req.schema.parse(commissionAnswer(user, this.commissions.shift() ?? {})), meta };
     const scripted = this.judgements[gate]?.shift() ?? {};
-    return {
-      object: req.schema.parse(judgeAnswer(user, scripted)),
-      meta: { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 800 }] },
-    };
+    return { object: req.schema.parse(judgeAnswer(user, scripted)), meta };
   }
 
   private packaging<T>(req: ObjectGenerationRequest<T>): ObjectGenerationResult<T> {

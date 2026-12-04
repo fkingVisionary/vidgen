@@ -884,7 +884,7 @@ The criteria, weights, thresholds and hard failures come from the snapshotted `C
 **Artifact digest** (`loadGateArtifact(…, 'COMMISSION')`, within `DIGEST_MAX_CHARS`, 24k):
 - the dossier summary, and the key claims with verdicts and source tiers;
 - the dossier's automated quality report;
-- the candidate's title, hook, angle and pitch estimate, labelled "the pitch writer's estimate: do not copy";
+- the candidate's title, hook, premise and angle (and its subject, era, region and tone). Never the pitch writer's estimate, its evidence notes or a resurfaced candidate's case for new evidence: the Judge sees the work and the evidence, never the creators' reasoning or self-scores (§1.1). The pitch estimate stays in `episode_candidates.pitch_scores`, and `PITCH_CALIBRATION` (§3.3) is computed by code from it;
 - the probe counts;
 - the channel's catalogue titles, for originality;
 - a runtime model computed by code: key claims × `DURATION_MODEL.perEventSec` plus hook, reveal and ending (`DURATION_MODEL`, `story.ts:165`), against the format's `minutesEach`. It is shown as a fact.
@@ -1430,7 +1430,7 @@ A stale frame gets `reviseScript` with `sections` set to the sequence numbers of
 
 The digest lists the parts as numbered sections ("3. T1 (S1 → S2)"), and the rubric asks the Judge to name fixes by section number, so `sectionsOf()` reads them unchanged.
 
-**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call, with fixes targeting the section.
+**Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call. The problems in one part are one fix targeting its section. The unchecked parts are one fix asking for a fact check of the version as it stands, with no section to rewrite (the Autopilot routes it to `revise: {factCheck: true}`). A failing check of the frame's quality report that the pre-checks found again is not listed a second time.
 
 ### 7.5 Narration in the channel voice
 
