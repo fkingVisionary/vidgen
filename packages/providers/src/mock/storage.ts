@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { assertValidKey, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type TransferOptions } from '../storage.ts';
+import { Readable } from 'node:stream';
+import { assertValidKey, rangeRefusal, type PutOptions, type SignedUrlOptions, type StorageProvider, type StoredObject, type StoredRange, type TransferOptions } from '../storage.ts';
 import { ProviderError } from '../types.ts';
 import { mockInfo } from './common.ts';
 
@@ -46,6 +47,21 @@ export class MockStorageProvider implements StorageProvider {
     const entry = this.objects.get(key);
     if (!entry) throw notFound(key);
     return new Uint8Array(entry.body);
+  }
+
+  /** A slice of the object in memory, as a stream (the range checked as on S3). */
+  async getRange(key: string, start: number, end: number, opts: TransferOptions = {}): Promise<StoredRange> {
+    assertValidKey(key);
+    const notRange = rangeRefusal('mock', key, start, end);
+    if (notRange) throw notRange;
+    if (opts.signal?.aborted) throw cancelled(`GET ${key} bytes ${start}-${end}`, opts.signal.reason);
+    const entry = this.objects.get(key);
+    if (!entry) throw notFound(key);
+    const size = entry.body.byteLength;
+    const refused = rangeRefusal('mock', key, start, end, size);
+    if (refused) throw refused;
+    const last = Math.min(end, size - 1);
+    return { body: Readable.from([Buffer.from(entry.body.subarray(start, last + 1))], { objectMode: false }), start, end: last, size, contentType: entry.contentType };
   }
 
   /** The mock keeps objects in memory, so it reads the file whole. */

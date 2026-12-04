@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 import type { AssetKind } from '@docengine/core';
 import { ProviderError, type ProviderInfo } from './types.ts';
 
@@ -34,6 +35,22 @@ export interface SignedUrlOptions {
   contentType?: string;
 }
 
+/** A byte range of a stored object (getRange), its bytes streamed. */
+export interface StoredRange {
+  /**
+   * The bytes from `start` to `end`, streamed as they arrive from the store. The reader consumes it or destroys it;
+   * destroying it stops the read. It errors if the store sends fewer or more bytes than the range holds.
+   */
+  body: Readable;
+  /** The first byte sent (inclusive). */
+  start: number;
+  /** The last byte sent (inclusive): the one asked for, or the object's last byte when that comes first. */
+  end: number;
+  /** The whole object's size in bytes. */
+  size: number;
+  contentType: string;
+}
+
 /**
  * Object storage. Designed for S3-compatible services (Cloudflare R2, AWS S3,
  * MinIO). The browser only ever receives short-lived signed URLs — never
@@ -43,6 +60,14 @@ export interface StorageProvider {
   readonly info: ProviderInfo;
   put(key: string, body: Uint8Array | string, opts: PutOptions): Promise<StoredObject>;
   get(key: string): Promise<Uint8Array>;
+  /**
+   * Bytes `start` to `end` of an object, both inclusive as in an HTTP range, streamed and never read whole into memory
+   * (the in-memory mock slices its copy). An `end` past the object's last byte reads to the last byte, as HTTP does.
+   * The size comes from head(). A range that starts past the last byte (every range of an empty object), or that is
+   * not a range (negative, fractional, or ending before it starts), fails as a ProviderError with status 416 before
+   * any byte is read; a missing object as get() does (status 404); neither is retryable.
+   */
+  getRange(key: string, start: number, end: number, opts?: TransferOptions): Promise<StoredRange>;
   head(key: string): Promise<StoredObject | null>;
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<StoredObject[]>;
@@ -72,6 +97,17 @@ export function fileStorage(storage: StorageProvider): FileStorageProvider {
     throw new ProviderError(storage.info.name, 'this storage cannot stream files (putFile and getToFile)', false);
   }
   return storage as FileStorageProvider;
+}
+
+/**
+ * The ProviderError (status 416, not retryable) for a range getRange refuses: not a range at all, or one that starts
+ * past the object's last byte (`size`, when it is known). Null when the range can be read.
+ */
+export function rangeRefusal(provider: string, key: string, start: number, end: number, size?: number): ProviderError | null {
+  const isRange = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start;
+  if (isRange && (size === undefined || start < size)) return null;
+  const why = isRange ? `the object has ${size} bytes` : 'not a byte range';
+  return new ProviderError(provider, `GET ${key} bytes ${start}-${end}: ${why}`, false, { status: 416 });
 }
 
 export class StorageKeyError extends Error {

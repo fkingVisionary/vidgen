@@ -101,6 +101,9 @@ class FlakyStorage implements StorageProvider {
   get(key: string) {
     return this.inner.get(key);
   }
+  getRange(key: string, start: number, end: number) {
+    return this.inner.getRange(key, start, end);
+  }
   head(key: string) {
     return this.inner.head(key);
   }
