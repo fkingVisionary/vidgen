@@ -91,6 +91,8 @@ describe('the floors', () => {
     expect([floorOf('evidence'), floorOf('runtime'), floorOf('curiosity'), floorOf('narrative-depth')]).toEqual([8, 7, 6, 6]);
     expect([fatalAt('evidence'), fatalAt('runtime'), fatalAt('curiosity')]).toEqual([5, 4, null]);
     for (const v of [...Object.values(COMMISSION_FLOORS.byKey), ...Object.values(COMMISSION_FLOORS.fatal), COMMISSION_FLOORS.default]) expect(Number.isInteger(v)).toBe(true);
+    // Code constants, never configuration.
+    for (const o of [COMMISSION_FLOORS, COMMISSION_FLOORS.byKey, COMMISSION_FLOORS.fatal]) expect(Object.isFrozen(o)).toBe(true);
   });
 
   it("gives a key the table lacks the default floor and no fatal level (never one of an object's own properties)", () => {
@@ -416,6 +418,8 @@ describe('the runtime model and the record', () => {
     const record = commissionRecord(d, out, facts);
     expect(record).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', score: 9.4, brief: 'Find the log.', guideVersion: 4, storyKey: 'the-dancing-plague', candidateId: facts.candidate!.id, jobId: facts.jobId });
     expect(record.scores).toEqual({ curiosity: 10, 'narrative-depth': 10, evidence: 7, 'visual-potential': 10, originality: 10, runtime: 10 });
+    expect(record.notes).toEqual([]);
+    expect(commissionRecord(decideCommission(SAY_WHAT, answer({ ...allTen(), surprise: 3 }), { moreResearchUsed: 0 }), out, facts).notes).toEqual(['scores for criteria the profile does not have were set aside: surprise']);
     expect(commissionRecordOf({ judgementId: 'j', commission: JSON.parse(JSON.stringify(record)) })).toEqual(record);
     expect(commissionRecordOf({ judgementId: 'j' })).toBeNull();
     expect(commissionRecordOf(null)).toBeNull();

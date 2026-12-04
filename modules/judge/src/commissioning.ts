@@ -39,11 +39,11 @@ export const COMMISSION_FLOORS: {
   readonly default: number;
   readonly byKey: Readonly<Record<string, number>>;
   readonly fatal: Readonly<Record<string, number>>;
-} = {
+} = Object.freeze({
   default: 6,
-  byKey: { evidence: 8, runtime: 7 },
-  fatal: { evidence: 5, runtime: 4 },
-};
+  byKey: Object.freeze({ evidence: 8, runtime: 7 }),
+  fatal: Object.freeze({ evidence: 5, runtime: 4 }),
+});
 
 /** A criterion's floor: its own (evidence 8, runtime 7), else the default (6). */
 export function floorOf(key: string): number {
@@ -344,6 +344,8 @@ export const CommissionRecord = z.looseObject({
   /** MORE_RESEARCH: the further round's brief (the Autopilot appends it to the project's editorial brief). */
   brief: z.string().nullable(),
   reason: z.string(),
+  /** What code set aside from the answer (the ledger's evidence.notes). */
+  notes: z.array(z.string()),
   rights: RightsScreen,
   evidence: z.object({ claimKeys: z.array(z.string()), sourceIds: z.array(z.string()) }),
   runtime: CommissionRuntimeRecord.nullable(),
@@ -368,6 +370,7 @@ export function commissionRecord(d: CommissionDecision, out: Pick<CommissionOutp
     resolvable: d.resolvable,
     brief: d.brief,
     reason: d.reason,
+    notes: d.notes,
     rights: out.rights,
     evidence: d.evidence,
     runtime: facts.runtime,
