@@ -1,7 +1,7 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-03, at HEAD `485509c`, after Stages 2A and 2B and Stage 4's A1, B1, B2 and B3 were merged;
-the Say What? and seed rows since, for Stage 3 on `saywhat/3-s3-seed`.
+Last updated: 2026-12-04, at HEAD `974eabc`, after Stages 2A, 2B and 3 and Stage 4's A1, A2, B1, B2 and B3 were
+merged, and the Say What? channel was seeded on Railway.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -14,14 +14,15 @@ Related docs:
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-03, evening UTC)
+## Where things stand (2026-12-04, early UTC)
 
-**Health at `485509c`.** Run by hand; there is no CI and no lint.
+**Health at `2a7ba31`** (`974eabc` changes only a comment in `scripts/release.sh`). Run by hand; there is no CI
+and no lint.
 - `pnpm typecheck` is clean.
-- 2537 unit tests pass, in 151 files.
-- 417 integration tests pass, in 60 files, with one skipped (the
+- 2569 unit tests pass, in 154 files, with 4 skipped.
+- 450 integration tests pass, in 61 files, with one skipped (the
   large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
-  about 600 s.
+  about 510 s.
 - The dashboard builds, with the usual chunk-size warning.
 - The schema has 71 tables, 69 enums and 34 migrations.
 
@@ -73,7 +74,7 @@ within the approved budget (PRODUCTION_READINESS).
   - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
     regression tests that fail on any accidental change;
   - the anthology episode design;
-  - on `saywhat/3-s3-seed` (Stage 3, review fixes applied): the channel's
+  - Stage 3 (merged at `2a7ba31`): the channel's
     configuration in code (`modules/channel/src/channels/say-what.ts`, held
     to the bible by a unit test; the test fixture derives from it) and the
     seed that puts the channel in the database on every deploy, with its
@@ -82,8 +83,10 @@ within the approved budget (PRODUCTION_READINESS).
     A deploy fails on it only for a defect of the code: storage that fails,
     a slug a person changed and a person's later edits are noted, and the
     channel is skipped for a deploy whose storage cannot take its files.
-    Run twice against a local database with local object storage, and once
-    with that storage failing; not yet run on Railway.
+    **Seeded on Railway on 2026-12-04** (deploy of `974eabc`): Say What? at
+    guide v1, 45 brand files registered and stored, its own voice family
+    bound, its presenter imported, its look the illustrated-documentary
+    profile. It is at autonomy L0, so nothing spends on its own.
 - Stage 4 is being built in parallel worktrees. Merged:
   - B1 and B2: the FFmpeg primitives that join story segments (sample-exact
     sound, loudness mastering, black, freeze and silence detection, contact
@@ -95,8 +98,13 @@ within the approved budget (PRODUCTION_READINESS).
     dissolves), with the clip template, the lower third and the logo sting.
   - A1: the episode schema (two additive migrations), the contracts, and
     `EPISODES_ENABLED`, off by default.
-- Under way: A2 (the frame project path) and B4 (the episode script
-  writer); the Stage 3 seed is above.
+  - A2: the frame project path. An episode's connective script is its own
+    project (`EPISODE_FRAME`), which keeps to its script and narration;
+    every other door is refused, and films are unchanged (a snapshot of the
+    whole film transition table holds them).
+- Under way: A3 (commissioning), A4 (the themed pitch and Gate 1), and B4's
+  review fixes (the episode script writer; its review found that an
+  unavailable fact checker let a frame pass, which it now must not).
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
@@ -110,6 +118,7 @@ the streamed storage probe, which run on production at every deploy.
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up) |
 | 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
 | 2026-12-01 | The studio: Ideas agent and Gate 1 Inbox, Packager, Publisher. Writing built for retention; the 8-minute floor |
 | 2026-11-30 | The Animation Engine (cut-out cartoon render, cast and music libraries, quality system); the Judge and the L1 autopilot; channel script styles |
