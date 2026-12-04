@@ -12,6 +12,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { withLocal } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
 import { approvalNeeds, assemblyText, blockRange, inputsStrip, planDefaults, planKind, planRunText, productionText, sameSettings, statusWords } from '../storyboard-plan.ts';
 import { ReplanBeats } from './storyboard-shots.tsx';
@@ -29,7 +30,7 @@ import { approve, danger, input, link, primary, secondary, summary } from './ui.
  * STORYBOARD gate). Nothing here generates a picture.
  */
 
-const usd = (n: number) => `$${n.toFixed(2)}`;
+const usd = (n: number) => withLocal(`$${n.toFixed(2)}`, n);
 
 /** The storyboard jobs of the project, newest first. */
 const storyboardJobs = (p: ProjectDetailView) => p.jobs.filter((j) => j.type === 'VISUAL_PLAN' || j.type === 'STORYBOARD_PREVIEW');

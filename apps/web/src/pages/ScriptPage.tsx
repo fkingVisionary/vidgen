@@ -8,7 +8,8 @@ import { QualityReportView, Section } from '../components/evidence.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
 import { AssessmentList, JudgmentsSection, MeasurementsSection, ReviewChangesSection, SectionCard, TimingSummary, VersionsTab, VoiceTab, answeredBy, button, useScriptRequest } from '../components/script.tsx';
 import { EditorialTab } from '../components/editorial.tsx';
-import { formatDate, formatUsd } from '../format.ts';
+import { AboutLocal } from '../components/progress.tsx';
+import { formatDate, formatUsd, withLocal } from '../format.ts';
 
 type Tab = 'script' | 'editorial' | 'quality' | 'voice' | 'versions' | 'runs';
 
@@ -145,7 +146,7 @@ function Header({ view: v }: { view: ScriptView }) {
           {warns > 0 && <span className="ml-1 text-xs text-amber-800">{warns} warning(s)</span>}
         </p>
         <p className="mt-1 text-stone-600">
-          Generation cost {formatUsd(s.cost.totalUsd)}
+          Generation cost {withLocal(formatUsd(s.cost.totalUsd), s.cost.totalUsd)}
           {s.cost.includesEstimates && ' (estimated)'} · {s.cost.calls} model call(s)
         </p>
         <p className="text-stone-600">
@@ -432,6 +433,7 @@ function RunsTab({ view: v }: { view: ScriptView }) {
     <Section title={`Script v${s.version} — ${formatDate(s.createdAt)}`}>
       <p className="text-2xl font-semibold tabular-nums">
         {formatUsd(s.cost.totalUsd)}
+        <AboutLocal usd={s.cost.totalUsd} />
         {s.cost.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
       </p>
       <p className="text-xs text-stone-500">

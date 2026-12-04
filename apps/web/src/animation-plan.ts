@@ -14,7 +14,7 @@ import type {
   StoryboardSummaryView,
 } from '@docengine/core';
 import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
-import { formatLength } from './format.ts';
+import { formatLength, withLocal } from './format.ts';
 
 /**
  * The Animation and Channel pages' arithmetic, kept out of the components:
@@ -26,8 +26,8 @@ import { formatLength } from './format.ts';
  * and why not; these only put its answers into words.
  */
 
-/** "$0.39"; a fraction of a cent keeps its digit ("$0.002"), never "$0.00". */
-const usd = (n: number) => `$${n > 0 && n < 0.01 ? String(Number(n.toFixed(3))) : n.toFixed(2)}`;
+/** "$0.39"; a fraction of a cent keeps its digit ("$0.002"), never "$0.00". With a display rate: "$0.39 (about A$0.57)". */
+const usd = (n: number) => withLocal(`$${n > 0 && n < 0.01 ? String(Number(n.toFixed(3))) : n.toFixed(2)}`, n);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ── Where a render stands in the project ─────────────────────────────────────

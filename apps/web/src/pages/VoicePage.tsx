@@ -40,7 +40,7 @@ import { NextStepCard, useAnchor } from '../components/NextStep.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
 import { AssemblyStatus, ChunkCard, choiceProblem, choiceRequest, Findings, Length, NumberedText, Player, RUN_CHOICE, TakeChoiceFields, button, clock, link, pill, secondary, seconds, useVoiceRequest, type ChunkContext, type TakeChoice } from '../components/voice.tsx';
 import { ConfigTable, isConflict, OverridesEditor, SaveAsProfile, type OverrideField } from '../components/voice-profiles.tsx';
-import { formatDate, formatUsd } from '../format.ts';
+import { formatDate, formatUsd, withLocal } from '../format.ts';
 import { ANCHORS, storyboardRun } from '../next-step.ts';
 import {
   CHUNK_SIZES,
@@ -282,7 +282,7 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
           <Stat label="Performance" value={PERFORMANCE_STRATEGY_LABELS[r.strategy]} />
           <Stat label="Chunks" value={`${r.chunkCount} · ${sizeLabel(r.settings.chunking)}`} />
           <Stat label="Characters sent" value={r.characters.toLocaleString()} />
-          <Stat label="Cost" value={`${formatUsd(r.cost.totalUsd)}${r.cost.basis ? ` (${r.cost.basis.toLowerCase()})` : ''}`} />
+          <Stat label="Cost" value={`${withLocal(formatUsd(r.cost.totalUsd), r.cost.totalUsd)}${r.cost.basis ? ` (${r.cost.basis.toLowerCase()})` : ''}`} />
           <Stat label="Generated audio" value={seconds(r.durationMs)} />
           <Stat label="Chunk length" value={r.stats.averageChunkMs ? `avg ${seconds(r.stats.averageChunkMs)} · ${seconds(r.stats.shortestChunkMs)}–${seconds(r.stats.longestChunkMs)}` : '—'} />
           <Stat label="Timestamps" value={`${r.stats.withAlignment} of ${r.chunkCount}`} />
@@ -534,7 +534,7 @@ function ExperimentComparison({ view: v, run: r, projectRef, running, onOpen }: 
                 <Stat label="Measured length" value={g.durationMs !== null ? clock(g.durationMs) : 'not all generated'} />
                 <Stat label="Mean chunk" value={meanMs !== null ? seconds(meanMs) : '—'} />
                 <Stat label="Characters sent" value={g.characters.toLocaleString()} />
-                <Stat label="Cost" value={`${formatUsd(g.cost.totalUsd)}${g.cost.basis ? ` (${g.cost.basis.toLowerCase()})` : ''}`} />
+                <Stat label="Cost" value={`${withLocal(formatUsd(g.cost.totalUsd), g.cost.totalUsd)}${g.cost.basis ? ` (${g.cost.basis.toLowerCase()})` : ''}`} />
               </dl>
               <p className="mt-1 break-words text-stone-500" data-variant-cost>
                 {costText(g.characters, g.cost.reported)}
@@ -1096,7 +1096,7 @@ function VariantPlans({ plans }: { plans: VariantPlan[] }) {
             <Stat label="Chunks" value={`${plan.estimate.chunks} · ${lengthRange(plan.chunks)}`} />
             <Stat label="Planned length" value={`~${clock(plan.estimate.plannedSec * 1000)}`} />
             <Stat label="Characters" value={plan.estimate.characters.toLocaleString()} />
-            <Stat label="Cost" value={plan.estimate.estimatedCostUsd !== null ? `${formatUsd(plan.estimate.estimatedCostUsd)} (${plan.estimate.costBasis.toLowerCase()})` : 'unpriced'} />
+            <Stat label="Cost" value={plan.estimate.estimatedCostUsd !== null ? `${withLocal(formatUsd(plan.estimate.estimatedCostUsd), plan.estimate.estimatedCostUsd)} (${plan.estimate.costBasis.toLowerCase()})` : 'unpriced'} />
           </dl>
           {plan.blocked && <p className="mt-1 text-red-800">{plan.blocked}</p>}
           <details className="mt-1">
@@ -1152,7 +1152,7 @@ function PlanView({ plan, settings }: { plan: VoicePlanView; settings: readonly 
         <Stat label="Context" value={contextLabel(plan.context)} />
         <Stat label="Words" value={plan.estimate.words.toLocaleString()} />
         <Stat label="Characters sent" value={plan.estimate.characters.toLocaleString()} />
-        <Stat label="Estimated cost" value={plan.estimate.estimatedCostUsd !== null ? `${formatUsd(plan.estimate.estimatedCostUsd)} (${plan.estimate.costBasis.toLowerCase()})` : 'unpriced'} />
+        <Stat label="Estimated cost" value={plan.estimate.estimatedCostUsd !== null ? `${withLocal(formatUsd(plan.estimate.estimatedCostUsd), plan.estimate.estimatedCostUsd)} (${plan.estimate.costBasis.toLowerCase()})` : 'unpriced'} />
         <Stat label="Planned length" value={`~${clock(plan.estimate.plannedSec * 1000)} (estimate)`} />
         <Stat label="Voice" value={`${plan.profile.name} v${plan.profile.version} · ${plan.profile.modelId} · ${SELECTION_MODE_LABELS[cfg.mode]}`} />
         <Stat label="Performance" value={PERFORMANCE_STRATEGY_LABELS[plan.strategy]} />

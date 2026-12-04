@@ -97,12 +97,14 @@ import type {
   IdeaView,
   InboxView,
   VideoPackageView,
-  ProductionProgress,
+  ProductionWithJourney,
   ProductionsBoardView,
+  ProductionsJourneyBoardView,
   ProgressDurationsView,
 } from '@docengine/core';
 import { HIDDEN_ARCHIVED_HEADER, type ChannelListItemView, type ChannelStatus, type ChannelView } from '@docengine/core';
 import type { EmporiumProgress } from './animation-plan.ts';
+import { setDisplayCurrency } from './format.ts';
 
 /** A channel's publishing account (GET /api/channels/:ref/connection). */
 export interface ConnectionView {
@@ -240,12 +242,33 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The owner's own currency (GET /api/display), read once: every request waits for it, so no page shows a dollar
+ * amount before it is known. When it cannot be read nothing extra is shown, and the next request asks again.
+ */
+let displayRead: Promise<void> | null = null;
+function readDisplay(): Promise<void> {
+  displayRead ??= fetch('/api/display')
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setDisplayCurrency(await res.json());
+    })
+    .catch(() => {
+      setDisplayCurrency(null);
+      displayRead = null;
+    });
+  return displayRead;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const [res] = await Promise.all([
+    fetch(path, {
+      method,
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    readDisplay(),
+  ]);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const issues = data?.issues?.map((i: { path: string; message: string }) => `${i.path}: ${i.message}`).join('; ');
@@ -439,9 +462,9 @@ export const api = {
   // ── Progress: where each video is, how far along, who has it, since when, at what cost ──
   /** The board: every film with its progress, in the board's order, with the counts (how many need you) and the same per channel. */
   productions: (q: { channel?: string; view?: ProductionsBoardView['view']; archived?: boolean; internal?: boolean; limit?: number } = {}) =>
-    request<ProductionsBoardView>('GET', `/api/productions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== false).map(([k, v]) => [k, String(v)])).toString()}`),
+    request<ProductionsJourneyBoardView>('GET', `/api/productions?${new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined && v !== false).map(([k, v]) => [k, String(v)])).toString()}`),
   /** One film's progress, with each step's start and end. */
-  projectProgress: (id: string) => request<ProductionProgress>('GET', `/api/projects/${encodeURIComponent(id)}/progress`),
+  projectProgress: (id: string) => request<ProductionWithJourney>('GET', `/api/projects/${encodeURIComponent(id)}/progress`),
   /** Where the estimates come from: the measured run times, and the seeds still in use (marked as seeds). */
   progressDurations: (channel?: string) => request<ProgressDurationsView>('GET', `/api/progress/durations${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
 };

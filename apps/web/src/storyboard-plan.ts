@@ -69,7 +69,7 @@ import {
   type VisualStyleProfileConfig,
   type VisualTreatment,
 } from '@docengine/core';
-import { formatDate, formatLength } from './format.ts';
+import { formatDate, formatLength, withLocal } from './format.ts';
 
 /**
  * The Storyboard page's arithmetic, kept out of the components: the
@@ -234,11 +234,11 @@ export const RELATION_MARK: Record<TimingRelation, string> = { TIMED_TO_NARRATIO
 
 // ── Forecasts ────────────────────────────────────────────────────────────────
 
-/** A forecast in dollars: "~$2.52", "<$0.01" for a priced fraction of a cent, "unpriced" without a verified price (never $0). */
+/** A forecast in dollars: "~$2.52", "<$0.01" for a priced fraction of a cent, "unpriced" without a verified price (never $0). With a display rate: "~$2.52 (about A$3.65)". */
 export function estimateUsd(usd: number | null): string {
   if (usd === null) return 'unpriced';
-  if (usd > 0 && usd < 0.005) return '<$0.01';
-  return `~$${usd.toFixed(2)}`;
+  if (usd > 0 && usd < 0.005) return withLocal('<$0.01', usd);
+  return withLocal(`~$${usd.toFixed(2)}`, usd);
 }
 
 /** A rollup as it must always read: the priced total with its basis, and the shots it leaves out. */
@@ -634,7 +634,7 @@ export function profileLine(c: VisualStyleProfileConfig): string {
 }
 
 const list = (xs: readonly string[]) => (xs.length ? xs.join(', ') : 'none');
-const usd = (v: number | null) => (v === null ? 'no ceiling' : `$${v}`);
+const usd = (v: number | null) => (v === null ? 'no ceiling' : withLocal(`$${v}`, v));
 
 /** Every setting of a visual profile as rows: its label, its value, and where it came from (the profile unless the project overrode it). */
 export function visualConfigRows(c: VisualStyleProfileConfig, provenance: VisualConfigProvenance = {}): { path: string; label: string; value: string; source: 'PROFILE' | 'PROJECT' }[] {
@@ -775,7 +775,7 @@ const UNIT_WORDS: Readonly<Record<string, string>> = { VIDEO_SECONDS: 'a second 
 const unitUsd = (usd: number) => (usd > 0 && usd < 0.0001 ? String(Number(usd.toPrecision(3))) : String(Number(usd.toFixed(4))));
 
 /** A rate as read: "$0.168 a second of video", "$0.0057 an image". */
-export const rateText = (r: { unit: string; usdPerUnit: number }) => `$${unitUsd(r.usdPerUnit)} ${UNIT_WORDS[r.unit] ?? `per ${r.unit.toLowerCase().replace(/_/g, ' ')}`}`;
+export const rateText = (r: { unit: string; usdPerUnit: number }) => `${withLocal(`$${unitUsd(r.usdPerUnit)}`, r.usdPerUnit)} ${UNIT_WORDS[r.unit] ?? `per ${r.unit.toLowerCase().replace(/_/g, ' ')}`}`;
 
 /**
  * The prices a version was costed with, frozen when it was saved: each

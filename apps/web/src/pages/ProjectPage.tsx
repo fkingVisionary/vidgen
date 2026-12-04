@@ -20,12 +20,12 @@ import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
-import { StepStrip, useServerNow } from '../components/progress.tsx';
+import { AboutLocal, StepStrip, useServerNow } from '../components/progress.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
-import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
+import { formatDate, formatDuration, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
@@ -108,6 +108,7 @@ export function ProjectPage() {
           <Card title="Cost">
             <p className="text-2xl font-semibold tabular-nums">
               {formatUsd(p.costs.totalUsd)}
+              <AboutLocal usd={p.costs.totalUsd} />
               {p.costs.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
             </p>
             <p className="text-xs text-stone-500">
@@ -121,7 +122,7 @@ export function ProjectPage() {
                     <tr key={b.provider}>
                       <td className="py-0.5 text-stone-600">{b.provider}</td>
                       <td className="py-0.5 text-right tabular-nums">{b.calls} calls</td>
-                      <td className="py-0.5 text-right tabular-nums">{formatUsd(b.totalUsd)}</td>
+                      <td className="py-0.5 text-right tabular-nums">{withLocal(formatUsd(b.totalUsd), b.totalUsd)}</td>
                       <td className="py-0.5 pl-2 text-right text-stone-400">{b.costBases.map((x) => x.toLowerCase().replace('_', ' ')).join(', ')}</td>
                     </tr>
                   ))}

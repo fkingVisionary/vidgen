@@ -8,7 +8,7 @@ import {
 } from '@docengine/core';
 import { useMemo, useState } from 'react';
 import { api } from '../api.ts';
-import { formatDate, formatUsd } from '../format.ts';
+import { formatDate, formatUsd, withLocal } from '../format.ts';
 import { HistoricalBadge } from './badges.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section, type SourceLike } from './evidence.tsx';
 import { useStoryRequest } from './revision.tsx';
@@ -150,7 +150,7 @@ function Exploration({ project: p, view: v, exploration: e, nav }: { project: Pr
         <span className="text-stone-600">
           from pack v{e.packVersion}
           {c && ` · ${c.poolKeys.length - c.reserveKeys.length} selected units${c.reserveKeys.length ? ` + ${c.reserveKeys.length} approved in reserve` : ''}`}
-          {e.basedOnVersion && ` · alternatives to v${e.basedOnVersion}`} · {formatUsd(e.cost.totalUsd)}
+          {e.basedOnVersion && ` · alternatives to v${e.basedOnVersion}`} · {withLocal(formatUsd(e.cost.totalUsd), e.cost.totalUsd)}
           {e.cost.includesEstimates && ' (estimated)'} · {formatDate(e.createdAt)}
         </span>
       </div>

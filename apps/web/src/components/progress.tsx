@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { aboutLocal, aboutLocalOf, localRateWords } from '../format.ts';
 import { actionLink, cardAction, clockOffset, pollInterval, isFailure, isRunning, leftWords, nestedCount, phaseIndex, shownState, sinceWords, spendLine, stepHref, untilWords } from '../making-plan.ts';
 
 /**
@@ -142,12 +143,28 @@ export function WaitingLine({ p, now, className = '' }: { p: ProductionProgress;
   );
 }
 
+/**
+ * A US-dollar amount in the owner's own currency, labelled approximate ("about A$45"), beside the amount it follows;
+ * nothing while no rate is set. With `ofUsd`, spend against a cap: "about A$45 of A$96".
+ */
+export function AboutLocal({ usd, ofUsd, lead = '', className = 'ml-2 align-middle text-xs font-normal text-stone-500' }: { usd: number; ofUsd?: number | null; lead?: string; className?: string }) {
+  const text = ofUsd === undefined ? aboutLocal(usd) : aboutLocalOf(usd, ofUsd);
+  if (text === null) return null;
+  return (
+    <span className={className} title={localRateWords() ?? undefined} data-about-local>
+      {lead}
+      {text}
+    </span>
+  );
+}
+
 /** Spend against the cap: "over" when over, and whether anything holds it to the cap. */
 export function SpendText({ cost, className = '' }: { cost: ProductionProgress['cost']; className?: string }) {
   const s = spendLine(cost);
   return (
     <p className={`text-xs text-stone-600 tabular-nums ${className}`}>
       <span className={s.over ? 'font-semibold text-red-700' : 'text-stone-800'}>{s.text}</span>
+      <AboutLocal usd={cost.spentUsd} ofUsd={cost.capUsd} lead=" · " className="text-stone-500" />
       {s.estimated && <span> (part estimated)</span>}
       {s.over && <span className="font-semibold text-red-700"> · over</span>}
       {s.enforcement && <span> · {s.enforcement}</span>}

@@ -2,7 +2,7 @@ import { AUTONOMY_LABELS, JUDGE_GATE_LABELS, type AutopilotAction, type JudgeVer
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
-import { formatDate, formatUsd } from '../format.ts';
+import { aboutLocalOf, formatDate, formatUsd, withLocal } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
 import { pill, secondary, summary } from './ui.ts';
 
@@ -54,12 +54,13 @@ export function JudgePanel({ project }: { project: ProjectDetailView }) {
           {a.state === 'WORKING' ? `Autopilot is working on this (${a.stage ?? 'the next stage'}).` : `Waiting for you: ${a.stage ?? 'the next step'}.`}{' '}
           {a.budget.capUsd === null ? (
             <span className="text-amber-800" data-budget-error>
-              Budget: {formatUsd(a.budget.spentUsd)} spent, no cap can be read. {a.budget.capError ?? "The channel's configuration cannot be read: nothing paid starts until it is fixed."}
+              Budget: {withLocal(formatUsd(a.budget.spentUsd), a.budget.spentUsd)} spent, no cap can be read. {a.budget.capError ?? "The channel's configuration cannot be read: nothing paid starts until it is fixed."}
             </span>
           ) : (
             <>
               Budget: {formatUsd(a.budget.spentUsd)} of {formatUsd(a.budget.capUsd)}
-              {a.budget.capSource === 'channel' ? " (the channel's cap)" : a.budget.capSource === 'episode' ? " (its episode's cap for it)" : ''} spent.
+              {a.budget.capSource === 'channel' ? " (the channel's cap)" : a.budget.capSource === 'episode' ? " (its episode's cap for it)" : ''} spent
+              {aboutLocalOf(a.budget.spentUsd, a.budget.capUsd) !== null && ` (${aboutLocalOf(a.budget.spentUsd, a.budget.capUsd)})`}.
             </>
           )}
         </p>
@@ -122,7 +123,7 @@ function Judgement({ j }: { j: JudgementView }) {
         {j.precheck && <span className={`${pill} bg-stone-100 text-stone-600`}>pre-checks</span>}
         {j.advisory && <span className={`${pill} bg-stone-100 text-stone-600`}>advice</span>}
         <span className="text-xs text-stone-500">
-          {j.costUsd !== null ? formatUsd(j.costUsd) : 'no model call'} · {formatDate(j.createdAt)}
+          {j.costUsd !== null ? withLocal(formatUsd(j.costUsd), j.costUsd) : 'no model call'} · {formatDate(j.createdAt)}
         </span>
       </div>
       <p className="mt-1 break-words text-stone-700">{j.summary}</p>
