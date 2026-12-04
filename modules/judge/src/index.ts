@@ -96,3 +96,43 @@ export {
 } from './packaging.ts';
 export { PublishError, YOUTUBE_SCOPES, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, type YouTubeConfig } from './youtube.ts';
 export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView, type PublicationView, type PublisherDeps } from './publisher.ts';
+// B6: an anthology episode's packaging and publishing (ANTHOLOGY_EPISODES §10): Packager.packageEpisode and
+// Publisher.approveEpisode, with the pays-off check, the episode thumbnails, the chapters, the proposed date and the
+// streamed upload.
+export {
+  EPISODE_MIN_TITLES,
+  EPISODE_PACKAGE_PROMPT_VERSION,
+  EPISODE_PACKAGE_TASK,
+  EPISODE_TITLE_OPTIONS,
+  EpisodePackageOutput,
+  PAYS_OFF_VERDICTS,
+  SCHEDULE_RULE,
+  STICKER_HALO,
+  composeEpisodeDescription,
+  composeEpisodeThumbnail,
+  episodeChapters,
+  episodeNames,
+  episodePackageOptions,
+  episodePackagePrompt,
+  episodePackageShortfall,
+  episodePackageSystemPrompt,
+  figuresIn,
+  keyArtMoment,
+  lastChannelPublishAt,
+  loadEpisodeEvidence,
+  meanLuma,
+  payoffCheck,
+  proposeSchedule,
+  type CheckedEpisodeOption,
+  type EpisodeClaim,
+  type EpisodeEvidence,
+  type EpisodeMaterial,
+  type EpisodeOption,
+  type EpisodePackagePromptInput,
+  type EpisodeStoryMaterial,
+  type EpisodeThumbnail,
+  type EpisodeThumbnailInput,
+  type ScheduleProposal,
+  type StoredEpisodeOption,
+} from './packaging.ts';
+export type { UploadDetails, UploadFile, UploadRequest } from './youtube.ts';

@@ -179,6 +179,12 @@ connective script and per-story summaries rather than every transcript (#12);
 and the story renders inside an episode are a member variant with no title
 card and no captions (#7).
 
+B6 (built on `saywhat/4-b6-packaging`, to merge) covers #10 and #11 for
+episodes: `Packager.packageEpisode` (chapters from the cut, a transition
+folded into the next story; the package with a proposed date) and
+`Publisher.approveEpisode` with the streamed upload of the master. Stage 5
+#5's chunked, resumable upload is still to do (KI-110).
+
 The gap mapping:
 
 | # | Item | Gaps | Files |

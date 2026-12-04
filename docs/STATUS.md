@@ -114,6 +114,15 @@ within the approved budget (PRODUCTION_READINESS).
   - A4 (the themed pitch and Gate 1).
   - B5 (episode media: the member variant, the presenter segments with the
     timed talking mouths, the cold open, assembly and final QA).
+  - B6 (episode packaging and publishing): built on `saywhat/4-b6-packaging`.
+    An episode's cut gets five titles and three thumbnail ideas from one
+    call; code drops every one that cites a claim the episode never says
+    (SW-005). The thumbnails are drawn from the stories' own video, with
+    the presenter only from the approved vector poses. Chapters fold each
+    transition into the next story, and a publishing date is proposed.
+    `approveEpisode` is the episode's Gate 2, and the upload loop refuses
+    any episode publication without it. The master is streamed from disk,
+    never held in memory. Films are unchanged.
   - A look bench in production, to test the Say What? illustrated look
     live within a hard cost cap (approved by the owner: a few dollars of
     image generation from the pilot budget).
