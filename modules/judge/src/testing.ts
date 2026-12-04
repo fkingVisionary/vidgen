@@ -4,6 +4,7 @@ import type { ObjectGenerationRequest, ObjectGenerationResult } from '@docengine
 import { FakeStoryboardAI } from '@docengine/storyboard/testing';
 import { PACKAGE_CHECK_TASK, PACKAGE_TASK, type PackageOutput } from './packaging.ts';
 import { judgeTask } from './prompts.ts';
+import { PRONUNCIATION_TASK, type PronunciationOutput } from './pronunciation.ts';
 
 /**
  * A scripted AI for the studio's tests: every stage's planning calls (it
@@ -70,6 +71,9 @@ export function commissionAnswer(prompt: string, o: ScriptedCommission = {}): Co
   };
 }
 
+/** The names a pronunciation pass's prompt asks about, in its order. */
+export const namesAsked = (prompt: string) => [...prompt.matchAll(/^\d+\. "(.+)" \(/gm)].map((m) => m[1]!);
+
 export class FakeStudioAI extends FakeStoryboardAI {
   /** Answers queued per gate (the next judgement of that gate takes the first). */
   judgements: Partial<Record<JudgeGate, ScriptedJudgement[]>> = {};
@@ -79,6 +83,16 @@ export class FakeStudioAI extends FakeStoryboardAI {
   judgePrompts: Partial<Record<JudgeGate, string[]>> = {};
   /** Make the next Judge call fail (the model could not answer). */
   judgeDown = false;
+
+  /**
+   * The pronunciation pass's answers (§6.6), one per call: an answer, or a function of the names asked. The default
+   * answers every name asked as the voice's own reading, 95% sure (approved).
+   */
+  pronunciations: (PronunciationOutput | ((names: string[]) => PronunciationOutput))[] = [];
+  /** The pronunciation pass's prompts, in call order. */
+  pronouncePrompts: string[] = [];
+  /** Make the next pronunciation pass fail (the model could not answer). */
+  pronounceDown = false;
 
   /**
    * The Ideas agent's answers, one per batch (the default pitches three distinct ideas). Scores are per criterion
@@ -131,6 +145,18 @@ export class FakeStudioAI extends FakeStoryboardAI {
       return { object: req.schema.parse({ ideas }), meta: { provider: 'fake-ai', model: 'fake-ideas', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 1500 }] } };
     }
     if (req.task === PACKAGE_TASK || req.task === PACKAGE_CHECK_TASK) return this.packaging(req);
+    if (req.task === PRONUNCIATION_TASK) {
+      this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
+      const user = req.messages.map((m) => m.content).join('\n');
+      this.pronouncePrompts.push(user);
+      if (this.pronounceDown) {
+        this.pronounceDown = false;
+        throw new Error('overloaded (test)');
+      }
+      const names = namesAsked(user);
+      const next = this.pronunciations.shift() ?? { terms: names.map((term) => ({ term, method: 'DEFAULT' as const, confidence: 0.95, note: 'An ordinary name of the language (test).' })) };
+      return { object: req.schema.parse(typeof next === 'function' ? next(names) : next), meta: { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 300 }] } };
+    }
     const gate = JUDGE_GATES.find((g) => judgeTask(g) === req.task);
     if (!gate) return super.generateObject(req);
     this.calls[req.task] = (this.calls[req.task] ?? 0) + 1;
