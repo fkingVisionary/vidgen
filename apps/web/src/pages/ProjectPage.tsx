@@ -18,12 +18,13 @@ import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useNextStep } from '../components/NextStep.tsx';
-import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
-import { ProgressBar, StagePipeline } from '../components/StagePipeline.tsx';
+import { ProjectNav } from '../components/ProjectNav.tsx';
+import { StepStrip, useServerNow } from '../components/progress.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatDuration, formatRuntime, formatUsd } from '../format.ts';
+import { pollInterval } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
@@ -43,16 +44,16 @@ export function ProjectPage() {
   return (
     <div className="space-y-6">
       <div>
-        <Link to="/" className="text-sm text-stone-500 hover:underline">
-          ← Projects
+        <Link to="/making" className="text-sm text-stone-500 hover:underline">
+          ← Making
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold">{p.title}</h1>
           <StatusBadge status={p.status} />
-          <ProgressBar value={p.progress} />
         </div>
         {p.workingTitle && <p className="text-stone-600 italic">{p.workingTitle}</p>}
         <ProjectNav project={p} />
+        <ProjectProgress id={id} />
         <NextStepCard project={p} />
         <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-stone-600 sm:grid-cols-2">
           <Meta label="Topic">{p.topic}</Meta>
@@ -69,17 +70,6 @@ export function ProjectPage() {
         </dl>
         {p.description && <p className="mt-2 max-w-3xl text-sm text-stone-600">{p.description}</p>}
       </div>
-
-      <StagePipeline
-        stages={p.stages}
-        links={{
-          RESEARCH: p.research ? `/projects/${p.slug}/research` : undefined,
-          STORY: hasStoryPage(p) ? `/projects/${p.slug}/story` : undefined,
-          SCRIPT: hasScriptPage(p) ? `/projects/${p.slug}/script` : undefined,
-          VOICE: hasVoicePage(p) ? `/projects/${p.slug}/voice` : undefined,
-          STORYBOARD: hasStoryboardPage(p) ? `/projects/${p.slug}/storyboard` : undefined,
-        }}
-      />
 
       {/* min-w-0: without it a grid column grows to its widest content (the jobs table) and the page overflows on phones. */}
       <div className="grid gap-6 lg:grid-cols-3">
@@ -594,5 +584,22 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
       )}
       {retry.error && <p className="mt-2 text-sm text-red-700">{retry.error.message}</p>}
     </Card>
+  );
+}
+
+/**
+ * The step strip (GET /api/projects/:id/progress): the sixteen entries in five phases, who has it and since when, the
+ * one action, the work left and the spend against the cap. Polled every 2 s while the machine is on it, every 30 s
+ * otherwise, and not while the tab is hidden. It replaces the nine-stage grid.
+ */
+function ProjectProgress({ id }: { id: string }) {
+  const progress = useQuery({ queryKey: ['progress', id], queryFn: () => api.projectProgress(id), refetchInterval: (q) => pollInterval(q.state.data ? [q.state.data] : undefined, 2_000, 30_000) });
+  const now = useServerNow();
+  if (progress.isPending) return <p className="mt-3 text-sm text-stone-500">Loading where this stands…</p>;
+  if (progress.isError) return <p className="mt-3 text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>;
+  return (
+    <div className="mt-3">
+      <StepStrip p={progress.data} now={now} />
+    </div>
   );
 }
