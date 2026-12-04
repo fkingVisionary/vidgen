@@ -1,7 +1,6 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
-import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
-import { PronunciationPass } from '@docengine/judge';
+import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';

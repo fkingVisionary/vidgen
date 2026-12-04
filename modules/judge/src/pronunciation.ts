@@ -45,6 +45,11 @@ const MAX_TOKENS = 4000;
 export const PRONUNCIATION_PASS_EVENT = 'PRONUNCIATION_PASS';
 /** The ProjectEvent on the episode's frame project the owner card is built from (one per episode and set of names). */
 export const EPISODE_PRONUNCIATIONS_NEEDED = 'EPISODE_PRONUNCIATIONS_NEEDED';
+/**
+ * The ProjectEvent on the episode's frame project a failed try of the pass leaves (one per failed try: at most
+ * PRONUNCIATION_TRIES per batch), so a member that waits for the pass's next try does not wait unseen.
+ */
+export const EPISODE_PRONUNCIATION_PASS_FAILED = 'EPISODE_PRONUNCIATION_PASS_FAILED';
 
 const Text = (max: number) => z.string().trim().max(max);
 
@@ -79,17 +84,21 @@ export type PronunciationSuggestion = z.infer<typeof PronunciationSuggestion>;
 
 const PassApproved = z.object({ term: z.string(), method: z.string(), pronunciation: z.string().nullable(), confidence: z.number() });
 const PassLeft = z.object({ term: z.string(), reason: z.string(), suggestion: PronunciationSuggestion.nullable() });
+/** A name said as another member project of the episode already says it (never asked about). */
+const PassCopied = z.object({ term: z.string(), method: z.string(), pronunciation: z.string().nullable(), fromProjectId: z.string(), decidedBy: z.string().nullable() });
 
 /** A PRONUNCIATION_PASS event's data. */
 export const PronunciationPassData = z.looseObject({
   /** The hash of the batch asked (its language and names). */
   key: z.string(),
   language: z.string(),
-  /** ASKED: the call answered; FAILED: it did not (tried again later, at most PRONUNCIATION_TRIES times); LEFT: no call, names recorded as the owner's. */
+  /** ASKED: the call answered; FAILED: it did not (tried again later, at most PRONUNCIATION_TRIES times); LEFT: no call, names recorded as the owner's or copied from the episode. */
   outcome: z.enum(['ASKED', 'FAILED', 'LEFT']),
   asked: z.array(z.string()),
   approved: z.array(PassApproved),
   left: z.array(PassLeft),
+  /** Names approved as another member project of the episode says them (absent on records written before it existed). */
+  copied: z.array(PassCopied).optional(),
 });
 export type PronunciationPassData = z.infer<typeof PronunciationPassData>;
 
@@ -122,9 +131,27 @@ export const EpisodePronunciationsNeededData = z.looseObject({
 });
 export type EpisodePronunciationsNeededData = z.infer<typeof EpisodePronunciationsNeededData>;
 
+/** An EPISODE_PRONUNCIATION_PASS_FAILED event's data: which member's pass failed, on which try, and when it may be tried again (null: never on its own). */
+export const EpisodePronunciationPassFailedData = z.looseObject({
+  episodeId: z.string(),
+  projectId: z.string(),
+  /** The batch's key (PRONUNCIATION_PASS events of the member carry it too). */
+  key: z.string(),
+  names: z.number().int().min(1),
+  attempt: z.number().int().min(1),
+  tries: z.number().int().min(1),
+  retryAt: z.string().nullable(),
+  error: z.string(),
+});
+export type EpisodePronunciationPassFailedData = z.infer<typeof EpisodePronunciationPassFailedData>;
+
 export interface PronunciationPassResult {
-  /** Names this pass approved (now APPROVED rows). */
+  /** Names this pass approved (now APPROVED rows): on the model's answer, or as the episode already says them. */
   approved: string[];
+  /** Of those, the names approved as another member project of the episode says them (not asked about). */
+  copied: string[];
+  /** The try of the model call that failed in this pass, if one did (`retryAt` null: not tried again on its own). */
+  failed: { attempt: number; retryAt: Date | null } | null;
   /** Names of this project left for the owner: below the bar, flagged, not answered, or the call failed for good. */
   left: string[];
   /** Whether the model was called (never more than once per pass). */
@@ -320,7 +347,7 @@ export async function resolvePronunciations(deps: PronunciationDeps, projectId: 
     where: { projectId, status: { not: 'APPROVED' }, ...(opts.language ? { language: opts.language } : {}), ...(opts.terms ? { term: { in: [...opts.terms] } } : {}) },
     orderBy: [{ language: 'asc' }, { term: 'asc' }],
   });
-  const result: PronunciationPassResult = { approved: [], left: [], called: false, card: null };
+  const result: PronunciationPassResult = { approved: [], copied: [], left: [], called: false, card: null, failed: null };
   if (!rows.length) return result;
   // One language per pass (a project narrates in its master language; another language's names are another pass).
   const language = opts.language ?? rows[0]!.language;
@@ -328,10 +355,31 @@ export async function resolvePronunciations(deps: PronunciationDeps, projectId: 
   const known = await leftBy(db, projectId);
   const isLeft = (term: string) => known.has(`${language}|${term}`);
 
-  // A name a person flagged is theirs to decide: never asked about, recorded as left once.
-  const flagged = mine.filter((r) => r.status !== 'PENDING' && !isLeft(r.term));
-  const fresh = mine.filter((r) => r.status === 'PENDING' && !isLeft(r.term)).slice(0, PRONUNCIATION_BATCH);
-  const newlyLeft: z.infer<typeof PassLeft>[] = flagged.map((r) => ({ term: r.term, reason: 'a person flagged it', suggestion: null }));
+  // A name the episode already says one way is said that way here: copied from the member project that decided it
+  // (a person's decision before the pass's own, the newest first), never asked about again. Written only while the
+  // entry is undecided.
+  const undecided = (r: (typeof mine)[number]) => r.status === 'PENDING' && r.updatedBy === null;
+  const copied: z.infer<typeof PassCopied>[] = [];
+  if (project.episodeId && mine.some(undecided)) {
+    const episode = await db.episode.findUnique({ where: { id: project.episodeId }, select: { frameProjectId: true } });
+    const members = await db.project.findMany({ where: { id: { not: projectId }, OR: [{ episodeId: project.episodeId, kind: 'EPISODE_STORY' }, ...(episode ? [{ id: episode.frameProjectId }] : [])] }, select: { id: true } });
+    const decided = members.length
+      ? await db.voicePronunciation.findMany({ where: { projectId: { in: members.map((m) => m.id) }, language, status: 'APPROVED', term: { in: mine.filter(undecided).map((r) => r.term) } }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] })
+      : [];
+    for (const r of mine.filter(undecided)) {
+      const same = decided.filter((d) => d.term === r.term);
+      const from = same.find((d) => d.updatedBy !== null && d.updatedBy !== 'judge') ?? same[0];
+      if (!from || (from.method !== 'DEFAULT' && !from.pronunciation)) continue;
+      const pronunciation = from.method === 'DEFAULT' ? null : from.pronunciation;
+      const written = await deps.voice.updatePronunciation(r.id, { method: from.method, pronunciation, status: 'APPROVED', notes: clip(`As the episode already says it (decided by ${from.updatedBy ?? 'the script'} in another of its projects).`, 1000) }, 'judge', { onlyIfUndecided: true });
+      if (written) copied.push({ term: r.term, method: from.method, pronunciation, fromProjectId: from.projectId, decidedBy: from.updatedBy });
+    }
+  }
+  const settled = new Set(copied.map((c) => c.term));
+  // A name a person flagged, or is deciding (saved, still pending), is theirs: never asked about, recorded as left once.
+  const theirs = mine.filter((r) => !undecided(r) && !isLeft(r.term));
+  const fresh = mine.filter((r) => undecided(r) && !settled.has(r.term) && !isLeft(r.term)).slice(0, PRONUNCIATION_BATCH);
+  const newlyLeft: z.infer<typeof PassLeft>[] = theirs.map((r) => ({ term: r.term, reason: r.status !== 'PENDING' ? 'a person flagged it' : 'a person is deciding it', suggestion: null }));
   const approved: z.infer<typeof PassApproved>[] = [];
   let outcome: PronunciationPassData['outcome'] = 'LEFT';
   let callId: string | null = null;
@@ -377,14 +425,35 @@ export async function resolvePronunciations(deps: PronunciationDeps, projectId: 
           data: { projectId, type: PRONUNCIATION_PASS_EVENT, message: `The pronunciation pass could not be asked about ${fresh.length} name(s) (try ${tries} of ${PRONUNCIATION_TRIES}): ${clip(message, 300)}`.slice(0, 2000), data: json({ ...data, attempt: tries }) },
         });
         if (tries >= PRONUNCIATION_TRIES) newlyLeft.push(...fresh.map((r) => ({ term: r.term, reason: 'the pass could not be asked', suggestion: null })));
+        const retryAt = tries >= PRONUNCIATION_TRIES ? null : new Date(Date.now() + PRONUNCIATION_RETRY_MS);
+        result.failed = { attempt: tries, retryAt };
+        // Not silent: the episode's frame carries a note of the failed try (the member waits for the next, or for the owner).
+        const episode = project.episodeId ? await db.episode.findUnique({ where: { id: project.episodeId }, select: { frameProjectId: true } }) : null;
+        if (episode) {
+          const note: EpisodePronunciationPassFailedData = { episodeId: project.episodeId!, projectId, key, names: fresh.length, attempt: tries, tries: PRONUNCIATION_TRIES, retryAt: retryAt?.toISOString() ?? null, error: clip(message, 300) };
+          await db.projectEvent.create({
+            data: {
+              projectId: episode.frameProjectId,
+              type: EPISODE_PRONUNCIATION_PASS_FAILED,
+              message: `The pronunciation pass could not be asked about ${fresh.length} name(s) of "${clip(project.title, 80)}" (try ${tries} of ${PRONUNCIATION_TRIES}): ${clip(message, 300)}; ${retryAt ? 'its narration waits for the next try, ten minutes on at the earliest' : 'its names are now the owner\'s to decide'}`.slice(0, 2000),
+              data: json(note),
+            },
+          });
+        }
       }
       if (answer) {
         outcome = 'ASKED';
         const decision = decidePronunciations(terms, answer.object);
         for (const a of decision.approve) {
           try {
-            await deps.voice.updatePronunciation(a.id, { method: a.method, pronunciation: a.pronunciation, status: 'APPROVED', notes: clip(`Judge (${Math.round(a.confidence * 100)}% sure): ${a.note}`, 1000) }, 'judge');
-            approved.push({ term: a.term, method: a.method, pronunciation: a.pronunciation, confidence: a.confidence });
+            // Only while nobody has decided it: a decision made while the pass was asking stands.
+            const written = await deps.voice.updatePronunciation(a.id, { method: a.method, pronunciation: a.pronunciation, status: 'APPROVED', notes: clip(`Judge (${Math.round(a.confidence * 100)}% sure): ${a.note}`, 1000) }, 'judge', { onlyIfUndecided: true });
+            if (written) approved.push({ term: a.term, method: a.method, pronunciation: a.pronunciation, confidence: a.confidence });
+            else {
+              const now = await db.voicePronunciation.findUnique({ where: { id: a.id }, select: { status: true } });
+              // Approved by a person meanwhile: nothing more to do. Anything else they did with it leaves it theirs.
+              if (now && now.status !== 'APPROVED') decision.left.push({ id: a.id, term: a.term, reason: 'a person changed it while the pass was asking', suggestion: { method: a.method, pronunciation: a.pronunciation, confidence: a.confidence, note: a.note } });
+            }
           } catch (err) {
             decision.left.push({ id: a.id, term: a.term, reason: `its answer could not be saved (${clip(err instanceof Error ? err.message : String(err), 120)})`, suggestion: { method: a.method, pronunciation: a.pronunciation, confidence: a.confidence, note: a.note } });
           }
@@ -394,18 +463,21 @@ export async function resolvePronunciations(deps: PronunciationDeps, projectId: 
     }
   }
 
-  if (outcome === 'ASKED' || newlyLeft.length) {
+  if (outcome === 'ASKED' || newlyLeft.length || copied.length) {
     const asked = outcome === 'ASKED' ? fresh.map((r) => r.term) : [];
-    const data: PronunciationPassData = { key: pronunciationBatchKey(language, [...asked, ...newlyLeft.map((l) => l.term)]), language, outcome, asked, approved, left: newlyLeft };
+    const data: PronunciationPassData = { key: pronunciationBatchKey(language, [...asked, ...newlyLeft.map((l) => l.term), ...copied.map((c) => c.term)]), language, outcome, asked, approved, left: newlyLeft, ...(copied.length ? { copied } : {}) };
+    const leftPart = newlyLeft.length ? `${newlyLeft.length} name(s) left for the owner (${clip(newlyLeft.map((l) => l.term).join(', '), 600)})` : '';
+    const saidPart = copied.length ? `${copied.length} name(s) said as the episode already says them (${clip(copied.map((c) => c.term).join(', '), 300)})` : '';
     const message =
       outcome === 'ASKED'
-        ? `Pronunciation pass: ${approved.length} of ${asked.length} name(s) approved${approved.length ? ` (${clip(approved.map((a) => a.term).join(', '), 600)})` : ''}${newlyLeft.length ? `; ${newlyLeft.length} left for the owner (${clip(newlyLeft.map((l) => l.term).join(', '), 600)})` : ''}`
-        : `Pronunciation pass: ${newlyLeft.length} name(s) left for the owner (${clip(newlyLeft.map((l) => l.term).join(', '), 600)})`;
+        ? `Pronunciation pass: ${[`${approved.length} of ${asked.length} name(s) approved${approved.length ? ` (${clip(approved.map((a) => a.term).join(', '), 600)})` : ''}`, leftPart, saidPart].filter(Boolean).join('; ')}`
+        : `Pronunciation pass: ${[leftPart, saidPart].filter(Boolean).join('; ')}`;
     await db.projectEvent.create({ data: { projectId, type: PRONUNCIATION_PASS_EVENT, message: message.slice(0, 2000), data: json({ ...data, providerCallId: callId }) } });
-    logger.info({ projectId, asked: asked.length, approved: approved.length, left: newlyLeft.length }, message);
+    logger.info({ projectId, asked: asked.length, approved: approved.length, left: newlyLeft.length, copied: copied.length }, message);
   }
 
-  result.approved = approved.map((a) => a.term);
+  result.copied = copied.map((c) => c.term);
+  result.approved = [...approved.map((a) => a.term), ...result.copied];
   const leftNow = await leftBy(db, projectId);
   result.left = mine.filter((r) => leftNow.has(`${language}|${r.term}`) && !result.approved.includes(r.term)).map((r) => r.term);
   if (project.episodeId && result.left.length) result.card = await recordPronunciationCard(db, project.episodeId);

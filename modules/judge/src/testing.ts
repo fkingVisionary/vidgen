@@ -93,6 +93,8 @@ export class FakeStudioAI extends FakeStoryboardAI {
   pronouncePrompts: string[] = [];
   /** Make the next pronunciation pass fail (the model could not answer). */
   pronounceDown = false;
+  /** Runs once while the next pronunciation call is out (what a person does meanwhile), before it answers. */
+  whilePronouncing: (() => Promise<void>) | null = null;
 
   /**
    * The Ideas agent's answers, one per batch (the default pitches three distinct ideas). Scores are per criterion
@@ -154,6 +156,9 @@ export class FakeStudioAI extends FakeStoryboardAI {
         throw new Error('overloaded (test)');
       }
       const names = namesAsked(user);
+      const during = this.whilePronouncing;
+      this.whilePronouncing = null;
+      await during?.();
       const next = this.pronunciations.shift() ?? { terms: names.map((term) => ({ term, method: 'DEFAULT' as const, confidence: 0.95, note: 'An ordinary name of the language (test).' })) };
       return { object: req.schema.parse(typeof next === 'function' ? next(names) : next), meta: { provider: 'fake-ai', model: 'fake-judge', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 300 }] } };
     }

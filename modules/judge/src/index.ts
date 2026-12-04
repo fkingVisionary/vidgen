@@ -83,7 +83,9 @@ export {
 export { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, gateOf, memberCapUsd, memberHold, memberOut, type AdvanceOutcome, type EscalationCode, type MemberState } from './autopilot.ts';
 export { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 export {
+  EPISODE_PRONUNCIATION_PASS_FAILED,
   EPISODE_PRONUNCIATIONS_NEEDED,
+  EpisodePronunciationPassFailedData,
   EpisodePronunciationsNeededData,
   PRONUNCIATION_BATCH,
   PRONUNCIATION_CONFIDENCE,

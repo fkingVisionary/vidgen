@@ -1,7 +1,7 @@
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
 import { ChannelProfile, EPISODE_STORY_REOPENED, EpisodeSettings, EpisodeStoryReopenedData, formatOf, type AutopilotStateView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
+import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATION_PASS_FAILED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
@@ -528,6 +528,35 @@ describe('a member of an episode waits where its episode is not ready for it (pl
     expect(await eventsOf(story.projectId, PRONUNCIATION_PASS_EVENT)).toHaveLength(1);
     expect(await db.voicePronunciation.count({ where: { projectId: story.projectId, status: { not: 'APPROVED' } } })).toBe(0);
     expect(await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATIONS_NEEDED)).toEqual([]);
+  });
+
+  it("a try of the pass that fails is not silent: one note on the episode's frame, the Director told, and the story waits for the next try", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'NARRATING', unnarrated: ['S1', 'S2'] });
+    const story = ep.stories[0]!;
+    await giveVoice(s, ep);
+    await names(story.projectId);
+    await setStatus(story.projectId, 'SCRIPT_APPROVED');
+    s.ai.pronounceDown = true;
+    for (let i = 0; i < 3; i++) await s.autopilot.advance(story.projectId, 'nudge');
+
+    // One call, whatever the nudges; no narration, no escalation on the story, no owner card yet.
+    expect(pronounced(s.ai)).toBe(1);
+    expect(await actions(story.projectId)).toEqual([]);
+    expect(await db.voiceRun.count({ where: { projectId: story.projectId } })).toBe(0);
+    expect(await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATIONS_NEEDED)).toEqual([]);
+    const notes = await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATION_PASS_FAILED);
+    expect(notes.map((n) => n.message)).toEqual(['The pronunciation pass could not be asked about 2 name(s) of "The Clock That Ran Backwards" (try 1 of 2): overloaded (test); its narration waits for the next try, ten minutes on at the earliest']);
+    expect(notes[0]!.data).toMatchObject({ episodeId: ep.episodeId, projectId: story.projectId, names: 2, attempt: 1, tries: 2 });
+    expect(s.nudges).toEqual([ep.episodeId]);
+
+    // Ten minutes on the pass answers: the names are decided and the narration starts; no second note.
+    await db.projectEvent.updateMany({ where: { projectId: story.projectId, type: PRONUNCIATION_PASS_EVENT }, data: { createdAt: new Date(Date.now() - 11 * 60_000) } });
+    await s.autopilot.advance(story.projectId, 'nudge');
+    expect(pronounced(s.ai)).toBe(2);
+    expect((await actions(story.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+    expect(await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATION_PASS_FAILED)).toHaveLength(1);
+    expect(s.nudges).toEqual([ep.episodeId]);
   });
 
   it("leaves the names the pass is not sure of on the episode's one card, with no escalation on the story; the narration starts once the owner has decided them", async () => {

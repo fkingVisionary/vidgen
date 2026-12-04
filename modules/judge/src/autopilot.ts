@@ -1072,6 +1072,8 @@ export class Autopilot {
       if (plan.blocked && NAMES_BLOCK.test(plan.blocked)) {
         this.logger.info({ projectId: project.id, approved: r.approved.length, left: r.left.length, waiting: plan.unresolvedPronunciations.length, card: r.card?.key ?? null }, "names still block the member's narration: it waits for its episode's pronunciation card, or the pass's next batch");
         if (r.card?.written) this.nudge(ctx, 'names need the owner');
+        // A try of the pass that failed left its note on the episode's frame: the Director is told, once per try.
+        if (r.failed) this.nudge(ctx, `the pronunciation pass failed (try ${r.failed.attempt})`);
         return false;
       }
     }
