@@ -146,7 +146,7 @@ export const EpisodePitchResult = z.object({
   guardDrops: z.array(PitchGuardDrop),
   /**
    * Stories admitted over a prior decision: rejected as resolvable and now with new evidence (`source`: the cited source
-   * a search found; null: a date since the decision), or made and now with a new angle.
+   * a search found), or made and now with a new angle (`source` null).
    */
   admittedOver: z.array(z.object({ key: z.string(), storyKey: z.string(), over: z.enum(['NEW_EVIDENCE', 'NEW_ANGLE']), priorDecisionId: z.string().nullable(), source: z.string().nullable() })),
   /** Stories the writer pitched twice (or that repeat one of the episode's own): not kept. */
@@ -184,7 +184,7 @@ WHAT MAKES A GOOD STORY
 - A turn a viewer feels in the first seconds, a development, and a payoff the record supports.
 - It fits the theme and one of the channel's subjects (subject).
 - Variety: the stories together cover at least three eras (a decade or a century: "1950s", "17th century", "present"), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
-- Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story), or an event that has happened since the decision, with its date. Never invent a source, a title or a date; a planned or future event is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
+- Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story). Never invent a source or a title; a date alone, or a planned or future event, is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare): your estimate of how the story will fare once researched
 ${commissioning.criteria.map(criterionLine).join('\n')}
@@ -232,7 +232,7 @@ export function pitchPrompt(a: PitchPromptInput): string {
     '',
     list("THE CHANNEL'S THEMES (newest first; never repeat one; learn from the owner's reasons):", a.themes.map((t) => `"${t.theme}" — ${t.outcome}`)),
     list('STORIES NEVER TO PITCH (retired, rejected for good, or struck by the owner):', a.doNotPitch.map((s) => `${s.story} — ${s.why}`), '- none'),
-    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, or an event dated since the decision, said in newEvidence; a source that cannot be found drops the story):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
+    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, said in newEvidence; a source that cannot be found drops the story):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
     list('STORIES THE CHANNEL HAS MADE (never again, unless with a genuinely new angle said in newEvidence):', a.made),
     a.openElsewhere.length ? list("STORIES IN THE CHANNEL'S OTHER OPEN EPISODES (do not pitch):", a.openElsewhere) : null,
     '',
@@ -437,7 +437,7 @@ class PitchRun {
   private usedOutputs = 0;
   private searches = 0;
   private saving: Promise<void> = Promise.resolve();
-  /** The job's clock: the guard reads new evidence's dates against it. */
+  /** The job's clock: the theme guard counts a denial's days against it. */
   private readonly now = new Date();
 
   constructor(
@@ -577,7 +577,6 @@ class PitchRun {
     const verdicts = resurfacingGuard(
       snapshot,
       keyed.map((k) => ({ key: k.key, storyKey: k.storyKey, title: k.c.title, subjectKey: k.c.subjectKey, newEvidence: k.c.newEvidence })),
-      this.now,
     );
     const out: Assessed[] = keyed.map((k, i) => {
       const verdict = verdicts[i] ?? null;

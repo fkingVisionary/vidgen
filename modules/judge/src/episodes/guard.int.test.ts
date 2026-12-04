@@ -93,7 +93,7 @@ describe('loadGuardSnapshot', () => {
     const verdicts = resurfacingGuard(snap, [
       { key: 'K1', storyKey: 'tunguska-event-1908', title: 'The Sky That Burned', subjectKey: 'Tunguska event, 1908', newEvidence: 'See "The Sky Burned, a Report" again.' },
       { key: 'K2', storyKey: 'tunguska-event-1908', title: 'The Sky That Burned', subjectKey: 'Tunguska event, 1908', newEvidence: 'See https://www.example.org/sky-report/ and https://example.org/older-paper.' },
-      { key: 'K3', storyKey: 'tunguska-event-1908-revisited', title: 'Tunguska Event Revisited', subjectKey: 'Tunguska event', newEvidence: 'An expedition reported on 2026-11-20.' },
+      { key: 'K3', storyKey: 'tunguska-event-1908-revisited', title: 'Tunguska Event Revisited', subjectKey: 'Tunguska event', newEvidence: 'An expedition reported on 2026-11-20: "Tunguska Expedition Field Notes".' },
       { key: 'K4', storyKey: 'emu-war', title: 'When Emus Won a War', subjectKey: 'Great Emu War, 1932', newEvidence: null },
       { key: 'K5', storyKey: 'mary-celeste-1872', title: 'The Empty Ship', subjectKey: 'Mary Celeste, 1872', newEvidence: null },
       { key: 'K6', storyKey: 'ball-lightning-1726', title: 'Lightning in the Church', subjectKey: 'Ball lightning, 1726', newEvidence: null },
@@ -112,7 +112,10 @@ describe('loadGuardSnapshot', () => {
       ['K8', 'CATALOGUE'],
       ['K9', null], // the pitched episode's own story
     ]);
+    // K3 names a source the rejection did not have: admitted once a search finds it (verify), its date alone would not do.
     expect(verdicts[2]!.admittedOver).toEqual([{ storyKey: 'tunguska-event-1908', over: 'NEW_EVIDENCE', priorDecisionId: newest.id, source: null }]);
+    expect(verdicts[2]!.verify).toMatchObject([{ storyKey: 'tunguska-event-1908', priorDecisionId: newest.id, matchedBy: 'TITLE', urls: [], titles: ['Tunguska Expedition Field Notes'] }]);
+    expect(resurfacingGuard(snap, [{ key: 'K3', storyKey: 'tunguska-event-1908-revisited', title: 'Tunguska Event Revisited', subjectKey: 'Tunguska event', newEvidence: 'An expedition reported on 2026-11-20.' }])[0]!.drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE', priorDecisionId: newest.id });
     expect(verdicts[3]!.drop).toMatchObject({ matchedStoryKey: 'great-emu-war-1932', matchedBy: 'TITLE', matched: 'The Emu War', priorDecisionId: null, resolvable: true, retired: false });
 
     // The theme guard on it: an open episode's theme, not a published one's.

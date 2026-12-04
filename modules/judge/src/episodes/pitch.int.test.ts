@@ -146,7 +146,7 @@ describe('EPISODE_PITCH', () => {
     expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).message).toBe('Pitched "Experiments that went horribly wrong": 7 candidate stories, 1 the web could not find');
   });
 
-  it('a rejected story comes back only on a source a search finds: a made-up source, a count or a future year do not, and a struck story never does', async () => {
+  it('a rejected story comes back only on a source a search finds: a made-up source or a date alone does not, and a struck story never does', async () => {
     const s = setup();
     const ch = await channel();
     const decided = new Date(Date.now() - 30 * 86_400_000);
@@ -165,7 +165,7 @@ describe('EPISODE_PITCH', () => {
     cite(1, 'A new history, "The Boston Molasses Disaster Revisited"'); // one more search finds it
     cite(2, 'See https://mouse-utopia-archive.org/files/universe-25'); // made up: no search finds it
     cite(3, `Records released on ${since}: https://www.jstor.org/stable/2`); // struck at Gate 1: nothing brings it back, a source the probe would find included
-    cite(4, 'Over 2500 pages were released; a new expedition is planned in 2031.'); // a count and the future: nothing new
+    cite(4, `Records were released on ${since}, and more in ${new Date().getUTCFullYear()}.`); // a date since the decision, and no source: nothing new
     s.ai.queue(pitch);
     const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' };
     s.search.pages = (q) => (q.query.startsWith('"The Boston Molasses Disaster Revisited"') ? [revisited] : []);
@@ -197,7 +197,8 @@ describe('EPISODE_PITCH', () => {
     expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found drops the story):\n- ');
     expect(s.ai.requests[0]!.prompt).toContain('- demon-core-criticality-accidents-1945 — demon-core-criticality-accidents-1945: the evidence is thin (test)');
     expect(s.ai.requests[0]!.prompt).not.toContain('struck needs a source');
-    expect(s.ai.requests[0]!.system).toContain('Never invent a source, a title or a date');
+    expect(s.ai.requests[0]!.system).toContain('Never invent a source or a title; a date alone, or a planned or future event, is not evidence.');
+    expect(`${s.ai.requests[0]!.system}\n${s.ai.requests[0]!.prompt}`).not.toMatch(/event (?:that has happened|dated) since the decision/);
   });
 
   it('a retry after the search for a cited source failed searches for nothing else twice', async () => {

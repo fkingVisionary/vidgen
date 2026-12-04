@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { confirmNewEvidence, newEvidenceIn, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type GuardCandidate, type GuardSnapshot, type LedgerEntry, type PriorStory, type ThemeEntry } from './guard.ts';
 
 const DECIDED = new Date('2026-06-01T12:00:00Z');
-/** The guard's clock in these tests: a year after the decision. */
-const NOW = new Date('2027-06-01T00:00:00Z');
 const ledger = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
   id: 'ledger-1',
   decisionKey: 'commission:judgement-1',
@@ -18,7 +16,7 @@ const ledger = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
 });
 const prior = (o: Partial<PriorStory> & Pick<PriorStory, 'storyKey'>): PriorStory => ({ texts: [o.storyKey.replace(/-/g, ' ')], ledger: null, catalogue: null, openIn: null, ...o });
 const candidate = (o: Partial<GuardCandidate> & Pick<GuardCandidate, 'subjectKey'>): GuardCandidate => ({ key: 'K1', title: o.subjectKey, storyKey: storyKeyOf(o.subjectKey), newEvidence: null, ...o });
-const guard = (stories: PriorStory[], ...candidates: GuardCandidate[]) => resurfacingGuard({ stories }, candidates, NOW);
+const guard = (stories: PriorStory[], ...candidates: GuardCandidate[]) => resurfacingGuard({ stories }, candidates);
 
 describe('story and theme keys', () => {
   it('normalise the canonical name: accents and punctuation gone, lower case, stop words dropped, digits kept, hyphenated', () => {
@@ -74,7 +72,7 @@ describe('the resurfacing guard', () => {
     const verdict = (newEvidence: string | null, s: PriorStory[] = stories) => guard(s, candidate({ subjectKey: 'Philadelphia Experiment, 1943', newEvidence }))[0]!;
     const noNewEvidence = { rule: 'NO_NEW_EVIDENCE', resolvable: true, retired: false, priorDecisionId: 'ledger-r', reason: 'resurfaced without new evidence (ledger ledger-r)' };
 
-    it('drops what names nothing new: no evidence, its own sources (reworded or not), old or future dates, counts, unusable URLs', () => {
+    it('drops what names no new source: no evidence, its own sources (reworded or not), unusable URLs, and a date alone, however it is written', () => {
       for (const nothing of [
         null,
         '',
@@ -84,31 +82,26 @@ describe('the resurfacing guard', () => {
         'See http://www.navy-records.org/logbook/?utm_source=pitch',
         'The "Ship Logbook of 1943" again',
         'The "Ship Logbook 1943, US Navy" edition', // its own source, reworded
-        'A 1943 report',
-        'Eyewitness reports from 1943 and 1955.',
-        'Reported in 2026', // the decision's own year
-        'Released 2026-06-01 by the navy', // the decision's day
-        'Over 2500 pages were released.', // a count, not a year
-        'A 2027 survey found more.', // a number before a noun is not read as a year
-        'A new expedition is planned in 2031.', // the future
-        'Due out on 2027-09-01.', // a date after now
         'See https://archive.example.invalid/philadelphia-files-1943', // no public source has that address
+        // A date since the decision admits nothing: no search can check that something happened.
+        'Records released in 2027',
+        'Released 2026-09-30 by the navy',
+        'In March 2027 the navy opened its logs',
+        'Opened mid-2027',
+        'A survey (2027) found the logs',
+        'On 3 March 2027 the navy opened its logs, and again since 2027.',
+        // Nor does an old date, a count or the future.
+        'Eyewitness reports from 1943 and 1955.',
+        'Over 2500 pages were released.',
+        'A new expedition is planned in 2031.',
       ]) {
         const v = verdict(nothing);
         expect(v.drop, String(nothing)).toMatchObject(noNewEvidence);
         expect(v.verify, String(nothing)).toEqual([]);
+        expect(v.admittedOver, String(nothing)).toEqual([]);
       }
-    });
-
-    it('admits on a date since the decision, not after now, read as a date', () => {
-      for (const dated of ['Records released in 2027', 'Released 2026-09-30 by the navy', 'In March 2027 the navy opened its logs', 'Opened mid-2027', 'A survey (2027) found the logs']) {
-        const v = verdict(dated);
-        expect(v.drop, dated).toBeNull();
-        expect(v.verify, dated).toEqual([]);
-        expect(v.admittedOver).toEqual([{ storyKey: 'philadelphia-experiment-1943', over: 'NEW_EVIDENCE', priorDecisionId: 'ledger-r', source: null }]);
-      }
-      expect(newEvidenceIn('Released 2026-06-02 by the navy, again on 2027-05-31, and due on 2027-06-02', rejected, NOW).dates).toEqual(['2026-06-02', '2027-05-31']);
-      expect(newEvidenceIn('In 2027, since 2026, until 2031, 2500 pages, March 2027, (1999)', rejected, NOW).dates).toEqual(['2027', '2027']);
+      // What new evidence names is its sources, nothing else.
+      expect(newEvidenceIn('Released 2026-06-02 by the navy, again in March 2027: "The Invisible Destroyer Files" at https://navy-archive.org/records/1943-10.', rejected)).toEqual({ urls: ['https://navy-archive.org/records/1943-10'], titles: ['The Invisible Destroyer Files'] });
     });
 
     it('admits on a cited source only once a search finds it; a source no search finds drops the story', () => {
