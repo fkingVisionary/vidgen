@@ -5,7 +5,7 @@ import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { allBlocks, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
-import { episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
+import { FRAME_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import {
   applyFramePatch,
   checkCitations,
@@ -634,6 +634,12 @@ describe('the rubric and the prompts', () => {
     expect(writer).toContain('cited in the block by its key ("S2:C014"');
     expect(episodeRepairSystemPrompt().startsWith(writer)).toBe(true);
     expect(episodeFactCheckSystemPrompt()).toContain('Propose no insertions');
+  });
+
+  it("the parts' own jobs override a story style's opening and ending: the introduction greets, the conclusion signs off", () => {
+    expect(FRAME_STYLE_OVERRIDE).toContain('The INTRO greets: you say hello in the first person');
+    expect(FRAME_STYLE_OVERRIDE).toContain('The CONCLUSION ends on your sign-off with the tagline, not on a turn.');
+    expect(FRAME_STYLE_OVERRIDE).toContain("The episode's opening lines are the COLD_OPEN's: no greeting there");
   });
 });
 

@@ -1380,6 +1380,8 @@ The first live run measures each figure (gap `measure-render-throughput`). The e
    - to keep the intro short (presenter, tagline, what is coming);
    - to bridge each transition from payoff to hook without clichés;
    - to have the conclusion tie the theme together, add a last surprise and sign off.
+
+   The channel's script style and fiction policy are appended to the system prompt, as for every script prompt, and then the frame's own override (`FRAME_STYLE_OVERRIDE`, for the writer and the repair). A style written for a story's narration asks for no greeting in the opening lines and for every section to end on a turn; the override keeps that for the cold open, and restores the INTRO's hello and the CONCLUSION's sign-off.
 2. **Validation and repair (code)**, with at most one repair call that lists the problems:
    - Every part key of the order is present exactly once.
    - Word counts are within the part's min–max. A miss of 15% or less is a warning; more is a problem.

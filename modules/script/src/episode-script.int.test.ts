@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { recheckForApproval } from './editing.ts';
+import { FRAME_STYLE_OVERRIDE } from './episode-prompts.ts';
 import { EPISODE_SCRIPT_TASKS, framePrechecks, loadFrameVersion } from './episode.ts';
 import { createScriptStage } from './stage.ts';
 
@@ -153,6 +154,13 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('Other claims its script cites');
     expect(prompt).toContain('Its own opening line (DOCUMENTED): "The keeper had gone, the island was empty, and the light kept turning."');
     expect(prompt).toContain("# The director's brief (answer it; it never overrides the evidence)\nKeep the intro short (test).");
+
+    // The channel's style (a story's narration: no greeting, end on a turn) comes first; the parts' own jobs after it.
+    const system = (task: string) => s.ai.requests.find((r) => r.task === task)!.system ?? '';
+    const writer = system(EPISODE_SCRIPT_TASKS.write);
+    expect(writer.indexOf("THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY")).toBeGreaterThan(0);
+    expect(writer.endsWith(`\n\n${FRAME_STYLE_OVERRIDE}`)).toBe(true);
+    expect(system(EPISODE_SCRIPT_TASKS.factCheck)).not.toContain(FRAME_STYLE_OVERRIDE);
   });
 
   it('the scripted frame passes every check for two to five stories (the fixture J builds its episodes with)', async () => {

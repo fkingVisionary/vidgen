@@ -35,7 +35,7 @@ import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
 import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
-import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
+import { EPISODE_PROMPT_VERSION, FRAME_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
 import { withFictionPolicy } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
 import { WORDING, inventedInteriority } from './rules.ts';
@@ -1586,7 +1586,8 @@ class FrameRun {
           task,
           schema,
           schemaName: step === 'factCheck' ? 'EpisodeScriptFactCheck' : 'EpisodeScript',
-          system: withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices),
+          // The channel's style and fiction policy, then (for the parts' writer) what the frame's parts do that a story does not.
+          system: `${withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices)}${step === 'factCheck' ? '' : `\n\n${FRAME_STYLE_OVERRIDE}`}`,
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

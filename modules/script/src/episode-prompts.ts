@@ -40,6 +40,17 @@ const BLOCKS = `EACH PART IS A FEW BLOCKS; FOR EACH BLOCK
 const LENGTH = `LENGTH
 Each part has a word budget (spoken words: a figure counts as it is read aloud): stay between its minimum and its maximum and aim for its target. When the prompt says the stories ran long, aim for the low end of every budget. The checks count the words.`;
 
+/**
+ * Appended after the channel's script style and fiction policy for the parts' writer (and its repair): a style written
+ * for a story's narration (no greeting in the opening lines, every section ending on a turn) would otherwise override
+ * the parts' own jobs — the introduction's hello and the conclusion's sign-off.
+ */
+export const FRAME_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any instruction above about greetings, openings and endings where the two differ: an episode's connective parts have jobs a story's narration does not.
+- The episode's opening lines are the COLD_OPEN's: no greeting there, the most arresting verified moments straight away.
+- The INTRO greets: you say hello in the first person and say the channel's tagline, as THE PARTS ask.
+- Each transition ends on the next story's hook. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
+- Everything else above stands: the voice, the evidence boundary, the information classes and the delivery.`;
+
 export function episodeWriterSystemPrompt(): string {
   return `You write the connective script of one episode of an anthology documentary channel: the cold open, the introduction, the transitions between its stories and the conclusion. The channel's presenter speaks these parts on screen; the stories between them are already written, approved and narrated, and you do not retell them. Your parts make the episode one thing: they make the viewer stay, set up each story, bridge each one to the next, and land the whole.
 
