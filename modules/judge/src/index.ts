@@ -80,7 +80,8 @@ export {
   type ScriptRevisionPath,
 } from './autopilot.ts';
 // The Autopilot's episode rules (docs/design/ANTHOLOGY_EPISODES.md §6.4, §6.6; work package A6).
-export { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, belowFloor, gateOf, grantedUsd, memberCapUsd, memberHold, runtimeFloorSec, type EscalationCode, type MemberState } from './autopilot.ts';
+export { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, gateOf, memberCapUsd, memberHold, type EscalationCode, type MemberState } from './autopilot.ts';
+export { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 export {
   EPISODE_PRONUNCIATIONS_NEEDED,
   EpisodePronunciationsNeededData,

@@ -1,6 +1,7 @@
 import { EPISODE_CANDIDATE_STATUSES, EPISODE_STATUSES, JUDGE_GATES, PROJECT_STATUSES, type EpisodeCandidateStatus, type EpisodeStatus, type ProjectStatus } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, belowFloor, gateOf, memberCapUsd, memberHold, runtimeFloorSec, type MemberState } from './autopilot.ts';
+import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, type MemberState } from './autopilot.ts';
+import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 
 /**
  * The Autopilot's episode rules, the pure part (docs/design/ANTHOLOGY_EPISODES.md §6.4): which gate a status is

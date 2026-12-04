@@ -1,6 +1,6 @@
 import { ChannelProfile, EpisodeSettings, formatOf, type AutopilotStateView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { Autopilot, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
+import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
@@ -131,8 +131,8 @@ const actions = async (id: string): Promise<Action[]> => (await db.projectEvent.
 const project = (id: string) => db.project.findUniqueOrThrow({ where: { id } });
 const jobs = async (id: string) => (await db.job.findMany({ where: { projectId: id }, orderBy: { createdAt: 'asc' } })).map((j) => `${j.type} ${j.status}`);
 const commissions = (ai: FakeStudioAI) => ai.calls[judgeTask('COMMISSION')] ?? 0;
-const grant = (frameProjectId: string, projectId: string, usd: unknown) =>
-  db.projectEvent.create({ data: { projectId: frameProjectId, type: 'EPISODE_BUDGET_GRANTED', message: `The Director granted the project more budget (test).`, data: json({ projectId, usd, reason: 'A further research round (test).' }) } });
+const grant = (frameProjectId: string, projectId: string, usd: number) =>
+  db.projectEvent.create({ data: { projectId: frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The Director granted the project more budget (test).`, data: json({ projectId, usd, reason: 'A further research round (test).' }) } });
 
 describe('the COMMISSION gate of an episode story (the Autopilot acts on what code decided)', () => {
   it("commissions a strong story: its research is approved as the Judge, story mining starts within the story's cap, and the Director is told", async () => {
@@ -304,10 +304,8 @@ describe("a member project's budget: its episode's cap for it, plus what the Dir
     expect(refused[0]!.message).toMatch(/^Cost overrun: story mining \(about \$1\.50\) would take this video to \$1\.50, over its budget of \$1\.00 \(the episode's cap per story; \$0\.00 spent so far\)/);
     expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
 
-    // Grants that do not count: another project's, one whose amount cannot be read, one that is not positive.
+    // A grant to another project does not count; one that is too small does not start the step.
     await grant(f.frameId, f.frameId, 5);
-    await grant(f.frameId, f.storyId, 'five');
-    await grant(f.frameId, f.storyId, -3);
     await grant(f.frameId, f.storyId, 0.25);
     await s.autopilot.advance(f.storyId, 'nudge');
     expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
@@ -321,6 +319,32 @@ describe("a member project's budget: its episode's cap for it, plus what the Dir
     expect((await s.autopilot.state(f.storyId)).budget).toMatchObject({ capUsd: 1.75, capSource: 'episode' });
     // The frame's own cap is its reserve of $6 (whatever the episode's cap per story), plus the $5 granted to it above.
     expect((await s.autopilot.state(f.frameId)).budget).toMatchObject({ capUsd: 11, capSource: 'episode' });
+  });
+
+  it("refuses every paid step of a member while a grant of its episode cannot be read (code config, once): the cap is never guessed, and the Judge is not asked", async () => {
+    const s = start();
+    const f = await storyAtCommission({ storyCapUsd: 16 });
+    // A grant with no reason, as the reviewer's probe wrote it: the Director's budget reads fail on it, so the Autopilot's do too.
+    const bad = await db.projectEvent.create({ data: { projectId: f.frameId, type: EPISODE_BUDGET_GRANTED, message: 'A grant (test).', data: json({ projectId: f.storyId, usd: 5 }) } });
+    for (let i = 0; i < 3; i++) await s.autopilot.advance(f.storyId, 'nudge');
+    // At its gate: the Judge's own call is a paid step.
+    expect(commissions(s.ai)).toBe(0);
+    let acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.code])).toEqual([['ESCALATED', 'config']]);
+    expect(acted[0]!.message).toBe(`The episode's budget grants cannot be read (The budget grant ${bad.id} on frame project ${f.frameId} does not read as {projectId, usd, reason}: reason Invalid input: expected string, received undefined): nothing paid starts on its members until the grant is repaired`);
+    expect((await s.autopilot.state(f.storyId)).budget).toMatchObject({ capUsd: null, capError: expect.stringMatching(/^The episode's budget grants cannot be read/) });
+    // At a step it would start: refused the same way, once for the status.
+    await db.researchDossier.update({ where: { id: f.dossierId }, data: { status: 'APPROVED' } });
+    await db.project.update({ where: { id: f.storyId }, data: { status: 'RESEARCH_COMPLETE', statusChangedAt: new Date() } });
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(f.storyId, 'nudge');
+    acted = await actions(f.storyId);
+    expect(acted.map((a) => [a.action, a.code, a.key])).toEqual([['ESCALATED', 'config', 'grants:RESEARCH_REVIEW:0'], ['ESCALATED', 'config', 'grants:RESEARCH_COMPLETE:0']]);
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED']);
+    // Repaired by hand (events are append-only; the test rewrites it): the story goes on within its cap plus the grant.
+    await db.projectEvent.update({ where: { id: bad.id }, data: { data: json({ projectId: f.storyId, usd: 5, reason: 'A fix (test).' }) } });
+    await s.autopilot.advance(f.storyId, 'nudge');
+    expect(await jobs(f.storyId)).toEqual(['RESEARCH SUCCEEDED', 'STORY_MINING QUEUED']);
+    expect((await s.autopilot.state(f.storyId)).budget).toMatchObject({ capUsd: 21, capSource: 'episode' });
   });
 });
 

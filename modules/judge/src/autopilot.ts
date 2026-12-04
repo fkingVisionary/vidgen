@@ -8,7 +8,6 @@ import {
   TransitionError,
   microsToUsd,
   packSelectionLimits,
-  productionMinutes,
   selectionProblem,
   usdToMicros,
   type ApprovalGate,
@@ -32,6 +31,8 @@ import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { shownMean, type CommissionRecord } from './commissioning.ts';
+import { FRAME_RESERVE_USD, grantsFor } from './episodes/budget.ts';
+import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
 import type { GateFacts } from './verdict.ts';
@@ -232,11 +233,6 @@ export const AUTOPILOT_LEASE_SECONDS = 600;
 /** The most looks one advance takes before it releases the lease (each look is up to 8 steps). */
 const MAX_LOOKS = 4;
 
-/** The frame project's own cap (USD): its script, narration, render and the episode's packaging (§11.2). */
-const FRAME_RESERVE_USD = 6;
-/** The ProjectEvent type of a budget grant, written by the Director on the episode's frame project (§9.5, §11.2). */
-const EPISODE_BUDGET_GRANTED = 'EPISODE_BUDGET_GRANTED';
-
 /** What voice.plan answers when names block a whole narration (the pronunciation list is not decided). */
 const NAMES_BLOCK = /^Decide the pronunciation list\b/;
 
@@ -279,40 +275,13 @@ export function memberHold(m: MemberState): string | null {
   return null;
 }
 
-/** The shortest a story of the format may be estimated at (seconds): 90% of its shortest length (§3.6: 216 s for 4 minutes). */
-export function runtimeFloorSec(format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): number {
-  return productionMinutes(format as ChannelFormat).min * 60 * 0.9;
-}
-
-/**
- * Whether a story's approved architecture or script is estimated under the format's floor (§3.6): the runtime would
- * need padding, so the next paid step is not started and the Director replaces the story. Pure. False for anything
- * but an episode's story, and for an artifact with no estimate (what is not known is not a rejection).
- */
-export function belowFloor(project: { kind: ProjectKind }, artifact: { estimatedDurationSec: number | null }, format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): boolean {
-  if (project.kind !== 'EPISODE_STORY' || artifact.estimatedDurationSec === null) return false;
-  return artifact.estimatedDurationSec < runtimeFloorSec(format);
-}
-
 /** A member project's own cap (USD) before grants: a story's is its episode's snapshotted cap per story, the frame's its reserve. */
 export function memberCapUsd(kind: ProjectKind, episode: { storyCapUsd: number }): number {
   return kind === 'EPISODE_FRAME' ? FRAME_RESERVE_USD : episode.storyCapUsd;
 }
 
-/**
- * The Director's grants to one member project (USD): the EPISODE_BUDGET_GRANTED events on the episode's frame project
- * that name it ({projectId, usd, reason}, §11.2). A grant whose amount cannot be read adds nothing (the cap stays
- * lower, never higher).
- */
-export async function grantedUsd(db: Database, frameProjectId: string, projectId: string): Promise<number> {
-  const events = await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_BUDGET_GRANTED, data: { path: ['projectId'], equals: projectId } }, select: { data: true } });
-  let micros = 0;
-  for (const e of events) {
-    const v = (e.data as { usd?: unknown } | null)?.usd;
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) micros += usdToMicros(v);
-  }
-  return microsToUsd(micros);
-}
+/** What grantsFor answers with when a grant on the episode's frame project cannot be read (episodes/budget.ts). */
+const UNREADABLE_GRANT = /^The budget grant .+ does not read as /;
 
 /** A commission's score as its activity line shows it: two decimals, never read as a bar it is under (a rejected 7.45 is not "7.5"). */
 function commissionScore(j: Pick<Judgement, 'score'>, record: CommissionRecord | null, artifact: GateArtifact): string | null {
@@ -735,11 +704,13 @@ export class Autopilot {
       // The Judge could not answer about it a moment ago (this advance): it is not asked again before the next nudge.
       if (this.unanswered.get(project.id) === artifact.id) return false;
       try {
+        const options = await this.judgeOptions(ctx, !this.enabled, artifact);
         this.worked(project.id);
-        const r = await judge.judge(project.id, gate, await this.judgeOptions(ctx, !this.enabled, artifact));
+        const r = await judge.judge(project.id, gate, options);
         if (!r) return false;
         j = r.judgement;
       } catch (err) {
+        if (err instanceof BudgetRefused) return false;
         if (!(err instanceof JudgeUnavailableError)) throw err;
         this.unanswered.set(project.id, artifact.id);
         await this.escalate(ctx, gate, 'judge-unavailable', `${err.message}. Ask again from the Judge panel, or decide it yourself`, `unavailable:${artifact.id}`);
@@ -1073,10 +1044,18 @@ export class Autopilot {
     if (!artifact) return;
     if (await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
     if (await this.gate2Decided(project, artifact.id)) return;
+    // A member whose cap cannot be known is not judged (escalated once), and no try is used up on it.
+    let options: JudgeOptions;
+    try {
+      options = await this.judgeOptions(ctx, true, artifact);
+    } catch (err) {
+      if (err instanceof BudgetRefused) return;
+      throw err;
+    }
     const attempt = await this.claimAdvice(project.id, artifact);
     if (attempt === null) return;
     try {
-      const r = await judge.judge(project.id, 'ANIMATION', await this.judgeOptions(ctx, true, artifact));
+      const r = await judge.judge(project.id, 'ANIMATION', options);
       if (r) await this.record(ctx, 'ADVISED', 'ANIMATION', r.judgement.id, `Judge on ${artifact.label}: ${r.judgement.verdict} — ${short(r.judgement.summary, 600)}`);
     } catch (err) {
       if (!(err instanceof JudgeUnavailableError)) throw err;
@@ -1138,6 +1117,7 @@ export class Autopilot {
         if (!r) return false;
         j = r.judgement;
       } catch (err) {
+        if (err instanceof BudgetRefused) return false;
         if (!(err instanceof JudgeUnavailableError)) throw err;
         await this.escalate(ctx, 'ANIMATION', 'judge-unavailable', `${err.message}. Watch the render yourself`, `unavailable:${artifact.id}`);
         return false;
@@ -1269,24 +1249,48 @@ export class Autopilot {
       throw new BudgetRefused(reason, 'config');
     }
     if (ctx.project.kind === 'FILM') return { videoUsd: caps.videoUsd, videoName: VIDEO_CAP_NAMES[caps.video], animationUsd: caps.animationUsd, animation: caps.animation };
-    const member = await this.memberCap(ctx);
-    if (!member) throw new BudgetRefused(await this.orphaned(ctx), 'hold');
+    const member = await this.memberCapOrRefuse(ctx);
     return { videoUsd: member.usd, videoName: member.name, animationUsd: caps.animationUsd, animation: caps.animation };
   }
 
-  /** What the Judge is asked with: the level, the platform's cap and, for a member of an episode, the member's own cap (its call is checked against it). */
+  /**
+   * What the Judge is asked with: the level, the platform's cap and, for a member of an episode, the member's own cap
+   * (its call is checked against it). A member whose cap cannot be known is refused (BudgetRefused, escalated once):
+   * the Judge is not asked.
+   */
   private async judgeOptions(ctx: Ctx, advisory: boolean, artifact: GateArtifact): Promise<JudgeOptions> {
-    const member = ctx.project.kind === 'FILM' ? null : await this.memberCap(ctx);
+    const member = ctx.project.kind === 'FILM' ? null : await this.memberCapOrRefuse(ctx);
     return { level: ctx.level, advisory, capUsd: this.deps.config.capUsd, artifact, ...(member ? { projectCap: member } : {}) };
   }
 
-  /** A member project's cap per video and how a refusal names it (null: its episode cannot be found). */
-  private async memberCap(ctx: Ctx): Promise<{ usd: number; name: string } | null> {
+  /**
+   * A member project's cap per video and how a refusal names it: its own cap plus the Director's grants to it
+   * (grantsFor, §11.2). Null: its episode cannot be found. `unreadable`: a grant of the episode cannot be read, so the
+   * cap is unknown (a budget never guesses) and nothing paid starts.
+   */
+  private async memberCap(ctx: Ctx): Promise<{ usd: number; name: string } | { unreadable: string } | null> {
     if (!ctx.episode) return null;
-    const granted = await grantedUsd(this.deps.db, ctx.episode.frameProjectId, ctx.project.id);
+    let granted: number;
+    try {
+      granted = (await grantsFor(this.deps.db, ctx.episode.id)).get(ctx.project.id)?.usd ?? 0;
+    } catch (err) {
+      if (!(err instanceof Error) || !UNREADABLE_GRANT.test(err.message)) throw err;
+      return { unreadable: `the episode's budget grants cannot be read (${err.message}): nothing paid starts on its members until the grant is repaired` };
+    }
     const own = memberCapUsd(ctx.project.kind, ctx.episode);
     const name = `${ctx.project.kind === 'EPISODE_FRAME' ? "the episode's reserve for its frame" : "the episode's cap per story"}${granted > 0 ? `, ${usd(own)}, plus ${usd(granted)} granted to it` : ''}`;
     return { usd: microsToUsd(usdToMicros(own) + usdToMicros(granted)), name };
+  }
+
+  /** A member's cap, or the refusal (already escalated, once): its episode cannot be found (hold), or its grants cannot be read (config). */
+  private async memberCapOrRefuse(ctx: Ctx): Promise<{ usd: number; name: string }> {
+    const member = await this.memberCap(ctx);
+    if (!member) throw new BudgetRefused(await this.orphaned(ctx), 'hold');
+    if ('unreadable' in member) {
+      await this.escalate(ctx, null, 'config', sentence(member.unreadable), `grants:${ctx.project.status}:${ctx.project.phaseSeq}`);
+      throw new BudgetRefused(member.unreadable, 'config');
+    }
+    return member;
   }
 
   /** A member whose episode cannot be found goes nowhere: escalated once (code hold); returns the reason as a clause. */
@@ -1391,7 +1395,13 @@ export class Autopilot {
     const spent = await spentUsd(db, projectId);
     const member = ctx && ctx.project.kind !== 'FILM' ? await this.memberCap(ctx) : null;
     const budget: AutopilotStateView['budget'] =
-      caps instanceof ChannelConfigError ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) } : member ? { spentUsd: spent, capUsd: member.usd, capSource: 'episode' } : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
+      caps instanceof ChannelConfigError
+        ? { spentUsd: spent, capUsd: null, capError: sentence(unreadableConfig(caps.message)) }
+        : member && 'unreadable' in member
+          ? { spentUsd: spent, capUsd: null, capError: sentence(member.unreadable) }
+          : member
+            ? { spentUsd: spent, capUsd: member.usd, capSource: 'episode' }
+            : { spentUsd: spent, capUsd: caps.videoUsd, capSource: caps.video };
     const base = { level: ctx?.level ?? 'L0', enabled: this.enabled, budget } as const;
     if (!ctx || effectiveLevel(ctx.level) === 'L0') return { ...base, state: 'OFF', stage: null, reason: null };
     const { project } = ctx;
