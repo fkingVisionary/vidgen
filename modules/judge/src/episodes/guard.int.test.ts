@@ -5,7 +5,7 @@ import type { EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
-import { GUARD_LEDGER_RULES, confirmNewEvidence, loadGuardSnapshot, resurfacingGuard, themeGuard } from './guard.ts';
+import { GUARD_LEDGER_RULES, confirmNewEvidence as confirmAt, loadGuardSnapshot, resurfacingGuard, themeGuard } from './guard.ts';
 import { EpisodeService } from './service.ts';
 import { pitchScores } from './testing.ts';
 
@@ -243,6 +243,7 @@ describe('loadGuardSnapshot', () => {
     expect(fresh!.verify).toMatchObject([{ priorDecisionId: newest.id, decidedAt: new Date('2026-11-01T00:00:00Z'), urls: ['https://www.jstor.org/stable/tunguska-2026'] }]);
     expect([...fresh!.verify[0]!.known.urls].sort()).toEqual(['encyclopedia.org/event/Tunguska-event', 'nasa-history.org/tunguska-revisited']);
     const page = { url: 'https://www.jstor.org/stable/tunguska-2026', title: 'Tunguska: the 2026 survey' };
+    const confirmNewEvidence = (v: Parameters<typeof confirmAt>[0], results: Parameters<typeof confirmAt>[1]) => confirmAt(v, results, new Date('2026-12-04T00:00:00Z'));
     expect(confirmNewEvidence(fresh!, [{ ...page, publishedDate: '2026-11-20' }]).admittedOver).toEqual([{ storyKey: 'tunguska-event-1908', over: 'NEW_EVIDENCE', priorDecisionId: newest.id, source: page.url, found: { url: page.url, publishedDate: '2026-11-20' } }]);
     expect(confirmNewEvidence(fresh!, [{ ...page, publishedDate: '2026-10-31' }]).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE' });
     expect(confirmNewEvidence(fresh!, [page]).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE' });

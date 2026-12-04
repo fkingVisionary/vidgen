@@ -1,7 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { citationIn, confirmNewEvidence, knownSources, newEvidenceIn, publishedAt, resurfacingGuard, rewordsTheme, storyKeyOf, themeGuard, themeKeyOf, themeSubject, type GuardCandidate, type GuardSnapshot, type LedgerEntry, type PriorStory, type SearchHit, type ThemeEntry } from './guard.ts';
+import {
+  LIVING_REFERENCE_HOSTS,
+  citationIn as citationAt,
+  confirmNewEvidence as confirmAt,
+  knownSources,
+  newEvidenceIn,
+  publishedAt,
+  resurfacingGuard,
+  rewordsTheme,
+  storyKeyOf,
+  storyWordsOf,
+  themeGuard,
+  themeKeyOf,
+  themeSubject,
+  themeSubjects,
+  type GuardCandidate,
+  type GuardSnapshot,
+  type GuardVerdict,
+  type LedgerEntry,
+  type PriorStory,
+  type SearchHit,
+  type ThemeEntry,
+} from './guard.ts';
 
 const DECIDED = new Date('2026-06-01T12:00:00Z');
+/** The job's clock in these tests: half a year after the decisions. */
+const NOW = new Date('2026-12-04T09:00:00Z');
+const citationIn = (check: Parameters<typeof citationAt>[0], results: readonly SearchHit[]) => citationAt(check, results, NOW);
+const confirmNewEvidence = (verdict: GuardVerdict, results: readonly SearchHit[]) => confirmAt(verdict, results, NOW);
 const ledger = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
   id: 'ledger-1',
   decisionKey: 'commission:judgement-1',
@@ -102,11 +128,13 @@ describe('the resurfacing guard', () => {
         expect(v.admittedOver, String(nothing)).toEqual([]);
       }
       // What new evidence names is its sources, nothing else.
-      expect(newEvidenceIn('Released 2026-06-02 by the navy, again in March 2027: "The Invisible Destroyer Files" at https://navy-archive.org/records/1943-10.', rejected)).toEqual({ urls: ['https://navy-archive.org/records/1943-10'], titles: ['The Invisible Destroyer Files'] });
+      expect(newEvidenceIn('Released 2026-06-02 by the navy, again in March 2027: "The Invisible Destroyer Files" at https://navy-archive.org/records/1943-10.', rejected)).toEqual({ urls: ['https://navy-archive.org/records/1943-10'], titles: ['The Invisible Destroyer Files'], reference: [] });
     });
 
-    /** A search result published after the decision (DECIDED), on the day given. */
-    const since = (url: string, title: string, publishedDate = '2026-09-30'): SearchHit => ({ url, title, publishedDate });
+    /** What a search's excerpt of a page about the story says. */
+    const snippet = 'On the Philadelphia Experiment of 1943.';
+    /** A search result about the story, published after the decision (DECIDED), on the day given. */
+    const since = (url: string, title: string, publishedDate = '2026-09-30'): SearchHit => ({ url, title, snippet, publishedDate });
 
     it('admits on a cited source only once a search shows it found and published after the decision; a source no search finds drops the story', () => {
       const cases: [string, { urls: string[]; titles: string[] }][] = [
@@ -119,7 +147,7 @@ describe('the resurfacing guard', () => {
         expect(v.drop, text).toBeNull();
         // What is to be searched for, with the decision's date and what the channel already has on the story.
         expect(v.verify, text).toEqual([
-          { storyKey: 'philadelphia-experiment-1943', priorDecisionId: 'ledger-r', matchedBy: 'KEY', matched: 'philadelphia-experiment-1943', decidedAt: DECIDED, ...cited, known: { urls: ['navy-records.org/logbook'], titles: ['the ship logbook of 1943', 'src 1'] } },
+          { storyKey: 'philadelphia-experiment-1943', priorDecisionId: 'ledger-r', matchedBy: 'KEY', matched: 'philadelphia-experiment-1943', decidedAt: DECIDED, ...cited, storyWords: ['philadelphia', 'experiment'], known: { urls: ['navy-records.org/logbook'], titles: ['the ship logbook of 1943', 'src 1'] } },
         ]);
         // The search results do not show it: dropped, with why.
         const unseen = confirmNewEvidence(v, [since('https://navy-archive.org/records/1943-11', 'Unrelated documents of the Navy, 1943')]);
@@ -145,7 +173,7 @@ describe('the resurfacing guard', () => {
 
     it('a found source lifts the rejection only when the result that shows it was published after the decision: undated or older, it is not new', () => {
       const cited = verdict('Newly digitised: https://navy-archive.org/records/1943-10');
-      const page = { url: 'https://navy-archive.org/records/1943-10', title: 'Records of October 1943' };
+      const page = { url: 'https://navy-archive.org/records/1943-10', title: 'Records of October 1943', snippet };
       // After the decision (2026-06-01T12:00Z), in each form a search gives a date: admitted.
       for (const publishedDate of ['2026-06-02', '2026-06-01T12:00:01Z', '2026-06-01T14:30:00+02:00', '2026-06-01 13:00:00', 'Tue, 02 Jun 2026 08:00:00 GMT', '2026-09-30T10:00:00.000000Z']) {
         expect(confirmNewEvidence(cited, [{ ...page, publishedDate }]), publishedDate).toMatchObject({ drop: null, admittedOver: [{ source: page.url, found: { url: page.url, publishedDate } }] });
@@ -187,10 +215,17 @@ describe('the resurfacing guard', () => {
       const unsourced = tunguska({});
       const sourced = tunguska({ evidence: { sourceIds: [], sources: [britannica, nasa] } });
       const pitched = (newEvidence: string, stories: PriorStory[]) => guard(stories, candidate({ subjectKey: 'Tunguska event, 1908', title: 'The Sky That Burned', newEvidence }))[0]!;
+      // An encyclopedia's page, among the stored sources or not, is never new evidence: nothing is searched for, and the
+      // page as a search dates it (by its last edit, after the decision) changes nothing.
+      const edited = find.map((r) => ({ ...r, publishedDate: '2026-11-20' }));
+      for (const stories of [unsourced, sourced]) {
+        const v = pitched('See https://en.wikipedia.org/wiki/Tunguska_event', stories);
+        expect(v).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', priorDecisionId: 'ledger-t', reason: "resurfaced: all it names is an encyclopedia's page (en.wikipedia.org), which is rewritten all the time and is never new evidence (ledger ledger-t)" }, verify: [], admittedOver: [] });
+        expect(confirmNewEvidence(v, edited)).toEqual(v);
+      }
       const cases: [string, string, PriorStory[]][] = [
-        ["the story's encyclopedia page", 'See https://en.wikipedia.org/wiki/Tunguska_event', unsourced],
         ['a real, old article title', 'Smithsonian\'s "What Blew Up Over Tunguska?"', unsourced],
-        ['an encyclopedia page that is not among the stored sources', 'See https://en.wikipedia.org/wiki/Tunguska_event', sourced],
+        ['a page of the story that is neither stored nor an encyclopedia\'s', 'See https://www.smithsonianmag.com/science-nature/what-blew-up-over-tunguska', sourced],
       ];
       for (const [label, newEvidence, stories] of cases) {
         const v = pitched(newEvidence, stories);
@@ -212,10 +247,12 @@ describe('the resurfacing guard', () => {
         expect(v, named).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-t)' }, verify: [] });
         expect(confirmNewEvidence(v, anniversary), named).toEqual(v);
       }
-      // A title that says more than the story's name is a citation, and the same page then lifts the rejection.
-      const more = pitched('The new paper "Tunguska event: the anniversary"', unsourced);
-      expect(more.verify).toMatchObject([{ titles: ['Tunguska event: the anniversary'] }]);
-      expect(confirmNewEvidence(more, anniversary)).toMatchObject({ drop: null, admittedOver: [{ priorDecisionId: 'ledger-t' }] });
+      // A title that says more than the story's name (two words of its own) is a citation, and a page that carries it,
+      // published since the decision, lifts the rejection.
+      const more = pitched('The new paper "Tunguska event: the seismic records"', unsourced);
+      expect(more.verify).toMatchObject([{ titles: ['Tunguska event: the seismic records'], storyWords: ['sky', 'burned', 'tunguska', 'event'] }]);
+      expect(confirmNewEvidence(more, anniversary).drop).toMatchObject({ reason: 'resurfaced: the new evidence it names could not be found (ledger ledger-t)' });
+      expect(confirmNewEvidence(more, [{ url: 'https://news.example.org/seismic', title: 'Tunguska event: the seismic records', publishedDate: '2026-06-30' }])).toMatchObject({ drop: null, admittedOver: [{ priorDecisionId: 'ledger-t' }] });
       // The rejection's own page under another address, or reworded, is no citation at all.
       expect(pitched('See https://britannica.com/event/Tunguska-event/', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-t)' }, verify: [] });
       expect(pitched('The paper "NASA revisits the Tunguska impact"', sourced)).toMatchObject({ drop: { rule: 'NO_NEW_EVIDENCE' }, verify: [] });

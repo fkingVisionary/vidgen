@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CommissioningOutcome, CommissioningStage, EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
-import { isValidSourceUrl, normalizeUrl } from '@docengine/research';
+import { domainOf, isValidSourceUrl, matchesDomain, normalizeUrl } from '@docengine/research';
 import { ideaWords, repeats } from '../ideas.ts';
 
 /**
@@ -310,16 +310,22 @@ export interface EvidenceCheck {
   urls: string[];
   titles: string[];
   /**
+   * The content words of the story's name and titles (storyWordsOf): a search result shows a source for the story only
+   * when its title, its address or its excerpt carries one of them.
+   */
+  storyWords: string[];
+  /**
    * What the channel already has on the story (the rejection's sources and those of its research), as canonical URLs
    * and normalised titles: a search result that is one of them is not new, whatever date it carries.
    */
   known: { urls: string[]; titles: string[] };
 }
 
-/** A search result as the guard reads it: its page, and when the search says it was published (if it says). */
+/** A search result as the guard reads it: its page, the search's excerpt of it, and when the search says it was published (if it says). */
 export interface SearchHit {
   url: string;
   title: string;
+  snippet?: string | undefined;
   publishedDate?: string | undefined;
 }
 
@@ -346,14 +352,69 @@ function urlKey(raw: string): string {
   return normalizeUrl(raw) ?? raw.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[#?].*$/, '').replace(/\/+$/, '');
 }
 
-const URLS = /https?:\/\/[^\s<>"'()[\]{}]+/gi;
+const URLS = /https?:\/\/[^\s<>"'[\]{}]+/gi;
+
+/**
+ * A URL as it was cited, without what the sentence put after it: closing punctuation, and a closing parenthesis the
+ * URL does not open ("(see https://…/page)."). A parenthesis the URL opens is its own ("…/wiki/Mary_Celeste_(ship)").
+ */
+function citedUrl(raw: string): string {
+  let url = raw;
+  for (;;) {
+    const cut = url.replace(/[.,;:!?]+$/, '');
+    const next = cut.endsWith(')') && cut.split(')').length > cut.split('(').length ? cut.slice(0, -1) : cut;
+    if (next === url) return url;
+    url = next;
+  }
+}
+
+/**
+ * The hosts of living reference pages: general encyclopedias and their mirrors. Such a page is about a story for as
+ * long as the story has been known and is rewritten all the time, so the date a search gives it is the date of its last
+ * edit, never of anything new: a result from one of these hosts (or a subdomain) is never new evidence, and a pitch
+ * that cites one names nothing new. The list is closed and short on purpose; a host is added here and nowhere else.
+ */
+export const LIVING_REFERENCE_HOSTS: readonly string[] = ['wikipedia.org', 'wikiwand.com', 'kiddle.co', 'britannica.com', 'encyclopedia.com', 'newworldencyclopedia.org', 'citizendium.org', 'infoplease.com'];
+
+function isLivingReference(url: string): boolean {
+  const host = domainOf(url);
+  return host !== null && matchesDomain(host, LIVING_REFERENCE_HOSTS);
+}
+
+/** Words that say when, not what: the names of the months and of the days, whole or shortened (as ideaWords gives them). */
+const DATE_NAMES = new Set([
+  ...['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'],
+  ...['jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec'],
+  ...['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun'],
+]);
+/** A word of a date: a month's or a day's name, or a number (a year, a day, a count, "1920s", "3rd"). */
+const isDateWord = (word: string) => DATE_NAMES.has(word) || /^\d+(?:st|nd|rd|th|s)?$/.test(word);
+
+/**
+ * The content words of a story's name and titles that say what it is, not when: the words a page about the story
+ * carries. A year or a month is on every page of its time, so it is not one of them.
+ */
+export function storyWordsOf(names: readonly string[]): string[] {
+  return [...new Set(names.flatMap((n) => [...ideaWords(n)]))].filter((w) => !isDateWord(w));
+}
+
+/** Whether a title (normalised) is one of the known titles, as titled or reworded: equal, one inside the other, or repeats(). */
+function titleKnown(title: string, known: readonly string[]): boolean {
+  if (!title) return false;
+  return known.some((k) => k === title || k.includes(title) || title.includes(k)) || repeats(title, known) !== null;
+}
 
 /** What a pitch's new evidence names that the channel does not have on the story (§3.4): sources only. A date names no source. */
 export interface NewEvidence {
   /** Public source URLs that are none of the known sources (a URL that cannot be a public source names nothing). */
   urls: string[];
-  /** Quoted titles of two words or more that are none of the known sources' titles, reworded or not. */
+  /**
+   * Quoted titles that are none of the known sources' titles, reworded or not, and say more than the story's name and
+   * a date: two content words of their own, at least.
+   */
   titles: string[];
+  /** Cited URLs of living reference pages (LIVING_REFERENCE_HOSTS): never new evidence, so never searched for. */
+  reference: string[];
 }
 
 /**
@@ -372,30 +433,33 @@ export function knownSources(ledger: Pick<LedgerEntry, 'evidence' | 'dossierSour
 
 /**
  * The sources new evidence cites that the channel does not have on the story. Nothing else in the text counts: a date,
- * a count or a claim that something happened since the decision admits nothing, because no search can check it. Nor
- * does the story's own name in quotes (`storyNames`: the names and titles it is or was pitched under): every page
- * about the story carries it, the newest ones included, so it cites no source.
+ * a count or a claim that something happened since the decision admits nothing, because no search can check it, in
+ * quotes or not. A quoted title cites a source only when it says more than the story's own name (`storyNames`: the
+ * names and titles it is or was pitched under) and a date: at least two content words that are neither the story's nor
+ * a date's ("March 2026", "<the story> 2026" and "<the story> update" name nothing: every page of that month, or
+ * about the story, carries them). A living reference page (LIVING_REFERENCE_HOSTS) is never new evidence either.
  */
 export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEntry, 'evidence' | 'dossierSources'>, storyNames: readonly string[] = []): NewEvidence {
-  const out: NewEvidence = { urls: [], titles: [] };
+  const out: NewEvidence = { urls: [], titles: [], reference: [] };
   const text = newEvidence?.trim();
   if (!text) return out;
   const known = knownSources(ledger);
   const knownUrls = new Set(known.urls);
-  const ownWords = new Set(storyNames.flatMap((n) => [...ideaWords(n)]));
+  const ownWords = new Set(storyWordsOf(storyNames));
   for (const m of text.matchAll(URLS)) {
-    const url = m[0].replace(/[.,;:!?]+$/, '');
-    if (isValidSourceUrl(url) && !knownUrls.has(urlKey(url)) && !out.urls.includes(url)) out.urls.push(url);
+    const url = citedUrl(m[0]);
+    if (!isValidSourceUrl(url) || knownUrls.has(urlKey(url))) continue;
+    const list = isLivingReference(url) ? out.reference : out.urls;
+    if (!list.includes(url)) list.push(url);
   }
   // Titles are read from the words, not from inside the URLs.
   const words = text.replace(URLS, ' ');
   for (const m of words.matchAll(/["“”«]([^"“”«»]{3,200})["“”»]/g)) {
-    const title = normalizedTitle(m[1]!);
-    if (title.split(' ').length < 2) continue;
-    // The story's name, whole or in part, and nothing more: no source.
-    if (ownWords.size && [...ideaWords(m[1]!)].every((w) => ownWords.has(w))) continue;
+    // What the title says beyond the story's name and a date.
+    const own = [...ideaWords(m[1]!)].filter((w) => !ownWords.has(w) && !isDateWord(w));
+    if (own.length < 2) continue;
     // One of the known sources, as it was titled or reworded ("Tunguska Impact Revisited, NASA").
-    if (known.titles.some((k) => k === title || k.includes(title) || title.includes(k)) || repeats(title, known.titles) !== null) continue;
+    if (titleKnown(normalizedTitle(m[1]!), known.titles)) continue;
     if (!out.titles.includes(m[1]!.trim())) out.titles.push(m[1]!.trim());
   }
   return out;
@@ -421,10 +485,9 @@ function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: 
  * a struck story back, whatever evidence it names. Any other rejection that more research could resolve is lifted by
  * new evidence only: a cited source that is none of those the channel has on the story (the rejection's, and its
  * research's), admitted once a search shows it as found and published after the decision (`verify`,
- * confirmNewEvidence). A date alone never admits a story, nor does the story's own name in quotes: a pitch that cites
- * no source names nothing new. A story
- * already made comes back only with a new angle (its new evidence: the Judge's originality score at COMMISSION decides
- * it then).
+ * confirmNewEvidence). A date alone never admits a story, in quotes or not, nor does the story's own name, nor an
+ * encyclopedia's page: a pitch that cites no source names nothing new. A story already made comes back only with a new
+ * angle (its new evidence: the Judge's originality score at COMMISSION decides it then).
  */
 export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candidates: readonly GuardCandidate[]): GuardVerdict[] {
   return candidates.map((c) => {
@@ -448,12 +511,15 @@ export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candi
         continue;
       }
       if (l?.outcome === 'REJECTED') {
-        const e = newEvidenceIn(c.newEvidence, l, [c.title, c.subjectKey, ...story.texts]);
+        const names = [c.title, c.subjectKey, ...story.texts];
+        const e = newEvidenceIn(c.newEvidence, l, names);
         if (e.urls.length || e.titles.length) {
           admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null, found: null });
-          verify.push({ storyKey: story.storyKey, priorDecisionId: l.id, matchedBy: by, matched: text, decidedAt: l.createdAt, urls: e.urls, titles: e.titles, known: knownSources(l) });
+          verify.push({ storyKey: story.storyKey, priorDecisionId: l.id, matchedBy: by, matched: text, decidedAt: l.createdAt, urls: e.urls, titles: e.titles, storyWords: storyWordsOf(names), known: knownSources(l) });
         } else {
-          drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason: `resurfaced without new evidence (ledger ${l.id})` });
+          // All it cites is an encyclopedia's page: said so, and nothing is searched for.
+          const reason = e.reference.length ? `resurfaced: all it names is an encyclopedia's page (${domainOf(e.reference[0]!)}), which is rewritten all the time and is never new evidence (ledger ${l.id})` : `resurfaced without new evidence (ledger ${l.id})`;
+          drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason });
           continue;
         }
       }
@@ -476,47 +542,88 @@ function titleFound(cited: string, page: string): boolean {
   return ` ${p} `.includes(` ${c} `) || (p.split(' ').length >= 3 && ` ${c} `.includes(` ${p} `));
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** Whether the numbers name a day of the calendar and a time of the day (30 February and 24:00 do not). */
+function onTheCalendar(year: number, month: number, day: number, hour = 0, minute = 0, second = 0): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(2000, month, 0)).getUTCDate()) return false;
+  if (month === 2 && day === 29 && (year % 4 !== 0 || (year % 100 === 0 && year % 400 !== 0))) return false;
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
 /**
  * When a search result says its page was published, or null: it does not say, or not in a form that names a moment
- * (an ISO date or date-time, or an HTTP date; a date without a time is its first moment, a time without a zone is UTC).
+ * (an ISO date or date-time, or an HTTP date; a date without a time is its first moment, a time without a zone is
+ * UTC), or the day or the time it gives is not on the calendar ("2026-02-30", "24:00": a parser would roll each over
+ * to a later day, and a later day is what makes a source new).
  */
 export function publishedAt(raw: string | null | undefined): Date | null {
   const text = raw?.trim();
   if (!text) return null;
-  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)\s?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(text);
-  const http = /^[A-Za-z]{3},? \d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}(?::\d{2})? (?:GMT|UTC|Z|[+-]\d{4})$/.test(text);
-  if (!iso && !http) return null;
-  // The zone as the date-time format writes it (+01:00), whichever way the result wrote it (+0100, +01, z).
-  const zone = (z: string | undefined) => (!z ? 'Z' : /^z$/i.test(z) ? 'Z' : `${z.slice(0, 3)}:${z.replace(':', '').slice(3) || '00'}`);
-  const ms = iso ? Date.parse(iso[2] ? `${iso[1]}T${iso[2]}${zone(iso[3])}` : `${iso[1]}T00:00:00Z`) : Date.parse(text.replace(/ Z$/, ' GMT'));
-  return Number.isNaN(ms) ? null : new Date(ms);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]((\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?)\s?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(text);
+  const http = /^[A-Za-z]{3},? (\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2})(?::(\d{2}))? (?:GMT|UTC|Z|[+-]\d{4})$/.exec(text);
+  const n = (v: string | undefined) => Number(v ?? 0);
+  if (iso) {
+    if (!onTheCalendar(n(iso[1]), n(iso[2]), n(iso[3]), n(iso[5]), n(iso[6]), n(iso[7]))) return null;
+    // The zone as the date-time format writes it (+01:00), whichever way the result wrote it (+0100, +01, z).
+    const zone = (z: string | undefined) => (!z ? 'Z' : /^z$/i.test(z) ? 'Z' : `${z.slice(0, 3)}:${z.replace(':', '').slice(3) || '00'}`);
+    const ms = Date.parse(iso[4] ? `${iso[1]}-${iso[2]}-${iso[3]}T${iso[4]}${zone(iso[8])}` : `${iso[1]}-${iso[2]}-${iso[3]}T00:00:00Z`);
+    return Number.isNaN(ms) ? null : new Date(ms);
+  }
+  if (http) {
+    if (!onTheCalendar(n(http[3]), MONTHS.indexOf(http[2]!.toLowerCase()) + 1, n(http[1]), n(http[4]), n(http[5]), n(http[6]))) return null;
+    const ms = Date.parse(text.replace(/ Z$/, ' GMT'));
+    return Number.isNaN(ms) ? null : new Date(ms);
+  }
+  return null;
 }
 
 /**
- * How the search results show a cited source: NEW (a result shows it, is none of the known sources and was published
- * after the decision), KNOWN (it is one the channel already has), OLD (published on or before the decision), UNDATED
- * (the search gives no date it was published), or NOT_FOUND (no result shows it).
+ * How the search results show a cited source: NEW (a result shows it, is none of the known sources, is no
+ * encyclopedia's page, is about the story, and was published after the decision and not after now), KNOWN (it is one
+ * the channel already has), REFERENCE (a living reference page), UNRELATED (the page says nothing of the story),
+ * UNDATED (the search gives no date it was published, or one that is not on the calendar), FUTURE (dated after now),
+ * OLD (published on or before the decision), or NOT_FOUND (no result shows it).
  */
-export type CitationStatus = 'NEW' | 'KNOWN' | 'OLD' | 'UNDATED' | 'NOT_FOUND';
+export type CitationStatus = 'NEW' | 'KNOWN' | 'REFERENCE' | 'UNRELATED' | 'UNDATED' | 'FUTURE' | 'OLD' | 'NOT_FOUND';
 
 /** A cited source as the search results show it: the citation (its URL or title), and the result that shows it. */
 export type Citation =
   | { status: 'NEW'; source: string; url: string; publishedDate: string }
-  | { status: 'KNOWN' | 'UNDATED'; source: string; url: string }
-  | { status: 'OLD'; source: string; url: string; publishedAt: Date }
+  | { status: 'KNOWN' | 'REFERENCE' | 'UNRELATED' | 'UNDATED'; source: string; url: string }
+  | { status: 'OLD' | 'FUTURE'; source: string; url: string; publishedAt: Date }
   | { status: 'NOT_FOUND' };
 
+/** The words of a URL as a page's words are read: its host and path, decoded. */
+function urlWords(url: string): string {
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    return url;
+  }
+}
+
+/** Whether a search result is about the story: its title, its address or its excerpt carries one of the story's words. */
+function aboutStory(r: SearchHit, storyWords: readonly string[]): boolean {
+  const carried = ideaWords(`${r.title} ${r.snippet ?? ''} ${urlWords(r.url)}`);
+  return storyWords.some((w) => carried.has(w));
+}
+
 /**
- * What the search results show of a check's cited sources (§3.4). A source lifts a rejection only when a result shows
- * it (a URL by its canonical form, a title by its words), that result is none of the known sources (by its URL or its
- * exact title), and it carries a date of publication after the decision. A result with no such date, or one on or
- * before the decision, shows nothing new: the story's best-known pages, which a search for the story always returns,
- * are as old as the story. The first NEW result wins (a cited URL before a cited title); else what the first result
- * that shows a citation says.
+ * What the search results show of a check's cited sources (§3.4), at `now` (the job's clock). A source lifts a
+ * rejection only when a result shows it (a URL by its canonical form, a title by its words) and that result
+ * - is none of the known sources: not by its URL, and not by its title compared the way a cited title is (as titled,
+ *   with a site's name after it, or reworded: the same page at another address is the same source);
+ * - is no living reference page (LIVING_REFERENCE_HOSTS);
+ * - is about the story: a page that shares a date or two common words with the citation, and nothing with the story,
+ *   is no source for it;
+ * - carries a date of publication after the decision, on the calendar and not after `now`. A result with no such
+ *   date, or one on or before the decision, shows nothing new: the story's best-known pages, which a search for the
+ *   story always returns, are as old as the story.
+ * The first NEW result wins (a cited URL before a cited title); else what the first result that shows a citation says.
  */
-export function citationIn(check: Pick<EvidenceCheck, 'urls' | 'titles' | 'decidedAt' | 'known'>, results: readonly SearchHit[]): Citation {
+export function citationIn(check: Pick<EvidenceCheck, 'urls' | 'titles' | 'decidedAt' | 'known' | 'storyWords'>, results: readonly SearchHit[], now: Date): Citation {
   const knownUrls = new Set(check.known.urls);
-  const knownTitles = new Set(check.known.titles);
   const cited: { source: string; shows: (r: SearchHit) => boolean }[] = [
     ...check.urls.map((u) => ({ source: u, shows: (r: SearchHit) => urlKey(r.url) === urlKey(u) })),
     ...check.titles.map((t) => ({ source: t, shows: (r: SearchHit) => titleFound(t, r.title) })),
@@ -526,8 +633,11 @@ export function citationIn(check: Pick<EvidenceCheck, 'urls' | 'titles' | 'decid
     for (const r of results) {
       if (!c.shows(r)) continue;
       const at = publishedAt(r.publishedDate);
-      if (knownUrls.has(urlKey(r.url)) || knownTitles.has(normalizedTitle(r.title))) other ??= { status: 'KNOWN', source: c.source, url: r.url };
+      if (knownUrls.has(urlKey(r.url)) || titleKnown(normalizedTitle(r.title), check.known.titles)) other ??= { status: 'KNOWN', source: c.source, url: r.url };
+      else if (isLivingReference(r.url)) other ??= { status: 'REFERENCE', source: c.source, url: r.url };
+      else if (!aboutStory(r, check.storyWords)) other ??= { status: 'UNRELATED', source: c.source, url: r.url };
       else if (at === null) other ??= { status: 'UNDATED', source: c.source, url: r.url };
+      else if (at.getTime() > now.getTime()) other ??= { status: 'FUTURE', source: c.source, url: r.url, publishedAt: at };
       else if (at.getTime() <= check.decidedAt.getTime()) other ??= { status: 'OLD', source: c.source, url: r.url, publishedAt: at };
       else return { status: 'NEW', source: c.source, url: r.url, publishedDate: r.publishedDate!.trim() };
     }
@@ -545,6 +655,12 @@ function notNewReason(c: Exclude<Citation, { status: 'NEW' }>, check: Pick<Evide
       return `resurfaced: the new evidence it names could not be found ${ledger}`;
     case 'KNOWN':
       return `resurfaced: the source it names is one the channel already has on the story ${ledger}`;
+    case 'REFERENCE':
+      return `resurfaced: the source it names is shown only by an encyclopedia's page (${domainOf(c.url)}), which is rewritten all the time and is never new evidence ${ledger}`;
+    case 'UNRELATED':
+      return `resurfaced: the page a search shows for the source it names says nothing of the story, so it is no evidence for it ${ledger}`;
+    case 'FUTURE':
+      return `resurfaced: the source it names is not shown to be new: the search dates it ${dayOf(c.publishedAt)}, a day that has not come ${ledger}`;
     case 'UNDATED':
       return `resurfaced: the source it names is not shown to be new: the search gives no date it was published, and only a source published after the decision of ${dayOf(check.decidedAt)} brings the story back ${ledger}`;
     case 'OLD':
@@ -553,15 +669,15 @@ function notNewReason(c: Exclude<Citation, { status: 'NEW' }>, check: Pick<Evide
 }
 
 /**
- * The verdict once the searches are in (§3.4): an admission over a rejection on cited sources stands only when the
- * results show one of them as found and new (citationIn) for each rejection it lifts; otherwise the candidate is
- * dropped as NO_NEW_EVIDENCE, with why.
+ * The verdict once the searches are in (§3.4), at `now` (the job's clock): an admission over a rejection on cited
+ * sources stands only when the results show one of them as found and new (citationIn) for each rejection it lifts;
+ * otherwise the candidate is dropped as NO_NEW_EVIDENCE, with why.
  */
-export function confirmNewEvidence(verdict: GuardVerdict, results: readonly SearchHit[]): GuardVerdict {
+export function confirmNewEvidence(verdict: GuardVerdict, results: readonly SearchHit[], now: Date): GuardVerdict {
   if (verdict.drop || !verdict.verify.length) return verdict;
   const lifted = new Map<string, Extract<Citation, { status: 'NEW' }>>();
   for (const check of verdict.verify) {
-    const c = citationIn(check, results);
+    const c = citationIn(check, results, now);
     if (c.status !== 'NEW') {
       const drop: GuardDrop = {
         key: verdict.key,
@@ -597,35 +713,65 @@ export interface ThemeProblem {
 }
 
 /**
- * A theme's subject: its first content word, without its plural ending ("Experiments that went horribly wrong" and
- * "When an experiment goes wrong" → "experiment"). Null: the theme has no content word.
+ * Words that lead a theme without being what it is about: a count ("Five …", "100 …") or one of a short, closed list
+ * of modifiers ("More …", "Great …", "History's …"), as ideaWords gives them. A denied theme does not come back with
+ * one of them put in front.
  */
-export function themeSubject(theme: string): string | null {
-  const [first] = ideaWords(theme);
-  if (!first) return null;
-  // ideaWords drops the plural s of a word longer than four letters; the rest of a plural ending goes here, the same
-  // way for both themes compared: "maps" and "map", "hoaxes" and "hoax", "discoveries" and "discovery". An e is part
-  // of a plural only after a sibilant or an o: "planes" and "plans" stay two subjects.
-  const stem = first.length > 3 && first.endsWith('s') && !first.endsWith('ss') ? first.slice(0, -1) : first;
-  if (stem.length > 3 && stem.endsWith('ie')) return `${stem.slice(0, -2)}y`;
-  return stem.length > 3 && /(?:[xzso]|[cs]h)e$/.test(stem) ? stem.slice(0, -1) : stem;
+const THEME_LEAD_WORDS = new Set(['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'dozen', 'hundred', 'thousand', 'more', 'most', 'great', 'famous', 'real', 'these', 'those', 'history', 'world']);
+
+/**
+ * A word without its plural ending, the same way for both themes compared: every trailing s goes, and so does the
+ * "es" after a sibilant or an o (ideaWords has taken one s of a word longer than four letters already, so what is
+ * left of "witnesses" is "witnesse"): "witnesses" and "witness", "hoaxes" and "hoax", "classes" and "class",
+ * "discoveries" and "discovery" meet; "planes" and "plans" do not. The stem is for comparing, not for reading.
+ */
+function subjectStem(word: string): string {
+  let w = word.replace(/s+$/, '');
+  if (/(?:[sxzo]|[cs]h)e$/.test(w)) w = w.slice(0, -1).replace(/s+$/, '');
+  else if (w.length > 3 && w.endsWith('ie')) w = `${w.slice(0, -2)}y`;
+  return w || word;
 }
 
 /**
- * Whether one theme rewords another: they share their subject (their first content word) and most of their content
- * words (repeats()). The words after the subject are a theme's frame, and a frame is shared by many themes: "Rescues
- * that went horribly wrong" is not "Experiments that went horribly wrong", though three of its four words are.
+ * A theme's subjects: its first two content words after any leading count or modifier, without their plural endings
+ * ("Five science experiments that went wrong" → "science", "experiment"). The first is its subject as written; the
+ * second is its subject when the first only describes it. Empty: the theme has no content word.
+ */
+export function themeSubjects(theme: string): string[] {
+  const words = [...ideaWords(theme)];
+  let lead = 0;
+  while (lead < words.length - 1 && (/^\d+$/.test(words[lead]!) || THEME_LEAD_WORDS.has(words[lead]!))) lead += 1;
+  return words.slice(lead, lead + 2).map(subjectStem);
+}
+
+/** A theme's subject: the first of its subjects (themeSubjects). Null: the theme has no content word. */
+export function themeSubject(theme: string): string | null {
+  return themeSubjects(theme)[0] ?? null;
+}
+
+/**
+ * Whether one theme rewords another: they share a subject and most of their content words (repeats()). They share a
+ * subject when the first content word of the shorter theme (a leading count or modifier aside) is among the first two
+ * of the other: "Science experiments that went horribly wrong" and "Five experiments that went horribly wrong" are
+ * "Experiments that went horribly wrong" again. The words after the subject are a theme's frame, and a frame is shared
+ * by many themes: "Rescues that went horribly wrong" is not "Experiments that went horribly wrong", though three of
+ * its four words are.
  */
 export function rewordsTheme(theme: string, other: string): boolean {
-  const subject = themeSubject(theme);
-  return subject !== null && subject === themeSubject(other) && repeats(theme, [other]) !== null;
+  const [a, b] = [themeSubjects(theme), themeSubjects(other)];
+  if (!a.length || !b.length) return false;
+  const [sizeA, sizeB] = [ideaWords(theme).size, ideaWords(other).size];
+  const shared = (short: string[], long: string[]) => long.includes(short[0]!);
+  const sameSubject = sizeA === sizeB ? shared(a, b) || shared(b, a) : sizeA < sizeB ? shared(a, b) : shared(b, a);
+  return sameSubject && repeats(theme, [other]) !== null;
 }
 
 /**
  * The theme guard (§3.4): a theme an open episode has, or one the owner denied in the last THEME_DENIAL_DAYS days, by
- * its key or reworded (rewordsTheme: the same subject and most of the words, "Experiments gone horribly wrong" repeats
- * "Experiments that went horribly wrong"). A theme on another subject is a different theme, whatever else it shares
- * ("Rescues that went horribly wrong"), and so is one that shares a word or two, no more.
+ * its key or reworded (rewordsTheme: the same subject and most of the words, "Experiments gone horribly wrong" and
+ * "More experiments that went horribly wrong" repeat "Experiments that went horribly wrong"). A theme on another
+ * subject is a different theme, whatever else it shares ("Rescues that went horribly wrong"), and so is one that
+ * shares a word or two, no more.
  */
 export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, theme: string, now: Date): ThemeProblem | null {
   const key = themeKeyOf(theme);

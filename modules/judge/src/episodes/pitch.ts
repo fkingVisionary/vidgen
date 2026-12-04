@@ -459,15 +459,31 @@ export function probeCounts(found: readonly { url: string }[], coverage: readonl
 
 const NOT_PROBED: PitchProbe = { searches: 0, results: 0, preferredHits: 0, coverageHits: 0 };
 
-/** The one search for a cited source the probe's results did not show as new: its title in quotes with the story's name, else its URL. */
-export function evidenceQuery(check: Pick<EvidenceCheck, 'urls' | 'titles'>, subjectKey: string): string {
-  const title = check.titles[0];
-  return title ? `"${title.replace(/"/g, '')}" ${subjectKey.replace(/"/g, '')}` : check.urls[0]!;
+/** A story's searches for the sources it cites are at most this many. */
+export const EVIDENCE_SEARCHES = 3;
+
+/**
+ * The searches for the sources a story cites, one a source: the addresses first, each as it is (an address is exact),
+ * then each title in quotes with the story's name; at most EVIDENCE_SEARCHES, so a pitch that cites many pays for few.
+ */
+export function evidenceQueries(checks: readonly Pick<EvidenceCheck, 'urls' | 'titles'>[], subjectKey: string): string[] {
+  const name = subjectKey.replace(/"/g, '');
+  const urls = checks.flatMap((c) => c.urls);
+  const titles = checks.flatMap((c) => c.titles).map((t) => `"${t.replace(/"/g, '')}" ${name}`);
+  return [...new Set([...urls, ...titles])].slice(0, EVIDENCE_SEARCHES);
+}
+
+/** A schema's failures, each named by its field ("episode.settings.brief: …"), the first three of them. */
+function fieldIssues(root: string, error: z.ZodError): string {
+  const named = error.issues.slice(0, 3).map((i) => `${[root, ...i.path.map(String)].join('.')}: ${i.message}`);
+  return `${named.join('; ')}${error.issues.length > 3 ? `; and ${error.issues.length - 3} more` : ''}`;
 }
 
 // ── The checkpoint ───────────────────────────────────────────────────────────
 
-const CHECKPOINT_VERSION = 3;
+const CHECKPOINT_VERSION = 4;
+/** A search result's excerpt is saved up to this many characters: enough to tell whether the page is about the story. */
+const SNIPPET_MAX = 300;
 
 /** A model call's output as saved: which schema it answered (the first pitch, a new theme, or more stories). */
 interface SavedOutput {
@@ -475,11 +491,11 @@ interface SavedOutput {
   object: unknown;
 }
 
-/** A search result as saved: what the counts and the evidence check read (its date of publication, when the search gives one). */
-const Hit = z.object({ url: z.string(), title: z.string(), publishedDate: z.string().optional() });
+/** A search result as saved: what the counts and the evidence check read (its excerpt, and its date of publication when the search gives one). */
+const Hit = z.object({ url: z.string(), title: z.string(), snippet: z.string().optional(), publishedDate: z.string().optional() });
 type Hit = z.infer<typeof Hit>;
-/** One story's searches as saved, each once made: it finds the story, then a cited source (if needed), then its coverage. */
-const SavedSearches = z.object({ find: z.array(Hit).optional(), evidence: z.array(Hit).optional(), coverage: z.array(Hit).optional() });
+/** One story's searches as saved, each once made: it finds the story, then each cited source (by its query), then its coverage. */
+const SavedSearches = z.object({ find: z.array(Hit).optional(), evidence: z.record(z.string(), z.array(Hit)).optional(), coverage: z.array(Hit).optional() });
 type SavedSearches = z.infer<typeof SavedSearches>;
 
 interface PitchCheckpoint {
@@ -522,7 +538,7 @@ class PitchRun {
   private usedOutputs = 0;
   private searches = 0;
   private saving: Promise<void> = Promise.resolve();
-  /** The job's clock: the theme guard counts a denial's days against it. */
+  /** The job's clock: the theme guard counts a denial's days against it, and no source is dated after it. */
   private readonly now = new Date();
   /** The owner's brief, from the episode's settings (null: none). Shown to the writer and used to report; nothing else. */
   private brief: string | null = null;
@@ -544,7 +560,11 @@ class PitchRun {
     const skip = this.skipReason(episode, input.mode);
     if (skip) return this.skipped(episode, input.mode, skip);
 
-    const settings = EpisodeSettings.parse(episode.settings);
+    // The settings the episode was pitched with (snapshotted): one that does not validate fails the job before any
+    // paid call, naming the field (a brief changed by hand to one the contract refuses, say).
+    const stored = EpisodeSettings.safeParse(episode.settings);
+    if (!stored.success) throw new NonRetryableError(`Episode ${episode.id} has invalid settings (${fieldIssues('episode.settings', stored.error)}): they are snapshotted when the episode is pitched, and every pitch job reads them`);
+    const settings = stored.data;
     // The brief is the episode's, read from its settings by every pitch job: the first pitch, its top-up, a repitch.
     this.brief = settings.brief ?? null;
     const config = await resolveChannelConfig(ctx.db, episode.frameProjectId);
@@ -700,11 +720,12 @@ class PitchRun {
   }
 
   /**
-   * The discovery probe of one story (§3.1 step 4), with the search for the new evidence it cites (§3.4): it finds the
-   * story at all (a story the web cannot find is not searched further); a source it cites that those results do not
-   * show as new (found, published after the decision, none of the known sources) is searched for once, and one no
-   * result shows as new drops the story; then its existing coverage is counted. Each search is saved once made, so a
-   * retry never pays for one again.
+   * The discovery probe of one story (§3.1 step 4), with the searches for the new evidence it cites (§3.4): it finds
+   * the story at all (a story the web cannot find is not searched further); while those results do not show a source
+   * it cites as new (found, about the story, published after the decision, none of the known sources), each cited
+   * source is searched for in turn, the addresses first (evidenceQueries: at most EVIDENCE_SEARCHES a story), and a
+   * story none of the results shows a new source for is dropped; then its existing coverage is counted. Each search is
+   * saved once made, so a retry never pays for one again.
    */
   private async probe(a: Assessed, preferred: readonly string[], episodeId: string): Promise<{ probe: PitchProbe; verdict: GuardVerdict | null }> {
     const { ctx } = this;
@@ -712,7 +733,7 @@ class PitchRun {
     const saved: SavedSearches = { ...(this.cp.probes[a.storyKey] ?? {}) };
     const search = async (step: 'find' | 'evidence' | 'coverage', query: string, exclude: readonly string[]): Promise<Hit[]> => {
       this.searches += 1;
-      const had = saved[step];
+      const had = step === 'evidence' ? saved.evidence?.[query] : saved[step];
       if (had) {
         this.resumed = true;
         return had;
@@ -721,8 +742,10 @@ class PitchRun {
         request: { query, purpose: `episode-probe:${step}`, episodeId, candidateKey: a.key },
         summarize: (x) => ({ results: x.results.length }),
       });
-      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
-      saved[step] = hits;
+      // The excerpt is kept where the guard reads it: to tell whether a page that shows a cited source is about the story.
+      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(step !== 'coverage' && x.snippet ? { snippet: x.snippet.slice(0, SNIPPET_MAX) } : {}), ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
+      if (step === 'evidence') saved.evidence = { ...(saved.evidence ?? {}), [query]: hits };
+      else saved[step] = hits;
       this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: { ...saved } } };
       await this.save();
       return hits;
@@ -730,15 +753,21 @@ class PitchRun {
     const quoted = `"${a.c.subjectKey.replace(/"/g, '')}"`;
     const find = await search('find', quoted, EXCLUDED_DOMAINS);
     let verdict = a.verdict;
-    let evidence: Hit[] | null = null;
+    let evidenceSearches = 0;
     if (find.length && verdict && verdict.verify.length) {
-      const missing = verdict.verify.find((check) => citationIn(check, find).status !== 'NEW');
-      if (missing) evidence = await search('evidence', evidenceQuery(missing, a.c.subjectKey), EXCLUDED_DOMAINS);
-      verdict = confirmNewEvidence(verdict, [...find, ...(evidence ?? [])]);
+      const checks = verdict.verify;
+      const shown: Hit[] = [...find];
+      // Every cited source is searched for until the results show a new one for each rejection the story is to lift.
+      for (const query of evidenceQueries(checks, a.c.subjectKey)) {
+        if (checks.every((check) => citationIn(check, shown, this.now).status === 'NEW')) break;
+        shown.push(...(await search('evidence', query, EXCLUDED_DOMAINS)));
+        evidenceSearches += 1;
+      }
+      verdict = confirmNewEvidence(verdict, shown, this.now);
     }
     // A story the web cannot find, or one the guard dropped after all, is not searched for its coverage.
     const coverage = find.length && !verdict?.drop ? await search('coverage', `${quoted} site:youtube.com`, []) : null;
-    return { probe: probeCounts(find, coverage, preferred, evidence ? 1 : 0), verdict };
+    return { probe: probeCounts(find, coverage, preferred, evidenceSearches), verdict };
   }
 
   private result(
@@ -881,9 +910,13 @@ class PitchRun {
     const fresh: PitchCheckpoint = { version: CHECKPOINT_VERSION, promptVersion: EPISODE_PITCH_PROMPT_VERSION, episodeId, mode, outputs: [], probes: {}, done: null };
     const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
     const raw = row?.checkpoint as Partial<PitchCheckpoint> | null | undefined;
-    const usable = !!raw && typeof raw === 'object' && raw.version === CHECKPOINT_VERSION && raw.promptVersion === EPISODE_PITCH_PROMPT_VERSION && raw.episodeId === episodeId && raw.mode === mode && Array.isArray(raw.outputs) && !!raw.probes && typeof raw.probes === 'object';
+    // This job's checkpoint for this episode and mode. Its finished result (`done`) is the job's whatever build saved
+    // it: the pitch it reports is written, and a re-run returns it. What an unfinished run saved (its answers and
+    // searches) is read only at this build's versions; at another it starts again.
+    const mine = !!raw && typeof raw === 'object' && raw.episodeId === episodeId && raw.mode === mode;
+    const usable = mine && raw.version === CHECKPOINT_VERSION && raw.promptVersion === EPISODE_PITCH_PROMPT_VERSION && Array.isArray(raw.outputs) && !!raw.probes && typeof raw.probes === 'object';
     if (!usable) {
-      this.cp = fresh;
+      this.cp = { ...fresh, done: mine ? (raw.done ?? null) : null };
       return;
     }
     const probes: Record<string, SavedSearches> = {};
