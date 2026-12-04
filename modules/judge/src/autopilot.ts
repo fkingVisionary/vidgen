@@ -447,6 +447,8 @@ export class Autopilot {
   private readonly work = new Map<string, number>();
   /** The artifact the Judge could not judge during a project's current advance: not asked about again before the lease is released. */
   private readonly unanswered = new Map<string, string>();
+  /** The projects whose current look started a step (a job is queued): that look is the last of its lease. */
+  private readonly starts = new Set<string>();
 
   constructor(private readonly deps: AutopilotDeps) {
     this.logger = (deps.logger ?? silentLogger).child({ component: 'autopilot' });
@@ -487,6 +489,7 @@ export class Autopilot {
       } finally {
         this.work.delete(projectId);
         this.unanswered.delete(projectId);
+        this.starts.delete(projectId);
         this.running.delete(projectId);
       }
     })();
@@ -497,15 +500,17 @@ export class Autopilot {
   /**
    * The looks of one lease: again after a nudge in this process (as before the lease), and again after a look that
    * did something (it may have taken minutes, and a process that could not claim the lease meanwhile returned at
-   * once), until a look does nothing; at most MAX_LOOKS on work alone.
+   * once), until a look does nothing; at most MAX_LOOKS on work alone. A look that started a step is the last: the
+   * job it queued nudges when it is done, so a step is started once per advance, as it was before the lease.
    */
   private async looks(projectId: string, trigger: string): Promise<void> {
     for (let looks = 1; ; looks++) {
       this.again.delete(projectId);
+      this.starts.delete(projectId);
       const before = this.work.get(projectId) ?? 0;
       await this.run(projectId, trigger);
       if (this.again.has(projectId)) continue;
-      if ((this.work.get(projectId) ?? 0) === before) return;
+      if (this.starts.has(projectId) || (this.work.get(projectId) ?? 0) === before) return;
       if (looks >= MAX_LOOKS) {
         this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still finding work on the project: it lets go of it until the next nudge');
         return;
@@ -929,6 +934,7 @@ export class Autopilot {
   private async start(ctx: Ctx, step: JobStep, estimateUsd: number | null, go: () => Promise<string>): Promise<false> {
     await this.budget(ctx, step, estimateUsd, STAGE_NAMES[step]);
     const message = await go();
+    this.starts.add(ctx.project.id);
     await this.record(ctx, 'STARTED', null, null, `${message} (about ${usd(estimateUsd ?? 0)})`, { step });
     return false;
   }
@@ -1177,6 +1183,10 @@ export class Autopilot {
     const byShot: Record<string, string[]> = {};
     for (const f of fixes) (byShot[f.target ?? '*'] ??= []).push(f.instruction.slice(0, 500));
     for (const k of Object.keys(byShot)) byShot[k] = byShot[k]!.slice(0, 8);
+    // A story's render again waits its turn like its first (§6.7): the judgement is left as it is, and acted on at the
+    // look after the other story's render.
+    const episodeId = project.kind === 'EPISODE_STORY' ? project.episodeId : null;
+    if (episodeId && (await this.renderingStory(episodeId, project.id))) return this.holdRender(ctx);
     const estimate = await animation.estimate(project.id, approved.id, approved.version);
     if (estimate.blocked) {
       await this.escalated(ctx, 'ANIMATION', j.id, 'render-blocked', `Judge sent ${artifact.label} back, but a new render cannot start: ${estimate.blocked}`);
@@ -1191,9 +1201,21 @@ export class Autopilot {
       if (err instanceof BudgetRefused) return false;
       throw err;
     }
-    await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
-    await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
-    return false;
+    const again = async (): Promise<false> => {
+      await animation.render(project.id, { storyboardId: approved.id, version: approved.version, confirm: true, maxCostUsd }, AUTOPILOT_ACTOR, { fixes: byShot });
+      await this.record(ctx, 'SENT_BACK', 'ANIMATION', j.id, `Judge sent ${artifact.label} back (${used + 1} of ${SEND_BACK_LIMITS.ANIMATION}) and the autopilot rendered it again with the fixes: ${short(fixes.map((f) => f.instruction).join(' · ') || j.summary, 600)}`, { fixes: fixes.length });
+      return false;
+    };
+    if (!episodeId) return again();
+    // The episode's render turn (startRender): looked at again and requested under one lock.
+    return db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`episode-render:${episodeId}`}, 0))`;
+        if (await this.renderingStory(episodeId, project.id)) return this.holdRender(ctx);
+        return again();
+      },
+      { maxWait: 20_000, timeout: 60_000 },
+    );
   }
 
   /** VOICE_REVIEW: every current take that passes voice QA approved as the Judge (false: nothing to approve, it was escalated). */

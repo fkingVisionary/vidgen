@@ -598,6 +598,47 @@ describe("a story's render: one at a time in its episode, and a story segment at
     expect((await actions(waiting)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
   });
 
+  it("a render the Judge sends back waits its turn too: it is judged once, and rendered again only when no other story of its episode renders", async () => {
+    const requested: { projectId: string; fixes: unknown }[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 1 }),
+      render: async (projectId: string, _input: unknown, _actor: string, extra?: { fixes?: unknown }) => {
+        requested.push({ projectId, fixes: extra?.fixes ?? null });
+        const p = await project(projectId);
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: p.phaseSeq } });
+      },
+    } as unknown as AppContainer['animation'];
+    const s = start({}, { animation });
+    const ep = await episode({ episodeStatus: 'PRODUCING' });
+    const [one, two] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
+    await storyboarded(one, { rendered: true });
+    await storyboarded(two);
+    const rendering = await db.job.create({ data: { projectId: two.projectId, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 9 } });
+    s.ai.judgements.ANIMATION = [{ verdict: 'SEND_BACK', score: 6, summary: 'The last shot cuts away too soon (test).', fixes: [{ instruction: 'Hold the last shot a second longer (test).', target: 'SH003' }] }];
+
+    // Judged, and nothing done with the judgement while the other story renders: no second render beside it, no
+    // action, no escalation, and no second call to the Judge however often it is looked at.
+    await s.autopilot.advance(one.projectId, 'ANIMATION_RENDER succeeded');
+    await s.autopilot.advance(one.projectId, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    expect(await db.judgement.findMany({ where: { projectId: one.projectId, gate: 'ANIMATION' }, select: { verdict: true } })).toEqual([{ verdict: 'SEND_BACK' }]);
+    expect(requested).toEqual([]);
+    expect(await actions(one.projectId)).toEqual([]);
+
+    // The other story's render is done: the same judgement is acted on, with its fixes.
+    await db.job.update({ where: { id: rendering.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await s.autopilot.advance(one.projectId, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    expect(requested).toEqual([{ projectId: one.projectId, fixes: { SH003: ['Hold the last shot a second longer (test).'] } }]);
+    const acted = await actions(one.projectId);
+    expect(acted.map((a) => [a.action, a.gate])).toEqual([['SENT_BACK', 'ANIMATION']]);
+    expect(acted[0]!.message).toMatch(/^Judge sent the animated render of storyboard v1 \(render 1\) back \(1 of \d\) and the autopilot rendered it again with the fixes: /);
+    // …and while it renders again, the other story's first render waits in turn.
+    await s.autopilot.advance(two.projectId, 'nudge');
+    expect(requested).toHaveLength(1);
+    expect(await actions(two.projectId)).toEqual([]);
+  });
+
   it('a render the Judge passes is the story segment: approved for its episode, never packaged, no Gate 2, the Director told', async () => {
     const s = start();
     const ep = await episode({ episodeStatus: 'PRODUCING' });
