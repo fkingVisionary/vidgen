@@ -187,7 +187,7 @@ export async function lastJobSpendUsd(db: Db, projectId: string, type: JobType):
 }
 
 /**
- * A research run's estimate before it is measured live (KI-98): no clean run has been measured, so this is the
+ * A research run's estimate before it is measured live (KI-102): no clean run has been measured, so this is the
  * conservative constant, the design's ceiling for one story's research (§4.2: about $3.10 a run, held to $4.50).
  */
 export const RESEARCH_ESTIMATE_USD = STEP_ESTIMATES_USD.RESEARCH;

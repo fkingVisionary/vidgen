@@ -85,7 +85,7 @@ The exceptions:
 - **#8:** research is still not a budget-checked step (KI-61).
   - A3 made RESEARCH a budget-checked `PaidStep` with an estimate
     (`researchEstimateUsd`) for A6's COMMISSION send-back; nothing calls it
-    yet, and the estimate is unmeasured (KI-98).
+    yet, and the estimate is unmeasured (KI-102).
 
 Done beyond the plan:
 - KI-01 and KI-02: fact issues are carried across versions, and an

@@ -119,7 +119,7 @@ within the approved budget (PRODUCTION_READINESS).
     image generation from the pilot budget).
 - Built on its branch, not merged: A3, the commissioning core (the
   COMMISSION gate decided by code from the Judge's scores and rights screen;
-  research a budget-checked step with an unmeasured estimate, KI-98).
+  research a budget-checked step with an unmeasured estimate, KI-102).
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
   short flat line, and the mouth talks with restraint, following the
   narration's timings when it has them.
