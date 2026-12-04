@@ -2958,7 +2958,9 @@ Strasbourg 1518, on `look-bench-say-what`, from `sayWhatGuide()`).
   left, an unpriced one never, and a call's recorded cost counts instead of
   its estimate when it is higher. The look judge's estimate
   (`lookBenchJudgeEstimate`) is held back from the start, so the anchors
-  and the cast never spend it and a run that fits its cap is always judged;
+  and the cast never spend it and a run that fits its cap can be judged (a
+  judge batch is refused, never overspent, when an earlier call was
+  recorded above its estimate);
   a cap that cannot cover it at all is refused before anything is done,
   with the least cap that can (`LookBenchCapError`; 400 `CAP_TOO_LOW` from
   the route, 409 `JUDGE_UNPRICED` when the judge has no price). What the

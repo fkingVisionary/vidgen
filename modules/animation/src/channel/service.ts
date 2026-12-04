@@ -215,15 +215,12 @@ export async function addGuideRule(db: Db, channelRef: string, input: AddGuideRu
 }
 
 /**
- * Sets the channel's style anchors (Revision 2): approved reference images
- * (image media assets of this channel's library) every cast generation
- * passes along and the vision checks compare against. A new guide version;
- * an anchor omitted is kept, null clears it.
- */
-/**
  * Replaces a channel's guide content with `content` (a new version), keeping
  * the style anchors it has: a bench channel following the guide it was made
- * from when that guide changes.
+ * from when that guide changes. For bench channels only: it replaces the
+ * whole guide (rules, profile, script style) and does not check that the
+ * image model has a price, as setChannelProfile does. It is not exported
+ * from the package, and nothing else may call it.
  */
 export async function setGuideContent(db: Db, channelRef: string, content: ChannelStyleGuideContent, actor: string, note: string): Promise<EffectiveGuide> {
   const v = ChannelStyleGuideContent.parse(content);
@@ -232,6 +229,12 @@ export async function setGuideContent(db: Db, channelRef: string, content: Chann
   return inTx(db, (tx) => nextVersion(tx, channel.id, (current) => ({ content: ChannelStyleGuideContent.parse({ ...v, visualStyle: { ...v.visualStyle, anchors: current.visualStyle.anchors } }), note }), actor));
 }
 
+/**
+ * Sets the channel's style anchors (Revision 2): approved reference images
+ * (image media assets of this channel's library) every cast generation
+ * passes along and the vision checks compare against. A new guide version;
+ * an anchor omitted is kept, null clears it.
+ */
 export async function setStyleAnchors(db: Db, channelRef: string, input: SetStyleAnchorsInput, actor: string): Promise<EffectiveGuide> {
   const v = SetStyleAnchorsInput.parse(input);
   const channel = await findChannel(db, channelRef);

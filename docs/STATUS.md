@@ -125,6 +125,14 @@ within the approved budget (PRODUCTION_READINESS).
   - B4's follow-ups: a presenter's line may open on a common noun ("Greed
     won."); an unchecked frame is reported under its own check and is
     fact-checked again, never rewritten.
+  - The look bench: a way to test a channel's look live on the production
+    server, on its own paused bench channel, inside a hard cost cap (the
+    owner approved a few dollars of image generation from the pilot
+    budget). Every paid call goes through one cap; the judge's estimate is
+    held back from the start; a run has a time limit, a cancel route, and
+    refuses to start while a production render runs. The first Say What?
+    run is started by hand with a $3 cap; a clean run is expected to cost
+    about $0.80.
 - Under way (2026-12-04, 08:40 UTC):
   - A4b: the guard's second hardening round (SW-018: an owner's strike is
     the owner's to lift; only a new, dated source lifts a rejection) and
@@ -141,11 +149,6 @@ within the approved budget (PRODUCTION_READINESS).
   - B6 (episode packaging and publishing: titles, thumbnails with the
     vector mascot, the "pays off" check, the schedule, the streamed upload
     behind Gate 2): built, in independent review.
-  - A look bench in production, to test the Say What? illustrated look
-    live within a hard cost cap (approved by the owner: a few dollars of
-    image generation from the pilot budget). It has been built and
-    reviewed, and is in its fix round. The review found one waste: a full
-    cast redraw while an anchor candidate kept failing.
 - "History & Economics" was Say What?'s placeholder name (SW-015). Its
   channel is paused at L0 on production and will be folded into Say What?.
   Its five pitched ideas become pilot story candidates.

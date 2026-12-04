@@ -483,6 +483,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
           notes.push(`${ids}: not judged (${err.message})`);
         }
       }
+      // A stop that landed in the last batch is a stop, not a finished run.
+      signal?.throwIfAborted();
     });
   }
   timings.total = Date.now() - started;

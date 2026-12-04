@@ -238,6 +238,24 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(images.painted.length * price).toBeLessThanOrEqual(cap);
   });
 
+  it("a stop that lands in the look judge's last batch is a stop: the run rejects, and is not recorded as finished", { timeout: 300_000 }, async () => {
+    const stop = new AbortController();
+    /** Stops the run during the second (the last) look-judge call, and fails it as the AI provider does on an abort. */
+    class StoppedInTheLastBatch extends ScriptedVision {
+      judgeCalls = 0;
+      override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+        if (req.task === 'animation.look-judge' && ++this.judgeCalls === 2) {
+          stop.abort(new Error('cancelled by the owner (test)'));
+          throw new ProviderError('fake-vision', `${req.task}: aborted`, false);
+        }
+        return super.generateObject(req);
+      }
+    }
+    const ai = new StoppedInTheLastBatch();
+    await expect(bench({ ...createProviders(ALL_MOCK), ai }, { runId: 'stopped-in-the-last-batch', signal: stop.signal })).rejects.toThrow('cancelled by the owner (test)');
+    expect(ai.judgeCalls).toBe(2);
+  });
+
   it('refuses up front a cap that cannot cover the look judge: the least cap in the message, nothing done', async () => {
     const ai = new ScriptedVision(1e-6, 5e-6);
     const images = new RecordedImages(0.001);
