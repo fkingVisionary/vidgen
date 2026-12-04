@@ -79,6 +79,37 @@ export {
   type AutopilotDeps,
   type ScriptRevisionPath,
 } from './autopilot.ts';
+// The Autopilot's episode rules (docs/design/ANTHOLOGY_EPISODES.md §6.4, §6.6; work package A6).
+export { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, ESCALATION_CODES, belowFloor, gateOf, grantedUsd, memberCapUsd, memberHold, runtimeFloorSec, type EscalationCode, type MemberState } from './autopilot.ts';
+export {
+  EPISODE_PRONUNCIATIONS_NEEDED,
+  EpisodePronunciationsNeededData,
+  PRONUNCIATION_BATCH,
+  PRONUNCIATION_CONFIDENCE,
+  PRONUNCIATION_ESTIMATE_USD,
+  PRONUNCIATION_PASS_EVENT,
+  PRONUNCIATION_PROMPT_VERSION,
+  PRONUNCIATION_RETRY_MS,
+  PRONUNCIATION_TASK,
+  PRONUNCIATION_TRIES,
+  PendingPronunciation,
+  PronunciationOutput,
+  PronunciationPass,
+  PronunciationPassData,
+  decidePronunciations,
+  pendingPronunciations,
+  pronunciationCardKey,
+  pronunciationCardMessage,
+  pronunciationPrompt,
+  pronunciationSystemPrompt,
+  recordPronunciationCard,
+  resolvePronunciations,
+  type PronunciationDecision,
+  type PronunciationDeps,
+  type PronunciationPassOptions,
+  type PronunciationPassResult,
+  type PronunciationTerm,
+} from './pronunciation.ts';
 export { loadJudgePanel, toActionView, toJudgementView } from './views.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
