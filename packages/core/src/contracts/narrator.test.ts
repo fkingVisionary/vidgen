@@ -1,4 +1,4 @@
-// narrator.ts first: it and render-spec.ts read each other's values lazily, so either loads first (render-spec.test.ts loads the other way round).
+// narrator.ts first: it loads on its own (it imports render-parts.ts, never render-spec.ts).
 import {
   NARRATOR_AWAY_REASONS,
   NARRATOR_LAYOUT,

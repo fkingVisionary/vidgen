@@ -15,6 +15,8 @@ import {
   RenderStylePack,
   stageIssues,
 } from './render-spec.ts';
+import * as parts from './render-parts.ts';
+import * as renderSpec from './render-spec.ts';
 
 type SceneInput = Record<string, unknown>;
 
@@ -383,6 +385,15 @@ describe('mouth levels', () => {
     expect([...decodeMouthLevels('AAECAw==')]).toEqual([0, 1, 2, 3]);
     expect(MOUTH_LEVEL).toEqual({ closed: 0, half: 1, open: 2, rest: 3 });
     expect(() => decodeMouthLevels('AAE')).toThrow(/base64/);
+  });
+});
+
+describe('render-parts.ts', () => {
+  it('is re-exported whole from render-spec.ts (Ms aside), the same bindings, so every import of them reads as before', () => {
+    const moved = Object.keys(parts).filter((k) => k !== 'Ms');
+    expect(moved.length).toBeGreaterThan(10);
+    for (const k of moved) expect((renderSpec as Record<string, unknown>)[k], k).toBe((parts as Record<string, unknown>)[k]);
+    expect(renderSpec).not.toHaveProperty('Ms');
   });
 });
 

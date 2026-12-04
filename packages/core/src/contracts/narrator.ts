@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, type PresenterExpression, type PresenterPose, type StageIssue } from './render-spec.ts';
+import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, type PresenterExpression, type PresenterPose, type StageIssue } from './render-parts.ts';
 
 /**
  * The narrator on screen (SW-024): in a story render the channel's presenter
@@ -19,10 +19,8 @@ import { decodeMouthLevels, MOUTH_LEVEL, PresenterBeat, PresenterMascotFiles, ty
  * time away) are the channel profile's (ChannelNarrator), never constants.
  * No UI or video library: core stays browser-safe and free of the renderer.
  *
- * Load order: render-spec.ts imports RenderNarrator, and RenderNarrator
- * builds on render-spec.ts's presenter schemas. Each file reads the other's
- * values only lazily (z.lazy, refinements, function bodies), so either may
- * be loaded first.
+ * It imports only render-parts.ts (the presenter's parts, which render-spec.ts
+ * builds on too), never render-spec.ts: render-spec.ts imports this file.
  */
 
 // ── Limits and rules ─────────────────────────────────────────────────────────
@@ -178,13 +176,13 @@ const NarratorMouthLevels = z
 
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
-  files: z.lazy(() => PresenterMascotFiles),
+  files: PresenterMascotFiles,
   /** The figure's height, a fraction of the frame's height (the profile's narrator.height). */
   height: z.number().min(NARRATOR_LIMITS.height.min).max(NARRATOR_LIMITS.height.max),
   /** In time order, none overlapping; none: he never shows (every scene asked for the whole frame). */
   windows: z.array(RenderNarratorWindow).max(NARRATOR_LIMITS.maxWindows),
   /** Face and pose beats from the video's start (fromMs on its timeline; the first holds from frame 0), in time order. Beats while he is away are not seen. */
-  track: z.array(z.lazy(() => PresenterBeat)).min(1).max(NARRATOR_LIMITS.maxBeats),
+  track: z.array(PresenterBeat).min(1).max(NARRATOR_LIMITS.maxBeats),
   /** The mouth over the whole video, from the story's narration (frames while he is away are simply not drawn). */
   mouth: z.object({ levels: NarratorMouthLevels }),
 });
