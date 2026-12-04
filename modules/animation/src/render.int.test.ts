@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
-import { ALL_MOCK, createProviders, encodeWav, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, createProviders, encodeWav, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -44,6 +44,7 @@ class FakeRenderAI extends FakeStoryboardAI {
   choreographies: string[] = [];
   animationCalls: Record<string, number> = {};
   lookCalls = 0;
+  rejectQuay = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -61,7 +62,11 @@ class FakeRenderAI extends FakeStoryboardAI {
         notes: [],
       });
     }
-    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: [] });
+    // Every picture passes, but (when told to) the quay: the QA sees people in it, every time.
+    if (req.task === 'animation.cast-qa') {
+      const reject = this.rejectQuay && user.includes('canal quay');
+      return answer({ singleFigure: !reject, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, issues: reject ? ['two porters stand on the quay'] : [] });
+    }
     if (req.task === 'animation.cast-review') {
       const bulb = Number(/^(\d+)\. prop tulip-bulb$/m.exec(user)?.[1] ?? 0);
       return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: bulb ? [{ item: bulb, issue: 'make the bulb rounder and browner' }] : [], notes: [] });
@@ -127,10 +132,28 @@ function wav(seconds: number): Uint8Array {
   return encodeWav(s, rate);
 }
 
-function setup() {
+/** The MOCK image provider with a price: as far as a render can tell, a real provider (its pictures are not MOCK placeholders). */
+function pricedImages(usd: number): { image: ImageProvider; prompts: string[] } {
+  const inner = createProviders(ALL_MOCK).image;
+  const prompts: string[] = [];
+  const image: ImageProvider = {
+    info: { kind: 'IMAGE', name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES', usdPerUnit: usd }] },
+    defaults: { model: 'fake' },
+    estimateCostUsd: () => ({ usd, source: 'the test price' }),
+    check: () => inner.check(),
+    generate: async (req) => {
+      prompts.push(req.prompt);
+      const r = await inner.generate(req);
+      return { ...r, costUsd: usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: usd } };
+    },
+  };
+  return { image, prompts };
+}
+
+function setup(image?: ImageProvider) {
   const ai = new FakeRenderAI();
   ai.beats = twoBeats;
-  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai };
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai, ...(image ? { image } : {}) };
   const catalog = acmeCatalog();
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
@@ -282,5 +305,28 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect((await jobOf(projectId, 'ANIMATION_RENDER')).id).toBe(job.id);
     const summary = await db.projectEvent.findFirst({ where: { jobId: job.id, message: { startsWith: 'animation render summary' } } });
     expect(summary).not.toBeNull();
+  });
+  it('never blank: a render that paints for real fails before anything is rendered when a set fails its QA after its repaints, naming the shot and the reasons', { timeout: 300_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.rejectQuay = true;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.status).toBe('FAILED');
+    // One attempt: the failure is not retried (the same pictures would fail the same way).
+    expect(done.attempts).toBe(1);
+    expect(JSON.stringify(done.error)).toMatch(/1 shot\(s\) cannot be shown, so nothing was rendered \(a blank card, a placeholder or another shot's place never reaches a video\): SH\d+: its set quay-at-dusk failed the asset QA after 3 attempt\(s\), each told what the one before was rejected for \(has people in it; two porters stand on the quay\)/);
+    // Bounded: three pictures of the quay, the second and third told why the one before failed.
+    const quay = priced.prompts.filter((p) => p.includes('canal quay'));
+    expect(quay).toHaveLength(3);
+    for (const p of quay.slice(1)) expect(p).toContain('The previous attempt was rejected because: has people in it; two porters stand on the quay. Avoid that this time');
+    // Nothing was rendered or stored as the video.
+    expect((await s.animation.get(render.id)).status).toBe('FAILED');
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(0);
+    expect(s.ai.animationCalls['animation.look-judge'] ?? 0).toBe(0);
+    expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
   });
 });
