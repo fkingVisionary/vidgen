@@ -7,7 +7,7 @@ import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers'
 import { createScriptStage, loadFrameVersion } from '@docengine/script';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
-import { FRAME_TASKS, frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
+import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, storyBlock, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, type AppContainer } from './container.ts';
@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 /** The studio with its own Autopilot (the container's, pronunciation pass wired) and one that records its nudges to the Director. */
-function start(extra: Record<string, string> = {}) {
+function start(extra: Record<string, string> = {}, over: { animation?: AppContainer['animation'] } = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true', ...extra });
   const ai = new FakeStudioAI();
   const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai } });
@@ -44,10 +44,11 @@ function start(extra: Record<string, string> = {}) {
     judge: c.judge,
     voice: c.voice,
     storyboards: c.storyboards,
-    animation: c.animation,
+    animation: over.animation ?? c.animation,
     packager: c.packager,
     pronunciations: new PronunciationPass({ db, providers: c.providers, voice: c.voice }),
     nudgeEpisode: (episodeId) => void nudges.push(episodeId),
+    ...(process.env.DEBUG_AP ? { logger: pino({ level: 'debug' }) as never } : {}),
     config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
   });
   return { c, ai, autopilot, nudges };
@@ -535,5 +536,182 @@ describe('a member of an episode waits where its episode is not ready for it (pl
     await s.autopilot.advance(ep.stories[0]!.projectId, 'nudge');
     expect(await actions(ep.stories[0]!.projectId)).toEqual([]);
     expect(await s.autopilot.state(ep.stories[0]!.projectId)).toMatchObject({ state: 'WORKING', reason: 'Its episode is cancelled, so nothing starts on it yet.' });
+  });
+});
+
+const REPORT = { durationMs: 4000, checks: [{ name: 'probe', ok: true, detail: '320×180, 4.00 s' }], costs: { spentUsd: 0.03, ceilingUsd: 3 } };
+/** The story at STORYBOARD_APPROVED with an approved storyboard of its whole script (and, with `rendered`, one finished render of it). */
+async function storyboarded(story: EpisodeFrameFixture['stories'][number], o: { rendered?: boolean } = {}) {
+  await setStatus(story.projectId, 'STORYBOARD_APPROVED', { phaseSeq: 9 });
+  const board = await db.storyboard.create({ data: { projectId: story.projectId, scriptId: story.scriptId, version: 1, status: 'APPROVED', scope: 'FULL' } });
+  if (o.rendered) await db.animationRender.create({ data: { projectId: story.projectId, storyboardId: board.id, storyboardVersion: 1, status: 'SUCCEEDED', report: REPORT, maxCostUsd: 3, costUsd: 0.03, checksPassed: true, createdBy: 'autopilot', createdAt: new Date(Date.now() - 60_000), finishedAt: new Date() } });
+  return board;
+}
+
+describe("a story's render: one at a time in its episode, and a story segment at the end", () => {
+  it('waits while another story of its episode renders (no action, no escalation); of the stories that are ready at once, one takes the turn', async () => {
+    // The render's estimate and request, as the animation service answers once a storyboard can be rendered ($1, its job queued).
+    const requested: string[] = [];
+    const animation = {
+      estimate: async () => {
+        await new Promise((r) => setTimeout(r, 40));
+        return { blocked: null, totalUsd: 1 };
+      },
+      render: async (projectId: string, input: { maxCostUsd: number }) => {
+        requested.push(projectId);
+        expect(input.maxCostUsd).toBeGreaterThanOrEqual(1);
+        const p = await project(projectId);
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: p.phaseSeq } });
+      },
+    } as unknown as AppContainer['animation'];
+    const s = start({}, { animation });
+    const ep = await episode({ episodeStatus: 'PRODUCING', stories: 3 });
+    const [one, two, three] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number], (typeof ep.stories)[number]];
+    for (const story of [one, two, three]) await storyboarded(story);
+    const others = [one.projectId, three.projectId];
+
+    // Story two is rendering: the others wait, however often they are looked at.
+    const rendering = await db.job.create({ data: { projectId: two.projectId, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 9 } });
+    for (let i = 0; i < 2; i++) await Promise.all(others.map((id) => s.autopilot.advance(id, 'nudge')));
+    expect(requested).toEqual([]);
+    for (const id of others) expect(await actions(id)).toEqual([]);
+
+    // Its render is done. The frame's render (or a film's) is not a story of this episode rendering: both waiting
+    // stories are looked at in the same moment, and exactly one takes the turn.
+    await db.job.update({ where: { id: rendering.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.job.create({ data: { projectId: ep.frameProjectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 1 } });
+    await Promise.all(others.map((id) => s.autopilot.advance(id, 'ANIMATION_RENDER succeeded')));
+    expect(requested).toHaveLength(1);
+    const [first] = requested as [string];
+    const waiting = others.find((id) => id !== first)!;
+    const acted = await actions(first);
+    expect(acted.map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
+    expect(acted[0]!.message).toMatch(/^Autopilot requested the animated render of storyboard v1 \(ceiling \$\d+\.\d\d/);
+    expect(await actions(waiting)).toEqual([]);
+    for (let i = 0; i < 2; i++) await s.autopilot.advance(waiting, 'nudge');
+    expect(requested).toHaveLength(1);
+
+    // …and the other takes the next.
+    await db.job.updateMany({ where: { projectId: first, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await s.autopilot.advance(waiting, 'ANIMATION_RENDER succeeded');
+    expect(requested).toEqual([first, waiting]);
+    expect((await actions(waiting)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);
+  });
+
+  it('a render the Judge passes is the story segment: approved for its episode, never packaged, no Gate 2, the Director told', async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'PRODUCING' });
+    const story = ep.stories[0]!;
+    await storyboarded(story, { rendered: true });
+    await s.autopilot.advance(story.projectId, 'ANIMATION_RENDER succeeded');
+    const acted = await actions(story.projectId);
+    expect(acted.map((a) => [a.action, a.gate, a.segment])).toEqual([['APPROVED', 'ANIMATION', true]]);
+    expect(acted[0]!.message).toMatch(/^Judge passed the animated render of storyboard v1 \(render 1\) \(8\.0\/10\): the story segment is ready for its episode — /);
+    // No titles, description or thumbnail for a story: the episode is packaged, once, by its Director.
+    expect(s.ai.packagePrompts).toEqual([]);
+    expect(await db.videoPackage.count({ where: { projectId: story.projectId } })).toBe(0);
+    expect(s.nudges).toEqual([ep.episodeId]);
+    // Nobody's Gate 2: the story's page never asks a person to approve the video.
+    const state = await s.autopilot.state(story.projectId);
+    expect(state.state).toBe('WORKING');
+    expect(state.stage ?? '').not.toMatch(/Gate 2/);
+    // Looked at again: nothing more.
+    await s.autopilot.advance(story.projectId, 'nudge');
+    expect(await actions(story.projectId)).toHaveLength(1);
+    expect(await db.judgement.count({ where: { projectId: story.projectId, gate: 'ANIMATION' } })).toBe(1);
+  });
+});
+
+/** Write the frame's first version with a scripted episode writer (its answers by task), as the SCRIPT stage does: the frame is then under review. */
+async function writeFrame(frame: EpisodeFrameFixture, fixtures: Record<string, unknown>) {
+  const providers = { ...createProviders(ALL_MOCK), ai: new MockAIProvider(fixtures) };
+  const runner = new JobRunner({ db, queue: new PostgresJobQueue(db), projects: new ProjectService({ db }), providers, handlers: { ...createMockStageHandlers(), SCRIPT: createScriptStage() }, retryBaseDelayMs: 0 });
+  const queued = await queueFrameScriptJob(db, frame);
+  await runner.drain();
+  const job = await db.job.findUniqueOrThrow({ where: { id: queued.id } });
+  expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+  expect((await project(frame.frameProjectId)).status).toBe('SCRIPT_REVIEW');
+  return (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+}
+const scriptJobs = async (projectId: string) => (await db.job.findMany({ where: { projectId, type: 'SCRIPT' }, orderBy: { createdAt: 'asc' } })).map((j) => ({ status: j.status, input: j.input as { episodeFrame?: unknown; revise?: { baseVersion: number; sections: number[]; factCheck?: boolean }; notes?: string } }));
+
+describe("the frame's SCRIPT gate: the Autopilot takes the revision path the Judge's own checks name", () => {
+  it('sends a frame no fact check has covered to a fact check alone: its words are kept, and no rewrite is paid for', async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'PRODUCING', stories: 3 });
+    const fixtures = frameMockFixtures(ep.stories);
+    delete fixtures[FRAME_TASKS.factCheck];
+    const v1 = await writeFrame(ep, fixtures);
+    expect(v1.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
+
+    await s.autopilot.advance(ep.frameProjectId, 'SCRIPT succeeded');
+    // The Judge's own checks decided (no model call), and the Autopilot asked for the fact check of v1 as it stands.
+    expect(s.ai.judgePrompts.SCRIPT).toBeUndefined();
+    const acted = await actions(ep.frameProjectId);
+    expect(acted.map((a) => [a.action, a.gate, a.revision])).toEqual([['SENT_BACK', 'SCRIPT', 'FACT_CHECK']]);
+    expect(acted[0]!.message).toMatch(/^Judge sent the frame script v1 back \(1 of \d\) for a fact check of v1 as it stands: /);
+    const queued = await scriptJobs(ep.frameProjectId);
+    expect(queued).toHaveLength(2);
+    expect(queued[1]).toEqual({ status: 'QUEUED', input: expect.objectContaining({ episodeFrame: { episodeId: ep.episodeId, orderVersion: ep.orderVersion }, revise: { baseVersion: 1, sections: [], factCheck: true } }) });
+    expect((await project(ep.frameProjectId)).status).toBe('SCRIPT_DRAFT');
+    // The frame is not a story: no hold, no floor, no nudge at its script gate.
+    expect(s.nudges).toEqual([]);
+  });
+
+  it("sends a frame with an open critical issue, or a problem in one of its parts, to a revision of the sections the fixes name, held to the frame's reserve", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'PRODUCING', stories: 2 });
+    // The draft gives away S1's payoff in the cold open (its repair is worse, so the draft is kept): the frame's own
+    // checks name the part, and the Judge's fix names its section.
+    const spoiled = frameWriterOutput(ep.stories);
+    spoiled.parts[0]!.blocks.splice(2, 0, storyBlock('S1', ep.stories[0]!.story.frame.landing));
+    const worse = structuredClone(spoiled);
+    worse.parts[1]!.blocks.push(framingBlock('It all began in 1892, and I counted 41 days.'));
+    worse.parts[2]!.blocks[1]!.claimKeys = ['S2:C099'];
+    const v1 = await writeFrame(ep, { [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: worse, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+    expect(v1.row.qualityPassed).toBe(false);
+    expect(v1.meta.unchecked).toEqual([]);
+
+    await s.autopilot.advance(ep.frameProjectId, 'SCRIPT succeeded');
+    expect(s.ai.judgePrompts.SCRIPT).toBeUndefined();
+    const acted = await actions(ep.frameProjectId);
+    expect(acted.map((a) => [a.action, a.gate, a.revision])).toEqual([['SENT_BACK', 'SCRIPT', 'REVISION']]);
+    expect(acted[0]!.message).toMatch(/^Judge sent the frame script v1 back \(1 of \d\) for a rewrite of section 1: Section 1 \(COLD_OPEN\): /);
+    const queued = await scriptJobs(ep.frameProjectId);
+    expect(queued).toHaveLength(2);
+    expect(queued[1]!.status).toBe('QUEUED');
+    // That part alone is rewritten: the others are copied.
+    expect(queued[1]!.input.revise).toEqual({ baseVersion: 1, sections: [1] });
+    expect(queued[1]!.input.notes).toMatch(/Section 1 \(COLD_OPEN\)/);
+    expect((await s.autopilot.state(ep.frameProjectId)).budget).toMatchObject({ capUsd: 6, capSource: 'episode' });
+
+    // A critical issue the fact checker left open (its own correction would spoil a payoff, so it was rejected): the
+    // words are still spoken, so a fact check alone settles nothing. A revision; the fix names no section, so it is of the whole frame.
+    const open = await episode({ episodeStatus: 'PRODUCING', stories: 2 });
+    const fixtures = frameMockFixtures(open.stories);
+    fixtures[FRAME_TASKS.factCheck] = {
+      verdict: 'One critical issue (test).',
+      issues: [{ ref: '1.3', severity: 'CRITICAL', kind: 'UNSUPPORTED_STATEMENT', note: 'Who kept the lamp is the story (test).' }],
+      edits: [{ ref: '1.3', reason: 'test', text: 'In the winter of 1911, the Saltrock lighthouse kept shining because Maren Holt had stayed behind.', infoClass: null, claimKeys: ['S2:C001', 'S2:C005'], beatIds: null }],
+      removals: [],
+      insertions: [],
+    };
+    await writeFrame(open, fixtures);
+    await s.autopilot.advance(open.frameProjectId, 'SCRIPT succeeded');
+    const second = await actions(open.frameProjectId);
+    expect(second.map((a) => [a.action, a.gate, a.revision])).toEqual([['SENT_BACK', 'SCRIPT', 'REVISION']]);
+    expect(second[0]!.message).toMatch(/^Judge sent the frame script v1 back \(1 of \d\) for a revision of the whole script: Fact check: 1\.3: Who kept the lamp is the story/);
+    const revised = await scriptJobs(open.frameProjectId);
+    expect(revised[1]!.input.revise).toEqual({ baseVersion: 1, sections: [] });
+
+    // Over the frame's reserve of $6 the revision is refused, and the refusal names the reserve.
+    const other = await episode({ episodeStatus: 'PRODUCING', stories: 2 });
+    await writeFrame(other, fixtures);
+    await db.providerCall.create({ data: { projectId: other.frameProjectId, kind: 'AI', provider: 'test', operation: 'generateObject', status: 'SUCCEEDED', actualCostUsd: 5 } });
+    await s.autopilot.advance(other.frameProjectId, 'SCRIPT succeeded');
+    const refused = await actions(other.frameProjectId);
+    expect(refused.map((a) => [a.action, a.code])).toEqual([['ESCALATED', 'budget'], ['ESCALATED', 'budget']]);
+    expect(refused[0]!.message).toMatch(/over its budget of \$6\.00 \(the episode's reserve for its frame; \$5\.\d\d spent so far\)/);
+    expect((await scriptJobs(other.frameProjectId)).map((j) => j.status)).toEqual(['SUCCEEDED']);
   });
 });
