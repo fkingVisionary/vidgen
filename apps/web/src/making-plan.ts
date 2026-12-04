@@ -390,14 +390,17 @@ export function cardAction(p: Pick<ProductionProgress, 'waitingOn' | 'href'>): {
  * One truth on the project page: the strip's answer leads. The older next-step card (next-step.ts) is shown under it
  * only when it is about the same step the strip is waiting on the owner for, on that step's own page, and its button
  * goes somewhere the strip's does not (the narration's takes, the storyboard's plan, the render form with its price).
- * Hidden while the machine has the film, when it names another step or the Judge panel, and when it would repeat the
- * strip's link or its verb (the strip's "Watch the video" on Home and the card's "Watch the animated video" on the
- * Animation page are one action). With no strip (it could not load) the card is shown as before.
+ * Hidden while the machine has the film, during a budget stop or a failure (the strip's action answers those), when it
+ * names another step or the Judge panel, and when it would repeat the strip's link or its verb (the strip's "Watch the
+ * video" on Home and the card's "Watch the animated video" on the Animation page are one action). With no strip (it
+ * could not load) the card is shown as before.
  */
 export function showNextStep(next: { action: { to: string; label?: string } } | null, p: Pick<ProductionProgress, 'href' | 'step' | 'waitingOn'> | undefined): boolean {
   if (!next) return false;
   if (!p) return true;
-  if (!needsOwner(p) || p.waitingOn.code === 'CHANNEL_PAUSED') return false;
+  // A budget stop or a failure is answered by the strip's own action (See the budget, Retry): a card proposing the
+  // step's work beside it would contradict it.
+  if (!needsOwner(p) || p.waitingOn.who !== 'OWNER') return false;
   const page = STEP_PAGE[p.step];
   if (page === null) return false;
   const target = next.action.to.split(/[?#]/)[0];

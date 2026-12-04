@@ -331,6 +331,8 @@ describe('one truth on the project page', () => {
     expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'WORKER', code: 'RUNNING' }))).toBe(false);
     expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'NARRATE', who: 'OWNER', code: 'CHANNEL_PAUSED' }))).toBe(false);
     expect(showNextStep(voice('/projects/t/voice?x'), card('t', { step: 'PUBLISH', who: 'FAILURE', code: 'UPLOAD_FAILED' }))).toBe(false);
+    // A budget stop at the narration: the strip's "See the budget" answers it, not "Narrate the script".
+    expect(showNextStep(voice('/projects/t/voice?tab=generate'), card('t', { step: 'NARRATE', who: 'BUDGET', code: 'BUDGET_STOP', action: { key: 'SEE_BUDGET', label: 'See the budget', href: '/projects/t', post: null } }))).toBe(false);
   });
   it('shows it as before when the strip could not load, and never when there is no next step', () => {
     expect(showNextStep(voice('/projects/t#judge'), undefined)).toBe(true);
