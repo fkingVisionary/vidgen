@@ -10,7 +10,8 @@ import {
   type RenderNarratorWindow,
 } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FIGURE_BOX, HALO, MASCOT_CANVAS, presenterFrame } from './mascot-rig.ts';
+import * as renderIndex from '../index.ts';
+import { FIGURE_BOX, HALO, MASCOT_CANVAS, needsHalo, presenterFrame } from './mascot-rig.ts';
 import {
   narratorBox,
   narratorOffstage,
@@ -83,6 +84,14 @@ describe('his box', () => {
     expect(f.y0 / 1080).toBeCloseTo(0.545, 9);
     expect(f.y1 / 1080).toBeCloseTo(0.965, 9);
     expect(f.y1 - f.y0).toBeCloseTo(453.6, 9);
+  });
+
+  it("is exported with the halo's threshold from the render package (the planner decides the halo with them)", () => {
+    expect(renderIndex.FIGURE_BOX).toBe(FIGURE_BOX);
+    expect(renderIndex.HALO).toBe(HALO);
+    expect(renderIndex.needsHalo).toBe(needsHalo);
+    expect(renderIndex.needsHalo(HALO.nearBlackLuma)).toBe(true);
+    expect(renderIndex.needsHalo(HALO.nearBlackLuma + 1)).toBe(false);
   });
 });
 
