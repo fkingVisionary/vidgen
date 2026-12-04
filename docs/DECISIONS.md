@@ -515,29 +515,43 @@ different styles at once).
 - Whatever makes one channel differ from another (voice, look, staging,
   writing, format, presenter, budget, cadence) is stored on the channel.
 
-## SW-020: Staging is chosen per channel; Say What? is to be painted panels
+## SW-020: (withdrawn the same day) Painted panels for Say What?
 
 Date: 2026-12-04. Decided by: the technical lead, from the first live look
-test. The owner still decides the style anchors (SW-016).
+test; **withdrawn** hours later by SW-021.
 
-- The first live look test failed the bar (STATUS; KNOWN_ISSUES KI-97 and
-  KI-103 to KI-107). The drawing style was right. The staging was not: base
-  drawings pasted over a backdrop cannot give "dramatic lighting and
-  perspective, depth and atmosphere", which is the look the owner approved
-  in the channel's guide.
-- So how a shot is staged becomes channel data with two modes: the cut-out
-  stage (today's, and the default, so the old channel is unchanged), and
-  the painted panel (one painted illustration per shot, with the cast's
-  drawings as references so people stay the same, checked by the vision QA
-  and repainted on failure).
-- Say What?'s profile is switched to painted panels only after the bench
-  has run both modes live and the panels score above the bar.
-- This changes no approved identity: the logo, the mascot, the palette, the
-  tagline, the fonts and the white-screen presenter design are untouched,
-  and the presenter is still never painted.
-- Cost: a panel is one image call and one check per shot. At the price the
-  first run paid (about $0.002 an image), a ten-minute video's panels cost
-  well under a dollar, repaints included.
+The lead read the failed look test as a staging problem and chose a
+painted-panel mode for Say What?. The owner then showed the look they
+want, and it is the cut-out cartoon. No painted-panel code was merged.
+
+## SW-021: Say What?'s look is the cut-out cartoon of the owner's reference video
+
+Date: 2026-12-04. Decided by: the owner ("the animation style we want to
+use and keep using for Say What?"; "we need to change characters, setting
+etc. per story based on when and where it was in history"; "this jovial
+cartoon styling … matches up with our mascot and narrator extremely
+well").
+
+- The reference video is this system's own render of the old channel's
+  test film: giant round heads, stick-thin limbs, dot eyes, rosy cheeks,
+  flat colours, no shading, a wobbly black outline, with its explainer
+  devices (maps with labels, thought bubbles, a balance scale, pops such as
+  "?" and "!!", a "the legend says" banner, stamped documents, the sunburst
+  card for a lone object, title cards).
+- Say What? takes that look: its visual profile, its style wording, its
+  storyboard family and its anchors. The cast and the places are drawn for
+  each story's time and place, in the same hand.
+- This replaces the "graphic novel" look Say What? was first configured
+  with (dramatic light, cel shading, realistic proportions), which was the
+  lead's reading of the brief and which failed the first live look test.
+- The approved identity does not change: the logo, the mascot, the
+  palette, the fonts, the tagline and the white-screen presenter design.
+  The presenter is still drawn only from the vector master.
+- SW-016 (the style anchors): Say What? adopts the cartoon look's approved
+  anchor drawings, which are the owner's own (SW-015). If the live bench
+  shows they pull every place towards the anchor's place, new anchors are
+  painted in the same style and shown to the owner.
+- It reaches production as a new guide version; version 1 is kept.
 
 ## Found in code, not yet written up
 

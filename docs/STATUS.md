@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04 (19:30 UTC), at HEAD `5686021` for code, after Stages 2A, 2B and 3, Stage 4's A1 to A4
+Last updated: 2026-12-04 (evening UTC), at HEAD `5686021` for code, after Stages 2A, 2B and 3, Stage 4's A1 to A4
 and B1 to B4 and the look bench were merged, the Say What? channel was seeded on Railway, and the first live look
 test was run.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
@@ -17,7 +17,7 @@ Related docs:
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-04, 19:30 UTC)
+## Where things stand (2026-12-04, evening UTC)
 
 **Health at `5686021`** (the look bench merge and its review fix). Run by hand; there is no CI and no lint.
 - `pnpm typecheck` is clean.
@@ -135,20 +135,22 @@ within the approved budget (PRODUCTION_READINESS).
     refuses to start while a production render runs. The first Say What?
     run is started by hand with a $3 cap; a clean run is expected to cost
     about $0.80.
-- **The first live look test failed the bar** (2026-12-04, run
-  `20261204T185906Z-4a758d`, $0.05 of the $3 cap; scores 4, 2, 2, 1 and 6
-  against a pass mark of 6). The drawing style is right (bold outlines, cel
-  shading, one language across people, places and objects). The staging is
-  not (KNOWN_ISSUES KI-103 to KI-107): people are base drawings standing in
-  a row over a backdrop; every place copies the anchor street; a set the
-  cast QA rejected left one shot as a blank card; hero props float, larger
-  than life; faces pick up red blotches. The bench uses the real planner
-  and cast library, so a real video would look the same. Package LOOK2 is
-  fixing the causes (a painted-panel staging mode chosen per channel, the
-  anchor as style only, never a blank frame), and the bench is then run
-  again in both modes. The anchors are not approved (SW-016 is the
-  owner's, after that run).
-- Under way (2026-12-04, 19:30 UTC). A usage limit stopped every builder
+- **The first live look test failed the bar, and the owner then chose the
+  look** (2026-12-04; run `20261204T185906Z-4a758d`, $0.05 of the $3 cap;
+  scores 4, 2, 2, 1 and 6 against a pass mark of 6). Say What? had been
+  configured for a realistic "graphic novel" look. On that look, people
+  were base drawings standing in a row over a backdrop, every place copied
+  the anchor street, a set the cast QA rejected left one shot as a blank
+  card, and lone objects floated, larger than life (KNOWN_ISSUES KI-97 and
+  KI-103 to KI-107). The owner then sent a reference video and decided
+  the look (SW-021): the jovial cut-out cartoon of the old channel's test
+  render, with the cast and places drawn for each story's time and place.
+  Package LOOK2 switches Say What? to it (a new guide version, the cartoon
+  anchors), gives it the reference's liveliness (poses, expressions,
+  explainer devices), and fixes the faults that are not about the look
+  (never a blank frame, the anchor as style only, no floating objects).
+  The bench is then run again live.
+- Under way (2026-12-04, evening UTC). A usage limit stopped every builder
   overnight; each was resumed from its commits:
   - A4b: the guard's second hardening round (SW-018: an owner's strike is
     the owner's to lift; only a new, dated source lifts a rejection) and
