@@ -586,7 +586,11 @@ export interface ScriptEditorialActions {
   refine: { allowed: boolean; reason: string | null };
   /** The Human Narration Pass on the shown version (Writing Engine 2: targeted edits, evidence unchanged). */
   narrate: { allowed: boolean; reason: string | null };
-  /** Fact-check the shown version again as it stands (the fact checker only; no writing): a new version. */
+  /**
+   * Fact-check the shown version again as it stands (the fact checker only; no writing): a new version. On an episode's
+   * frame whose narration is complete (VOICE_COMPLETE) it rewinds the frame to the script phase (SCRIPT_DRAFT): the new
+   * version is narrated again once it is approved.
+   */
   factCheck: { allowed: boolean; reason: string | null };
   /** Edit blocks and review sections of the shown version. */
   edit: { allowed: boolean; reason: string | null };

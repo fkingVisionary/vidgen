@@ -275,6 +275,7 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
           <p className="mt-2 text-stone-700">
             The fact checker reads v{s.version} as it is now — the blocks whose narration changed since its last fact check first, and those it flagged before — and nothing else runs: no writer, no narration pass, no script editor, no performance pass (one model call). Its own fixes are judged like any reviewer's. The result is a new
             version; v{s.version} is kept. A critical issue stands while the words it was found in are still spoken: change the block's narration first, then fact-check it.
+            {p.status === 'VOICE_COMPLETE' && " This frame's narration is complete: the fact check rewinds the frame to the script phase, and the new version is narrated again once it is approved."}
           </p>
           <button disabled={factCheck.isPending} onClick={() => factCheck.mutate(undefined)} className={`${button} mt-2 bg-amber-700 text-white hover:bg-amber-600`}>
             Run the fact check

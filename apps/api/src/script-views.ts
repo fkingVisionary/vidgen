@@ -22,6 +22,7 @@ import {
   type ScriptEditorialView,
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
+import { FRAME_SCRIPT_STATUSES } from '@docengine/pipeline';
 import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
 import { changeReport, deliveryMark, diagnose, directionLeaks } from '@docengine/writing';
 import { jobCost } from './research-views.ts';
@@ -133,9 +134,6 @@ export async function loadScriptView(db: Database, project: Project, opts: { ver
   };
 }
 
-/** Where an episode's frame script may be fact-checked from (ProjectService's frame script statuses), besides a failed script run. */
-const FRAME_SCRIPT_STATUSES: readonly ProjectStatus[] = ['IDEA', 'STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED', 'VOICE_COMPLETE'];
-
 function editorialActions(project: Project, shown: ScriptVersionView | null, approved: { id: string; version: number; engineVersion: number } | null, running: boolean, realStage: boolean): ScriptEditorialActions {
   const failedScript = project.status === 'FAILED' && project.failedFromStatus === 'SCRIPT_DRAFT';
   const scriptPhase = ['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'].includes(project.status) || failedScript;
@@ -158,6 +156,7 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
   const approveReason = editReason ?? (!shown!.qualityPassed ? 'Blocking quality findings: fix them before approving' : rejected.length ? `Rejected section(s) ${rejected.join(', ')}: rewrite or approve them first` : null);
   // An episode's frame script is fact-checked over every part, as it stands, for its running order (a stale order is refused when it is queued).
   // The frame's other actions are the frame editor's (A7): here they keep the film rules, which refuse a frame for want of an architecture.
+  // Where ProjectService takes a frame's script job from (besides a failed script run): from VOICE_COMPLETE it rewinds the frame to the script phase.
   const frame = project.kind === 'EPISODE_FRAME';
   const framePhase = FRAME_SCRIPT_STATUSES.includes(project.status) || failedScript;
   const frameFactCheckReason = !realStage

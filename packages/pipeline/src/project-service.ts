@@ -136,9 +136,10 @@ const GenerateFrameScriptInput = EpisodeFrameRef.extend({ notes: GenerateScriptI
 const SCRIPT_STATUSES: readonly ProjectStatus[] = ['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'];
 /**
  * An episode's frame project has no research or story of its own: its script starts from IDEA, and its words are
- * rewritten after its narration from VOICE_COMPLETE (the word-fix route of the episode's Gate 2 and final verdict).
+ * rewritten after its narration from VOICE_COMPLETE (the word-fix route of the episode's Gate 2 and final verdict),
+ * which rewinds it to the script phase. The script view offers a frame's fact check from these.
  */
-const FRAME_SCRIPT_STATUSES: readonly ProjectStatus[] = ['IDEA', ...SCRIPT_STATUSES, 'VOICE_COMPLETE'];
+export const FRAME_SCRIPT_STATUSES: readonly ProjectStatus[] = ['IDEA', ...SCRIPT_STATUSES, 'VOICE_COMPLETE'];
 
 /** Which projects a script request writes for: it returns why it refuses this one, or null. */
 type ScriptRequestFor = (project: Project) => string | null;
@@ -758,7 +759,9 @@ export class ProjectService {
    * An episode's frame script is fact-checked over every part by the episode
    * writer (how parts a fact check could not cover get checked), for the
    * episode and running order of the version (its `content.episode`), which
-   * must still be the episode's current order.
+   * must still be the episode's current order. A voiced frame (VOICE_COMPLETE)
+   * is rewound to the script phase: the new version is narrated again once it
+   * is approved.
    */
   async factCheckScript(projectId: string, raw: FactCheckScriptInput, actor: Actor): Promise<Job> {
     const input = FactCheckScriptInput.parse(raw);

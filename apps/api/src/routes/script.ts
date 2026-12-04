@@ -80,7 +80,10 @@ export async function scriptRoutes(app: FastifyInstance, c: AppContainer): Promi
     return reply.code(202).send(toJobView(job));
   });
 
-  /** Fact-check a version again as it stands (after the editor changed a block the fact checker flagged): a new version. */
+  /**
+   * Fact-check a version again as it stands (after the editor changed a block the fact checker flagged): a new version.
+   * A voiced episode frame (VOICE_COMPLETE) goes back to the script phase.
+   */
   app.post('/api/projects/:id/script/fact-check', async (req, reply) => {
     const project = await requireProject(req.params);
     const input = FactCheckScriptInput.parse(req.body ?? {});
