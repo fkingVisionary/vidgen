@@ -7,6 +7,7 @@ import { BrandRegistryError, brandRole, channelBrandAssets, presenterMascotAsset
 import {
   EpisodeFrameRenderJobInput,
   EpisodeScriptMeta,
+  CastQaRecord,
   NarrationTimelineEntry,
   RENDER_LIMITS,
   type EpisodeSegmentRole,
@@ -14,7 +15,7 @@ import {
   type RenderSpec,
   type RenderStylePack,
 } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
+import type { CastSet, Prisma } from '@docengine/database';
 import { NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type FileStorageProvider } from '@docengine/providers';
 import { mixAudio, muxVideo, probeVideo, renderVideo, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
@@ -54,6 +55,7 @@ import {
   type PresenterBackdrop,
   type PresenterSetName,
 } from './presenter-spec.ts';
+import { aiCallEstimateUsd, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
 import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg, secs } from './tools.ts';
 
 /**
@@ -83,7 +85,37 @@ import { fileSha256, hashOf, meterFrames, removeDir, rendererVersion, runFfmpeg,
  * Each segment asset records its caption words (on the narration slice's
  * clock) and its narration offset in its metadata: the assembler's captions
  * read them.
+ *
+ * What it may spend (design §11). The stage's only paid calls are a presenter
+ * set's: a picture and its asset QA, through the cast library. Each call is
+ * estimated and asked for before it is made, against two ceilings read from
+ * the ledger: `maxSetCostUsd` for this job (every attempt of it), and what is
+ * left of the frame project's cap (`frameCapUsd`: its reserve and grants)
+ * after everything the project has spent. A call with no price, or one that
+ * would pass either ceiling, is not made, and the job fails for good with the
+ * set and the figures (the Director escalates: nothing is retried into a
+ * spend).
+ *
+ * A set the library has approved costs nothing. A DRAFT set (its picture was
+ * painted, its asset QA could not be made) is never painted from the start
+ * again: it is used as it stands while nothing is rendered (a run that
+ * renders nothing spends nothing), and before anything is rendered with it
+ * its owed QA is made (CastLibrary.resumeSet). A picture that fails is painted
+ * again only while the set's row counts fewer than three attempts, across
+ * every run; after the last the set is REJECTED and the job fails.
  */
+
+/** What one frame render (a job, every attempt of it) may spend on presenter sets, in USD: three sets at their first attempt cost a small part of it. */
+export const DEFAULT_MAX_SET_COST_USD = 0.5;
+
+/** The frame project's cap when the stage is not given one: the design's frame reserve (§11.1), no grants. */
+export const DEFAULT_FRAME_CAP_USD = 6;
+
+/** A presenter set's asset QA as the ceiling counts it: the anchor and the candidate, the prompt, and the answer's limit. */
+const SET_QA_TOKENS = { input: 2 * 1600 + 2500, output: 4000 } as const;
+
+/** The cast library's refusals that no retry changes (matched by name: the library's own error classes). */
+const SET_REFUSALS = new Set(['CastBudgetError', 'CastUnpricedError', 'CastRejectedError', 'CastPresenterError']);
 
 export interface EpisodeFrameRenderDeps {
   /** The frame's assembled narration as one audio file (the voice engine's assembled audio). */
@@ -98,6 +130,13 @@ export interface EpisodeFrameRenderDeps {
   render?: (spec: RenderSpec, opts: RenderVideoOptions) => Promise<Pick<RenderVideoResult, 'frames' | 'framesPerSecond' | 'renderMs' | 'bundleMs'>>;
   /** The vision model of a presenter set's asset QA (ANIMATION_QA_MODEL; the provider's default when unset). */
   qaModel?: string;
+  /** What one job (every attempt of it) may spend on presenter sets, in USD (default DEFAULT_MAX_SET_COST_USD). */
+  maxSetCostUsd?: number;
+  /**
+   * The frame project's whole cap in USD (design §11.1: its reserve and its grants), as the Director's budget has it;
+   * default DEFAULT_FRAME_CAP_USD, the reserve alone. No call is made that would take the project's ledger past it.
+   */
+  frameCapUsd?: (ctx: StageContext) => number | Promise<number>;
   /** Where the job's scratch directory is made (default: the OS temp directory). */
   workDir?: string;
 }
@@ -269,7 +308,13 @@ class FrameRenderRun {
   private narrationMock = false;
   private readonly storyFiles = new Map<string, string>();
   private readonly sets = new Map<PresenterSetName, { imageAssetId: string; storageKey: string }>();
+  /** The DRAFT sets used as they stand so far: their asset QA is owed before anything is rendered with them (settleSets). */
+  private readonly owed = new Set<PresenterSetName>();
+  /** The sets used unchecked in this run, and why their asset QA could not be made. */
+  private readonly unchecked = new Map<PresenterSetName, string>();
   private library: CastLibrary | null = null;
+  /** Why the last paid call of a presenter set was not made (fitsSet). */
+  private refusal: string | null = null;
 
   constructor(
     private readonly ctx: StageContext,
@@ -324,13 +369,30 @@ class FrameRenderRun {
     this.dir = await mkdtemp(join(this.deps.workDir ?? tmpdir(), 'docengine-episode-frame-'));
     try {
       const pub = join(this.dir, 'public');
-      let brandFetched = false;
-      for (const segment of segments) {
+      const connective = segments.flatMap((segment) => {
         const role = CONNECTIVE_ROLES.has(segment.role) ? roles.get(partKeyOf(segment)) : undefined;
-        if (!role) continue;
-        const part = parts.get(partKeyOf(segment))!;
-        const prepared = await this.prepare(segment, role, part, { common, guide, episode: { theme: episode.theme, channelName: episode.channel.name }, stories, tracks });
-        if (segment.inputHash === prepared.hash && segment.assetId && segment.status === 'RENDERED' && (await ctx.db.mediaAsset.count({ where: { id: segment.assetId } }))) {
+        return role ? [{ segment, role, part: parts.get(partKeyOf(segment))! }] : [];
+      });
+      const prepareAll = async () => {
+        const out: Prepared[] = [];
+        for (const c of connective) out.push(await this.prepare(c.segment, c.role, c.part, { common, guide, episode: { theme: episode.theme, channelName: episode.channel.name }, stories, tracks }));
+        return out;
+      };
+      const unchanged = async ({ segment, hash }: Prepared) => segment.inputHash === hash && !!segment.assetId && segment.status === 'RENDERED' && (await ctx.db.mediaAsset.count({ where: { id: segment.assetId } })) > 0;
+      let all = await prepareAll();
+      if (this.owed.size) {
+        // A DRAFT set's owed QA is settled before anything is rendered, and only then: a run that renders nothing spends nothing.
+        let renders = false;
+        for (const p of all) renders ||= !(await unchanged(p));
+        if (renders) {
+          await this.settleSets(guide);
+          all = await prepareAll();
+        }
+      }
+      let brandFetched = false;
+      for (const prepared of all) {
+        const segment = prepared.segment;
+        if (await unchanged(prepared)) {
           this.skipped.push(segment.segmentKey);
           await ctx.progress(`${segment.segmentKey}: unchanged, not rendered again`, { segmentKey: segment.segmentKey, inputHash: prepared.hash, reused: true });
           continue;
@@ -355,9 +417,10 @@ class FrameRenderRun {
   }
 
   private summary(episodeId: string, superseded: boolean) {
-    const line = `Frame render of order v${this.input.orderVersion}: ${this.rendered.length} rendered (${this.rendered.join(', ') || 'none'}), ${this.skipped.length} unchanged${superseded ? '; stopped: the order was superseded' : ''}`;
-    this.ctx.logger.info({ rendered: this.rendered, skipped: this.skipped }, line);
-    return { episodeId, orderVersion: this.input.orderVersion, rendered: this.rendered, skipped: this.skipped, superseded };
+    const uncheckedSets = [...this.unchecked.keys()].map((name) => PRESENTER_SETS[name].key);
+    const line = `Frame render of order v${this.input.orderVersion}: ${this.rendered.length} rendered (${this.rendered.join(', ') || 'none'}), ${this.skipped.length} unchanged${uncheckedSets.length ? `; used unchecked: ${uncheckedSets.join(', ')}` : ''}${superseded ? '; stopped: the order was superseded' : ''}`;
+    this.ctx.logger.info({ rendered: this.rendered, skipped: this.skipped, uncheckedSets }, line);
+    return { episodeId, orderVersion: this.input.orderVersion, rendered: this.rendered, skipped: this.skipped, superseded, uncheckedSets };
   }
 
   /** The newest approved frame script written for this order. */
@@ -455,26 +518,102 @@ class FrameRenderRun {
     return out;
   }
 
-  /** A presenter set of the channel's library (painted once per channel through the cast-set pipeline). */
+  /**
+   * Whether a paid call of a presenter set fits (the cast library asks before each): a picture is asked for together
+   * with its asset QA, so nothing is painted that could not be checked. False: the call is not made, and `refusal` says
+   * what it would have cost and which ceiling it would have passed.
+   */
+  private async fitsSet(slot: 'image' | 'ai', estimate: number | null): Promise<boolean> {
+    const { ctx } = this;
+    const check = aiCallEstimateUsd(ctx.providers.ai.info, this.deps.qaModel, SET_QA_TOKENS);
+    if (estimate === null || check === null) {
+      const unpriced = estimate === null && slot === 'image' ? `the picture has no price with ${ctx.providers.image.info.name}` : `its asset QA on ${this.deps.qaModel ?? "the AI provider's default model"} has no price with ${ctx.providers.ai.info.name}`;
+      this.refusal = `${unpriced}, and a spend that cannot be bounded is never made`;
+      return false;
+    }
+    const what = slot === 'image' ? 'a picture and its asset QA are' : 'its asset QA is';
+    const ask = slot === 'image' ? estimate + check : Math.max(estimate, check);
+    const ceiling = this.deps.maxSetCostUsd ?? DEFAULT_MAX_SET_COST_USD;
+    const byJob = await ledgerSpendUsd(ctx.db, { projectId: ctx.project.id, jobId: ctx.job.id });
+    if (!fitsUnder(byJob, ask, ceiling)) {
+      this.refusal = `${what} estimated at ${usd(ask)}, and this frame render has spent ${usd(byJob)} of the ${usd(ceiling)} it may spend on presenter sets`;
+      return false;
+    }
+    const cap = this.deps.frameCapUsd ? await this.deps.frameCapUsd(ctx) : DEFAULT_FRAME_CAP_USD;
+    const spent = await ledgerSpendUsd(ctx.db, { projectId: ctx.project.id });
+    if (!fitsUnder(spent, ask, cap)) {
+      this.refusal = `${what} estimated at ${usd(ask)}, and the frame project has spent ${usd(spent)} of its cap of ${usd(cap)}`;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * A presenter set of the channel's library. One the library has is used as it is, at no cost: an APPROVED one for
+   * good, a DRAFT one until its owed asset QA is settled (settleSets). Any other is made through the library, under
+   * the stage's ceilings.
+   */
   private async presenterSet(name: PresenterSetName, guide: EffectiveGuide) {
     const known = this.sets.get(name);
     if (known) return known;
-    const { ctx } = this;
-    this.library ??= await CastLibrary.forChannel(
-      { db: ctx.db, providers: ctx.providers, callProvider: ctx.callProvider.bind(ctx), projectId: ctx.project.id, signal: ctx.signal, guide, ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}) },
-      guide.channelId,
-    );
-    let ensured;
-    try {
-      ensured = await this.library.ensureSet(PRESENTER_SETS[name]);
-    } catch (err) {
-      throw err instanceof Error && !isRetryable(err) ? new NonRetryableError(`The presenter set ${PRESENTER_SETS[name].key} could not be had: ${err.message}`) : err;
-    }
-    if (ensured.item.status === 'REJECTED' || !ensured.item.imageAssetId) throw new NonRetryableError(`The presenter set ${PRESENTER_SETS[name].key} failed its asset QA`);
-    const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: ensured.item.imageAssetId }, select: { id: true, storageKey: true } });
-    const set = { imageAssetId: asset.id, storageKey: asset.storageKey };
+    const row = await this.ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: guide.channelId, key: PRESENTER_SETS[name].key } }, select: { status: true, imageAsset: { select: { id: true, storageKey: true } } } });
+    let set: { imageAssetId: string; storageKey: string };
+    if (row && (row.status === 'APPROVED' || row.status === 'DRAFT')) {
+      if (row.status === 'DRAFT') this.owed.add(name);
+      set = { imageAssetId: row.imageAsset.id, storageKey: row.imageAsset.storageKey };
+    } else set = await this.librarySet(name, guide);
     this.sets.set(name, set);
     return set;
+  }
+
+  /** The DRAFT sets used so far, each taken up where it stopped: its owed asset QA made, and what follows from it. */
+  private async settleSets(guide: EffectiveGuide) {
+    for (const name of [...this.owed]) this.sets.set(name, await this.librarySet(name, guide));
+    this.owed.clear();
+  }
+
+  /**
+   * A presenter set made, or taken up where it stopped, through the cast library (CastLibrary.resumeSet), every paid
+   * call under the stage's ceilings. A set that cannot be had fails the job for good: a call that did not fit (with
+   * what it would have cost), a set that failed its asset QA. A set whose QA call was made and did not answer is used
+   * as it stands, and the run records it as unchecked.
+   */
+  private async librarySet(name: PresenterSetName, guide: EffectiveGuide) {
+    const { ctx } = this;
+    const key = PRESENTER_SETS[name].key;
+    this.library ??= await CastLibrary.forChannel(
+      {
+        db: ctx.db,
+        providers: ctx.providers,
+        callProvider: ctx.callProvider.bind(ctx),
+        projectId: ctx.project.id,
+        signal: ctx.signal,
+        guide,
+        budget: (slot, estimate) => this.fitsSet(slot, estimate),
+        ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}),
+      },
+      guide.channelId,
+    );
+    let item: CastSet;
+    this.refusal = null;
+    try {
+      item = (await this.library.resumeSet(PRESENTER_SETS[name])).item;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'CastBudgetError') throw new NonRetryableError(`The presenter set ${key} was not painted: ${this.refusal ?? err.message}`);
+      throw err instanceof Error && (SET_REFUSALS.has(err.name) || !isRetryable(err)) ? new NonRetryableError(`The presenter set ${key} could not be had: ${err.message}`) : err;
+    }
+    if (item.status === 'REJECTED') {
+      const reasons = [...new Set(CastQaRecord.safeParse(item.qa).data?.attempts.flatMap((a) => a.reasons) ?? [])].slice(0, 3);
+      throw new NonRetryableError(`The presenter set ${key} failed its asset QA${reasons.length ? `: ${reasons.join('; ')}` : ''}${this.refusal ? ` (no further attempt: ${this.refusal})` : ''}`);
+    }
+    if (item.status !== 'APPROVED') {
+      if (this.refusal) throw new NonRetryableError(`The presenter set ${key}'s asset QA is owed and was not made: ${this.refusal}`);
+      const why = 'its asset QA was asked for and did not answer';
+      this.unchecked.set(name, why);
+      await ctx.progress(`The presenter set ${key} is used unchecked: ${why}; the next run that renders with it asks again`, { set: key, status: item.status });
+    } else this.unchecked.delete(name);
+    const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: item.imageAssetId }, select: { id: true, storageKey: true } });
+    return { imageAssetId: asset.id, storageKey: asset.storageKey };
   }
 
   private async prepare(
@@ -695,6 +834,8 @@ class FrameRenderRun {
       specDurationMs: spec.durationMs,
       scenes: built.scenes,
       backdrop: p.inputs.backdrop,
+      // A presenter set used before its asset QA could be made (a DRAFT of the channel's library): why.
+      backdropUnchecked: 'set' in p.backdrop ? (this.unchecked.get(p.backdrop.set) ?? null) : null,
       lowerThird: p.lowerThird,
       clips: p.selection?.clips ?? [],
       clipAssetIds: clipIds,

@@ -325,10 +325,10 @@ export async function runFrameJob(db: Database, f: Pick<EpisodeMediaFixture, 'fr
   return db.job.findUniqueOrThrow({ where: { id: job.id } });
 }
 
-/** EPISODE_FRAME_RENDER of the fixture's order with its scripted renderer, at the test size. */
-export const renderFrame = (db: Database, f: EpisodeMediaFixture, input: Record<string, unknown> = {}) =>
+/** EPISODE_FRAME_RENDER of the fixture's order with its scripted renderer, at the test size (`deps` override the stage's). */
+export const renderFrame = (db: Database, f: EpisodeMediaFixture, input: Record<string, unknown> = {}, deps: Partial<EpisodeFrameRenderDeps> = {}) =>
   runFrameJob(db, f, 'EPISODE_FRAME_RENDER', { episodeId: f.frame.episodeId, orderVersion: f.frame.orderVersion, ...input }, {
-    EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(f.narration.file), ...TEST_SIZE, render: f.renderer.render, workDir: f.dir }),
+    EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(f.narration.file), ...TEST_SIZE, render: f.renderer.render, workDir: f.dir, ...deps }),
   });
 
 /** The cut the Director makes for an order whose segments are all RENDERED: the next version, ASSEMBLING, its manifest (segments in playback order) and its hash. */

@@ -5,11 +5,11 @@ import {
   CAST_SPRITE_SIZE,
   CastCharacterSpec,
   CastPropSpec,
+  CastQaRecord,
   CastSetSpec,
   PoseKey,
   type CastQaAttempt,
   type CastQaKeyout,
-  type CastQaRecord,
   type SpriteBox,
 } from '@docengine/core';
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
@@ -327,7 +327,7 @@ export class CastLibrary {
   /** A set (background): painted at 1920×1088 from the set anchor with no characters, people or text, cropped to 1920×1080. */
   async ensureSet(input: CastSetSpec, opts: EnsureOptions = {}): Promise<Ensured<CastSet>> {
     const spec = CastSetSpec.parse(input);
-    const { db, providers } = this.deps;
+    const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castSet.findUnique({ where });
     const guide = await this.guide();
@@ -338,6 +338,13 @@ export class CastLibrary {
     const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes: opts.notes, model: imageModelOf(guide) });
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    return this.saveSet(spec, guide, p, done, existing);
+  }
+
+  /** A painted set stored (its original, and the picture cropped to the frame) and its row written: the existing row in place, else a new one. */
+  private async saveSet(spec: CastSetSpec, guide: EffectiveGuide, p: CastPrompt, done: Passed, existing: CastSet | null): Promise<Ensured<CastSet>> {
+    const { db, providers } = this.deps;
+    const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const painted = done.painted;
     const cropped = await cropToFrame(painted.result.bytes);
     const original = await this.store(painted.result.bytes, painted.result.mimeType, painted.result, { role: 'original', item: `set:${spec.key}`, seed: done.seed });
@@ -362,6 +369,48 @@ export class CastLibrary {
       await this.discard([image, original]);
       return { item: await db.castSet.findUniqueOrThrow({ where }), created: false };
     }
+  }
+
+  /**
+   * A set taken up where its last generation stopped, for a caller that runs again and again (an episode's frame
+   * render and its presenter sets): a DRAFT is never painted from the start again.
+   *
+   * The asset QA its stored picture still owes is made first. A picture that passes is APPROVED as it is. One that
+   * fails is painted again only while the row's QA record counts fewer than 1 + CAST_QA_MAX_REGENERATIONS attempts:
+   * the count is kept on the row, so it holds across runs, and the set is REJECTED after the last. A DRAFT whose
+   * check still cannot be made (over the ceiling, a refused or failed call) is returned as it is, unpainted.
+   *
+   * Any other set (none yet, APPROVED, REJECTED, retired, a draft made before the QA existed) is ensured as usual.
+   */
+  async resumeSet(input: CastSetSpec): Promise<Ensured<CastSet>> {
+    const spec = CastSetSpec.parse(input);
+    const { db, providers } = this.deps;
+    const existing = await db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } }, include: { originalAsset: { select: { storageKey: true } } } });
+    const record = existing?.status === 'DRAFT' ? CastQaRecord.safeParse(existing.qa) : null;
+    if (!existing || !record?.success || !record.data.attempts.length) return this.ensureSet(spec);
+    const guide = await this.guide();
+    const anchors = await this.anchors(guide);
+    const anchor = setAnchor(anchors);
+    const attempts = [...record.data.attempts];
+    const mark = async (status: 'APPROVED' | 'REJECTED' | 'DRAFT'): Promise<Ensured<CastSet>> => {
+      const qa: CastQaRecord = { ...record.data, status: status === 'DRAFT' ? 'UNCHECKED' : status, attempts, checkedAt: new Date().toISOString() };
+      return { item: await db.castSet.update({ where: { id: existing.id }, data: { qa: json(qa), status } }), created: false, qa };
+    };
+    const last = attempts.at(-1)!;
+    if (last.passed && last.vision === null) {
+      // The stored picture's check is still owed: made on the picture as it was painted, as its generation would have.
+      const v = await this.vision({ kind: 'set', description: spec.description, anchor }, await providers.storage.get(existing.originalAsset.storageKey), null);
+      if (v === 'unchecked') return { item: existing, created: false };
+      const reasons = visionPassed(v, 'set') ? [] : visionReasons(v, 'set');
+      attempts[attempts.length - 1] = { ...last, passed: reasons.length === 0, vision: v, reasons };
+    }
+    if (attempts.at(-1)!.passed) return mark('APPROVED');
+    if (attempts.length > CAST_QA_MAX_REGENERATIONS) return mark('REJECTED');
+    // The verdict is kept before anything is painted, so a run that stops here does not pay for the same check again.
+    await mark('DRAFT');
+    const p = setPrompt(promptStyleOf(guide, !!anchor), spec.description);
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts });
+    return this.saveSet(spec, guide, p, done, existing);
   }
 
   /** A character with its poses, by key. */
@@ -410,12 +459,14 @@ export class CastLibrary {
     identity?: Uint8Array;
     /** The image model to draw with (the guide's profile; null: the provider's default). */
     model?: string | null;
+    /** The attempts an earlier run already made (resumeSet): this one goes on from their count, never from the start. */
+    earlier?: readonly CastQaAttempt[];
   }): Promise<Passed> {
-    const attempts: CastQaAttempt[] = [];
+    const attempts: CastQaAttempt[] = [...(a.earlier ?? [])];
     let last: { painted: Painted; key: KeyoutResult | null; seed: number } | null = null;
     let unchecked = false;
     const anchorIds = [a.anchorIds.character?.assetId, a.anchorIds.set?.assetId].filter((x): x is string => !!x);
-    for (let n = 0; n <= CAST_QA_MAX_REGENERATIONS; n++) {
+    for (let n = attempts.length; n <= CAST_QA_MAX_REGENERATIONS; n++) {
       const seed = castSeed(this.channelId, ...a.seedParts, a.notes?.length ? `review:${a.notes.join('|')}` : '', n === 0 ? '' : `retry-${n}`);
       const { image } = this.deps.providers;
       const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}) });
