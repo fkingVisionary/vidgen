@@ -46,7 +46,7 @@ export const FRAME_PUBLIC = {
   /** The outlined wordmark the logo sting shows. */
   logo: 'logo/sting.svg',
   /** The segment's narration on its own clock (the spec's audio; the mix reads it). */
-  narration: 'narration.wav',
+  narration: (segmentKey: string) => `narration/${segmentKey}.wav`,
   backdrop: (setKey: string) => `backdrops/${setKey}.png`,
   still: (segmentKey: string) => `stills/${segmentKey}.png`,
   clip: (name: string) => `clips/${name}.mp4`,
@@ -341,7 +341,7 @@ function specOf(a: SpecCommon, scenes: RenderScene[], durationMs: number): Rende
     style: a.style,
     scenes,
     boundary: CONNECTIVE_BOUNDARY,
-    audio: { narration: FRAME_PUBLIC.narration },
+    audio: { narration: FRAME_PUBLIC.narration(a.segmentKey) },
   });
 }
 

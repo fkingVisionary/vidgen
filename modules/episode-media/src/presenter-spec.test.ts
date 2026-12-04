@@ -163,7 +163,7 @@ describe('buildPresenterSpec', () => {
     const spec = RenderSpec.parse(built.spec);
     expect(spec.boundary).toEqual(CONNECTIVE_BOUNDARY);
     expect(spec.captions).toBeUndefined();
-    expect(spec.audio).toEqual({ narration: FRAME_PUBLIC.narration });
+    expect(spec.audio).toEqual({ narration: 'narration/T2.wav' });
     expect(spec.scenes).toHaveLength(1);
     expect(spec.scenes[0]).toMatchObject({ id: 'T2', startMs: 0, endMs: built.durationMs, template: 'presenter', transitionIn: 'cut', transitionOut: 'cut' });
     const p = presenterOf(spec);
