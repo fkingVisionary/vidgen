@@ -2932,18 +2932,40 @@ Strasbourg 1518, on `look-bench-say-what`, from `sayWhatGuide()`).
 - **Anchor candidates.** Say What? has no approved style anchor yet, so its
   bench paints two candidates before the cast
   (`CastLibrary.paintAnchorCandidate`: one full-body invented period figure
-  on white, one illustrated street), imports them (`importStyleAnchor`) and
-  sets them (`setStyleAnchors`) on the bench channel only, and draws the
-  cast with them. Later runs reuse them; `fresh` paints new ones. A REJECTED
-  candidate is not set. Making a candidate the channel's anchor is the
-  owner's decision; the bench never touches the `say-what` channel or its
-  guide.
-- **The cap.** One cap per run (`maxCostUsd`, on estimates) covers every
-  paid call: the candidates, the cast pictures, their vision checks and the
-  judge, all through the ledger (`libraryCaller`), each row tagged
-  `request.lookBench` with the run id. A call is made only when its estimate
-  fits what is left, an unpriced one never; what the cap refused is
-  OVER_BUDGET in the result.
+  on white, one illustrated street). Only a candidate its vision check
+  APPROVED is imported (`importStyleAnchor`) and set (`setStyleAnchors`) on
+  the bench channel, and the cast is drawn with it. A candidate that is
+  REJECTED, or DRAFT (its check was refused by the cap or failed), is saved
+  as `anchor-<role>-not-used.png` and never set; one that is OVER_BUDGET or
+  FAILED (a provider error, a server stop among them) is not painted.
+  Either way the role keeps the anchor it had, when that one is readable
+  and was checked, and the result's `candidate` says what happened. Later
+  runs reuse a checked anchor; one set unchecked is painted again, never
+  reused; `fresh` paints new ones. Only anchors that changed make a new
+  bench guide version and retire the cast, so runs stay comparable. Making
+  a candidate the channel's anchor is the owner's decision (SW-016); the
+  bench never touches the `say-what` channel or its guide.
+- **The bench follows the channel's guide.** When `sayWhatGuide()`'s
+  content changes (a stable hash of the content without the anchors), the
+  next run publishes a new bench guide version with it, keeping the bench's
+  anchors (`setGuideContent`), and draws the cast again. The
+  `history-economics` profile stays the original fixture.
+- **The cap.** One cap per run (`maxCostUsd`, a number above 0, else the
+  run is refused) covers every paid call: the candidates, the cast
+  pictures, their vision checks and the judge, all through the ledger
+  (`libraryCaller`), each row tagged `request.lookBench` with the run id
+  (`bench/cap.ts`). A call is made only when its estimate fits what is
+  left, an unpriced one never, and a call's recorded cost counts instead of
+  its estimate when it is higher. The look judge's estimate
+  (`lookBenchJudgeEstimate`) is held back from the start, so the anchors
+  and the cast never spend it and a run that fits its cap is always judged;
+  a cap that cannot cover it at all is refused before anything is done,
+  with the least cap that can (`LookBenchCapError`; 400 `CAP_TOO_LOW` from
+  the route, 409 `JUDGE_UNPRICED` when the judge has no price). What the
+  cap refuses: a picture is OVER_BUDGET (not painted); a vision check is not
+  made, and the picture it was for stays DRAFT (unchecked), with a note
+  counting them. A call that failed with a provider error is FAILED; a
+  failed vision check leaves its picture DRAFT, with a note.
 - **No spending of their own.** Each run pins the bench channel PAUSED at
   L0, and it has no projects: the ideas scheduler, idea generation and the
   autopilot only pick ACTIVE channels above L0. `fresh` retires the bench
@@ -2952,18 +2974,28 @@ Strasbourg 1518, on `look-bench-say-what`, from `sayWhatGuide()`).
   behind Basic auth) takes `{profile, maxCostUsd? (default 1, at most 5),
   fresh?}` and answers 202 with the run id; the run goes on in the API
   process with the container's providers and the ANIMATION_RENDER settings,
-  one at a time (409). MOCK providers run too, and the record says so. The
-  outputs go to storage under `bench/look/<runId>/`: `run.json` (RUNNING,
-  then DONE, FAILED or INTERRUPTED; cap, spend, ledger sums, timings, notes,
-  scores, cast statuses, files), the frames, `contact-sheet.png`,
-  `silent.mp4`, `spec.json`, `scores.json`, the candidates and every cast
-  picture. `GET /api/animation/look-bench` lists recent runs,
+  rendering with two browser tabs, one at a time (409), and never while a
+  production ANIMATION_RENDER job is running (409 `RENDER_RUNNING`). MOCK
+  providers run too, and the record says so. The outputs go to storage
+  under `bench/look/<runId>/`: `run.json` (RUNNING, then DONE, FAILED or
+  INTERRUPTED; cap, spend, ledger sums, timings, notes, scores, cast
+  statuses, anchors, files; a run that fails keeps what it knew), the
+  frames, `contact-sheet.png`, `silent.mp4`, `spec.json`, `scores.json`, the
+  candidates and every cast picture. `GET /api/animation/look-bench` lists
+  recent runs (a run.json that cannot be read is skipped, with a note),
   `GET …/:runId` returns the record with a URL per file and
   `GET …/:runId/files/<path>` streams one (ranged for the video); a path
-  outside the run is refused. A record a restarted server left RUNNING
-  reads INTERRUPTED. No table: the records are storage objects.
+  outside the run is refused. `POST …/:runId/cancel` stops the active run
+  (202; 409 when it is not active, 404 for no such run). A run is also
+  stopped at its time limit (`LOOK_BENCH_MAX_MINUTES`, default 45); a
+  stopped run is recorded INTERRUPTED with why, and one that does not stop
+  within a minute is abandoned so the bench is free again. A record a
+  restarted server left RUNNING reads INTERRUPTED. The temp dirs a crash
+  left behind are swept at startup and before each run once 6 hours old.
+  No table: the records are storage objects.
 - **CLI.** `pnpm --filter @docengine/animation bench:look` runs the same
-  bench locally (BENCH_PROFILE, BENCH_FRESH=1; MOCK unless BENCH_REAL=1).
+  bench locally (BENCH_PROFILE, BENCH_FRESH=1, BENCH_MAX_COST_USD checked
+  like the route's cap; MOCK unless BENCH_REAL=1).
 
 ## 20. Decisions
 
