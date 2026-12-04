@@ -138,7 +138,6 @@ export const LookReviewReport = z.object({
 });
 export type LookReviewReport = z.infer<typeof LookReviewReport>;
 
-/** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 /**
  * How a render is built (anthology design §6.5): a FILM stands alone (a title card, burned-in captions); an anthology
  * episode's story is an EPISODE_MEMBER segment (no title card, its first shot fades in from black, no burned-in
@@ -147,6 +146,7 @@ export type LookReviewReport = z.infer<typeof LookReviewReport>;
 export const ANIMATION_RENDER_VARIANTS = ['FILM', 'EPISODE_MEMBER'] as const;
 export type AnimationRenderVariant = (typeof ANIMATION_RENDER_VARIANTS)[number];
 
+/** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 export const AnimationRenderReport = z.object({
   width: z.number().int(),
   height: z.number().int(),
