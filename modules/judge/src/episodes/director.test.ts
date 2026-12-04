@@ -38,7 +38,7 @@ function accepted(n: number, over: Partial<EpisodeSnapshot> = {}): EpisodeSnapsh
 }
 
 describe('PITCHING and PITCHED', () => {
-  const pitching = (over: Partial<EpisodeSnapshot> & { episode?: Partial<EpisodeSnapshot['episode']> } = {}) => snapshotOf({ pitchJobs: [], candidates: [], ...over, episode: { status: 'PITCHING', ...over.episode } });
+  const pitching = (over: Partial<Omit<EpisodeSnapshot, 'episode'>> & { episode?: Partial<EpisodeSnapshot['episode']> } = {}) => snapshotOf({ pitchJobs: [], candidates: [], ...over, episode: { status: 'PITCHING', ...over.episode } });
 
   it('ensures the INITIAL pitch, asking for three more stories than the episode tells (6 to 8)', () => {
     expect(decidePitching(pitching())).toEqual({ kind: 'act', action: { kind: 'ENSURE_PITCH', want: 8 }, why: 'the episode is being pitched: start its pitch' });
@@ -46,11 +46,11 @@ describe('PITCHING and PITCHED', () => {
     expect([3, 4, 5, 6, 7].map(initialPitchWant)).toEqual([6, 7, 8, 8, 8]);
   });
 
-  it('waits while the pitch job runs; a pitch job that succeeded on an episode still pitching pitched nothing: held (pitch, no-pitch)', () => {
+  it('waits while the pitch job runs; a pitch job that succeeded on an episode still pitching pitched nothing: held (pitch, stuck)', () => {
     const job = (status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED') => ({ id: 'p1', status, mode: 'INITIAL' as const, error: null, createdAt: at('2026-12-04T11:00:00.000Z'), completedAt: status === 'SUCCEEDED' ? at('2026-12-04T11:01:00.000Z') : null, result: null });
     expect(decidePitching(pitching({ pitchJobs: [job('QUEUED')] }))).toMatchObject({ kind: 'wait', why: 'the pitch job is running' });
     expect(decidePitching(pitching({ pitchJobs: [job('RUNNING')] }))).toMatchObject({ kind: 'wait' });
-    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')] }))).toMatchObject({ kind: 'hold', hold: { kind: 'pitch', code: 'no-pitch', key: 'pitch-empty:p1', choices: [{ action: 'CONTINUE', label: 'Pitch again' }] } });
+    expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')] }))).toMatchObject({ kind: 'hold', hold: { kind: 'pitch', code: 'stuck', key: 'pitch-empty:p1', choices: [{ action: 'CONTINUE', label: 'Pitch again' }] } });
     expect(decidePitching(pitching({ pitchJobs: [job('SUCCEEDED')], resumes: [resume('CONTINUE')] }))).toMatchObject({ kind: 'act', action: { kind: 'ENSURE_PITCH' }, why: 'the last pitch job pitched nothing: pitch again' });
   });
 
@@ -192,7 +192,7 @@ describe('COMMISSIONING', () => {
 });
 
 describe('SCRIPTING', () => {
-  const scripting = (n: number, sec = 330) => {
+  const scripting = (n: number, sec = 330): EpisodeSnapshot => {
     const s = accepted(n, {});
     return { ...s, episode: { ...s.episode, status: 'SCRIPTING' as EpisodeStatus }, members: s.members.map((m) => ({ ...m, status: 'SCRIPT_APPROVED' as const, architecture: { version: 1, estimatedSec: sec }, script: { version: 1, estimatedSec: sec } })) };
   };

@@ -4,7 +4,7 @@ import { EPISODE_STATUS_CHANGED, EpisodeStatusChangedData } from '@docengine/cor
 import { EPISODE_PITCH_TASK, EPISODE_STORY_COMMISSIONED } from '@docengine/judge';
 import { CountingSearch, FakePitchAI, experimentsPitch } from '@docengine/judge/episodes/testing';
 import { FakeStudioAI } from '@docengine/judge/testing';
-import { ALL_MOCK, createProviders, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type TextGenerationRequest, type TextGenerationResult } from '@docengine/providers';
+import { ALL_MOCK, createProviders, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type TextGenerationResult } from '@docengine/providers';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { researched, scriptApproved, storyOf } from '../../../test/fixtures/episode-director.ts';
@@ -38,8 +38,9 @@ class RoutingAI implements AIProvider {
   ) {
     this.info = studio.info;
   }
-  generateText(req: TextGenerationRequest): Promise<TextGenerationResult> {
-    return this.studio.generateText(req);
+  /** The studio's fake writes no free text (it throws). */
+  generateText(): Promise<TextGenerationResult> {
+    return this.studio.generateText();
   }
   generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     return req.task === EPISODE_PITCH_TASK ? this.pitch.generateObject(req) : this.studio.generateObject(req);

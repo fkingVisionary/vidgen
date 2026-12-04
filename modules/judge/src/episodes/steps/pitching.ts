@@ -7,7 +7,7 @@ import { CONTINUE, cannotStartHold, channelRefusal, resumedSince } from './commo
  * episode's EPISODE_PITCH job: for an episode being pitched it ensures the INITIAL pitch (one QUEUED or RUNNING at a
  * time, whatever the frame's phase run). The job writes the theme and the stories and makes the episode PITCHED in
  * its own transaction. A pitch job that failed after its retries holds the episode (kind pitch, code job-failed), and
- * so does one that succeeded without pitching it (code no-pitch); the owner's "go on" pitches again. At PITCHED the
+ * so does one that succeeded without pitching it (code stuck); the owner's "go on" pitches again. At PITCHED the
  * owner decides Gate 1; the Director's ledger rows for the guard's drops are written by its every look (ledger.ts
  * pendingGuardRows), whatever the status.
  */
@@ -30,7 +30,7 @@ export function decidePitching(snap: EpisodeSnapshot): Decision<PitchAction> {
       kind: 'hold',
       hold: {
         kind: 'pitch',
-        code: 'no-pitch',
+        code: 'stuck',
         key: `pitch-empty:${last.id}`,
         message: "The episode's pitch job finished without pitching it (a MOCK stage, or the pitch skipped the episode)",
         choices: [{ ...CONTINUE, label: 'Pitch again' }],
