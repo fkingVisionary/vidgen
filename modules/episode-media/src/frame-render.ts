@@ -102,7 +102,7 @@ export interface EpisodeFrameRenderDeps {
   workDir?: string;
 }
 
-export function createEpisodeFrameRenderStage(deps: EpisodeFrameRenderDeps): StageHandler {
+export function createEpisodeFrameRenderStage(deps: EpisodeFrameRenderDeps): StageHandler & { type: 'EPISODE_FRAME_RENDER' } {
   return { type: 'EPISODE_FRAME_RENDER', mock: false, run: (ctx) => new FrameRenderRun(ctx, deps).run() };
 }
 

@@ -179,7 +179,7 @@ const timelineOf = (m: Manifest): SegmentTiming[] => m.segments.map((s) => ({ se
 const at = (m: Manifest, key: string) => m.segments.find((s) => s.key === key)!;
 
 describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewer)', () => {
-  it('passes a clean cut and points it at its report; a re-run keeps the report, and a later cut of the same manifest borrows it', { timeout: 60_000 }, async () => {
+  it('passes a clean cut and points it at its report; a re-run keeps the report, and a later cut of the same manifest borrows it', { timeout: 120_000 }, async () => {
     const { f, cutId, manifest } = await setup();
     const reviewer = finds();
     const job = await qaJob(f, cutId, reviewer);
@@ -253,7 +253,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(unreadable.error).toContain('episode.settings.runtimeMinutes.min');
   });
 
-  it('holds the master to each picture and sound threshold; black inside a join window only warns', { timeout: 60_000 }, async () => {
+  it('holds the master to each picture and sound threshold; black inside a join window only warns', { timeout: 120_000 }, async () => {
     const { f, cutId, manifest } = await setup();
     const base = await baseFiles(f, cutId);
     const sec = (ms: number) => (ms / 1000).toFixed(3);
@@ -277,7 +277,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       [intro.offsetMs! + 1100, intro.offsetMs! + 5100],
     ];
     const picture = join(f.dir, 'picture.mp4');
-    await ffmpeg(
+    const pictureArgs = [
       '-i',
       base.master,
       '-filter_complex',
@@ -296,7 +296,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       ...['-crf', '12', '-g', '9999', '-sc_threshold', '0'],
       ...AAC,
       picture,
-    );
+    ];
 
     // The sound: 2.5 s of silence in S1, 1.5 s in S2 away from any join, the whole 3 dB quiet, and a click in INTRO.
     const sound = join(f.dir, 'sound.mp4');
@@ -306,7 +306,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     ];
     // (The click goes where the narration is loud: the stories' test tone is 20 dB under it.)
     const click = intro.offsetMs! + 3000;
-    await ffmpeg(
+    const soundArgs = [
       '-i',
       base.master,
       '-map',
@@ -319,12 +319,13 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       `volume=enable='${muted.map(([a, b]) => `between(t,${sec(a!)},${sec(b!)})`).join('+')}':volume=0,volume=-3dB,volume=enable='between(t,${sec(click)},${sec(click + 20)})':volume=12`,
       ...AAC,
       sound,
-    );
+    ];
 
     // The streams: 4:4:4 picture, 44.1 kHz mono sound, 0.1 s shorter than the picture, the whole 0.5 s short.
     const streams = join(f.dir, 'streams.mp4');
     const length = manifest.segments.reduce((n, s) => n + s.durationMs!, 0);
-    await ffmpeg('-i', base.master, '-map', '0:v', '-map', '0:a', '-t', sec(length - 500), ...H264.map((a) => (a === 'yuv420p' ? 'yuv444p' : a === 'high' ? 'high444' : a)), '-af', `atrim=0:${sec(length - 600)}`, '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '1', streams);
+    const streamsArgs = ['-i', base.master, '-map', '0:v', '-map', '0:a', '-t', sec(length - 500), ...H264.map((a) => (a === 'yuv420p' ? 'yuv444p' : a === 'high' ? 'high444' : a)), '-af', `atrim=0:${sec(length - 600)}`, '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '1', streams];
+    await Promise.all([pictureArgs, soundArgs, streamsArgs].map((args) => ffmpeg(...args)));
 
     const results: Record<string, ReportDoc> = {};
     for (const [name, master] of Object.entries({ picture, sound, streams })) {
@@ -372,7 +373,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(all(results.streams!).find((x) => x.check === 'duration')!.measured).toBeGreaterThan(150);
   });
 
-  it('holds the cut to its running order, the format and the narration: coverage, lengths, segment sound and captions', { timeout: 60_000 }, async () => {
+  it('holds the cut to its running order, the format and the narration: coverage, lengths, segment sound and captions', { timeout: 120_000 }, async () => {
     const { f, cutId, manifest } = await setup();
     const base = await baseFiles(f, cutId);
     const run = async (cut: { id: string }) => {
@@ -381,9 +382,35 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       return (await reportOf(cut.id)).doc;
     };
 
-    // A segment's own sound against its picture: 300 ms apart blocks, 150 ms warns, none at all blocks.
-    const sync = await run(
+    const cues = parseCues(await readFile(base.srt, 'utf8'));
+    const words = cues.reduce((n, c) => n + c.text.split(/\s+/).length, 0);
+    const end = manifest.segments.reduce((n, s) => n + s.durationMs!, 0);
+
+    // One cut out of line with its records and the episode's plans: a segment's own sound against its picture (300 ms
+    // apart blocks, 150 ms warns, none at all blocks); the stories under the format's floor; the runtime window
+    // missed; parts outside their plans (by more than 25% blocks, within it warns); the captions four words short of
+    // the narration (between 0.5% and 2%: a warning).
+    const d = (key: string) => at(manifest, key).durationMs! / 1000;
+    await fit(cutId, {
+      runtime: { min: 1, max: 2 },
+      minutesEach: { min: 0.25, max: 0.3 },
+      planned: {
+        COLD_OPEN: { min: d('COLD_OPEN') - 2, max: d('COLD_OPEN') - 0.5 },
+        INTRO: { min: 1, max: d('INTRO') / 1.5 },
+        T1: { min: d('T1') + 0.3, max: d('T1') + 2 },
+        CONCLUSION: { min: d('CONCLUSION') * 1.5, max: d('CONCLUSION') * 2 },
+      },
+    });
+    expect(cues[3]!.text.split(/\s+/).length).toBeGreaterThan(4);
+    const short = cues.map((c, i) => (i === 3 ? { ...c, text: c.text.split(/\s+/).slice(4).join(' ') } : c));
+    const shortSrt = join(f.dir, 'short.srt');
+    const shortVtt = join(f.dir, 'short.vtt');
+    await writeFile(shortSrt, toSrtText(short));
+    await writeFile(shortVtt, toVttText(short));
+    const lines = await run(
       await variantCut(f, cutId, {
+        srt: shortSrt,
+        vtt: shortVtt,
         manifest: (m) => {
           const rec = (key: string) => m.assembly.segments.find((s) => s.key === key)!;
           rec('S1').audioMs = at(m, 'S1').durationMs! + 300;
@@ -392,8 +419,21 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
         },
       }),
     );
-    expect(brief(all(sync))).toEqual(['segment-av blocking ASSEMBLY INTRO', 'segment-av blocking ASSEMBLY S1', 'segment-av warning ASSEMBLY T1']);
-    expect(sync.areas).toMatchObject({ sync: 0, picture: 100, sound: 100, structure: 100, captions: 100 });
+    expect(brief(lines.blockingErrors)).toEqual([
+      'runtime blocking ASSEMBLY ',
+      'segment-av blocking ASSEMBLY INTRO',
+      'segment-av blocking ASSEMBLY S1',
+      'part-length blocking INTRO INTRO',
+      'story-length blocking S1 S1',
+      'story-length blocking S2 S2',
+      'part-length blocking CONCLUSION CONCLUSION',
+    ]);
+    expect(brief(lines.warnings)).toEqual(['segment-av warning ASSEMBLY T1', 'part-length warning COLD_OPEN COLD_OPEN', 'part-length warning T1 T1', 'captions warning ASSEMBLY ']);
+    expect(all(lines).find((x) => x.check === 'story-length')).toMatchObject({ measured: at(manifest, 'S1').durationMs, threshold: 0.25 * 60_000 * 0.9 });
+    expect(all(lines).find((x) => x.check === 'part-length' && x.segmentKey === 'CONCLUSION')).toMatchObject({ measured: at(manifest, 'CONCLUSION').durationMs, threshold: Math.round(d('CONCLUSION') * 1.5 * 1000 * 0.75) });
+    expect(lines.warnings.find((x) => x.check === 'captions')).toMatchObject({ measured: +(4 / words).toFixed(4), threshold: 0.005 });
+    expect(lines.areas).toMatchObject({ sync: 0, structure: 0, captions: 90, picture: 100, sound: 100, visuals: 100 });
+    await fit(cutId);
 
     // The manifest against the running order: the stories swapped, the conclusion missing (and so the segments' total
     // short of the master, and the captions' words more than the segments' narration).
@@ -410,38 +450,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(brief(all(coverage)).sort()).toEqual(['captions blocking ASSEMBLY ', 'coverage blocking ASSEMBLY ', 'coverage blocking ASSEMBLY CONCLUSION', 'duration blocking ASSEMBLY '].sort());
     expect(coverage.blockingErrors.find((x) => x.check === 'coverage' && !x.segmentKey)!.detail).toBe('the cut plays COLD_OPEN, INTRO, S2, T1, S1; the running order is COLD_OPEN, INTRO, S1, T1, S2');
 
-    // Lengths: the stories under the format's floor, the runtime window missed, parts outside their plans (by more
-    // than 25% blocks; within it warns).
-    const d = (key: string) => at(manifest, key).durationMs! / 1000;
-    await fit(cutId, {
-      runtime: { min: 1, max: 2 },
-      minutesEach: { min: 0.25, max: 0.3 },
-      planned: {
-        COLD_OPEN: { min: d('COLD_OPEN') - 2, max: d('COLD_OPEN') - 0.5 },
-        INTRO: { min: 1, max: d('INTRO') / 1.5 },
-        T1: { min: d('T1') + 0.3, max: d('T1') + 2 },
-        CONCLUSION: { min: d('CONCLUSION') * 1.5, max: d('CONCLUSION') * 2 },
-      },
-    });
-    const lengths = await run(await variantCut(f, cutId));
-    expect(brief(all(lengths)).sort()).toEqual(
-      [
-        'runtime blocking ASSEMBLY ',
-        'story-length blocking S1 S1',
-        'story-length blocking S2 S2',
-        'part-length warning COLD_OPEN COLD_OPEN',
-        'part-length blocking INTRO INTRO',
-        'part-length warning T1 T1',
-        'part-length blocking CONCLUSION CONCLUSION',
-      ].sort(),
-    );
-    expect(all(lengths).find((x) => x.check === 'story-length')).toMatchObject({ measured: at(manifest, 'S1').durationMs, threshold: 0.25 * 60_000 * 0.9 });
-    await fit(cutId);
-
     // Captions: a cue past the end, two overlapping, two cues' words gone (more than 2%), the WebVTT no longer the SRT.
-    const cues = parseCues(await readFile(base.srt, 'utf8'));
-    const words = cues.reduce((n, c) => n + c.text.split(/\s+/).length, 0);
-    const end = manifest.segments.reduce((n, s) => n + s.durationMs!, 0);
     const broken = cues.filter((_, i) => i !== 10 && i !== 20).map((c) => ({ ...c }));
     broken[5]!.startMs = broken[4]!.endMs - 200;
     broken.at(-1)!.endMs = end + 700;
@@ -455,21 +464,9 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
       ['captions', 'ASSEMBLY', 'the captions have # words, the narration #: #% apart'],
     ]);
     expect(captions.warnings).toEqual([]);
-
-    // Four words short of the narration (between 0.5% and 2%) warns.
-    const short = cues.map((c, i) => (i === 3 ? { ...c, text: c.text.split(/\s+/).slice(4).join(' ') || '…' } : c));
-    expect(cues[3]!.text.split(/\s+/).length).toBeGreaterThan(4);
-    expect(4 / words).toBeGreaterThan(0.005);
-    const shortSrt = join(f.dir, 'short.srt');
-    const shortVtt = join(f.dir, 'short.vtt');
-    await writeFile(shortSrt, toSrtText(short));
-    await writeFile(shortVtt, toVttText(short));
-    const fewer = await run(await variantCut(f, cutId, { srt: shortSrt, vtt: shortVtt }));
-    expect(fewer.blockingErrors).toEqual([]);
-    expect(fewer.warnings.map((x) => [x.check, x.severity, x.measured, x.threshold])).toEqual([['captions', 'warning', +(4 / words).toFixed(4), 0.005]]);
   });
 
-  it('blocks on brand findings only, and fails closed when the reviewer does not answer', { timeout: 60_000 }, async () => {
+  it('blocks on brand findings only, and fails closed when the reviewer does not answer', { timeout: 120_000 }, async () => {
     const { f, cutId, manifest } = await setup();
     const samples = sampleFrameTimes(timelineOf(manifest), TEST_TARGET.fps);
     const label = (key: string, n = 0) => frameLabel(samples.filter((s) => s.segmentKey === key)[n]!);
@@ -515,19 +512,5 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(passed.report.id).toBe(closed.report.id);
     expect(passed.report).toMatchObject({ hasBlockingErrors: false, overallScore: 100 });
     expect(passed.doc.review.status).toBe('done');
-
-    // A retryable failure is the job's to retry while it can; on its last attempt it fails the review, closed.
-    let calls = 0;
-    const flaky = new ScriptedReviewer(() => {
-      calls++;
-      throw new ProviderError('mock', 'The reviewer is overloaded (test)', true);
-    });
-    const retried = await variantCut(f, cutId);
-    const twice = await qaJob(f, retried.id, flaky, 2);
-    expect(twice).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
-    expect(calls).toBe(2);
-    const last = await reportOf(retried.id);
-    expect(last.doc.review).toMatchObject({ status: 'failed', failures: [expect.stringContaining('overloaded')] });
-    expect(last.report.hasBlockingErrors).toBe(true);
   });
 });

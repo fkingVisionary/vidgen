@@ -1,5 +1,25 @@
 /**
  * An anthology episode's media (docs/design/ANTHOLOGY_EPISODES.md §7–§9): the
- * connective segments, the assembled master and its QA.
+ * connective segments, the assembled master and its QA. The three stages run
+ * on the episode's frame project; apps/api registers them (behind
+ * EPISODES_ENABLED) and the Director queues their jobs.
  */
-export {};
+export { createEpisodeFrameRenderStage, FrameSegmentAssetMeta, STING_LOGO_ROLES, type EpisodeFrameRenderDeps, type SegmentWord } from './frame-render.ts';
+export { FRAME_FIX_DIRECTIVES, FRAME_RENDER_VERSION, PRESENTER_SET_NAMES, parseFrameFixes, type FrameOverrides, type PresenterSetName } from './presenter-spec.ts';
+export { selectColdOpenClips, SPOILER_SHARE, type ColdOpenSelection } from './cold-open.ts';
+export { ASSEMBLE_STEPS, CutAssemblyRecord, createEpisodeAssembleStage, cutJobPrefix, cutManifestHash, EPISODE_ASSEMBLER_VERSION, type AssembleStep, type EpisodeAssembleDeps } from './assemble.ts';
+export {
+  AV_TOLERANCE_MS,
+  CAPTION_WORDS_TOLERANCE,
+  createEpisodeQaStage,
+  EPISODE_QA_VERSION,
+  PART_LENGTH_MARGIN,
+  QA_AREA_CATEGORY,
+  QA_AREAS,
+  STORY_LENGTH_FACTORS,
+  type EpisodeQaCheck,
+  type EpisodeQaDeps,
+  type EpisodeQaFinding,
+  type QaArea,
+} from './qa.ts';
+export { BRAND_BLOCKING_KINDS, EPISODE_QA_PROMPT_VERSION, EPISODE_QA_TASK, VISION_FINDING_KINDS, VisionReviewOutput, type VisionFindingKind } from './vision-review.ts';
