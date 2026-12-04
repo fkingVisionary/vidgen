@@ -2919,6 +2919,52 @@ later does not change versions already written. A stage reads the section
 only from `resolveChannelConfig(...).profile`, never from the guide row or
 the newest version.
 
+### Look bench
+
+`runLookBench` (`modules/animation/src/bench/look.ts`) draws a fixed
+five-shot, 20-second story in a channel's look and asks the look judge for a
+score per scene. It runs on a bench channel of its own, never the real one.
+Two profiles (`LOOK_BENCH`, fixtures in `bench/fixtures.ts`):
+`history-economics` (Tulip Mania, Haarlem 1637, on `look-bench`, with the
+channel's approved anchor files) and `say-what` (the Dancing Plague,
+Strasbourg 1518, on `look-bench-say-what`, from `sayWhatGuide()`).
+
+- **Anchor candidates.** Say What? has no approved style anchor yet, so its
+  bench paints two candidates before the cast
+  (`CastLibrary.paintAnchorCandidate`: one full-body invented period figure
+  on white, one illustrated street), imports them (`importStyleAnchor`) and
+  sets them (`setStyleAnchors`) on the bench channel only, and draws the
+  cast with them. Later runs reuse them; `fresh` paints new ones. A REJECTED
+  candidate is not set. Making a candidate the channel's anchor is the
+  owner's decision; the bench never touches the `say-what` channel or its
+  guide.
+- **The cap.** One cap per run (`maxCostUsd`, on estimates) covers every
+  paid call: the candidates, the cast pictures, their vision checks and the
+  judge, all through the ledger (`libraryCaller`), each row tagged
+  `request.lookBench` with the run id. A call is made only when its estimate
+  fits what is left, an unpriced one never; what the cap refused is
+  OVER_BUDGET in the result.
+- **No spending of their own.** Each run pins the bench channel PAUSED at
+  L0, and it has no projects: the ideas scheduler, idea generation and the
+  autopilot only pick ACTIVE channels above L0. `fresh` retires the bench
+  channel's cast.
+- **The trigger.** `POST /api/animation/look-bench` (`apps/api/src/routes/bench.ts`,
+  behind Basic auth) takes `{profile, maxCostUsd? (default 1, at most 5),
+  fresh?}` and answers 202 with the run id; the run goes on in the API
+  process with the container's providers and the ANIMATION_RENDER settings,
+  one at a time (409). MOCK providers run too, and the record says so. The
+  outputs go to storage under `bench/look/<runId>/`: `run.json` (RUNNING,
+  then DONE, FAILED or INTERRUPTED; cap, spend, ledger sums, timings, notes,
+  scores, cast statuses, files), the frames, `contact-sheet.png`,
+  `silent.mp4`, `spec.json`, `scores.json`, the candidates and every cast
+  picture. `GET /api/animation/look-bench` lists recent runs,
+  `GET …/:runId` returns the record with a URL per file and
+  `GET …/:runId/files/<path>` streams one (ranged for the video); a path
+  outside the run is refused. A record a restarted server left RUNNING
+  reads INTERRUPTED. No table: the records are storage objects.
+- **CLI.** `pnpm --filter @docengine/animation bench:look` runs the same
+  bench locally (BENCH_PROFILE, BENCH_FRESH=1; MOCK unless BENCH_REAL=1).
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |
