@@ -146,8 +146,8 @@ export class Judge {
   /**
    * The rubric a project's gate is judged with now (its channel's guide and format included; one that cannot be read is
    * an error). COMMISSION: the commissioning judge() decides on, the episode's snapshot (commissioningSource), which a
-   * later edit of the guide's commissioning never changes. ANIMATION: the render it would judge now (the newest
-   * finished one) decides whether he is judged as carrying the narrator.
+   * later edit of the guide's commissioning never changes. ANIMATION: whether the render it would judge now (the newest
+   * finished one) carries the narrator.
    */
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
     const channel = await this.channelGuide(projectId);
