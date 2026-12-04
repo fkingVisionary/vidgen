@@ -6,7 +6,21 @@ import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES } from '@docengine/channel';
 import { NarrationTimelineEntry, RENDER_LIMITS, type EpisodeCutManifest, type JobType, type RenderSpec } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
-import { ALL_MOCK, MockAIProvider, buildAssetKey, createProviders, fileStorage, type ProviderSet, type StorageProvider } from '@docengine/providers';
+import {
+  ALL_MOCK,
+  MockAIProvider,
+  MockImageProvider,
+  ProviderError,
+  buildAssetKey,
+  createProviders,
+  fileStorage,
+  type AIProvider,
+  type ImageProvider,
+  type ObjectGenerationRequest,
+  type ObjectGenerationResult,
+  type ProviderSet,
+  type StorageProvider,
+} from '@docengine/providers';
 import { createScriptStage, loadFrameById } from '@docengine/script';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedVoiceProfile, type EpisodeFrameFixture } from '../../../test/fixtures/episode-frame.ts';
 import { EPISODE_ASSEMBLER_VERSION, cutManifestHash } from './assemble.ts';
@@ -326,10 +340,75 @@ export async function runFrameJob(db: Database, f: Pick<EpisodeMediaFixture, 'fr
 }
 
 /** EPISODE_FRAME_RENDER of the fixture's order with its scripted renderer, at the test size (`deps` override the stage's). */
-export const renderFrame = (db: Database, f: EpisodeMediaFixture, input: Record<string, unknown> = {}, deps: Partial<EpisodeFrameRenderDeps> = {}) =>
-  runFrameJob(db, f, 'EPISODE_FRAME_RENDER', { episodeId: f.frame.episodeId, orderVersion: f.frame.orderVersion, ...input }, {
-    EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(f.narration.file), ...TEST_SIZE, render: f.renderer.render, workDir: f.dir, ...deps }),
-  });
+export const renderFrame = (db: Database, f: EpisodeMediaFixture, input: Record<string, unknown> = {}, deps: Partial<EpisodeFrameRenderDeps> = {}, o: { maxAttempts?: number } = {}) =>
+  runFrameJob(
+    db,
+    f,
+    'EPISODE_FRAME_RENDER',
+    { episodeId: f.frame.episodeId, orderVersion: f.frame.orderVersion, ...input },
+    { EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: narrationFrom(f.narration.file), ...TEST_SIZE, render: f.renderer.render, workDir: f.dir, ...deps }) },
+    o,
+  );
+
+// ── Scripted providers that are not the mock (the price path) ────────────────
+
+/** The scripted image provider's name and model. */
+export const SCRIPTED_IMAGE = { name: 'scripted-image', model: 'scripted-image-1' } as const;
+
+/**
+ * An image provider that is not the mock: the placeholder painter behind a price list, so a picture has an estimate
+ * before it is made and a priced ledger row after. Nothing leaves the process. `painted()` counts its pictures.
+ */
+export function pricedImageProvider(usdPerImage = 0.003): { provider: ImageProvider; painted: () => number } {
+  const painter = new MockImageProvider();
+  let painted = 0;
+  const provider: ImageProvider = {
+    info: { kind: 'IMAGE', name: SCRIPTED_IMAGE.name, mock: false, rates: [{ provider: SCRIPTED_IMAGE.name, unit: 'IMAGES', usdPerUnit: usdPerImage }] },
+    defaults: { model: SCRIPTED_IMAGE.model },
+    estimateCostUsd: () => ({ usd: usdPerImage, source: 'the test price list' }),
+    async generate(req) {
+      painted++;
+      const r = await painter.generate(req);
+      return { ...r, costUsd: usdPerImage, meta: { provider: SCRIPTED_IMAGE.name, model: req.model ?? SCRIPTED_IMAGE.model, mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }] } };
+    },
+    check: () => painter.check(),
+  };
+  return { provider, painted: () => painted };
+}
+
+/** The scripted QA model's name, its one priced model, and what one of its calls is booked at (5,000 tokens in, 200 out). */
+export const SCRIPTED_QA = { name: 'scripted-qa', model: 'scripted-qa-1', inputUsd: 1e-6, outputUsd: 5e-6, callUsd: 0.006 } as const;
+
+/** What the scripted QA model answers a set's asset QA with: the picture passes, it fails (text in it), or the reviewer is down. */
+export type SetQaAnswer = 'pass' | 'fail' | 'down';
+
+/**
+ * A vision model that is not the mock: it answers the cast's asset QA from a queue (the last answer repeats) and
+ * records every call. Only its own model has a price, so another model is unpriced. Nothing leaves the process.
+ */
+export class ScriptedSetQa implements AIProvider {
+  readonly info = {
+    kind: 'AI' as const,
+    name: SCRIPTED_QA.name,
+    mock: false,
+    rates: [
+      { provider: SCRIPTED_QA.name, model: SCRIPTED_QA.model, unit: 'INPUT_TOKENS' as const, usdPerUnit: SCRIPTED_QA.inputUsd },
+      { provider: SCRIPTED_QA.name, model: SCRIPTED_QA.model, unit: 'OUTPUT_TOKENS' as const, usdPerUnit: SCRIPTED_QA.outputUsd },
+    ],
+  };
+  readonly calls: { task: string; model: string | undefined; answer: SetQaAnswer }[] = [];
+  constructor(public answers: SetQaAnswer[]) {}
+  async generateText(): Promise<never> {
+    throw new ProviderError(SCRIPTED_QA.name, 'not used', false);
+  }
+  async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const answer = this.answers.length > 1 ? this.answers.shift()! : this.answers[0]!;
+    this.calls.push({ task: req.task, model: req.model, answer });
+    if (answer === 'down') throw new ProviderError(SCRIPTED_QA.name, 'the reviewer is down (test)', true);
+    const verdict = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: answer === 'pass', keyoutClean: true, resemblesPresenter: false, issues: answer === 'pass' ? [] : ['a sign with letters on the wall (test)'] };
+    return { object: req.schema.parse(verdict), meta: { provider: SCRIPTED_QA.name, model: req.model ?? SCRIPTED_QA.model, mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
+  }
+}
 
 /** The cut the Director makes for an order whose segments are all RENDERED: the next version, ASSEMBLING, its manifest (segments in playback order) and its hash. */
 export async function createCut(db: Database, f: Pick<EpisodeMediaFixture, 'frame'>, o: { reencode?: string[]; assembleJobId?: string | null } = {}) {

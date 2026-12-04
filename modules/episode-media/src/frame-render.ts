@@ -381,11 +381,11 @@ class FrameRenderRun {
       const unchanged = async ({ segment, hash }: Prepared) => segment.inputHash === hash && !!segment.assetId && segment.status === 'RENDERED' && (await ctx.db.mediaAsset.count({ where: { id: segment.assetId } })) > 0;
       let all = await prepareAll();
       if (this.owed.size) {
-        // A DRAFT set's owed QA is settled before anything is rendered, and only then: a run that renders nothing spends nothing.
-        let renders = false;
-        for (const p of all) renders ||= !(await unchanged(p));
-        if (renders) {
-          await this.settleSets(guide);
+        // A DRAFT set's owed QA is settled before anything is rendered with it, and only then: a run that renders nothing with it spends nothing.
+        const needed = new Set<PresenterSetName>();
+        for (const p of all) if ('set' in p.backdrop && this.owed.has(p.backdrop.set) && !(await unchanged(p))) needed.add(p.backdrop.set);
+        if (needed.size) {
+          await this.settleSets(needed, guide);
           all = await prepareAll();
         }
       }
@@ -417,7 +417,8 @@ class FrameRenderRun {
   }
 
   private summary(episodeId: string, superseded: boolean) {
-    const uncheckedSets = [...this.unchecked.keys()].map((name) => PRESENTER_SETS[name].key);
+    // Used before their asset QA could be made: asked for in this run without an answer, or a DRAFT nothing was rendered with.
+    const uncheckedSets = [...new Set([...this.unchecked.keys(), ...this.owed])].map((name) => PRESENTER_SETS[name].key);
     const line = `Frame render of order v${this.input.orderVersion}: ${this.rendered.length} rendered (${this.rendered.join(', ') || 'none'}), ${this.skipped.length} unchanged${uncheckedSets.length ? `; used unchecked: ${uncheckedSets.join(', ')}` : ''}${superseded ? '; stopped: the order was superseded' : ''}`;
     this.ctx.logger.info({ rendered: this.rendered, skipped: this.skipped, uncheckedSets }, line);
     return { episodeId, orderVersion: this.input.orderVersion, rendered: this.rendered, skipped: this.skipped, superseded, uncheckedSets };
@@ -566,10 +567,12 @@ class FrameRenderRun {
     return set;
   }
 
-  /** The DRAFT sets used so far, each taken up where it stopped: its owed asset QA made, and what follows from it. */
-  private async settleSets(guide: EffectiveGuide) {
-    for (const name of [...this.owed]) this.sets.set(name, await this.librarySet(name, guide));
-    this.owed.clear();
+  /** DRAFT sets used so far, each taken up where it stopped: its owed asset QA made, and what follows from it (a new picture changes the hash of every segment that stands in the set). */
+  private async settleSets(names: ReadonlySet<PresenterSetName>, guide: EffectiveGuide) {
+    for (const name of names) {
+      this.sets.set(name, await this.librarySet(name, guide));
+      this.owed.delete(name);
+    }
   }
 
   /**
