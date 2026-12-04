@@ -69,6 +69,14 @@ describe('the inputs', () => {
     expect(channels.parse('archived')).toEqual(['archived']);
     expect(channels.parse(' archived , internal ')).toEqual(['archived', 'internal']);
     expect(channels.safeParse('archived,deleted').success).toBe(false);
+    // Given more than once (?include=archived&include=internal), alone or mixed with the comma form.
+    expect(channels.parse(['archived', 'internal'])).toEqual(['archived', 'internal']);
+    expect(channels.parse(['archived,internal', ' archived ', ''])).toEqual(['archived', 'internal', 'archived']);
+    expect(channels.parse([])).toEqual([]);
+    expect(channels.safeParse(['archived', 'deleted']).success).toBe(false);
+    // The values are written in lower case: another spelling is not one of them.
+    expect(channels.safeParse('Archived').success).toBe(false);
+    expect(channels.safeParse(7).success).toBe(false);
     expect(listIncludes(PROJECT_LIST_INCLUDES).safeParse('internal').success).toBe(false);
   });
 });

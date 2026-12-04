@@ -494,6 +494,55 @@ describe('archiving a channel', () => {
     expect(res.json<ChannelView>()).toMatchObject({ status: 'ARCHIVED', autonomyLevel: 'L0', archiveBlockers: [], lastChange: { from: 'PAUSED', to: 'ARCHIVED', reason: 'folded into Say What?' } });
   });
 
+  it("cancels a paused channel's queued jobs, each with an event that names the archive; a running job, or an active channel's queued job, still refuses it", async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    const other = await secondChannel(s);
+    const queue = async (title: string, channel: string) => {
+      const projectId = await film(s, channel, title);
+      const job = await s.c.projects.enqueueJob(projectId, { type: 'RESEARCH' }, 'test');
+      return { projectId, jobId: job.id };
+    };
+    const first = await queue('The South Sea Bubble', channelId);
+    const second = await queue('The Mississippi Company', channelId);
+    const elsewhere = await queue('A film of another channel', other);
+    const view = async () => (await s.call('GET', `/api/channels/${H}`)).json<ChannelView>();
+    const statuses = async () => (await db.job.findMany({ where: { id: { in: [first.jobId, second.jobId, elsewhere.jobId] } }, orderBy: { createdAt: 'asc' }, select: { status: true } })).map((j) => j.status);
+
+    // Active: queued jobs would be claimed and run, so they refuse the archive as before, and nothing is cancelled.
+    expect(await view()).toMatchObject({ archiveBlockers: ['2 jobs on its films are queued or running.'], archiveCancels: 0 });
+    refused(await setStatus(s, H, { status: 'ARCHIVED' }), `${NAME} cannot be archived yet. 2 jobs on its films are queued or running.`);
+    expect(await statuses()).toEqual(['QUEUED', 'QUEUED', 'QUEUED']);
+
+    // Paused: its queued jobs are held, and an archive would cancel them. The channel says how many beforehand.
+    expect((await setStatus(s, H, { status: 'PAUSED' })).statusCode).toBe(200);
+    expect(await view()).toMatchObject({ archiveBlockers: [], archiveCancels: 2 });
+    // A job that is running is never cancelled: it still refuses the archive, and the queued one beside it is left alone.
+    await db.job.update({ where: { id: first.jobId }, data: { status: 'RUNNING', startedAt: new Date() } });
+    expect(await view()).toMatchObject({ archiveBlockers: ['1 job on its films is running.'], archiveCancels: 1 });
+    refused(await setStatus(s, H, { status: 'ARCHIVED' }), `${NAME} cannot be archived yet. 1 job on its films is running.`);
+    expect(await statuses()).toEqual(['RUNNING', 'QUEUED', 'QUEUED']);
+    await db.job.update({ where: { id: first.jobId }, data: { status: 'QUEUED', startedAt: null } });
+
+    const res = await setStatus(s, H, { status: 'ARCHIVED', reason: 'folded into Say What?', foldedInto: 'say-what' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json<ChannelView>()).toMatchObject({ status: 'ARCHIVED', archiveBlockers: [], archiveCancels: 0 });
+    expect(await statuses()).toEqual(['CANCELLED', 'CANCELLED', 'QUEUED']);
+    for (const { projectId, jobId } of [first, second]) {
+      expect(await db.job.findUniqueOrThrow({ where: { id: jobId }, select: { error: true, completedAt: true } })).toEqual({ error: `Cancelled: ${NAME} was archived`, completedAt: expect.any(Date) });
+      const events = await db.projectEvent.findMany({ where: { projectId, type: 'JOB_CANCELLED' }, select: { message: true, jobId: true, data: true } });
+      expect(events).toEqual([{ message: `Queued RESEARCH job cancelled: ${NAME} was archived by dashboard (folded into Say What?)`, jobId, data: expect.objectContaining({ actor: 'dashboard', channelId, reason: 'folded into Say What?' }) }]);
+      // The film stays where it was: brought back, the cancelled job can be run again.
+      expect((await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { status: true } })).status).toBe('RESEARCHING');
+    }
+    expect(await db.projectEvent.count({ where: { projectId: elsewhere.projectId, type: 'JOB_CANCELLED' } })).toBe(0);
+
+    expect((await setStatus(s, H, { status: 'ACTIVE' })).statusCode).toBe(200);
+    const retried = await s.call('POST', `/api/jobs/${first.jobId}/retry`);
+    expect(retried.statusCode, retried.body).toBeLessThan(300);
+    expect(await db.job.count({ where: { projectId: first.projectId, status: 'QUEUED' } })).toBe(1);
+  });
+
   it('refuses what a paused channel refuses, and a new guide version and a publishing sign-in on top', async () => {
     const s = await start();
     const { channelId } = await seedAnimationLibrary(db);
@@ -547,7 +596,10 @@ describe('archiving a channel', () => {
     expect(await slugs()).toEqual({ slugs: ['say-what'], archived: '1', internal: '0' });
     expect(await slugs('?include=archived')).toEqual({ slugs: [H, 'say-what'], archived: '0', internal: '0' });
     expect(await slugs('?include=archived,internal')).toEqual({ slugs: [H, 'say-what'], archived: '0', internal: '0' });
+    expect(await slugs('?include=archived&include=internal')).toEqual({ slugs: [H, 'say-what'], archived: '0', internal: '0' });
     expect((await s.call('GET', '/api/channels?include=deleted')).statusCode).toBe(400);
+    expect((await s.call('GET', '/api/channels?include=archived&include=deleted')).statusCode).toBe(400);
+    expect((await s.call('GET', '/api/channels?include=Archived')).statusCode).toBe(400);
     // One channel is still read by its ref, whatever its status.
     expect((await s.call('GET', `/api/channels/${H}`)).json<ChannelView>()).toMatchObject({ status: 'ARCHIVED' });
 

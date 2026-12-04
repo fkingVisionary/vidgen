@@ -32,6 +32,7 @@ export {
 export {
   CHANNEL_LIST_INCLUDE,
   archiveBlockers,
+  archiveCancels,
   assertAutonomyAllowed,
   channelListFilter,
   loadChannelView,

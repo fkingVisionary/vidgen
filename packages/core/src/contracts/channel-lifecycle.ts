@@ -138,13 +138,24 @@ export const CHANNEL_LIST_INCLUDES = ['archived', 'internal'] as const;
 export type ChannelListInclude = (typeof CHANNEL_LIST_INCLUDES)[number];
 export const PROJECT_LIST_INCLUDES = ['archived'] as const;
 
-/** `?include=archived,internal` as a list of the values a route knows (an unknown value is a 400). */
+/**
+ * `?include=` as a list of the values a route knows: the comma form (`?include=archived,internal`), the parameter
+ * given more than once (`?include=archived&include=internal`), or both. Empty items and spaces around an item are
+ * dropped, and a value given twice is as good as once. The values are case-sensitive (lower case, as listed above): an
+ * unknown value, another spelling included, is a 400.
+ */
 export function listIncludes<T extends string>(known: readonly T[]) {
+  const One = z.string().max(200);
   return z
-    .string()
-    .max(200)
+    .union([One, z.array(One).max(20)])
     .optional()
-    .transform((raw) => (raw ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+    .transform((raw) =>
+      [raw ?? []]
+        .flat()
+        .flatMap((item) => item.split(','))
+        .map((s) => s.trim())
+        .filter(Boolean),
+    )
     .pipe(z.array(z.enum(known as readonly [T, ...T[]])));
 }
 
@@ -195,4 +206,9 @@ export interface ChannelView extends ChannelListItemView {
   changes: ChannelStatusChangeView[];
   /** What would refuse an archive now, each in plain words (empty: it can be archived; always empty once archived). */
   archiveBlockers: string[];
+  /**
+   * How many queued jobs an archive would cancel now: a PAUSED channel's, which are held and would never run (each
+   * gets an event naming the archive). 0 for an ACTIVE channel, where a queued job is a blocker instead, and once archived.
+   */
+  archiveCancels: number;
 }

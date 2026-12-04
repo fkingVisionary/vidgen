@@ -109,6 +109,7 @@ describe('POST /api/projects/:id/archive and /unarchive', () => {
     const all = await list('?include=archived');
     expect(all.hidden).toBe('0');
     expect(all.projects.find((p) => p.id === film.id)!.archivedAt).toBe(detail.archivedAt);
+    expect((await list('?include=archived&include=archived')).hidden).toBe('0');
     expect((await s.call('GET', '/api/projects?include=deleted')).statusCode).toBe(400);
     // Still read by its id, with everything it has.
     expect((await s.call('GET', `/api/projects/${film.id}`)).json<ProjectDetailView>().archivedAt).toBe(detail.archivedAt);
