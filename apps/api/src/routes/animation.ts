@@ -57,6 +57,9 @@ const UploadQuery = z.object({ meta: z.string().min(2).max(20_000) });
 /** Media the dashboard plays or shows same-origin: renders, cast sprites and sets, music. */
 const SERVED_KINDS = new Set(['VIDEO_CLIP', 'IMAGE', 'MUSIC', 'RENDER']);
 
+/** A cut's two caption files, by the type each is stored with: the column of the cut that names it. */
+const CAPTION_COLUMN: Readonly<Record<string, 'vttAssetId' | 'srtAssetId'>> = { 'text/vtt': 'vttAssetId', 'application/x-subrip': 'srtAssetId' };
+
 /**
  * The two kinds a channel's brand files are stored as, and the one type each is served with. They are served only for
  * a registered brand file (isBrandRegistryAsset: the mascot's vector set, the logos, the brand fonts, which come from
@@ -430,7 +433,22 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   };
 
   /**
-   * A render's MP4, a cast sprite or set, a library track, or a registered brand file (a vector or a font), streamed from storage with byte ranges (sendStored): a phone seeks a long master without the API ever
+   * The type a caption file is served with, or null when the route refuses it: a SUBTITLE asset is served only as the
+   * sidecar of a cut whose master the route serves (the VTT the cut names as its VTT, typed text/vtt, or the SRT it
+   * names as its SRT, typed application/x-subrip, as assembly stores them). Any other subtitle stays a 404.
+   */
+  const captionType = async (asset: { id: string; kind: string; mimeType: string }): Promise<string | null> => {
+    if (asset.kind !== 'SUBTITLE') return null;
+    const type = asset.mimeType.split(';')[0]!.trim().toLowerCase();
+    const column = CAPTION_COLUMN[type];
+    if (!column) return null;
+    const cut = await c.db.episodeCut.findFirst({ where: column === 'vttAssetId' ? { vttAssetId: asset.id } : { srtAssetId: asset.id }, select: { asset: true } });
+    return cut?.asset && servedMediaType(cut.asset) !== null ? type : null;
+  };
+
+  /**
+   * A render's MP4, a cast sprite or set, a library track, a registered brand file (a vector or a font), or a cut's
+   * captions, streamed from storage with byte ranges (sendStored): a phone seeks a long master without the API ever
    * holding it. GET and HEAD (a HEAD reads no byte).
    */
   app.route({
@@ -440,7 +458,7 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     handler: async (req, reply) => {
       const { id } = IdParams.parse(req.params);
       const asset = await c.db.mediaAsset.findUnique({ where: { id } });
-      const type = asset ? servedMediaType(asset) : null;
+      const type = asset ? (servedMediaType(asset) ?? (await captionType(asset))) : null;
       if (!asset || type === null) throw new NotFoundError('Media', id);
       return sendStored(req, reply, c.providers.storage, asset.storageKey, type, {
         mock: asset.isMock,

@@ -18,7 +18,8 @@ import { mediaUrl } from '../media.ts';
  * The media route (GET and HEAD /api/media/:id) on a real database: a stored file is streamed from storage, never
  * read whole (storage.get is never called): 200 for the whole file, 206 with its Content-Range for the first bytes,
  * a suffix, an open-ended range and the first range of a set, 416 past the end, a HEAD with no byte read; every asset
- * refused before is still refused; the videos an episode's views will point at go through it; and a 128 MB file, produced only as it is read,
+ * refused before is still refused; a cut's captions are served (the VTT as text/vtt) only beside a master the route
+ * serves; the files an episode's views will point at go through it; and a 128 MB file, produced only as it is read,
  * starts to arrive while almost all of it is unread, and the route reads no further than the client takes.
  */
 
@@ -235,7 +236,7 @@ describe('what the media route serves, and to whom', () => {
         ['another file', { kind: 'OTHER', mimeType: 'application/octet-stream' }],
         ['a vector that is no brand file', { kind: 'VECTOR', mimeType: 'image/svg+xml' }],
         ['a font that is no brand file', { kind: 'FONT', mimeType: 'font/ttf' }],
-        ['subtitles', { kind: 'SUBTITLE', mimeType: 'text/vtt' }],
+        ['subtitles that belong to no cut', { kind: 'SUBTITLE', mimeType: 'text/vtt' }],
       ];
       for (const [what, data] of refused) {
         const asset = await stored(storage, data, 'x');
@@ -255,7 +256,55 @@ describe('what the media route serves, and to whom', () => {
     }
   });
 
-  it("serves every video an episode's views point at: a cut's master, a connective segment, a story segment's render", async () => {
+  it("serves a cut's captions beside its master: the VTT as text/vtt (a <track> loads it), with ranges, and the SRT as stored", async () => {
+    const { c, app, storage } = await start();
+    try {
+      const e = await episodeCut(storage);
+      const vtt = await app.inject({ method: 'GET', url: mediaUrl(e.vtt.id) });
+      expect([vtt.statusCode, vtt.headers['content-type'], vtt.headers['x-content-type-options'], vtt.body]).toEqual([200, 'text/vtt', 'nosniff', e.vttText]);
+      const part = await app.inject({ method: 'GET', url: mediaUrl(e.vtt.id), headers: { range: 'bytes=0-5' } });
+      expect([part.statusCode, part.body, part.headers['content-range']]).toEqual([206, 'WEBVTT', `bytes 0-5/${Buffer.byteLength(e.vttText)}`]);
+      const srt = await app.inject({ method: 'GET', url: mediaUrl(e.srt.id) });
+      expect([srt.statusCode, srt.headers['content-type']]).toEqual([200, 'application/x-subrip']);
+      expect(srt.body).toMatch(/^1\n00:00:00,000 --> 00:00:02,000\n/);
+      // The master and the captions are one cut's files, each from the same route.
+      expect((await app.inject({ method: 'GET', url: mediaUrl(e.master!.id), headers: { range: 'bytes=0-1' } })).statusCode).toBe(206);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('refuses captions that are not the sidecar of a served master: no master, a master it refuses, the wrong column or type, a page', async () => {
+    const { c, app, storage } = await start();
+    try {
+      const noMaster = await episodeCut(storage, { master: null });
+      const refusedMaster = await episodeCut(storage, { master: { kind: 'DOCUMENT', mimeType: 'video/mp4' } });
+      const served = await episodeCut(storage);
+      // A page typed as captions and named as the cut's VTT, and the SRT named in the VTT's place.
+      const page = await stored(storage, { projectId: served.frame.id, kind: 'SUBTITLE', mimeType: 'text/html' }, '<script>alert(1)</script>');
+      const swapped = await db.episodeCut.create({ data: { episodeId: served.episode.id, version: 2, orderVersion: 1, status: 'READY', manifest: {}, manifestHash: `test-${randomUUID()}`, assetId: served.master!.id, srtAssetId: served.vtt.id, vttAssetId: page.id, chapters: [] } });
+      const srtAsVtt = await stored(storage, { projectId: served.frame.id, kind: 'SUBTITLE', mimeType: 'application/x-subrip' }, '1\n');
+      await db.episodeCut.update({ where: { id: swapped.id }, data: { vttAssetId: srtAsVtt.id } });
+      for (const [what, id] of [
+        ['the VTT of a cut with no master', noMaster.vtt.id],
+        ['the SRT of a cut with no master', noMaster.srt.id],
+        ['the VTT of a cut whose master the route refuses', refusedMaster.vtt.id],
+        ['a page typed as captions', page.id],
+        ['an SRT named as a VTT', srtAsVtt.id],
+      ] as const) {
+        const r = await app.inject({ method: 'GET', url: mediaUrl(id) });
+        expect([what, r.statusCode]).toEqual([what, 404]);
+      }
+      // The served cut's own captions are still served (a VTT named in another cut's SRT place does not unserve it).
+      expect((await app.inject({ method: 'GET', url: mediaUrl(served.vtt.id) })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it("serves every file an episode's views point at: a cut's master and captions, a connective segment, a story segment's render", async () => {
     const { c, app, storage } = await start();
     try {
       const e = await episodeCut(storage);
@@ -265,6 +314,12 @@ describe('what the media route serves, and to whom', () => {
       for (const id of [e.master!.id, connective.id, story.id]) {
         const r = await app.inject({ method: 'GET', url: mediaUrl(id), headers: { range: 'bytes=0-1023' } });
         expect([r.statusCode, r.headers['content-type'], r.headers['content-range']]).toEqual([206, 'video/mp4', expect.stringMatching(/^bytes 0-1023\//)]);
+      }
+      for (const [id, type] of [
+        [e.vtt.id, 'text/vtt'],
+        [e.srt.id, 'application/x-subrip'],
+      ] as const) {
+        expect((await app.inject({ method: 'GET', url: mediaUrl(id) })).headers['content-type']).toBe(type);
       }
     } finally {
       await app.close();
