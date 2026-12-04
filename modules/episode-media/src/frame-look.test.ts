@@ -34,7 +34,7 @@ const SOURCES = [
 /** The timing and look constants a segment is built with (those of other packages too). */
 const CONSTANTS = { CONNECTIVE_TIMING, TRANSITION_BACKDROP, CLIP_VIGNETTE, MAX_DRY_JOIN_MS, MIN_TAIL_MS, LOWER_THIRD_TEXT, CONNECTIVE_BOUNDARY, TRANSITION_MS, presenter: RENDER_LIMITS.presenter, minSceneMs: RENDER_LIMITS.minSceneMs, fps: RENDER_LIMITS.fps };
 
-const RECORDED = { version: 'episode-frame.2', digest: 'ec0b6f600dae0cfdd7264a0cf9f2e1147aa3ee987cde832bc9b6ad70375b30c1' };
+const RECORDED = { version: 'episode-frame.2', digest: '4365f18106669a6355f74cede65b83e765ea212c4cf3732ec550abb99986b91b' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

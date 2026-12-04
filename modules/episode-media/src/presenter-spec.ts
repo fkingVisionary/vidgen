@@ -128,11 +128,15 @@ export const PRESENTER_SET_NAMES = Object.keys(PRESENTER_SETS) as PresenterSetNa
 
 /**
  * A presenter set as the channel's library makes it: the studio is described for the channel it is painted for, in
- * the profile's own words for what the channel is (identity.descriptor). The other sets name no subject.
+ * the profile's own words for what the channel is (identity.descriptor, without an article it may begin with). The
+ * other sets name no subject.
  */
 export function presenterSetSpec(name: PresenterSetName, profile: { identity: { descriptor: string } }): { key: string; name: string; description: string } {
   const set = PRESENTER_SETS[name];
-  const subject = profile.identity.descriptor.trim().replace(/[.:;,\s]+$/, '');
+  const subject = profile.identity.descriptor
+    .trim()
+    .replace(/^(?:an?|the)\s+/i, '')
+    .replace(/[.:;,\s]+$/, '');
   if (name !== 'studio' || !subject) return { key: set.key, name: set.name, description: set.description };
   return { key: set.key, name: set.name, description: set.description.replace("presenter's studio:", `presenter's studio for ${/^[aeiou]/i.test(subject) ? 'an' : 'a'} ${subject}:`) };
 }

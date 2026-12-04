@@ -123,6 +123,10 @@ describe('parseFrameFixes', () => {
     });
     expect(presenterSetSpec('studio', profile('illustrated science channel.')).description.startsWith("A cosy illustrated presenter's studio for an illustrated science channel: ")).toBe(true);
     expect(presenterSetSpec('studio', profile(' ')).description).toBe(PRESENTER_SETS.studio.description);
+    // A descriptor that begins with an article gets one article, not two.
+    expect(presenterSetSpec('studio', profile('a curiosity history channel.')).description.startsWith("A cosy illustrated presenter's studio for a curiosity history channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile('The illustrated science channel')).description.startsWith("A cosy illustrated presenter's studio for an illustrated science channel: ")).toBe(true);
+    expect(presenterSetSpec('studio', profile('An odd-history channel')).description.startsWith("A cosy illustrated presenter's studio for an odd-history channel: ")).toBe(true);
     // The other sets name no subject, whatever the channel.
     expect(presenterSetSpec('archive', profile('cut-out cartoon history channel'))).toEqual({ key: 'presenter-archive', name: 'The archive', description: PRESENTER_SETS.archive.description });
     for (const set of Object.values(PRESENTER_SETS)) expect(set.description).not.toMatch(/history|curiosity/i);
