@@ -226,7 +226,7 @@ export function ChannelStateBanner({ channel }: { channel: ChannelView }) {
             <Link to={`/channels/${channel.foldedInto.slug}`} className="font-medium underline">
               {channel.foldedInto.name}
             </Link>
-            .
+            {/[?!.]$/.test(channel.foldedInto.name) ? '' : '.'}
           </p>
         )}
         {since && <p className="mt-1 text-xs break-words opacity-80">{since}</p>}
