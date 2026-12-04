@@ -1105,18 +1105,20 @@ The EPISODE gate runs when every slot story is `SCRIPT_APPROVED`. At that point 
 
 ### 5.2 The running-order proposal and the estimated runtime (code)
 
-`proposeRunningOrder(stories, format)` in `modules/judge/src/episodes/running-order.ts` is deterministic:
+`proposeRunningOrder(stories, format)` in `modules/judge/src/episodes/running-order.ts` is deterministic. It returns `{order, search}`: the running order, and how it was searched for (rule 3).
 
 1. **Opener**: the story with the highest COMMISSION `curiosity` score, with the probe's `preferredHits` as the tiebreak, excluding `tone = TRAGEDY`. This implements "open with a strong, broadly appealing story".
 2. **Closer**: the highest `commission_score` among the rest. This implements "keep a top story for the end".
 3. **Middle**: every permutation of the remaining 3 (or 4) stories (≤ 24) is scored by adjacency penalties over the full sequence:
    - same `subject` +3;
-   - same `era` bucket +2;
+   - same era +2: the same century (`eraCentury`). This is not the pitch's era key (§3.1), which keeps each decade apart;
    - same `region` +2;
    - same `tone` +2;
    - two `TRAGEDY` stories adjacent +3.
 
    Ties go to the order with the larger `commission_score` earlier. The lowest penalty wins.
+
+   Every arrangement is tried for up to 8 stories (`search: 'EXACT'`). A format may tell up to 12, where that is factorial work. Above 8 the search is bounded (`search: 'BOUNDED'`): for each opener and closer the rules allow, a dynamic programme over the sets of middle stories finds the lowest penalty exactly, and ties go position by position to the story the Judge put earlier (§5.5), then to the larger `commission_score`. The penalty is the one the exact search would find; only the choice among equal orders is coarser.
 4. **Hard rule**: a penalty ≥ 3 on any adjacent pair is an `orderProblem` ("two similar stories side by side").
 5. **Estimated runtime**: `estimateSec = Σ story script estimatedDurationSec + connective midpoints`. The midpoints come from the format's parts: cold open, intro, (n − 1) transitions and conclusion, each at the midpoint of its `seconds` range. For Say What? that is 45 + 30 + 10 × 4 + 67.5 = 182.5 s with five stories. The window is the format's `totalMinutes` (25–36 min). With `window = max − min`:
 
@@ -1126,6 +1128,14 @@ The EPISODE gate runs when every slot story is `SCRIPT_APPROVED`. At that point 
 | `min` to `min + 0.25 × window` (25–27.75 min) | commission one **STANDBY** candidate, if the budget commits it. It runs to `SCRIPT_APPROVED` and holds there. The order is judged on the five stories. | in window |
 | inside the window above that | in window | in window |
 | above `max` | the longest story's SCRIPT is sent back to tighten (`reviseScript` with "cut to N s") | drop the weakest by `commission_score` (→ RESERVE) |
+
+The two columns are the number of stories the episode was **pitched** for (five; three for a pilot, §5.7) and one story more, the one the Director may add. The runtime functions take the pitched number (`pitchedStories`) from the `EPISODE_CREATED` event's `storiesTarget`, which never changes. They never take the column `episodes.stories_target`: that is the stories the episode tells now, and the Director raises it when it adds a story.
+
+The **story limit** is one story more than pitched, and never more than the format's `stories.max`. An episode pitched with `stories.max` is at its limit from the start. Below `min` it escalates. In the standby band it is in window and commissions no standby, because that standby could never be promoted.
+
+Commissioning the standby is not a runtime adjustment (§5.6); promoting it is. A standby is commissioned only while one adjustment is left, so that it can still be promoted.
+
+"Cut to N s" never asks for less than the format's story minimum (`minutesEach.min × 60`, 240 s for Say What?). When the excess is more than the longest story can lose, `tightenToSec` says so (`floorHit`), and the Director drops a story or escalates instead of tightening.
 
 The standby exists because a script estimate is only an estimate. The measured narration (§5.6) can come in ≈ 10% short, and a 25.5-minute estimate could then become a 23-minute episode. The 25% band (2.75 min, 11% of the floor) matches that error. Commissioning the standby while the others are being ordered costs its research, story and script steps (≈ $6.50). That is the price of not stalling the episode for ≈ 1.5 h later. A standby that is not needed is released to RESERVE, and its story can serve a later episode once the compilations work allows that.
 
@@ -1188,7 +1198,11 @@ It records `EPISODE_RUNTIME_CHECKED {stage: 'MEASURED', orderVersion, measuredSe
 | above `max` with six stories | drop the weakest by `commission_score` (→ `RESERVE`) | `PRODUCING` (new order version; no judge call, because the order rules are re-applied by code) |
 | above `max` with five stories | tighten the longest story: rewind it to `SCRIPT_APPROVED` and `reviseScript` with "cut to N s"; SCRIPT gate; narration again | `NARRATING` |
 
-Each row except "in the window" counts against `EPISODE_LOOPS.runtimeAdjustments` (2).
+"Five" and "six" stories are the pitched count and one story more, as in §5.2. The tighten row's "cut to N s" has the floor of §5.2.
+
+The runtime adjustments are exactly these four: adding a story, promoting the standby, dropping a story and tightening a story. Each counts against `EPISODE_LOOPS.runtimeAdjustments` (2), whether the estimate (§5.2) or the measured check asks for it. "In the window" does not count. Neither does an escalation, nor commissioning the standby. With the adjustments used up, a check that would make one escalates.
+
+The count a check is computed with leaves that check out. On a replay, when a check with the same key is already recorded, the Director acts on the recorded check and does not compute it again.
 
 **The frame starts only after this checkpoint.** It is written for the final order and the measured story lengths. After the frame's VOICE gate, the Director checks again with the frame's own measured narration in place of the midpoints. A total outside the window at that point escalates. It cannot be fixed by adding or dropping a story without rewriting the frame, which is the owner's call.
 
@@ -1814,7 +1828,7 @@ spent(p)    = spentUsd(db, p)                                     provider calls
 grants(p)   = Σ EPISODE_BUDGET_GRANTED.usd for p                  (events on the frame project)
 cap(story)  = episodes.story_cap_usd + grants(story)
 cap(frame)  = FRAME_RESERVE_USD + grants(frame)
-open(p)     = p not archived, and not a finished story (segment RENDERED with no fix in progress)
+open(p)     = p not archived, and not a finished story (its STORY segment in the current order is RENDERED)
 committed   = Σ_members spent(p) + Σ_{open p} max(0, cap(p) − spent(p))
 canCommit(x)= committed + x ≤ episodes.episode_cap_usd
 ```
@@ -1825,8 +1839,13 @@ canCommit(x)= committed + x ≤ episodes.episode_cap_usd
 |---|---|
 | Commissioning a candidate (initial slots, replacements, a standby, a sixth story) | `story_cap_usd` |
 | Re-activating a reserve (§3.7) | `story_cap_usd − spent(p)` |
-| A fix grant (§9.5) | the route's estimate, recorded as `EPISODE_BUDGET_GRANTED {projectId, usd, reason}` |
+| A fix grant (§9.5) to an open member (the frame, or a story still in production) | the route's estimate, recorded as `EPISODE_BUDGET_GRANTED {projectId, usd, reason}` |
+| A fix grant (§9.5) to a finished story, which re-opens it | `max(0, story_cap_usd + grants(p) + the route's estimate − spent(p))`. The grant recorded is still the route's estimate. |
 | The frame reserve | counted from the pitch on, because the frame project is open |
+
+**A fix on a finished story.** Story fixes after FINAL go to stories whose segment is `RENDERED`, and whose unspent cap was released. The fix opens the story again. The Autopilot then lets it spend up to its whole cap and grants (§6.4), not only the route's estimate. So the committed cost rises by the story's unspent cap as well as the estimate. That sum is the table's row for a finished story, where `grants(p)` is what the story holds before this grant. It is the amount the Director asks `canCommit` for.
+
+The Director writes the `EPISODE_BUDGET_GRANTED` event and takes the story's segment out of `RENDERED` in **one transaction**, after `canCommit` approved that amount. No stored row says "a fix is in progress": a finished story is read from its segment alone. A grant left on a story whose segment is still `RENDERED` would add nothing to the committed cost while the Autopilot let the story spend it. While the fix runs the story is open, and a further grant to it adds its estimate. When the fix's render is in the order, the segment is `RENDERED` again and what the fix did not spend is released.
 
 **Why no reservation table** (critique point 10). The bound holds by construction:
 - Each member project can spend at most its own cap, which the Autopilot's existing check enforces before every paid step (`spent + estimate ≤ cap`). The research ceiling inside the research step enforces it too.
