@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EpisodeChapter, EpisodeCutManifest, EpisodeLoudness } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { fileStorage } from '@docengine/providers';
 import { probeVideo } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -51,12 +53,14 @@ describe('EPISODE_ASSEMBLE (mock storage, real database and ffmpeg)', () => {
       {
         onStep: async (step: AssembleStep, ctx) => {
           steps.push(`${ctx.job.attempts}:${step}`);
-          const dir = join(workDir, cut.id, ctx.job.id);
+          // Each attempt works in a directory of its own.
+          const dir = join(workDir, cut.id, ctx.job.id, `a${ctx.job.attempts}`);
+          expect(existsSync(join(dir, 'src'))).toBe(true);
           if (ctx.job.attempts === 1 && step === 'joined') {
             await writeFile(join(dir, 'left-by-the-crash'), 'x');
             throw new Error('The worker died mid-job (test)');
           }
-          if (ctx.job.attempts === 2 && step === 'fetched') leftover = existsSync(join(dir, 'left-by-the-crash'));
+          if (ctx.job.attempts === 2 && step === 'fetched') leftover = existsSync(join(workDir, cut.id, ctx.job.id, 'a1')) || existsSync(join(dir, 'left-by-the-crash'));
         },
       },
       2,
@@ -64,9 +68,9 @@ describe('EPISODE_ASSEMBLE (mock storage, real database and ffmpeg)', () => {
     expect(job.status, job.error ?? '').toBe('SUCCEEDED');
     expect(job.attempts).toBe(2);
     expect(steps).toEqual(['1:fetched', '1:normalised', '1:joined', ...['fetched', 'normalised', 'joined', 'mastered', 'muxed', 'captioned', 'uploaded'].map((s) => `2:${s}`)]);
-    // The re-run started from an empty work directory, and the work directory is gone at the end.
+    // The crashed attempt's directory went with it, the re-run started from an empty one of its own, and nothing is left at the end.
     expect(leftover).toBe(false);
-    expect(existsSync(join(workDir, cut.id, job.id))).toBe(false);
+    expect(existsSync(join(workDir, cut.id))).toBe(false);
     // Nothing of the crashed attempt reached storage; the re-run's files are under its own job's prefix.
     const prefix = cutJobPrefix({ episodeId: f.frame.episodeId, cutId: cut.id, jobId: job.id });
     expect(await f.providers.storage.list(`${prefix}a1/`)).toEqual([]);
@@ -156,14 +160,13 @@ describe('EPISODE_ASSEMBLE (mock storage, real database and ffmpeg)', () => {
         expect(ctx.job.id).not.toBe(next.id);
       },
     });
-    // The stale job finished without writing: the cut is unchanged and no asset row points at its uploads (orphans under its own prefix).
+    // The stale job finished without writing: the cut is unchanged, no asset row was made, and the files it had uploaded are deleted.
     expect(stale.status, stale.error ?? '').toBe('SUCCEEDED');
     expect(stale.result).toMatchObject({ written: false });
     expect(owner).not.toBeNull();
     const stalePrefix = cutJobPrefix({ episodeId: f.frame.episodeId, cutId: cut.id, jobId: stale.id });
-    const orphans = await f.providers.storage.list(stalePrefix);
-    expect(orphans).toHaveLength(3);
-    expect(await db.mediaAsset.count({ where: { storageKey: { in: orphans.map((o) => o.key) } } })).toBe(0);
+    expect(await f.providers.storage.list(stalePrefix)).toEqual([]);
+    expect(await db.mediaAsset.count({ where: { storageKey: { startsWith: stalePrefix } } })).toBe(0);
 
     // The runner went on to the cut's own job, which wrote it.
     const own = await db.job.findUniqueOrThrow({ where: { id: owner! } });
@@ -180,6 +183,89 @@ describe('EPISODE_ASSEMBLE (mock storage, real database and ffmpeg)', () => {
     const refused = await assembleJob(f, other.id);
     expect(refused.status).toBe('FAILED');
     expect(refused.error).toContain(`is job ${owner}'s to assemble`);
+    // The refused job's failure says nothing about a cut that is not its own.
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({ status: 'ASSEMBLING', assembleJobId: owner });
+  });
+
+  it('sets its cut FAILED when it fails for good, never before then, and a FAILED cut is not assembled again', { timeout: 90_000 }, async () => {
+    const f = await setup();
+    const statusOf = async (id: string) => (await db.episodeCut.findUniqueOrThrow({ where: { id } })).status;
+
+    // A failure the job retries leaves the cut ASSEMBLING; the last attempt's failure is final.
+    const cut = await createCut(db, f);
+    const seen: string[] = [];
+    const failed = await assembleJob(
+      f,
+      cut.id,
+      {
+        onStep: async (step, ctx) => {
+          if (step !== 'fetched') return;
+          seen.push(`${ctx.job.attempts}:${await statusOf(cut.id)}`);
+          throw new Error('The disk is full (test)');
+        },
+      },
+      2,
+    );
+    expect(failed).toMatchObject({ status: 'FAILED', attempts: 2 });
+    expect(seen).toEqual(['1:ASSEMBLING', '2:ASSEMBLING']);
+    const after = await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } });
+    expect(after).toMatchObject({ status: 'FAILED', assembleJobId: failed.id, assetId: null, srtAssetId: null, vttAssetId: null });
+    expect(after.finishedAt).not.toBeNull();
+    expect(existsSync(join(f.dir, 'work', cut.id))).toBe(false);
+
+    // A FAILED cut is never assembled again (a retry is a new cut), and the job that is asked to changes nothing on it.
+    const again = await assembleJob(f, cut.id);
+    expect(again.status).toBe('FAILED');
+    expect(again.error).toContain('Cut v1 is FAILED: there is nothing to assemble');
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).toMatchObject({ status: 'FAILED', assembleJobId: failed.id });
+
+    // An error that is not retried is final at once: a manifest that names a file that is not the episode's.
+    const foreign = randomUUID();
+    await db.mediaAsset.create({ data: { id: foreign, projectId: null, kind: 'VIDEO_CLIP', storageKey: `test/assemble/${foreign}.mp4`, mimeType: 'video/mp4', sizeBytes: 1, provider: 'test', isMock: true } });
+    const stray = await createCut(db, f);
+    const manifest = EpisodeCutManifest.parse(stray.manifest);
+    manifest.segments.find((s) => s.key === 'T1')!.assetId = foreign;
+    await db.episodeCut.update({ where: { id: stray.id }, data: { manifest: manifest as unknown as Prisma.InputJsonValue } });
+    const refused = await assembleJob(f, stray.id, {}, 3);
+    expect(refused).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(refused.error).toContain(`T1's asset ${foreign} is not this episode's (it is no project's): the manifest is refused`);
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: stray.id } })).toMatchObject({ status: 'FAILED', assembleJobId: refused.id, assetId: null });
+    expect(await f.providers.storage.list(cutJobPrefix({ episodeId: f.frame.episodeId, cutId: stray.id, jobId: refused.id }))).toEqual([]);
+  });
+
+  it('takes over a cut whose owner job failed or was cancelled, and the old job can no longer write it', { timeout: 120_000 }, async () => {
+    const f = await setup();
+    const project = await db.project.findUniqueOrThrow({ where: { id: f.frame.frameProjectId } });
+
+    // An owner that died without a word (FAILED, its cut still ASSEMBLING): the next job that names the cut takes it and assembles it.
+    const dead = await db.job.create({ data: { projectId: project.id, languageVersionId: f.frame.frameLanguageVersionId, type: 'EPISODE_ASSEMBLE', phaseSeq: project.phaseSeq, maxAttempts: 1, status: 'FAILED', error: 'The worker died (test)', input: { episodeId: f.frame.episodeId } } });
+    const cut = await createCut(db, f, { assembleJobId: dead.id });
+    const heir = await assembleJob(f, cut.id);
+    expect(heir.status, heir.error ?? '').toBe('SUCCEEDED');
+    expect(heir.result).toMatchObject({ written: true });
+    expect(await db.episodeCut.findUniqueOrThrow({ where: { id: cut.id } })).toMatchObject({ status: 'READY', assembleJobId: heir.id });
+
+    // An owner cancelled while it works: a new job takes the cut and writes it. The old job, still running, then finds
+    // the cut is no longer its own: it writes nothing and deletes what it had uploaded.
+    const second = await createCut(db, f, { reencode: ['S1'] });
+    let taker: Awaited<ReturnType<typeof assembleJob>> | null = null;
+    const old = await assembleJob(f, second.id, {
+      onStep: async (step, ctx) => {
+        if (step !== 'uploaded' || taker) return;
+        expect(await db.episodeCut.findUniqueOrThrow({ where: { id: second.id } })).toMatchObject({ status: 'ASSEMBLING', assembleJobId: ctx.job.id });
+        await db.job.update({ where: { id: ctx.job.id }, data: { status: 'CANCELLED' } });
+        taker = await assembleJob(f, second.id);
+      },
+    });
+    expect(taker!.status, taker!.error ?? '').toBe('SUCCEEDED');
+    expect(taker!.result).toMatchObject({ written: true, reencoded: ['S1'] });
+    expect(old.status).toBe('CANCELLED');
+    const ready = await db.episodeCut.findUniqueOrThrow({ where: { id: second.id } });
+    expect(ready).toMatchObject({ status: 'READY', assembleJobId: taker!.id });
+    const master = await db.mediaAsset.findUniqueOrThrow({ where: { id: ready.assetId! } });
+    expect(master.storageKey.startsWith(cutJobPrefix({ episodeId: f.frame.episodeId, cutId: second.id, jobId: taker!.id }))).toBe(true);
+    expect(await f.providers.storage.list(cutJobPrefix({ episodeId: f.frame.episodeId, cutId: second.id, jobId: old.id }))).toEqual([]);
+    expect(await db.mediaAsset.count({ where: { metadata: { path: ['jobId'], equals: old.id } } })).toBe(0);
   });
 
   it('reuses the master of an earlier cut with the same manifest, and re-encodes what an assembly fix names', { timeout: 90_000 }, async () => {

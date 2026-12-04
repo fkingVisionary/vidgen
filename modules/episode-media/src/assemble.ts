@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, rmdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import {
   EpisodeChapter,
   EpisodeCutJobInput,
@@ -12,7 +12,7 @@ import {
   type RenderCaptionWord,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { fileStorage } from '@docengine/providers';
 import {
   TARGET_STREAM,
@@ -57,11 +57,23 @@ import { ffmpegBin, fileSha256, hashOf, removeDir, run, runFfmpeg } from './tool
  *     under `episodes/<episode>/cuts/<cut>/<job>/`.
  *  3. One conditional final write: the asset rows and the cut READY, only
  *     while the cut is still this job's and ASSEMBLING. A stale run writes no
- *     row; its uploads are orphans under its own job's prefix.
+ *     row, and deletes the files it has just uploaded.
  *
  * Nothing is uploaded before the end and nothing is checkpointed: a crash
  * costs one clean re-run. ffmpeg writes with +bitexact, so the same inputs
- * make the same bytes on the same machine.
+ * make the same bytes on the same machine. Each attempt works in a directory
+ * of its own and uploads under a prefix of its own.
+ *
+ * A cut's status is the signal the Director keys on. A job that fails for
+ * good (an error that is not retried, or its last attempt) sets its cut
+ * FAILED, under the final write's guard (the cut is still this job's and
+ * ASSEMBLING). A FAILED cut is never assembled again: a retry is a new cut.
+ * Two cases leave a cut ASSEMBLING with a job that will not finish it, and a
+ * new job that names the cut takes it over (claimCut): the job was CANCELLED,
+ * or its worker died on its last attempt before it could say so.
+ *
+ * Every file a manifest names must be the episode's own (the frame project's
+ * or one of its stories'): manifestAssets refuses any other.
  */
 
 /** Bumped whenever the assembler changes what a master is made of: an input of the cut's manifest hash. */
@@ -85,7 +97,7 @@ export const ASSEMBLE_STEPS = ['fetched', 'normalised', 'joined', 'mastered', 'm
 export type AssembleStep = (typeof ASSEMBLE_STEPS)[number];
 
 export interface EpisodeAssembleDeps {
-  /** EPISODE_WORK_DIR: each job works in <workDir>/<cutId>/<jobId>, emptied first (default: the variable, else /var/tmp/episodes). */
+  /** EPISODE_WORK_DIR: each attempt of a job works in <workDir>/<cutId>/<jobId>/a<attempt>, emptied first (default: the variable, else /var/tmp/episodes). */
   workDir?: string;
   /** The stream every segment is brought to (default TARGET_STREAM.video, 1920×1080; tests assemble smaller). */
   target?: VideoTarget;
@@ -94,7 +106,38 @@ export interface EpisodeAssembleDeps {
 }
 
 export function createEpisodeAssembleStage(deps: EpisodeAssembleDeps = {}): StageHandler & { type: 'EPISODE_ASSEMBLE' } {
-  return { type: 'EPISODE_ASSEMBLE', mock: false, run: (ctx) => assemble(ctx, deps) };
+  return {
+    type: 'EPISODE_ASSEMBLE',
+    mock: false,
+    run: async (ctx) => {
+      try {
+        return await assemble(ctx, deps);
+      } catch (err) {
+        await failCut(ctx, err);
+        throw err;
+      }
+    },
+  };
+}
+
+/**
+ * A failure that is final is written on the cut: FAILED, under the final write's guard (the cut is this job's and
+ * ASSEMBLING), so a cut another job holds, or one already READY, is never touched. Not final: a failure the job will
+ * retry, and an interruption by a shutdown (the job is handed back and runs again). An attempt that is no longer the
+ * job's current one (its lock was lost and the job runs again elsewhere) does not speak for the job.
+ */
+async function failCut(ctx: StageContext, err: unknown): Promise<void> {
+  if (ctx.signal.aborted || (isRetryable(err) && ctx.job.attempts < ctx.job.maxAttempts)) return;
+  const cutId = EpisodeCutJobInput.safeParse(ctx.job.input ?? {}).data?.cutId;
+  if (!cutId) return;
+  try {
+    const job = await ctx.db.job.findUnique({ where: { id: ctx.job.id }, select: { status: true, attempts: true } });
+    if (!job || job.status !== 'RUNNING' || job.attempts !== ctx.job.attempts) return;
+    const failed = await ctx.db.episodeCut.updateMany({ where: { id: cutId, assembleJobId: ctx.job.id, status: 'ASSEMBLING' }, data: { status: 'FAILED', finishedAt: new Date() } });
+    if (failed.count) await ctx.progress('The assembly failed for good: its cut is FAILED', { cutId, error: err instanceof Error ? err.message.slice(0, 500) : String(err) });
+  } catch {
+    // The job's own error is what is reported; a cut left ASSEMBLING by a failed job is taken over by the next job that names it.
+  }
 }
 
 /** What the assembly records beyond the contract's manifest fields (the manifest is a loose object): what QA's A/V and coverage checks read. */
@@ -218,7 +261,8 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
   // 2. From scratch, in a fresh work directory.
   const target = deps.target ?? TARGET_STREAM.video;
   const storage = fileStorage(ctx.providers.storage);
-  const dir = join(deps.workDir ?? process.env.EPISODE_WORK_DIR ?? '/var/tmp/episodes', cut.id, ctx.job.id);
+  // An attempt's own directory: an earlier attempt of the job that is still running (its lock lost) shares nothing with this one.
+  const dir = join(deps.workDir ?? process.env.EPISODE_WORK_DIR ?? '/var/tmp/episodes', cut.id, ctx.job.id, `a${ctx.job.attempts}`);
   await removeDir(dir);
   await mkdir(dir, { recursive: true });
   const step = async (s: AssembleStep) => {
@@ -290,7 +334,7 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
     const chapters = episodeChapters(timeline, titles).map((c) => EpisodeChapter.parse({ startMs: Math.round(c.startMs), title: c.title.slice(0, 100), segmentKey: c.segmentKey }));
     await step('captioned');
 
-    // Uploads, under this job's own prefix (an attempt never overwrites another's files).
+    // Uploads, under this attempt's own prefix (an attempt never overwrites another's files).
     const prefix = `${cutJobPrefix({ episodeId: cut.episodeId, cutId: cut.id, jobId: ctx.job.id })}a${ctx.job.attempts}`;
     const files = {
       master: { file: master, key: `${prefix}/master.mp4`, kind: 'RENDER' as const, mimeType: 'video/mp4' },
@@ -350,13 +394,20 @@ async function assemble(ctx: StageContext, deps: EpisodeAssembleDeps): Promise<R
         await tx.mediaAsset.create({ data: { ...common, id: ids.vtt, kind: 'SUBTITLE', storageKey: files.vtt.key, mimeType: files.vtt.mimeType, sizeBytes: meta.vtt.size, checksumSha256: meta.vtt.sha, metadata: { episodeId: cut.episodeId, cutId: cut.id, format: 'vtt', cues: cues.length, jobId: ctx.job.id } } });
       },
     );
+    // A lost write saved no row: nothing points at this attempt's uploads, so they are deleted (what cannot be is left to the sweep).
+    const orphans: string[] = [];
+    if (!written) for (const f of Object.values(files)) await storage.delete(f.key).catch(() => void orphans.push(f.key));
     const line = written
       ? `Cut v${cut.version} assembled: ${(durationMs / 60_000).toFixed(1)} min, ${loudness.integratedLufs.toFixed(1)} LUFS, ${cues.length} caption cue(s), ${chapters.length} chapter(s)${record.segments.some((s) => s.reasons.length) ? `; re-encoded ${record.segments.filter((s) => s.reasons.length).map((s) => s.key).join(', ')}` : ''}`
-      : `Cut v${cut.version} is no longer this job's: its master was not saved (the uploads under ${prefix}/ are orphans)`;
-    await ctx.progress(line, { cutId: cut.id, written });
+      : `Cut v${cut.version} is no longer this job's: its master was not saved, and its uploads under ${prefix}/ were deleted${orphans.length ? ` (${orphans.length} could not be: orphans)` : ''}`;
+    await ctx.progress(line, { cutId: cut.id, written, ...(orphans.length ? { orphans } : {}) });
     return { cutId: cut.id, version: cut.version, written, durationMs, loudness, loudnessOk: mastered.ok, cues: cues.length, chapters: chapters.length, reencoded: record.segments.filter((s) => s.reasons.length).map((s) => s.key), concatWarnings: record.concatWarnings.length };
   } finally {
     await removeDir(dir);
+    // The job's and the cut's directories go with their last attempt's (a directory another attempt still works in stays).
+    await rmdir(dirname(dir))
+      .then(() => rmdir(dirname(dirname(dir))))
+      .catch(() => undefined);
   }
 }
 
