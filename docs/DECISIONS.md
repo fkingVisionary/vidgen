@@ -5,7 +5,7 @@ This is the log of significant decisions for the Say What? build mandate (mandat
 gets a new entry that names the one it replaces.
 
 Earlier decisions stay where they are:
-- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §19](ARCHITECTURE.md#19-decisions).
+- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §20](ARCHITECTURE.md#20-decisions).
 - **A1–A14 and Revisions 1–4** (animation): [ANIMATION_ENGINE.md](ANIMATION_ENGINE.md).
 - **The studio** (agent teams, gates, autonomy levels): [STUDIO_PLAN.md](STUDIO_PLAN.md).
 
@@ -661,4 +661,4 @@ changes it.
 | The YouTube Publisher uses raw REST outside the provider registry, and writes `publications` outside the status machine | `modules/judge/src/youtube.ts`; `modules/judge/src/publisher.ts:235` |
 | Refresh tokens are sealed with `TOKEN_ENCRYPTION_KEY`, else with a key derived from `DASHBOARD_PASSWORD`, else from a constant | `modules/judge/src/youtube.ts:133-140` |
 | The ANIMATED_EXPLAINER script style relaxes four findings | `packages/core/src/contracts/script-style.ts:94` |
-| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261208100000_publisher`) | `packages/database/prisma/migrations/` |
+| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261213090000_channel_lifecycle` at `3c5adba`) | `packages/database/prisma/migrations/` |
