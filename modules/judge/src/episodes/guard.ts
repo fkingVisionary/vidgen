@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { CommissioningOutcome, CommissioningStage, EpisodeCandidateStatus, EpisodeStatus } from '@docengine/core';
 import type { Database, Tx } from '@docengine/database';
 import { isValidSourceUrl, normalizeUrl } from '@docengine/research';
-import { repeats } from '../ideas.ts';
+import { ideaWords, repeats } from '../ideas.ts';
 
 /**
  * The resurfacing guard (docs/design/ANTHOLOGY_EPISODES.md §3.4): a story the channel rejected, retired, already made
@@ -586,14 +586,40 @@ export interface ThemeProblem {
   /** The open or denied episode's theme. */
   theme: string;
   reason: string | null;
-  /** KEY: the same theme key; WORDS: the theme reworded (repeats(): most of the content words shared). */
+  /** KEY: the same theme key; WORDS: the theme reworded (the same subject, and most of the content words shared). */
   matchedBy: 'KEY' | 'WORDS';
 }
 
 /**
+ * A theme's subject: its first content word, without its plural ending ("Experiments that went horribly wrong" and
+ * "When an experiment goes wrong" → "experiment"). Null: the theme has no content word.
+ */
+export function themeSubject(theme: string): string | null {
+  const [first] = ideaWords(theme);
+  if (!first) return null;
+  // ideaWords drops the plural s of a word longer than four letters; the rest of a plural ending goes here, the same
+  // way for both themes compared: "maps" and "map", "hoaxes" and "hoax", "discoveries" and "discovery". An e is part
+  // of a plural only after a sibilant or an o: "planes" and "plans" stay two subjects.
+  const stem = first.length > 3 && first.endsWith('s') && !first.endsWith('ss') ? first.slice(0, -1) : first;
+  if (stem.length > 3 && stem.endsWith('ie')) return `${stem.slice(0, -2)}y`;
+  return stem.length > 3 && /(?:[xzso]|[cs]h)e$/.test(stem) ? stem.slice(0, -1) : stem;
+}
+
+/**
+ * Whether one theme rewords another: they share their subject (their first content word) and most of their content
+ * words (repeats()). The words after the subject are a theme's frame, and a frame is shared by many themes: "Rescues
+ * that went horribly wrong" is not "Experiments that went horribly wrong", though three of its four words are.
+ */
+export function rewordsTheme(theme: string, other: string): boolean {
+  const subject = themeSubject(theme);
+  return subject !== null && subject === themeSubject(other) && repeats(theme, [other]) !== null;
+}
+
+/**
  * The theme guard (§3.4): a theme an open episode has, or one the owner denied in the last THEME_DENIAL_DAYS days, by
- * its key or reworded (repeats() on the theme's words: "…went terribly wrong" repeats "…went horribly wrong"). A
- * theme that shares a word or two with one of them, no more, is a different theme.
+ * its key or reworded (rewordsTheme: the same subject and most of the words, "Experiments gone horribly wrong" repeats
+ * "Experiments that went horribly wrong"). A theme on another subject is a different theme, whatever else it shares
+ * ("Rescues that went horribly wrong"), and so is one that shares a word or two, no more.
  */
 export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, theme: string, now: Date): ThemeProblem | null {
   const key = themeKeyOf(theme);
@@ -608,7 +634,7 @@ export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, theme: strin
     return why ? [{ t, why }] : [];
   });
   const byKey = live.find(({ t }) => t.themeKey === key);
-  const hit = byKey ?? live.find(({ t }) => repeats(theme, [t.theme]) !== null);
+  const hit = byKey ?? live.find(({ t }) => rewordsTheme(theme, t.theme));
   if (!hit) return null;
   return { why: hit.why, episodeId: hit.t.episodeId, theme: hit.t.theme, reason: hit.why === 'DENIED' ? hit.t.reason : null, matchedBy: byKey ? 'KEY' : 'WORDS' };
 }

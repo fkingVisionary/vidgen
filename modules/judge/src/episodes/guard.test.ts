@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { citationIn, confirmNewEvidence, knownSources, newEvidenceIn, publishedAt, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type GuardCandidate, type GuardSnapshot, type LedgerEntry, type PriorStory, type SearchHit, type ThemeEntry } from './guard.ts';
+import { citationIn, confirmNewEvidence, knownSources, newEvidenceIn, publishedAt, resurfacingGuard, rewordsTheme, storyKeyOf, themeGuard, themeKeyOf, themeSubject, type GuardCandidate, type GuardSnapshot, type LedgerEntry, type PriorStory, type SearchHit, type ThemeEntry } from './guard.ts';
 
 const DECIDED = new Date('2026-06-01T12:00:00Z');
 const ledger = (o: Partial<LedgerEntry> = {}): LedgerEntry => ({
@@ -347,6 +347,51 @@ describe('the theme guard', () => {
     // The same key wins over a reworded one when both are there.
     const two = snapshot(theme({ episodeId: 'ep-2', theme: 'Experiments That Went Badly Wrong', themeKey: 'experiments-went-badly-wrong' }), theme({ status: 'PITCHED' }));
     expect(themeGuard(two, same, NOW)).toMatchObject({ episodeId: 'ep-1', matchedBy: 'KEY' });
+  });
+
+  it("a theme repeats another by its words only when it has the same subject, its first content word (the reviewer's eight pairs)", () => {
+    const open = (t: string) => snapshot(theme({ status: 'COMMISSIONING', theme: t, themeKey: themeKeyOf(t) }));
+    // Four pairs that share their frame and not their subject: different themes, whichever of the two is open.
+    const different: [string, string][] = [
+      ['Rescues that went horribly wrong', 'Experiments that went horribly wrong'],
+      ['Maps that changed the world', 'Inventions that changed the world'],
+      ['Animals that fooled the world', 'Hoaxes that fooled the world'],
+      ['Discoveries nobody saw coming', 'Disasters nobody saw coming'],
+    ];
+    for (const [pitched, existing] of different) {
+      expect(themeGuard(open(existing), pitched, NOW), `${pitched} / ${existing}`).toBeNull();
+      expect(themeGuard(open(pitched), existing, NOW), `${existing} / ${pitched}`).toBeNull();
+      expect(themeGuard(snapshot(theme({ status: 'DENIED', theme: existing, themeKey: themeKeyOf(existing), decidedAt: new Date(NOW.getTime() - 86_400_000) })), pitched, NOW), `${pitched} / denied ${existing}`).toBeNull();
+      // Their words alone would have refused them: it is the subject that tells them apart.
+      expect(rewordsTheme(pitched, existing), `${pitched} / ${existing}`).toBe(false);
+      expect(themeSubject(pitched)).not.toBe(themeSubject(existing));
+    }
+    // Four that are the open theme again: reworded on the same subject (three ways), or with the same key.
+    const existing = 'Experiments that went horribly wrong';
+    const repeated: [string, 'WORDS' | 'KEY'][] = [
+      ['Experiments gone horribly wrong', 'WORDS'],
+      ['When experiments go horribly wrong', 'WORDS'],
+      ['Experiments That Went Terribly Wrong', 'WORDS'],
+      ['experiments that went horribly wrong!', 'KEY'],
+    ];
+    for (const [pitched, matchedBy] of repeated) {
+      expect(themeGuard(open(existing), pitched, NOW), pitched).toEqual({ why: 'OPEN', episodeId: 'ep-1', theme: existing, reason: null, matchedBy });
+      if (matchedBy === 'WORDS') expect(themeKeyOf(pitched), pitched).not.toBe(themeKeyOf(existing));
+    }
+    // The subject is the first content word, whatever its number: a leading question word or article is not it.
+    expect(['Experiments that went horribly wrong', 'When an experiment goes wrong', 'The Experiment'].map(themeSubject)).toEqual(['experiment', 'experiment', 'experiment']);
+    expect([themeSubject('Maps that changed the world'), themeSubject('The map that changed the world')]).toEqual(['map', 'map']);
+    expect(themeSubject('Hoaxes that fooled the world')).toBe(themeSubject('The hoax that fooled the world'));
+    expect(themeSubject('Discoveries nobody saw coming')).toBe(themeSubject('The discovery nobody saw coming'));
+    expect(themeGuard(open('Maps that changed the world'), 'The map that changed the world', NOW)).toMatchObject({ matchedBy: 'WORDS' });
+    expect(themeGuard(open('Hoaxes that fooled the world'), 'The hoax that fooled the whole world', NOW)).toMatchObject({ matchedBy: 'WORDS' });
+    // Two words that differ by more than their number are two subjects.
+    expect(themeGuard(open('Plans that went horribly wrong'), 'Planes that went horribly wrong', NOW)).toBeNull();
+    expect(['Rescues', 'A rescue', 'Witches', 'The witch', 'Heroes', 'A hero', 'Wars', 'War'].map(themeSubject)).toEqual(['rescue', 'rescue', 'witch', 'witch', 'hero', 'hero', 'war', 'war']);
+    // The same subject is not enough either: most of the words must be shared too.
+    expect(themeGuard(open(existing), 'Experiments on the Moon', NOW)).toBeNull();
+    expect(themeSubject('!!!')).toBeNull();
+    expect(rewordsTheme('', existing)).toBe(false);
   });
 
   it('allows a theme whose episode is over, and any other theme', () => {
