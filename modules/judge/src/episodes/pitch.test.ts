@@ -136,6 +136,9 @@ describe('the prompts', () => {
     expect(system).toContain('4–7 minutes');
     expect(system).toContain('1. The central claims cannot be supported');
     expect(system).toContain('MYSTERY, TRIUMPH, TRAGEDY, ABSURD, WONDER, SCANDAL');
+    // A struck story is not pitched again; nothing tells the writer a source brings it back.
+    expect(system).toContain('A struck story is not pitched again, whatever is new about it: only the owner lifts a strike.');
+    expect(system).not.toContain('comes back only with such a source');
     // The default profile frames nothing and lists no hard failures.
     const plain = pitchSystemPrompt(HISTORY_ECONOMICS_PROFILE, HISTORY_ECONOMICS_PROFILE.editorial.commissioning, format);
     expect(plain).not.toContain('THE CHANNEL');
@@ -159,8 +162,10 @@ describe('the prompts', () => {
     const prompt = pitchPrompt({ ...base, ask: { kind: 'INITIAL', count: 8 } });
     expect(prompt).toContain('THE EPISODE: 3 true stories, 4–7 minutes each, 15–21.5 minutes in all (a pilot');
     expect(prompt).toContain('- "Hoaxes that fooled the world" — denied by the owner: too close to last month (test)');
-    expect(prompt).toContain('- philadelphia-experiment-1943 — retired');
+    expect(prompt).toContain('STORIES NEVER TO PITCH (retired, rejected for good, or struck by the owner):\n- philadelphia-experiment-1943 — retired');
     expect(prompt).toContain('- tunguska-event-1908 — rejected 2026-11-02: The evidence is insufficient');
+    // A struck story is not among those new evidence brings back.
+    expect(prompt).not.toMatch(/struck needs|owner struck comes back/);
     expect(prompt).toContain('- dancing-plague-1518 ("The Dancing Plague")');
     expect(prompt).not.toContain('OTHER OPEN EPISODES');
     expect(prompt).toMatch(/and 8 candidate stories for it\.$/);
@@ -197,6 +202,8 @@ describe('the prompts', () => {
         { storyKey: 'mary-celeste-1872', texts: ['The Empty Ship'], ledger: ledger('L3', { resolvable: false, reason: 'The central claims cannot be supported' }), catalogue: null, openIn: null },
         { storyKey: 'dancing-plague-1518', texts: ['The Dancing Plague'], ledger: ledger('L4', { outcome: 'ACCEPTED' }), catalogue: 'The Dancing Plague', openIn: null },
         { storyKey: 'great-emu-war-1932', texts: ['The Emu War'], ledger: null, catalogue: null, openIn: { episodeId: 'e2', candidateKey: 'K3', title: 'The Emu War' } },
+        // Struck by the owner at Gate 1 (resolvable, as a strike that does not retire is): never pitched again.
+        { storyKey: 'demon-core-1945', texts: ['The Demon Core'], ledger: { ...ledger('L5', { reason: 'Struck at Gate 1 by owner: too grim (test)', at: '2026-11-03T00:00:00Z' }), decisionKey: 'strike:e2:K4', stage: 'PITCH' as const }, catalogue: null, openIn: null },
       ],
       themes: [
         { episodeId: 'e1', theme: 'Hoaxes that fooled the world', themeKey: 'hoaxes-fooled-world', status: 'DENIED', reason: 'Too close to last month (test).', decidedAt: at('2026-11-20T00:00:00Z'), createdAt: at('2026-11-19T00:00:00Z') },
@@ -210,6 +217,7 @@ describe('the prompts', () => {
         { theme: 'Wars nobody won', outcome: 'approved: in production' },
       ],
       doNotPitch: [
+        { story: 'demon-core-1945 ("The Demon Core")', why: 'struck at Gate 1 by owner: too grim (test)' },
         { story: 'mary-celeste-1872 ("The Empty Ship")', why: 'rejected for good: The central claims cannot be supported' },
         { story: 'philadelphia-experiment-1943', why: 'retired' },
       ],

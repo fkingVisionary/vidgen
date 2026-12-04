@@ -150,7 +150,7 @@ describe('loadGuardSnapshot', () => {
     await db.episode.update({ where: { id: earlier.id }, data: { status: 'CANCELLED' } });
     await candidate(earlier.id, 'K2', 'centralia-mine-fire-1962', 'The Sky That Burned', 'REJECTED');
     await row(`guard:${earlier.id}:K3`, 'carrington-event-1859', { resolvable: false, retired: true, at: '2026-11-20T00:00:00Z', by: 'code' });
-    expect(GUARD_LEDGER_RULES).toEqual(['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE']);
+    expect(GUARD_LEDGER_RULES).toEqual(['RETIRED', 'REJECTED', 'STRUCK', 'NO_NEW_EVIDENCE']);
 
     const snap = await loadGuardSnapshot(db, ch.channelId);
     // The rejection still decides its story, with its source; the other story has no decision of its own.

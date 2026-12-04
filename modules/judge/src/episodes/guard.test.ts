@@ -137,16 +137,24 @@ describe('the resurfacing guard', () => {
       expect(confirmNewEvidence(verdict(cases[2]![0]), [{ url: 'https://books.org/d', title: 'Files' }]).drop).not.toBeNull();
     });
 
-    it("a story the owner struck at Gate 1 needs a source a search finds: a date alone does not bring it back", () => {
+    it("never lets a story the owner struck at Gate 1 back, whatever the pitch names: the strike is the owner's to lift", () => {
       const struck = [prior({ storyKey: 'philadelphia-experiment-1943', ledger: ledger({ id: 'ledger-s', decisionKey: 'strike:episode-1:K2', stage: 'PITCH', resolvable: true, reason: 'Struck at Gate 1 by owner' }) })];
-      expect(verdict('Records released in 2027', struck).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced: struck at Gate 1, and a date alone does not bring it back: a source a search finds does (ledger ledger-s)' });
-      expect(verdict(null, struck).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE', reason: 'resurfaced without new evidence (ledger ledger-s)' });
-      // Anything quoted is a citation, so it must be found.
-      const quoted = verdict('The "same old" story', struck);
-      expect(quoted.verify).toEqual([expect.objectContaining({ titles: ['same old'] })]);
-      expect(confirmNewEvidence(quoted, [{ url: 'https://navy-archive.org/e', title: 'The Philadelphia Experiment' }]).drop).toMatchObject({ rule: 'NO_NEW_EVIDENCE', priorDecisionId: 'ledger-s' });
-      const sourced = confirmNewEvidence(verdict('Newly digitised: https://navy-archive.org/records/1943-10', struck), [{ url: 'https://navy-archive.org/records/1943-10', title: 'Records' }]);
-      expect(sourced).toMatchObject({ drop: null, admittedOver: [{ priorDecisionId: 'ledger-s', source: 'https://navy-archive.org/records/1943-10' }] });
+      const dropped = { rule: 'STRUCK', priorDecisionId: 'ledger-s', resolvable: true, retired: false, reason: 'resurfaced: the owner struck it at Gate 1, and only the owner lifts a strike (ledger ledger-s)' };
+      for (const anything of [null, 'Records released in 2027', 'The "same old" story', 'A new book, "The Invisible Destroyer Files", came out in 2027', 'Newly digitised: https://navy-archive.org/records/1943-10']) {
+        const v = verdict(anything, struck);
+        expect(v.drop, String(anything)).toMatchObject(dropped);
+        // Nothing is searched for: no source lifts a strike.
+        expect(v.verify, String(anything)).toEqual([]);
+        expect(v.admittedOver, String(anything)).toEqual([]);
+        // A real source, found: still dropped.
+        expect(confirmNewEvidence(v, [{ url: 'https://navy-archive.org/records/1943-10', title: 'The Invisible Destroyer Files' }]).drop, String(anything)).toMatchObject(dropped);
+      }
+      // The same story under another title is matched to the strike all the same.
+      const [titled] = guard([prior({ storyKey: 'philadelphia-experiment-1943', texts: ['The Invisible Ship', 'Philadelphia Experiment, 1943'], ledger: struck[0]!.ledger })], candidate({ subjectKey: 'The Philadelphia Experiment', title: 'The Invisible Ship of Philadelphia', newEvidence: 'See https://navy-archive.org/records/1943-10' }));
+      expect(titled!.drop).toMatchObject({ rule: 'STRUCK', matchedBy: 'TITLE' });
+      // A strike that retired the story is a retirement.
+      const retired = [prior({ storyKey: 'philadelphia-experiment-1943', ledger: ledger({ id: 'ledger-s', decisionKey: 'strike:episode-1:K2', stage: 'PITCH', resolvable: false, retired: true }) })];
+      expect(verdict(null, retired).drop).toMatchObject({ rule: 'RETIRED' });
     });
   });
 

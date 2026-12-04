@@ -22,7 +22,7 @@ import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@do
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, repeats } from '../ideas.ts';
-import { GUARD_RULES, confirmNewEvidence, foundCitation, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type ThemeProblem } from './guard.ts';
+import { GUARD_RULES, confirmNewEvidence, foundCitation, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
 import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.ts';
 
 /**
@@ -184,7 +184,7 @@ WHAT MAKES A GOOD STORY
 - A turn a viewer feels in the first seconds, a development, and a payoff the record supports.
 - It fits the theme and one of the channel's subjects (subject).
 - Variety: the stories together cover at least three eras (a decade or a century: "1950s", "17th century", "present"), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
-- Never a story the channel retired or rejected for good, or one in another of its open episodes. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story), or an event that has happened since the decision, with its date. Never invent a source, a title or a date; a planned or future event is not evidence. A story the owner struck comes back only with such a source. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
+- Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source by its URL or its exact title in quotes (it is searched for, and a source that cannot be found drops the story), or an event that has happened since the decision, with its date. Never invent a source, a title or a date; a planned or future event is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare): your estimate of how the story will fare once researched
 ${commissioning.criteria.map(criterionLine).join('\n')}
@@ -204,9 +204,9 @@ export interface PitchPromptInput {
   runtime: MinuteRange;
   /** The channel's other episodes by theme, newest first, with their outcomes. */
   themes: { theme: string; outcome: string }[];
-  /** Retired, or rejected for good. */
+  /** Retired, rejected for good, or struck by the owner at Gate 1. */
   doNotPitch: { story: string; why: string }[];
-  /** Rejected as resolvable: only with new evidence. */
+  /** Rejected as resolvable (and not struck): only with new evidence. */
   needNewEvidence: { story: string; why: string }[];
   /** In the catalogue (made). */
   made: string[];
@@ -231,8 +231,8 @@ export function pitchPrompt(a: PitchPromptInput): string {
     `THE EPISODE: ${a.stories} true stories${each}, ${a.runtime.min}–${a.runtime.max} minutes in all${a.pilot ? ' (a pilot: fewer stories than the format tells)' : ''}.`,
     '',
     list("THE CHANNEL'S THEMES (newest first; never repeat one; learn from the owner's reasons):", a.themes.map((t) => `"${t.theme}" — ${t.outcome}`)),
-    list('STORIES NEVER TO PITCH (retired, or rejected for good):', a.doNotPitch.map((s) => `${s.story} — ${s.why}`), '- none'),
-    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, or an event dated since the decision, said in newEvidence; a source that cannot be found drops the story; one the owner struck needs a source):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
+    list('STORIES NEVER TO PITCH (retired, rejected for good, or struck by the owner):', a.doNotPitch.map((s) => `${s.story} — ${s.why}`), '- none'),
+    list('STORIES REJECTED BEFORE THAT MORE RESEARCH COULD RESOLVE (pitch one only with a real source the decision did not have, by its URL or exact title in quotes, or an event dated since the decision, said in newEvidence; a source that cannot be found drops the story):', a.needNewEvidence.map((s) => `${s.story} — ${s.why}`), '- none'),
     list('STORIES THE CHANNEL HAS MADE (never again, unless with a genuinely new angle said in newEvidence):', a.made),
     a.openElsewhere.length ? list("STORIES IN THE CHANNEL'S OTHER OPEN EPISODES (do not pitch):", a.openElsewhere) : null,
     '',
@@ -272,23 +272,28 @@ function themeOutcome(status: EpisodeStatus, reason: string | null): string {
 }
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
+const lowerFirst = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
 /** The channel's history as the pitch writer is shown it, from the guard's snapshot. */
 export function pitchHistory(snapshot: GuardSnapshot): Pick<PitchPromptInput, 'themes' | 'doNotPitch' | 'needNewEvidence' | 'made' | 'openElsewhere'> {
   const named = (s: GuardSnapshot['stories'][number]) => (s.texts[0] && s.texts[0] !== s.storyKey.replace(/-/g, ' ') ? `${s.storyKey} ("${s.texts[0]}")` : s.storyKey);
   // Newest decisions first.
   const decided = snapshot.stories.filter((s) => s.ledger).sort((a, b) => b.ledger!.createdAt.getTime() - a.ledger!.createdAt.getTime());
+  const forGood = (l: LedgerEntry) => l.retired || (l.outcome === 'REJECTED' && !l.resolvable);
+  // The owner's strike bars a story as a retirement does, until the owner lifts it.
+  const struck = (l: LedgerEntry) => l.outcome === 'REJECTED' && isStrike(l.decisionKey);
   return {
     themes: snapshot.themes
       .filter((t) => t.theme.trim())
       .slice(0, PITCH_THEMES_SHOWN)
       .map((t) => ({ theme: t.theme, outcome: themeOutcome(t.status, t.reason) })),
     doNotPitch: decided
-      .filter((s) => s.ledger!.retired || (s.ledger!.outcome === 'REJECTED' && !s.ledger!.resolvable))
+      .filter((s) => forGood(s.ledger!) || struck(s.ledger!))
       .slice(0, STORIES_SHOWN)
-      .map((s) => ({ story: named(s), why: s.ledger!.retired ? 'retired' : `rejected for good: ${s.ledger!.reason.slice(0, 300)}` })),
+      // A strike's reason says who struck it ("Struck at Gate 1 by …"), and is shown as it is.
+      .map((s) => ({ story: named(s), why: s.ledger!.retired ? 'retired' : struck(s.ledger!) ? lowerFirst(s.ledger!.reason.slice(0, 300)) : `rejected for good: ${s.ledger!.reason.slice(0, 300)}` })),
     needNewEvidence: decided
-      .filter((s) => !s.ledger!.retired && s.ledger!.outcome === 'REJECTED' && s.ledger!.resolvable)
+      .filter((s) => !forGood(s.ledger!) && !struck(s.ledger!) && s.ledger!.outcome === 'REJECTED')
       .slice(0, STORIES_SHOWN)
       .map((s) => ({ story: named(s), why: `rejected ${day(s.ledger!.createdAt)}: ${s.ledger!.reason.slice(0, 300)}` })),
     made: snapshot.stories.filter((s) => s.catalogue !== null).slice(0, STORIES_SHOWN).map((s) => `${s.storyKey} ("${s.catalogue}")`),

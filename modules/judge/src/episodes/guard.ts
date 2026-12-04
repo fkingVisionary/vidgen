@@ -7,6 +7,7 @@ import { repeats } from '../ideas.ts';
 /**
  * The resurfacing guard (docs/design/ANTHOLOGY_EPISODES.md §3.4): a story the channel rejected, retired, already made
  * or is making in another episode is not pitched again, unless what the pitch says is new answers what held it back.
+ * A story the owner struck at Gate 1 is never pitched again, whatever the pitch says: the strike is the owner's to lift.
  * The guard is pure over a snapshot of the channel (loadGuardSnapshot): the newest commissioning ledger row of every
  * story, the catalogue, and the stories of its other open episodes. A story matches a prior one when their story keys
  * are equal, or when repeats() (the rule single-film ideas use) finds the prior title or subject in the candidate's
@@ -61,7 +62,7 @@ export function themeKeyOf(theme: string): string {
 /** The newest ledger row on a story. */
 export interface LedgerEntry {
   id: string;
-  /** Which decision it records (DECISION_KEYS): a Gate 1 strike (`strike:`) is lifted only by a source a search finds. */
+  /** Which decision it records (DECISION_KEYS): a Gate 1 strike (`strike:`) is the owner's, and no pitch lifts it. */
   decisionKey: string;
   stage: CommissioningStage;
   outcome: CommissioningOutcome;
@@ -211,16 +212,17 @@ export interface GuardCandidate {
 }
 
 /**
- * Why the guard dropped a story: it is retired; it was rejected for good; it was rejected as resolvable and the pitch
- * names nothing new; it was made and the pitch gives no new angle; it is live in another open episode.
+ * Why the guard dropped a story, strictest first: it is retired; it was rejected for good; the owner struck it at
+ * Gate 1 (only the owner lifts a strike); it was rejected as resolvable and the pitch names nothing new; it was made
+ * and the pitch gives no new angle; it is live in another open episode.
  */
-export const GUARD_RULES = ['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE', 'CATALOGUE', 'OPEN_EPISODE'] as const;
+export const GUARD_RULES = ['RETIRED', 'REJECTED', 'STRUCK', 'NO_NEW_EVIDENCE', 'CATALOGUE', 'OPEN_EPISODE'] as const;
 export type GuardRule = (typeof GUARD_RULES)[number];
 /**
  * The drops the Director records in the ledger (`guard:<episodeId>:<candidateKey>`, an audit row the guard never reads
  * back). A story made, or open in another episode, gets none: its DROPPED candidate and the job's result record it.
  */
-export const GUARD_LEDGER_RULES: readonly GuardRule[] = ['RETIRED', 'REJECTED', 'NO_NEW_EVIDENCE'];
+export const GUARD_LEDGER_RULES: readonly GuardRule[] = ['RETIRED', 'REJECTED', 'STRUCK', 'NO_NEW_EVIDENCE'];
 
 /** A story the guard dropped, with what the Director writes in the ledger for it (§2.7: `guard:<episodeId>:<candidateKey>`). */
 export interface GuardDrop {
@@ -348,7 +350,7 @@ export function newEvidenceIn(newEvidence: string | null, ledger: Pick<LedgerEnt
   return out;
 }
 
-/** A row of the owner's strikes at Gate 1 (DECISION_KEYS.strike). */
+/** A row of the owner's strikes at Gate 1 (DECISION_KEYS.strike): the owner's to lift, never a pitch's. */
 export const isStrike = (decisionKey: string) => decisionKey.startsWith('strike:');
 
 function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: PriorStory; by: 'KEY' | 'TITLE'; text: string }[] {
@@ -365,13 +367,13 @@ function matchesOf(c: GuardCandidate, stories: readonly PriorStory[]): { story: 
 }
 
 /**
- * The guard's verdict on each candidate (§3.4): every prior story it matches is weighed, and the first rule that drops
- * it wins (retired, rejected for good, rejected as resolvable without new evidence, made without a new angle, open in
- * another episode). A rejection that more research could resolve is lifted by new evidence only: a cited source the
- * rejection did not rest on (admitted once a search finds it: `verify`, confirmNewEvidence), or, without one, a date
- * since the decision and not after `now`. The owner's strike at Gate 1 is lifted by a found source only, never by a
- * date alone. A story already made comes back only with a new angle (its new evidence: the Judge's originality score
- * at COMMISSION decides it then).
+ * The guard's verdict on each candidate (§3.4): every prior story it matches is weighed, and the strictest rule that
+ * drops it wins (retired, rejected for good, struck by the owner, rejected as resolvable without new evidence, made
+ * without a new angle, open in another episode). The owner's strike at Gate 1 is the owner's to lift: no pitch brings
+ * a struck story back, whatever evidence it names. Any other rejection that more research could resolve is lifted by
+ * new evidence only: a cited source the rejection did not rest on (admitted once a search finds it: `verify`,
+ * confirmNewEvidence), or, without one, a date since the decision and not after `now`. A story already made comes back
+ * only with a new angle (its new evidence: the Judge's originality score at COMMISSION decides it then).
  */
 export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candidates: readonly GuardCandidate[], now: Date = new Date()): GuardVerdict[] {
   return candidates.map((c) => {
@@ -386,21 +388,23 @@ export function resurfacingGuard(snapshot: Pick<GuardSnapshot, 'stories'>, candi
         drops.push({ ...base, rule: 'RETIRED', priorDecisionId: l.id, resolvable: l.resolvable, retired: true, reason: `resurfaced: the story is retired (ledger ${l.id})` });
         continue;
       }
+      if (l?.outcome === 'REJECTED' && isStrike(l.decisionKey)) {
+        drops.push({ ...base, rule: 'STRUCK', priorDecisionId: l.id, resolvable: l.resolvable, retired: false, reason: `resurfaced: the owner struck it at Gate 1, and only the owner lifts a strike (ledger ${l.id})` });
+        continue;
+      }
       if (l?.outcome === 'REJECTED' && !l.resolvable) {
         drops.push({ ...base, rule: 'REJECTED', priorDecisionId: l.id, resolvable: false, retired: false, reason: `resurfaced: rejected for good (ledger ${l.id})` });
         continue;
       }
       if (l?.outcome === 'REJECTED') {
         const e = newEvidenceIn(c.newEvidence, l, now);
-        const struck = isStrike(l.decisionKey);
         if (e.urls.length || e.titles.length) {
           admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null });
           verify.push({ storyKey: story.storyKey, priorDecisionId: l.id, matchedBy: by, matched: text, urls: e.urls, titles: e.titles });
-        } else if (e.dates.length && !struck) {
+        } else if (e.dates.length) {
           admittedOver.push({ storyKey: story.storyKey, over: 'NEW_EVIDENCE', priorDecisionId: l.id, source: null });
         } else {
-          const reason = struck && e.dates.length ? `resurfaced: struck at Gate 1, and a date alone does not bring it back: a source a search finds does (ledger ${l.id})` : `resurfaced without new evidence (ledger ${l.id})`;
-          drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason });
+          drops.push({ ...base, rule: 'NO_NEW_EVIDENCE', priorDecisionId: l.id, resolvable: true, retired: false, reason: `resurfaced without new evidence (ledger ${l.id})` });
           continue;
         }
       }

@@ -146,7 +146,7 @@ describe('EPISODE_PITCH', () => {
     expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).message).toBe('Pitched "Experiments that went horribly wrong": 7 candidate stories, 1 the web could not find');
   });
 
-  it('a rejected story comes back only on a source a search finds: a made-up source, a bare date after a strike, a count or a future year do not', async () => {
+  it('a rejected story comes back only on a source a search finds: a made-up source, a count or a future year do not, and a struck story never does', async () => {
     const s = setup();
     const ch = await channel();
     const decided = new Date(Date.now() - 30 * 86_400_000);
@@ -164,7 +164,7 @@ describe('EPISODE_PITCH', () => {
     cite(0, 'Newly published: https://www.jstor.org/stable/1'); // the probe's own results show it
     cite(1, 'A new history, "The Boston Molasses Disaster Revisited"'); // one more search finds it
     cite(2, 'See https://mouse-utopia-archive.org/files/universe-25'); // made up: no search finds it
-    cite(3, `Records released on ${since}`); // struck at Gate 1: a date alone does not bring it back
+    cite(3, `Records released on ${since}: https://www.jstor.org/stable/2`); // struck at Gate 1: nothing brings it back, a source the probe would find included
     cite(4, 'Over 2500 pages were released; a new expedition is planned in 2031.'); // a count and the future: nothing new
     s.ai.queue(pitch);
     const revisited = { title: 'The Boston Molasses Disaster Revisited', url: 'https://www.bostonhistory.org/molasses-revisited', snippet: 'test page' };
@@ -178,7 +178,7 @@ describe('EPISODE_PITCH', () => {
     ]);
     expect(result!.guardDrops.map((d) => [d.key, d.rule, d.priorDecisionId, d.reason])).toEqual([
       ['K3', 'NO_NEW_EVIDENCE', mice.id, `resurfaced: the new evidence it names could not be found (ledger ${mice.id})`],
-      ['K4', 'NO_NEW_EVIDENCE', core.id, `resurfaced: struck at Gate 1, and a date alone does not bring it back: a source a search finds does (ledger ${core.id})`],
+      ['K4', 'STRUCK', core.id, `resurfaced: the owner struck it at Gate 1, and only the owner lifts a strike (ledger ${core.id})`],
       ['K5', 'NO_NEW_EVIDENCE', crater.id, `resurfaced without new evidence (ledger ${crater.id})`],
     ]);
     // K1 two searches, K2 three (one for its source), K3 two (its source not found: no coverage search), K4 and K5 none.
@@ -193,8 +193,10 @@ describe('EPISODE_PITCH', () => {
     ]);
     const calls = await db.providerCall.findMany({ where: { jobId: job.id, kind: 'RESEARCH' }, select: { request: true } });
     expect(calls.map((c) => c.request as { purpose: string; candidateKey: string }).filter((r) => r.purpose === 'episode-probe:evidence').map((r) => r.candidateKey).sort()).toEqual(['K2', 'K3']);
-    // The writer was told how a rejected story comes back.
-    expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found drops the story; one the owner struck needs a source):\n- ');
+    // The writer was told how a rejected story comes back, and that a struck one does not.
+    expect(s.ai.requests[0]!.prompt).toContain('a source that cannot be found drops the story):\n- ');
+    expect(s.ai.requests[0]!.prompt).toContain('- demon-core-criticality-accidents-1945 — demon-core-criticality-accidents-1945: the evidence is thin (test)');
+    expect(s.ai.requests[0]!.prompt).not.toContain('struck needs a source');
     expect(s.ai.requests[0]!.system).toContain('Never invent a source, a title or a date');
   });
 
