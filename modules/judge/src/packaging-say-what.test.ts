@@ -39,5 +39,6 @@ describe("Say What?'s mascot layouts, from the seeded profile", () => {
       const band = await sharp(png).extract({ left: side === 'right' ? 16 : 1280 - 16 - 200, top: 40, width: 200, height: 640 }).stats();
       expect(Math.max(...band.channels.slice(0, 3).map((c) => c.stdev))).toBeGreaterThan(20);
     }
-  });
+    // Two full-size thumbnails are drawn: on a loaded machine that passes the default five seconds.
+  }, 30_000);
 });
