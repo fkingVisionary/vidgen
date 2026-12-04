@@ -591,6 +591,40 @@ choice of the pilot's three stories (SW-017).
 - The pilot is pitched by hand with the owner's brief, and the owner puts
   the rat bounty, Diocletian's edict and the Kipper- und Wipperzeit first.
 
+## SW-024: The narrator is on screen most of the time
+
+Date: 2026-12-04. Decided by: the owner.
+
+- Say What?'s narrator is the retro-TV mascot presenter, and the owner wants
+  him on screen for most of every video, talking with his animated mouth,
+  not only in the intro, the transitions and the close.
+- He is drawn from the approved vector files, never painted: the brand
+  identity is unchanged. He steps aside only for shots that need the whole
+  frame, and never covers a story character's face or the words on the
+  picture.
+- The design (coverage target, layouts, checks) is written before it is
+  built; other channels keep their own presence setting.
+
+## SW-025: Small drawing defects are caught and cleaned automatically
+
+Date: 2026-12-04. Decided by: the owner, after the second live look test
+(a dancer drawn with two pupils in one eye).
+
+- Every character and pose picture is checked for drawing defects (eyes,
+  pupils, hands, limbs, doubled or merged features, text) as its own
+  check, with an enlarged look at the face. A defect rejects the picture
+  and it is painted again with the reason, within the existing bounds.
+- A defect the look judge sees in a rendered frame is traced to its cast
+  picture, which is painted again on the next run.
+
+## SW-026: History & Economics is folded into Say What?
+
+Date: 2026-12-04. Decided by: the owner ("Yes fold them").
+
+- On production, History & Economics is archived, folded into Say What?
+  (SW-015), and its Tulip Mania film is archived. Nothing was deleted: the
+  rows stay readable and both can be brought back.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
