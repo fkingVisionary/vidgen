@@ -54,6 +54,31 @@ describe('anthology channel isolation', () => {
     expect(await db.project.findUniqueOrThrow({ where: { id: before.projectId! } })).toMatchObject({ kind: 'FILM', format: 'ANTHOLOGY', channelId: ch.sayWhat.channelId, channelGuideId: ch.sayWhat.guideId });
   });
 
+  it("with episodes on, an anthology channel's Ideas agent starts no paid batch; a single-film channel's does, and off, as before", async () => {
+    const ch = await channels();
+    const projects = new ProjectService({ db });
+    const ai = new FakeStudioAI();
+    const on = new IdeasService({ db, providers: { ai }, projects, episodesEnabled: true });
+    const off = new IdeasService({ db, providers: { ai }, projects });
+
+    await expect(on.generate('say-what', { count: 3 }, 'owner')).rejects.toMatchObject({
+      httpStatus: 409,
+      message: `Say What?: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v1), so its Ideas agent makes no ideas for films of their own: its stories are pitched in episodes`,
+    });
+    expect(await db.ideaBatch.count()).toBe(0);
+    expect(ai.ideasPrompts).toHaveLength(0);
+
+    // A single-film channel, with episodes on: a batch, as before.
+    await on.generate('history-economics', { count: 3 }, 'owner');
+    await on.settled();
+    expect(await db.ideaBatch.findFirstOrThrow({ where: { channelId: ch.films.channelId } })).toMatchObject({ status: 'SUCCEEDED' });
+    // Episodes off: the anthology channel's batch runs as before.
+    await off.generate('say-what', { count: 3 }, 'owner');
+    await off.settled();
+    expect(await db.ideaBatch.findFirstOrThrow({ where: { channelId: ch.sayWhat.channelId } })).toMatchObject({ status: 'SUCCEEDED' });
+    expect(ai.ideasPrompts).toHaveLength(2);
+  });
+
   it('refuses, when asked, to pin a single film to an anthology guide; a frame is pinned, and a pinned film keeps its pin', async () => {
     const ch = await channels();
     const projects = new ProjectService({ db });

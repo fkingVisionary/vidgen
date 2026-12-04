@@ -141,6 +141,8 @@ export async function loadGuardSnapshot(db: Database | Tx, channelId: string, op
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { storyKey: true, title: true, subjectKey: true, candidateKey: true, status: true, episodeId: true, episode: { select: { status: true } } },
   });
+  // Every catalogue story counts as made, WITHDRAWN ones too (qaStatus is not filtered): a story withdrawn after it
+  // was made is pitched again only once a person resurfaces it, never by the pitch writer alone.
   const catalogue = await db.catalogueStory.findMany({ where: { channelId }, orderBy: { approvedAt: 'asc' }, select: { storyKey: true, title: true } });
   const episodes = await db.episode.findMany({
     where: { channelId, ...(opts.episodeId ? { id: { not: opts.episodeId } } : {}) },

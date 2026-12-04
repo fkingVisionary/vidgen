@@ -154,8 +154,9 @@ export interface IdeasDeps {
   /** Called once an approved idea's project has started (the autopilot looks at it). */
   onStarted?: (projectId: string) => void;
   /**
-   * Anthology episodes are on (EPISODES_ENABLED): a channel whose guide makes anthology episodes gets no project from
-   * an idea (docs/design/ANTHOLOGY_EPISODES.md §3.1, channel isolation). Off (the default): approved as before.
+   * Anthology episodes are on (EPISODES_ENABLED): a channel whose guide makes anthology episodes gets no batch of ideas
+   * and no project from an idea (docs/design/ANTHOLOGY_EPISODES.md §3.1, channel isolation). Off (the default): both as
+   * before.
    */
   episodesEnabled?: boolean;
 }
@@ -356,11 +357,21 @@ export class IdeasService {
     return channel;
   }
 
-  /** Starts a batch of the channel's Ideas agent (one model call, in the background); 409 while one is running. */
+  /**
+   * Starts a batch of the channel's Ideas agent (one model call, in the background); 409 while one is running, and,
+   * with episodes on, for a channel whose guide makes anthology episodes (its stories are pitched in episodes, so a
+   * paid batch of film ideas it could never approve is not started).
+   */
   async generate(channelRef: string, raw: GenerateIdeasInput, actor: string): Promise<IdeaBatchView> {
     const input = GenerateIdeasInput.parse(raw ?? {});
     const { db } = this.deps;
     const channel = await this.channel(channelRef);
+    if (this.deps.episodesEnabled === true) {
+      const config = await channelConfigById(db, channel.id);
+      if (config.guide !== null && config.profile.editorial.defaultFormat === 'ANTHOLOGY') {
+        throw new ConflictError(`${channel.name}: ${ANTHOLOGY_IDEA_REFUSAL} (its guide v${config.guide.version}), so its Ideas agent makes no ideas for films of their own: its stories are pitched in episodes`);
+      }
+    }
     await db.ideaBatch.updateMany({ where: { channelId: channel.id, status: 'RUNNING', createdAt: { lt: new Date(Date.now() - STALE_BATCH_MS) } }, data: { status: 'FAILED', error: 'stopped (the process restarted under it)', finishedAt: new Date() } });
     if (await db.ideaBatch.findFirst({ where: { channelId: channel.id, status: 'RUNNING' }, select: { id: true } })) throw new ConflictError(`${channel.name}'s Ideas agent is already working on a batch`);
     const batch = await db.ideaBatch.create({ data: { channelId: channel.id, requested: input.count, requestedBy: actor } });
