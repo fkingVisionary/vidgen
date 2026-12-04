@@ -856,6 +856,57 @@ describe('one package per cut, paid for once', () => {
   });
 });
 
+describe('a packaging run that fails after composing its thumbnails', () => {
+  it('removes them: no thumbnail is left that no package names', async () => {
+    resetPlatform();
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: PACKAGE_ANSWER });
+    const s = studio({ ai, platform });
+    await writeFrame(frame, ai);
+    const v1 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024) });
+    const thumbnails = () => db.mediaAsset.findMany({ where: { projectId: frame.frameProjectId, metadata: { path: ['episodeCutId'], equals: v1.id } } });
+    // The database fails once after the thumbnails were composed and stored (the sources are read after them).
+    let composed: { storageKey: string }[] = [];
+    let failOnce = true;
+    const flaky = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'source')
+          return new Proxy(target.source, {
+            get(st, sp) {
+              if (sp === 'findMany')
+                return async (args: unknown) => {
+                  if (failOnce) {
+                    failOnce = false;
+                    composed = await thumbnails();
+                    throw new Error('Connection terminated unexpectedly (test)');
+                  }
+                  return (st.findMany as (a: unknown) => unknown)(args);
+                };
+              const v = Reflect.get(st, sp, st) as unknown;
+              return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(st) : v;
+            },
+          });
+        const v = Reflect.get(target, prop, target) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    const failing = new Packager({ db: flaky, providers: s.providers });
+    await expect(failing.packageEpisode(frame.episodeId, v1.id)).rejects.toThrow('Connection terminated unexpectedly (test)');
+    expect(composed.length).toBeGreaterThan(0);
+    // Nothing of the failed run is left: neither the rows nor the stored files.
+    expect(await db.videoPackage.count({ where: { episodeCutId: v1.id } })).toBe(0);
+    expect(await thumbnails()).toEqual([]);
+    for (const t of composed) await expect(s.storage.get(t.storageKey)).rejects.toThrow(/not found/);
+
+    // Once the failed run's claim on the cut is over, the cut is packaged; every thumbnail left is its package's.
+    await db.providerCall.updateMany({ where: { projectId: frame.frameProjectId }, data: { startedAt: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS - 1000) } });
+    const pkg = await s.packager.packageEpisode(frame.episodeId, v1.id);
+    const named = ((await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } })).thumbnails as { assetId: string }[]).map((v) => v.assetId).sort();
+    expect(named.length).toBeGreaterThan(0);
+    expect((await thumbnails()).map((t) => t.id).sort()).toEqual(named);
+  });
+});
+
 describe('Gate 2 for an episode (approveEpisode)', () => {
   it('refuses what is not ready to publish, recording nothing', async () => {
     resetPlatform();

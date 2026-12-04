@@ -949,97 +949,113 @@ export class Packager {
     // The thumbnails: a frame of the story's own video, the presenter from the approved vector files.
     const variants: (StoredVariant & { story: string; claimKeys: string[]; mascotPose: PresenterPoseFile | null; halo: boolean })[] = [];
     const skipped: { layout: string; reason: string }[] = layouts.filter((l) => !thumbs.some((t) => t.layout === l)).map((layout) => ({ layout, reason: 'The Packager proposed no thumbnail in this layout' }));
-    const dir = await mkdtemp(join(tmpdir(), 'episode-package-'));
-    try {
-      const keyArt = new Map<string, { png: Uint8Array | null; note: string | null }>();
-      const poses = new Map<string, { svg: Uint8Array } | { reason: string }>();
-      for (const option of thumbs) {
-        const layout = option.layout!;
-        const story = material.stories.find((s) => s.key === option.story) ?? material.stories.find((s) => option.claimKeys[0]?.startsWith(`${s.key}:`)) ?? material.stories[0]!;
-        const poseName = profile.thumbnail.mascot === 'none' || layout === 'subject-dominant' ? null : (option.mascotPose ?? DEFAULT_POSE[layout] ?? null);
-        if (poseName && !poses.has(poseName)) poses.set(poseName, await this.mascotPoseFile(episode.channelId, poseName));
-        const pose = poseName ? poses.get(poseName)! : null;
-        if (layout === 'mascot-reaction' && (!pose || 'reason' in pose)) {
-          skipped.push({ layout, reason: pose && 'reason' in pose ? pose.reason : 'The channel draws no presenter on thumbnails' });
-          continue;
-        }
-        if (pose && 'reason' in pose) notes.push(`The ${layout} thumbnail is drawn without the presenter: ${pose.reason}`);
-        if (!keyArt.has(story.key)) keyArt.set(story.key, await this.storyKeyArt(story, dir));
-        const art = keyArt.get(story.key)!;
-        try {
-          const t = await composeEpisodeThumbnail({ layout, keyArt: art.png, mascotPose: pose && 'svg' in pose ? pose.svg : null, text: option.text }, profile.thumbnail);
-          const assetId = randomUUID();
-          const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: 'png' });
-          await providers.storage.put(storageKey, t.png, { contentType: 'image/png', metadata: { role: 'thumbnail', cut: cut.id, layout } });
-          await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false } as Prisma.InputJsonValue } });
-          variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false });
-        } catch (err) {
-          skipped.push({ layout, reason: `It could not be composed (${errText(err)})` });
-          this.logger.warn({ episodeId, cutId, layout, err: errText(err) }, 'the thumbnail could not be composed');
-        }
-      }
-      for (const [key, art] of keyArt) if (art.note) notes.push(`${key}: ${art.note}`);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-
-    // Chapters from the cut; sources grouped by story; music credits and the fiction note from the stories' renders.
-    const cutChapters = (Array.isArray(cut.chapters) ? cut.chapters : []).flatMap((c) => {
-      const parsed = EpisodeChapter.safeParse(c);
-      return parsed.success ? [parsed.data] : [];
-    });
-    const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0);
-    const sources: { story: string; lines: string[] }[] = [];
-    for (const s of material.stories) {
-      const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
-      sources.push({ story: s.title, lines: rows.map((x) => (x.url ? `${x.title}: ${x.url}` : x.title)) });
-    }
-    const reports = material.stories.map((s) => (s.report ?? {}) as ReportShape);
-    const music = [...new Set(reports.flatMap((r) => r.music?.attributions ?? []))];
-    const fiction = [...new Set(reports.flatMap((r) => (r.castPlan?.characters ?? []).filter((c) => c.basis === 'FICTION').map((c) => c.name)))];
-    const description = composeEpisodeDescription({ lead: basis.lead, summary: basis.summary, chapters, sources, music, fiction }, profile.publishing);
-    const scheduleProposal = proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, episode.channelId) }, new Date());
-
-    // What was offered: the titles that pay off first (in their order), then everything dropped, each with its claim keys.
-    const items = [...[...titles, ...checked.filter((o) => !titles.includes(o))].map((o) => storedOption(o, material.claims)), ...lost.map((o) => storedOption(o, new Map()))];
-    const used = variants.find((v) => v.paysOff === true) ?? null;
-    // Stored under a lock on the cut, with a second look: of two runs that both got here, the second returns the first's package.
-    const data: Prisma.VideoPackageUncheckedCreateInput = {
-      projectId: frameProjectId,
-      renderId: cut.id,
-      episodeCutId: cut.id,
-      titles: titles.map((t) => t.text),
-      description,
-      chapters,
-      tags: basis.tags,
-      thumbnailText: used?.text ?? null,
-      thumbnailAssetId: used?.assetId ?? null,
-      thumbnails: variants as unknown as Prisma.InputJsonValue,
-      skippedLayouts: skipped,
-      payOffCheck: {
-        status: 'RAN',
-        items,
-        error: null,
-        providerCallId: basis.callId,
-        // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
-        episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
-      } as unknown as Prisma.InputJsonValue,
-      notes: notes.slice(0, 12),
-      scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
-      providerCallId: basis.callId ?? repairCallId,
-    };
-    const stored = await db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${cut.id}::uuid FOR UPDATE`;
-      const first = await tx.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' } });
-      return first ? { row: first, created: false } : { row: await tx.videoPackage.create({ data }), created: true };
-    });
-    const row = stored.row;
-    if (!stored.created) {
-      // Another run stored the cut's package first: its package stands, and this run's thumbnails are removed.
+    // A run that fails from here on (a pose file, a frame of the video, the database) leaves no thumbnail behind: no
+    // package names the ones it composed, so they are removed with it.
+    const removeVariants = async () => {
       for (const v of variants) {
         const asset = await db.mediaAsset.delete({ where: { id: v.assetId }, select: { storageKey: true } }).catch(() => null);
         if (asset) await providers.storage.delete(asset.storageKey).catch(() => undefined);
       }
+    };
+    let stored: { row: VideoPackage; created: boolean };
+    try {
+      const dir = await mkdtemp(join(tmpdir(), 'episode-package-'));
+      try {
+        const keyArt = new Map<string, { png: Uint8Array | null; note: string | null }>();
+        const poses = new Map<string, { svg: Uint8Array } | { reason: string }>();
+        for (const option of thumbs) {
+          const layout = option.layout!;
+          const story = material.stories.find((s) => s.key === option.story) ?? material.stories.find((s) => option.claimKeys[0]?.startsWith(`${s.key}:`)) ?? material.stories[0]!;
+          const poseName = profile.thumbnail.mascot === 'none' || layout === 'subject-dominant' ? null : (option.mascotPose ?? DEFAULT_POSE[layout] ?? null);
+          if (poseName && !poses.has(poseName)) poses.set(poseName, await this.mascotPoseFile(episode.channelId, poseName));
+          const pose = poseName ? poses.get(poseName)! : null;
+          if (layout === 'mascot-reaction' && (!pose || 'reason' in pose)) {
+            skipped.push({ layout, reason: pose && 'reason' in pose ? pose.reason : 'The channel draws no presenter on thumbnails' });
+            continue;
+          }
+          if (pose && 'reason' in pose) notes.push(`The ${layout} thumbnail is drawn without the presenter: ${pose.reason}`);
+          if (!keyArt.has(story.key)) keyArt.set(story.key, await this.storyKeyArt(story, dir));
+          const art = keyArt.get(story.key)!;
+          let putKey: string | null = null;
+          try {
+            const t = await composeEpisodeThumbnail({ layout, keyArt: art.png, mascotPose: pose && 'svg' in pose ? pose.svg : null, text: option.text }, profile.thumbnail);
+            const assetId = randomUUID();
+            const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: 'png' });
+            await providers.storage.put(storageKey, t.png, { contentType: 'image/png', metadata: { role: 'thumbnail', cut: cut.id, layout } });
+            putKey = storageKey;
+            await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false } as Prisma.InputJsonValue } });
+            putKey = null;
+            variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false });
+          } catch (err) {
+            // A file stored whose row could not be written belongs to nothing: it is removed.
+            if (putKey) await providers.storage.delete(putKey).catch(() => undefined);
+            skipped.push({ layout, reason: `It could not be composed (${errText(err)})` });
+            this.logger.warn({ episodeId, cutId, layout, err: errText(err) }, 'the thumbnail could not be composed');
+          }
+        }
+        for (const [key, art] of keyArt) if (art.note) notes.push(`${key}: ${art.note}`);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+
+      // Chapters from the cut; sources grouped by story; music credits and the fiction note from the stories' renders.
+      const cutChapters = (Array.isArray(cut.chapters) ? cut.chapters : []).flatMap((c) => {
+        const parsed = EpisodeChapter.safeParse(c);
+        return parsed.success ? [parsed.data] : [];
+      });
+      const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0);
+      const sources: { story: string; lines: string[] }[] = [];
+      for (const s of material.stories) {
+        const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
+        sources.push({ story: s.title, lines: rows.map((x) => (x.url ? `${x.title}: ${x.url}` : x.title)) });
+      }
+      const reports = material.stories.map((s) => (s.report ?? {}) as ReportShape);
+      const music = [...new Set(reports.flatMap((r) => r.music?.attributions ?? []))];
+      const fiction = [...new Set(reports.flatMap((r) => (r.castPlan?.characters ?? []).filter((c) => c.basis === 'FICTION').map((c) => c.name)))];
+      const description = composeEpisodeDescription({ lead: basis.lead, summary: basis.summary, chapters, sources, music, fiction }, profile.publishing);
+      const scheduleProposal = proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, episode.channelId) }, new Date());
+
+      // What was offered: the titles that pay off first (in their order), then everything dropped, each with its claim keys.
+      const items = [...[...titles, ...checked.filter((o) => !titles.includes(o))].map((o) => storedOption(o, material.claims)), ...lost.map((o) => storedOption(o, new Map()))];
+      const used = variants.find((v) => v.paysOff === true) ?? null;
+      // Stored under a lock on the cut, with a second look: of two runs that both got here, the second returns the first's package.
+      const data: Prisma.VideoPackageUncheckedCreateInput = {
+        projectId: frameProjectId,
+        renderId: cut.id,
+        episodeCutId: cut.id,
+        titles: titles.map((t) => t.text),
+        description,
+        chapters,
+        tags: basis.tags,
+        thumbnailText: used?.text ?? null,
+        thumbnailAssetId: used?.assetId ?? null,
+        thumbnails: variants as unknown as Prisma.InputJsonValue,
+        skippedLayouts: skipped,
+        payOffCheck: {
+          status: 'RAN',
+          items,
+          error: null,
+          providerCallId: basis.callId,
+          // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
+          episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })) },
+        } as unknown as Prisma.InputJsonValue,
+        notes: notes.slice(0, 12),
+        scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
+        providerCallId: basis.callId ?? repairCallId,
+      };
+      stored = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM episode_cuts WHERE id = ${cut.id}::uuid FOR UPDATE`;
+        const first = await tx.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' } });
+        return first ? { row: first, created: false } : { row: await tx.videoPackage.create({ data }), created: true };
+      });
+    } catch (err) {
+      await removeVariants();
+      throw err;
+    }
+    const row = stored.row;
+    if (!stored.created) {
+      // Another run stored the cut's package first: its package stands, and this run's thumbnails are removed.
+      await removeVariants();
       this.logger.warn({ episodeId, cutId, packageId: row.id }, 'the cut was packaged by another run meanwhile: its package is used');
       return toPackageView(row);
     }
