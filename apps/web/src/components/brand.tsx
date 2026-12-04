@@ -86,12 +86,15 @@ function Block({ title, count, approval, children }: { title: string; count?: nu
   );
 }
 
-/** One brand picture, drawn as an image of the served file (never inlined), in a tile that keeps its shape. */
+/**
+ * One brand picture, drawn as an image of the served file (never inlined) on a tile. The image holds its file's own
+ * shape (so the page does not jump when it arrives, and a very wide mark keeps its height inside the tile's padding).
+ */
 function Picture({ file, alt, tone = 'bg-stone-100', pad = 'p-2' }: { file: BrandFileView; alt: string; tone?: string; pad?: string }) {
   if (!file.previewUrl) return null;
   return (
-    <div className={`w-full overflow-hidden rounded-md ${tone} ${pad}`} style={{ aspectRatio: aspectOf(file) }}>
-      <img src={file.previewUrl} alt={alt} loading="lazy" decoding="async" className="h-full w-full object-contain" />
+    <div className={`w-full overflow-hidden rounded-md ${tone} ${pad}`}>
+      <img src={file.previewUrl} alt={alt} loading="lazy" decoding="async" className="block h-auto w-full object-contain" style={{ aspectRatio: aspectOf(file) }} />
     </div>
   );
 }
@@ -99,6 +102,8 @@ function Picture({ file, alt, tone = 'bg-stone-100', pad = 'p-2' }: { file: Bran
 const Caption = ({ children }: { children: ReactNode }) => <span className="mt-1 block text-center text-xs leading-tight break-words text-stone-700">{children}</span>;
 
 const LIGHT = 'bg-white ring-1 ring-inset ring-stone-200';
+/** The logos' light tile is a pale grey, not white: a white mark, and a logo's white edge, still show on it. */
+const LOGO_LIGHT = 'bg-stone-200';
 const DARK = 'bg-stone-950';
 
 /** Each logo on a light and on a dark tile: a wide one across the page, light above dark; a square one side by side. */
@@ -108,7 +113,7 @@ function Logos({ group, name }: { group: BrandGroupView; name: string }) {
   const square = tiles.filter((f) => !isWide(f));
   const pair = (f: BrandFileView, pad: string) => (
     <>
-      <Picture file={f} alt={`${name} logo, ${f.label.toLowerCase()}, on light`} tone={LIGHT} pad={pad} />
+      <Picture file={f} alt={`${name} logo, ${f.label.toLowerCase()}, on light`} tone={LOGO_LIGHT} pad={pad} />
       <Picture file={f} alt={`${name} logo, ${f.label.toLowerCase()}, on dark`} tone={DARK} pad={pad} />
     </>
   );
@@ -117,7 +122,7 @@ function Logos({ group, name }: { group: BrandGroupView; name: string }) {
       <ul className="space-y-4" data-brand-logos>
         {wide.map((f) => (
           <li key={f.assetId} data-brand-file={f.role}>
-            <div className="space-y-2">{pair(f, 'p-4')}</div>
+            <div className="space-y-2">{pair(f, 'p-3')}</div>
             <Caption>{f.label}</Caption>
           </li>
         ))}
@@ -175,8 +180,13 @@ function Cropped({ file, region, alt }: { file: BrandFileView; region: BrandRegi
 function Mouths({ group }: { group: BrandGroupView }) {
   return (
     <Block title={group.label} count={group.files.length} approval={approvalLine(group.approval)}>
-      <details className="rounded-md border border-stone-200" data-brand-mouths>
-        <summary className="flex min-h-11 cursor-pointer items-center px-3 text-sm font-medium text-stone-800">Show the mouth shapes for each expression</summary>
+      <details className="group rounded-md border border-stone-200" data-brand-mouths>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium text-stone-800">
+          <span className="min-w-0 flex-1">Show the mouth shapes</span>
+          <span aria-hidden className="text-lg leading-none text-stone-500 transition-transform group-open:rotate-90">
+            ›
+          </span>
+        </summary>
         <ul className="space-y-4 border-t border-stone-200 p-3">
           {group.sets.map((set) => (
             <MouthSet key={set.key} set={set} />
@@ -212,7 +222,7 @@ function Palette({ view }: { view: ChannelBrandView }) {
     <Block title="Colours" count={view.palette.length}>
       <ul className="grid grid-cols-2 gap-3" data-brand-palette>
         {view.palette.map((c) => (
-          <li key={c.token} className="min-w-0 overflow-hidden rounded-md ring-1 ring-inset ring-stone-200" data-brand-colour={c.token}>
+          <li key={c.token} className="min-w-0 overflow-hidden rounded-md border border-stone-200" data-brand-colour={c.token}>
             <div className="h-16 border-b border-stone-200" style={{ backgroundColor: c.hex }} />
             <p className="px-2 py-1.5">
               <span className="block text-sm font-medium break-words text-stone-900">{c.name}</span>
