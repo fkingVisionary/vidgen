@@ -1,4 +1,4 @@
-import { ApprovalInput, CreateProjectInput, EPISODE_JOB_TYPES, EnqueueJobInput, HIDDEN_ARCHIVED_HEADER, PROJECT_LIST_INCLUDES, RewindInput, listIncludes } from '@docengine/core';
+import { ApprovalInput, ArchiveProjectInput, CreateProjectInput, EPISODE_JOB_TYPES, EnqueueJobInput, HIDDEN_ARCHIVED_HEADER, PROJECT_LIST_INCLUDES, RewindInput, UnarchiveProjectInput, listIncludes } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -99,6 +99,30 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/rewind', async (req) => {
     const project = await requireProject(req.params);
     await c.projects.rewind(project.id, RewindInput.parse(req.body ?? {}), actorOf(req));
+    return detail(project.id);
+  });
+
+  /**
+   * Archive a film ({ reason }): it starts nothing and is left out of the default lists and the inbox until it is
+   * brought back. Every row is kept. 409 while it has a queued or running job or a video waiting to upload, and for
+   * an episode's project (its episode archives it).
+   */
+  app.post('/api/projects/:id/archive', async (req) => {
+    const project = await requireProject(req.params);
+    const input = ArchiveProjectInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    await c.projects.archiveProject(project.id, input, actor);
+    req.log.info({ actor, projectId: project.id, reason: input.reason }, 'film archived');
+    return detail(project.id);
+  });
+
+  /** Bring an archived film back ({ reason? }): it is where it was, and behaves as before. */
+  app.post('/api/projects/:id/unarchive', async (req) => {
+    const project = await requireProject(req.params);
+    const input = UnarchiveProjectInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    await c.projects.unarchiveProject(project.id, input, actor);
+    req.log.info({ actor, projectId: project.id, reason: input.reason ?? null }, 'film brought back');
     return detail(project.id);
   });
 }
