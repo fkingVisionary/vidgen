@@ -191,6 +191,27 @@ describe('the COMMISSION gate', () => {
     expect(commissionRecordOf(event.data)).toEqual(record);
   });
 
+  it("reads a commission's record from its own project's events only, and only a COMMISSION judgement's", async () => {
+    const s = await setup();
+    const r = (await new Judge(deps(new FakeStudioAI())).judge(s.story.id, 'COMMISSION', options))!;
+    const own = (await commissionRecordFor(db, r.judgement.id))!;
+    expect(own).toMatchObject({ outcome: 'ACCEPTED' });
+
+    // An event of another project naming the same judgement (even an earlier one) is never read.
+    const other = await projects.createProject(tulipInput, 'test');
+    const forged = json({ judgementId: r.judgement.id, gate: 'COMMISSION', commission: { ...own, outcome: 'REJECTED' } });
+    await db.projectEvent.create({ data: { projectId: other.id, type: EVENT.JUDGEMENT_RECORDED, message: 'not this one', createdAt: new Date(Date.now() - 60_000), data: forged } });
+    expect(await commissionRecordFor(db, r.judgement.id)).toEqual(own);
+
+    // Another gate's judgement has no commission record, whatever its event says; nor has an unknown one.
+    const research = await db.judgement.create({
+      data: { projectId: other.id, gate: 'RESEARCH', artifactKind: 'research_dossier', artifactId: crypto.randomUUID(), verdict: 'PASS', summary: 's', rubricVersion: 'research.1', rubric: json({}), autonomyLevel: 'L1' },
+    });
+    await db.projectEvent.create({ data: { projectId: other.id, type: EVENT.JUDGEMENT_RECORDED, message: 'a research judgement', data: json({ judgementId: research.id, commission: own }) } });
+    expect(await commissionRecordFor(db, research.id)).toBeNull();
+    expect(await commissionRecordFor(db, crypto.randomUUID())).toBeNull();
+  });
+
   it('sends a REVIEW story back once for more research, then puts it in reserve', async () => {
     const s = await setup();
     const ai = new FakeStudioAI();

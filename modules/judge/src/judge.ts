@@ -77,7 +77,14 @@ function rubricOptions(kind: ProjectKind, artifact: GateArtifact | null): Rubric
  * the ledger row from it. Null: not a COMMISSION judgement, or one recorded without a decision (a pre-check).
  */
 export async function commissionRecordFor(db: Database, judgementId: string): Promise<CommissionRecord | null> {
-  const event = await db.projectEvent.findFirst({ where: { type: EVENT.JUDGEMENT_RECORDED, data: { path: ['judgementId'], equals: judgementId } }, select: { data: true } });
+  const judgement = await db.judgement.findUnique({ where: { id: judgementId }, select: { projectId: true, gate: true } });
+  if (judgement?.gate !== 'COMMISSION') return null;
+  // Its own project's events only (the project's index), the first recorded for it.
+  const event = await db.projectEvent.findFirst({
+    where: { projectId: judgement.projectId, type: EVENT.JUDGEMENT_RECORDED, data: { path: ['judgementId'], equals: judgementId } },
+    orderBy: { createdAt: 'asc' },
+    select: { data: true },
+  });
   return event ? commissionRecordOf(event.data) : null;
 }
 
