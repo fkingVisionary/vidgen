@@ -2,14 +2,19 @@ import { EPISODE_ESCALATED, EPISODE_RESUMED, EPISODE_STATUS_CHANGED, EpisodeEsca
 import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researchFailed, researched, scriptApproved, scriptCommission, seedGate1Approved, seedPitching, storyOf, stored, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
+import { seedEpisodeFrame } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { DirectorCtx } from './director-ctx.ts';
-import { EpisodeDirector } from './director.ts';
+import { EpisodeDirector, type EpisodeDirectorDeps } from './director.ts';
+import { EpisodeService } from './service.ts';
+import type { AnyHandler } from './steps/index.ts';
 
 /**
  * The EpisodeDirector on a real database (A5b1): its lease across two Directors, its bound of actions, ensureJob across
  * phase runs, a channel that is paused, the status events, an escalation that holds without changing the status, the
- * owner's resume, the sweep, and a closed episode's members. Mock providers and scripted facts: nothing is paid.
+ * owner's resume, a finished story rewound by hand, the sweep (held episodes skipped, every open one reached past its
+ * limit, a step that keeps failing held), and a closed episode's members. Mock providers and scripted facts: nothing
+ * is paid.
  */
 
 const db = useTestDatabase();
@@ -25,8 +30,15 @@ afterEach(async () => {
 
 type Projects = ConstructorParameters<typeof EpisodeDirector>[0]['projects'];
 
-function director(o: { owner?: string; projects?: Projects; nudged?: string[] } = {}): EpisodeDirector {
-  const d = new EpisodeDirector({ db, projects: o.projects ?? new ProjectService({ db }), ...(o.owner ? { owner: o.owner } : {}), nudgeMember: (id) => void o.nudged?.push(id) });
+function director(o: { owner?: string; projects?: Projects; nudged?: string[]; handlers?: EpisodeDirectorDeps['handlers']; sweepLimit?: number } = {}): EpisodeDirector {
+  const d = new EpisodeDirector({
+    db,
+    projects: o.projects ?? new ProjectService({ db }),
+    ...(o.owner ? { owner: o.owner } : {}),
+    ...(o.handlers ? { handlers: o.handlers } : {}),
+    ...(o.sweepLimit ? { sweepLimit: o.sweepLimit } : {}),
+    nudgeMember: (id) => void o.nudged?.push(id),
+  });
   directors.push(d);
   return d;
 }
@@ -85,6 +97,30 @@ describe('the lease', () => {
     await db.$executeRaw`UPDATE episodes SET lease_owner = 'crashed', lease_until = now() - interval '1 second' WHERE id = ${ep.episodeId}::uuid`;
     expect(await director().advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 3 });
     expect(await storyProjects(ep.episodeId)).toHaveLength(3);
+  });
+
+  it('keeps a nudge that comes between the snapshot and a renewal before a paid call: another pass looks', async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const b = director({ owner: 'director-b' });
+    const looks: string[] = [];
+    // A COMMISSIONING step that renews the lease inside its apply (as before a paid call), after B was told LEASED.
+    const renewing: AnyHandler = {
+      decide: () => {
+        looks.push(`look ${looks.length + 1}`);
+        return looks.length === 1 ? { kind: 'act', action: 'renew', why: 'a paid call (test)' } : { kind: 'wait', why: 'nothing more (test)' };
+      },
+      apply: async (ctx) => {
+        expect(await b.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'LEASED' });
+        expect(await ctx.renewLease()).toBe(true);
+        return { wait: 'renewed (test)' };
+      },
+    };
+    const a = director({ owner: 'director-a', handlers: { COMMISSIONING: renewing } });
+    // B's mark survives A's renewal: A's release fails, so A looks again in a second pass before it lets go.
+    expect(await a.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'COMMISSIONING', waiting: 'nothing more (test)' });
+    expect(looks).toEqual(['look 1', 'look 2']);
+    const after = await episodeRow(ep.episodeId);
+    expect([after.leaseOwner, after.leaseUntil]).toEqual([null, null]);
   });
 
   it('takes at most eight actions per advance; the next advance goes on from there', async () => {
@@ -194,6 +230,34 @@ describe('holds, escalations and resume', () => {
   });
 });
 
+describe('a finished story rewound by hand', () => {
+  it('holds the episode (order, hold) for the owner, once per rewind; their go on leaves the story as it was rendered', async () => {
+    const f = await seedEpisodeFrame(db, { stories: 3 });
+    const [one, two] = f.stories as [(typeof f.stories)[number], (typeof f.stories)[number]];
+    const d = director();
+    // Both stories finished: their segments are rendered. Story two is where its render left it; story one was rewound
+    // by a person on its own project to its script gate (not reopened by its Director).
+    await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId, storyProjectId: { in: [one.projectId, two.projectId] } }, data: { status: 'RENDERED' } });
+    await db.project.update({ where: { id: two.projectId }, data: { status: 'STORYBOARD_APPROVED' } });
+    await db.project.update({ where: { id: one.projectId }, data: { status: 'SCRIPT_REVIEW', phaseSeq: { increment: 1 } } });
+    const phaseSeq = (await db.project.findUniqueOrThrow({ where: { id: one.projectId } })).phaseSeq;
+
+    expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 1, status: 'PRODUCING' });
+    const [held] = (await events(f.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: `story-rewound:${one.projectId}:${phaseSeq}`, status: 'PRODUCING', choices: [{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }] });
+    expect((await episodeRow(f.episodeId)).holdReason).toMatch(/^order: Story P1 "[^"]+" was rewound by hand to SCRIPT_REVIEW on its own project, but it is rendered in the episode's running order: /);
+    expect((await episodeRow(f.episodeId)).status).toBe('PRODUCING');
+
+    await new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 }).resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'the episode is producing: its step is not built yet (A5b2)' });
+    expect(await events(f.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+    // Rewound again (a new phase run): held again.
+    await db.project.update({ where: { id: one.projectId }, data: { status: 'STORY_REVIEW', phaseSeq: { increment: 1 } } });
+    expect(await d.advance(f.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    expect(await events(f.frameProjectId, EPISODE_ESCALATED)).toHaveLength(2);
+  });
+});
+
 describe('the status events', () => {
   it('writes one EPISODE_STATUS_CHANGED for every transition, from the pitch to ORDERING, and nudges the open members at each of its own', async () => {
     const nudged: string[] = [];
@@ -244,6 +308,60 @@ describe('the sweep', () => {
     expect(d.sweepRunning).toBe(true);
     d.stop();
     expect(d.sweepRunning).toBe(false);
+  });
+
+  it('skips a held episode, and reaches every open episode past its limit, each sweep going on after the last', async () => {
+    const open = [];
+    for (let i = 0; i < 3; i++) open.push((await seedGate1Approved(db, { stories: 3 })).episodeId);
+    const held = (await seedGate1Approved(db, { stories: 3 })).episodeId;
+    await db.episode.update({ where: { id: held }, data: { holdReason: 'budget: held for the test', heldAt: new Date() } });
+    const seen: string[] = [];
+    const looking: AnyHandler = {
+      decide: (snap) => {
+        seen.push(snap.episode.id);
+        return { kind: 'wait', why: 'looked (test)' };
+      },
+    };
+    const d = director({ handlers: { COMMISSIONING: looking }, sweepLimit: 2 });
+    const inOrder = [...open].sort();
+    expect(await d.sweep()).toBe(2);
+    expect(seen).toEqual(inOrder.slice(0, 2));
+    // The next sweep goes on after the last one reached, and the one after starts over.
+    expect(await d.sweep()).toBe(1);
+    expect(seen).toEqual(inOrder);
+    expect(await d.sweep()).toBe(2);
+    expect(seen).toEqual([...inOrder, ...inOrder.slice(0, 2)]);
+    expect(seen).not.toContain(held);
+  });
+
+  it('holds an episode whose step ends in the same error on five sweeps in a row (job-failed, stuck); a nudge neither counts nor resets', async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    let broken = true;
+    const failing: AnyHandler = {
+      decide: () => {
+        if (broken) throw new Error('the step broke (test)');
+        return { kind: 'wait', why: 'mended (test)' };
+      },
+    };
+    const d = director({ handlers: { COMMISSIONING: failing } });
+    for (let i = 1; i <= 4; i++) {
+      expect(await d.sweep()).toBe(1);
+      if (i === 2) expect(await d.advance(ep.episodeId, 'nudge')).toMatchObject({ waiting: 'failed: the step broke (test)' });
+      expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    }
+    expect(await d.sweep()).toBe(1);
+    const row = await episodeRow(ep.episodeId);
+    expect(row.status).toBe('COMMISSIONING');
+    expect(row.holdReason).toBe("job-failed: The Director's COMMISSIONING step ended the same way 5 times in a row, so it is no longer tried on its own: failed: the step broke (test)");
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'job-failed', code: 'stuck', key: 'director-stuck:COMMISSIONING:failed: the step broke (test)', choices: [{ action: 'CONTINUE', label: 'Go on: try the step again' }] });
+    // Held: the sweep leaves it alone.
+    expect(await d.sweep()).toBe(0);
+    // The owner has it mended and goes on.
+    broken = false;
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', waiting: 'mended (test)' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
   });
 
   it("archives a rejected episode's member projects, except a story already in the channel's catalogue", async () => {

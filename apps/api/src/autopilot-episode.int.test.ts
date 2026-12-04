@@ -448,6 +448,8 @@ describe('who the Autopilot acts for', () => {
     for (let i = 0; i < 2; i++) await s.autopilot.advance(one.projectId, 'nudge');
     expect(s.ai.judgePrompts.SCRIPT).toBeUndefined();
     expect(await actions(one.projectId)).toEqual([]);
+    // Rewound by hand: its Director is told at each advance (it holds the episode for the owner to see, once a rewind).
+    expect(s.nudges).toEqual([ep.episodeId, ep.episodeId]);
     expect(await s.autopilot.state(one.projectId)).toMatchObject<Partial<AutopilotStateView>>({ state: 'WORKING', reason: 'Its segment is rendered and its Director has not reopened it, so nothing starts on it yet.' });
     // …nor where it would start a step.
     await db.script.update({ where: { id: one.scriptId }, data: { status: 'APPROVED' } });
@@ -455,6 +457,8 @@ describe('who the Autopilot acts for', () => {
     await s.autopilot.advance(one.projectId, 'nudge');
     expect(requested).toEqual([]);
     expect(await actions(one.projectId)).toEqual([]);
+    // Where its render left it: finished, not rewound, so the Director is not told.
+    expect(s.nudges).toHaveLength(2);
     // A story that is not finished is not held by this.
     await storyboarded(two);
     await s.autopilot.advance(two.projectId, 'nudge');

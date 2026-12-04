@@ -1,7 +1,7 @@
-import { DECISION_KEYS, EPISODE_ESCALATED, EpisodeEscalatedData } from '@docengine/core';
+import { DECISION_KEYS, EPISODE_ESCALATED, EPISODE_RESUMED, EpisodeEscalatedData, EpisodeResumedData } from '@docengine/core';
 import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
-import { researchFailed, researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, stored, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
+import { researchApprovedBy, researchFailed, researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, stored, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { EpisodeDirector } from './director.ts';
 import { applyReconciles, pendingReconciles } from './ledger.ts';
@@ -11,8 +11,9 @@ import { EPISODE_STORY_COMMISSIONED } from './steps/commissioning.ts';
  * COMMISSIONING on a real database (docs/design/ANTHOLOGY_EPISODES.md §3.2, §3.7, §6.1): the first stories by their
  * stored rank under canCommit, the commission's facts reconciled into the ledger and the candidates (once), the
  * replacements by the spread rule, a research quality failure rejected and replaced without asking the owner, the one
- * repitch and the hold after it, and a budget that does not cover the next story. The Autopilot's and the research's
- * facts are scripted (test/fixtures/episode-director.ts); nothing is paid.
+ * repitch and the hold after it, a failed repitch pitched again, a budget that does not cover the next story, and a
+ * commission the Judge did not decide (held for the owner; replaced, or accepted once a person approves the research).
+ * The Autopilot's and the research's facts are scripted (test/fixtures/episode-director.ts); nothing is paid.
  */
 
 const db = useTestDatabase();
@@ -36,6 +37,8 @@ const candidates = async (episodeId: string) => Object.fromEntries((await db.epi
 const ledger = (episodeId: string) => db.commissioningDecision.findMany({ where: { episodeId }, orderBy: [{ createdAt: 'asc' }, { decisionKey: 'asc' }] });
 const archived = async (projectId: string) => (await db.project.findUniqueOrThrow({ where: { id: projectId } })).archivedAt !== null;
 const escalations = async (frameProjectId: string) => (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: { createdAt: 'asc' } })).map((e) => EpisodeEscalatedData.parse(e.data));
+const resumes = async (frameProjectId: string) => (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_RESUMED }, orderBy: { createdAt: 'asc' } })).map((e) => EpisodeResumedData.parse(e.data));
+const holdOf = async (episodeId: string) => (await db.episode.findUniqueOrThrow({ where: { id: episodeId } })).holdReason;
 
 describe('commissioning the first stories', () => {
   it("commissions the owner's first stories, then the rest by rank, each once with its research queued, over three advances", async () => {
@@ -141,6 +144,73 @@ describe("reconciling a story's facts", () => {
   });
 });
 
+describe('a commission the Judge did not decide', () => {
+  /** K1 researched and escalated by the Judge (the story waits at its research gate): the episode is held for the owner. */
+  async function escalatedK1() {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    const k1 = await storyOf(db, ep.episodeId, 'K1');
+    await researched(db, k1);
+    const judgementId = await scriptCommission(db, k1, null);
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 1, status: 'COMMISSIONING' });
+    const [held] = await escalations(ep.frameProjectId);
+    expect(held).toMatchObject({ kind: 'research', code: 'judge-escalated', key: `commission-escalated:${judgementId}`, status: 'COMMISSIONING' });
+    expect(held!.choices).toEqual([
+      { action: 'CONTINUE', label: 'Go on: I decide K1 on its project' },
+      { action: 'REPLACE', label: 'Replace K1', candidateKey: 'K1' },
+    ]);
+    expect(await holdOf(ep.episodeId)).toBe('research: The Judge did not decide the commission of K1 "The Lake That Exploded": Not decided: the rights need counsel (test). Approve its research on the story\'s project to keep it, or replace it');
+    // Nothing is written for it yet: the ledger waits for a decision.
+    expect(await ledger(ep.episodeId)).toEqual([]);
+    expect(await candidates(ep.episodeId)).toMatchObject({ K1: 'RESEARCHING' });
+    return { ep, d, k1, judgementId };
+  }
+
+  it('holds the episode (research, judge-escalated) for the owner, who replaces the story', async () => {
+    const { ep, d, k1 } = await escalatedK1();
+    const replaced = await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: 'K1' }, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 1, waiting: '3 stories are still in research' });
+    expect(await candidates(ep.episodeId)).toMatchObject({ K1: 'REJECTED', K2: 'RESEARCHING', K3: 'RESEARCHING', K4: 'RESEARCHING' });
+    expect(await archived(k1)).toBe(true);
+    // The REPLACE row says where the story was: its research undecided.
+    expect((await ledger(ep.episodeId)).map((r) => [r.decisionKey, r.stage, r.outcome, r.decidedBy])).toEqual([[DECISION_KEYS.replace(replaced.eventId, 'K1'), 'RESEARCH', 'REJECTED', 'owner']]);
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 0 });
+    expect(await escalations(ep.frameProjectId)).toHaveLength(1);
+  });
+
+  it("clears the hold itself once a person approves the story's research on its project, and accepts the story decided by them", async () => {
+    const { ep, d, k1, judgementId } = await escalatedK1();
+    // Still held while nobody decided.
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 0 });
+    await researchApprovedBy(db, k1, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 2, waiting: '2 stories are still in research' });
+    expect(await holdOf(ep.episodeId)).toBeNull();
+    const [cleared] = await resumes(ep.frameProjectId);
+    expect(cleared).toMatchObject({ action: 'CONTINUE', kind: 'research', code: 'judge-escalated', by: 'director', note: 'owner approved the research of K1 on its project: the story is in' });
+    const rows = await ledger(ep.episodeId);
+    expect(rows.map((r) => [r.decisionKey, r.stage, r.outcome, r.decidedBy, r.judgementId, r.projectId])).toEqual([[DECISION_KEYS.commission(judgementId), 'RESEARCH', 'ACCEPTED', 'owner', judgementId, k1]]);
+    expect(rows[0]!.reason).toMatch(/^The Judge did not decide the commission \(.*\): owner approved the research on the story's project$/);
+    expect(await candidates(ep.episodeId)).toMatchObject({ K1: 'ACCEPTED' });
+    // Once: nothing more is written, and the episode is not held again.
+    await d.advance(ep.episodeId, 'test');
+    expect(await ledger(ep.episodeId)).toEqual(rows);
+    expect(await escalations(ep.frameProjectId)).toHaveLength(1);
+    expect(await holdOf(ep.episodeId)).toBeNull();
+  });
+
+  it("is not held again once the owner says they decide it on the story; their approval there accepts it", async () => {
+    const { ep, d, k1 } = await escalatedK1();
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 0, waiting: '3 stories are still in research' });
+    expect(await escalations(ep.frameProjectId)).toHaveLength(1);
+    await researchApprovedBy(db, k1, 'editor');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', actions: 1 });
+    expect(await candidates(ep.episodeId)).toMatchObject({ K1: 'ACCEPTED' });
+    expect((await ledger(ep.episodeId)).map((r) => [r.outcome, r.decidedBy])).toEqual([['ACCEPTED', 'editor']]);
+  });
+});
+
 describe('replacements', () => {
   /** K1–K3 commissioned for a pilot of three; K4 repeats K2's subject, era and region; K5 does not. */
   const SPREAD: CandidateSpec[] = [
@@ -230,6 +300,34 @@ describe('replacements', () => {
     await d.advance(ep.episodeId, 'test');
     expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'QUEUED' } })).toBe(1);
     expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).repitchesUsed).toBe(2);
+  });
+
+  it("holds a failed repitch (pitch, job-failed) with 'Pitch again', which pitches again without a rounds-exhausted hold first", async () => {
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: SPREAD.slice(0, 4) });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    await researchFailed(db, await storyOf(db, ep.episodeId, 'K1'), 'NonRetryableError: Discovery found no usable sources');
+    await d.advance(ep.episodeId, 'test');
+    const k4 = await storyOf(db, ep.episodeId, 'K4');
+    await researched(db, k4);
+    await scriptCommission(db, k4, 'REJECTED');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ waiting: 'the repitch is running' });
+    const [repitch] = await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH' } });
+    await db.job.update({ where: { id: repitch!.id }, data: { status: 'FAILED', error: 'ProviderError: overloaded (test)', completedAt: new Date() } });
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'COMMISSIONING' });
+    const [held] = await escalations(ep.frameProjectId);
+    expect(held).toMatchObject({ kind: 'pitch', code: 'job-failed', key: `pitch-failed:${repitch!.id}`, message: "The episode's repitch failed after its retries: ProviderError: overloaded (test)" });
+    // Two stories at hand: fewer than a pilot's three, so going on with them is not offered.
+    expect(held!.choices).toEqual([{ action: 'REPITCH', label: 'Pitch again' }]);
+
+    await ep.episodes.resume(ep.episodeId, { action: 'REPITCH' }, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', waiting: 'the repitch is running' });
+    const pitches = await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH' }, orderBy: { createdAt: 'asc' } });
+    expect(pitches.map((j) => j.status)).toEqual(['FAILED', 'QUEUED']);
+    expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).repitchesUsed).toBe(2);
+    // No rounds-exhausted hold came first: the owner was asked once.
+    expect((await escalations(ep.frameProjectId)).map((e) => e.code)).toEqual(['job-failed']);
   });
 });
 

@@ -205,23 +205,24 @@ export interface ScriptedCommissionFact {
 /**
  * The COMMISSION judgement of a story as the Judge and the Autopilot record it: the judgement, its JUDGEMENT_RECORDED
  * event carrying the commission record (what code decided), and, for ACCEPTED, the research approval as the Judge.
- * The candidate and the ledger are left to the Director.
+ * A null outcome is a commission the Judge did not decide (ESCALATE, the record's outcome null): the story waits at
+ * its research gate for a person. The candidate and the ledger are left to the Director.
  */
-export async function scriptCommission(db: Database, projectId: string, outcome: CommissioningOutcome, o: ScriptedCommissionFact = {}): Promise<string> {
+export async function scriptCommission(db: Database, projectId: string, outcome: CommissioningOutcome | null, o: ScriptedCommissionFact = {}): Promise<string> {
   const dossier = await db.researchDossier.findFirst({ where: { projectId }, orderBy: { version: 'desc' } });
   const candidate = await db.episodeCandidate.findFirst({ where: { projectId } });
-  const score = o.score ?? (outcome === 'ACCEPTED' ? 8.6 : outcome === 'MORE_RESEARCH' ? 7.8 : outcome === 'RESERVE' ? 7.6 : 5.2);
+  const score = o.score ?? (outcome === 'ACCEPTED' ? 8.6 : outcome === 'MORE_RESEARCH' ? 7.8 : outcome === 'RESERVE' || outcome === null ? 7.6 : 5.2);
   const scores = Object.fromEntries(['curiosity', 'narrative-depth', 'evidence', 'visual-potential', 'originality', 'runtime'].map((k) => [k, score]));
   const record = CommissionRecord.parse({
     outcome,
-    band: BANDS[outcome],
+    band: outcome ? BANDS[outcome] : null,
     score,
     mean: score,
     scores,
     hardFailures: [],
     resolvable: outcome !== 'REJECTED',
     brief: outcome === 'MORE_RESEARCH' ? 'Find a primary account (test).' : null,
-    reason: `The commission: ${outcome.toLowerCase()} (test)`,
+    reason: outcome ? `The commission: ${outcome.toLowerCase()} (test)` : 'Not decided: the rights need counsel (test)',
     notes: [],
     rights: CLEAR_RIGHTS,
     evidence: { claimKeys: ['C001'], sourceIds: [] },
@@ -241,8 +242,8 @@ export async function scriptCommission(db: Database, projectId: string, outcome:
       artifactKind: 'research_dossier',
       artifactId: dossier?.id ?? randomUUID(),
       artifactVersion: dossier?.version ?? 1,
-      verdict: VERDICT[outcome],
-      summary: `Commission ${outcome.toLowerCase()} (test).`,
+      verdict: outcome ? VERDICT[outcome] : 'ESCALATE',
+      summary: `Commission ${outcome ? outcome.toLowerCase() : 'escalated'} (test).`,
       score,
       rubricVersion: 'commission-test',
       rubric: json({}),
@@ -257,6 +258,14 @@ export async function scriptCommission(db: Database, projectId: string, outcome:
     await db.project.update({ where: { id: projectId }, data: { status: 'RESEARCH_COMPLETE', statusChangedAt: new Date() } });
   }
   return j.id;
+}
+
+/** A person approves the story's research on its own project (the gate the Judge escalated): RESEARCH_COMPLETE. */
+export async function researchApprovedBy(db: Database, projectId: string, by: string): Promise<void> {
+  const dossier = await db.researchDossier.findFirst({ where: { projectId }, orderBy: { version: 'desc' } });
+  await db.approval.create({ data: { projectId, gate: 'RESEARCH', decision: 'APPROVED', decidedBy: by, projectStatus: 'RESEARCH_REVIEW', ...(dossier ? { dossierId: dossier.id } : {}) } });
+  if (dossier) await db.researchDossier.update({ where: { id: dossier.id }, data: { status: 'APPROVED' } });
+  await db.project.update({ where: { id: projectId }, data: { status: 'RESEARCH_COMPLETE', statusChangedAt: new Date() } });
 }
 
 /**

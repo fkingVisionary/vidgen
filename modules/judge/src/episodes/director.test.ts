@@ -1,10 +1,12 @@
 import { DECISION_KEYS, EPISODE_STATUSES, holdKindOf, holdReasonOf, holdSentenceOf, type EpisodeStatus } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, commissionSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
-import type { EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
+import type { EpisodeSnapshot, MemberSnap, ResumeSnap } from './director-ctx.ts';
 import { commissionRow, pendingGuardRows, reconcileMember } from './ledger.ts';
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
-import { decideCommissioning, liveStories } from './steps/commissioning.ts';
+import { replacedAtStage } from './service.ts';
+import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
+import { rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitching, initialPitchWant } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -262,5 +264,49 @@ describe('the ledger, the hold reason and the dispatch table', () => {
       expect((d as { why: string }).why).toMatch(/its step is not built yet \(A5b[23]\)$/);
     }
     expect(CLOSED_STATUSES).toEqual(['DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED']);
+  });
+});
+
+describe('holds the facts raise or answer', () => {
+  it("holds for a finished story rewound by hand (once per rewind), not for one where its render left it or a failed one", () => {
+    const rendered = (status: MemberSnap['status'], o: Partial<MemberSnap> = {}) => memberSnap(1, { status, segmentStatus: 'RENDERED', activeJobs: [], ...o });
+    expect(rewoundStoryHold({ members: [rendered('STORYBOARD_APPROVED')], resumes: [] })).toBeNull();
+    expect(rewoundStoryHold({ members: [rendered('QA')], resumes: [] })).toBeNull();
+    expect(rewoundStoryHold({ members: [rendered('FAILED')], resumes: [] })).toBeNull();
+    expect(rewoundStoryHold({ members: [memberSnap(1, { status: 'SCRIPT_REVIEW', segmentStatus: 'PLANNED' })], resumes: [] })).toBeNull();
+    const held = rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 4 })], resumes: [] });
+    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: 'story-rewound:proj-1:4', choices: [{ action: 'CONTINUE' }] });
+    expect(rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 4 })], resumes: [resume('CONTINUE', 'story-rewound:proj-1:4')] })).toBeNull();
+    expect(rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 5 })], resumes: [resume('CONTINUE', 'story-rewound:proj-1:4')] })).toMatchObject({ key: 'story-rewound:proj-1:5' });
+    expect(stuckHold('COMMISSIONING', 'failed: boom', 5)).toMatchObject({ kind: 'job-failed', code: 'stuck', key: 'director-stuck:COMMISSIONING:failed: boom' });
+  });
+
+  it('holds a commission the Judge did not decide (CONTINUE or REPLACE), and finds the hold answered once a person approved the research', () => {
+    const s = commissioned(3, { episode: { ...snapshotOf().episode, storiesTarget: 3 } });
+    const undecided = { judgementId: 'j-1', createdAt: at('2026-12-04T10:00:00.000Z'), dossierVersion: 1, record: null, approvedBy: null };
+    s.members[0] = memberSnap(1, { status: 'RESEARCH_REVIEW', activeJobs: [], lastResearchJob: { id: 'job-1', status: 'SUCCEEDED', error: null, completedAt: at('2026-12-04T09:00:00.000Z') }, undecidedCommission: undecided });
+    expect(decideCommissioning(s)).toMatchObject({ kind: 'hold', hold: { kind: 'research', code: 'judge-escalated', key: 'commission-escalated:j-1', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K1' }] } });
+    expect(decideCommissioning({ ...s, resumes: [resume('CONTINUE', 'commission-escalated:j-1')] })).toMatchObject({ kind: 'wait' });
+
+    const heldAt = at('2026-12-04T10:05:00.000Z');
+    const held = { ...s, episode: { ...s.episode, holdReason: 'research: The Judge did not decide…', heldAt }, escalations: [{ id: 'esc-1', key: 'commission-escalated:j-1', kind: 'research' as const, code: 'judge-escalated', createdAt: heldAt }] };
+    expect(answeredByFacts(held)).toBeNull();
+    held.members[0] = { ...held.members[0]!, undecidedCommission: { ...undecided, approvedBy: 'owner' } };
+    expect(answeredByFacts(held)).toEqual({ escalationId: 'esc-1', heldAt, why: 'owner approved the research of K1 on its project: the story is in' });
+    // The reconcile accepts it, decided by that person.
+    const rec = reconcileMember(held, held.members[0]!);
+    expect(rec).toMatchObject({ candidate: { from: 'RESEARCHING', to: 'ACCEPTED' } });
+    expect(rec?.rows.map((r) => [r.decisionKey, r.stage, r.outcome, r.decidedBy])).toEqual([[DECISION_KEYS.commission('j-1'), 'RESEARCH', 'ACCEPTED', 'owner']]);
+  });
+
+  it('names the stage a replaced story was at', () => {
+    const p = (status: MemberSnap['status'], failedFromStatus: MemberSnap['status'] | null = null) => ({ status, failedFromStatus });
+    expect(replacedAtStage('RESEARCHING', p('RESEARCH_REVIEW'))).toBe('RESEARCH');
+    expect(replacedAtStage('ACCEPTED', p('RESEARCH_COMPLETE'))).toBe('STORY');
+    expect(replacedAtStage('ACCEPTED', p('STORY_REVIEW'))).toBe('STORY');
+    expect(replacedAtStage('ACCEPTED', p('SCRIPT_REVIEW'))).toBe('SCRIPT');
+    expect(replacedAtStage('ACCEPTED', p('FAILED', 'SCRIPT_DRAFT'))).toBe('SCRIPT');
+    expect(replacedAtStage('ACCEPTED', p('VOICE_COMPLETE'))).toBe('EPISODE');
+    expect(replacedAtStage('STANDBY', p('SCRIPT_APPROVED'))).toBe('EPISODE');
   });
 });
