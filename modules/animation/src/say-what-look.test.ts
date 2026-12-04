@@ -163,19 +163,21 @@ describe('the Say What? bench fixture is directed as a real video is', () => {
     expect(keysOf(s.needs, 'prop')).toEqual(['lost-wooden-clog']);
   });
 
-  it('the shoes rest in the chapel under a thought bubble, and the document is a person holding the paper', () => {
+  it('the shoes rest in the chapel under a "?" (no thought bubble: nobody is there to think it), and the document is a person holding the paper under his thought', () => {
     const chapel = stage(scene('SH003').params);
     expect(chapel.actors).toEqual([]);
     expect(chapel.set.background).toBe("cast/sets/set-the-empty-chapel-of-a-saint-s.png");
-    expect(chapel.set.tint).toEqual({ colour: '#1d2b5c', opacity: 0.42 });
+    // Night is a grade over the scene, under the pops (say-what-polish.test.ts).
+    expect(chapel.set.tint).toMatchObject({ keepPops: true });
     expect(chapel.props.map((x) => [x.sprite, x.placement, x.height])).toEqual([['cast/props/pair-of-small-red-shoes.png', 'rests', 0.11]]);
-    expect(chapel.shapes.map((x) => x.kind)).toEqual(['bubble']);
+    expect(chapel.shapes).toEqual([]);
     expect(chapel.pops.map((x) => x.text)).toEqual(['?']);
     const study = stage(scene('SH004').params);
     expect(study.label).toBe('Illustration');
     expect(study.props).toEqual([]);
     expect(study.actors.map((a) => a.poses.map((p) => p.sprite.split('/').at(-1)))).toEqual([['base.png', 'holding-paper.png', 'shrugging.png']]);
     expect(study.pops.map((x) => x.text)).toEqual(['HOT BLOOD?', '!!']);
+    expect(study.shapes.map((x) => x.kind)).toEqual(['bubble']);
   });
 
   it('is built as a render builds it: the insert card keeps its sunburst while it holds its object, and borrows a set when it does not', () => {

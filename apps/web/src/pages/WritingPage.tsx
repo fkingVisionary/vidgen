@@ -33,8 +33,8 @@ export function WritingPage() {
   return (
     <div className="space-y-6">
       <div>
-        <Link to="/" className="text-sm text-stone-500 hover:underline">
-          ← Projects
+        <Link to="/more" className="text-sm text-stone-500 hover:underline">
+          ← More
         </Link>
         <h1 className="mt-2 text-2xl font-semibold">House style</h1>
         <p className="mt-1 text-sm text-stone-600">

@@ -7,10 +7,36 @@ import { clamp, useTheme, withAlpha } from './theme.tsx';
  * template: the bottom of the frame belongs to the captions.
  */
 
-/** A scene's honesty label ("Illustration", a fiction label), small and always legible. */
-export const SceneLabel: FC<{ text: string; tone?: 'light' | 'dark' }> = ({ text, tone = 'light' }) => {
+/** The honesty label as a tag: its text size and padding in design px (1080 lines). At 36 it is about 7 pt on a phone held upright, 16 pt held sideways. */
+export const LABEL_TAG = { fontSize: 36, padX: 18, padY: 8, radius: 10, backdrop: 0.72 } as const;
+
+/** A scene's honesty label ("Illustration", a fiction label), small and always legible; `tag`: larger, on a dark rounded tag (bright cartoon sets, phones). */
+export const SceneLabel: FC<{ text: string; tone?: 'light' | 'dark'; tag?: boolean }> = ({ text, tone = 'light', tag = false }) => {
   const { style, u } = useTheme();
   const f = useCurrentFrame();
+  if (tag) {
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          left: 60 * u,
+          top: 46 * u,
+          maxWidth: '70%',
+          padding: `${LABEL_TAG.padY * u}px ${LABEL_TAG.padX * u}px`,
+          borderRadius: LABEL_TAG.radius * u,
+          background: withAlpha(style.palette.background, LABEL_TAG.backdrop),
+          color: style.palette.text,
+          fontFamily: style.fonts.body,
+          fontSize: LABEL_TAG.fontSize * u,
+          fontWeight: 600,
+          lineHeight: 1.15,
+          opacity: interpolate(f, [4, 16], [0, 1], clamp),
+        }}
+      >
+        {text}
+      </div>
+    );
+  }
   return (
     <div
       style={{

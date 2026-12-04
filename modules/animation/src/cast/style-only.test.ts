@@ -8,7 +8,7 @@ import { planScenes } from '../stage/plan.ts';
 import type { CastNeed } from '../stage/types.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { STYLE_SWATCH_SIZE, styleSwatch } from './anchors.ts';
-import { characterPrompt, posePrompt, propPrompt, setPrompt } from './prompts.ts';
+import { HELD_IN_HAND, STICK_BUILD, characterPrompt, posePrompt, propPrompt, setPrompt } from './prompts.ts';
 import { CastQaVision, placeUnanswered, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
 import { promptStyleOf } from './service.ts';
 
@@ -41,7 +41,7 @@ describe("Say What?'s cast prompts (the bench fixture): the anchor is given for 
   it('a character: the look, the person, and that the reference is another person', () => {
     const musician = need('character', 'the-town-musician');
     expect(characterPrompt(style, musician.spec).prompt).toBe(
-      `in exactly the same cartoon drawing style as the reference image: ${LOOK}. one single person: wiry, a long face, a short black beard; a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip; wearing a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap; distinguishing features: wiry, a long face, a short black beard. The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours. Full body from head to feet, standing, facing the viewer, ${SPRITE}`,
+      `in exactly the same cartoon drawing style as the reference image: ${LOOK}. one single person: wiry, a long face, a short black beard; a musician hired by the town to play for the dancing, a fiddle in his hands and a drum at his hip; wearing a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap; distinguishing features: wiry, a long face, a short black beard. The reference image shows ONLY the drawing style (line, proportions, colouring): this is a different person, so copy nothing of its face, hair, hat, clothes or colours. The body is built exactly as the reference's figure is: ${STICK_BUILD}. Full body from head to feet, standing, facing the viewer, ${SPRITE}`,
     );
   });
 
@@ -49,7 +49,7 @@ describe("Say What?'s cast prompts (the bench fixture): the anchor is given for 
     const musician = need('character', 'the-town-musician');
     const fiddle = need('pose', 'the-town-musician/playing-fiddle');
     expect(posePrompt(style, musician.spec, fiddle.description!).prompt).toBe(
-      `the same character as the first reference image, same face, same facial hair and hair (wiry, a long face, a short black beard), same clothes (a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap), same colours, same proportions, in exactly the same cartoon drawing style as the reference images: ${LOOK} (the second reference image shows ONLY the drawing style: it is another person, so copy nothing of its face, hair, hat, clothes or colours), now sawing at a fiddle tucked under his chin, one foot tapping, a small drum at his hip, eyes shut, one single person, full body, ${SPRITE}`,
+      `the same character as the first reference image, same face, same facial hair and hair (wiry, a long face, a short black beard), same clothes (a parti-coloured doublet, one half red and one half yellow, black hose, a black flat cap), same colours, same proportions (${STICK_BUILD}), in exactly the same cartoon drawing style as the reference images: ${LOOK} (the second reference image shows ONLY the drawing style: it is another person, so copy nothing of its face, hair, hat, clothes or colours), now sawing at a fiddle tucked under his chin, one foot tapping, a small drum at his hip, eyes shut (${HELD_IN_HAND}), one single person, full body, ${SPRITE}`,
     );
   });
 
@@ -105,8 +105,10 @@ describe('the asset QA where the anchors are style only', () => {
     expect(qa).toContain('- rightPlace (SETS ONLY, else null): the CANDIDATE shows the place the ITEM describes, with its own architecture, furniture and layout. The STYLE ANCHOR is a DIFFERENT place, shown only for its drawing style');
     expect(qa).toContain('a "study" walled with the anchor\'s house fronts');
     const schema = qaVisionSchema(sayWhat.content);
-    expect(schema.safeParse({ ...fine, resemblesPresenter: false, rightPlace: false }).success).toBe(true);
-    expect(schema.safeParse({ ...fine, resemblesPresenter: false }).success).toBe(false);
+    // (With the figure checks every such channel's answer also carries: figure-qa.test.ts.)
+    const figure = { matchesProportions: null, drawingDefects: [] };
+    expect(schema.safeParse({ ...fine, ...figure, resemblesPresenter: false, rightPlace: false }).success).toBe(true);
+    expect(schema.safeParse({ ...fine, ...figure, resemblesPresenter: false }).success).toBe(false);
   });
 
   it('a set that repeats the anchor\'s place fails, with a reason the repaint is told', () => {

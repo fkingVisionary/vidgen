@@ -1,5 +1,6 @@
 import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, roundUsd, type Rate } from '@docengine/core';
 import type { ImageProvider, ProviderSet } from '@docengine/providers';
+import { checksFigures } from '../cast/qa.ts';
 import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
@@ -106,7 +107,11 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, ART_DIRECTION_MAX_TOKENS, opts.model));
   const qa = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(3, 6000));
-  add(qa === null ? null : qa * needs.length);
+  // Where a figure's QA is also shown its face enlarged and asked for its build and drawing defects (the anchors are
+  // style only), its call carries one more image and a longer prompt. History & Economics has none: priced as it was.
+  const figures = needs.filter((n) => checksFigures(inputs.guide.content, n.kind)).length;
+  const qaFigure = figures ? qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(4, 9000)) : 0;
+  add(qa === null || qaFigure === null ? null : figures ? qa * (needs.length - figures) + qaFigure * figures : qa * needs.length);
   add(qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(2, 6000)));
   const lookBatches = Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES);
   const look = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(1 + 2 * LOOK_BATCH_SCENES, 4000));

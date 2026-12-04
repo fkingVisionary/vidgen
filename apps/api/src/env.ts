@@ -171,7 +171,8 @@ export const EnvSchema = z
     JUDGE_MODEL: opt(z.string().trim().max(100).optional()),
     // Publishing (STUDIO_PLAN §1): a Google Cloud OAuth client with the YouTube Data API v3 (and YouTube Analytics API)
     // enabled, its consent screen in production (in "Testing" sign-ins die after 7 days), redirect URI
-    // <the dashboard's URL>/api/oauth/youtube/callback. Unset: publishing is off.
+    // <the dashboard's URL>/api/oauth/youtube/callback. Unset: publishing is off. Also read as YT_CLIENT_ID and
+    // YT_CLIENT_SECRET when neither of these is set (parseEnv).
     YOUTUBE_CLIENT_ID: opt(z.string().trim().optional()),
     YOUTUBE_CLIENT_SECRET: opt(z.string().trim().optional()),
     /** 32 bytes, base64: seals the publishing accounts' refresh tokens (unset: derived from DASHBOARD_PASSWORD). */
@@ -252,8 +253,20 @@ export class EnvError extends Error {
   }
 }
 
+/**
+ * The publishing client is also accepted as YT_CLIENT_ID / YT_CLIENT_SECRET (a Google OAuth client shared with another
+ * project keeps that project's names). Taken as a pair, and only when neither YOUTUBE_ name is set, so the two halves
+ * of one client are never mixed with another's.
+ */
+function withAliases(source: Record<string, string | undefined>): Record<string, string | undefined> {
+  const set = (v: string | undefined) => v !== undefined && v.trim() !== '';
+  if (set(source.YOUTUBE_CLIENT_ID) || set(source.YOUTUBE_CLIENT_SECRET)) return source;
+  if (!set(source.YT_CLIENT_ID) && !set(source.YT_CLIENT_SECRET)) return source;
+  return { ...source, YOUTUBE_CLIENT_ID: source.YT_CLIENT_ID, YOUTUBE_CLIENT_SECRET: source.YT_CLIENT_SECRET };
+}
+
 export function parseEnv(source: Record<string, string | undefined>): Env {
-  const result = EnvSchema.safeParse(source);
+  const result = EnvSchema.safeParse(withAliases(source));
   if (!result.success) throw new EnvError(result.error.issues);
   return result.data;
 }

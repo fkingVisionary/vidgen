@@ -412,4 +412,22 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect(log).toContainEqual(expect.objectContaining({ action: 'APPROVED', gate: 'STORY_SELECTION' }));
     expect(await db.job.count({ where: { projectId: id, type: 'STORY_ARCHITECTURE', status: 'QUEUED' } })).toBe(1);
   });
+
+  it('raises nothing when the owner rewinds the film between the autopilot\'s look and its start: the step it tried no longer applies', { timeout: 60_000 }, async () => {
+    const s = await start();
+    const id = await approvedDossier(s);
+    // The owner's rewind lands after the autopilot read RESEARCH_COMPLETE and before its start reaches the database.
+    const enqueue = s.c.projects.enqueueJob.bind(s.c.projects);
+    let raced = 0;
+    s.c.projects.enqueueJob = (async (...args: Parameters<typeof enqueue>) => {
+      if (args[0] === id && raced++ === 0) await db.project.update({ where: { id }, data: { status: 'RESEARCHING', phaseSeq: { increment: 1 }, statusChangedAt: new Date() } });
+      return enqueue(...args);
+    }) as typeof s.c.projects.enqueueJob;
+    await s.c.autopilot.advance(id, 'test: the race');
+    await s.c.autopilot.settled();
+    expect(raced).toBe(1);
+    expect((await db.project.findUniqueOrThrow({ where: { id } })).status).toBe('RESEARCHING');
+    expect(await db.job.count({ where: { projectId: id, status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
+    expect((await actions(id)).filter((a) => a.action === 'ESCALATED')).toEqual([]);
+  });
 });

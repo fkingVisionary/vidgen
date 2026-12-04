@@ -1,8 +1,8 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-04 (evening UTC), at HEAD `5686021` for code, after Stages 2A, 2B and 3, Stage 4's A1 to A4
-and B1 to B4 and the look bench were merged, the Say What? channel was seeded on Railway, and the first live look
-test was run.
+Last updated: 2026-12-04 (late, UTC), at `3c5adba` for code: Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the
+cartoon look) and dashboard S1 to S4 merged, with the merge fixes and an Autopilot race fix. Production runs
+`3c5adba` once its current deploy finishes.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -13,19 +13,49 @@ Related docs:
 - [design/ANTHOLOGY_EPISODES.md](design/ANTHOLOGY_EPISODES.md): the anthology episode design (Stage 4).
 - [design/STUDIO_DASHBOARD_AND_CHANNELS.md](design/STUDIO_DASHBOARD_AND_CHANNELS.md): the dashboard and
   many-channels design, with its eight audits.
+- [channels/SAY_WHAT.md](channels/SAY_WHAT.md): the Say What? channel bible.
 
 ARCHITECTURE.md has the Stage 2A channel-profile sections, but its header
 still describes V1 (KNOWN_ISSUES KI-96).
 
-## Where things stand (2026-12-04, evening UTC)
+## Where things stand (2026-12-04, late UTC)
 
-**Health at `5686021`** (the look bench merge and its review fix). Run by hand; there is no CI and no lint.
-- `pnpm typecheck` is clean.
-- 2727 unit tests pass, in 161 files (4 skipped).
-- 548 integration tests pass, in 72 files, with one skipped (the
-  large-file storage test, which needs `LARGE_IO=1`). Local Postgres 16,
-  about 12 minutes on the shared 4-CPU machine.
-- The dashboard builds, with the usual chunk-size warning.
+**Production.**
+- Railway: one app service and PostgreSQL, behind Basic auth. It runs
+  `3c5adba` once the current deploy finishes.
+- Episodes are off (`EPISODES_ENABLED` false). No anthology code runs
+  there.
+- Say What? is seeded (Stage 3) and at autonomy L0, so nothing spends on its
+  own. On the first deploy that carries LOOK2, the seed gives it the cartoon
+  look as guide v2, with its two anchors. Guide v1 is kept.
+- The fold is done (SW-026). History & Economics is archived and folded into
+  Say What?: it was Say What?'s placeholder name at the very beginning
+  (SW-015). The Tulip Mania film is archived. Nothing was deleted, and both
+  can be brought back. The old channel's five pitched ideas are kept on its
+  page.
+- The owner approved higher ceilings: `STUDIO_MAX_VIDEO_COST_USD` is 16 and
+  `ANIMATION_MAX_COST_USD` is 5. `VOICE_MAX_CHARACTERS` is unchanged at
+  12000.
+
+**Health at `3c5adba`.** Run by hand; there is no CI and no lint.
+- The serial typecheck is clean.
+- 3576 unit tests pass, in 185 files (5 skipped).
+- The dashboard builds.
+- The last full integration run was at the A6 merge (`4c8c910`): 811
+  passed, 6 failed and 1 skipped, in 97 files. All six failures were test
+  fakes that predated LOOK2's place check, and one merge slip. They were
+  fixed (`a2a950e`) and re-run file by file since. No clean full
+  integration run is recorded.
+
+**Owner actions outstanding.** The owner will do these later:
+- add `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` as Railway variables,
+  with the redirect
+  `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`;
+- verify the YouTube channel, so it may upload videos longer than 15
+  minutes.
+
+Until then nothing can be uploaded. Nothing is ever published without the
+owner: Gate 2 is theirs.
 
 **Stages 2A and 2B are done: every stage reads the channel's profile.**
 A channel's guide is versioned, and a project pins the version it was made
@@ -51,7 +81,7 @@ Each stream was built, reviewed by an agent that had not built it, and
 fixed before merging. The History & Economics prompts are unchanged, and
 golden tests hold them.
 
-**The real chain is otherwise as the Stage 1 audit found it:**
+**The real chain for a single film is as the Stage 1 audit found it:**
 - On the project status machine, the chain is real up to
   STORYBOARD_APPROVED.
 - The only real MP4 comes from the ANIMATION_RENDER side job.
@@ -61,214 +91,164 @@ golden tests hold them.
 
 **Defaults that keep it manual:**
 - `AUTOPILOT_ENABLED=false`.
-- Every channel starts at autonomy L0.
+- `EPISODES_ENABLED=false`.
+- Every channel starts at autonomy L0. A paused or archived channel is
+  treated as L0.
 - L2 and L3 run as L1.
 
-**Ceilings.** `STUDIO_MAX_VIDEO_COST_USD` ($15 per video) and
-`ANIMATION_MAX_COST_USD` ($3 per render) are platform ceilings. A channel can
-set lower caps in its profile, never higher ones. Production's
-`VOICE_MAX_CHARACTERS=12000` is unchanged. The pilot needs all three raised
-within the approved budget (PRODUCTION_READINESS).
+**Ceilings.** `STUDIO_MAX_VIDEO_COST_USD` and `ANIMATION_MAX_COST_USD` are
+platform ceilings: $15 a video and $3 a render by default in code, $16 and
+$5 on production. A channel can set lower caps in its profile, never higher
+ones. Say What?'s profile caps a story at $16 and a five-story episode at
+$110, so a three-story pilot is capped at $66. Production's
+`VOICE_MAX_CHARACTERS=12000` should fit a 4–7 minute story by estimate; that
+is unmeasured (KI-60).
 
 **Say What?:**
 - Committed:
   - the owner-approved vector brand set in `brand/say-what/` (SW-013), with
-    regression tests that fail on any accidental change;
+    regression tests that fail on any accidental change; the talking mouths
+    (SW-014);
   - the anthology episode design;
-  - Stage 3 (merged at `2a7ba31`): the channel's
-    configuration in code (`modules/channel/src/channels/say-what.ts`, held
-    to the bible by a unit test; the test fixture derives from it) and the
-    seed that puts the channel in the database on every deploy, with its
-    brand files registered (all approved: the talking mouths with SW-014),
-    its own voice bound and its presenter imported from the vector master.
-    A deploy fails on it only for a defect of the code: storage that fails,
-    a slug a person changed and a person's later edits are noted, and the
-    channel is skipped for a deploy whose storage cannot take its files.
-    **Seeded on Railway on 2026-12-04** (deploy of `974eabc`): Say What? at
-    guide v1, 45 brand files registered and stored, its own voice family
-    bound, its presenter imported, its look the illustrated-documentary
-    profile. It is at autonomy L0, so nothing spends on its own.
-- Stage 4 is being built in parallel worktrees. Merged:
-  - B1 and B2: the FFmpeg primitives that join story segments (sample-exact
-    sound, loudness mastering, black, freeze and silence detection, contact
-    sheets, SRT and VTT captions) and streamed storage. The episode media
-    self-test runs on every deploy and passed on production's FFmpeg 5.1.9;
-    the streamed storage probe passed on the production bucket.
-  - B3: the presenter, drawn only from the vector files and animated by a
-    rig (nods, antenna sway, breathing, face swaps, the talking mouth, pose
-    dissolves), with the clip template, the lower third and the logo sting.
-  - A1: the episode schema (two additive migrations), the contracts, and
-    `EPISODES_ENABLED`, off by default.
+  - Stage 3: the channel's configuration in code
+    (`modules/channel/src/channels/say-what.ts`, held to the bible by a unit
+    test) and the seed that puts it in the database on every deploy, with
+    its brand files registered, its own voice bound and its presenter
+    imported from the vector master. **Seeded on Railway on 2026-12-04**:
+    guide v1, 45 brand files registered and stored, its voice family bound,
+    its presenter imported.
+- **The look.**
+  - The first live look test failed (run `20261204T185906Z-4a758d`, $0.05
+    of a $3 cap; scores 4, 2, 2, 1 and 6 against a pass mark of 6). It was
+    on a realistic "graphic novel" look (KI-97, KI-103 to KI-107).
+  - The owner then chose the jovial cut-out cartoon of the old channel's
+    test render (SW-021).
+  - LOOK2 (merged) gives Say What? that look as guide v2 with the two
+    approved anchors. The anchors give style only: a set is asked for as
+    its own place and checked for it. The cast acts (poses, pops, the
+    insert card for a lone object). No frame is ever blank: a rejected set
+    is painted again with the reasons, then its shot fails loudly. A lone
+    object lands at its planned size. Open: KI-180 to KI-186.
+  - The cartoon look's second live bench run scored 7, 8, 6, 5 and 5
+    against the bar of 6: two shots under.
+  - LOOK3 (building) fixes what that run showed: chunky limbs, crops at the
+    frame's edge, the night and dusk tints, a floating drum, a thought
+    bubble with no thinker, and small drawing defects such as two pupils in
+    one eye, which it catches and has painted again automatically
+    (SW-025). A third bench run follows.
+- **Stage 4, the anthology.** Everything below is behind `EPISODES_ENABLED`,
+  tested on mock providers and scripted fakes only. Single films are
+  unchanged. Merged:
+  - A1: the episode schema, the contracts and `EPISODES_ENABLED`.
   - A2: the frame project path. An episode's connective script is its own
-    project (`EPISODE_FRAME`), which keeps to its script and narration;
-    every other door is refused, and films are unchanged (a snapshot of the
-    whole film transition table holds them).
-  - B4: the episode script writer. A frame's connective script (the cold
-    open, the intro, the transitions and the conclusion) is written in the
-    channel's voice from the union of its stories' evidence. Code checks
-    that every number, date and name it says is sourced, that no part gives
-    a story's payoff away before the story plays, and the uncertainty
-    wording, quotations and invented thoughts, as for stories. Its fact
-    check fails closed: approval waits until a fact check of the version
-    answers. Films and stories are unchanged.
-  - A3: the commissioning core. The COMMISSION gate is decided by code
-    from the Judge's criterion scores: the bands, the hard failures, the
-    rounds used (which survive a crash) and a budget-checked further
-    research round. The Judge never sees the pitch writer's own scores. A
-    criterion scored twice decides nothing and escalates. The frame
-    script's gate runs the episode script writer's own checks first.
+    project (`EPISODE_FRAME`), which keeps to its script and narration.
+  - A3: the commissioning core. Code decides the COMMISSION gate from the
+    Judge's criterion scores; the Judge never sees the pitch writer's
+    scores.
   - A4: the themed pitch (`EPISODE_PITCH`: a theme and 6–8 candidate
-    stories, the resurfacing guard, an existence probe per story, at most
-    one top-up), the theme guard, Gate 1 as service methods, and channel
-    isolation, all behind `EPISODES_ENABLED`. A rejected story comes back
-    only on a source a search finds, and a reworded theme is refused like
-    the same one. Nothing enqueues the pitch until the Director does; no
-    route or inbox card yet (A7).
-  - B4's follow-ups: a presenter's line may open on a common noun ("Greed
-    won."); an unchecked frame is reported under its own check and is
-    fact-checked again, never rewritten.
-  - The look bench: a way to test a channel's look live on the production
-    server, on its own paused bench channel, inside a hard cost cap (the
-    owner approved a few dollars of image generation from the pilot
-    budget). Every paid call goes through one cap; the judge's estimate is
-    held back from the start; a run has a time limit, a cancel route, and
-    refuses to start while a production render runs. The first Say What?
-    run is started by hand with a $3 cap; a clean run is expected to cost
-    about $0.80.
-- **The first live look test failed the bar, and the owner then chose the
-  look** (2026-12-04; run `20261204T185906Z-4a758d`, $0.05 of the $3 cap;
-  scores 4, 2, 2, 1 and 6 against a pass mark of 6). Say What? had been
-  configured for a realistic "graphic novel" look. On that look, people
-  were base drawings standing in a row over a backdrop, every place copied
-  the anchor street, a set the cast QA rejected left one shot as a blank
-  card, and lone objects floated, larger than life (KNOWN_ISSUES KI-97 and
-  KI-103 to KI-107). The owner then sent a reference video and decided
-  the look (SW-021): the jovial cut-out cartoon of the old channel's test
-  render, with the cast and places drawn for each story's time and place.
-  Package LOOK2 switches Say What? to it (a new guide version, the cartoon
-  anchors), gives it the reference's liveliness (poses, expressions,
-  explainer devices), and fixes the faults that are not about the look
-  (never a blank frame, the anchor as style only, no floating objects).
-  The bench is then run again live.
-- Under way (2026-12-04, evening UTC). A usage limit stopped every builder
-  overnight; each was resumed from its commits:
-  - A4b: the guard's second hardening round (SW-018: an owner's strike is
-    the owner's to lift; only a new, dated source lifts a rejection) and
-    the owner's brief on a pitch (SW-017). Building.
-  - A5a (the Director's foundations: the running order, the runtime
-    rules, the committed-cost budget and the cost report): built and
-    reviewed (15 findings); the fix round is running.
-  - B6 (episode packaging and publishing): built and reviewed (22
-    findings, one a must-fix: a reused package could keep the titles of a
-    story no longer in the cut); the fix round is running.
-  - B5 (episode media): built and reviewed (25 findings, three must-fix,
-    two of them paid calls with no ceiling); its fix round is next.
-  - A6 (the Autopilot's episode rules): part built; resumes next.
-  - A6, built (branch `saywhat/4-a6-autopilot`, to be reviewed and merged):
-    the Autopilot holds a lease on a project while it advances it, decides
-    a story's research at COMMISSION and acts on what code decided there
-    (commission, one further research round, or archive), holds a member
-    of an episode where its episode is not ready for it, keeps a story to
-    its episode's cap plus its grants, renders one story of an episode at
-    a time, and ends a story at its segment (no packaging, no Gate 2).
-    Before a member is narrated its names are decided in one call (the
-    pronunciation pass); what is left is one owner card per episode. A
-    story's script is checked for standing on its own. Every escalation
-    carries a short code. A channel that is not active is treated as L0.
-    A single film's actions are frozen in a snapshot and unchanged but for
-    that code. Nothing nudges the Director yet (KI-122).
-  - A6, fix round after its review (same branch): a nudge that finds the
-    lease held marks it, and the holder looks again before it lets go; a
-    member that is out of its episode is held at its gates too (no Judge
-    call, nothing queued); a story whose segment is rendered waits for
-    its Director's reopening (`EPISODE_STORY_REOPENED`); a project that
-    is archived, or whose channel is not active, is left alone before
-    any Judge call or advice; grants are read with A5a's `grantsFor`; the
-    pronunciation pass never writes over a person's entry and copies a
-    name the episode already says; a refused render again is told on its
-    judgement; the render turn is tried, never waited for. Open: KI-121
-    to KI-129.
-  - A5b (the Director itself): to be planned again, then built in two
-    packages once A4b, A5a and A6 are merged.
-  - LOOK2 (above). Building.
-  - The dashboard (design/STUDIO_DASHBOARD_AND_CHANNELS.md), wave 1:
-    S1, the brand board (the owner cannot see the brand files today), and
-    S2, channel lifecycle (pause, archive, bring back, internal channels
-    hidden, archive a film), are building. S3 (one progress model and the
-    productions API) and S4 (the phone shell and the Making board) follow.
-- "History & Economics" was Say What?'s placeholder name (SW-015). Its
-  channel is at L0 on production and will be folded into Say What? once S2
-  is deployed: archived in place, nothing deleted, with an undo. Its five
-  pitched ideas go to Say What?'s story bank.
-- Merged on 2026-12-04 (evening):
-  - B6 (episode packaging and publishing), behind `EPISODES_ENABLED`.
-    An episode's cut gets five titles and three thumbnail ideas from one
-    call; code drops every one that cites a claim the episode never says
-    (SW-005). The thumbnails are drawn from the stories' own video, with
-    the presenter only from the approved vector poses. Chapters fold each
-    transition into the next story, and a publishing date is proposed.
-    `approveEpisode` is the episode's Gate 2, and the upload loop refuses
-    any episode publication without it. The master is streamed from disk,
-    never held in memory. Films are unchanged.
-    After the independent review: a cut has one package, paid for once.
-    The approval names the cut the owner saw (`EpisodeApproveInput.cutId`,
-    required) and records exactly what was approved; the upload sends that,
-    and only while the decision still stands on that one cut, on the
-    episode's channel. An upload that is interrupted, or that gets no
-    video id once the whole master was sent, is failed for the owner with
-    a warning to look for a copy, and is never sent twice by itself
-    (KI-110).
-    After the second verification: everything is looked at again after
-    the master is downloaded and before the first request (the decision,
-    the account the channel is connected to now, the master's size and
-    checksum, the upload's own claim on the row). Once the platform has
-    named a video, nothing sends it again, whatever fails afterwards. A
-    cut whose earlier upload may have left a video is approved again only
-    with the owner's word that the channel holds no copy
-    (`EpisodeApproveInput.checkedNoCopy`).
-    For A5 and A7: Gate 2's APPROVE goes through `approveEpisode` with the
-    cut id; the Gate 2 card reads `Packager.forEpisodeCut` (the package
-    with the date proposed as of the reading) and always sends
-    `publishAt`, since without one the episode uploads at once. When
-    `approveEpisode` answers 409 because an earlier upload may have left a
-    video, the card shows the reason (it names the video when known) and
-    sends `checkedNoCopy: true` only after the owner has said so.
-    A Gate 2 rejection of an approved cut, or the withdrawal of its
-    approval, first calls `Publisher.withdrawEpisodePublication(cutId,
-    reason, tx)` in its own transaction, after locking the cut's row: it
-    fails a SCHEDULED or WAITING publication, so nothing of it is sent.
-    UPLOADING is the point of no return: while a publication is uploading
-    the call is refused with a 409 in plain words (the upload cannot be
-    recalled; the owner can set the video private afterwards), and the
-    rejection is not recorded. A published cut, and one that waits with
-    its video already on the platform, is refused the same way, with the
-    video named.
-- B5, merged on 2026-12-04 (evening) after two review rounds: the member render variant (no title card, a
-  first-shot fade, no burned-in captions; films unchanged) and
-  `modules/episode-media`, with three stages for the frame project:
-  `EPISODE_FRAME_RENDER` (the cold open, intro, transitions and conclusion,
-  each re-rendered only when its inputs change; presenter sets are painted
-  under a dollar ceiling per job and the frame project's cap),
-  `EPISODE_ASSEMBLE` (one cut's master, SRT and VTT captions and chapters,
-  streamed through storage, with one conditional final write; a job that
-  fails for good sets its cut FAILED) and `EPISODE_QA` (the §9.1 checks,
-  then the frame review on `QA_MODEL`, each call priced first and held to a
-  dollar ceiling and a frame cap; a review that does not answer, or cannot
-  be priced, blocks). Not wired into the API yet (A7); tested on mocks and
-  scripted fakes only.
-- The presenter's talking mouths are approved (SW-014): skeptical closes to a
-  short flat line, and the mouth talks with restraint, following the
-  narration's timings when it has them.
+    stories, an existence probe per story), the theme guard, Gate 1 as
+    service methods, and channel isolation.
+  - A4b: the guard hardened twice (SW-018). An owner's strike is the
+    owner's to lift. A rejection is lifted only by a source a search
+    finds, dated after the decision, about the story and not already
+    known; an encyclopedia page never counts. The owner's brief on a pitch
+    names stories to consider first and changes no rule (SW-017). At Gate
+    1 the owner may put stories first, and the Director commissions by that
+    order (SW-023). Open: KI-140 to KI-149.
+  - A5a: the Director's foundations, as pure rules. The running order
+    (opener, closer, pairs kept apart, eras spread) and the reading of the
+    Judge's proposed order. The runtime checks against the format (TIGHTEN,
+    DROP, ESCALATE). The committed-cost episode budget, with grants and
+    REOPEN. The cost report, frozen when an episode is published.
+  - A6: the Autopilot's episode rules. A lease in the database while it
+    advances a project. The COMMISSION gate acted on by code's outcome
+    (commission, one budget-checked further research round, or archive).
+    Holds for a member whose episode is not ready for it. A story's cap
+    plus its grants. One story render per episode at a time. A story ends
+    at its segment: no packaging and no Gate 2 of its own. Before a member
+    is narrated, one call decides its names (the pronunciation pass); what
+    is left is one owner card per episode. A story's script is checked for
+    standing on its own. Every escalation carries a short code. A single
+    film's actions are frozen in a snapshot, unchanged but for that code.
+    Open: KI-121 to KI-129.
+  - B1 and B2: the FFmpeg primitives that join story segments, and streamed
+    storage. The episode media self-test and the streamed storage probe run
+    at every deploy and passed on production.
+  - B3: the presenter, drawn only from the vector files and animated by a
+    rig, with the clip template, the lower third and the logo sting.
+  - B4: the episode script writer. It writes the cold open, the intro, the
+    transitions and the conclusion from the stories' evidence; code checks
+    every number, date and name, and that no part gives a payoff away.
+  - B5: episode media (`modules/episode-media`). The member render variant
+    (no title card, a first-shot fade, nothing burned in). Presenter sets
+    painted under a dollar ceiling. Three stages for the frame project:
+    `EPISODE_FRAME_RENDER` (each connective segment, re-rendered only when
+    its inputs change), `EPISODE_ASSEMBLE` (one cut's master, SRT and VTT
+    captions and chapters, streamed through storage) and `EPISODE_QA`
+    (black, freeze, silence, loudness, true peak and sync checks, then a
+    frame review on `QA_MODEL`, held to a price, a dollar ceiling and a
+    frame cap; a review that does not answer blocks).
+  - B6: packaging and publishing behind Gate 2. A cut gets five titles and
+    three thumbnail ideas from one call; code drops any that cites a claim
+    the episode never says (SW-005). Chapters and a proposed date.
+    `approveEpisode` is the episode's Gate 2: the owner approves one named
+    cut, and the upload sends exactly that, streamed from disk, never twice
+    by itself (SW-022, KI-110). Withdrawing is refused once an upload has
+    started.
+  - Fixes after the merges: a budget stop leaves a new presenter set a
+    DRAFT again, and the test fakes answer the place check (`a2a950e`). A
+    rewind between the Autopilot's look and its start no longer raises a
+    false "could not start" (`3c5adba`).
+- **What Stage 4 still lacks.** No Director drives an episode (A5b). No
+  route, inbox card or page shows one (A7, dashboard S7). The container does
+  not register the episode stages. So nothing of an episode runs, even with
+  the flag on. Nothing nudges the Director yet (KI-122).
+- **The narrator on screen** (SW-024, SW-027). The owner wants the presenter
+  on screen most of the time. The design is done and its defaults are set
+  (SW-027); nothing draws him in a story yet. Today he is on screen 0% of a
+  single film and about 8% of an anthology episode.
+- **Building now:** A5b1 (the EpisodeDirector's skeleton), LOOK3, and PRES-1
+  (the narrator on screen: core contracts only).
+- **Planned:** A5b2, A5b3, A7 and J (the end-to-end test), then the
+  three-story pilot (SW-017): the Hanoi rat bounty (1902), Diocletian's
+  price edict (301 AD) and the Kipper- und Wipperzeit (1620s). PRES-2 to
+  PRES-6. Dashboard wave 2.
 
-**Not verified live:** nothing built after the storyboard preview of
-2026-10-08 has a live provider run recorded here (see *NOT YET VERIFIED LIVE*
-below). The exceptions use no paid provider: the episode media self-test and
-the streamed storage probe, which run on production at every deploy.
+**The dashboard** ([design](design/STUDIO_DASHBOARD_AND_CHANNELS.md),
+SW-019). Wave 1 is merged:
+- S1, the brand board: a read-only Brand section on each channel page (the
+  logo set, the mascot and its faces, the talking mouths, the palette, the
+  fonts, the tagline), from the brand registry. Open: KI-150 to KI-156.
+- S2, channel lifecycle: pause, archive (with "fold into") and bring back a
+  channel, and archive a film. The server enforces it on every route that
+  starts or spends; a paused channel's queued jobs wait. The look bench's
+  channels are internal and hidden. One additive migration
+  (`20261213090000_channel_lifecycle`). Open: KI-160 to KI-167.
+- S3, the progress model: one pure function says where a film is (16 steps
+  in 5 phases), how far along, what it waits on, since when and what it
+  cost. `GET /api/productions`, `GET /api/projects/:id/progress` and
+  `GET /api/progress/durations`. Open: KI-170 to KI-179.
+- S4, the phone shell: five tabs (Home, Making, Channels, Money, More), a
+  bottom bar on a phone and a rail on a desk; the Making board; the
+  project page's step strip in place of the nine-stage grid; every page
+  loaded lazily (KI-95 closed). Money and More are first versions. Open:
+  KI-190 to KI-194.
+- Wave 2 is planned: S5 (Needs-you), S6 (the story bank and the pitch
+  form), S7 (the episode page), S8 (Gate 2 and Published), S9 (stops and
+  holds), S10 (Money), then S11 to S13.
+
+**Not verified live:** apart from the look bench runs above (paid image and
+vision calls inside a hard cap), nothing built after the storyboard preview
+of 2026-10-08 has a live provider run recorded here (see *NOT YET VERIFIED
+LIVE* below). The episode media self-test and the streamed storage probe
+run on production at every deploy and use no paid provider. No part of an
+anthology episode has run on production.
 
 **Milestones, newest first** (details in the table below and in `git log`):
 
 | Date | Milestone |
 |---|---|
+| 2026-12-04 (late) | Stage 4's A4b, A5a, A6, B5 and B6, LOOK2 (the cut-out cartoon look) and dashboard S1 to S4 merged at `3c5adba`. The fold done on production; the owner raised two ceilings. The cartoon look's second live bench run (7, 8, 6, 5, 5; LOOK3 begun). The narrator-on-screen design and its defaults (SW-027) |
 | 2026-12-04 | Stage 4's commissioning core (A3), pitch, guard and Gate 1 (A4) and the look bench merged and deployed at `5686021`. The first live look test (failed the bar; LOOK2 begun). The dashboard and many-channels design, with eight audits |
 | 2026-12-04 | Stage 3: the Say What? channel seeded on Railway (brand registry, voice, presenter). The talking mouths approved (SW-014) and merged. Stage 4's frame project path (A2). A story script's section revision of an unchecked version now has the whole script fact-checked (KI-02 follow-up). Stage 4's episode script writer (B4), merged and deployed at `14ff851` |
 | 2026-12-03 | Stages 2A and 2B: versioned channel profiles, pinned per project, read by every stage. The Say What? vector brand set approved. The anthology episode design. Stage 4 begun: the episode schema, the FFmpeg episode primitives, streamed storage and the presenter rig |
@@ -288,12 +268,16 @@ the streamed storage probe, which run on production at every deploy.
 | Domain model | Status machine (26 statuses incl. VOICE_REVIEW and the STORYBOARD_APPROVED milestone, 7 transition kinds), pipeline table, side jobs (STORY_ANGLES, STORYBOARD_PREVIEW; ANIMATION_RENDER, an artifact side job that never moves the project), stage derivation, progress, available actions | `packages/core/src/*.test.ts` |
 | Contracts | zod schemas: API inputs, story candidates and architecture (StoryCharacter, MythThread, StoryScores, StoryPackContent, StoryArchitectureContent), VoiceSettings, QaFindings, InfographicSpec (mandatory source, finite numbers, approximate flags, reference checks); the storyboard's (NarrationSpine, ShotTiming, ShotSpec, VisualCostEstimate, CostRollup, StoryboardContent, the edit operations, the treatment × class matrix and the other provider-neutral tables), the visual profile and the visual catalog contracts (ShotDirection is deprecated: `shots.direction` holds the ShotSpec) | `contracts.test.ts`, `contracts/storyboard.test.ts` |
 | Cost math | Usage × rate card in micro-dollars, unpriced-usage reporting, exact sums | `cost.test.ts` |
-| Database | Prisma 7 schema (65 tables, 61 enums), 27 migrations. The first twelve: initial; research engine; job checkpoint; story mining; story engine 2; story revisions; script engine; voice engine; writing engine 2; voice production; voice saved profiles; storyboard engine. Since then: image and music providers; animation library, renders, quality, cast redraw, QA rejects, pose identity, set surfaces; Judge and autopilot; the ANIMATION gate; channel script style; studio ideas; channel length default; video packages; publisher. Not all are additive: `story_mining` renames enum values and a column, `storyboard_engine` casts a column type in place, and five cast migrations (`animation_quality` to `cast_set_surfaces`) retire existing cast rows. Migration folder names are ordering numbers, not dates (KNOWN_ISSUES KI-91). Also: timestamptz, UUIDv7, cascade rules, enum parity test vs core | `enum-parity.test.ts`, integration tests (`storyboard-migration.int.test.ts`: every earlier row unchanged across the in-place status cast, no drift); `20261006120000_voice_saved_profiles` and `20261007090000_storyboard_engine` are applied in production |
+| Database | Prisma 7 schema (72 tables, 69 enums), 35 migrations. The first twelve: initial; research engine; job checkpoint; story mining; story engine 2; story revisions; script engine; voice engine; writing engine 2; voice production; voice saved profiles; storyboard engine. Since then: image and music providers; animation library, renders, quality, cast redraw, QA rejects, pose identity, set surfaces; Judge and autopilot; the ANIMATION gate; channel script style; studio ideas; channel length default; video packages; publisher; channel profiles; project target follows format; studio commissioning; package variants; idea guide version; anthology enum values; anthology episodes; channel lifecycle (dashboard S2, additive). Not all are additive: `story_mining` renames enum values and a column, `storyboard_engine` casts a column type in place, and five cast migrations (`animation_quality` to `cast_set_surfaces`) retire existing cast rows. Migration folder names are ordering numbers, not dates (KNOWN_ISSUES KI-91). Also: timestamptz, UUIDv7, cascade rules, enum parity test vs core | `enum-parity.test.ts`, integration tests (`storyboard-migration.int.test.ts`: every earlier row unchanged across the in-place status cast, no drift); `20261006120000_voice_saved_profiles` and `20261007090000_storyboard_engine` are applied in production |
 | Project service | Create (with master language version), enqueue, retry, approve/reject/flag (artifact version linked: dossier, story architecture, script, voice assembly, storyboard; a stale `artifactId` refused at every gate), rewind, restart a phase (rewind + enqueue), editor changes to story candidates, revise an architecture, explore angles (a side job that never moves the project), the storyboard's phase job and preview side job (one storyboard job at a time) and the STORYBOARD gate re-opened by an edit; row-locked transactions; audit events; stale-job protection | `project-service.int.test.ts`, `runner.int.test.ts`, `storyboard-service.int.test.ts` |
 | Job system | Postgres queue (`SKIP LOCKED`), runner with concurrency, heartbeat, exponential backoff, non-retryable errors, abandoned-job recovery, shutdown release, provider-call ledger | `runner.int.test.ts` |
 | API | Fastify: health, projects (list/create/detail by id or slug), jobs (enqueue/get/retry), approvals, rewind; zod validation; error mapping; Basic auth; security headers; static dashboard + SPA fallback; graceful shutdown | `app.int.test.ts`, `env.test.ts`, manual SIGTERM test |
-| Dashboard shell | Project list (title, status, progress, runtime, created, updated), create form, project page (9 stages, next actions, approval gate with notes, rewind, jobs with retry and results, cost, approvals, activity), MOCK banner/badges (the banner is shown even when renders and uploads are real: KNOWN_ISSUES KI-09), live polling | Browser E2E (Playwright/Chromium): full pipeline click-through, no console errors |
-| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). On `saywhat/3-s3-seed`: the *Say What?* channel, with durable storage only (`modules/animation/src/channel/say-what-seed.ts`): created at guide v1 and L0, then only filled in | `app.int.test.ts`, run twice in container; `say-what-seed.int.test.ts` |
+| Dashboard shell | Since dashboard S4: five tabs (Home, Making, Channels, Money, More), a bottom bar below 768 px and a rail above it; every page loaded lazily (KI-95 fixed); Home is the inbox; the Making board reads `GET /api/productions`; the projects table is at `/projects`; the project page shows the sixteen-step strip (in place of the nine-stage grid), next actions, approval gate with notes, rewind, jobs with retry and results, cost, approvals and activity; Money and More are first versions; More > System says real or mock for each provider slot (the MOCK banner is gone: KI-09's dashboard half); a home-screen manifest and icon; live polling | `apps/web/src/making-plan.test.ts`; `vite build`; the earlier browser E2E (Playwright/Chromium) click-through |
+| Brand board (dashboard S1) | A read-only Brand section on each channel page, from the brand registry: logos, mascot, faces, poses, views, talking mouths, palette, fonts, tagline. `GET /api/channels/:ref/brand`; the media route serves brand vectors and fonts only for registry rows, with a locked-down SVG policy | `apps/api/src/routes/brand.int.test.ts`, `modules/channel/src/brand-view.test.ts`, `apps/web/src/brand-plan.test.ts` |
+| Channel lifecycle (dashboard S2) | Pause, archive (optionally folded into another channel) and bring back a channel; archive and bring back a film. Enforced on the server on every route that starts or spends, with one sentence per refusal (`packages/pipeline/src/holds.ts`); the queue skips a held channel's jobs; pausing or archiving sets L0. Every change recorded (`channel_status_changes`). Internal channels (the look bench's) are hidden from the owner's lists | `apps/api/src/channel-lifecycle.int.test.ts`; `apps/web/src/lifecycle-plan.test.ts` |
+| Progress model (dashboard S3) | `deriveProgress` (`packages/core/src/production-progress.ts`): 16 steps in 5 phases, a percentage of machine time, exactly one "waiting on" answer, health, time left from measured durations, cost against the cap. `GET /api/productions`, `GET /api/projects/:id/progress`, `GET /api/progress/durations` | `production-progress.test.ts` (golden file), `modules/judge/src/progress/*.test.ts`, `apps/api/src/routes/productions.int.test.ts` |
+| Anthology episodes (Stage 4) | A1 to A4, A4b, A5a, A6 and B1 to B6, behind `EPISODES_ENABLED`: see *Where things stand*. Built and tested, not wired: no Director, no route, the stages not registered | Unit and integration tests on mock providers and scripted fakes (`modules/judge/src/episodes/`, `modules/episode-media/`, `apps/api/src/autopilot-episode.int.test.ts`) |
+| Seed | Idempotent *Tulip Mania* demo project (title, working title, category, style, 10–15 min, editorial brief); the *History & Economics* channel with its animation library and approved style anchors, Tulip placed in it (`apps/api/src/seed.ts`, `modules/animation/src/channel/seed.ts`). The *Say What?* channel, with durable storage only (`modules/animation/src/channel/say-what-seed.ts`): created at guide v1 and L0, then only filled in; the cartoon look written once as a new guide version with its two anchors (LOOK2, SW-021). An archived channel is left as it is | `app.int.test.ts`, run twice in container; `say-what-seed.int.test.ts` |
 | Deployment | Multi-stage Dockerfile, release script (migrate + seed) as Railway pre-deploy command, non-root runtime, build-time check that bundled imports resolve. Railway: one app service + PostgreSQL, settings in DEPLOYMENT.md (`railway.json` is kept but no longer read by Railway) | **Live on Railway**: migrations, seed, health check, Basic auth (401 without password), auto-deploy on push |
 | Local dev | `docker-compose.yml` (Postgres + test DB), `.env.example`, `pnpm dev` (API + Vite with proxy) | |
 | **Tavily ResearchProvider** (M2) | Search (advanced depth, preferred/excluded domains, published dates, scores) and full-text extraction in batches; credits → estimated cost; keyless mode; retryable vs permanent errors | `tavily.test.ts` (fake HTTP) + **live** contract and discovery/retrieval runs against Tavily (keyless, $0) |
@@ -334,7 +318,7 @@ the streamed storage probe, which run on production at every deploy.
 | **Animated render** (ANIMATION Phase 1) | `modules/animation/src/stage/`: ANIMATION_RENDER, a side job allowed whenever the project has an APPROVED storyboard version (`ARTIFACT_SIDE_JOBS`; it never moves the project); confirmed request `{storyboardId, version, confirm, maxCostUsd}` after a server estimate (choreographer calls + new cast images), refused above `ANIMATION_MAX_COST_USD` (default 3), for an unapproved/unknown version or while a render runs. The choreographer: one AI call per section, cues by word id (resolved to ms by code), validated against `RenderStageParams` + `stageIssues()`, rules enforced (known/requested cast only, real people only as REAL_LABELLED generic figures with name labels, fiction kept apart from real people, ABSENCE shots without actors, no text in sprites), the deterministic simple staging as fallback; maps/charts/timelines/motion mapped in the cartoon style, unsourced documents as a cartoon prop labelled "Illustration"; R6 camera punch-ins where a scene holds still too long; title card, bold captions, the music cue plan (narration only when no eligible track, flagged), measured mix, mux, ffprobe check, the MP4 stored as a VIDEO_CLIP asset, `animation_renders` (spec + report). API: `routes/animation.ts` (estimate, renders, channel, guide rules, review notes, music library + upload + Emporium import, cast library, `/api/media/:id` with Range) | `stage/plan.test.ts`, `render.int.test.ts` (whole job at 640×360: scripted AI, MOCK images/storage/voice, real Remotion + ffmpeg), `routes/animation.int.test.ts`, `animation-renders-migration.int.test.ts`. Dashboard: the Animation page (`apps/web/src/pages/AnimationPage.tsx`, route `/projects/:id/animation`; browser QA `scripts/ui/animation-ui.sh`). This is the platform's only real MP4. The project's status does not move, and the render is single-pass with no resume (KNOWN_ISSUES KI-22, KI-23) |
 | **The Judge + L1 autopilot** (STUDIO §3–§4) | `modules/judge` (`@docengine/judge`): channel autonomy levels (`channels.autonomy_level` L0 MANUAL default, L1 TWO_GATES; L2/L3 declared, run as L1; a project inherits its channel's, no channel = L0) and `channels.voice_profile_family_id`; per-gate rubrics as data (`research.1`, `story-selection.1`, `story.1`, `script.2` (adds opening hook and momentum), `voice.1`, `storyboard.1`, `animation.1` for the finished render), extended by the channel guide's rules of the gate's areas (`+guide.N`); deterministic pre-checks first (blocking quality/QA findings → SEND_BACK, what no revision fixes → ESCALATE, no model call); otherwise ONE `generateObject` call (`judge.<gate>`, zod `JudgeOutput`) through the ledger, its answer finalized by code (a PASS below a bar → SEND_BACK, a missing score / HIGH risk / fix-less send-back → ESCALATE); `judgements` table (append-only: verdict, scores, fixes, risk flags, rubric as used, model, cost, call id, advisory). The autopilot (`Autopilot`, wired in `apps/api/src/container.ts` on `JobRunner.onJobSettled`, the approvals route and the STORYBOARD gate decision): at L1, Gate 2 (the finished render) stays human, and so does Gate 1 (the research dossier), except for a project started from an approved idea, whose dossier the Judge decides (`autopilot.ts:213-215`). Every gate between is judged — PASS → `recordApproval` as `judge` (notes = summary; the story selection: the architecture started), SEND_BACK → the stage's revision path with the fixes as the brief (another mining pass, architecture revision, script revision by section, new takes of the named chunks, storyboard beats re-planned), at most 2 per gate per cycle (the narration: 1), then ESCALATE; ESCALATE → the person, with the reasons. After each approval the next stage starts: story mining, the script, the whole-script narration with the channel's voice profile (takes passing voice QA approved as `judge`; a plan the voice service blocks, e.g. pronunciations, escalates), the full storyboard on the VOICE-gate narration, the ANIMATION_RENDER (ceiling = min(ANIMATION_MAX_COST_USD, the budget left)), then the ANIMATION gate on the finished render (PASS: the Packager, then Gate 2; SEND_BACK: one re-render with fixes per shot; prechecks on missing cast, empty scenes, look, sets, music levels). Known gaps: with the kill switch off, the ANIMATION gate never runs at L1, and failed renders count as send-backs (KNOWN_ISSUES KI-03, KI-04). Per-video budget `STUDIO_MAX_VIDEO_COST_USD` (15): spent (ledger) + the step's estimate (a voice plan's, a render estimate's, else `STEP_ESTIMATES_USD` or the step's last run on the project) before every paid step, the Judge's call included; over → ESCALATE (COST_OVERRUN). Kill switch `AUTOPILOT_ENABLED` (default false): the Judge only advises. Every action: one log line + one `AUTOPILOT_ACTION` event; every judgement a `JUDGEMENT_RECORDED` event. API: `GET/POST /api/projects/:id/judge`, `POST …/autopilot/run`, `PUT /api/channels/:ref/autonomy`; `ProjectDetailView.autopilot`. Dashboard: the Judge panel on the project page, the next step ("Autopilot is working on this (stage)" / "Waiting for you: <gate>"), the channel's autonomy setter | `judge.test.ts` (rubrics, pre-checks, verdict rules, budget maths, send-back bounds, targets), `autopilot.int.test.ts` (an L1 project from an approved dossier to the render request, one SEND_BACK, an ESCALATE handed back, a chunk taken again, a budget refusal, kill switch off = advice only, L0 untouched), `judge-migration.int.test.ts`, `next-step.test.ts` |
 | **Renderer and audio mix** (ANIMATION, `packages/render`) | RenderSpec v2 (seven templates; cut, fade and dip transitions; effects; word-timed burned-in captions), Remotion `renderVideo` (one `renderMedia` pass, software WebGL), the measured mix (music cues ducked under the voice, loudness normalised to −14 LUFS / −1 dBTP, re-measured), mux, the ffprobe check. Real, but outside the RENDER provider slot, which stays mock-only. No SRT/VTT files, no SFX or ambience bus. The painted depth template is tested but unrouted, and its vision models are not in the image | `render.int.test.ts` and `stage.int.test.ts` (real Remotion and ffmpeg at 640×360), mix, loudness and caption unit tests |
-| **Channels, style guides, cast and music libraries** (ANIMATION) | `channels` (slug, niche, autonomy level, voice family, target length; one channel, *History & Economics*, is seeded); immutable, versioned channel style guides (style pack with two anchors, caption style, music tone, pacing, script style, rules; review notes that become rules); per-channel cast libraries (characters, poses, props, sets) generated with Runware, keyed out, checked by asset QA and a contact sheet; one shared music library filtered by the guide's tone, licence and claim status kept (PM Music Emporium import; monetised use unconfirmed). Dashboard: Channels and Channel pages. Settable from the API: guide rules and script style (`apps/api/src/routes/animation.ts:205, 215`), autonomy level and voice profile (`routes/judge.ts:63-81`). Not built: creating a channel or editing its look or visual profile; pinning a guide per project (the newest guide is read); per-channel render and caption style (KNOWN_ISSUES KI-40, KI-46) | `modules/animation` unit tests (`channel/guide.test.ts`, `cast/*.test.ts`, `music/*.test.ts`, `stage/*.test.ts`), `routes/animation.int.test.ts`, the animation migrations' integration tests |
+| **Channels, style guides, cast and music libraries** (ANIMATION) | `channels` (slug, niche, autonomy level, voice family, target length, status; *History & Economics* and *Say What?* are seeded, and the look bench's channels are internal); immutable, versioned channel style guides (style pack with two anchors, caption style, music tone, pacing, script style, rules; review notes that become rules); per-channel cast libraries (characters, poses, props, sets) generated with Runware, keyed out, checked by asset QA and a contact sheet; one shared music library filtered by the guide's tone, licence and claim status kept (PM Music Emporium import; monetised use unconfirmed). Dashboard: Channels and Channel pages. Settable from the API: guide rules and script style (`apps/api/src/routes/animation.ts:205, 215`), autonomy level and voice profile (`routes/judge.ts:63-81`). Since Stages 2A and 2B: a channel is created on the Channels page (`POST /api/channels`, a first guide version written in full), a profile is edited as a new version (`PUT /api/channels/:ref/profile`), a project pins its guide version, and the render and caption style come from the profile (KNOWN_ISSUES KI-40, KI-46 fixed). Since dashboard S2: a channel's status (`PUT /api/channels/:ref/status`) | `modules/animation` unit tests (`channel/guide.test.ts`, `cast/*.test.ts`, `music/*.test.ts`, `stage/*.test.ts`), `routes/animation.int.test.ts`, the animation migrations' integration tests |
 | **Script styles per channel** (STUDIO) | The channel guide's script style: DOCUMENTARY (default) or ANIMATED_EXPLAINER (direct address, set-up questions and section cliffhangers allowed; four findings relaxed; retention craft in the story and script blocks; Judge criteria "Built for retention" and "Shaped for watch time"), applied by story, script, storyboard and the Judge (`packages/core/src/contracts/script-style.ts`). A project aiming at 8 minutes or more fails its runtime check under 8:00. Only these two styles exist; there is no Say What? style | `script-style` contract tests, script and Judge unit tests |
 | **Ideas agent and Gate 1 Inbox** (STUDIO) | `modules/judge/src/ideas.ts`, `scheduler.ts`: one AI call pitches ideas for a channel (title, hook, angle, evidence notes, scores weighted 35/25/25/15, the channel's length), drops titles that repeat the last 200 ideas and projects, and saves them as PITCHED; a person approves (creates the project in the channel, starts research) or denies with a reason. The scheduler tops up channels above L0 only with `AUTOPILOT_ENABLED` and the embedded worker. The Inbox (`apps/web/src/pages/InboxPage.tsx`) holds Gate 1 ideas and Gate 2 renders. The prompt is written for history; the duplicate check is title-only; the decision is not atomic (KNOWN_ISSUES KI-27, KI-43, KI-77) | `ideas.test.ts`, `apps/api/src/studio.int.test.ts` |
 | **Packager** (STUDIO) | `modules/judge/src/packaging.ts`: from the newest finished render, one AI call writes 3–5 titles, a description (lead, summary, chapters from the render's sections, up to 8 sources, an AI disclosure), up to 15 tags and a thumbnail plan; `composeThumbnail` builds one 1280×720 thumbnail from the channel's set and a cast sprite. Runs after the ANIMATION gate passes. Not built: caption files, a scheduling proposal, thumbnail variants or a brand profile, a check that the video pays off its title; the package stays DRAFT; the disclosure line is written for history (KNOWN_ISSUES KI-43) | `packaging.test.ts` |
@@ -502,6 +486,14 @@ a retry two minutes later succeeded.
 
 ## NOT YET VERIFIED LIVE
 
+- **An anthology episode, or any part of one.** Episodes are off on
+  production, and no Director or route exists yet. Every Stage 4 test runs
+  on mock providers or scripted fakes. The exceptions are the episode media
+  self-test and the streamed storage probe, which use no paid provider.
+- **Say What?'s look.** The cartoon look has not passed the bar live: its
+  second bench run scored 7, 8, 6, 5 and 5 against 6. LOOK3 is fixing the
+  faults, and a third run follows.
+- **The narrator on screen.** Not built (PRES).
 - **A full-length animated render.** ANIMATION_ENGINE.md (Revisions 1–3)
   records look tests and renders of the Tulip opening only. No full film has
   been rendered, and no render's cost, time or memory is recorded here.
@@ -513,7 +505,8 @@ a retry two minutes later succeeded.
   model is recorded.
 - **The Packager**: no package written by the real model is recorded.
 - **The Publisher**: never connected to a YouTube channel and never
-  uploaded. The OAuth client is an owner input (IMPLEMENTATION_PLAN.md).
+  uploaded. The YouTube client is not set on Railway yet; the owner will
+  add it (*Owner actions outstanding*, above).
 - **Storyboard Engine V1: one acceptance step is the operator's.** The
   preview ran live and v1 is approved (*STORYBOARD PREVIEW RUN* above).
   Pending: editing one shot of v1 (Shots tab → a shot's *Edit* → change a
@@ -617,14 +610,14 @@ a retry two minutes later succeeded.
 
 | Area | Mock behaviour |
 |---|---|
-| Voice (when `VOICE_PROVIDER=mock`), video, storage (when `STORAGE_PROVIDER=mock`), render, publishing providers (and AI/research/image when set to `mock`) | $0 cost, realistic usage, `MOCK` labels, `MOCK_FAIL` failure trigger. With the mock voice the whole Voice Engine runs and every take is labelled MOCK (a beep and silence). The video, render and publishing slots have no real provider (`packages/providers/src/registry.ts`), so `/api/health` and the dashboard banner always say MOCK MODE (KNOWN_ISSUES KI-09). The real renderer (`packages/render`) and the YouTube Publisher (`modules/judge/src/youtube.ts`) run outside those slots |
+| Voice (when `VOICE_PROVIDER=mock`), video, storage (when `STORAGE_PROVIDER=mock`), render, publishing providers (and AI/research/image when set to `mock`) | $0 cost, realistic usage, `MOCK` labels, `MOCK_FAIL` failure trigger. With the mock voice the whole Voice Engine runs and every take is labelled MOCK (a beep and silence). The video, render and publishing slots have no real provider (`packages/providers/src/registry.ts`), so `/api/health` always says MOCK MODE (KNOWN_ISSUES KI-09); the dashboard's banner is gone since S4, and More > System says real or mock for each slot. The real renderer (`packages/render`) and the YouTube Publisher (`modules/judge/src/youtube.ts`) run outside those slots |
 | All stage handlers except RESEARCH, STORY_MINING, STORY_ARCHITECTURE, STORY_ANGLES, SCRIPT, VOICE, VISUAL_PLAN, STORYBOARD_PREVIEW and ANIMATION_RENDER (and those when their providers are `mock`; VOICE and the storyboard need the real AI provider). On the status machine this means EDIT, RENDER, QA and PUBLISH are placeholders (`packages/pipeline/src/stages/mock-stages.ts`): the real MP4 comes from ANIMATION_RENDER, which does not move the project, so a project's status stops at STORYBOARD_APPROVED (KNOWN_ISSUES KI-13) | Call their provider interface once through the ledger and return a `{ mock: true, … }` result (the mock STORYBOARD_PREVIEW calls nothing). They create **no** story candidates, architectures or scripts (in mock mode; the script routes refuse to write one), storyboards, shots, infographics, timelines, renders or QA reports. While the storyboard is real, VISUAL_GENERATION and INFOGRAPHIC are held (refused, and failed in the worker without calling anything). The dashboard says which stages are real and which are MOCK placeholders |
 | Storage (`STORAGE_PROVIDER=mock`) | In-memory; contents vanish on restart. Real narration refuses it |
 
 ## PLANNED (designed — interface/schema exists — not implemented)
 
 - Real providers: Higgsfield (video); alternative research providers (Exa, Claude web search). Rendering and publishing are real but run outside the provider registry (see IMPLEMENTED)
-- Writing creative artifacts: tables for infographics, timelines, renders and QA reports exist but nothing writes them (the script tables are written by Script Engine 1.0, the storyboard and shot tables by Storyboard Engine V1; the real render writes `animation_renders`, not the legacy `renders` table: KNOWN_ISSUES KI-08)
+- Writing creative artifacts: tables for infographics, timelines, renders and QA reports exist but nothing writes them for a film (an episode's QA writes a QA report per cut, B5, not wired yet; the script tables are written by Script Engine 1.0, the storyboard and shot tables by Storyboard Engine V1; the real render writes `animation_renders`, not the legacy `renders` table: KNOWN_ISSUES KI-08)
 - Standalone worker deployment (entry point exists, not deployed); BullMQ queue (interface designed)
 - Per-shot child jobs for visual generation fan-out
 - Language versions beyond the master (schema ready; no translation stage, no UI to add a language)
@@ -633,11 +626,13 @@ a retry two minutes later succeeded.
 
 - A model pass that proposes performance directions (directions are translated from the script's delivery marks); chunk sizes that adapt to the narrative structure; automatic reuse of unchanged takes in a new run for a new script version
 - Anything generated from content opportunities: short scripts, voice, video, captions, renders, platform exports (the content package endpoint only resolves what would be used)
-- Subtitle files (SRT/VTT; captions are burned in only), sound design (an SFX and ambience bus), multilingual dubbing
+- Subtitle files for a film (its captions are burned in only; an episode's assembly writes SRT and VTT files, B5, which nothing uploads yet), sound design (an SFX and ambience bus), multilingual dubbing
 - Visual generation from the storyboard's shot specs on the status machine (held; the animated render uses its own cast library instead), the continuity reference assets the storyboard requires, actual visual cost
-- Infographic renderer, an edit/timeline stage on the status machine, independent final-video QA (the ANIMATION gate judges a text report of the render: KNOWN_ISSUES KI-70)
+- Infographic renderer, an edit/timeline stage on the status machine, independent final-video QA for a film (the ANIMATION gate judges a text report of the render: KNOWN_ISSUES KI-70; an episode's QA exists, B5, but is not wired)
 - Localization/translation
 - Analytics: the YouTube OAuth request includes the analytics scope (`modules/judge/src/youtube.ts:10`), but nothing ingests analytics
+- The EpisodeDirector beyond its foundations (A5b), the episode routes and owner cards (A7), the episode pages and the rest of dashboard wave 2 (S5 to S13)
+- The narrator on screen (PRES-1 to PRES-6; PRES-1 is building)
 - Everything Say What? needs beyond the above: see IMPLEMENTATION_PLAN.md
 - Editing artifacts in the dashboard (the brief's EDIT control), "regenerate" shortcut, artifact viewers
 - User accounts/roles (single shared Basic-auth credential for now)

@@ -24,7 +24,7 @@ import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, qaCallTokens, qaUsd, rejectionReasons } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured } from '../cast/service.ts';
 import { planMusicCues } from '../music/cues.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
@@ -47,7 +47,7 @@ import {
   periodOf,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf } from './motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
@@ -252,15 +252,17 @@ class RenderRun {
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
     const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
 
-    // 6. Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
-    await this.timed('surfaces', () => this.readSurfaces(lib, cast));
-    const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
-    let built = this.build(plan.scenes, cast.available, maxHold, inputs);
-    // Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
+    // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
     // channel's anchors are style only) a shot whose own set or insert-card object could not be had, stop the render
     // here, before anything is rendered, with every reason. Elsewhere such a shot borrows a set, as it always did.
-    const unshowable = this.unshowable(built, cast);
+    // Checked on a first build, before the sets' surfaces are read: what a shot is shown in does not depend on where
+    // its objects rest, and a render that stops pays for no surfaces call.
+    const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
+    const unshowable = this.unshowable(this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects), cast);
     if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
+    // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
+    await this.timed('surfaces', () => this.readSurfaces(lib, cast));
+    let built = this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects);
     const specHashOf = (spec: unknown) => sha(spec);
 
     // 7. Files: sprites and sets, sourced images, the narration, the music.
@@ -291,7 +293,7 @@ class RenderRun {
       // 9. The look judge on frames of the silent render; scenes under the bar re-staged once and rendered again.
       const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
       const look: LookReviewReport = { ran: false, threshold, rounds: 0, scenes: [], ok: true, notes: [] };
-      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir));
+      const judged = await this.timed('look', () => this.judge('look.1', built, silent, inputs, dir, lib));
       if (judged) {
         look.ran = true;
         look.rounds = 1;
@@ -305,7 +307,7 @@ class RenderRun {
             built = restaged.built;
             silent = join(dir, 'silent-2.mp4');
             render = await this.renderSilent('render.2', built.assembled.spec, specHashOf(built.assembled.spec), pub, silent);
-            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, new Set(failing.map((f) => f.id))));
+            const again = await this.timed('look', () => this.judge('look.2', built, silent, inputs, dir, lib, new Set(failing.map((f) => f.id))));
             look.rounds = 2;
             if (again) look.notes.push(...again.notes);
             look.scenes = look.scenes.map((x) => {
@@ -544,7 +546,7 @@ class RenderRun {
   private readonly silentKeys: string[] = [];
 
   /** The scenes' final params (sprites the job has; motion every maxHold) assembled into the spec, with their report rows. */
-  private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs) {
+  private build(planned: readonly PlannedScene[], available: ReadonlySet<string>, maxHold: number, inputs: RenderInputs, aspects?: ReadonlyMap<string, number>) {
     const { ctx, cfg } = this;
     // No bare stage: a scene without a set borrows the nearest scene's, else the channel's set anchor (where that is one
     // of the channel's own places: never where the anchors are style only).
@@ -557,7 +559,7 @@ class RenderRun {
     // Sprites the job has, the cast graded to its set, props settled, actors framed, something moving every maxHold.
     // The prop precheck sizes props only for the cut-out cartoon without a guide (the first channel's stagings are as they were).
     const sized = cartoonWithoutGuide(visualPolicy(inputs.guide.content.profile)) ? { maxPropHeight: MAX_PROP_HEIGHT } : {};
-    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized });
+    const { final, stills, reports, fallbacks } = buildScenes({ planned, has, anchorPath, ambient: this.ambient, surfaces: this.surfaces, maxHold, motion, ...sized, ...(aspects ? { spriteAspect: (path: string) => aspects.get(path) ?? null } : {}) });
     const assembled = assembleSpec({
       scenes: final,
       shots: inputs.shots,
@@ -788,13 +790,14 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map() };
     const needs = new Map<string, CastNeed>();
     for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
     const realImages = !ctx.providers.image.info.mock;
     const put = async (path: string, assetId: string) => {
-      const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true } });
+      const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true, width: true, height: true } });
       state.files.set(path, asset.storageKey);
+      noteAspect(state.aspects, path, asset);
       // A placeholder an earlier mock run left in the library must never be shown by a run that paints for real.
       if (realImages && asset.isMock) state.mockPictures.add(path);
       else state.mockPictures.delete(path);
@@ -864,6 +867,20 @@ class RenderRun {
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
+    // An approved picture the look judge of an earlier render marked with a drawing defect is drawn again through the
+    // library (once, told the defect); when that cannot be done, or no picture passes, the approved one is used as it is.
+    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>): Promise<T> => {
+      if (!markedDefects(row.qa).length) return row;
+      try {
+        const r = await fn();
+        if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+        if (r.qa) state.qa.push({ kind, key, status: r.qa.status, attempts: r.qa.attempts.length, reasons: [...new Set(r.qa.attempts.flatMap((a) => a.reasons))].slice(0, 8) });
+        return r.item.status === 'APPROVED' ? r.item : row;
+      } catch (err) {
+        if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return row;
+        throw err;
+      }
+    };
     for (const { path, need } of wanted) {
       const requested = needs.get(`${need.kind}:${need.key}`);
       if (need.kind === 'set') {
@@ -875,7 +892,9 @@ class RenderRun {
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
         if (item) await put(path, item.imageAssetId);
       } else if (need.kind === 'character') {
-        const row = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
+        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec)) : found;
         const item = row ?? (requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec)) : null);
         if (!row && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
@@ -891,7 +910,9 @@ class RenderRun {
         const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
         if (item) await put(path, item.spriteAssetId);
       } else {
-        const row = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
+        const again = found && markedDefects(found.qa).length ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
+        const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec)) : found;
         const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
@@ -1031,7 +1052,8 @@ class RenderRun {
     const real = !this.ctx.providers.image.info.mock;
     let path = '';
     const keyOf = async (id: string) => {
-      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true, isMock: true } });
+      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id }, select: { storageKey: true, isMock: true, width: true, height: true } });
+      noteAspect(cast.aspects, path, asset);
       // A redraw by a real provider replaces a placeholder an earlier mock run left (never blank).
       if (real && asset.isMock) cast.mockPictures.add(path);
       else cast.mockPictures.delete(path);
@@ -1064,8 +1086,12 @@ class RenderRun {
 
   // ── The look judge ───────────────────────────────────────────────────────
 
-  /** Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge could not run. */
-  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
+  /**
+   * Scores of the stage and mapped scenes (only `only`, when given) from frames of a silent render; null when the judge
+   * could not run. A drawing defect the judge sees in a cast picture on screen (never History & Economics' judge, which
+   * is asked what it always was) is marked on the library item: the next render that uses it draws it again.
+   */
+  private async judge(step: 'look.1' | 'look.2', built: Built, silent: string, inputs: RenderInputs, dir: string, lib: CastLibrary, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[] } | null> {
     const { ctx, cfg } = this;
     const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
     const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), ran: z.boolean() });
@@ -1074,7 +1100,7 @@ class RenderRun {
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
       const scenes: LookScene[] = built.assembled.spec.scenes
         .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
-        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined) }));
+        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
       if (!scenes.length) return { scores: [], notes: [], ran: false };
       const frames = await sampleFrames(silent, scenes, join(dir, `frames-${step}`), ctx.signal);
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
@@ -1095,7 +1121,7 @@ class RenderRun {
             () =>
               ctx.providers.ai.generateObject({
                 task: LOOK_TASK,
-                schema: LookJudgeOutput,
+                schema: lookJudgeSchema(inputs.guide.content),
                 schemaName: 'LookJudge',
                 system,
                 cacheSystemPrompt: true,
@@ -1108,9 +1134,14 @@ class RenderRun {
             { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
           );
           for (const sc of batch) {
-            const score = scoreOf(sc, r.object.scenes.find((a) => a.id === sc.id), threshold);
+            const answer = r.object.scenes.find((a) => a.id === sc.id);
+            const score = scoreOf(sc, answer, threshold);
             if (score) scores.push(score);
             else notes.push(`${sc.id}: the judge gave no score`);
+            // A drawing defect of a cast picture is nothing a re-staging fixes: its item is marked for a redraw.
+            const seen = castDefectsOf(sc, answer);
+            notes.push(...seen.notes);
+            for (const d of seen.defects) notes.push(castDefectNote(d, await lib.markDefect(d, [d.defect])));
           }
         } catch (err) {
           if (!(err instanceof ProviderError)) throw err;
@@ -1142,13 +1173,13 @@ class RenderRun {
     await this.ensureCast(lib, replan.scenes, cast);
     await this.readSurfaces(lib, cast);
     let scenes = built.planned.map((x) => replan.scenes.find((y) => y.id === x.id) ?? x);
-    let next = this.build(scenes, cast.available, maxHold, inputs);
+    let next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
     // Never blank: a re-staged scene that could not be shown (its new set failed the QA) keeps the staging it had.
     if (!this.ctx.providers.image.info.mock) {
       const bad = new Set(this.unshowable(next, cast).map((u) => u.id));
       if (bad.size) {
         scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
-        next = this.build(scenes, cast.available, maxHold, inputs);
+        next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);
       }
     }
     return { built: next };
@@ -1196,6 +1227,14 @@ interface CastState {
   rejectedSets: Map<string, RejectedSet>;
   /** Never blank: public-dir paths of MOCK placeholder pictures, in a run whose image provider is real. */
   mockPictures: Set<string>;
+  /** Public-dir path → the picture's width against its height (what the framing of the actors reckons a pose's width from). */
+  aspects: Map<string, number>;
+}
+
+/** Records a library picture's shape (its stored size: a sprite's is its figure's own box). */
+function noteAspect(aspects: Map<string, number>, path: string, asset: { width: number | null; height: number | null }): void {
+  if (asset.width && asset.height) aspects.set(path, asset.width / asset.height);
+  else aspects.delete(path);
 }
 
 /** A shot's brief for the look judge: what it shows and must show. */

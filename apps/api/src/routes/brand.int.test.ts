@@ -57,7 +57,8 @@ describe('the brand board', () => {
       expect(res.statusCode).toBe(200);
       const view = res.json<ChannelBrandView>();
       expect(view.channel).toEqual({ id: seeded.channelId, slug: 'say-what', name: 'Say What?' });
-      expect(view.guideVersion).toBe(1);
+      // The seed publishes the cut-out cartoon look on top of the first guide (SW-021): version 2.
+      expect(view.guideVersion).toBe(2);
       expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013', 'SW-014'], notes: [] });
       expect(view.tagline).toBe('That Actually Happened.');
 

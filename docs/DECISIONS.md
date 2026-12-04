@@ -5,7 +5,7 @@ This is the log of significant decisions for the Say What? build mandate (mandat
 gets a new entry that names the one it replaces.
 
 Earlier decisions stay where they are:
-- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §19](ARCHITECTURE.md#19-decisions).
+- **D1–D119** (milestone 1 through Storyboard Engine V1): [ARCHITECTURE.md §20](ARCHITECTURE.md#20-decisions).
 - **A1–A14 and Revisions 1–4** (animation): [ANIMATION_ENGINE.md](ANIMATION_ENGINE.md).
 - **The studio** (agent teams, gates, autonomy levels): [STUDIO_PLAN.md](STUDIO_PLAN.md).
 
@@ -591,6 +591,64 @@ choice of the pilot's three stories (SW-017).
 - The pilot is pitched by hand with the owner's brief, and the owner puts
   the rat bounty, Diocletian's edict and the Kipper- und Wipperzeit first.
 
+## SW-024: The narrator is on screen most of the time
+
+Date: 2026-12-04. Decided by: the owner.
+
+- Say What?'s narrator is the retro-TV mascot presenter, and the owner wants
+  him on screen for most of every video, talking with his animated mouth,
+  not only in the intro, the transitions and the close.
+- He is drawn from the approved vector files, never painted: the brand
+  identity is unchanged. He steps aside only for shots that need the whole
+  frame, and never covers a story character's face or the words on the
+  picture.
+- The design (coverage target, layouts, checks) is written before it is
+  built; other channels keep their own presence setting.
+
+## SW-025: Small drawing defects are caught and cleaned automatically
+
+Date: 2026-12-04. Decided by: the owner, after the second live look test
+(a dancer drawn with two pupils in one eye).
+
+- Every character and pose picture is checked for drawing defects (eyes,
+  pupils, hands, limbs, doubled or merged features, text) as its own
+  check, with an enlarged look at the face. A defect rejects the picture
+  and it is painted again with the reason, within the existing bounds.
+- A defect the look judge sees in a rendered frame is traced to its cast
+  picture, which is painted again on the next run.
+
+## SW-026: History & Economics is folded into Say What?
+
+Date: 2026-12-04. Decided by: the owner ("Yes fold them").
+
+- On production, History & Economics is archived, folded into Say What?
+  (SW-015), and its Tulip Mania film is archived. Nothing was deleted: the
+  rows stay readable and both can be brought back.
+
+## SW-027: The narrator's on-screen defaults
+
+Date: 2026-12-04. Decided by: the technical lead. The design of the
+narrator on screen (PRES, after SW-024) put nine questions to the owner.
+The lead adopted every recommendation as the default, so the build does not
+wait. The owner may change any of them later.
+
+- Corner and size: bottom-left, the figure 0.42 of the frame height, facing
+  into the picture and never mirrored.
+- How much: a target of 75% of each story, with a 60% floor.
+- The climax: he steps aside so the reveal plays full frame, then returns
+  with the shocked reaction.
+- Somber stories: the thinking face is his rest face, never the grin.
+- Gestures: at most one pose change per shot, at least 6 s apart.
+- The stage: story figures are kept entirely clear of him (x ≥ 0.27).
+- The cold open: re-rendered with the corner narrator speaking its lines.
+- The longest time away: 15 s.
+- Stories made before the switch-on: Say What? stories rendered before it
+  and not yet published are rendered again (CPU only).
+- The height, the target, the floor and the longest time away are values of
+  the channel's profile, so the owner can change them without new code.
+- For comparison, today he is on screen 0% of a single film and about 8% of
+  an anthology episode.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are
@@ -603,4 +661,4 @@ changes it.
 | The YouTube Publisher uses raw REST outside the provider registry, and writes `publications` outside the status machine | `modules/judge/src/youtube.ts`; `modules/judge/src/publisher.ts:235` |
 | Refresh tokens are sealed with `TOKEN_ENCRYPTION_KEY`, else with a key derived from `DASHBOARD_PASSWORD`, else from a constant | `modules/judge/src/youtube.ts:133-140` |
 | The ANIMATED_EXPLAINER script style relaxes four findings | `packages/core/src/contracts/script-style.ts:94` |
-| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261208100000_publisher`) | `packages/database/prisma/migrations/` |
+| Migration folder names are ordering numbers, not dates: a new folder must sort after the newest (`20261213090000_channel_lifecycle` at `3c5adba`) | `packages/database/prisma/migrations/` |
