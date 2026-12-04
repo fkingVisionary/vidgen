@@ -1,5 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
-import { HISTORY_ECONOMICS_CHANNEL, PRODUCTION_STEPS, PROGRESS_UNITS, PROGRESS_UNIT_DEFINITIONS, type ProductionProgress, type ProductionsBoardView, type ProgressDurationsView, type ProjectDetailView, type ProjectSummaryView } from '@docengine/core';
+import {
+  HISTORY_ECONOMICS_CHANNEL,
+  JOURNEY_STOPS,
+  PRODUCTION_STEPS,
+  PROGRESS_UNITS,
+  PROGRESS_UNIT_DEFINITIONS,
+  type DisplayCurrencyView,
+  type ProductionWithJourney,
+  type ProductionsJourneyBoardView,
+  type ProgressDurationsView,
+  type ProjectDetailView,
+  type ProjectSummaryView,
+} from '@docengine/core';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -36,8 +49,8 @@ async function start(extra: Record<string, string> = {}) {
     return res.json<T>();
   };
   const post = (url: string, payload: object = {}) => app.inject({ method: 'POST', url, payload });
-  const board = (query = '') => get<ProductionsBoardView>(`/api/productions${query}`);
-  const progress = (ref: string) => get<ProductionProgress>(`/api/projects/${ref}/progress`);
+  const board = (query = '') => get<ProductionsJourneyBoardView>(`/api/productions${query}`);
+  const progress = (ref: string) => get<ProductionWithJourney>(`/api/projects/${ref}/progress`);
   return { c, app, get, post, board, progress };
 }
 
@@ -74,11 +87,24 @@ describe('GET /api/productions', () => {
     });
     expect(board.items[0]!.steps.map((x) => x.step)).toEqual([...PRODUCTION_STEPS]);
     expect(board.channels).toEqual([{ channel: null, counts: board.counts, ids: [created.id] }]);
+    // Beside the card, in plain words: the six steps and Out, one lane, the "now" sentence. No picture yet.
+    expect(board.items[0]!.journey).toMatchObject({
+      kind: 'FILM',
+      stop: 'RESEARCH',
+      now: { tone: 'YOU', text: 'Waiting for you: start the research', left: null, sentence: 'Waiting for you: start the research' },
+      badge: 'You',
+      what: 'film',
+    });
+    expect(board.items[0]!.journey.stops.map((x) => [x.stop, x.state])).toEqual(JOURNEY_STOPS.map((stop) => [stop, stop === 'STORIES' ? 'DONE' : stop === 'RESEARCH' ? 'YOU' : 'TODO']));
+    expect(board.items[0]!.journey.lanes).toEqual([expect.objectContaining({ n: 1, projectId: created.id, title: 'Tulip Mania', word: 'waits for you' })]);
+    expect(board.items[0]!.frameUrl).toBeNull();
 
     // Queued: it waits for a worker.
     expect((await s.post(`/api/projects/${created.id}/jobs`, { type: 'RESEARCH' })).statusCode).toBe(202);
     board = await s.board();
     expect(board.items[0]).toMatchObject({ step: 'RESEARCH', percent: 0, health: 'OK', waitingOn: { who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } }, activity: { jobType: 'RESEARCH', attempt: 1, maxAttempts: 3 } });
+    expect(board.items[0]!.journey).toMatchObject({ stop: 'RESEARCH', now: { tone: 'NOW', text: 'The research starts next' }, badge: 'Working' });
+    expect(board.items[0]!.journey.now.left).toMatch(/^about .+ left$/);
     expect(board.counts).toMatchObject({ needsYou: 0, working: 1 });
 
     // Researched (a mock stage): the research is the owner's to judge, and the machine's part of it is done.
@@ -93,6 +119,7 @@ describe('GET /api/productions', () => {
       flags: { mock: true },
     });
     expect(board.items[0]!.steps.find((x) => x.step === 'RESEARCH')).toEqual({ step: 'RESEARCH', phase: 'WORDS', status: 'DONE', percent: 100, mock: true });
+    expect(board.items[0]!.journey).toMatchObject({ stop: 'RESEARCH', now: { tone: 'YOU', sentence: 'Waiting for you: approve the research' } });
 
     // Its own route: the same card, with each step's start and end. By id or by slug.
     const detail = await s.progress(created.id);
@@ -131,6 +158,28 @@ describe('GET /api/productions', () => {
     await s.board('?view=needs-me&limit=5');
     await s.progress(created.id);
     expect(await rows()).toEqual(before);
+  });
+
+  it("carries each film's newest picture the media route serves, or null", async () => {
+    const s = await start();
+    const tulip = (await s.post('/api/projects', tulipInput)).json<ProjectDetailView>();
+    const other = (await s.post('/api/projects', { ...tulipInput, title: 'The Emu War' })).json<ProjectDetailView>();
+    const asset = (kind: 'IMAGE' | 'VIDEO_CLIP' | 'RENDER', mimeType: string, minutesAgo: number, role: string) =>
+      db.mediaAsset.create({ data: { projectId: tulip.id, kind, mimeType, storageKey: `test/${randomUUID()}`, metadata: { role }, createdAt: new Date(Date.now() - minutesAgo * 60_000) } });
+    const frame = async (id: string) => (await s.board()).items.find((x) => x.id === id)!.frameUrl;
+
+    // The render stages the cast: its contact sheet is the first picture. A newer clip or video is not a still.
+    const sheet = await asset('IMAGE', 'image/png', 30, 'cast-contact-sheet');
+    await asset('VIDEO_CLIP', 'video/mp4', 5, 'clip');
+    await asset('RENDER', 'video/mp4', 4, 'render');
+    expect(await frame(tulip.id)).toBe(`/api/media/${sheet.id}`);
+    // Packaged: the newest thumbnail.
+    const thumb = await asset('IMAGE', 'image/png', 2, 'thumbnail');
+    expect(await frame(tulip.id)).toBe(`/api/media/${thumb.id}`);
+    expect((await s.progress(tulip.id)).frameUrl).toBe(`/api/media/${thumb.id}`);
+    // A film with none has none; nothing of another film or of a channel's library is borrowed.
+    expect(await frame(other.id)).toBeNull();
+    expect((await s.progress(other.id)).frameUrl).toBeNull();
   });
 
   it('groups by channel, narrows by channel and view, and says when the Autopilot is off', async () => {
@@ -302,6 +351,13 @@ describe('GET /api/projects/:id/progress', () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'CONFLICT', message: expect.stringContaining('part of an anthology episode') });
     expect((await s.board()).items.map((x) => x.id)).toEqual([film.id]);
+  });
+});
+
+describe('GET /api/display', () => {
+  it("is the owner's currency with no rate by default (nothing extra is shown), and the rate when one is set", async () => {
+    expect(await (await start()).get<DisplayCurrencyView>('/api/display')).toEqual({ currency: 'AUD', rate: null });
+    expect(await (await start({ DISPLAY_CURRENCY: 'nzd', DISPLAY_FX_RATE: '1.7' })).get<DisplayCurrencyView>('/api/display')).toEqual({ currency: 'NZD', rate: 1.7 });
   });
 });
 

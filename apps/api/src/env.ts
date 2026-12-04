@@ -194,6 +194,21 @@ export const EnvSchema = z
     /** The model of an episode's independent final QA (its vision review): required with EPISODES_ENABLED, and never a model that makes the work. */
     QA_MODEL: opt(z.string().trim().max(100).optional()),
 
+    // The owner's own currency (SW-028, E14). Every cost is kept and capped in US dollars; the dashboard shows "about
+    // A$X" beside each US-dollar amount, labelled approximate, when a rate is set. Neither is a secret: the dashboard
+    // reads both from GET /api/display.
+    /** The currency the approximate amount is shown in: an ISO 4217 code (default AUD, shown as A$). */
+    DISPLAY_CURRENCY: opt(
+      z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(/^[A-Z]{3}$/, 'a three-letter currency code, such as AUD')
+        .default('AUD'),
+    ),
+    /** How many of DISPLAY_CURRENCY one US dollar buys, a plain number (1.53). Unset (default): nothing extra is shown. Set by hand; nothing fetches it. */
+    DISPLAY_FX_RATE: opt(z.coerce.number().positive().max(100_000).optional()),
+
     /** Directory of the built dashboard. Defaults to apps/web/dist. */
     WEB_DIST_DIR: opt(z.string().optional()),
     /** Set by Railway on deploys; shown on /api/health. */
