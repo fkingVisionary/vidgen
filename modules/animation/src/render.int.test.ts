@@ -10,6 +10,7 @@ import { StoryboardService, createStoryboardStage, storyboardGate } from '@docen
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { CastLibrary } from './cast/service.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
 import { seedAnimationLibrary } from './channel/seed.ts';
 import { setProjectChannel } from './channel/service.ts';
@@ -377,6 +378,32 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(await run()).toMatch(/its set quay-at-dusk failed the asset QA after 3 attempt\(s\)/);
     expect(quay()).toHaveLength(7);
     expect(quay()[4]).toContain('. Fix: has people in it; two porters stand on the quay');
+
+    // 4. An approved character and object that a look judge marked with a drawing defect are drawn again by the next
+    // render that uses them, through the library: once, told the defect.
+    const channel = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelId: true } });
+    const lib = await CastLibrary.forChannel({ db, providers: s.providers }, channel.channelId!);
+    const trader = () => db.castCharacter.findFirstOrThrow({ where: { channelId: channel.channelId!, key: 'bulb-trader' } });
+    const bulb = () => db.castProp.findFirstOrThrow({ where: { channelId: channel.channelId!, key: 'tulip-bulb' } });
+    const [traderBefore, bulbBefore] = [await trader(), await bulb()];
+    expect([traderBefore.status, bulbBefore.status]).toEqual(['APPROVED', 'APPROVED']);
+    expect(await lib.markDefect({ kind: 'character', key: 'bulb-trader' }, ['two pupils in one eye'])).toBe(true);
+    expect(await lib.markDefect({ kind: 'prop', key: 'tulip-bulb' }, ['two bulbs melted into one'])).toBe(true);
+    const told = (from: number) => priced.prompts.slice(from).filter((p) => p.includes('a drawing defect seen on screen'));
+    let from = priced.prompts.length;
+    await run();
+    expect(told(from).map((p) => /\. Fix: a drawing defect seen on screen: ([a-z ]+)$/.exec(p)?.[1]).sort()).toEqual(['two bulbs melted into one', 'two pupils in one eye']);
+    const [traderAfter, bulbAfter] = [await trader(), await bulb()];
+    expect(traderAfter).toMatchObject({ id: traderBefore.id, status: 'APPROVED' });
+    expect(bulbAfter).toMatchObject({ id: bulbBefore.id, status: 'APPROVED' });
+    expect(traderAfter.baseAssetId).not.toBe(traderBefore.baseAssetId);
+    expect(bulbAfter.spriteAssetId).not.toBe(bulbBefore.spriteAssetId);
+    for (const row of [traderAfter, bulbAfter]) expect(row.qa).not.toHaveProperty('lookDefects');
+    // 5. The render after that draws neither again.
+    from = priced.prompts.length;
+    await run();
+    expect(told(from)).toEqual([]);
+    expect((await trader()).baseAssetId).toBe(traderAfter.baseAssetId);
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {
