@@ -17,6 +17,7 @@ import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
+import { recordEpisodeStatus } from './status-events.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -271,6 +272,7 @@ export class EpisodeService {
             }),
           },
         });
+        await recordEpisodeStatus(tx, { frameProjectId: frame.id, episodeId: id, from: null, to: 'PITCHING', reason: `made to be pitched for ${channel.name}`, by: actor });
         return row;
       });
       this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}) }, 'episode made to be pitched');
@@ -389,6 +391,7 @@ export class EpisodeService {
         data: { status, themeDecidedBy: actor, themeDecidedAt: now, themeReason: reason, ...(input.decision === 'APPROVE' && pitchHold ? { holdReason: null, heldAt: null } : {}) },
       });
       if (input.decision === 'DENY') await tx.project.update({ where: { id: episode.frameProjectId }, data: { archivedAt: now } });
+      await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId, from: 'PITCHED', to: status, reason: input.decision === 'APPROVE' ? 'Gate 1: the theme was approved' : 'Gate 1: the theme was denied', by: actor });
       const message =
         input.decision === 'APPROVE'
           ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${first.length ? `, putting ${first.join(', ')} first` : ''}${reason ? `: ${reason}` : ''}`

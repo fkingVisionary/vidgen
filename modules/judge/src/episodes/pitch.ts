@@ -24,6 +24,7 @@ import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, repeats } from '../ideas.ts';
 import { GUARD_RULES, citationIn, confirmNewEvidence, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardDrop, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
 import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.ts';
+import { recordEpisodeStatus } from './status-events.ts';
 
 /**
  * The themed pitch, EPISODE_PITCH (docs/design/ANTHOLOGY_EPISODES.md §3.1): the pitch writer (the Ideas agent's role,
@@ -873,6 +874,7 @@ class PitchRun {
             where: { id: episode.id },
             data: { status: 'PITCHED', theme: initial.theme, themeKey: initial.themeKey, logline: initial.logline, whyItWorks: initial.whyItWorks, ...(initial.hold ? { holdReason: initial.hold, heldAt: at } : {}) },
           });
+          await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, from: 'PITCHING', to: 'PITCHED', reason: `the pitch is in: "${initial.theme}"`, by: 'pitch', jobId: ctx.job.id });
         }
         const kept = result.candidates.filter((c) => c.status === 'PITCHED').length;
         const probeDrops = result.candidates.filter((c) => c.dropped === 'PROBE').length;

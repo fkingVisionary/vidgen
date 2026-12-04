@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import {
-  EPISODE_STORY_REOPENED,
   EpisodeSettings,
   JUDGE_GATE_LABELS,
   STAGE_LABELS,
@@ -32,7 +31,7 @@ import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
 import { shownMean, type CommissionRecord } from './commissioning.ts';
-import { FRAME_RESERVE_USD, grantsFor } from './episodes/budget.ts';
+import { EpisodeBudgetUnreadableError, FRAME_RESERVE_USD, grantsFor } from './episodes/budget.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
@@ -74,7 +73,8 @@ import type { GateFacts } from './verdict.ts';
  * (projects.autopilot_lease_owner / _until, 600 s, renewed before each step, released when it is done), so two
  * processes never make the same Judge call, record two approvals or write two escalations. A process that cannot
  * claim it marks the lease and returns at once; the holder sees the mark when it renews or releases, and looks again
- * before it lets go, so what the other process was nudged about is not lost.
+ * before it lets go, so what the other process was nudged about is not lost. At the bound of looks, a mark that is
+ * still pending is not dropped: the autopilot looks at the project once more a few seconds later (MARKED_AGAIN_MS).
  *
  * The members of an anthology episode (§1.5, §1.6, §6.4) follow the same phases with their own rules, each guarded by
  * the project's kind (a single film's behaviour is unchanged):
@@ -236,6 +236,8 @@ export type AdvanceOutcome = 'LOOKED' | 'HELD';
 export const AUTOPILOT_LEASE_SECONDS = 600;
 /** The most looks one advance takes before it releases the lease (each look is up to 8 steps). */
 const MAX_LOOKS = 4;
+/** A mark still pending at the bound of looks: the autopilot looks at the project again on its own this much later. */
+export const MARKED_AGAIN_MS = 5_000;
 
 /** What voice.plan answers when names block a whole narration (the pronunciation list is not decided). */
 const NAMES_BLOCK = /^Decide the pronunciation list\b/;
@@ -300,6 +302,8 @@ export function memberCapUsd(kind: ProjectKind, episode: { storyCapUsd: number }
 
 /** What grantsFor answers with when a grant on the episode's frame project cannot be read (episodes/budget.ts). */
 const UNREADABLE_GRANT = /^The budget grant .+ does not read as /;
+/** A grant that cannot be read: by its type (EpisodeBudgetUnreadableError), or by its sentence from a build before the type. */
+const unreadableGrant = (err: unknown): err is Error => err instanceof EpisodeBudgetUnreadableError || (err instanceof Error && UNREADABLE_GRANT.test(err.message));
 
 /** A commission's score as its activity line shows it: two decimals, never read as a bar it is under (a rejected 7.45 is not "7.5"). */
 function commissionScore(j: Pick<Judgement, 'score'>, record: CommissionRecord | null, artifact: GateArtifact): string | null {
@@ -444,6 +448,9 @@ export class Autopilot {
   private readonly told = new Map<string, Set<string>>();
   /** The projects whose lease another advancer marked since the current look began: it could not claim it, and is owed a look. */
   private readonly marked = new Set<string>();
+  /** The looks owed for a mark still pending at the bound of looks (one timer per project), until stop(). */
+  private readonly markedAgain = new Map<string, ReturnType<typeof setTimeout>>();
+  private stopped = false;
 
   constructor(private readonly deps: AutopilotDeps) {
     this.logger = (deps.logger ?? silentLogger).child({ component: 'autopilot' });
@@ -491,7 +498,10 @@ export class Autopilot {
               looks = await this.looks(projectId, trigger, looks);
               if (await this.release(projectId)) break;
               if (looks >= MAX_LOOKS) {
-                this.logger.warn({ projectId, trigger, looks }, 'the autopilot is still being nudged about the project by another process: it lets go of it until the next nudge');
+                // The lease was marked (or lost) at the bound: what the other process was nudged about is owed a look,
+                // a few seconds from now, rather than dropped (KI-128).
+                this.lookAgainLater(projectId);
+                this.logger.warn({ projectId, trigger, looks, inMs: MARKED_AGAIN_MS }, 'the autopilot is still being nudged about the project by another process: it lets go of it, and looks again shortly');
                 break;
               }
               // Marked, or lost: a lease that is still this one's is renewed (which takes the mark off) and looked at again.
@@ -606,6 +616,24 @@ export class Autopilot {
     await this.deps.db.$executeRaw`UPDATE projects SET autopilot_lease_owner = NULL, autopilot_lease_until = NULL WHERE id = ${projectId}::uuid AND autopilot_lease_owner = ${this.owner}`;
   }
 
+  /** One look at the project MARKED_AGAIN_MS from now (at most one pending per project; none after stop()). */
+  private lookAgainLater(projectId: string): void {
+    if (this.stopped || this.markedAgain.has(projectId)) return;
+    const timer = setTimeout(() => {
+      this.markedAgain.delete(projectId);
+      if (!this.stopped) void this.advance(projectId, 'marked at the bound of looks');
+    }, MARKED_AGAIN_MS);
+    timer.unref?.();
+    this.markedAgain.set(projectId, timer);
+  }
+
+  /** Stops the looks owed for later (shutdown); advances already running finish (settled() waits for them). */
+  stop(): void {
+    this.stopped = true;
+    for (const timer of this.markedAgain.values()) clearTimeout(timer);
+    this.markedAgain.clear();
+  }
+
   /** Counts something done in the project's current advance (an action recorded, a call made). */
   private worked(projectId: string): void {
     this.work.set(projectId, (this.work.get(projectId) ?? 0) + 1);
@@ -685,17 +713,16 @@ export class Autopilot {
   /**
    * A story whose STORY segment in the running order in force is RENDERED is finished for its episode: its headroom is
    * not in the episode's committed cost any more (episodes/budget.ts isOpen), so nothing paid starts on it — whoever
-   * rewound it — until its Director has reopened it: an EPISODE_STORY_REOPENED event on the frame project that names
-   * it, written after the segment last changed.
+   * rewound it — until its Director has reopened it. The segment's status is the one signal: the Director's reopening
+   * (episodes/budget.ts reopenStory) takes the segment out of RENDERED in the transaction that grants the fix and
+   * writes EPISODE_STORY_REOPENED, so no later write and no equal timestamp can hold a story in mid-fix again.
    */
   private async finishedStory(ctx: Ctx): Promise<string | null> {
     const { db } = this.deps;
     const { project, episode } = ctx;
     if (project.kind !== 'EPISODE_STORY' || !episode) return null;
-    const segment = await db.episodeSegment.findFirst({ where: { episodeId: episode.id, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: project.id, status: 'RENDERED' }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } });
-    if (!segment) return null;
-    const reopened = await db.projectEvent.findFirst({ where: { projectId: episode.frameProjectId, type: EPISODE_STORY_REOPENED, createdAt: { gt: segment.updatedAt }, data: { path: ['projectId'], equals: project.id } }, select: { id: true } });
-    return reopened ? null : FINISHED_STORY;
+    const segment = await db.episodeSegment.findFirst({ where: { episodeId: episode.id, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: project.id, status: 'RENDERED' }, select: { id: true } });
+    return segment ? FINISHED_STORY : null;
   }
 
   /** The episode's format, from its settings snapshot (null: the snapshot cannot be read). */
@@ -1416,7 +1443,7 @@ export class Autopilot {
     try {
       granted = (await grantsFor(this.deps.db, ctx.episode.id)).get(ctx.project.id)?.usd ?? 0;
     } catch (err) {
-      if (!(err instanceof Error) || !UNREADABLE_GRANT.test(err.message)) throw err;
+      if (!unreadableGrant(err)) throw err;
       return { unreadable: `the episode's budget grants cannot be read (${err.message}): nothing paid starts on its members until the grant is repaired` };
     }
     const own = memberCapUsd(ctx.project.kind, ctx.episode);

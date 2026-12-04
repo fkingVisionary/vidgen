@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   EPISODE_SEGMENT_ROLES,
+  EPISODE_STATUSES,
   type CommissioningOutcome,
   type CommissioningStage,
   type EpisodeCandidateStatus,
@@ -111,7 +112,125 @@ export const DECISION_KEYS = {
   final: (cutId: string, candidateKey: string) => `final:${cutId}:${candidateKey}`,
   /** The source row's stage / REJECTED, retired: the owner retired a story from the ledger. */
   retire: (sourceDecisionId: string) => `retire:${sourceDecisionId}`,
+  /** The story's stage / REJECTED: the owner chose to replace the story when they cleared a hold (EpisodeResumeInput REPLACE). */
+  replace: (resumeEventId: string, candidateKey: string) => `replace:${resumeEventId}:${candidateKey}`,
 } as const;
+
+// ── The Director's record: status changes, holds and resumes ─────────────────
+
+/**
+ * The ProjectEvent written on the episode's frame project at every change of the episode's status (the pitch, Gate 1,
+ * every Director transition), in the transaction that changes it: the episode's "since" and its step history.
+ */
+export const EPISODE_STATUS_CHANGED = 'EPISODE_STATUS_CHANGED';
+
+/** An EPISODE_STATUS_CHANGED event's data: from (null when the episode is made), to, why and who. */
+export const EpisodeStatusChangedData = z.looseObject({
+  episodeId: z.uuid(),
+  from: z.enum(EPISODE_STATUSES).nullable(),
+  to: z.enum(EPISODE_STATUSES),
+  reason: z.string().min(1),
+  by: z.string().min(1),
+});
+export type EpisodeStatusChangedData = z.infer<typeof EpisodeStatusChangedData>;
+
+/**
+ * What an episode can be held for (an escalation: the Director does nothing more until the owner clears it). The kind
+ * is the start of episodes.hold_reason (`<kind>: <sentence>`, as a weak pitch's `pitch:` always was) and travels in
+ * the EPISODE_ESCALATED event's data, so the dashboard reads it without a column.
+ */
+export const EPISODE_HOLD_KINDS = ['budget', 'runtime', 'order', 'research', 'qa', 'final', 'config', 'job-failed', 'pitch'] as const;
+export type EpisodeHoldKind = (typeof EPISODE_HOLD_KINDS)[number];
+
+/** episodes.hold_reason for a hold of `kind`: `<kind>: <sentence>` (at most 1000 characters). */
+export function holdReasonOf(kind: EpisodeHoldKind, sentence: string): string {
+  const reason = `${kind}: ${sentence.trim()}`;
+  return reason.length > 1000 ? `${reason.slice(0, 999)}…` : reason;
+}
+
+/** The kind a hold_reason starts with (null: none, or a reason written before hold kinds). */
+export function holdKindOf(reason: string | null | undefined): EpisodeHoldKind | null {
+  if (!reason) return null;
+  const m = /^([a-z-]+):/.exec(reason);
+  return m && (EPISODE_HOLD_KINDS as readonly string[]).includes(m[1]!) ? (m[1] as EpisodeHoldKind) : null;
+}
+
+/** A hold's sentence without its kind (what the owner reads). */
+export function holdSentenceOf(reason: string): string {
+  return holdKindOf(reason) ? reason.slice(reason.indexOf(':') + 1).trim() : reason;
+}
+
+/**
+ * What the owner can choose when they clear a hold (EpisodeService.resume): go on as things stand (after a fix made
+ * elsewhere: a job retried, the guide repaired, the budget raised), pitch more stories once more, go on with the
+ * stories at hand (never fewer than PILOT_MIN_STORIES), or replace one story (named by its candidate key). Each
+ * escalation offers the choices that make sense for it, in its event's data; resume accepts only those.
+ */
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE'] as const;
+export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
+
+/** One choice an escalation offers the owner. */
+export const EpisodeHoldChoice = z.strictObject({
+  action: z.enum(EPISODE_RESUME_ACTIONS),
+  /** What the button says. */
+  label: Text(200),
+  /** REPLACE: the story it replaces. */
+  candidateKey: CandidateKey.optional(),
+});
+export type EpisodeHoldChoice = z.infer<typeof EpisodeHoldChoice>;
+
+/** The ProjectEvent of an episode's escalation (on its frame project): the hold it set, why, and the owner's choices. */
+export const EPISODE_ESCALATED = 'EPISODE_ESCALATED';
+
+/** An EPISODE_ESCALATED event's data. An escalation never changes the episode's status. */
+export const EpisodeEscalatedData = z.looseObject({
+  episodeId: z.uuid(),
+  kind: z.enum(EPISODE_HOLD_KINDS),
+  /** The short stable code (the Autopilot's escalation codes: budget, config, job-failed, rounds-exhausted, …). */
+  code: z.string().min(1).max(40),
+  /** What the escalation is about (dedupe): the same key is not escalated twice without a resume between. */
+  key: z.string().min(1).max(300),
+  /** The episode's status, unchanged by the escalation. */
+  status: z.enum(EPISODE_STATUSES),
+  message: z.string().min(1),
+  choices: z.array(EpisodeHoldChoice).max(10),
+  /** The numbers behind it (a budget refusal's committed, cap and headroom; counts used of their bounds). */
+  numbers: z.record(z.string(), z.number()).optional(),
+});
+export type EpisodeEscalatedData = z.infer<typeof EpisodeEscalatedData>;
+
+/** The owner clears an episode's hold with one of the choices its escalation offered (and a note, kept with it). */
+export const EpisodeResumeInput = z
+  .strictObject({
+    action: z.enum(EPISODE_RESUME_ACTIONS),
+    candidateKey: CandidateKey.optional(),
+    note: z.string().trim().max(1000).optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.action === 'REPLACE' && !d.candidateKey) ctx.addIssue({ code: 'custom', message: 'REPLACE names the story it replaces (candidateKey)', path: ['candidateKey'] });
+    if (d.action !== 'REPLACE' && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE names a story', path: ['candidateKey'] });
+  });
+export type EpisodeResumeInput = z.infer<typeof EpisodeResumeInput>;
+
+/** The ProjectEvent of a cleared hold (on the frame project): the owner's choice, which the Director acts on. */
+export const EPISODE_RESUMED = 'EPISODE_RESUMED';
+
+/** An EPISODE_RESUMED event's data: the choice, the hold it cleared (kind and code), and who chose. */
+export const EpisodeResumedData = z.looseObject({
+  episodeId: z.uuid(),
+  action: z.enum(EPISODE_RESUME_ACTIONS),
+  candidateKey: CandidateKey.nullable(),
+  note: z.string().nullable(),
+  kind: z.enum(EPISODE_HOLD_KINDS).nullable(),
+  code: z.string().nullable(),
+  /** The escalation event the choice answers (null: a hold with no escalation event). */
+  escalationId: z.string().nullable(),
+  by: z.string().min(1),
+});
+export type EpisodeResumedData = z.infer<typeof EpisodeResumedData>;
+
+/** The ProjectEvent the Director writes when it checks whether the frame script is stale against the running order (A5b2). */
+export const FRAME_STALENESS_CHECKED = 'FRAME_STALENESS_CHECKED';
 
 // ── The pilot: fewer stories (§5.7) ──────────────────────────────────────────
 

@@ -1,0 +1,451 @@
+import {
+  EPISODE_ESCALATED,
+  EPISODE_RESUMED,
+  EpisodeEscalatedData,
+  EpisodeResumedData,
+  EpisodeSettings,
+  holdReasonOf,
+  type EpisodeCandidateStatus,
+  type EpisodeHoldChoice,
+  type EpisodeHoldKind,
+  type EpisodeResumeAction,
+  type EpisodeStatus,
+  type JobStatus,
+  type JobType,
+  type JudgeGate,
+  type ProjectStatus,
+} from '@docengine/core';
+import type { Database, Job, Judgement, Prisma, Tx } from '@docengine/database';
+import { EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import type { EscalationCode } from '../autopilot.ts';
+import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
+import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
+import { EpisodePitchResult } from './pitch.ts';
+import { EPISODE_EVENTS } from './service.ts';
+import { recordEpisodeStatus } from './status-events.ts';
+
+/**
+ * What the EpisodeDirector's handlers decide on and act through (docs/design/ANTHOLOGY_EPISODES.md §1.8, §1.9): a
+ * snapshot of the episode as it is stored (never anything remembered), and the few writes every handler shares —
+ * ensureJob (a job of a type and key, whatever its phaseSeq), escalate (a typed hold; the status never changes),
+ * setStatus (a conditional transition with its EPISODE_STATUS_CHANGED event), the lease's renewal before a paid call,
+ * and judgementFor (a judgement looked up before the Judge is asked). Each handler is a pure decision on a snapshot
+ * plus an apply that re-checks, in its own transaction, the precondition it decided on.
+ */
+
+/** Who the Director's writes are recorded as. */
+export const DIRECTOR_ACTOR = 'director';
+
+type Db = Database | Tx;
+const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
+
+// ── The snapshot ─────────────────────────────────────────────────────────────
+
+/** One story pitched for the episode, as the Director decides on it. */
+export interface CandidateSnap {
+  id: string;
+  key: string;
+  storyKey: string;
+  status: EpisodeCandidateStatus;
+  rank: number;
+  title: string;
+  subjectKey: string;
+  subject: string;
+  era: string;
+  region: string;
+  projectId: string | null;
+  commissionScore: number | null;
+  band: string | null;
+}
+
+/** A decisive COMMISSION judgement of a story (its record is not advisory). */
+export interface CommissionSnap {
+  judgementId: string;
+  createdAt: Date;
+  /** The dossier version judged. */
+  dossierVersion: number | null;
+  record: CommissionRecord;
+  /** The Autopilot approved the research as the Judge after this judgement (an ACCEPTED story is in once this is true). */
+  researchApproved: boolean;
+}
+
+/** One story project of the episode. */
+export interface MemberSnap {
+  projectId: string;
+  candidateId: string | null;
+  candidateKey: string | null;
+  title: string;
+  status: ProjectStatus;
+  failedFromStatus: ProjectStatus | null;
+  archived: boolean;
+  phaseSeq: number;
+  /** Job types QUEUED or RUNNING on it. */
+  activeJobs: JobType[];
+  /** Its newest RESEARCH job. */
+  lastResearchJob: { id: string; status: JobStatus; error: string | null; completedAt: Date | null } | null;
+  /** Its decisive COMMISSION judgements, oldest first. */
+  commissions: CommissionSnap[];
+  /** Its newest APPROVED story architecture and script (their runtime estimates). */
+  architecture: { version: number; estimatedSec: number | null } | null;
+  script: { version: number; estimatedSec: number | null } | null;
+}
+
+/** One EPISODE_PITCH job of the episode (on its frame project). */
+export interface PitchJobSnap {
+  id: string;
+  status: JobStatus;
+  mode: 'INITIAL' | 'TOP_UP' | null;
+  error: string | null;
+  createdAt: Date;
+  completedAt: Date | null;
+  /** The job's result (a SUCCEEDED job's; null when it cannot be read). */
+  result: EpisodePitchResult | null;
+}
+
+/** One escalation of the episode (EPISODE_ESCALATED). */
+export interface EscalationSnap {
+  id: string;
+  key: string;
+  kind: EpisodeHoldKind;
+  code: string;
+  createdAt: Date;
+}
+
+/** One cleared hold (EPISODE_RESUMED): the owner's choice. */
+export interface ResumeSnap {
+  id: string;
+  action: EpisodeResumeAction;
+  candidateKey: string | null;
+  kind: EpisodeHoldKind | null;
+  code: string | null;
+  createdAt: Date;
+}
+
+/** The episode's budget as the Director reads it: its committed cost, or why it cannot be read (an unreadable grant). */
+export type BudgetSnap = { committedUsd: number; capUsd: number; headroomUsd: number; storyCapUsd: number } | { unreadable: string };
+
+/** The episode as it is stored, when the Director looks. */
+export interface EpisodeSnapshot {
+  now: Date;
+  episode: {
+    id: string;
+    channelId: string;
+    channel: { name: string; status: string };
+    guideVersion: number;
+    status: EpisodeStatus;
+    theme: string;
+    storiesTarget: number;
+    /** The count it was pitched with (EPISODE_CREATED's data.storiesTarget), never raised. */
+    pitchedStories: number;
+    frameProjectId: string;
+    orderVersion: number;
+    replacementsUsed: number;
+    repitchesUsed: number;
+    holdReason: string | null;
+    heldAt: Date | null;
+    storyCapUsd: number;
+    episodeCapUsd: number;
+    /** The settings snapshot (null: it cannot be read). */
+    settings: EpisodeSettings | null;
+  };
+  frame: { status: ProjectStatus; archived: boolean; activeJobs: JobType[] };
+  /** By rank, then key. */
+  candidates: CandidateSnap[];
+  members: MemberSnap[];
+  /** Oldest first. */
+  pitchJobs: PitchJobSnap[];
+  /** The ledger's decision keys already written for the episode. */
+  ledgerKeys: string[];
+  /** Oldest first. */
+  escalations: EscalationSnap[];
+  /** Oldest first. */
+  resumes: ResumeSnap[];
+  budget: BudgetSnap;
+}
+
+const keyNumber = (key: string) => Number(key.slice(1)) || 0;
+
+/** The episode as it is stored now (null: it does not exist). One query at a time. */
+export async function loadSnapshot(db: Database, episodeId: string, now: Date = new Date()): Promise<EpisodeSnapshot | null> {
+  const e = await db.episode.findUnique({ where: { id: episodeId }, include: { channel: { select: { name: true, status: true } }, channelGuide: { select: { version: true } } } });
+  if (!e) return null;
+  const settings = EpisodeSettings.safeParse(e.settings);
+  const created = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: EPISODE_EVENTS.CREATED }, orderBy: { createdAt: 'asc' }, select: { data: true } });
+  const pitched = Number((created?.data as { storiesTarget?: unknown } | null)?.storiesTarget);
+  const frame = await db.project.findUnique({ where: { id: e.frameProjectId }, select: { status: true, archivedAt: true } });
+  const frameJobs = await db.job.findMany({ where: { projectId: e.frameProjectId }, select: { id: true, type: true, status: true, input: true, error: true, result: true, createdAt: true, completedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  const candidates = await db.episodeCandidate.findMany({ where: { episodeId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }] });
+  candidates.sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
+  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true } });
+  const ids = projects.map((p) => p.id);
+  const jobs = ids.length ? await db.job.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, type: true, status: true, error: true, completedAt: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
+  const judgements = ids.length ? await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'COMMISSION', advisory: false }, select: { id: true, projectId: true, createdAt: true, artifactVersion: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
+  const recorded = judgements.length
+    ? await db.projectEvent.findMany({ where: { projectId: { in: ids }, type: EVENT.JUDGEMENT_RECORDED, OR: judgements.map((j) => ({ data: { path: ['judgementId'], equals: j.id } })) }, select: { data: true }, orderBy: { createdAt: 'asc' } })
+    : [];
+  const records = new Map<string, CommissionRecord>();
+  for (const r of recorded) {
+    const id = (r.data as { judgementId?: unknown } | null)?.judgementId;
+    const record = commissionRecordOf(r.data);
+    if (typeof id === 'string' && record && !records.has(id)) records.set(id, record);
+  }
+  const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { projectId: true, createdAt: true } }) : [];
+  const architectures = ids.length ? await db.storyArchitecture.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
+  const scripts = ids.length ? await db.script.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
+  const newest = <T extends { projectId: string; version: number }>(rows: T[], projectId: string) => rows.filter((r) => r.projectId === projectId).sort((a, b) => b.version - a.version)[0] ?? null;
+  const ledger = await db.commissioningDecision.findMany({ where: { episodeId }, select: { decisionKey: true } });
+  const events = await db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ESCALATED, EPISODE_RESUMED] } }, select: { id: true, type: true, data: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  let budget: BudgetSnap;
+  try {
+    const b = await episodeBudget(db, episodeId);
+    budget = { committedUsd: b.committedUsd, capUsd: b.episodeCapUsd, headroomUsd: b.headroomUsd, storyCapUsd: b.storyCapUsd };
+  } catch (err) {
+    if (!(err instanceof EpisodeBudgetUnreadableError)) throw err;
+    budget = { unreadable: err.message };
+  }
+
+  return {
+    now,
+    episode: {
+      id: e.id,
+      channelId: e.channelId,
+      channel: { name: e.channel.name, status: e.channel.status },
+      guideVersion: e.channelGuide.version,
+      status: e.status,
+      theme: e.theme,
+      storiesTarget: e.storiesTarget,
+      pitchedStories: Number.isInteger(pitched) && pitched > 0 ? pitched : e.storiesTarget,
+      frameProjectId: e.frameProjectId,
+      orderVersion: e.orderVersion,
+      replacementsUsed: e.replacementsUsed,
+      repitchesUsed: e.repitchesUsed,
+      holdReason: e.holdReason,
+      heldAt: e.heldAt,
+      storyCapUsd: Number(e.storyCapUsd),
+      episodeCapUsd: Number(e.episodeCapUsd),
+      settings: settings.success ? settings.data : null,
+    },
+    frame: { status: frame?.status ?? 'IDEA', archived: !!frame?.archivedAt, activeJobs: frameJobs.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type) },
+    candidates: candidates.map((c) => ({
+      id: c.id,
+      key: c.candidateKey,
+      storyKey: c.storyKey,
+      status: c.status,
+      rank: c.rank,
+      title: c.title,
+      subjectKey: c.subjectKey,
+      subject: c.subject,
+      era: c.era,
+      region: c.region,
+      projectId: c.projectId,
+      commissionScore: c.commissionScore,
+      band: c.band,
+    })),
+    members: projects.map((p) => {
+      const candidate = candidates.find((c) => c.projectId === p.id) ?? null;
+      const own = jobs.filter((j) => j.projectId === p.id);
+      const research = own.filter((j) => j.type === 'RESEARCH').at(-1) ?? null;
+      const approvedAt = approvals.filter((a) => a.projectId === p.id).map((a) => a.createdAt.getTime());
+      const arch = newest(architectures, p.id);
+      const script = newest(scripts, p.id);
+      return {
+        projectId: p.id,
+        candidateId: candidate?.id ?? null,
+        candidateKey: candidate?.candidateKey ?? null,
+        title: p.title,
+        status: p.status,
+        failedFromStatus: p.failedFromStatus,
+        archived: p.archivedAt !== null,
+        phaseSeq: p.phaseSeq,
+        activeJobs: own.filter((j) => ACTIVE.includes(j.status)).map((j) => j.type),
+        lastResearchJob: research ? { id: research.id, status: research.status, error: research.error, completedAt: research.completedAt } : null,
+        commissions: judgements
+          .filter((j) => j.projectId === p.id && records.has(j.id) && !records.get(j.id)!.advisory)
+          .map((j) => ({ judgementId: j.id, createdAt: j.createdAt, dossierVersion: j.artifactVersion, record: records.get(j.id)!, researchApproved: approvedAt.some((t) => t >= j.createdAt.getTime()) })),
+        architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec } : null,
+        script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
+      };
+    }),
+    pitchJobs: frameJobs
+      .filter((j) => j.type === 'EPISODE_PITCH')
+      .map((j) => {
+        const mode = (j.input as { mode?: unknown } | null)?.mode;
+        const result = j.status === 'SUCCEEDED' ? EpisodePitchResult.safeParse(j.result) : null;
+        return { id: j.id, status: j.status, mode: mode === 'INITIAL' || mode === 'TOP_UP' ? mode : null, error: j.error, createdAt: j.createdAt, completedAt: j.completedAt, result: result?.success ? result.data : null };
+      }),
+    ledgerKeys: ledger.map((l) => l.decisionKey),
+    escalations: events.flatMap((ev) => {
+      if (ev.type !== EPISODE_ESCALATED) return [];
+      const d = EpisodeEscalatedData.safeParse(ev.data);
+      return d.success ? [{ id: ev.id, key: d.data.key, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+    }),
+    resumes: events.flatMap((ev) => {
+      if (ev.type !== EPISODE_RESUMED) return [];
+      const d = EpisodeResumedData.safeParse(ev.data);
+      return d.success ? [{ id: ev.id, action: d.data.action, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+    }),
+    budget,
+  };
+}
+
+// ── Decisions ────────────────────────────────────────────────────────────────
+
+/** A hold the Director sets (an escalation): its kind, code, what it is about, the sentence and the owner's choices. */
+export interface HoldSpec {
+  kind: EpisodeHoldKind;
+  code: EscalationCode;
+  /** What it is about (dedupe): the same key is not escalated twice without a resume between. */
+  key: string;
+  message: string;
+  choices: EpisodeHoldChoice[];
+  numbers?: Record<string, number>;
+}
+
+/**
+ * What a handler decides on a snapshot: wait (nothing to do now; a job, the Autopilot or the owner moves it on), a
+ * status change, a hold, or one action of its own (applied by the handler, in one transaction that re-checks what it
+ * decided on).
+ */
+export type Decision<A = unknown> = { kind: 'wait'; why: string } | { kind: 'status'; to: EpisodeStatus; reason: string } | { kind: 'hold'; hold: HoldSpec } | { kind: 'act'; action: A; why: string };
+
+/**
+ * What an apply did: an action (the Director looks again), nothing after all (its precondition no longer held, or it
+ * waits on something), or a hold it found it must set instead (the channel was paused meanwhile, say).
+ */
+export type Applied = 'did' | { wait: string } | { hold: HoldSpec };
+
+/**
+ * One status's handler. `load` reads what the handler needs beyond the shared snapshot (later handlers' segments,
+ * cuts, judgements); `decide` is pure; `apply` carries out an `act` decision.
+ */
+export interface Handler<A = never, X = undefined> {
+  load?(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<X>;
+  decide(snap: EpisodeSnapshot, extra: X): Decision<A>;
+  apply?(ctx: DirectorCtx, snap: EpisodeSnapshot, action: A, extra: X): Promise<Applied>;
+}
+
+// ── The context ──────────────────────────────────────────────────────────────
+
+export interface DirectorDeps {
+  db: Database;
+  projects: Pick<ProjectService, 'createProject' | 'enqueueJob' | 'jobQueued' | 'retryJob'>;
+  logger?: Logger;
+  clock?: () => Date;
+}
+
+/** What ensureJob did: found a live job of the type and key, queued one, or was refused (why, in a sentence). */
+export type EnsuredJob = { job: Pick<Job, 'id' | 'type' | 'status'>; created: boolean } | { refused: string };
+
+/** Why nothing new starts on a project now (its channel is paused or archived, or it is archived itself), or null. */
+export async function startRefusal(db: Db, projectId: string): Promise<string | null> {
+  const p = await db.project.findUnique({ where: { id: projectId }, select: { title: true, archivedAt: true, channel: { select: { name: true, status: true } } } });
+  if (!p) return `project ${projectId} cannot be found`;
+  if (p.archivedAt) return `"${p.title}" is archived`;
+  if (p.channel && p.channel.status !== 'ACTIVE') return `${p.channel.name} is ${p.channel.status.toLowerCase()}: nothing new starts in it until it is active again`;
+  return null;
+}
+
+/** The Director's context for one advance of one episode: its writes, under its lease. */
+export class DirectorCtx {
+  readonly logger: Logger;
+  readonly db: Database;
+
+  constructor(
+    readonly deps: DirectorDeps,
+    readonly episodeId: string,
+    /** Renews the lease before a paid call or a long action (false: it was lost, so the caller stops without writing). */
+    readonly renewLease: () => Promise<boolean>,
+  ) {
+    this.db = deps.db;
+    this.logger = deps.logger ?? silentLogger;
+  }
+
+  get projects(): DirectorDeps['projects'] {
+    return this.deps.projects;
+  }
+
+  now(): Date {
+    return this.deps.clock?.() ?? new Date();
+  }
+
+  snapshot(): Promise<EpisodeSnapshot | null> {
+    return loadSnapshot(this.db, this.episodeId, this.now());
+  }
+
+  /**
+   * A job of `type` on the project for `key` (input fields that name what it is for: an orderVersion, a cutId, a
+   * mode), QUEUED or RUNNING, whatever its phaseSeq (a frame transition cancels older queued jobs, and insertJob
+   * refuses duplicates only within one phaseSeq); one is queued only when there is none. Refused, with why, when the
+   * project's channel is paused or archived (nothing new starts there) or the project is archived. With `tx`, the job
+   * is queued in the caller's transaction: the caller tells the queue (projects.jobQueued) once it has committed.
+   */
+  async ensureJob(e: { projectId: string; type: JobType; input: Record<string, unknown>; key?: Record<string, string | number> }, tx?: Tx): Promise<EnsuredJob> {
+    const db = tx ?? this.db;
+    const key = e.key ?? {};
+    const live = await db.job.findFirst({
+      where: { projectId: e.projectId, type: e.type, status: { in: ACTIVE }, AND: Object.entries(key).map(([k, v]) => ({ input: { path: [k], equals: v } })) },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, type: true, status: true },
+    });
+    if (live) return { job: live, created: false };
+    const refused = await startRefusal(db, e.projectId);
+    if (refused) return { refused };
+    const job = await this.projects.enqueueJob(e.projectId, { type: e.type, input: e.input }, DIRECTOR_ACTOR, tx);
+    return { job, created: true };
+  }
+
+  /**
+   * Changes the episode's status from `from` to `to` (false: it is not `from` any more, so nothing is written), with
+   * its EPISODE_STATUS_CHANGED event, in one transaction (the caller's, with `tx`).
+   */
+  async setStatus(from: EpisodeStatus, to: EpisodeStatus, reason: string, tx?: Tx): Promise<boolean> {
+    const run = async (t: Tx) => {
+      const moved = await t.episode.updateMany({ where: { id: this.episodeId, status: from }, data: { status: to } });
+      if (moved.count === 0) return false;
+      const { frameProjectId } = await t.episode.findUniqueOrThrow({ where: { id: this.episodeId }, select: { frameProjectId: true } });
+      await recordEpisodeStatus(t, { frameProjectId, episodeId: this.episodeId, from, to, reason, by: DIRECTOR_ACTOR });
+      return true;
+    };
+    const moved = tx ? await run(tx) : await this.db.$transaction(run);
+    if (moved) this.logger.info({ episodeId: this.episodeId, from, to, reason }, 'episode status changed');
+    return moved;
+  }
+
+  /**
+   * Holds the episode for the owner (an escalation): hold_reason `<kind>: <sentence>`, held_at, and an
+   * EPISODE_ESCALATED event with the kind, code, key, choices and numbers. The status never changes. Nothing is
+   * written when the episode is held already, when its status is not `status` any more, or when the same key was
+   * escalated since the owner last cleared a hold (false).
+   */
+  async escalate(hold: HoldSpec, status: EpisodeStatus): Promise<boolean> {
+    const done = await this.db.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ status: EpisodeStatus; hold_reason: string | null; frame_project_id: string }[]>`
+        SELECT status::text AS status, hold_reason, frame_project_id::text AS frame_project_id FROM episodes WHERE id = ${this.episodeId}::uuid FOR UPDATE`;
+      const e = rows[0];
+      if (!e || e.hold_reason !== null || e.status !== status) return false;
+      const resumed = await tx.projectEvent.findFirst({ where: { projectId: e.frame_project_id, type: EPISODE_RESUMED }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+      const again = await tx.projectEvent.findFirst({
+        where: { projectId: e.frame_project_id, type: EPISODE_ESCALATED, data: { path: ['key'], equals: hold.key }, ...(resumed ? { createdAt: { gt: resumed.createdAt } } : {}) },
+        select: { id: true },
+      });
+      if (again) return false;
+      const at = this.now();
+      await tx.episode.update({ where: { id: this.episodeId }, data: { holdReason: holdReasonOf(hold.kind, hold.message), heldAt: at } });
+      const data = EpisodeEscalatedData.parse({ episodeId: this.episodeId, kind: hold.kind, code: hold.code, key: hold.key, status, message: hold.message, choices: hold.choices, ...(hold.numbers ? { numbers: hold.numbers } : {}) });
+      await tx.projectEvent.create({ data: { projectId: e.frame_project_id, type: EPISODE_ESCALATED, message: `The Director needs you (${hold.kind}): ${hold.message}`.slice(0, 2000), data: json(data) } });
+      return true;
+    });
+    if (done) this.logger.warn({ episodeId: this.episodeId, kind: hold.kind, code: hold.code, key: hold.key }, 'episode escalated to its owner');
+    return done;
+  }
+
+  /**
+   * The judgement of `gate` on `artifactId` already recorded on the project (the newest; null: none). Judgements have
+   * no unique key, so the Director looks one up under its lease before it asks the Judge, and renews the lease right
+   * before the call (§1.8): a crash between the call and its insert costs one repeated call.
+   */
+  judgementFor(projectId: string, gate: JudgeGate, artifactId: string): Promise<Judgement | null> {
+    return this.db.judgement.findFirst({ where: { projectId, gate, artifactId }, orderBy: { createdAt: 'desc' } });
+  }
+}
