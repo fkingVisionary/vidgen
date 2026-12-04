@@ -389,6 +389,11 @@ export const CommissionRecord = z.looseObject({
   moreResearchUsed: z.number().int().min(0),
   /** A re-run on an existing dossier (§3.7): never MORE_RESEARCH; anything but ACCEPTED leaves the story in reserve. */
   rerun: z.boolean(),
+  /**
+   * An advisory judgement's (a level where the Autopilot does not act on it): advice for a person, never acted on. The
+   * Director derives no candidate status or ledger row from it, and a further round never counts it.
+   */
+  advisory: z.boolean(),
   guideVersion: z.number().int().nullable(),
   /** The research run judged (the ledger's jobId). */
   jobId: z.string().nullable(),
@@ -397,8 +402,8 @@ export const CommissionRecord = z.looseObject({
 });
 export type CommissionRecord = z.infer<typeof CommissionRecord>;
 
-/** The record of a decided commission. */
-export function commissionRecord(d: CommissionDecision, out: Pick<CommissionOutput, 'rights'>, facts: CommissionFacts): CommissionRecord {
+/** The record of a decided commission (`advisory`: the judgement's, never acted on). */
+export function commissionRecord(d: CommissionDecision, out: Pick<CommissionOutput, 'rights'>, facts: CommissionFacts, advisory: boolean): CommissionRecord {
   return {
     outcome: d.outcome,
     band: d.band,
@@ -415,6 +420,7 @@ export function commissionRecord(d: CommissionDecision, out: Pick<CommissionOutp
     runtime: facts.runtime,
     moreResearchUsed: facts.moreResearchUsed,
     rerun: facts.rerun,
+    advisory,
     guideVersion: facts.guideVersion,
     jobId: facts.jobId,
     candidateId: facts.candidate?.id ?? null,

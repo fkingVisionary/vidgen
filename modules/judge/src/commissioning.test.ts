@@ -499,13 +499,17 @@ describe('the runtime model and the record', () => {
       jobId: '0190a0a0-0000-7000-8000-000000000001',
       candidate: { id: '0190a0a0-0000-7000-8000-000000000002', key: 'K3', storyKey: 'the-dancing-plague' },
     };
-    const record = commissionRecord(d, out, facts);
-    expect(record).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', score: 9.4, brief: 'Find the log.', rerun: false, guideVersion: 4, storyKey: 'the-dancing-plague', candidateId: facts.candidate!.id, jobId: facts.jobId });
+    const record = commissionRecord(d, out, facts, false);
+    expect(record).toMatchObject({ outcome: 'MORE_RESEARCH', band: 'REVIEW', score: 9.4, brief: 'Find the log.', rerun: false, advisory: false, guideVersion: 4, storyKey: 'the-dancing-plague', candidateId: facts.candidate!.id, jobId: facts.jobId });
     expect(record.scores).toEqual({ curiosity: 10, 'narrative-depth': 10, evidence: 7, 'visual-potential': 10, originality: 10, runtime: 10 });
     expect(record.notes).toEqual([]);
-    expect(commissionRecord(decideCommission(SAY_WHAT, answer({ ...allTen(), surprise: 3 }), { moreResearchUsed: 0 }), out, facts).notes).toEqual(['scores for criteria the profile does not have were set aside: surprise']);
+    expect(commissionRecord(decideCommission(SAY_WHAT, answer({ ...allTen(), surprise: 3 }), { moreResearchUsed: 0 }), out, facts, false).notes).toEqual(['scores for criteria the profile does not have were set aside: surprise']);
     expect(commissionRecordOf({ judgementId: 'j', commission: JSON.parse(JSON.stringify(record)) })).toEqual(record);
     expect(commissionRecordOf({ judgementId: 'j' })).toBeNull();
+    // Advice is told apart: an advisory judgement's record says so (the Director ignores it); one without the flag is not read.
+    expect(commissionRecord(d, out, facts, true).advisory).toBe(true);
+    const { advisory: _, ...unflagged } = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
+    expect(commissionRecordOf({ commission: unflagged })).toBeNull();
     expect(commissionRecordOf(null)).toBeNull();
     expect(commissionRecordOf({ commission: { outcome: 'MAYBE' } })).toBeNull();
   });

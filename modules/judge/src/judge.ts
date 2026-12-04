@@ -74,7 +74,8 @@ function rubricOptions(kind: ProjectKind, artifact: GateArtifact | null): Rubric
 /**
  * A COMMISSION judgement's record (what code decided: the outcome, band, scores, hard failures, brief, rights screen),
  * as its JUDGEMENT_RECORDED event keeps it in the judgement's own transaction: the Director derives the candidate and
- * the ledger row from it. Null: not a COMMISSION judgement, or one recorded without a decision (a pre-check).
+ * the ledger row from it, unless it is `advisory` (advice for a person, never acted on). Null: not a COMMISSION
+ * judgement, or one recorded without a decision (a pre-check).
  */
 export async function commissionRecordFor(db: Database, judgementId: string): Promise<CommissionRecord | null> {
   const judgement = await db.judgement.findUnique({ where: { id: judgementId }, select: { projectId: true, gate: true } });
@@ -232,7 +233,7 @@ export class Judge {
       throw new JudgeUnavailableError(`The Judge could not judge ${artifact.label}: ${message}`);
     }
     const final = finalizeJudgement(rubric, answer.object, facts);
-    const record = final.commission && facts ? commissionRecord(final.commission, answer.object, facts) : null;
+    const record = final.commission && facts ? commissionRecord(final.commission, answer.object, facts, o.base.advisory ?? false) : null;
     // The activity line shows the mean code decided on (two decimals; never a rejected 7.45 as "7.5").
     const mean = final.commission?.mean ?? null;
     const shown = mean !== null && facts?.profile ? shownMean(mean, [facts.profile.strongAt, facts.profile.reviewAt]) : undefined;

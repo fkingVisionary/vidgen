@@ -190,6 +190,7 @@ describe('the COMMISSION gate', () => {
       storyKey: 'great-emu-war-1932',
       moreResearchUsed: 0,
       rerun: false,
+      advisory: false,
       runtime: { keyClaims: 2, estimatedSec: 105, minutes: { min: 4, max: 7 }, fit: 'SHORT' },
       rights: CLEAR_RIGHTS,
     });
@@ -267,10 +268,12 @@ describe('the COMMISSION gate', () => {
     ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
     const advice = (await judge.judge(s.story.id, 'COMMISSION', { ...options, level: 'L0', advisory: true }))!;
     expect(advice.judgement).toMatchObject({ verdict: 'SEND_BACK', advisory: true });
+    // Its record says it is advice, so the Director derives nothing from it.
+    expect(await commissionRecordFor(db, advice.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', advisory: true });
     await s.furtherRound(s.dossier);
     ai.commissions.push({ scores: { evidence: 7 }, moreResearch: BRIEF });
     const acted = (await judge.judge(s.story.id, 'COMMISSION', options))!;
-    expect(await commissionRecordFor(db, acted.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', moreResearchUsed: 0 });
+    expect(await commissionRecordFor(db, acted.judgement.id)).toMatchObject({ outcome: 'MORE_RESEARCH', moreResearchUsed: 0, advisory: false });
   });
 
   it("re-runs an accepted story's commission on its approved dossier (§3.7): never more research, anything but PASS stays in reserve", async () => {
