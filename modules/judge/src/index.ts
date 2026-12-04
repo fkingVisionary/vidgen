@@ -57,7 +57,7 @@ export {
   type PlatformCaps,
   type ProjectCaps,
 } from './budget.ts';
-export { DIGEST_MAX_CHARS, excerpt, frameFindings, loadCommission, loadGateArtifact, renderArtifact, type ArtifactDeps, type CommissionLoad, type GateArtifact } from './artifacts.ts';
+export { DIGEST_MAX_CHARS, commissioningSource, excerpt, frameFindings, loadCommission, loadGateArtifact, renderArtifact, type ArtifactDeps, type CommissionLoad, type GateArtifact } from './artifacts.ts';
 export { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 export { Judge, JudgeUnavailableError, commissionRecordFor, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
 export {

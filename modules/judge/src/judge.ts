@@ -4,7 +4,7 @@ import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@d
 import type { Database, Judgement, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
-import { loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
+import { commissioningSource, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
 import { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
@@ -95,13 +95,22 @@ export class Judge {
     this.logger = deps.logger ?? silentLogger;
   }
 
-  /** The rubric a project's gate is judged with now (its channel's guide and format included; one that cannot be read is an error). */
+  /**
+   * The rubric a project's gate is judged with now (its channel's guide and format included; one that cannot be read is
+   * an error). COMMISSION: the commissioning judge() decides on, the episode's snapshot (commissioningSource), which a
+   * later edit of the guide's commissioning never changes.
+   */
   async rubric(projectId: string, gate: JudgeGate): Promise<Rubric> {
     const channel = await this.channelGuide(projectId);
     if ('problem' in channel) throw new ConflictError(channel.problem);
     const project = await this.deps.db.project.findUnique({ where: { id: projectId }, select: { kind: true } });
-    // COMMISSION: the guide's commissioning (an episode's snapshot is of the same version: its members are pinned to it).
-    return rubricFor(gate, channel.guide, channel.format, channel.presence, { kind: project?.kind ?? 'FILM' });
+    const opts: RubricOptions = { kind: project?.kind ?? 'FILM' };
+    if (gate === 'COMMISSION') {
+      const source = await commissioningSource(this.deps.db, projectId);
+      if ('problem' in source) throw new ConflictError(`The commission cannot be decided: ${source.problem}`);
+      opts.commissioning = source;
+    }
+    return rubricFor(gate, channel.guide, channel.format, channel.presence, opts);
   }
 
   /**

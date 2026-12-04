@@ -6,6 +6,7 @@ import { factIssueFindings, factIssuesOf, framePrechecks, loadFrameById, renderF
 import { approvedScript } from '@docengine/voice';
 import { z } from 'zod';
 import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
+import type { CommissioningSource } from './rubrics.ts';
 import type { FrameFinding, GateFacts, RenderFacts } from './verdict.ts';
 
 /**
@@ -460,6 +461,16 @@ async function commissioningOf(
     if (err instanceof ChannelConfigError) return { problem: err.message };
     throw err;
   }
+}
+
+/**
+ * The commissioning a project's COMMISSION gate is decided on (commissioningOf: its episode's snapshot, else its
+ * channel's pinned guide), as its rubric is built from it; or why it cannot be read.
+ */
+export async function commissioningSource(db: Database, projectId: string): Promise<CommissioningSource | { problem: string }> {
+  const project = await db.project.findUnique({ where: { id: projectId }, select: { episode: { select: { settings: true, channelGuide: { select: { version: true } } } } } });
+  const applies = await commissioningOf(db, projectId, project?.episode ?? null);
+  return 'problem' in applies ? applies : { profile: applies.profile, guideVersion: applies.guideVersion };
 }
 
 /** How a COMMISSION artifact is loaded: the story's research under review (the default), or a re-run (§3.7). */

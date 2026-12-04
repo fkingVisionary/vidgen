@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { loadCommission, loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
 import { researchEstimateUsd } from './budget.ts';
-import { RIGHTS_HARD_FAILURE, commissionRecordOf } from './commissioning.ts';
+import { RIGHTS_HARD_FAILURE, commissionRecordOf, commissionRubric } from './commissioning.ts';
 import { Judge, commissionRecordFor } from './judge.ts';
 import { CLEAR_RIGHTS, FakeStudioAI } from './testing.ts';
 
@@ -387,6 +387,23 @@ describe('the COMMISSION gate', () => {
     expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, film.id, 'COMMISSION')).toBeNull();
     expect(await new Judge(deps(ai)).judge(film.id, 'COMMISSION', options)).toBeNull();
     expect(await loadGateArtifact({ db } as unknown as ArtifactDeps, film.id, 'RESEARCH')).toMatchObject({ gate: 'RESEARCH' });
+  });
+
+  it("gives the rubric the gate decides on: the episode's snapshot of its commissioning, never its guide's later one", async () => {
+    const s = await setup();
+    // The episode was pitched on a commissioning its guide no longer has: a lower review bar, evidence weighted more.
+    const snapshot = { ...COMMISSIONING, reviewAt: 7, criteria: COMMISSIONING.criteria.map((c) => (c.key === 'evidence' ? { ...c, weight: 0.25 } : c.key === 'runtime' ? { ...c, weight: 0.05 } : c)) };
+    await db.episode.update({ where: { id: s.episode.id }, data: { settings: json({ ...settings, commissioning: snapshot }) } });
+    const judge = new Judge(deps(new FakeStudioAI()));
+    const rubric = await judge.rubric(s.story.id, 'COMMISSION');
+    expect(rubric).toEqual(commissionRubric(snapshot, 1));
+    expect(rubric).not.toEqual(commissionRubric(COMMISSIONING, 1));
+    const r = (await judge.judge(s.story.id, 'COMMISSION', options))!;
+    expect(r.judgement.rubric).toEqual(rubric);
+    expect(r.judgement.rubricVersion).toBe(rubric.version);
+    // A snapshot that cannot be read: judge() escalates, and there is no rubric to show.
+    await db.episode.update({ where: { id: s.episode.id }, data: { settings: json({}) } });
+    await expect(judge.rubric(s.story.id, 'COMMISSION')).rejects.toThrow(/^The commission cannot be decided: the episode's settings cannot be read/);
   });
 
   it("estimates a further research round from the last run's recorded spend, never below it (KI-61)", async () => {
