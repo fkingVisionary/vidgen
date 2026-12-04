@@ -78,6 +78,19 @@ export function budgetHold(check: Pick<CommitCheck, 'reason' | 'requestedUsd' | 
   };
 }
 
+/** Stories still in research: what they decide may release budget (a rejected story's unspent cap is released). */
+const inResearch = (snap: Pick<EpisodeSnapshot, 'candidates'>) => snap.candidates.filter((c) => c.status === 'RESEARCHING' && c.projectId !== null).length;
+
+/**
+ * A commitment the budget does not cover: wait while stories are still in research (a rejection releases its
+ * story's unspent cap, and the next look commissions then), else hold the episode for its owner (kind budget).
+ */
+function budgetShort(snap: EpisodeSnapshot, check: Parameters<typeof budgetHold>[0], what: string, key: string, live: number): { wait: string } | { hold: HoldSpec } {
+  const researching = inResearch(snap);
+  if (researching) return { wait: `the budget does not cover ${what} yet: ${researching} ${researching === 1 ? 'story is' : 'stories are'} still in research` };
+  return { hold: budgetHold(check, what, key, live) };
+}
+
 // ── The decision ─────────────────────────────────────────────────────────────
 
 /** A story whose research failed after its retries for a reason that is not its evidence (an outage, a bug): the owner's. */
@@ -152,7 +165,8 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
     const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: snap.episode.storyCapUsd });
     if (snap.budget.headroomUsd < x) {
       const check = { reason: `committing ${x} USD would take the episode over its cap (${snap.budget.committedUsd} of ${snap.budget.capUsd} USD committed)`, requestedUsd: x, committedUsd: snap.budget.committedUsd, capUsd: snap.budget.capUsd, headroomUsd: snap.budget.headroomUsd };
-      return { kind: 'hold', hold: budgetHold(check, `${pick.candidate.key} "${pick.candidate.title}"`, `commission:${pick.candidate.key}`, live) };
+      const short = budgetShort(snap, check, `${pick.candidate.key} "${pick.candidate.title}"`, `commission:${pick.candidate.key}`, live);
+      return 'wait' in short ? { kind: 'wait', why: short.wait } : { kind: 'hold', hold: short.hold };
     }
     const spread = 'spread' in pick ? pick.spread : null;
     return { kind: 'act', action: { kind: 'COMMISSION', candidateId: pick.candidate.id, candidateKey: pick.candidate.key, replacement, spread }, why: `${replacement ? 'replace with' : 'commission'} ${pick.candidate.key} (rank ${pick.candidate.rank})` };
@@ -211,7 +225,7 @@ async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
     if (refused) return { hold: cannotStartHold(refused, `${c.candidateKey} "${c.title}"`) };
     const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
     const check = await canCommit(tx, e.id, x);
-    if (!check.ok) return { hold: budgetHold(check, `${c.candidateKey} "${c.title}"`, `commission:${c.candidateKey}`, live) };
+    if (!check.ok) return budgetShort(snap, check, `${c.candidateKey} "${c.title}"`, `commission:${c.candidateKey}`, live);
     const project = await ctx.projects.createProject(
       { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
       DIRECTOR_ACTOR,
@@ -250,7 +264,7 @@ async function applyReactivate(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
     const grants = (await grantsFor(tx, e.id)).get(a.projectId)?.usd ?? 0;
     const x = commitmentUsd({ kind: 'REACTIVATE', storyCapUsd: Number(e.storyCapUsd), spentUsd: await spentUsd(tx, a.projectId), grantsUsd: grants });
     const check = await canCommit(tx, e.id, x);
-    if (!check.ok) return { hold: budgetHold(check, `re-activating ${c.candidateKey} "${c.title}"`, `reactivate:${c.candidateKey}`, live) };
+    if (!check.ok) return budgetShort(snap, check, `re-activating ${c.candidateKey} "${c.title}"`, `reactivate:${c.candidateKey}`, live);
     await tx.project.update({ where: { id: a.projectId }, data: { archivedAt: null } });
     await tx.episodeCandidate.update({ where: { id: c.id }, data: { status: 'ACCEPTED' } });
     await tx.episode.update({ where: { id: e.id }, data: { replacementsUsed: { increment: 1 } } });
