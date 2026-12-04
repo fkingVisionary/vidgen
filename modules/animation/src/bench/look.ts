@@ -11,7 +11,6 @@ import { forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, qaCallTokens, qaUsd, type AnchorCandidateSpec, type CastLibraryDeps } from '../cast/service.ts';
 import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setStyleAnchors } from '../channel/service.ts';
-import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
 import { LOOK_PROMPT_VERSION, LOOK_TASK, LookJudgeOutput, batches, lookImages, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, scoreOf, type LookScene } from '../stage/look.ts';
@@ -20,6 +19,7 @@ import { planScenes } from '../stage/plan.ts';
 import { assembleSpec, type SpecScene } from '../stage/spec.ts';
 import { needOfPath, type CastNeed } from '../stage/types.ts';
 import { visualPolicy } from '../visual-policy.ts';
+import { benchCap, type BenchCap } from './cap.ts';
 import { HISTORY_ECONOMICS_FIXTURE, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_FIXTURE, type BenchFixture } from './fixtures.ts';
 
 export { BENCH_SHOTS, BENCH_SUBJECTS, BENCH_WORDS, SAY_WHAT_ANCHOR_CANDIDATES, SAY_WHAT_BENCH_SHOTS, SAY_WHAT_BENCH_SUBJECTS, SAY_WHAT_BENCH_WORDS, type BenchFixture } from './fixtures.ts';
@@ -108,6 +108,8 @@ export interface LookBenchOptions {
   maxCostUsd?: number;
   /** Appended to the note a MOCK AI leaves (how to get a real judge; the CLI's BENCH_REAL=1 by default). */
   mockAiHint?: string;
+  /** 'cast': stop once the anchors and the cast are drawn (no render, no judge): the tests, and a cheap look at the cast. */
+  until?: 'cast';
 }
 
 /** Where a run's style anchor came from, and what became of it. */
@@ -155,7 +157,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   const { fixture } = bench;
   const notes: string[] = [];
   const max = o.maxCostUsd ?? 1;
-  const cap = runCap(db, providers, max, o.runId ?? null);
+  const cap = benchCap(db, providers, max, o.runId ?? null);
   const timings: Record<string, number> = {};
   const started = Date.now();
   const timed = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
@@ -173,7 +175,7 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   const source = bench.anchors;
   const anchors =
     source.from === 'candidates'
-      ? await timed('anchors', () => anchorCandidates({ db, providers, channelId, deps: { ...deps, period: fixture.period }, candidates: source.candidates, fresh: !!o.fresh, nonce: o.runId ?? new Date().toISOString(), outDir: o.outDir, notes }))
+      ? await timed('anchors', () => anchorCandidates({ db, providers, channelId, cap, deps: { ...deps, period: fixture.period }, candidates: source.candidates, fresh: !!o.fresh, nonce: o.runId ?? new Date().toISOString(), outDir: o.outDir, notes }))
       : await approvedAnchors(db, channelId);
   const guide = await getEffectiveGuide(db, channelId);
   const cast = await castIndex(db, channelId);
@@ -254,6 +256,27 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
     }
   }
   if (sheet.length) await writeFile(join(o.outDir, 'contact-sheet.png'), await contactSheet(sheet));
+  if (o.until === 'cast') {
+    notes.push('stopped after the cast (until: cast): nothing was rendered or judged');
+    timings.total = Date.now() - started;
+    return {
+      outDir: o.outDir,
+      scenes: [],
+      judged: false,
+      ok: false,
+      notes,
+      spentUsd: roundUsd(cap.spent()),
+      cast: castOut,
+      profile,
+      channel: bench.channel.slug,
+      guideVersion: guide.version,
+      threshold: lookThresholdOf(guide.content, o.threshold),
+      maxCostUsd: max,
+      anchors,
+      mock: { image: providers.image.info.mock, ai: providers.ai.info.mock, storage: providers.storage.info.mock },
+      timings,
+    };
+  }
 
   // The scenes, the spec, the silent render.
   const final: SpecScene[] = planned.scenes.map((s) => {
@@ -343,58 +366,6 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   return result;
 }
 
-/**
- * One cap over every paid call of a run. Before a call its estimate is
- * checked against what the run has spent and reserved (a call without a
- * price is never made: it could not be kept under the cap); after it, the
- * ledger's recorded cost replaces the estimate when it is higher. Every call
- * goes through the provider_calls ledger, tagged with the run's id. What it
- * refused is kept, for the run's notes.
- */
-function runCap(
-  db: Database,
-  providers: ProviderSet,
-  max: number,
-  runId: string | null,
-): { budget: NonNullable<CastLibraryDeps['budget']>; call: CallProvider; spent: () => number; refused: () => { slot: 'image' | 'ai'; usd: number | null }[] } {
-  let spent = 0;
-  const held: Partial<Record<string, number>> = {};
-  const refused: { slot: 'image' | 'ai'; usd: number | null }[] = [];
-  const ledger = libraryCaller(db, providers);
-  const budget = async (slot: 'image' | 'ai', usd: number | null): Promise<boolean> => {
-    if (usd === null || spent + usd > max + 1e-9) {
-      refused.push({ slot, usd });
-      return false;
-    }
-    spent += usd;
-    held[slot] = usd;
-    return true;
-  };
-  const tagged = (request: unknown) => (runId === null ? request : { ...(request && typeof request === 'object' ? request : { request }), lookBench: runId });
-  const call: CallProvider = async (slot, operation, fn, opts = {}) => {
-    const reserved = held[slot] ?? 0;
-    delete held[slot];
-    let id: string | null = null;
-    try {
-      return await ledger(slot, operation, fn, {
-        ...opts,
-        request: tagged(opts.request),
-        onRecorded: (x) => {
-          id = x;
-          opts.onRecorded?.(x);
-        },
-      });
-    } finally {
-      if (id) {
-        const row = await db.providerCall.findUnique({ where: { id }, select: { actualCostUsd: true, estimatedCostUsd: true } });
-        const cost = Number(row?.actualCostUsd ?? row?.estimatedCostUsd ?? 0);
-        if (cost > reserved) spent += cost - reserved;
-      }
-    }
-  };
-  return { budget, call, spent: () => spent, refused: () => refused.slice() };
-}
-
 /** The bench channel of a profile: created with the profile's guide, pinned PAUSED at L0, its anchors (approved files) in place. */
 async function benchChannel(db: Database, providers: ProviderSet, bench: BenchProfile, fresh: boolean): Promise<string> {
   const existing = await db.channel.findUnique({ where: { slug: bench.channel.slug }, select: { id: true, status: true, autonomyLevel: true } });
@@ -447,6 +418,7 @@ async function anchorCandidates(a: {
   db: Database;
   providers: ProviderSet;
   channelId: string;
+  cap: BenchCap;
   deps: CastLibraryDeps;
   candidates: Record<AnchorRole, AnchorCandidateSpec>;
   fresh: boolean;
@@ -461,7 +433,6 @@ async function anchorCandidates(a: {
   const lib = await CastLibrary.forChannel(a.deps, channelId);
   const out = {} as Record<AnchorRole, BenchAnchor>;
   const next: Record<AnchorRole, string | null> = { character: current.character, set: current.set };
-  let painted = false;
   for (const role of ['character', 'set'] as const) {
     const have = loaded[role];
     if (have && !a.fresh) {
@@ -471,7 +442,6 @@ async function anchorCandidates(a: {
       continue;
     }
     if (current[role] && !have) a.notes.push(`anchor candidate ${role}: the one set before cannot be read (${loaded.problems.find((p) => p.includes(` ${role} `)) ?? 'missing'}): painted again`);
-    painted = true;
     try {
       const c = await lib.paintAnchorCandidate(a.candidates[role], { nonce: a.nonce });
       await writeFile(join(a.outDir, ANCHOR_FILE[role]), await asPng(c.bytes));
@@ -498,9 +468,10 @@ async function anchorCandidates(a: {
       a.notes.push(err instanceof CastBudgetError ? `anchor candidate ${role}: OVER_BUDGET, not painted (the run's cap would be passed)` : `anchor candidate ${role}: ${err.message}`);
     }
   }
-  if (painted) {
-    if (next.character !== current.character || next.set !== current.set) await setStyleAnchors(db, channelId, next, 'bench');
-    // New anchors: the cast is drawn again with them.
+  // Only anchors that changed make a new guide version, and only then is the cast drawn again (with them): a
+  // candidate that keeps failing leaves the guide and the cast as they were, so runs stay comparable.
+  if (next.character !== current.character || next.set !== current.set) {
+    await setStyleAnchors(db, channelId, next, 'bench');
     await retireCast(db, channelId);
   }
   return out;
