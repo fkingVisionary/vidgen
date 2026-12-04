@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sayWhatGuide } from '@docengine/channel';
-import { RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
+import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ProviderError, sniffImage, type ProviderSet } from '@docengine/providers';
 import { renderVideo } from '@docengine/render';
@@ -158,6 +158,58 @@ export interface LookBenchResult {
   timings: Record<string, number>;
 }
 
+/** A run refused before anything is done: its cap cannot cover the look judge's estimate (minimumUsd: the least cap that can), or the judge has no price (null). */
+export class LookBenchCapError extends Error {
+  constructor(
+    message: string,
+    readonly minimumUsd: number | null,
+  ) {
+    super(message);
+    this.name = 'LookBenchCapError';
+  }
+}
+
+/**
+ * What the look judge of a profile's run may cost at most (USD; null: the AI
+ * lists no price) and how many calls it makes: every batch of the fixture's
+ * scenes, two frames each, at the dearer of with and without the anchor
+ * image, priced as the judge prices its calls (ANIMATION_QA_MODEL's rates,
+ * else the dearest listed). `content` is the guide the judge will see (by
+ * default the profile's own); a MOCK AI costs nothing.
+ */
+export function lookBenchJudgeEstimate(a: { providers: Pick<ProviderSet, 'ai'>; profile?: LookBenchProfile; qaModel?: string; content?: ChannelStyleGuideContent }): { usd: number | null; calls: number } {
+  const bench = LOOK_BENCH[a.profile ?? 'history-economics'];
+  const content = a.content ?? ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(bench.guide()));
+  const scenes: LookScene[] = bench.fixture.shots.map((s) => ({ id: s.key, shotKey: s.key, startMs: s.startMs, endMs: s.endMs, brief: s.spec.description }));
+  const all = batches(scenes);
+  let usd = 0;
+  for (const batch of all) {
+    const prompt = lookPrompt(batch).length;
+    const each = [true, false].map((anchored) => qaUsd(a.providers.ai.info, a.qaModel, qaCallTokens(2 * batch.length + (anchored ? 1 : 0), lookSystemPrompt(content, anchored).length + prompt)));
+    if (each.some((x) => x === null)) return { usd: null, calls: all.length };
+    usd += Math.max(...(each as number[]));
+  }
+  return { usd: Math.round(usd * 1e6) / 1e6, calls: all.length };
+}
+
+/**
+ * Why a run with this cap is refused before anything is done, or null: a
+ * cap that cannot cover the look judge's estimate at all (the message names
+ * the least cap that can), or a judge without a price. Never for a MOCK AI
+ * (it judges nothing) or a run stopped after the cast.
+ */
+export function lookBenchCapRefusal(a: { providers: Pick<ProviderSet, 'ai'>; profile?: LookBenchProfile; qaModel?: string; maxCostUsd: number; content?: ChannelStyleGuideContent; until?: 'cast' }): LookBenchCapError | null {
+  if (a.providers.ai.info.mock || a.until === 'cast') return null;
+  const judge = lookBenchJudgeEstimate(a);
+  if (judge.usd === null) return new LookBenchCapError("The look judge has no price (the AI provider lists no rates for it), so its spend could not be kept under the run's cap: nothing was started", null);
+  if (judge.usd <= a.maxCostUsd) return null;
+  const minimum = Math.ceil(judge.usd * 100) / 100;
+  return new LookBenchCapError(
+    `A cap of $${a.maxCostUsd} cannot cover the look judge (about $${roundUsd(judge.usd)} for its ${judge.calls} call(s)${a.qaModel ? '' : ', at the dearest listed rates while no QA model is set'}): the cap must be at least $${minimum}, and more to paint the anchors and the cast. Nothing was started`,
+    minimum,
+  );
+}
+
 export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult> {
   const { db, providers, signal } = o;
   const max = o.maxCostUsd ?? 1;
@@ -168,6 +220,10 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   if (!bench) throw new Error(`Unknown look bench profile "${String(profile)}" (one of ${LOOK_BENCH_PROFILES.join(', ')})`);
   const { fixture } = bench;
   const notes: string[] = [];
+  const qaModel = o.qaModel ? { qaModel: o.qaModel } : {};
+  // A cap that cannot cover the look judge at all is refused before anything is done.
+  const refused = lookBenchCapRefusal({ providers, profile, maxCostUsd: max, ...qaModel, ...(o.until ? { until: o.until } : {}) });
+  if (refused) throw refused;
   const cap = benchCap(db, providers, max, o.runId ?? null);
   const timings: Record<string, number> = {};
   const started = Date.now();
@@ -181,6 +237,16 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   };
   await mkdir(join(o.outDir, 'public'), { recursive: true });
   const channelId = await timed('channel', () => benchChannel(db, providers, bench, !!o.fresh));
+  // The look judge's estimate (with the guide the judge will see) is held back from the start: the anchors and
+  // the cast can never spend it, so a run that fits its cap is always judged.
+  if (o.until !== 'cast' && !providers.ai.info.mock) {
+    const content = (await getEffectiveGuide(db, channelId)).content;
+    const late = lookBenchCapRefusal({ providers, profile, maxCostUsd: max, content, ...qaModel });
+    if (late) throw late;
+    const held = lookBenchJudgeEstimate({ providers, profile, content, ...qaModel }).usd ?? 0;
+    cap.holdBack(held);
+    if (held > 0) notes.push(`the look judge's estimate ($${roundUsd(held)}) was held back from the start: the anchors and the cast could spend $${roundUsd(max - held)} of the $${max} cap`);
+  }
   const deps: CastLibraryDeps = { db, providers, budget: cap.budget, callProvider: cap.call, ...(o.qaModel ? { qaModel: o.qaModel } : {}), ...(signal ? { signal } : {}) };
   const bytesOf = async (assetId: string) => providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey);
   const source = bench.anchors;
@@ -309,6 +375,8 @@ export async function runLookBench(o: LookBenchOptions): Promise<LookBenchResult
   let judged = false;
   if (providers.ai.info.mock) notes.push(`the look judge did not run: the AI provider is MOCK${o.mockAiHint ?? ' (BENCH_REAL=1 for a real judge)'}`);
   else {
+    // What was held back for the judge is the judge's now.
+    cap.release();
     await timed('judge', async () => {
       const anchorId = guide.content.visualStyle.anchors.character;
       const anchor = anchorId ? await forVision(await bytesOf(anchorId)) : null;

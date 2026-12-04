@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { LookBenchResult } from '@docengine/animation';
+import { lookBenchJudgeEstimate, type LookBenchResult } from '@docengine/animation';
+import { ALL_MOCK, ProviderError, createProviders, type AIProvider, type ProviderSet } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -82,11 +83,23 @@ class ScriptedRunner {
   };
 }
 
-async function start(extraEnv: Record<string, string> = {}, opts: { abandonAfterMs?: number } = {}) {
+/** An AI provider that is never called, priced per input and output token (no rates: unpriced). */
+function pricedAi(rates: [number, number] | null): AIProvider {
+  const fail = async (): Promise<never> => {
+    throw new ProviderError('fake-vision', 'not called in these tests', false);
+  };
+  return {
+    info: { kind: 'AI', name: 'fake-vision', mock: false, rates: rates ? [{ provider: 'fake-vision', unit: 'INPUT_TOKENS', usdPerUnit: rates[0] }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS', usdPerUnit: rates[1] }] : [] },
+    generateText: fail,
+    generateObject: fail,
+  } as AIProvider;
+}
+
+async function start(extraEnv: Record<string, string> = {}, opts: { abandonAfterMs?: number; providers?: ProviderSet } = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ...extraEnv });
-  const c = createContainer(env, pino({ level: 'silent' }), { db });
+  const c = createContainer(env, pino({ level: 'silent' }), { db, ...(opts.providers ? { providers: opts.providers } : {}) });
   const runner = new ScriptedRunner();
-  setLookBenchRunner(c, runner.run, opts);
+  setLookBenchRunner(c, runner.run, opts.abandonAfterMs === undefined ? {} : { abandonAfterMs: opts.abandonAfterMs });
   const app = await buildApp(c);
   open.push({ app, c });
   return { app, c, runner };
@@ -329,6 +342,30 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     const after = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what' } });
     expect(after.statusCode).toBe(202);
     expect((await settled(app, after.json<{ runId: string }>().runId)).status).toBe('DONE');
+  });
+
+  it("refuses a cap that cannot cover the look judge's estimate (400, with the least cap), and a judge without a price (409)", async () => {
+    const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai: pricedAi([1e-4, 5e-4]) };
+    const judge = lookBenchJudgeEstimate({ providers, profile: 'say-what' });
+    expect(judge.usd).toBeGreaterThan(1);
+    expect(judge.usd).toBeLessThan(5);
+    const minimum = Math.ceil(judge.usd! * 100) / 100;
+    const { app, runner } = await start({}, { providers });
+    const low = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: 1 } });
+    expect(low.statusCode).toBe(400);
+    expect(low.json()).toMatchObject({ error: 'CAP_TOO_LOW', message: expect.stringContaining(`the cap must be at least $${minimum}`) });
+    expect(runner.calls).toHaveLength(0);
+    expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench' })).json()).toEqual({ active: null, runs: [] });
+    // A cap that covers it starts.
+    const ok = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: minimum } });
+    expect(ok.statusCode).toBe(202);
+    expect((await settled(app, ok.json<{ runId: string }>().runId)).status).toBe('DONE');
+
+    const unpriced = await start({}, { providers: { ...createProviders(ALL_MOCK), ai: pricedAi(null) } });
+    const res = await unpriced.app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: 5 } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'JUDGE_UNPRICED' });
+    expect(unpriced.runner.calls).toHaveLength(0);
   });
 
   it('is behind the dashboard auth like every /api route', async () => {

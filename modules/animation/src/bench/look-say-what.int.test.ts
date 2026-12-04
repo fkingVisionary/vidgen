@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { getEffectiveGuide } from '../channel/service.ts';
-import { SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
+import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, SAY_WHAT_BENCH_SHOTS, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type LookBenchOptions, type LookBenchResult } from './look.ts';
 
 /**
  * The Say What? look bench: the Dancing Plague fixture on its own bench
@@ -195,30 +195,37 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect((await getEffectiveGuide(db, SAY_WHAT_CHANNEL.slug)).content.visualStyle.anchors).toEqual({ character: null, set: null });
   });
 
-  it('stops spending at the cap: what would pass it is OVER_BUDGET and never called', { timeout: 300_000 }, async () => {
-    // A picture costs $0.001 and a vision check about $0.01. The candidates and their checks fit; then the cast's
-    // checks do not (its pictures are DRAFT, unchecked), then its pictures do not (OVER_BUDGET), nor the judge.
+  it('holds the look judge back from the start: at a tight cap the cast stops at what is left, and the run is still judged', { timeout: 300_000 }, async () => {
+    // A picture costs $0.001 and a vision check about $0.01, and the judge's estimate is held back: $0.03 is left. The
+    // candidates and their checks fit; then the cast's checks do not (its pictures are DRAFT, unchecked), then its
+    // pictures do not (OVER_BUDGET); the judge still runs, on what was held back for it.
     const ai = new ScriptedVision(1e-6, 5e-6);
     const price = 0.001;
     const images = new RecordedImages(price);
-    const cap = 0.03;
+    const judge = lookBenchJudgeEstimate({ providers: { ai }, profile: 'say-what' }).usd!;
+    expect(judge).toBeGreaterThan(0.02);
+    const cap = Math.ceil((judge + 0.03) * 1e4) / 1e4;
     const { r } = await bench({ ...createProviders(ALL_MOCK), ai, image: images }, { runId: 'capped', maxCostUsd: cap });
-    expect(r.anchors.character.status).toBe('APPROVED');
-    expect(r.anchors.set.status).toBe('APPROVED');
-    expect(ai.calls.map((c) => c.task)).toEqual(['animation.cast-qa', 'animation.cast-qa']);
+    expect(r.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(r.anchors.set).toMatchObject({ source: 'painted', status: 'APPROVED' });
+    expect(ai.calls.map((c) => c.task)).toEqual(['animation.cast-qa', 'animation.cast-qa', 'animation.look-judge', 'animation.look-judge']);
     const statuses = r.cast.map((c) => c.status);
     const first = statuses.indexOf('OVER_BUDGET');
     expect(first).toBeGreaterThan(0);
     expect(statuses.slice(0, first).every((s) => s === 'DRAFT')).toBe(true);
+    // Once the cast is refused, nothing more is painted: every item after the first refusal is refused too.
+    expect(statuses.slice(first).every((s) => s === 'OVER_BUDGET')).toBe(true);
     expect(images.painted).toHaveLength(2 + first);
     expect(r.notes).toEqual(
       expect.arrayContaining([
+        expect.stringMatching(/^the look judge's estimate \(\$[\d.]+\) was held back from the start/),
         expect.stringMatching(new RegExp(`^${first} vision check\\(s\\) of the anchors and cast were not made, so the pictures they were for are DRAFT: OVER_BUDGET`)),
         expect.stringContaining('OVER_BUDGET, not painted'),
-        expect.stringContaining('not judged (over the bench ceiling'),
       ]),
     );
-    expect(r.judged).toBe(false);
+    expect(r.notes.some((n) => n.includes('not judged'))).toBe(false);
+    expect(r.judged).toBe(true);
+    expect(r.scenes.map((s) => s.id)).toEqual(SAY_WHAT_BENCH_SHOTS.map((s) => s.key));
     expect(r.spentUsd).toBeLessThanOrEqual(cap);
     // No call past the cap: what the ledger recorded, in order, never passes it.
     const calls = await ledgerOf('capped');
@@ -229,8 +236,25 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     }
     expect(calls.filter((c) => c.kind === 'IMAGE')).toHaveLength(images.painted.length);
     expect(images.painted.length * price).toBeLessThanOrEqual(cap);
-    // Once the cast is refused, nothing more is painted: every item after the first refusal is refused too.
-    expect(statuses.slice(first).every((s) => s === 'OVER_BUDGET')).toBe(true);
+  });
+
+  it('refuses up front a cap that cannot cover the look judge: the least cap in the message, nothing done', async () => {
+    const ai = new ScriptedVision(1e-6, 5e-6);
+    const images = new RecordedImages(0.001);
+    const judge = lookBenchJudgeEstimate({ providers: { ai }, profile: 'say-what' }).usd!;
+    const minimum = Math.ceil(judge * 100) / 100;
+    const outDir = join(tmpdir(), `bench-say-what-refused-${process.pid}`);
+    const run = runLookBench({ db, providers: { ...createProviders(ALL_MOCK), ai, image: images }, outDir, profile: 'say-what', runId: 'too-low', maxCostUsd: judge / 2 });
+    await expect(run).rejects.toBeInstanceOf(LookBenchCapError);
+    await expect(run).rejects.toMatchObject({ minimumUsd: minimum, message: expect.stringContaining(`the cap must be at least $${minimum}`) });
+    expect(existsSync(outDir)).toBe(false);
+    expect(images.painted).toEqual([]);
+    expect(ai.calls).toEqual([]);
+    expect(await ledgerOf('too-low')).toEqual([]);
+    expect(await db.channel.findUnique({ where: { slug: SAY_WHAT_BENCH_CHANNEL } })).toBeNull();
+    // A cap that covers the judge alone is not refused (a run stopped after the cast has no judge to cover).
+    expect(lookBenchCapRefusal({ providers: { ai }, profile: 'say-what', maxCostUsd: minimum })).toBeNull();
+    expect(lookBenchCapRefusal({ providers: { ai }, profile: 'say-what', maxCostUsd: judge / 2, until: 'cast' })).toBeNull();
   });
 });
 

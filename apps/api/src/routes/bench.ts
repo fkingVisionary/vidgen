@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, relative, sep } from 'node:path';
-import { DEFAULT_ANIMATION_RENDER_CONFIG, LOOK_BENCH_PROFILES, runLookBench, type LookBenchProfile, type LookBenchResult } from '@docengine/animation';
+import { DEFAULT_ANIMATION_RENDER_CONFIG, LOOK_BENCH_PROFILES, lookBenchCapRefusal, runLookBench, type LookBenchProfile, type LookBenchResult } from '@docengine/animation';
 import { roundUsd } from '@docengine/core';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
@@ -20,7 +20,7 @@ import { sendRanged } from '../media.ts';
  * frame size), but renders with two browser tabs, and never while a
  * production render is running (409): it does not compete with one.
  *
- *   POST /api/animation/look-bench                  { profile, maxCostUsd?, fresh? } → 202 { runId, … }
+ *   POST /api/animation/look-bench                  { profile, maxCostUsd?, fresh? } → 202 { runId, … } (400: the cap cannot cover the look judge)
  *   GET  /api/animation/look-bench                  the recent runs
  *   GET  /api/animation/look-bench/:runId           run.json, with a URL for each file
  *   GET  /api/animation/look-bench/:runId/files/*   one file of the run (the MP4 with byte ranges)
@@ -333,9 +333,12 @@ export async function benchRoutes(app: FastifyInstance, c: AppContainer): Promis
       select: { id: true },
     });
 
-  /** Start a run: 202 at once, the run in the background (409 while one is running, or while a production render is). */
+  /** Start a run: 202 at once, the run in the background (400: the cap cannot cover the look judge; 409 while one is running, or while a production render is). */
   app.post('/api/animation/look-bench', async (req, reply) => {
     const body = StartBody.parse(req.body ?? {});
+    // The look judge's estimate is held back from the start of the run: a cap that cannot cover it at all is refused here.
+    const refused = lookBenchCapRefusal({ providers: c.providers, profile: body.profile, maxCostUsd: body.maxCostUsd, ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}) });
+    if (refused) throw new DomainError(refused.message, refused.minimumUsd === null ? 409 : 400, refused.minimumUsd === null ? 'JUDGE_UNPRICED' : 'CAP_TOO_LOW');
     if (active) throw new ConflictError(`A look bench run is already running (${active.runId}): one at a time`);
     const controller = new AbortController();
     const runId = newRunId();
