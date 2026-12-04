@@ -95,6 +95,11 @@ within the approved budget (PRODUCTION_READINESS).
     dissolves), with the clip template, the lower third and the logo sting.
   - A1: the episode schema (two additive migrations), the contracts, and
     `EPISODES_ENABLED`, off by default.
+  - A4: the themed pitch (`EPISODE_PITCH`: a theme and 6–8 candidate
+    stories, the resurfacing guard, an existence probe per story, at most
+    one top-up), the theme guard, Gate 1 as service methods, and channel
+    isolation, all behind `EPISODES_ENABLED`. Nothing enqueues the pitch
+    until A5's Director does; no route or inbox card yet (A7).
 - Under way: A2 (the frame project path) and B4 (the episode script
   writer); the Stage 3 seed is above.
 - The presenter's talking mouths are approved (SW-014): skeptical closes to a
