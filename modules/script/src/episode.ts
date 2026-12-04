@@ -1681,20 +1681,28 @@ export function frameReport(
     const status = problems.length ? 'FAIL' : fs.length ? 'WARN' : 'PASS';
     return { id: c.id, label: c.label, status, detail: fs.length ? fs.map((f) => f.detail).join('; ') : 'None found', metric: fs.length, threshold: 0 };
   });
-  // Fail closed: a fact checker that did not answer, or parts no fact check that answered has covered, stop approval.
+  // The fact check's open critical issues, its own and those carried from the base: settled by fixing the words.
   const open = [...(extra.factCheck?.issues ?? []), ...extra.carried].filter(openCritical);
-  const unchecked = extra.unchecked ?? [];
-  const notChecked =
-    extra.unavailable !== null || unchecked.length
-      ? `Not fact-checked${extra.unavailable !== null ? ` (${extra.unavailable})` : ''}${unchecked.length ? `: section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked` : ''}: ${AWAITS_FACT_CHECK}`
-      : null;
-  const failing = [...open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`), ...(notChecked ? [notChecked] : [])];
   checks.push({
     id: 'episode.fact-check',
     label: 'Fact check',
-    status: failing.length ? 'FAIL' : 'PASS',
-    detail: failing.length ? failing.join('; ') : (extra.factCheck?.verdict ?? 'No issues'),
-    metric: open.length + unchecked.length,
+    status: open.length ? 'FAIL' : 'PASS',
+    detail: open.length ? open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`).join('; ') : (extra.factCheck?.verdict ?? 'No open fact issue'),
+    metric: open.length,
+    threshold: 0,
+  });
+  // Fail closed, under its own id: a fact checker that did not answer, or parts no fact check that answered has
+  // covered, stop approval too, and a fact check alone of the version (revise.factCheck) settles them, not a rewrite.
+  const unchecked = extra.unchecked ?? [];
+  const notChecked = extra.unavailable !== null || unchecked.length > 0;
+  checks.push({
+    id: 'episode.fact-checked',
+    label: 'Every part covered by a fact check that answered',
+    status: notChecked ? 'FAIL' : 'PASS',
+    detail: notChecked
+      ? `Not fact-checked${extra.unavailable !== null ? ` (${extra.unavailable})` : ''}${unchecked.length ? `: section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked` : ''}: ${AWAITS_FACT_CHECK}`
+      : 'Every part covered',
+    metric: unchecked.length,
     threshold: 0,
   });
   const estimated = extra.stories.filter((s) => !s.measured).map((s) => s.key);

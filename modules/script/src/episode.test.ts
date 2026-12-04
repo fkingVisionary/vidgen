@@ -576,28 +576,45 @@ describe('the quality report', () => {
       'episode.quotes': 'PASS',
       'episode.interiority': 'PASS',
       'episode.fact-check': 'PASS',
+      'episode.fact-checked': 'PASS',
       'episode.narration': 'WARN',
     });
     expect(report.checks.find((c) => c.id === 'episode.narration')!.detail).toBe("No measured narration for S2: payoff claims taken from the script's estimated timing");
 
+    // An open critical issue fails the fact check (the words need fixing); the version is fact-checked all the same.
     const open = { ref: '1.2', severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER', note: 'wrong (test)', resolution: 'open: for the editor' };
-    expect(frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] }).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 1 });
-    expect(frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', stories: [] }).passed).toBe(false);
+    const issue = frameReport([], { factCheck: { verdict: 'x', issues: [open] }, carried: [], unavailable: null, stories: [] });
+    expect(issue.passed).toBe(false);
+    expect(issue.checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status, c.metric, c.detail])).toEqual([
+      ['episode.fact-check', 'FAIL', 1, '1.2: wrong (test) (open: for the editor)'],
+      ['episode.fact-checked', 'PASS', 0, 'Every part covered'],
+    ]);
+    // A carried open issue on a version whose own fact check did not answer fails both.
+    const both = frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', unchecked: [1], stories: [] });
+    expect(both.checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.fact-check', 'episode.fact-checked']);
   });
 
-  it('fails closed: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
+  it('fails closed, under its own check: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
     const unavailable = frameReport([], { factCheck: null, carried: [], unavailable: 'down (test)', unchecked: [1, 2, 3], stories: [] });
     expect(unavailable.passed).toBe(false);
-    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-checked')).toMatchObject({
       status: 'FAIL',
+      label: 'Every part covered by a fact check that answered',
       detail: 'Not fact-checked (down (test)): sections 1, 2, 3 unchecked: approval waits until a fact check of this version answers (run a fact check, or make a new version)',
       metric: 3,
     });
+    // No open fact issue: what is missing is a fact check (a fact check alone settles it), not a fix of the words.
+    expect(unavailable.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', detail: 'No open fact issue', metric: 0 });
     // A version written on a base with unchecked parts, whose own fact check answered for what it rewrote only.
     const inherited = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [4], stories: [] });
-    expect(inherited.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^Not fact-checked: section 4 unchecked: approval waits until a fact check of this version answers/) });
+    expect(inherited.passed).toBe(false);
+    expect(inherited.checks.find((c) => c.id === 'episode.fact-checked')).toMatchObject({ status: 'FAIL', metric: 1, detail: expect.stringMatching(/^Not fact-checked: section 4 unchecked: approval waits until a fact check of this version answers/) });
     const answered = frameReport([], { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, unchecked: [], stories: [] });
-    expect(answered.checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', detail: 'fine (test)', metric: 0 });
+    expect(answered.passed).toBe(true);
+    expect(answered.checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status, c.detail, c.metric])).toEqual([
+      ['episode.fact-check', 'PASS', 'fine (test)', 0],
+      ['episode.fact-checked', 'PASS', 'Every part covered', 0],
+    ]);
   });
 });
 

@@ -80,7 +80,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, storyId: null, jobId: job.id, notes: 'Keep the intro short (test).' });
     const report = QualityReport.parse(v1.row.qualityReport);
     expect(report.checks.filter((c) => c.status !== 'PASS')).toEqual([]);
-    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.fact-check', 'episode.narration']);
+    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.fact-check', 'episode.fact-checked', 'episode.narration']);
 
     // One scene per part, numbered 1..N in playback order and keyed by the part; one narration (the frame's master language); blocks "<seq>.<n>".
     const scenes = await db.scene.findMany({ where: { scriptId: v1.row.id }, orderBy: { sortOrder: 'asc' }, include: { narrations: { include: { blocks: { orderBy: { sortOrder: 'asc' } } } } } });
@@ -389,12 +389,13 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
     expect(v1.row.stats).toMatchObject({ factChecked: [], unchecked: [1, 2, 3, 4, 5], notes: [expect.stringMatching(/^Fact check unavailable: .*No MOCK fixture registered .* \(sections 1, 2, 3, 4, 5 unchecked\)$/)] });
     const report = QualityReport.parse(v1.row.qualityReport);
-    expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => [c.id, c.status])).toEqual([['episode.fact-check', 'FAIL']]);
-    expect(report.checks.find((c) => c.id === 'episode.fact-check')!.detail).toMatch(/: sections 1, 2, 3, 4, 5 unchecked: approval waits until a fact check of this version answers/);
+    // Its own check, which a fact check alone settles (A6 routes it there), not the open-issue fact check.
+    expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => [c.id, c.status])).toEqual([['episode.fact-checked', 'FAIL']]);
+    expect(report.checks.find((c) => c.id === 'episode.fact-checked')!.detail).toMatch(/: sections 1, 2, 3, 4, 5 unchecked: approval waits until a fact check of this version answers/);
     expect(framePrechecks(v1.meta, sectionsOf(v1)).map((f) => [f.kind, f.section])).toEqual([1, 2, 3, 4, 5].map((n) => ['UNCHECKED', n]));
 
     const service = new ProjectService({ db, scriptRecheck: recheckForApproval });
-    await expect(service.recordApproval(frame.frameProjectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'director')).rejects.toThrow(/^Script v1 has blocking quality findings \(Fact check\)/);
+    await expect(service.recordApproval(frame.frameProjectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'director')).rejects.toThrow(/^Script v1 has blocking quality findings \(Every part covered by a fact check that answered\)/);
     expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_REVIEW');
     expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.row.status).toBe('IN_REVIEW');
   });
@@ -417,7 +418,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v2.row.qualityPassed).toBe(false);
     expect(v2.meta.unchecked).toEqual([1, 2, 3, 4, 5]);
     expect(v2.row.stats).toMatchObject({ mode: 'SECTIONS', factChecked: [], unchecked: [1, 2, 3, 4, 5] });
-    expect(QualityReport.parse(v2.row.qualityReport).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'FAIL', metric: 5 });
+    expect(QualityReport.parse(v2.row.qualityReport).checks.find((c) => c.id === 'episode.fact-checked')).toMatchObject({ status: 'FAIL', metric: 5 });
 
     // Section 4 rewritten again, and the fact check answers: it covers every part v2 left unchecked, and its
     // correction in section 1 (a part this run did not write) is kept.
@@ -433,7 +434,10 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v3.row.stats).toMatchObject({ mode: 'SECTIONS', factChecked: [1, 2, 3, 4, 5], unchecked: [] });
     expect(v3.meta.unchecked).toEqual([]);
     expect(v3.row.qualityPassed).toBe(true);
-    expect(QualityReport.parse(v3.row.qualityReport).checks.find((c) => c.id === 'episode.fact-check')).toMatchObject({ status: 'PASS', metric: 0 });
+    expect(QualityReport.parse(v3.row.qualityReport).checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status, c.metric])).toEqual([
+      ['episode.fact-check', 'PASS', 0],
+      ['episode.fact-checked', 'PASS', 0],
+    ]);
     const content = ScriptContent.parse(v3.row.content);
     expect(content.provenance).toMatchObject({ origin: 'SECTIONS', baseVersion: 2, sections: [4] });
     expect(content.reviewChanges?.map((c) => [c.ref, c.status])).toEqual([['1.2', 'ACCEPTED']]);
@@ -470,6 +474,10 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(ScriptContent.parse(v2.row.content).provenance).toMatchObject({ origin: 'FACT_CHECK', baseVersion: 1, sections: [], requestedBy: 'director' });
     expect(v2.meta.unchecked).toEqual([]);
     expect(framePrechecks(v2.meta, sectionsOf(v2))).toEqual([]);
+    // What v1 failed (its own check, the one a fact check alone settles) v2 passes.
+    const status = (v: NonNullable<typeof v2>) => QualityReport.parse(v.row.qualityReport).checks.filter((c) => c.id.startsWith('episode.fact-check')).map((c) => [c.id, c.status]);
+    expect(status((await loadFrameVersion(db, frame.frameProjectId, 1))!)).toEqual([['episode.fact-check', 'PASS'], ['episode.fact-checked', 'FAIL']]);
+    expect(status(v2)).toEqual([['episode.fact-check', 'PASS'], ['episode.fact-checked', 'PASS']]);
   });
 
   it("takes a story's payoff from its script's estimate when it has no narration, and aims low when the stories run long", async () => {
