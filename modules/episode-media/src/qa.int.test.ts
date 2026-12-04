@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { EpisodeCutManifest, EpisodeSettings, QaFindings } from '@docengine/core';
@@ -10,6 +10,7 @@ import { frameLabel, sampleFrameTimes, srtTime, vttTime, type SegmentTiming } fr
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type CutAssemblyRecord } from './assemble.ts';
+import { CONNECTIVE_TIMING, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
 import { EPISODE_QA_VERSION, createEpisodeQaStage, parseCues, type Cue, type EpisodeQaDeps, type EpisodeQaFinding } from './qa.ts';
 import { SCRIPTED_QA, TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
@@ -71,11 +72,26 @@ class PricedReviewer implements AIProvider {
   }
 }
 
+/**
+ * The frame narration with `ms` of silence at each end of every block: takes as a voice returns them, with quiet
+ * edges (the fixture's narration is one unbroken tone).
+ */
+async function quietEdges(f: EpisodeMediaFixture, ms: number) {
+  const sec = (x: number) => (x / 1000).toFixed(3);
+  const quiet = Object.values(f.narration.blocks)
+    .flatMap((b) => [`between(t,${sec(b.startMs)},${sec(b.startMs + ms)})`, `between(t,${sec(b.endMs - ms)},${sec(b.endMs)})`])
+    .join('+');
+  const out = join(f.dir, 'frame-narration.quiet.wav');
+  await runFfmpeg(['-hide_banner', '-v', 'error', '-y', '-i', f.narration.file, '-af', `volume=volume=0:enable='${quiet}'`, '-c:a', 'pcm_s16le', out]);
+  await rename(out, f.narration.file);
+}
+
 /** An episode whose cut v1 is assembled (READY), with settings and planned lengths its seconds-long segments fit. */
-async function setup(): Promise<{ f: EpisodeMediaFixture; cutId: string; manifest: Manifest }> {
+async function setup(o: { quietEdgesMs?: number } = {}): Promise<{ f: EpisodeMediaFixture; cutId: string; manifest: Manifest }> {
   const dir = await mkdtemp(join(tmpdir(), 'episode-qa-'));
   dirs.push(dir);
   const f = await seedEpisodeMedia(db, { dir });
+  if (o.quietEdgesMs) await quietEdges(f, o.quietEdgesMs);
   const framed = await renderFrame(db, f);
   if (framed.status !== 'SUCCEEDED') throw new Error(`The frame render failed: ${framed.error}`);
   const cut = await createCut(db, f);
@@ -247,7 +263,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     const message = req!.messages[0]!;
     expect(message.images?.map((i) => [i.mimeType, i.label])).toEqual(Array.from({ length: Math.ceil(labels.length / 12) }, (_, i) => ['image/jpeg', `SHEET ${i + 1}`]));
     for (const label of labels) expect(message.content).toContain(`- ${label}: "`);
-    expect(message.content).toMatch(/- S1 \(story: ".+"\) 00:14–00:26/);
+    expect(message.content).toMatch(/- S1 \(story: ".+"\) 00:13–00:25/);
     expect(message.content).toContain('S1 C001: ');
     expect(message.content).toContain('In March 1892, the town hall clock of Veldmoor');
     expect(req!.system).toContain('Illustrated only');
@@ -287,6 +303,34 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     const unreadable = await qaJob(f, v3.id, reviewer);
     expect(unreadable.status).toBe('FAILED');
     expect(unreadable.error).toContain('episode.settings.runtimeMinutes.min');
+  });
+
+  it('has no join silent for 2 s when nothing plays under it: a dry tail is shortened, the takes\' quiet edges and all', { timeout: 120_000 }, async () => {
+    // The fixture has no music, and here every take has 150 ms of silence at each end.
+    const { f, cutId, manifest } = await setup({ quietEdgesMs: 150 });
+    const job = await qaJob(f, cutId);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const { report, doc } = await reportOf(cutId);
+    expect(of(doc, 'silence')).toEqual([]);
+    expect(report.hasBlockingErrors).toBe(false);
+
+    // The cold open's closing beat into the introduction: the take's edge, the beat (0.8 s where its own is 1.5 s), the
+    // lead-in and the next take's edge.
+    const closer = MAX_DRY_JOIN_MS - CONNECTIVE_TIMING.leadMs;
+    expect(closer).toBe(800);
+    const join = at(manifest, 'INTRO').offsetMs!;
+    const across = (ms: number) => doc.measured.silence.find((r) => r.startMs <= ms && r.endMs >= ms);
+    const dry = across(join)!;
+    const length = dry.endMs - dry.startMs;
+    expect(Math.abs(length - (150 + MAX_DRY_JOIN_MS + 150))).toBeLessThanOrEqual(80);
+    // With the closing beat at its own length the same join would have been over QA's 2.0 s block.
+    expect(length + (CONNECTIVE_TIMING.closerMs - closer)).toBeGreaterThanOrEqual(2000);
+    // The introduction and the transition end on a sting tail and join a story whose narration starts at once.
+    for (const key of ['S1', 'S2']) {
+      const run = across(at(manifest, key).offsetMs!)!;
+      expect(Math.abs(run.endMs - run.startMs - (150 + MAX_DRY_JOIN_MS)), key).toBeLessThanOrEqual(80);
+    }
+    expect(Math.max(...doc.measured.silence.map((r) => r.endMs - r.startMs))).toBeLessThan(1700);
   });
 
   it('holds the master to each picture and sound threshold; black inside a join window only warns', { timeout: 120_000 }, async () => {
