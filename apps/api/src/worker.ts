@@ -1,4 +1,4 @@
-import { createContainer } from './container.ts';
+import { createContainer, runsEpisodeSweep } from './container.ts';
 import { loadEnv } from './env.ts';
 import { createLogger } from './logger.ts';
 
@@ -22,6 +22,8 @@ async function main() {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
   c.runner.start();
+  // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.
+  if (runsEpisodeSweep(env, 'worker')) c.director?.start();
 }
 
 main().catch((err) => {

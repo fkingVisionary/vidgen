@@ -1,7 +1,7 @@
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
 import { ChannelProfile, EPISODE_STORY_REOPENED, EpisodeSettings, EpisodeStoryReopenedData, formatOf, type AutopilotStateView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATION_PASS_FAILED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, runtimeFloorSec } from '@docengine/judge';
+import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATION_PASS_FAILED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, reopenStory, runtimeFloorSec } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
@@ -440,9 +440,11 @@ describe('who the Autopilot acts for', () => {
     await db.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: one.projectId }, data: { status: 'RENDERED' } });
     await db.script.update({ where: { id: one.scriptId }, data: { status: 'IN_REVIEW' } });
     await setStatus(one.projectId, 'SCRIPT_REVIEW');
-    // A reopening of another story, and one from before the segment was rendered, do not count.
+    // A reopening event alone (of another story, of this one before or after it was rendered) reopens nothing: the
+    // segment's status is the one signal, and only the Director's reopenStory takes it out of RENDERED.
     await reopen(two.projectId);
     await reopen(one.projectId, new Date(Date.now() - 3_600_000));
+    await reopen(one.projectId);
     for (let i = 0; i < 2; i++) await s.autopilot.advance(one.projectId, 'nudge');
     expect(s.ai.judgePrompts.SCRIPT).toBeUndefined();
     expect(await actions(one.projectId)).toEqual([]);
@@ -458,9 +460,10 @@ describe('who the Autopilot acts for', () => {
     await s.autopilot.advance(two.projectId, 'nudge');
     expect(requested).toEqual([two.projectId]);
     await db.job.updateMany({ where: { projectId: two.projectId, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
-    // Reopened by its Director: it goes on.
-    await new Promise((r) => setTimeout(r, 15));
-    await reopen(one.projectId);
+    // Reopened by its Director (its segment leaves RENDERED with the reopening, in one transaction): it goes on.
+    await db.$transaction((tx) => reopenStory(tx, { episodeId: ep.episodeId, projectId: one.projectId, grantUsd: 0, reason: 'A fix after the final check (test).', by: 'director' }));
+    expect((await db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.episodeId, storyProjectId: one.projectId, role: 'STORY' } })).status).toBe('PLANNED');
+    expect(await db.projectEvent.count({ where: { projectId: ep.frameProjectId, type: EPISODE_STORY_REOPENED } })).toBe(4);
     await s.autopilot.advance(one.projectId, 'nudge');
     expect(requested).toEqual([two.projectId, one.projectId]);
     expect((await actions(one.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'ANIMATION_RENDER']]);

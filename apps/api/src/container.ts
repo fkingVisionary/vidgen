@@ -1,6 +1,7 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
-import { Autopilot, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, tokenKey } from '@docengine/judge';
+import { createEpisodeAssembleStage, createEpisodeFrameRenderStage, createEpisodeQaStage } from '@docengine/episode-media';
+import { Autopilot, EpisodeDirector, EpisodeService, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, createEpisodePitchStage, frameCapUsd, tokenKey } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -41,6 +42,13 @@ export interface AppContainer {
   packager: Packager;
   publisher: Publisher;
   ideasScheduler: IdeasScheduler;
+  /** Anthology episodes: pitching, Gate 1 and the owner's answers to holds (null unless EPISODES_ENABLED). */
+  episodes: EpisodeService | null;
+  /**
+   * The EpisodeDirector (null unless EPISODES_ENABLED): nudged by Gate 1, by a resume, by the Autopilot and by every
+   * settled job of an episode's project; its sweep is started only where the job runner runs (runsEpisodeSweep).
+   */
+  director: EpisodeDirector | null;
   /** The catalog the storyboard's cost forecasts are priced from (published prices, the user's over them); never called. */
   visualCatalog: VisualCatalog;
   /** Stages backed by real implementations (all others are MOCK placeholders). */
@@ -148,14 +156,25 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
  * What the job runner calls once a job has settled. A settled job is where a project at L1 moves on: the autopilot
  * looks at it then. Not at a held project (an archived film, or a film of a channel that is paused or archived): the
  * job that was running finished and its result is kept, and nothing follows on its own, the Judge's advice on a
- * finished render included.
+ * finished render included. With anthology episodes on (`director`), a job of an episode's project (its frame or one
+ * of its stories) then has its episode's Director look, whatever the project's hold: the Director derives the
+ * episode's state from what the job left (a pitch in, research failed, a story's facts). A film never reaches it.
  */
 export const nudgeAfterJob =
-  (db: Database, autopilot: Pick<Autopilot, 'advance'>) =>
+  (db: Database, autopilot: Pick<Autopilot, 'advance'>, director: Pick<EpisodeDirector, 'advance'> | null = null) =>
   async (job: { projectId: string; type: string; status: string }): Promise<void> => {
-    if (await projectHold(db, job.projectId, 'JUDGE')) return;
-    await autopilot.advance(job.projectId, `${job.type} ${job.status.toLowerCase()}`);
+    const trigger = `${job.type} ${job.status.toLowerCase()}`;
+    if (!(await projectHold(db, job.projectId, 'JUDGE'))) await autopilot.advance(job.projectId, trigger);
+    if (!director) return;
+    const project = await db.project.findUnique({ where: { id: job.projectId }, select: { episodeId: true } });
+    if (project?.episodeId) await director.advance(project.episodeId, trigger);
   };
+
+/**
+ * Whether this process runs the EpisodeDirector's sweep: only with EPISODES_ENABLED, and only where the job runner
+ * runs (the worker always; the API only with WORKER_ENABLED). Elsewhere the Director only answers nudges.
+ */
+export const runsEpisodeSweep = (env: Pick<Env, 'EPISODES_ENABLED' | 'WORKER_ENABLED'>, process: 'server' | 'worker'): boolean => env.EPISODES_ENABLED && (process === 'worker' || env.WORKER_ENABLED);
 
 /**
  * The autopilot's look at a project after a person's decision (a gate decision, an approved idea). The same rule as
@@ -231,6 +250,16 @@ export function createContainer(
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
     });
   }
+  // Anthology episodes (EPISODES_ENABLED): the pitch and the episode media stages. Their jobs are queued by the
+  // EpisodeDirector alone; with the flag off they keep their MOCK placeholders and nothing queues them.
+  if (env.EPISODES_ENABLED) {
+    if (!providers.ai.info.mock) handlers.EPISODE_PITCH = createEpisodePitchStage(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {});
+    const frameCap = (ctx: { project: { episodeId: string | null } }) => frameCapUsd(db, ctx.project.episodeId!);
+    handlers.EPISODE_FRAME_RENDER = createEpisodeFrameRenderStage({ narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId), frameCapUsd: frameCap, ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
+    handlers.EPISODE_ASSEMBLE = createEpisodeAssembleStage({});
+    // QA_MODEL is required with EPISODES_ENABLED (parseEnv refuses to start without it).
+    handlers.EPISODE_QA = createEpisodeQaStage({ qaModel: env.QA_MODEL!, frameCapUsd: frameCap });
+  }
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
@@ -241,9 +270,37 @@ export function createContainer(
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
   // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs it).
   const pronunciations = new PronunciationPass({ db, providers, voice, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
-  const autopilot = new Autopilot({ db, projects, judge, voice, storyboards, animation, packager, pronunciations, logger, config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD } });
-  const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
-  const ideasScheduler = new IdeasScheduler({ db, ideas, logger }, { enabled: env.AUTOPILOT_ENABLED && env.IDEAS_AUTOGENERATE, intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000, minWaiting: env.IDEAS_MIN_WAITING, batchSize: 5 });
+  // The EpisodeDirector and the Autopilot nudge each other: the Director is made after the Autopilot, so the
+  // Autopilot's nudge reads it late (nothing nudges before the container is returned).
+  let director: EpisodeDirector | null = null;
+  const autopilot = new Autopilot({
+    db,
+    projects,
+    judge,
+    voice,
+    storyboards,
+    animation,
+    packager,
+    pronunciations,
+    logger,
+    ...(env.EPISODES_ENABLED ? { nudgeEpisode: (episodeId: string) => director?.nudge(episodeId) } : {}),
+    config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
+  });
+  const nudgeMember = nudgeAfterDecision(db, autopilot, logger);
+  if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
+  const episodes = env.EPISODES_ENABLED ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId) }) : null;
+  const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), ...(env.EPISODES_ENABLED ? { episodesEnabled: true } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
+  // With episodes on, an anthology channel is pitched episodes (never single-film ideas) whenever the autopilot is on.
+  const ideasScheduler = new IdeasScheduler(
+    { db, ideas, logger, ...(episodes ? { episodes } : {}) },
+    {
+      enabled: env.AUTOPILOT_ENABLED && (env.IDEAS_AUTOGENERATE || env.EPISODES_ENABLED),
+      intervalMs: env.IDEAS_INTERVAL_MINUTES * 60_000,
+      minWaiting: env.IDEAS_MIN_WAITING,
+      batchSize: 5,
+      ...(env.EPISODES_ENABLED ? { episodes: true, ideas: env.IDEAS_AUTOGENERATE } : {}),
+    },
+  );
   const runner = new JobRunner({
     db,
     queue,
@@ -254,7 +311,7 @@ export function createContainer(
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     concurrency: env.WORKER_CONCURRENCY,
     lockTimeoutMs: env.JOB_LOCK_TIMEOUT_MS,
-    onJobSettled: nudgeAfterJob(db, autopilot),
+    onJobSettled: nudgeAfterJob(db, autopilot, director),
   });
 
   const mocks = describeProviders(providers).filter((p) => p.mock).map((p) => p.kind);
@@ -280,6 +337,8 @@ export function createContainer(
     autopilot,
     ideas,
     ideasScheduler,
+    episodes,
+    director,
     packager,
     publisher,
     visualCatalog,
@@ -287,10 +346,13 @@ export function createContainer(
     connectivity,
     async close() {
       ideasScheduler.stop();
+      director?.stop();
+      autopilot.stop();
       publisher.stop();
       await publisher.settled();
       await runner.stop();
       await ideas.settled();
+      await director?.settled();
       await autopilot.settled();
       if (!overrides.db) await db.$disconnect();
     },
