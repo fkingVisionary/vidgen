@@ -56,10 +56,10 @@ export interface EpisodeServiceDeps {
   /** The research configuration a format's stories are researched with, snapshotted into settings.research (unset: null). */
   researchFor?: (minutes: MinuteRange) => Record<string, unknown>;
   /**
-   * Called once Gate 1's decision is committed: the EpisodeDirector's nudge. Its failure is logged, never the
-   * decision's: the Director's own tick finds the decided episode anyway.
+   * Called once Gate 1's decision is committed: the EpisodeDirector's nudge. Its failure (a throw, or a promise it
+   * returns that rejects) is logged, never the decision's: the Director's own tick finds the decided episode anyway.
    */
-  onDecided?: (episodeId: string) => void | Promise<void>;
+  onDecided?: (episodeId: string) => void;
 }
 
 /** Why a channel is not pitched an episode. */

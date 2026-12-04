@@ -181,6 +181,7 @@ describe('the prompts', () => {
     const at = (iso: string) => new Date(iso);
     const ledger = (id: string, o: { outcome?: 'REJECTED' | 'ACCEPTED'; resolvable?: boolean; retired?: boolean; reason?: string; at?: string }) => ({
       id,
+      decisionKey: `commission:${id}`,
       stage: 'RESEARCH' as const,
       outcome: o.outcome ?? 'REJECTED',
       resolvable: o.resolvable ?? true,
