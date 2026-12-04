@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CARTOON_RENDER_STYLE,
   encodeMouthLevels,
+  narratorZone,
   presenterMascotFilesIn,
   RENDER_SPEC_VERSION,
   type RenderCaptionStyle,
@@ -16,6 +17,8 @@ import {
 } from '@docengine/core';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FIGURE_BOX } from './compositions/mascot-rig.ts';
+import { narratorBox } from './compositions/narrator-overlay.tsx';
 import { mouthLevels } from './mouth.ts';
 import { renderStills } from './render.ts';
 
@@ -210,5 +213,69 @@ describe('the narrator on screen (1080p stills)', () => {
       // Pixel-identical (not within a tolerance): the stills are lossless and drawn by the same browser.
       expect(differing(picture, { data, width: info.width, height: info.height }), g.file).toBeNull();
     }
+  });
+
+  it.skipIf(!browserExecutable)('draws him in his corner only, over the grade and under the boundary, and keeps the captions clear of it', { timeout: 300_000 }, async () => {
+    const zone = narratorZone(HEIGHT, W / H);
+    const corner = { x1: Math.ceil(zone.reserved.x1 * W), y0: Math.floor(zone.reserved.y0 * H) };
+    const box = narratorBox(HEIGHT, W, H);
+    const px = (x: number, y: number) => [box.left + x * box.unit, box.top + y * box.unit] as const;
+    const off = (f: number) => still('off-subtitle', spec({ captions: 'subtitle' }), OFF_FRAMES, f);
+    const on = (f: number) => still('on-subtitle', spec({ captions: 'subtitle', narrator: true }), OFF_FRAMES, f);
+
+    // On screen at rest, sliding out and back with his halo: every pixel he changes lies in his reserved corner.
+    for (const f of [F.rest, F.sliding, F.halo]) {
+      const d = differing(await off(f), await on(f));
+      expect(d, `frame ${f}: he is drawn`).not.toBeNull();
+      expect(d!.x1, `frame ${f}: right of his corner`).toBeLessThanOrEqual(corner.x1);
+      expect(d!.y0, `frame ${f}: above his corner`).toBeGreaterThanOrEqual(corner.y0);
+    }
+    // At rest he stands in his figure box, from its left edge to his soles, and fills most of it.
+    const [fx0, fy0] = px(FIGURE_BOX.x0, FIGURE_BOX.y0);
+    const [fx1, fy1] = px(FIGURE_BOX.x1, FIGURE_BOX.y1);
+    const rest = differing(await off(F.rest), await on(F.rest))!;
+    expect(Math.abs(rest.x0 - fx0)).toBeLessThanOrEqual(12);
+    expect(Math.abs(rest.y1 - fy1)).toBeLessThanOrEqual(6);
+    expect(rest.n).toBeGreaterThan(0.3 * (fx1 - fx0) * (fy1 - fy0));
+    // Sliding out, part of him is already past the frame's left edge.
+    expect(differing(await off(F.sliding), await on(F.sliding))!.x0).toBe(0);
+    // With his halo he reaches a little further round than his figure: white under his soles.
+    expect(rest.y1).toBeLessThanOrEqual(Math.ceil(fy1));
+    expect(differing(await off(F.halo), await on(F.halo))!.y1).toBeGreaterThan(Math.ceil(fy1) + 2);
+
+    // Away, nothing of him is drawn (no captions on either side of the comparison).
+    const plain = await still('plain', spec(), [F.away], F.away);
+    expect(differing(plain, await still('plain-on', spec({ narrator: true }), [F.away], F.away))).toBeNull();
+
+    // The captions (away, so nothing of him in the picture): a line that reaches into his corner without him is kept
+    // clear of it on both sides with him, wrapped onto more lines.
+    const inset = zone.reserved.x1;
+    for (const style of ['subtitle', 'bold'] as const) {
+      const without = differing(plain, await still(`off-${style}`, spec({ captions: style }), framesOf(`off-${style}`), F.away))!;
+      const withHim = differing(plain, await still(`on-${style}`, spec({ captions: style, narrator: true }), style === 'subtitle' ? OFF_FRAMES : [F.away], F.away))!;
+      expect(without.x0, `${style} without him`).toBeLessThan(inset * W);
+      expect(withHim.x0, style).toBeGreaterThanOrEqual(Math.floor(inset * W));
+      expect(withHim.x1, style).toBeLessThanOrEqual(Math.ceil((1 - inset) * W));
+      expect(withHim.y1 - withHim.y0, `${style}: wrapped`).toBeGreaterThan(1.5 * (without.y1 - without.y0));
+    }
+
+    // Over the vignette: his screen is the same pixels with the grade on and off. Under the boundary: black at frame 0.
+    const graded = spec({ narrator: true, style: { ...CARTOON_RENDER_STYLE, vignette: 0.6 }, boundary: true });
+    const [gradedRest, gradedStart] = [await still('graded', graded, [0, F.rest], F.rest), await still('graded', graded, [0, F.rest], 0)];
+    const ungraded = await on(F.rest);
+    const [sx0, sy0] = px(282, 317).map(Math.ceil) as [number, number];
+    const [sx1, sy1] = px(780, 710).map(Math.floor) as [number, number];
+    let same = 0;
+    for (let y = sy0; y < sy1; y++) {
+      for (let x = sx0; x < sx1; x++) {
+        const k = (y * W + x) * 3;
+        if (gradedRest.data[k] === ungraded.data[k] && gradedRest.data[k + 1] === ungraded.data[k + 1] && gradedRest.data[k + 2] === ungraded.data[k + 2]) same++;
+      }
+    }
+    expect(same).toBe((sx1 - sx0) * (sy1 - sy0));
+    // ... while the grade darkens the set's corner beside him.
+    const k = ((H - 4) * W + 4) * 3;
+    expect(gradedRest.data[k]! + gradedRest.data[k + 1]! + gradedRest.data[k + 2]!).toBeLessThan(ungraded.data[k]! + ungraded.data[k + 1]! + ungraded.data[k + 2]!);
+    expect(gradedStart.data.every((v) => v === 0)).toBe(true);
   });
 });
