@@ -17,6 +17,29 @@ import { spentUsd } from '../budget.ts';
  *   committed   = Σ_members spent(p) + Σ_open max(0, cap(p) − spent(p))
  *   canCommit(x)= committed + x ≤ episodes.episode_cap_usd
  *
+ * What a commitment adds (commitmentUsd): the `x` the Director asks canCommit for before it makes the commitment.
+ *
+ *   | Commitment                                                       | kind       | x                                                       |
+ *   |------------------------------------------------------------------|------------|---------------------------------------------------------|
+ *   | Commissioning a candidate (a slot, a replacement, a standby, …)  | COMMISSION | story_cap_usd                                           |
+ *   | Re-activating a reserve (§3.7)                                   | REACTIVATE | max(0, story_cap_usd + grants(p) − spent(p))            |
+ *   | A fix grant to an open member (the frame, a story in production) | GRANT      | the route's estimate                                    |
+ *   | A fix grant to a finished story, which re-opens it (§9.5)        | REOPEN     | max(0, story_cap_usd + grants(p) + estimate − spent(p)) |
+ *
+ * A fix grant to a finished story. A story fix after FINAL goes to a story whose segment is RENDERED: its unspent cap
+ * was released when it finished. The fix opens the story again, and the Autopilot then lets it spend up to its whole
+ * cap and grants (§6.4), not only the route's estimate, so the committed cost rises by the story's unspent cap as
+ * well as the estimate. That sum is the REOPEN amount (grants(p) is what the story holds before this grant), and it
+ * is what the Director asks canCommit for. The grant it records is still the route's estimate.
+ *
+ * The Director writes the EPISODE_BUDGET_GRANTED event and takes the story's STORY segment out of RENDERED in ONE
+ * transaction, after canCommit approved the REOPEN amount. Whether a story is finished is read from its segment
+ * alone; no stored row says "a fix is in progress". A grant left on a story whose segment is still RENDERED would add
+ * nothing to the committed cost while the Autopilot let the story spend it, so the two writes are never apart. While
+ * the fix runs the story is open, and a further grant to it is a plain GRANT. When the fix's render is in the order
+ * its segment is RENDERED again and what the fix did not spend is released; a later fix is another REOPEN, priced
+ * with every grant the story holds by then. grantCommitment picks the kind from the budget as it stands.
+ *
  * The members are the frame project and every story project of the episode, archived or not: an archived project's
  * spend is real, but it adds no headroom. Read-only and without locks: each project can spend no more than its own
  * cap (the Autopilot's per-step check), caps grow only through the Director's commitments, and one Director advances
@@ -31,7 +54,12 @@ export const FRAME_RESERVE_USD = 6;
 /** The ProjectEvent type of a budget grant, written on the frame project (§9.5, §11.2). */
 export const EPISODE_BUDGET_GRANTED = 'EPISODE_BUDGET_GRANTED';
 
-/** An EPISODE_BUDGET_GRANTED event's data: which member project the grant raises, by how much and why. */
+/**
+ * An EPISODE_BUDGET_GRANTED event's data: which member project the grant raises, by how much (more than nothing) and
+ * why. The Director parses its grant with this before it writes the event: events are append-only, and one grant on
+ * the frame project that does not read as this makes every budget read of the episode fail (see grantsFor). A route
+ * that costs nothing needs no grant, and none is written for it.
+ */
 export const EpisodeBudgetGrantData = z.looseObject({ projectId: z.uuid(), usd: z.number().positive().finite(), reason: z.string() });
 export type EpisodeBudgetGrantData = z.infer<typeof EpisodeBudgetGrantData>;
 
@@ -90,16 +118,22 @@ export interface CommitCheck {
   reason: string | null;
 }
 
-/** A commitment the Director makes (§11.2's table). */
+/** A commitment the Director makes (the table above; §11.2). */
 export type Commitment =
-  /** Commissioning a candidate: initial slots, replacements, a standby, a sixth story. */
+  /** Commissioning a candidate: initial slots, replacements, a standby, a story added for runtime. */
   | { kind: 'COMMISSION'; storyCapUsd: number }
   /** Re-activating a reserve (§3.7): what it may still spend once open again. */
   | { kind: 'REACTIVATE'; storyCapUsd: number; spentUsd: number; grantsUsd?: number }
-  /** A fix grant (§9.5): the route's estimate. */
-  | { kind: 'GRANT'; estimateUsd: number };
+  /** A fix grant (§9.5) to a member that is open (the frame, a story in production): the route's estimate. */
+  | { kind: 'GRANT'; estimateUsd: number }
+  /**
+   * A fix grant (§9.5) to a finished story, which opens it again: what the story may spend once open, its unspent
+   * cap included. `grantsUsd` is what the story holds before this grant. The grant event and the story's segment
+   * leaving RENDERED are one transaction (see the head of this file).
+   */
+  | { kind: 'REOPEN'; storyCapUsd: number; spentUsd: number; grantsUsd?: number; estimateUsd: number };
 
-/** The amount a commitment adds to the committed cost (USD). */
+/** The amount a commitment adds to the committed cost (USD): the `x` to ask canCommit for. */
 export function commitmentUsd(c: Commitment): number {
   switch (c.kind) {
     case 'COMMISSION':
@@ -108,10 +142,29 @@ export function commitmentUsd(c: Commitment): number {
       return microsToUsd(Math.max(0, usdToMicros(nonNegative(c.storyCapUsd, 'storyCapUsd')) + usdToMicros(nonNegative(c.grantsUsd ?? 0, 'grantsUsd')) - usdToMicros(nonNegative(c.spentUsd, 'spentUsd'))));
     case 'GRANT':
       return nonNegative(c.estimateUsd, 'estimateUsd');
+    case 'REOPEN':
+      return microsToUsd(
+        Math.max(0, usdToMicros(nonNegative(c.storyCapUsd, 'storyCapUsd')) + usdToMicros(nonNegative(c.grantsUsd ?? 0, 'grantsUsd')) + usdToMicros(nonNegative(c.estimateUsd, 'estimateUsd')) - usdToMicros(nonNegative(c.spentUsd, 'spentUsd'))),
+      );
   }
 }
 
-/** Whether a member still holds headroom: not archived, and not a finished story. */
+/**
+ * The commitment a fix grant of `estimateUsd` to a member project is (§9.5), from the budget as it stands: a GRANT
+ * to an open member, a REOPEN to a finished story. Two cases are errors, because no grant can be made there:
+ *   - "Project <id> is not a member of this episode's budget" (not its frame, nor one of its story projects);
+ *   - "Project <id> is archived: a grant goes to a member that can spend it, so a reserve is re-activated first
+ *     (REACTIVATE)".
+ */
+export function grantCommitment(budget: Pick<EpisodeBudget, 'storyCapUsd' | 'members'>, projectId: string, estimateUsd: number): Commitment {
+  const member = budget.members.find((m) => m.projectId === projectId);
+  if (!member) throw new Error(`Project ${projectId} is not a member of this episode's budget`);
+  if (member.archived) throw new Error(`Project ${projectId} is archived: a grant goes to a member that can spend it, so a reserve is re-activated first (REACTIVATE)`);
+  if (member.finished) return { kind: 'REOPEN', storyCapUsd: budget.storyCapUsd, spentUsd: member.spentUsd, grantsUsd: member.grantsUsd, estimateUsd };
+  return { kind: 'GRANT', estimateUsd };
+}
+
+/** Whether a member still holds headroom: not archived, and not a finished story (its STORY segment RENDERED). */
 export function isOpen(project: { role: 'FRAME' | 'STORY'; archivedAt: Date | null; segmentStatus: EpisodeSegmentStatus | null }): boolean {
   if (project.archivedAt) return false;
   return !(project.role === 'STORY' && project.segmentStatus === 'RENDERED');
@@ -119,7 +172,10 @@ export function isOpen(project: { role: 'FRAME' | 'STORY'; archivedAt: Date | nu
 
 /**
  * The EPISODE_BUDGET_GRANTED events on the episode's frame project, by the project each raises. A grant whose data
- * does not read as {projectId, usd, reason} is an error: a budget never guesses.
+ * does not read as {projectId, usd, reason} (EpisodeBudgetGrantData; a `usd` of 0 does not) is an error, because a
+ * budget never guesses: "The budget grant <eventId> on frame project <id> does not read as {projectId, usd, reason}:
+ * <the fields at fault>". episodeBudget, committedUsd, canCommit and the cost report (episodeCostReport,
+ * freezeCostReport) read the grants through this and fail with the same error, until the event is repaired by hand.
  */
 export async function grantsFor(db: Db, episodeId: string): Promise<Map<string, ProjectGrants>> {
   const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });

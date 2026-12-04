@@ -2,10 +2,13 @@ import { NotFoundError } from '@docengine/pipeline';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedSayWhatChannel } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
-import { FRAME_RESERVE_USD, canCommit, commitmentUsd, committedUsd, episodeBudget, grantsFor, isOpen } from './budget.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, FRAME_RESERVE_USD, canCommit, commitmentUsd, committedUsd, episodeBudget, grantCommitment, grantsFor, isOpen } from './budget.ts';
 import { seedCall, seedEpisode, seedGrant, seedStory, type SeedChannel, type SeededEpisode } from './cost-fixtures.ts';
 
 const db = useTestDatabase();
+
+/** A sum of dollar amounts as the budget reports it: to the micro-dollar. */
+const usd = (n: number) => Math.round(n * 1e6) / 1e6;
 
 describe('the committed cost (§11.2)', () => {
   let channel: SeedChannel;
@@ -121,6 +124,138 @@ describe('the committed cost (§11.2)', () => {
     expect(await committedUsd(db, ep.episodeId)).toBe(before + x);
   });
 
+  describe('a fix grant to a finished story (§9.5)', () => {
+    let k1: { projectId: string };
+    const member = async () => (await episodeBudget(db, ep.episodeId)).members.find((m) => m.projectId === k1.projectId)!;
+    const fixCommitment = async (estimateUsd: number) => grantCommitment(await episodeBudget(db, ep.episodeId), k1.projectId, estimateUsd);
+    /** What the Director does once canCommit approved: the grant event and the story's segment out of RENDERED, in one transaction. */
+    const grantAndReopen = (amount: number) =>
+      db.$transaction(async (tx) => {
+        const data = { projectId: k1.projectId, usd: amount, reason: 'Fix the third shot (test)' };
+        EpisodeBudgetGrantData.parse(data);
+        await tx.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: 'A fix grant (test)', data } });
+        await tx.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: k1.projectId, status: 'RENDERED' }, data: { status: 'PLANNED' } });
+      });
+    const rendered = () => db.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: k1.projectId }, data: { status: 'RENDERED' } });
+
+    // The frame's reserve 6, K1 finished with 12.40 spent of its 16, K2 in production with its whole cap: 34.40.
+    beforeEach(async () => {
+      k1 = await seedStory(db, ep, { key: 'K1', segment: { segmentKey: 'S1', position: 2, status: 'RENDERED' } });
+      await seedCall(db, { projectId: k1.projectId, actualUsd: 12.4 });
+      await seedStory(db, ep, { key: 'K2', segment: { segmentKey: 'S2', position: 4 } });
+    });
+
+    it('commits what the story may spend once it is open again, not the estimate alone', async () => {
+      expect(await committedUsd(db, ep.episodeId)).toBe(34.4);
+      expect(await member()).toMatchObject({ finished: true, open: false, capUsd: 16, headroomUsd: 0 });
+      const reopen = await fixCommitment(2.75);
+      expect(reopen).toEqual({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 0, estimateUsd: 2.75 });
+      const x = commitmentUsd(reopen);
+      expect(x).toBe(6.35);
+
+      // A cap the estimate alone would fit under: the re-opened story may spend 6.35, so the fix is refused.
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 38 } });
+      expect((await canCommit(db, ep.episodeId, 2.75)).ok).toBe(true);
+      expect(await canCommit(db, ep.episodeId, x)).toMatchObject({ ok: false, requestedUsd: 6.35, committedUsd: 34.4, capUsd: 38 });
+
+      // At the exact cap it is approved, and the grant with the re-opening raises the committed cost by exactly x.
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 40.75 } });
+      expect((await canCommit(db, ep.episodeId, x)).ok).toBe(true);
+      await grantAndReopen(2.75);
+      expect(await member()).toMatchObject({ finished: false, open: true, grantsUsd: 2.75, capUsd: 18.75, headroomUsd: 6.35 });
+      const during = await episodeBudget(db, ep.episodeId);
+      expect(during.committedUsd).toBe(usd(34.4 + x));
+      expect(during.committedUsd).toBe(during.episodeCapUsd);
+      expect(during.headroomUsd).toBe(0);
+
+      // The fix's render is in the order: finished again, and what the fix did not spend is released.
+      await seedCall(db, { projectId: k1.projectId, actualUsd: 2.5 });
+      await rendered();
+      expect(await member()).toMatchObject({ finished: true, open: false, spentUsd: 14.9, headroomUsd: 0 });
+      expect(await committedUsd(db, ep.episodeId)).toBe(36.9);
+    });
+
+    it.each([
+      // [the route's estimate, the episode cap]: 34.40 is committed, and the re-opening adds 3.60 + the estimate.
+      [2.75, 40.75],
+      [2.75, 40.749999],
+      [2.75, 38],
+      [7.25, 45.25],
+      [7.25, 45],
+      [0.55, 38.55],
+      [0.55, 38.5],
+      [3.6, 110],
+    ])('approves a fix of $%d under a cap of $%d exactly when the re-opened story fits', async (estimateUsd, capUsd) => {
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: capUsd } });
+      const x = commitmentUsd(await fixCommitment(estimateUsd));
+      expect(x).toBe(usd(16 + estimateUsd - 12.4));
+      const check = await canCommit(db, ep.episodeId, x);
+      // The estimate alone fits under every one of these caps: it is not what the fix commits.
+      expect((await canCommit(db, ep.episodeId, estimateUsd)).ok).toBe(true);
+      // Whatever canCommit said, see what the grant and the re-opening do to the committed cost.
+      await grantAndReopen(estimateUsd);
+      const after = await episodeBudget(db, ep.episodeId);
+      expect(after.committedUsd).toBe(usd(34.4 + x));
+      expect(check.ok).toBe(after.committedUsd <= after.episodeCapUsd);
+    });
+
+    it('counts every further grant: to the open story its estimate, to the finished one its unspent cap again', async () => {
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 60 } });
+      const committed: number[] = [await committedUsd(db, ep.episodeId)];
+      const step = async (x: number) => {
+        expect((await canCommit(db, ep.episodeId, x)).ok).toBe(true);
+        return x;
+      };
+
+      // The first fix re-opens the story: 16 + 0 + 2.75 − 12.40.
+      const first = await step(commitmentUsd(await fixCommitment(2.75)));
+      expect(first).toBe(6.35);
+      await grantAndReopen(2.75);
+      committed.push(await committedUsd(db, ep.episodeId));
+      expect(committed[1]).toBe(usd(committed[0]! + first));
+
+      // A second grant while the fix runs: the story is open, so it is a plain GRANT of its estimate.
+      const second = await fixCommitment(1.2);
+      expect(second).toEqual({ kind: 'GRANT', estimateUsd: 1.2 });
+      await step(commitmentUsd(second));
+      await grantAndReopen(1.2);
+      committed.push(await committedUsd(db, ep.episodeId));
+      expect(committed[2]).toBe(41.95);
+      expect(await member()).toMatchObject({ open: true, grantsUsd: 3.95, capUsd: 19.95, headroomUsd: 7.55 });
+
+      // The fix spends 3.00 and its render is in the order: finished at 15.40 spent, the rest released.
+      await seedCall(db, { projectId: k1.projectId, actualUsd: 3 });
+      await rendered();
+      committed.push(await committedUsd(db, ep.episodeId));
+      expect(committed[3]).toBe(37.4);
+
+      // A third fix re-opens it with every grant it holds: 16 + 3.95 + 2.75 − 15.40. Not the estimate alone, and not free.
+      const third = await fixCommitment(2.75);
+      expect(third).toEqual({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 15.4, grantsUsd: 3.95, estimateUsd: 2.75 });
+      expect(commitmentUsd(third)).toBe(7.3);
+      await step(commitmentUsd(third));
+      await grantAndReopen(2.75);
+      committed.push(await committedUsd(db, ep.episodeId));
+      expect(committed[4]).toBe(44.7);
+      expect(await member()).toMatchObject({ open: true, grantsUsd: 6.7, capUsd: 22.7, headroomUsd: 7.3 });
+      const budget = await episodeBudget(db, ep.episodeId);
+      expect(budget.committedUsd).toBeLessThanOrEqual(budget.episodeCapUsd);
+    });
+
+    it('prices the re-opening inside the Director’s transaction as well', async () => {
+      await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 40.75 } });
+      const after = await db.$transaction(async (tx) => {
+        const x = commitmentUsd(grantCommitment(await episodeBudget(tx, ep.episodeId), k1.projectId, 2.75));
+        expect(await canCommit(tx, ep.episodeId, x)).toMatchObject({ ok: true, requestedUsd: 6.35 });
+        await tx.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: 'A fix grant (test)', data: { projectId: k1.projectId, usd: 2.75, reason: 'Fix the third shot (test)' } } });
+        await tx.episodeSegment.updateMany({ where: { episodeId: ep.episodeId, storyProjectId: k1.projectId }, data: { status: 'PLANNED' } });
+        return episodeBudget(tx, ep.episodeId);
+      });
+      expect(after.committedUsd).toBe(40.75);
+      expect((await canCommit(db, ep.episodeId, 0.000001)).ok).toBe(false);
+    });
+  });
+
   it('commits up to the cap exactly, and refuses a micro-dollar more with the numbers', async () => {
     await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 50 } });
     await seedStory(db, ep, { key: 'K1' });
@@ -147,8 +282,38 @@ describe('commitmentUsd and isOpen', () => {
     expect(commitmentUsd({ kind: 'REACTIVATE', storyCapUsd: 16, spentUsd: 6.5 })).toBe(9.5);
     expect(commitmentUsd({ kind: 'REACTIVATE', storyCapUsd: 16, spentUsd: 6.5, grantsUsd: 2 })).toBe(11.5);
     expect(commitmentUsd({ kind: 'REACTIVATE', storyCapUsd: 16, spentUsd: 20 })).toBe(0);
+  });
+
+  it('prices a fix grant by what it goes to: an open member its estimate, a finished story its re-opening', () => {
     expect(commitmentUsd({ kind: 'GRANT', estimateUsd: 2.75 })).toBe(2.75);
+    expect(commitmentUsd({ kind: 'GRANT', estimateUsd: 0 })).toBe(0);
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, estimateUsd: 2.75 })).toBe(6.35);
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 2.75, estimateUsd: 2.75 })).toBe(9.1);
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 20, grantsUsd: 1, estimateUsd: 2.75 })).toBe(0);
+    // In micro-dollars: 16.1 + 0.2 + 0.1 − 12.3 is 4.1, not 4.1000000000000005.
+    expect(commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16.1, spentUsd: 12.3, grantsUsd: 0.2, estimateUsd: 0.1 })).toBe(4.1);
     expect(() => commitmentUsd({ kind: 'GRANT', estimateUsd: -1 })).toThrow(RangeError);
+    expect(() => commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, estimateUsd: Number.NaN })).toThrow(RangeError);
+    expect(() => commitmentUsd({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: -1, estimateUsd: 2 })).toThrow(RangeError);
+  });
+
+  it('picks the kind of a fix grant from the budget as it stands', () => {
+    const member = { headroomUsd: 0, grantsUsd: 0, capUsd: 16, spentUsd: 9, archived: false, finished: false, open: true };
+    const budget = {
+      storyCapUsd: 16,
+      members: [
+        { ...member, projectId: 'frame', role: 'FRAME' as const, capUsd: FRAME_RESERVE_USD, spentUsd: 3 },
+        { ...member, projectId: 'open', role: 'STORY' as const },
+        { ...member, projectId: 'finished', role: 'STORY' as const, finished: true, open: false, spentUsd: 12.4, grantsUsd: 2, capUsd: 18 },
+        { ...member, projectId: 'reserve', role: 'STORY' as const, archived: true, open: false },
+      ],
+    };
+    expect(grantCommitment(budget, 'frame', 1.75)).toEqual({ kind: 'GRANT', estimateUsd: 1.75 });
+    expect(grantCommitment(budget, 'open', 2.75)).toEqual({ kind: 'GRANT', estimateUsd: 2.75 });
+    expect(grantCommitment(budget, 'finished', 2.75)).toEqual({ kind: 'REOPEN', storyCapUsd: 16, spentUsd: 12.4, grantsUsd: 2, estimateUsd: 2.75 });
+    expect(commitmentUsd(grantCommitment(budget, 'finished', 2.75))).toBe(8.35);
+    expect(() => grantCommitment(budget, 'reserve', 2.75)).toThrow('Project reserve is archived: a grant goes to a member that can spend it, so a reserve is re-activated first (REACTIVATE)');
+    expect(() => grantCommitment(budget, 'stranger', 2.75)).toThrow("Project stranger is not a member of this episode's budget");
   });
 
   it('keeps a member open unless it is archived or a finished story', () => {

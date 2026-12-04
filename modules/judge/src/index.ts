@@ -100,6 +100,7 @@ export {
   commitmentUsd,
   committedUsd,
   episodeBudget,
+  grantCommitment,
   grantsFor,
   isOpen,
   type BudgetGrant,
