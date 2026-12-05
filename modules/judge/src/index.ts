@@ -530,4 +530,4 @@ export { FINAL_ARTIFACT_KIND, FINAL_TARGET_RULE, TOO_LARGE_PREFIX, buildFinalDig
 export { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, cutFailedHold, loadFinish, manifestHashOf, manifestOf, type CutState, type FinishState, type Manifest, type SegmentState } from './episodes/steps/assembling.ts';
 export { EPISODE_PACKAGING_ESTIMATE_USD, type QaAction, type QaExtra } from './episodes/steps/qa.ts';
 export { type AwaitAction, type AwaitExtra } from './episodes/steps/awaiting.ts';
-export { type FinalDecision } from './episodes/service.ts';
+export { PILOT_PRIVACY_NOTE, STALE_CUT, gate2Approval, isPilot, type FinalDecision } from './episodes/service.ts';

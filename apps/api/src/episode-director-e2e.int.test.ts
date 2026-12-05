@@ -1,39 +1,43 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { EPISODE_STATUS_CHANGED, EpisodeStatusChangedData, type EpisodeStatus } from '@docengine/core';
-import { EPISODE_PITCH_TASK, episodeBudget, episodeCostReport } from '@docengine/judge';
-import { CountingSearch, FakePitchAI, experimentsPitch } from '@docengine/judge/episodes/testing';
+import { DEFAULT_DELIVERY, EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, spokenWordCount, type PitchCandidate, type StoryTone } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, PILOT_PRIVACY_NOTE, YouTubeClient, episodeCostReport, seal, tokenKey } from '@docengine/judge';
+import { CountingSearch, FakePitchAI, pitchStory, themedPitch } from '@docengine/judge/episodes/testing';
 import { FakeStudioAI } from '@docengine/judge/testing';
-import type { StageHandler } from '@docengine/pipeline';
-import { ALL_MOCK, buildAssetKey, createProviders, fileStorage, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type TextGenerationResult } from '@docengine/providers';
+import { ALL_MOCK, buildAssetKey, createProviders, fileStorage, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type ProviderSet, type TextGenerationResult } from '@docengine/providers';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
+import { qaDone } from '../../../modules/judge/src/episodes/finish-fixtures.ts';
 import { testVideoArgs } from '../../../modules/episode-media/src/testing.ts';
 import { runFfmpeg, sha256 } from '../../../modules/episode-media/src/tools.ts';
-import { researched, scriptApproved, storyOf } from '../../../test/fixtures/episode-director.ts';
+import { researched, scriptApproved } from '../../../test/fixtures/episode-director.ts';
+import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
 
 /**
- * The EpisodeDirector end to end on the production wiring (docs/design/ANTHOLOGY_EPISODES.md §12.4, steps 1–9; the
- * A5b plan's e2e): a three-story pilot pitched, approved at Gate 1, commissioned, scripted, ordered, narrated and
- * produced (each story rendered through a test ANIMATION_RENDER stage that writes a member render and its MP4: the
- * plan's Q5, as AnimationService.render refuses a MOCK stage), its connective segments rendered, assembled, QA'd,
- * packaged and judged at FINAL in one call, waiting at Gate 2, where the owner's approval is accepted (a publication
- * SCHEDULED; nothing is uploaded: no publishing client is configured). Scripted models and search, MOCK providers
- * otherwise, real ffmpeg and a real database: nothing is paid and nothing is published. It passes twice in a row.
+ * The EpisodeDirector end to end on the production wiring (docs/design/ANTHOLOGY_EPISODES.md §12.4; the A5b plan's
+ * e2e): the owner's pilot, the three money stories they named (the Hanoi rat bounty of 1902, Diocletian's price edict
+ * of 301 AD, the Kipper- und Wipperzeit of the 1620s), pitched, approved at Gate 1, commissioned and scripted; its
+ * running order sent back by the Judge with no other order the rules allow, held for the owner (no-other-order) and
+ * gone on with (PROCEED); narrated, produced (the stories' renders passed as their segments, the frame written,
+ * narrated and rendered), assembled, QA'd, packaged and judged at FINAL once; at Gate 2 the owner's approval uploads it
+ * private with no publish time, whatever was asked (SW-028: it is the pilot), through a scripted platform; then
+ * PUBLISHED with its cost report frozen.
  *
- * Skipped until A5b2 merges: ORDERING, NARRATING and PRODUCING are A5b2's steps (here they wait as stubs), and the
- * stories' approved scripts, their narration and the scripted frame writer the run needs come with it. What is left to
- * wire then is listed in the A5b3 report.
+ * Real: the container's Director, Autopilot, Judge, EpisodeService, Packager and Publisher, the job runner for the
+ * pitch, a real database. Scripted: the models (the pitch writer, the Judge, the Packager) and search; the facts the
+ * media jobs leave (a narration, a story's render passed by the Judge, the frame's script and its render, the cut's
+ * master, the QA report) written by hand as their stages leave them (A5b2's production fixtures, the finish fixtures),
+ * the master a real short MP4. MOCK providers otherwise: nothing is paid and nothing leaves the process. It passes twice
+ * in a row.
  */
-
-const A5B2 = 'enabled when A5b2 merges: its ORDERING, NARRATING and PRODUCING steps and their fixtures drive steps 5-7';
 
 const db = useTestDatabase();
 let open: AppContainer[] = [];
@@ -46,9 +50,42 @@ afterEach(async () => {
   dirs = [];
 });
 
-/** One model for the studio: the pitch writer answers the pitch, the studio's fake everything else (the Judge, the Packager, the stages' planning). */
+/** The stories the owner named for the pilot, in their order. */
+const NAMED = ['Hanoi rat bounty, 1902', "Diocletian's price edict, 301 AD", 'Kipper- und Wipperzeit, 1620s'];
+
+/** Each named story as the pitch writer gives it, and the claims its research finds (C001 and C002, cited by its script). */
+const PILOT: { story: Parameters<typeof pitchStory>[0]; claims: [string, string] }[] = [
+  {
+    story: { title: 'The Great Hanoi Rat Hunt', subjectKey: 'Hanoi rat massacre, 1902', subject: 'economics', era: '1902', region: 'French Indochina, Hanoi', tone: 'ABSURD', score: 8.4 },
+    claims: ['In 1902 the French administration in Hanoi paid a bounty for every rat tail brought in (test).', 'Hanoi rat catchers cut off the tails and let the rats go to breed more (test).'],
+  },
+  {
+    story: { title: 'The Emperor Who Fixed Every Price', subjectKey: "Diocletian's Edict on Maximum Prices, 301", subject: 'economics', era: '301 AD', region: 'Roman Empire', tone: 'SCANDAL', score: 8.2 },
+    claims: ['In 301 Diocletian fixed a maximum price for the goods of the empire (test).', 'Merchants hid their goods rather than sell them at the fixed prices (test).'],
+  },
+  {
+    story: { title: 'The Clipping Years', subjectKey: 'Kipper- und Wipperzeit, 1619–1623', subject: 'economics', era: '1620s', region: 'Holy Roman Empire', tone: 'ABSURD', score: 8.0 },
+    claims: ['In the 1620s German mints clipped and debased their own coins (test).', 'Towns across the empire refused the clipped coins (test).'],
+  },
+];
+
+/** The writer's pitch: the three named stories first (named 1 to 3), then three of its own. */
+function pilotPitch() {
+  const others: { title: string; subjectKey: string; era: string; region: string; tone: StoryTone }[] = [
+    { title: 'The Tulip Crash', subjectKey: 'Tulip mania, 1637', era: '17th century', region: 'Dutch Republic', tone: 'SCANDAL' },
+    { title: 'The Mississippi Bubble', subjectKey: 'Mississippi Company collapse, 1720', era: '18th century', region: 'France', tone: 'TRAGEDY' },
+    { title: 'The Island of Stone Money', subjectKey: 'Rai stones of Yap', era: '19th century', region: 'Micronesia', tone: 'WONDER' },
+  ];
+  const candidates: PitchCandidate[] = [...PILOT.map((p, i) => ({ ...pitchStory(p.story), named: i + 1 })), ...others.map((o) => ({ ...pitchStory({ ...o, subject: 'economics', score: 7.5 }), named: null }))];
+  return themedPitch('Money that stopped working', candidates);
+}
+
+/** One model for the studio: the pitch writer answers the pitch, the scripted episode package its task, the studio's fake everything else (the Judge, the stages' planning). */
 class RoutingAI implements AIProvider {
   readonly info: ProviderInfo;
+  /** The Packager's answer for the episode's cut (set once the running order is known: its claims are keyed by segment). */
+  episodePackage: unknown = null;
+  packageCalls = 0;
   constructor(
     readonly studio: FakeStudioAI,
     readonly pitch: FakePitchAI,
@@ -58,58 +95,69 @@ class RoutingAI implements AIProvider {
   generateText(): Promise<TextGenerationResult> {
     return this.studio.generateText();
   }
-  generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
-    return req.task === EPISODE_PITCH_TASK ? this.pitch.generateObject(req) : this.studio.generateObject(req);
+  async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    if (req.task === EPISODE_PITCH_TASK) return this.pitch.generateObject(req);
+    if (req.task === EPISODE_PACKAGE_TASK) {
+      if (!this.episodePackage) throw new Error('The episode package was asked for before the test set its answer');
+      this.packageCalls++;
+      return { object: req.schema.parse(this.episodePackage), meta: { provider: 'fake-ai', model: 'fake-packager', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 4000 }, { unit: 'OUTPUT_TOKENS', quantity: 600 }] } };
+    }
+    return this.studio.generateObject(req);
   }
 }
 
 /**
- * The test ANIMATION_RENDER stage (Q5): the render the service queued, made as a member render of the story's
- * narration length (a test pattern with a tone, real ffmpeg), its MP4 stored, the render SUCCEEDED with
- * narrationOffsetMs 0 in its report. It counts how many run at once: no two members of an episode may.
+ * The publishing platform, scripted (no network): the token, the upload session (its metadata kept), the master's
+ * streamed PUT (its bytes counted, a video id answered) and the custom thumbnail.
  */
-function stubAnimationStage(dir: string) {
-  const seen = { running: 0, most: 0, renders: 0 };
-  const stage: StageHandler = {
-    type: 'ANIMATION_RENDER',
-    mock: false,
-    run: async (ctx) => {
-      seen.running++;
-      seen.most = Math.max(seen.most, seen.running);
-      try {
-        const { renderId } = ctx.job.input as { renderId: string };
-        const render = await ctx.db.animationRender.findUniqueOrThrow({ where: { id: renderId } });
-        const voice = render.voiceAssemblyId ? await ctx.db.voiceAssembly.findUnique({ where: { id: render.voiceAssemblyId }, select: { totalDurationMs: true } }) : null;
-        const durationMs = voice?.totalDurationMs ?? 6_000;
-        await mkdir(dir, { recursive: true });
-        const file = join(dir, `${renderId}.mp4`);
-        await runFfmpeg(testVideoArgs(file, durationMs, { width: 320, height: 180, tone: 330 }));
-        const bytes = new Uint8Array(await readFile(file));
-        const assetId = randomUUID();
-        const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId, ext: 'mp4' });
-        await fileStorage(ctx.providers.storage).putFile(storageKey, file, { contentType: 'video/mp4' });
-        await ctx.db.mediaAsset.create({ data: { id: assetId, projectId: ctx.project.id, kind: 'VIDEO_CLIP', storageKey, mimeType: 'video/mp4', sizeBytes: BigInt(bytes.byteLength), durationMs, width: 320, height: 180, checksumSha256: sha256(bytes), provider: 'animation-render', isMock: true } });
-        await ctx.db.animationRender.update({ where: { id: renderId }, data: { status: 'SUCCEEDED', assetId, report: { variant: 'EPISODE_MEMBER', narrationOffsetMs: 0 }, checksPassed: true, costUsd: 0 } });
-        seen.renders++;
-        return { renderId, assetId, durationMs };
-      } finally {
-        seen.running--;
-      }
-    },
+function scriptedPlatform() {
+  const sessions: { title: string; privacyStatus: unknown; publishAt: unknown }[] = [];
+  const sent: number[] = [];
+  const thumbnails: string[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'access-token (test)' });
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable')) {
+      const meta = JSON.parse(String(init?.body)) as { snippet: { title: string }; status: Record<string, unknown> };
+      sessions.push({ title: meta.snippet.title, privacyStatus: meta.status.privacyStatus, publishAt: meta.status.publishAt ?? null });
+      return new Response('', { status: 200, headers: { location: `https://upload.test/session/${sessions.length}` } });
+    }
+    if (url.startsWith('https://upload.test/session/')) {
+      let bytes = 0;
+      for await (const chunk of init!.body as unknown as AsyncIterable<Uint8Array>) bytes += chunk.byteLength;
+      sent.push(bytes);
+      return Response.json({ id: `video-e2e-${sessions.length}` });
+    }
+    if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set')) {
+      thumbnails.push(new URL(url).searchParams.get('videoId') ?? '');
+      return Response.json({});
+    }
+    throw new Error(`The scripted platform got an unexpected request: ${init?.method ?? 'GET'} ${url}`);
   };
-  return { stage, seen };
+  return { fetch, sessions, sent, thumbnails };
 }
 
 async function start() {
   const dir = await mkdtemp(join(tmpdir(), 'episode-e2e-'));
   dirs.push(dir);
-  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', AUTOPILOT_ENABLED: 'true', EPISODES_ENABLED: 'true', QA_MODEL: 'qa-mock' });
+  const env = parseEnv({
+    DATABASE_URL: process.env.TEST_DATABASE_URL!,
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    WEB_DIST_DIR: '/nonexistent',
+    AUTOPILOT_ENABLED: 'true',
+    EPISODES_ENABLED: 'true',
+    QA_MODEL: 'qa-mock',
+    TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+  });
   const studio = new FakeStudioAI();
   const pitch = new FakePitchAI();
-  const { stage, seen } = stubAnimationStage(join(dir, 'renders'));
-  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai: new RoutingAI(studio, pitch), research: new CountingSearch() }, stages: { ANIMATION_RENDER: stage } });
+  const ai = new RoutingAI(studio, pitch);
+  const platform = scriptedPlatform();
+  const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai, research: new CountingSearch() };
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers, youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }) });
   open.push(c);
-  return { c, studio, pitch, renders: seen, director: c.director!, episodes: c.episodes! };
+  return { c, env, dir, providers, studio, pitch, ai, platform, director: c.director!, episodes: c.episodes! };
 }
 type Run = Awaited<ReturnType<typeof start>>;
 
@@ -121,29 +169,95 @@ async function quiet(c: AppContainer): Promise<void> {
   }
 }
 
-/** The budget rule after every look: what the episode has committed never passes its cap. */
-async function withinCap(episodeId: string) {
-  const b = await episodeBudget(db, episodeId);
-  expect(b.committedUsd).toBeLessThanOrEqual(b.episodeCapUsd);
+const episodeOf = (id: string) => db.episode.findUniqueOrThrow({ where: { id } });
+const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+
+/** The story's research says its own two claims (C001, C002), as `researched` leaves it with test text. */
+async function claimsSaid(projectId: string, claims: readonly [string, string]) {
+  for (const [i, statement] of claims.entries()) await db.researchClaim.updateMany({ where: { dossier: { projectId }, claimKey: `C00${i + 1}` }, data: { statement } });
 }
 
-/** Runs the jobs, the Autopilot and the Director until the episode is `status` (a hold fails the run with its reason). */
-async function driveTo(s: Run, episodeId: string, status: EpisodeStatus, max = 60): Promise<void> {
-  for (let i = 0; i < max; i++) {
-    const e = await db.episode.findUniqueOrThrow({ where: { id: episodeId }, select: { status: true, holdReason: true } });
-    if (e.status === status) return;
-    if (e.holdReason) throw new Error(`The episode is held at ${e.status}: ${e.holdReason}`);
-    await s.c.runner.drain();
-    await quiet(s.c);
-    await s.director.advance(episodeId, 'test');
-    await withinCap(episodeId);
+/** The story's approved script tells its two claims: one scene, two blocks, each citing its claim (what the package rests on). */
+async function scriptCites(projectId: string) {
+  const script = await db.script.findFirstOrThrow({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' } });
+  const claims = await db.researchClaim.findMany({ where: { dossier: { projectId }, claimKey: { in: ['C001', 'C002'] } }, orderBy: { claimKey: 'asc' } });
+  const lv = (await db.languageVersion.findFirst({ where: { projectId } })) ?? (await db.languageVersion.create({ data: { projectId, language: 'en' } }));
+  const scene = await db.scene.create({ data: { scriptId: script.id, sceneKey: 'seq-1', sortOrder: 0, sequenceNumber: 1, title: 'The story (test)', targetDurationSec: 300, reviewStatus: 'APPROVED' } });
+  const narration = await db.sceneNarration.create({ data: { sceneId: scene.id, languageVersionId: lv.id, text: claims.map((c) => c.statement).join('\n\n'), wordCount: claims.reduce((n, c) => n + spokenWordCount(c.statement), 0), estimatedDurationSec: 300 } });
+  for (const [i, c] of claims.entries()) {
+    const block = await db.scriptBlock.create({
+      data: {
+        scriptId: script.id,
+        narrationId: narration.id,
+        blockKey: `1.${i + 1}`,
+        sortOrder: i,
+        text: c.statement,
+        generatedText: c.statement,
+        infoClass: 'DOCUMENTED',
+        delivery: json(DEFAULT_DELIVERY),
+        visual: json({ intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: '' }),
+        wordCount: spokenWordCount(c.statement),
+        estimatedDurationSec: 150,
+      },
+    });
+    await db.scriptBlockClaim.create({ data: { blockId: block.id, claimId: c.id } });
   }
-  const e = await db.episode.findUniqueOrThrow({ where: { id: episodeId }, select: { status: true } });
-  throw new Error(`The episode is ${e.status} after ${max} rounds, not ${status}`);
+}
+
+/**
+ * What the Packager answers for the cut: five titles and three thumbnails, each citing a claim its story's script says,
+ * keyed by the story's segment in the running order (S1…), in sentence case and with no figure the claim lacks.
+ */
+function episodePackage(segmentOf: (named: number) => string) {
+  const [hanoi, diocletian, kipper] = [segmentOf(1), segmentOf(2), segmentOf(3)];
+  return {
+    titles: [
+      { text: 'Hanoi paid a bounty for every rat tail', claimKeys: [`${hanoi}:C001`] },
+      { text: 'Diocletian fixed a maximum price for the goods of the empire', claimKeys: [`${diocletian}:C001`] },
+      { text: 'German mints clipped and debased their own coins', claimKeys: [`${kipper}:C001`] },
+      { text: 'Rat catchers let the rats go to breed more', claimKeys: [`${hanoi}:C002`] },
+      { text: 'Merchants hid their goods rather than sell them', claimKeys: [`${diocletian}:C002`] },
+    ],
+    lead: 'Three times a price stopped meaning anything, and the people who found the loophole (test).',
+    summary: 'A bounty that bred rats, an edict that emptied the markets, and coins clipped by the mints that struck them (test).',
+    thumbnails: [
+      { layout: 'subject-dominant', text: 'RAT TAIL BOUNTY', claimKeys: [`${hanoi}:C001`], story: hanoi, mascotPose: null },
+      { layout: 'character-side', text: 'PRICES FIXED', claimKeys: [`${diocletian}:C001`], story: diocletian, mascotPose: 'presenting' },
+      { layout: 'mascot-reaction', text: 'CLIPPED COINS', claimKeys: [`${kipper}:C001`], story: kipper, mascotPose: 'shocked' },
+    ],
+    tags: ['money', 'strange history', 'say what'],
+    notes: ['The rat bounty is the strongest image (test).'],
+  };
+}
+
+/** The cut's assembly job ends as the stage ends it: the cut READY with its master (a real short MP4, stored), its chapters. */
+async function masterReady(s: Run, frameProjectId: string, cutId: string): Promise<{ assetId: string; sizeBytes: number }> {
+  const job = await db.job.findFirstOrThrow({ where: { projectId: frameProjectId, type: 'EPISODE_ASSEMBLE', status: { in: ['QUEUED', 'RUNNING'] }, input: { path: ['cutId'], equals: cutId } } });
+  const cut = await db.episodeCut.findUniqueOrThrow({ where: { id: cutId } });
+  const segments = await db.episodeSegment.findMany({ where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion }, orderBy: { position: 'asc' }, include: { storyProject: { select: { title: true } } } });
+  let at = 0;
+  const chapters = segments.map((x) => {
+    const c = { startMs: at, title: x.storyProject?.title ?? x.segmentKey, segmentKey: x.segmentKey };
+    at += x.durationMs ?? 0;
+    return c;
+  });
+  const file = join(s.dir, `${cutId}.mp4`);
+  await runFfmpeg(testVideoArgs(file, 2_000, { width: 320, height: 180, tone: 330 }));
+  const bytes = new Uint8Array(await readFile(file));
+  const assetId = randomUUID();
+  const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'RENDER', assetId, ext: 'mp4' });
+  await fileStorage(s.providers.storage).putFile(storageKey, file, { contentType: 'video/mp4' });
+  await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'RENDER', storageKey, mimeType: 'video/mp4', sizeBytes: BigInt(bytes.byteLength), checksumSha256: sha256(bytes), durationMs: at, provider: 'episode-assemble', isMock: true } });
+  await db.episodeCut.update({ where: { id: cutId }, data: { status: 'READY', assetId, durationMs: at, assembleJobId: job.id, chapters: json(chapters) } });
+  await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+  return { assetId, sizeBytes: bytes.byteLength };
 }
 
 const statuses = async (frameProjectId: string) =>
-  (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_STATUS_CHANGED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map((e) => EpisodeStatusChangedData.parse(e.data).to);
+  (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_STATUS_CHANGED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map((e) => {
+    const d = EpisodeStatusChangedData.parse(e.data);
+    return `${d.from ?? '-'}>${d.to} (${d.by})`;
+  });
 
 async function pilot(n: number): Promise<void> {
   const s = await start();
@@ -151,69 +265,142 @@ async function pilot(n: number): Promise<void> {
   const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
   await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L1' } });
 
-  // 1. The pitch: three stories, the owner's brief; no single-film ideas for the channel.
-  const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, brief: 'A three-story pilot of experiments that went wrong (test).' });
-  s.pitch.queue(experimentsPitch());
-  await driveTo(s, ep.id, 'PITCHED');
-  expect(await db.channelIdea.count({ where: { channelId: channel.channelId } })).toBe(0);
+  // 1. The owner's pilot: three stories, named. The pitch job runs on the scripted writer: the three pinned first.
+  const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+  /** The Director looks, within the episode's cap, and every nudge it and the Autopilot start has finished. */
+  const look = async () => {
+    const r = await s.director.advance(ep.id, 'test');
+    await quiet(s.c);
+    await withinCap(db, ep.id);
+    return r;
+  };
+  s.pitch.queue(pilotPitch());
+  await s.director.advance(ep.id, 'test');
+  await s.c.runner.drain();
+  await quiet(s.c);
+  expect(await episodeOf(ep.id)).toMatchObject({ holdReason: null, status: 'PITCHED', storiesTarget: 3 });
 
-  // 2. Gate 1: approved; three story projects researching.
+  // 2. Gate 1: approved; the three named stories commissioned, researched (their own claims) and accepted: SCRIPTING.
   await s.episodes.decide(ep.id, { decision: 'APPROVE' }, 'owner');
   await quiet(s.c);
-  const stories = await db.project.findMany({ where: { episodeId: ep.id, kind: 'EPISODE_STORY' }, orderBy: { createdAt: 'asc' } });
-  expect(stories).toHaveLength(3);
-  expect((await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).status).toBe('COMMISSIONING');
-
-  // 3. COMMISSION: each story's research in, the Autopilot's COMMISSION accepts it.
-  for (const p of stories) {
-    await researched(db, p.id);
-    await s.c.autopilot.advance(p.id, 'RESEARCH succeeded');
+  const byKey = await storiesOf(db, ep.id);
+  expect(Object.keys(byKey).sort()).toEqual(['K1', 'K2', 'K3']);
+  const stories = ['K1', 'K2', 'K3'].map((k) => byKey[k]!);
+  expect((await db.project.findMany({ where: { id: { in: stories } }, select: { title: true } })).map((p) => p.title).sort()).toEqual(PILOT.map((p) => p.story.title).sort());
+  for (const [i, p] of stories.entries()) {
+    await researched(db, p);
+    await claimsSaid(p, PILOT[i]!.claims);
+    await s.c.autopilot.advance(p, 'RESEARCH succeeded');
     await quiet(s.c);
   }
-  expect((await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).status).toBe('SCRIPTING');
+  expect(await episodeOf(ep.id)).toMatchObject({ status: 'SCRIPTING', holdReason: null });
 
-  // 4. Scripts approved (A5b2: the stories' scripts with their words, which the narration needs).
-  for (const key of ['K1', 'K2', 'K3']) await scriptApproved(db, await storyOf(db, ep.id, key));
+  // 3. Scripted (each script telling its two claims). ORDERING: the Judge sends running order v1 back with its own
+  // order, which puts two similar money stories side by side; code has no other order the rules allow: the owner is
+  // asked at once (no-other-order), and goes on with v1 (PROCEED). One Judge call.
+  await cancelQueued(db, ep.id);
+  for (const p of stories) {
+    await scriptApproved(db, p);
+    await scriptCites(p);
+  }
+  s.studio.judgements.EPISODE = [{ verdict: 'SEND_BACK', score: 6, summary: 'Open on the edict (test).', fixes: [{ instruction: 'S2,S1,S3', target: 'order' }] }, { score: 9 }];
+  expect(await look()).toMatchObject({ outcome: 'HELD', status: 'ORDERING' });
+  const held = EpisodeEscalatedData.parse((await db.projectEvent.findMany({ where: { projectId: ep.frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).at(-1)!.data);
+  expect(held).toMatchObject({ kind: 'order', code: 'no-other-order' });
+  expect(held.choices.map((c) => c.action)).toEqual(['PROCEED', 'REPLACE', 'REPLACE', 'REPLACE']);
+  await s.episodes.resume(ep.id, { action: 'PROCEED' }, 'owner');
+  expect(await look()).toMatchObject({ status: 'NARRATING' });
+  expect(s.studio.judgePrompts.EPISODE).toHaveLength(1);
+  const e = await episodeOf(ep.id);
+  expect(e.orderVersion).toBe(1);
 
-  // 5–7. ORDERING, NARRATING, PRODUCING (A5b2): the stories rendered one at a time through the stub stage.
-  await driveTo(s, ep.id, 'ASSEMBLING', 120);
-  expect(s.renders.renders).toBeGreaterThanOrEqual(3);
-  expect(s.renders.most).toBe(1);
+  // 4. Narrated (3 × 300 s, in the window): PRODUCING, and the frame's script is asked for running order v1.
+  await cancelQueued(db, ep.id);
+  const profile = await voiceProfile(db);
+  for (const p of stories) await narrated(db, p, 300_000, profile);
+  expect(await look()).toMatchObject({ status: 'PRODUCING' });
+  expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(1);
 
-  // 8. The frame's connective segments are rendered: COLD_OPEN, INTRO, T1, T2, CONCLUSION.
-  const e = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
-  const segments = await db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: e.orderVersion }, orderBy: { position: 'asc' } });
-  expect(segments.filter((x) => x.role !== 'STORY').map((x) => [x.segmentKey, x.status])).toEqual(['COLD_OPEN', 'INTRO', 'T1', 'T2', 'CONCLUSION'].map((k) => [k, 'RENDERED']));
-
-  // 9. Assembly, QA, the package, FINAL in one call: Gate 2.
-  await driveTo(s, ep.id, 'AWAITING_APPROVAL');
+  // 5. Produced: each story's render passes the Judge as its segment, the frame is narrated; the frame render is asked
+  // for once, and once it is in, every segment is RENDERED: ASSEMBLING, and cut v1's assembly is asked for.
+  await cancelQueued(db, ep.id);
+  for (const p of stories) await renderPassed(db, p);
+  await frameNarrated(db, ep.id, 1, profile);
+  expect(await look()).toMatchObject({ status: 'PRODUCING', waiting: expect.stringMatching(/^the frame's \d+ parts are rendering \(0 done\)$/) });
+  await frameRenderSettled(db, ep.id, 1, 'SUCCEEDED');
+  expect(await look()).toMatchObject({ status: 'ASSEMBLING', waiting: 'cut v1 is being assembled' });
+  const segments = await db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: 1 }, orderBy: { position: 'asc' } });
+  expect(segments.every((x) => x.status === 'RENDERED')).toBe(true);
+  expect(segments.filter((x) => x.role !== 'STORY').map((x) => x.segmentKey)).toEqual(['COLD_OPEN', 'INTRO', 'T1', 'T2', 'CONCLUSION']);
+  expect(await db.catalogueStory.count({ where: { originalEpisodeId: ep.id } })).toBe(3);
   const cut = await db.episodeCut.findFirstOrThrow({ where: { episodeId: ep.id }, orderBy: { version: 'desc' } });
-  expect(cut.status).toBe('READY');
-  expect(await db.videoPackage.count({ where: { episodeCutId: cut.id } })).toBe(1);
+  expect(cut).toMatchObject({ version: 1, status: 'ASSEMBLING', orderVersion: 1 });
+
+  // 6. Assembled (the master stored): QA, its job asked for once. QA's report is clean: the cut is packaged (one call to
+  // the Packager, every title and thumbnail resting on a claim the episode says) and judged at FINAL once: Gate 2.
+  const keyOfProject = new Map(Object.entries(byKey).map(([k, p]) => [p, k]));
+  const segmentOfNamed = (named: number) => segments.find((x) => x.role === 'STORY' && keyOfProject.get(x.storyProjectId!) === `K${named}`)!.segmentKey;
+  s.ai.episodePackage = episodePackage(segmentOfNamed);
+  const master = await masterReady(s, ep.frameProjectId, cut.id);
+  expect(await look()).toMatchObject({ status: 'QA', waiting: 'QA reviews cut v1' });
+  await qaDone(db, { frameProjectId: ep.frameProjectId }, cut.id);
+  expect(await look()).toMatchObject({ status: 'AWAITING_APPROVAL', waiting: "cut v1 waits for the owner's decision at Gate 2" });
+  expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'EPISODE_ASSEMBLE' } })).toBe(1);
+  expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'EPISODE_QA' } })).toBe(1);
+  expect(s.ai.packageCalls).toBe(1);
+  const pkg = await db.videoPackage.findFirstOrThrow({ where: { episodeCutId: cut.id } });
+  expect(pkg.titles).toEqual(['Hanoi paid a bounty for every rat tail', 'Diocletian fixed a maximum price for the goods of the empire', 'German mints clipped and debased their own coins', 'Rat catchers let the rats go to breed more', 'Merchants hid their goods rather than sell them']);
+  expect((pkg.payOffCheck as { episode: { shortfall: string | null } }).episode.shortfall).toBeNull();
   expect(s.studio.judgePrompts.EPISODE_FINAL ?? []).toHaveLength(1);
-  expect(await statuses(e.frameProjectId)).toEqual(expect.arrayContaining(['ASSEMBLING', 'QA', 'AWAITING_APPROVAL']));
+  expect(await db.judgement.findMany({ where: { projectId: ep.frameProjectId, gate: 'EPISODE_FINAL' }, select: { verdict: true, artifactId: true } })).toEqual([{ verdict: 'PASS', artifactId: cut.id }]);
 
   // One Judgement per gate and artifact version, everywhere in the episode.
-  const judged = await db.judgement.findMany({ where: { projectId: { in: [e.frameProjectId, ...stories.map((p) => p.id)] } }, select: { gate: true, artifactId: true, artifactVersion: true, precheck: true } });
+  const judged = await db.judgement.findMany({ where: { projectId: { in: [ep.frameProjectId, ...stories] } }, select: { gate: true, artifactId: true, artifactVersion: true } });
   const identities = judged.map((j) => `${j.gate}:${j.artifactId}:${j.artifactVersion}`);
   expect(new Set(identities).size).toBe(identities.length);
 
-  // The cost report adds up to the ledger.
-  const ids = [e.frameProjectId, ...stories.map((p) => p.id)];
-  const [ledger] = await db.$queryRaw<{ calls: number }[]>`SELECT COUNT(*)::int AS calls FROM provider_calls WHERE project_id = ANY(${ids}::uuid[])`;
-  expect((await episodeCostReport(db, ep.id)).totals.calls).toBe(ledger!.calls);
-
-  // Gate 2: the owner's approval is accepted (a publication SCHEDULED for the cut; no publishing client here, so nothing is uploaded).
-  await db.channelConnection.create({ data: { channelId: channel.channelId, provider: 'youtube', externalChannelId: 'UC-e2e-test', externalTitle: 'Say What? (test)', refreshTokenEnc: 'sealed (test)', scopes: 'upload', longUploads: 'allowed' } });
-  const decided = await s.episodes.decideFinal(ep.id, { decision: 'APPROVE', cutId: cut.id, privacy: 'private' }, 'owner');
+  // 7. Gate 2: the owner approves cut v1 and asks for it public at a set time. It is the channel's pilot (SW-028): it
+  // uploads at once, private, with no publish time, through the scripted platform, the approval saying why.
+  await db.channelConnection.create({ data: { channelId: channel.channelId, provider: 'youtube', externalChannelId: `UC-e2e-${n}`, externalTitle: 'Say What? (test)', refreshTokenEnc: seal(tokenKey(s.env), 'refresh-token (test)'), scopes: 'upload', longUploads: 'allowed' } });
+  const asked = new Date(Date.now() + 2 * 86_400_000).toISOString();
+  const decided = await s.episodes.decideFinal(ep.id, { decision: 'APPROVE', cutId: cut.id, privacy: 'public', publishAt: asked }, 'owner');
   expect(decided).toMatchObject({ decision: 'APPROVE', cutId: cut.id });
-  expect(await db.publication.findFirstOrThrow({ where: { episodeCutId: cut.id } })).toMatchObject({ privacy: 'private' });
-  await s.director.advance(ep.id, 'test');
-  expect((await db.episode.findUniqueOrThrow({ where: { id: ep.id } })).status).toBe('APPROVED');
+  await s.c.publisher.settled();
+  const publication = await db.publication.findFirstOrThrow({ where: { episodeCutId: cut.id } });
+  expect(publication).toMatchObject({ status: 'PUBLISHED', privacy: 'private', publishAt: null, title: 'Hanoi paid a bounty for every rat tail', externalVideoId: 'video-e2e-1', approvedBy: 'owner' });
+  expect(s.platform.sessions).toEqual([{ title: 'Hanoi paid a bounty for every rat tail', privacyStatus: 'private', publishAt: null }]);
+  expect(s.platform.sent).toEqual([master.sizeBytes]);
+  const approval = await db.approval.findFirstOrThrow({ where: { episodeCutId: cut.id, gate: 'FINAL_VIDEO' } });
+  expect(approval.decision).toBe('APPROVED');
+  expect(approval.notes).toContain(`private (${PILOT_PRIVACY_NOTE})`);
+  expect(approval.notes).toContain('no publish time given: it uploads now');
+
+  // 8. The Director records the approval and the publication: PUBLISHED, its cost report frozen and adding up to the ledger.
+  for (let i = 0; i < 3 && (await episodeOf(ep.id)).status !== 'PUBLISHED'; i++) await look();
+  expect(await episodeOf(ep.id)).toMatchObject({ status: 'PUBLISHED', holdReason: null });
+  expect(await statuses(ep.frameProjectId)).toEqual([
+    '->PITCHING (owner)',
+    'PITCHING>PITCHED (pitch)',
+    'PITCHED>COMMISSIONING (owner)',
+    'COMMISSIONING>SCRIPTING (director)',
+    'SCRIPTING>ORDERING (director)',
+    'ORDERING>NARRATING (director)',
+    'NARRATING>PRODUCING (director)',
+    'PRODUCING>ASSEMBLING (director)',
+    'ASSEMBLING>QA (director)',
+    'QA>AWAITING_APPROVAL (director)',
+    'AWAITING_APPROVAL>APPROVED (owner)',
+    'APPROVED>PUBLISHED (director)',
+  ]);
+  const ids = [ep.frameProjectId, ...stories];
+  const [ledger] = await db.$queryRaw<{ calls: number }[]>`SELECT COUNT(*)::int AS calls FROM provider_calls WHERE project_id = ANY(${ids}::uuid[])`;
+  const report = await episodeCostReport(db, ep.id);
+  expect(report.totals.calls).toBe(ledger!.calls);
+  expect(report.totals.calls).toBeGreaterThan(0);
 }
 
-describe.skip(`the EpisodeDirector end to end (§12.4 steps 1-9; ${A5B2})`, () => {
-  it('takes a three-story pilot from its pitch to Gate 2, where the owner approves it', async () => {
+describe('the EpisodeDirector end to end (§12.4): the owner\'s pilot from its pitch to PUBLISHED, on mocks', () => {
+  it('takes the three-story pilot from the pitch through Gate 1, the held running order, production, assembly, QA and FINAL to Gate 2, where approving it uploads it private', async () => {
     await pilot(1);
   });
 
