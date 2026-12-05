@@ -63,14 +63,15 @@ export const NARRATOR_FRAMING = {
   bleedLeft: { min: 0, max: 0.12 },
   /** The share of the figure's height below the frame's bottom edge. */
   bleedBelow: { min: 0, max: 0.3 },
-  /** The scale gives way where his corner would be wider than this share of the frame's width and wider than the corner without the settings (a narrow frame): the captions keep their room. */
+  /** The scale gives way where his corner would be wider than this share of the frame's width and wider than the figure box's corner without the settings (FIGURE_BOX and the margin, as before SCENE-2; a narrow frame): the captions keep their room. */
   maxCornerWidth: 0.25,
   /**
    * How far his art reaches past the figure box (FIGURE_BOX, NARRATOR_LAYOUT.figureAspect) to the right and above,
    * shares of the figure's width and height, the sticker halo included: the rig's ART_REACH, master x 1040 and y 0
    * against the box's 870 and 80 (the reading pose's question mark on a nod; the held-out hands reach x 981), and the
-   * halo's 24 units round it. His larger corner reserves it; the corner without the settings keeps the box plus the
-   * margin, as before. narrator-motion.test.ts measures the art under the rig's largest motion.
+   * halo's 24 units round it. His corner reserves it at every size: the larger one (SW-031) and, since SCENE-2, the
+   * corner without the settings too (before it, the box plus the margin, which a held-out hand and the question mark
+   * crossed). narrator-motion.test.ts measures the art under the rig's largest motion.
    */
   reach: { right: 0.262, top: 0.081 },
 } as const;
@@ -311,24 +312,37 @@ export const narratorBleeds = (size: NarratorSize | undefined): boolean => typeo
  * The narrator's corner for a figure `height` of the frame's height, in a
  * frame of `aspect` (width / height). At 0.42 in 16:9 the figure spans
  * x 0.020–0.157 and y 0.545–0.965 (its head about 175 px at 1080p), and the
- * reserved corner x 0–0.177 and y 0.525–1. Something of half width hw stands
- * clear of it with its centre at x ≥ reserved.x1 + hw (a 0.58 actor: 0.27).
+ * reserved corner is the figure, his art's whole reach (NARRATOR_FRAMING.reach:
+ * a held-out hand, the reading pose's question mark on a nod, the halo) and the
+ * margin: x 0–0.212 and y 0.491–1 (SCENE-2; before it the figure box and the
+ * margin, x 0–0.177 and y 0.525–1, which his hand and question mark crossed).
+ * Something of half width hw stands clear of it with its centre at
+ * x ≥ reserved.x1 + hw (a 0.58 actor: 0.30, clearOfCornerX; 0.27 before).
  *
  * With a scale and a bleed (SW-031, framedZone) the figure is larger and
  * stands past the frame's left and bottom edges: the figure box runs past
  * them, the reserved corner is its part in the frame and his art's reach
- * (NARRATOR_FRAMING.reach) plus the margin. A bare height, or a narrator
- * without either, is the corner above to the bit.
+ * plus the margin. A bare height, or a narrator without either, is the corner
+ * above.
  */
 export const narratorZone = (size: NarratorSize, aspect = 16 / 9): NarratorZone => {
-  const L = NARRATOR_LAYOUT;
   const height = typeof size === 'number' ? size : size.height;
-  if (!(height > 0 && height <= L.soles) || !(aspect > 0 && Number.isFinite(aspect))) throw new RangeError(`No narrator corner for height ${height} at aspect ${aspect}`);
+  if (!(height > 0 && height <= NARRATOR_LAYOUT.soles) || !(aspect > 0 && Number.isFinite(aspect))) throw new RangeError(`No narrator corner for height ${height} at aspect ${aspect}`);
   if (typeof size === 'object' && (size.scale !== undefined || size.bleed !== undefined)) return framedZone(height, size.scale ?? 1, size.bleed, aspect);
+  const { figure } = boxZone(height, aspect);
+  const { reach } = NARRATOR_FRAMING;
+  const width = figure.x1 - figure.x0;
+  const tall = figure.y1 - figure.y0;
+  return { figure, reserved: { x0: 0, x1: figure.x1 + reach.right * width + NARRATOR_LAYOUT.margin, y0: Math.max(0, figure.y0 - reach.top * tall - NARRATOR_LAYOUT.margin), y1: 1 } };
+};
+
+/** The corner without the settings as it was before it held his art's reach: the figure box (FIGURE_BOX) and the margin. framedZone's widest corner is measured against it, so the framed corner is unchanged. */
+function boxZone(height: number, aspect: number): NarratorZone {
+  const L = NARRATOR_LAYOUT;
   const width = (height * L.figureAspect) / aspect;
   const figure = { x0: L.left, x1: L.left + width, y0: L.soles - height, y1: L.soles };
   return { figure, reserved: { x0: 0, x1: figure.x1 + L.margin, y0: figure.y0 - L.margin, y1: 1 } };
-};
+}
 
 /**
  * The corner of a figure drawn `scale` times `height`, past the frame's edges by `bleed` (or at NARRATOR_LAYOUT's
@@ -349,7 +363,7 @@ function framedZone(height: number, scale: number, bleed: NarratorBleed | undefi
     const figure = { x0, x1: x0 + width, y0: y1 - tall, y1 };
     return { figure, reserved: { x0: 0, x1: figure.x1 + reach.right * width + L.margin, y0: Math.max(0, figure.y0 - reach.top * tall - L.margin), y1: 1 } };
   };
-  const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, narratorZone(height, aspect).reserved.x1);
+  const widest = Math.max(NARRATOR_FRAMING.maxCornerWidth, boxZone(height, aspect).reserved.x1);
   let zone = place(scale);
   if (zone.reserved.x1 > widest) {
     // His reach in the frame is in proportion to the scale (past the left edge, or from NARRATOR_LAYOUT.left): the scale that makes the corner exactly the widest.

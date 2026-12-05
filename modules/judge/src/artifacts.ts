@@ -1,4 +1,5 @@
 import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { INFORMATION_CHECKS } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import type { Database } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
@@ -7,7 +8,7 @@ import { approvedScript } from '@docengine/voice';
 import { z } from 'zod';
 import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
 import type { CommissioningSource } from './rubrics.ts';
-import type { FrameFinding, GateFacts, RenderFacts } from './verdict.ts';
+import type { FrameFinding, GateFacts, RenderFacts, StagingFact } from './verdict.ts';
 
 /**
  * The artifact a gate decides, as the Judge reads it: the exact version
@@ -330,24 +331,34 @@ interface ReportShape {
   costs?: { spentUsd?: number; ceilingUsd?: number };
   scenes?: { list?: { id: string; shotKey: string | null; template: string; source: string; notes: string[] }[] };
   durationMs?: number;
+  staging?: { problems?: { check: StagingFact['check']; shotKey: string; reason: string }[] };
 }
 interface SpecShape {
   scenes?: { id: string; shotKey?: string | null; template: string; startMs: number; endMs: number; params?: { actors?: unknown[] } }[];
 }
 
-/** The measured facts of a render's report and spec (pure: the ANIMATION pre-checks read them). */
+/**
+ * The measured facts of a render's report and spec (pure: the ANIMATION pre-checks read them). The checks that only
+ * inform (music, sfx: INFORMATION_CHECKS, never counted in checksPassed) are never failed checks (KI-320); the shots
+ * still breaking a staging rule are read from the report's staging where it has some (KI-353).
+ */
 export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   const r = (report ?? {}) as ReportShape;
   const s = (spec ?? {}) as SpecShape;
   const threshold = r.look?.threshold ?? DEFAULT_LOOK_BAR;
+  const staging = (r.staging?.problems ?? []).map((p) => ({ check: p.check, shotKey: p.shotKey, reason: p.reason }));
   return {
-    failedChecks: (r.checks ?? []).filter((c) => !c.ok && c.name !== 'music').map((c) => ({ name: c.name, detail: c.detail })),
+    failedChecks: (r.checks ?? []).filter((c) => !c.ok && !INFORMATION_CHECKS.includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })),
     missingCast: (r.missingCast ?? []).filter((m) => m.kind === 'character' || m.kind === 'pose').map((m) => `${m.kind} ${m.key}`),
     emptyScenes: (s.scenes ?? []).filter((x) => x.template === 'stage' && x.endMs - x.startMs >= EMPTY_SCENE_MIN_MS && !(x.params?.actors ?? []).length).map((x) => ({ id: x.id, shotKey: x.shotKey ?? null })),
     lookFailing: (r.look?.scenes ?? []).filter((x) => !x.ok).map((x) => ({ id: x.id, shotKey: x.shotKey, score: x.score, issues: x.issues })),
     lookThreshold: threshold,
+    ...(staging.length ? { staging } : {}),
   };
 }
+
+/** A check's line in the digest: an information check that is not ok (sound effects that could not be had) is no failure (KI-320). */
+const checkLabel = (c: { name: string; ok: boolean }) => (c.ok ? 'PASS' : c.name === 'sfx' ? 'INFO' : 'FAIL');
 
 async function finishedRender(db: Database, projectId: string, renderId?: string): Promise<GateArtifact | null> {
   // The project's newest finished render (or the one named), whatever its storyboard's scope (an opening is rendered and judged too).
@@ -366,13 +377,14 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
     label: `the animated render of storyboard v${board.version} (render ${n})`,
     digest: bounded([
       section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)`),
-      section('Automatic checks', (report.checks ?? []).map((c) => `- [${c.ok ? 'PASS' : 'FAIL'}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
+      section('Automatic checks', (report.checks ?? []).map((c) => `- [${checkLabel(c)}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
       section(`Look judge (bar ${facts.lookThreshold}/10)`, look.map((x) => `- ${x.id} ${x.score}/10${x.ok ? '' : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`).join('\n') || '- not run'),
       section('Cast', (report.castPlan?.characters ?? []).map((c) => `- ${c.key} ${c.name} [${c.basis}]`).join('\n') || '- none'),
       section('Missing cast', (report.missingCast ?? []).map((m) => `- ${m.kind} ${m.key}: ${m.reason}`).join('\n') || '- none'),
       section('Scenes (what code changed)', (report.scenes?.list ?? []).map((x) => `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`).join('\n')),
     ]),
-    facts: { gate: 'ANIMATION', render: facts },
+    // Which render of its storyboard this is: a staging rule still broken after the re-render limit goes to the owner (renderPrecheck).
+    facts: { gate: 'ANIMATION', render: { ...facts, renderNumber: n } },
   };
 }
 

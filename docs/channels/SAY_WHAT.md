@@ -188,7 +188,10 @@ Also the little mascot needs some body movement".
   narration says, for most of the shot: never an empty set. An absence, a
   legend or a record is told through people: townsfolk staring at the shoes
   left at the shrine, a pamphlet seller telling the tale to a crowd, a clerk
-  at a ledger. A person a shot needs and the cast lacks is drawn the way the
+  at a ledger. On a shot that shows an absence (the storyboard's ABSENCE
+  device) the people are onlookers: they look, point, whisper, wait or
+  gather at what is missing, and what went missing is never acted out
+  (SW-032). A person a shot needs and the cast lacks is drawn the way the
   cast library draws every character, under the render's cost ceiling.
 - There are no words on the picture: no pops ("?", "!!", a date, "THE
   LEGEND SAYS…"), no banners, no words in a thought or speech bubble. The
@@ -216,7 +219,11 @@ Also the little mascot needs some body movement".
   scenes and the captions keep clear, holds everything his art reaches (a
   held-out hand, a question mark on a nod, the halo): x 0 to 0.242, y 0.450
   to 1 of a 16:9 frame. Story figures stand at x ≥ 0.33 and the captions
-  start right of 0.242 (at most 0.516 of the width wide).
+  start right of 0.242 (at most 0.516 of the width wide). An episode's cold
+  open draws him the same: the same size, in the same corner, partly off
+  the frame and alive, over the cold open's clips (SW-032). The presenter's
+  own full-frame segments (the introduction, the transitions, the
+  conclusion) keep their full-frame figure.
 - His lips follow the words (`narrator.mouth: 'lively'`, SW-031): with the
   approved four states (rest, closed, half, open) and no new drawings, the
   mouth opens on most syllables (open about a third of the talking frames),
@@ -224,8 +231,10 @@ Also the little mascot needs some body movement".
   and p the voice's character times show, changes 6 to 7 times a second and
   holds each state at least three frames. It is timed on the narration as
   heard: a narration joined from MP3 takes plays about 25 ms after its
-  alignment's clock, and the mouth moves by that, with no lead. The cold
-  open's and the episode's presenter keep SW-014's restrained talking.
+  alignment's clock, and the mouth moves by that, with no lead. A story's
+  render reads the voice's character times from its narration's takes, as
+  the sample does, and the cold open's narrator and the presenter's own
+  segments talk the same way on their part of the narration (SW-032).
 - The captions show the script's words as written, with their punctuation
   and capitals, and a caption breaks at every sentence end and every scene
   cut: no word is carried into the next sentence or the next shot.
@@ -233,7 +242,13 @@ Also the little mascot needs some body movement".
   `props-grounded`): a shot that breaks a rule goes back to the
   choreographer once with the reason, and a render that still breaks one
   fails its checks. The look judge marks an empty scene and floating words
-  down.
+  down. The Judge reads a failed rule before anything else (SW-032): on
+  the story's first render it sends it back to be rendered again once,
+  with the shot and the reason; if the rule is still broken on the render
+  after that, it stops and asks the owner, naming the shot and the rule in
+  plain words, to accept the render as it is or re-plan the shot. It never
+  renders a third time on its own. A story whose sounds could not be made
+  is not a failed check: it renders without them, as designed.
 - More people cost more pictures: the 30-second sample's estimate goes from
   about $4.44 to $5.47 (17 to 23 new pictures and their checks), all of it
   the extra people; the rules themselves add a fraction of a cent of

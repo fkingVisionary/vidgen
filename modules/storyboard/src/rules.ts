@@ -222,6 +222,37 @@ function structure(p: PlannedStoryboard, facts: StoryboardFacts, out: Storyboard
 
 // ── Evidence, class and fiction (§2.7) ───────────────────────────────────────
 
+/**
+ * The verbs of an onlooker (SW-032): what the people of an ABSENCE shot may do on a channel with the people rule
+ * while the absent act stays unseen. Read from the action's first word (after "who", "they" or an adverb), in any
+ * of its forms ("stares", "staring", "stared").
+ */
+const ONLOOKER_VERBS = new Set([
+  'look', 'stare', 'gaze', 'gape', 'watch', 'peer', 'glance', 'eye', 'point', 'gesture', 'nod', 'whisper', 'murmur', 'mutter', 'gossip', 'listen', 'wait', 'stand', 'gather', 'huddle',
+  'crowd', 'linger', 'gasp', 'frown', 'shrug', 'wonder', 'search', 'mourn', 'weep', 'pray', 'kneel', 'stood', 'knelt', 'wept',
+]);
+
+/** The stems of a word as an English verb's forms ("stares" → stare, "staring" → stare, "pointed" → point, "nodding" → nod). */
+function verbStems(word: string): string[] {
+  const out = new Set([word]);
+  for (const [end, add] of [['ing', ''], ['ing', 'e'], ['ed', ''], ['ed', 'e'], ['d', ''], ['es', ''], ['s', '']] as const) {
+    if (word.length > end.length + 2 && word.endsWith(end)) {
+      const stem = word.slice(0, -end.length);
+      out.add(stem + add);
+      // A doubled last consonant ("nodding", "nodded").
+      if (!add && /([b-df-hj-np-tv-z])\1$/.test(stem)) out.add(stem.slice(0, -1));
+    }
+  }
+  return [...out];
+}
+
+/** Whether a subject's action is an onlooker's (look, point, whisper and their like), not an act of its own. */
+export function onlookerAction(action: string): boolean {
+  const words = action.toLowerCase().match(/[a-z]+/g) ?? [];
+  const first = words.find((w) => !['who', 'they', 'he', 'she', 'all', 'and', 'just', 'still', 'only'].includes(w) && !(w.endsWith('ly') && w.length > 4));
+  return !!first && verbStems(first).some((s) => ONLOOKER_VERBS.has(s));
+}
+
 /** Whether a declared device really shows in the shot (rule 11), and why not. */
 export function deviceRealized(shot: PlannedShot, ctx: ShotContext, p: PlannedStoryboard, facts: StoryboardFacts): string | null {
   const d = shot.direction.uncertaintyDevice;
@@ -242,8 +273,12 @@ export function deviceRealized(shot: PlannedShot, ctx: ShotContext, p: PlannedSt
       const realism = shot.direction.styleOverrides.realism ?? facts.profile.effective.realism;
       return UNREAL_REALISMS.includes(realism) ? null : `the look is ${realism.toLowerCase()}, not plainly unreal`;
     }
-    case 'ABSENCE':
-      return ctx.subjects.some((s) => s.detail.action.trim()) ? `${ctx.subjects.find((s) => s.detail.action.trim())!.key} performs an action on screen` : null;
+    case 'ABSENCE': {
+      if (!facts.people) return ctx.subjects.some((s) => s.detail.action.trim()) ? `${ctx.subjects.find((s) => s.detail.action.trim())!.key} performs an action on screen` : null;
+      // Behind the people rule (SW-032, KI-351): the absence is told through onlookers, who may look, point or whisper; any other act on screen is still refused.
+      const actor = ctx.subjects.find((s) => s.detail.action.trim() && !onlookerAction(s.detail.action));
+      return actor ? `${actor.key} performs an action on screen ("${actor.detail.action.trim()}"): with ABSENCE only onlookers act, looking, pointing or whispering at what is missing` : null;
+    }
     case 'NARRATOR_LED':
       return uncertainDepicts.length ? `the picture depicts ${uncertainDepicts.map((c) => c.key).join(', ')}, which is not established` : null;
   }

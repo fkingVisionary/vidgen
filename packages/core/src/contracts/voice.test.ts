@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { assembledCharacters } from './voice.ts';
 import { CHUNK_BOUNDARIES, PERFORMANCE_STRATEGIES, VOICE_GENERATION_STATUSES } from '../enums.ts';
 import {
   CHUNK_BOUNDARY_LABELS,
@@ -560,5 +561,40 @@ describe('RegenerateVoiceInput', () => {
     const variants = [{ label: 'A steady', providerSettings: { stability: 0.6 } }, { label: 'B loose', providerSettings: { stability: 0.3 } }];
     expect(RegenerateVoiceInput.safeParse({ chunkIds: [CHUNK], variants, confirm: true }).success).toBe(false);
     expect(RegenerateVoiceInput.safeParse({ chunkIds: [CHUNK], variants: [{ label: 'A neutral' }, { label: 'B reflective', marks: [{ sentence: 0, emotion: 'reflective' }] }] }).success).toBe(true);
+  });
+});
+
+describe("an assembled narration's characters (KI-356: the voice's character timings in every lively render)", () => {
+  const chars = (text: string, from: number, each = 50) => ({ chars: [...text], startMs: [...text].map((_, i) => from + i * each), endMs: [...text].map((_, i) => from + (i + 1) * each) });
+  const takes = new Map([
+    ['g1', { characters: chars('map', 100) }],
+    ['g2', { characters: null }],
+    ['g3', { characters: chars('bob', 0) }],
+  ]);
+
+  it("puts each take's characters where its clip starts in the assembly, the clock its words are on, a word break between takes", () => {
+    // Out of order on purpose: the clips are read in time order.
+    const c = assembledCharacters(
+      [
+        { generationId: 'g3', startMs: 9_000 },
+        { generationId: 'g1', startMs: 2_000 },
+        { generationId: 'g2', startMs: 5_000 },
+      ],
+      (id) => takes.get(id),
+    )!;
+    expect(c.chars.join('')).toBe('map bob ');
+    expect(c.startMs.slice(0, 3)).toEqual([2_100, 2_150, 2_200]);
+    expect(c.endMs.slice(0, 3)).toEqual([2_150, 2_200, 2_250]);
+    // The break sits where the take's last character ends; the next take's are on its own clip's clock.
+    expect([c.startMs[3], c.endMs[3]]).toEqual([2_250, 2_250]);
+    expect(c.startMs.slice(4, 7)).toEqual([9_000, 9_050, 9_100]);
+    // A take without character timings adds none (g2): nothing is invented.
+    expect(c.chars.filter((x) => x !== ' ')).toHaveLength(6);
+  });
+
+  it('is null when no take has character timings, or there is no take', () => {
+    expect(assembledCharacters([{ generationId: 'g2', startMs: 0 }], (id) => takes.get(id))).toBeNull();
+    expect(assembledCharacters([{ generationId: 'unknown', startMs: 0 }], (id) => takes.get(id))).toBeNull();
+    expect(assembledCharacters([], (id) => takes.get(id))).toBeNull();
   });
 });

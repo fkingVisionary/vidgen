@@ -60,7 +60,7 @@ export { continuityRequirement, planSubjects, resolveDetail, resolveSubject, sho
 export { allowedMethods, archivalOnly, candidatesFor, costRollup, excludedTreatment, priceCandidate, pricingSnapshot, rerollsFor, rollupBasis, rollupTotal, routeShot, type CostedShot, type RouteRequest, type RouteResult } from './route.ts';
 export { approachSummaries, beatPeople, beatsToReplan, checkOptions, chooseApproach, optionAllowed, replacedOptions, switchApproach } from './approaches.ts';
 export { costAlternatives } from './alternatives.ts';
-export { checkStoryboard, deviceRealized, shotContext, DATA_TREATMENTS, type CheckOptions, type ShotContext } from './rules.ts';
+export { checkStoryboard, deviceRealized, onlookerAction, shotContext, DATA_TREATMENTS, type CheckOptions, type ShotContext } from './rules.ts';
 export { isMoving, rhythmFindings, rhythmStats } from './rhythm.ts';
 export { avoidedMatches, periodDetails, shownWords, visibleText } from './anachronism.ts';
 export { evidenceCoverage, planStoryboard, RECONSTRUCTION_LABEL } from './plan.ts';

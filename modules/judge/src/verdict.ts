@@ -1,6 +1,8 @@
-import { AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, type NarratorSpan } from '@docengine/core';
-import type { CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import { clearOfCornerX } from '@docengine/animation';
+import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
+import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
+import { SEND_BACK_LIMITS } from './budget.ts';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
 export type { FrameFinding };
@@ -66,6 +68,23 @@ export interface RenderFacts {
    * absent: no narrator, and the 'presenter' pre-check never runs.
    */
   narrator?: NarratorFacts;
+  /**
+   * The shots that still break one of the channel's staging rules after the render's own re-staging (its report's
+   * staging, KI-353); absent: none named (a failed staging check without them is read from its detail).
+   */
+  staging?: StagingFact[];
+  /**
+   * Which render of its storyboard this is (1: the first; finishedRender's count, the autopilot's `rendered`); absent:
+   * not known, read as the first (the autopilot's own limit still holds).
+   */
+  renderNumber?: number;
+}
+
+/** One shot that still breaks one staging rule (shotKey null: read from a check's detail, no shot named). */
+export interface StagingFact {
+  check: AnimationStagingCheck;
+  shotKey: string | null;
+  reason: string;
 }
 
 /** One beat of the narrator's track as the Judge reads it: from when (ms on the video), his face and pose, and the scene it starts in. */
@@ -80,8 +99,11 @@ export interface NarratorReactionFact {
 export interface NarratorFacts {
   /** What the render's report measured of him (report.presenter); null: the report has none, or it cannot be read. */
   measured: AnimationPresenterReport | null;
-  /** The spec's narrator as drawn: his height, his windows on the video's timeline and his reactions; null: it cannot be read. */
-  drawn: { height: number; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
+  /**
+   * The spec's narrator as drawn: his height (and his scale and bleed where the spec has them, SW-031), his windows on
+   * the video's timeline and his reactions; null: it cannot be read.
+   */
+  drawn: { height: number; scale?: number; bleed?: NarratorBleed; windows: NarratorSpan[]; reactions: NarratorReactionFact[] } | null;
   /**
    * Frames he is on screen with his mouth half or wide open while no narration word is heard within
    * NARRATOR_MOUTH.slackMs (core's narratorMouthOffFrames): the report's presenter.mouthOffFrames, which the animation
@@ -111,7 +133,13 @@ export function narratorFactsOf(report: unknown, spec: unknown): NarratorFacts |
   const scenes = (Array.isArray(s.scenes) ? (s.scenes as { id?: unknown; startMs?: unknown }[]) : []).filter((x): x is { id: string; startMs: number } => typeof x?.id === 'string' && typeof x.startMs === 'number');
   const sceneAt = (ms: number) => scenes.filter((x) => x.startMs <= ms).at(-1)?.id ?? null;
   const drawn = n.success
-    ? { height: n.data.height, windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })), reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })) }
+    ? {
+        height: n.data.height,
+        ...(n.data.scale !== undefined ? { scale: n.data.scale } : {}),
+        ...(n.data.bleed ? { bleed: n.data.bleed } : {}),
+        windows: n.data.windows.map((w) => ({ fromMs: w.fromMs, toMs: w.toMs })),
+        reactions: n.data.track.map((b) => ({ fromMs: b.fromMs, expression: b.expression, pose: b.pose, sceneId: sceneAt(b.fromMs) })),
+      }
     : null;
   const reported = measured.success ? measured.data.mouthOffFrames : undefined;
   const mouthOffFrames =
@@ -252,8 +280,24 @@ function framePrecheck(findings: readonly FrameFinding[] | null, f: GateFacts): 
   return findingsPrecheck({ ...f, qualityPassed, failedChecks }, fixes);
 }
 
-/** What a send-back for the narrator asks of the choreographer in every scene ('*'): his corner kept clear (design §4: people stand right of x 0.27). */
+/**
+ * What a send-back for the narrator asks of the choreographer in every scene ('*'): his corner kept clear (design §4:
+ * people stand right of x 0.27). A narrator without a scale or a bleed keeps this text, byte for byte
+ * (narratorCornerFix).
+ */
 export const NARRATOR_CORNER_FIX = 'stage people, props and words right of x 0.27, keeping the left fifth of the frame below the shoulders free for the narrator';
+
+/**
+ * The corner hint of a render's narrator as drawn (KI-357): for one drawn at the profile's scale or past the frame's
+ * edges (SW-031), his actual corner and where people stand clear of it (clearOfCornerX, what the choreographer's
+ * prompt says); otherwise NARRATOR_CORNER_FIX.
+ */
+export function narratorCornerFix(drawn: Pick<NonNullable<NarratorFacts['drawn']>, 'height' | 'scale' | 'bleed'> | null): string {
+  if (!drawn || (drawn.scale === undefined && !drawn.bleed)) return NARRATOR_CORNER_FIX;
+  const size = { height: drawn.height, scale: drawn.scale, bleed: drawn.bleed };
+  const corner = narratorZone(size).reserved;
+  return `stage people, props and words right of x ${clearOfCornerX(size).toFixed(2)}, keeping the frame's left ${corner.x1.toFixed(2)} below y ${corner.y0.toFixed(2)} free for the narrator, who is drawn larger there`;
+}
 
 const pct = (share: number) => `${+(share * 100).toFixed(1)}%`;
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
@@ -276,6 +320,7 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
   const fixes: JudgeFix[] = [];
   const parts: string[] = [];
   const m = n.measured;
+  const cornerFix = narratorCornerFix(n.drawn);
   const mouthMs = n.mouthOffFrames === null ? 0 : (n.mouthOffFrames * 1000) / n.fps;
   const mouth = mouthMs >= NARRATOR_MOUTH.faultMs;
   const short = m !== null && m.coverage < m.min;
@@ -285,13 +330,13 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
     const corner = m.away.zone + m.away.look;
     if (short && corner > 0 && 2 * corner >= m.awayMs) {
       parts.push(`the narrator on screen for ${pct(m.coverage)} of the story (floor ${pct(m.min)})`);
-      fixes.push(fix(`The narrator was on screen for ${pct(m.coverage)} of the story, under its floor of ${pct(m.min)}, mostly because his corner was not clear (away ${secs(m.away.zone)} for people, props or words in it and ${secs(m.away.look)} where the look judge found him in the way): ${NARRATOR_CORNER_FIX}`, '*'));
+      fixes.push(fix(`The narrator was on screen for ${pct(m.coverage)} of the story, under its floor of ${pct(m.min)}, mostly because his corner was not clear (away ${secs(m.away.zone)} for people, props or words in it and ${secs(m.away.look)} where the look judge found him in the way): ${cornerFix}`, '*'));
     } else if (short) {
       escalations.push(`The narrator was on screen for only ${pct(m.coverage)} of the story (its floor is ${pct(m.min)}), and most of his time away (${secs(m.awayMs - corner)} of ${secs(m.awayMs)}) is shots the storyboard planned to fill the whole frame, such as maps and documents, which a new render cannot change: decide whether to re-plan the storyboard or accept it`);
     }
     if (m.overlaps > 0) {
       parts.push(`the narrator's corner over a face, a pop or a label in ${m.overlaps} frame(s)`);
-      fixes.push(fix(`The narrator's corner met a story face, a pop or a label in ${m.overlaps} frame(s): ${NARRATOR_CORNER_FIX}`, '*'));
+      fixes.push(fix(`The narrator's corner met a story face, a pop or a label in ${m.overlaps} frame(s): ${cornerFix}`, '*'));
     }
   }
   if (mouth) escalations.push(`The narrator's mouth moves for ${secs(mouthMs)} while no narration is heard, so it is out of time with the voice, and a new render would draw it the same way: look at it yourself`);
@@ -309,36 +354,93 @@ function narratorPrecheck(n: NarratorFacts, failedChecks: RenderFacts['failedChe
  * (narratorPrecheck): his faults send it back or escalate it; one without him never
  * is.
  */
+/** A channel's staging rules by name, and in plain words as the owner's card names them (KI-353). */
+const STAGING_RULE_NAMES: Readonly<Record<AnimationStagingCheck, string>> = { people: 'the people rule', 'no-pops': 'the no-floating-words rule', 'props-grounded': 'the grounded-props rule' };
+export const STAGING_RULE_WORDS: Readonly<Record<AnimationStagingCheck, string>> = {
+  people: `${STAGING_RULE_NAMES.people} (the story's people on screen for most of every shot)`,
+  'no-pops': `${STAGING_RULE_NAMES['no-pops']} (no words, "?" or "!" drawn on the picture)`,
+  'props-grounded': `${STAGING_RULE_NAMES['props-grounded']} (a prop rests on the floor or a table, or is held)`,
+};
+
+/**
+ * The shots of a render that still break a staging rule: its facts' staging, else one per failed staging check
+ * read from the check's detail (a report written before the staging field, or facts made without it).
+ */
+function stagingOf(r: RenderFacts): StagingFact[] {
+  if (r.staging?.length) return r.staging;
+  return r.failedChecks.filter((c): c is { name: AnimationStagingCheck; detail: string } => (ANIMATION_STAGING_CHECKS as readonly string[]).includes(c.name)).map((c) => ({ check: c.name, shotKey: null, reason: c.detail }));
+}
+
+/** What a staging reason says is wrong, without the instruction after it ("nobody is on screen of its 3.5 s"). */
+const whatIsWrong = (reason: string) => (reason.lastIndexOf(': ') > 0 ? reason.slice(0, reason.lastIndexOf(': ')) : reason);
+
+/**
+ * The render pre-check (ANIMATION). A failed staging check (people, no-pops, props-grounded: KI-353) is never left
+ * to the model: the first render (within SEND_BACK_LIMITS.ANIMATION) is sent back with each shot's reason, so the
+ * autopilot renders it again once, within its budget and render ceiling; a render after that which still breaks one
+ * is escalated to the owner, naming each shot and rule in plain words. Never a third render for it.
+ */
 export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
   if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
   const failed = (name: string) => r.failedChecks.find((c) => c.name === name);
   const probe = failed('probe');
   if (probe) return { verdict: 'ESCALATE', summary: `The video file fails its probe: ${probe.detail}`, fixes: [], risks: [] };
   const narrator = r.narrator ? narratorPrecheck(r.narrator, r.failedChecks) : null;
+  const staging = stagingOf(r);
   const fixes: JudgeFix[] = [];
   if (r.missingCast.length) fixes.push(fix(`Characters missing from the render (drawn again on the next one): ${list(r.missingCast, 8)}; stage every scene with the cast it has`, '*'));
   // Every scene's ('*'), ahead of the per-scene fixes so the cap never drops them.
   if (narrator) fixes.push(...narrator.fixes);
   for (const s of r.emptyScenes) fixes.push(fix(`Nobody is on stage in ${s.id}: stage a character acting on the narration (the guide if the record shows nobody)`, s.shotKey ?? '*'));
+  // The staging rules' own words, as the render's re-staging gave them to the choreographer ("PEOPLE: …").
+  for (const p of staging) fixes.push(fix(`${p.check.toUpperCase()}: ${p.reason} (still broken after the render's own re-staging)`, p.shotKey ?? '*'));
   for (const s of r.lookFailing) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
   const sets = failed('sets');
   if (sets) fixes.push(fix(sets.detail, '*'));
   const levels = failed('music-levels');
   if (levels) fixes.push(fix(`The mix breaks the level rule: ${levels.detail}`, '*'));
+  // The sound effects' level rule, as the music's (KI-320): sent back once; a render after that goes to the owner (rounds-exhausted).
+  const sfxLevels = failed('sfx-levels');
+  if (sfxLevels) fixes.push(fix(`The mix breaks the sound effects' level rule: ${sfxLevels.detail}`, '*'));
+  const broken = ANIMATION_STAGING_CHECKS.filter((c) => staging.some((p) => p.check === c));
   const parts = [
     r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
     r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage` : null,
     r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar` : null,
     sets ? 'scenes without a set' : null,
     levels ? 'the music level rule broken' : null,
+    sfxLevels ? "the sound effects' level rule broken" : null,
     ...(narrator?.parts ?? []),
   ].filter(Boolean);
+  const stagingParts = broken.map((c) => {
+    const shots = [...new Set(staging.filter((p) => p.check === c).map((p) => p.shotKey).filter((k): k is string => !!k))];
+    return `${shots.length ? `${shots.join(', ')} breaking` : 'a shot breaking'} ${STAGING_RULE_NAMES[c]}`;
+  });
+  // A render past the re-render limit that still breaks a staging rule: the owner decides, told each shot and rule.
+  const again = (r.renderNumber ?? 1) > SEND_BACK_LIMITS.ANIMATION;
+  const named = staging.filter((p) => p.shotKey).length;
+  const one = new Set(staging.map((p) => p.shotKey ?? '')).size === 1;
+  const held = again && staging.length
+    ? [
+        `${broken
+          .map((c) => {
+            const of = staging.filter((p) => p.check === c);
+            const where = of.filter((p) => p.shotKey).map((p) => `${p.shotKey} (${whatIsWrong(p.reason)})`);
+            const rule = STAGING_RULE_WORDS[c].charAt(0).toUpperCase() + STAGING_RULE_WORDS[c].slice(1);
+            return where.length ? `${rule} is still broken in shot${where.length > 1 ? 's' : ''} ${where.join('; ')}` : `${rule} is still broken: ${of.map((p) => p.reason).join('; ')}`;
+          })
+          .join('. ')}. The render re-staged ${one ? 'it' : 'them'} itself and it was rendered again once with the reason (this is render ${r.renderNumber}): watch ${named ? (one ? 'the shot' : 'those shots') : 'the render'} and decide whether to accept it as it is or re-plan ${one ? 'the shot' : 'them'} in the storyboard`,
+      ]
+    : [];
+  const escalations = [...held, ...(narrator?.escalations ?? [])];
   // What no render fixes goes to a person first, with what a render again would also fix (its fixes kept for them).
-  if (narrator?.escalations.length) {
-    return { verdict: 'ESCALATE', summary: `${narrator.escalations.join('. ')}${parts.length ? `. A new render would also fix: ${parts.join(', ')}` : ''}`.slice(0, 1800), fixes: fixes.slice(0, 20), risks: [] };
+  // A staging rule broken on a render that may still be rendered again is one a new render would also fix.
+  const also = held.length ? parts : [...parts, ...stagingParts];
+  if (escalations.length) {
+    return { verdict: 'ESCALATE', summary: `${escalations.join('. ')}${also.length ? `. A new render would also fix: ${also.join(', ')}` : ''}`.slice(0, 1800), fixes: fixes.slice(0, 20), risks: [] };
   }
   if (!fixes.length) return null;
-  return { verdict: 'SEND_BACK', summary: `The render is not ready for you: ${parts.join(', ')}`, fixes: fixes.slice(0, 20), risks: [] };
+  return { verdict: 'SEND_BACK', summary: `The render is not ready for you: ${also.join(', ')}`, fixes: fixes.slice(0, 20), risks: [] };
 }
 
 export interface FinalVerdict {

@@ -14,6 +14,7 @@ import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { reviseGuide, setProjectChannel } from '../channel/service.ts';
 import { spritesOf } from './motion.ts';
+import { loadRenderInputs } from './inputs.ts';
 import { NARRATOR_DIR, createAnimationRenderStage } from './job.ts';
 import type { ChoreographyOutput } from './schemas.ts';
 import { AnimationService } from './service.ts';
@@ -171,6 +172,23 @@ describe('the narrator on screen through the render job (Say What? with a narrat
   it('plans spec.narrator, runs the presenter check, reports him and his public files, and steps him aside where the look judge finds him in the way', { timeout: 900_000 }, async () => {
     const s = setup();
     const { projectId, storyboardId, version } = await approvedSayWhatStoryboard(s);
+    // The voice's character timings reach the story render's inputs (KI-356): the pinned takes' alignment, through the
+    // spine, on the clock of the words, every word's letters in order.
+    const inputs = await loadRenderInputs(db, { projectId, storyboardId, version });
+    const chars = inputs.characters!;
+    expect(chars.chars.length).toBeGreaterThan(inputs.words.length);
+    expect([chars.startMs.length, chars.endMs.length]).toEqual([chars.chars.length, chars.chars.length]);
+    for (let i = 1; i < chars.startMs.length; i++) expect(chars.startMs[i]!).toBeGreaterThanOrEqual(chars.startMs[i - 1]!);
+    const spoken = chars.chars.join('').toLowerCase();
+    let from = 0;
+    for (const w of inputs.words) {
+      const at = spoken.indexOf(w.text.toLowerCase(), from);
+      expect(at, w.text).toBeGreaterThanOrEqual(0);
+      // The word's first letter is heard inside the word (the take's characters and words share one alignment).
+      expect(chars.startMs[at]!, w.text).toBeGreaterThanOrEqual(w.startMs - 1);
+      expect(chars.startMs[at]!, w.text).toBeLessThanOrEqual(w.endMs + 1);
+      from = at + w.text.length;
+    }
     const renderOnce = async () => {
       const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
       await s.runner.drain();
@@ -185,6 +203,11 @@ describe('the narrator on screen through the render job (Say What? with a narrat
     // 1. The first render: the look judge finds nothing.
     const first = await renderOnce();
     const { spec, report } = first;
+    // Say What?'s staging rules (guide v6): the report names each shot still breaking one, as its checks count them (KI-353).
+    const stagingChecks = report.checks.filter((c) => ['people', 'no-pops', 'props-grounded'].includes(c.name));
+    expect(stagingChecks.map((c) => c.name)).toEqual(['people', 'no-pops', 'props-grounded']);
+    expect(report.staging).toEqual({ problems: expect.any(Array) });
+    for (const c of stagingChecks) expect(c.ok, c.name).toBe(!report.staging!.problems.some((p) => p.check === c.name));
     expect(spec.narrator).toBeDefined();
     const narrator = spec.narrator!;
     expect(narrator.height).toBe(NARRATOR.height);

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { DraftSubject, PlannedStoryboard, StoryboardFacts } from './draft.ts';
 import { markUnplanned } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
-import { checkStoryboard } from './rules.ts';
+import { checkStoryboard, onlookerAction } from './rules.ts';
 import { DOMAIN_FILMS, domainFilm, profileSnapshot, sketchDraft, subject, syntheticFacts, withRowIds, type BeatSketch, type ShotSketch } from './testing.ts';
 import { syntheticDraft, syntheticScope, type SyntheticSpec } from '@docengine/script/testing';
 
@@ -268,6 +268,28 @@ describe('uncertain material is never shown as fact (science, investigation)', (
     expect(device({ uncertaintyDevice: 'COMPETING_VERSIONS' })).toEqual([expect.stringMatching(/only one account/)]);
     const scientist = subject('CS01', { name: 'A scientist', kind: 'CHARACTER', anonymous: true });
     expect(device({ uncertaintyDevice: 'ABSENCE' }, [scientist])).toEqual([expect.stringMatching(/CS01 performs an action on screen/)]);
+  });
+
+  it('ABSENCE behind the people rule (SW-032, KI-351): onlookers who look, point or whisper pass, the absent act on screen still fails; off, as before', () => {
+    const townsfolk = subject('CS01', { name: 'Townsfolk', kind: 'CHARACTER', anonymous: true });
+    const absence = (f: StoryboardFacts, action: string) =>
+      blocking(planStoryboard(sketchDraft(f, [{ to: '1.2:end' }, { to: '2.1:end', treatment: 'CINEMATIC_RECONSTRUCTION', shots: [{ claims: [{ claimKey: 'L2', role: 'DEPICTS' }], spec: { uncertaintyDevice: 'ABSENCE' }, subjects: [{ subjectKey: 'CS01', detail: detail({ action }) }] }] }, { to: '⟨end⟩' }], { subjects: [townsfolk] }), f), 'DEVICE_UNREALIZED').map((x) => x.detail);
+    const people = { ...facts, people: true };
+    for (const onlooker of ['stare at the empty shore', 'staring at the shoes left at the shrine', 'points at the empty lake', 'whisper to each other', 'quietly look on', 'nodding', 'gathered at the water', 'who stood watching']) {
+      expect(onlookerAction(onlooker), onlooker).toBe(true);
+      expect(absence(people, onlooker), onlooker).toEqual([]);
+      // Off: any action fails, with the message it had.
+      expect(absence(facts, onlooker), onlooker).toEqual(['SH002 declares ABSENCE, but CS01 performs an action on screen']);
+    }
+    // The absent act on screen still fails behind the rule, named.
+    for (const act of ['takes a water sample', 'dances in the street', 'pointless chatter']) {
+      expect(onlookerAction(act), act).toBe(false);
+      expect(absence(people, act)).toEqual([`SH002 declares ABSENCE, but CS01 performs an action on screen ("${act}"): with ABSENCE only onlookers act, looking, pointing or whispering at what is missing`]);
+    }
+    // No action passes either way.
+    expect(absence(people, '')).toEqual([]);
+    expect(absence(facts, '')).toEqual([]);
+    expect(facts).not.toHaveProperty('people');
   });
 });
 

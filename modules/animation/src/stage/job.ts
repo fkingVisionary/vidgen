@@ -533,6 +533,8 @@ class RenderRun {
       const rejected = cast.qa.filter((q) => q.status === 'REJECTED');
       const lookFailing = look.scenes.filter((x) => !x.ok);
       const bare = bareScenes(spec.scenes);
+      // What still breaks one of the channel's staging rules after the re-staging (none without them): its checks, and the report's staging for the Judge.
+      const stagingLeft = staging ? this.stagingProblems(built, inputs) : [];
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
@@ -551,7 +553,7 @@ class RenderRun {
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
-        ...stagingChecks(staging, staging ? this.stagingProblems(built, inputs) : [], restagedBefore),
+        ...stagingChecks(staging, stagingLeft, restagedBefore),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -620,6 +622,8 @@ class RenderRun {
         ...(renderVariantOf(ctx.project.kind) === 'EPISODE_MEMBER' ? { variant: 'EPISODE_MEMBER' as const, narrationOffsetMs: assembled.offsetMs } : {}),
         // The narrator: his measures, and every stored file the render read (an episode renders a member's clips again without him).
         ...(built.narrated ? { presenter: built.narrated.report, publicFiles: await this.publicFilesOf(publicFiles) } : {}),
+        // The channel's staging rules (SW-031): each shot and rule still broken, which the Judge names to the owner (KI-353).
+        ...(staging ? { staging: { problems: stagingLeft.map((p) => ({ check: p.check, sceneId: p.sceneId, shotKey: p.shotKey, reason: p.reason })) } } : {}),
       };
       // Sound effects (SW-030): what was placed, the levels and what the sounds cost (generation; the voice slot's calls).
       const stored = sfxStep ? { ...report, sfx: { ...sfxStep, costUsd: costs.sfx } satisfies SfxReport } : report;

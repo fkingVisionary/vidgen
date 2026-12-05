@@ -56,6 +56,12 @@ export interface StoryboardFacts {
   /** PARTIAL: the narration covers part of the script (a preview). */
   scopeKind: StoryboardScope;
   narrationApproval: NarrationApproval;
+  /**
+   * Whether the project's channel asks for people in every shot (its profile's visual.staging.peopleInEveryShot,
+   * SW-031): an ABSENCE shot may then show onlookers who look, point or whisper (onlookerAction). Absent: no, and
+   * the rules are as they were.
+   */
+  people?: boolean;
 }
 
 /** A shot's spec as proposed (its depiction is derived, never proposed). */

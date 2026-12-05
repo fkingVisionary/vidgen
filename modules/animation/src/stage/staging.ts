@@ -1,4 +1,4 @@
-import type { AnimationCheck, ChannelStyleGuideContent, RenderStageParams, StageActor } from '@docengine/core';
+import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type RenderStageParams, type StageActor } from '@docengine/core';
 import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { stagingRules, type StagingRules } from '../visual-policy.ts';
@@ -29,8 +29,9 @@ import type { ShotInput } from './types.ts';
  * counted in checksPassed: it never passes silently.
  */
 
-export type StagingCheckName = 'people' | 'no-pops' | 'props-grounded';
-export const STAGING_CHECKS: readonly StagingCheckName[] = ['people', 'no-pops', 'props-grounded'];
+/** The checks' names, as the render's report writes them (core's ANIMATION_STAGING_CHECKS, which the Judge reads). */
+export type StagingCheckName = AnimationStagingCheck;
+export const STAGING_CHECKS: readonly StagingCheckName[] = ANIMATION_STAGING_CHECKS;
 
 /** "For most of the shot": at least this share of a scene has an actor on screen. */
 export const PEOPLE_MIN_SHARE = 0.5;

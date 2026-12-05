@@ -23,7 +23,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
-import { LOOK_PROMPT_VERSION, NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, lookSystemPrompt } from './look.ts';
+import { LOOK_PROMPT_VERSION, NARRATOR_LOOK_BLEED, NARRATOR_LOOK_LINE, lookSystemPrompt, narratorLookLine } from './look.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, choreographySystemPrompt } from './prompts.ts';
 import { derivedCastPlan } from './direction.ts';
 import { spritesOf } from './motion.ts';
@@ -111,11 +111,11 @@ const plan = (o: Partial<NarratorPlanInput> = {}) => planNarrator({ scenes: stor
 const coverageOf = (p: ReturnType<typeof planNarrator>, durationMs = 60_000) => p.windows.reduce((n, w) => n + w.toMs - w.fromMs, 0) / durationMs;
 
 describe('the corner and what the choreographer is told', () => {
-  it('story figures stand right of x 0.27 beside the 0.42 narrator: his reserved corner plus half a 0.58 figure', () => {
-    expect(corner.x1).toBeCloseTo(0.177, 3);
-    expect(corner.y0).toBeCloseTo(0.525, 3);
-    expect(clearOfCornerX(0.42)).toBe(0.27);
-    expect(corner.x1 + halfWidth({ height: 0.58 })).toBeCloseTo(0.266, 3);
+  it("story figures stand right of x 0.30 beside the 0.42 narrator: his reserved corner (his art's reach included since SCENE-2; 0.27 before) plus half a 0.58 figure", () => {
+    expect(corner.x1).toBeCloseTo(0.212, 3);
+    expect(corner.y0).toBeCloseTo(0.491, 3);
+    expect(clearOfCornerX(0.42)).toBe(0.3);
+    expect(corner.x1 + halfWidth({ height: 0.58 })).toBeCloseTo(0.302, 3);
   });
 
   it("the look judge's NARRATOR: issues are his, the others the story's", () => {
@@ -542,14 +542,14 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
     expect(lookSystemPrompt(historyEconomicsGuide('2026-12-01T00:00:00.000Z'), true)).not.toContain('narrator');
   });
 
-  it('the choreographer keeps the left fifth free below the shoulders, people, props and text right of x 0.27 (prompt version bumped)', () => {
+  it('the choreographer keeps the left fifth free below the shoulders, people, props and text right of his corner, x 0.30 (prompt version bumped; x 0.27 before his corner held his art\'s reach)', () => {
     expect(CHOREOGRAPHY_PROMPT_VERSION).toBe('animation-choreography-2.7-2026-12-04');
     const p = choreographySystemPrompt(narrated);
-    expect(p).toContain('never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x 0.27 (code moves them if not).');
+    expect(p).toContain('never appears in these scenes as a character, nor any character, pose or prop that looks like it: the renderer draws it small in the bottom-left corner as the narrator, so keep the left fifth of the frame below the shoulders free: people, props and text stand right of x 0.30 (code moves them if not).');
     expect(p).not.toContain('it has its own segments.');
     const plain = choreographySystemPrompt(sayWhat);
     expect(plain).toContain('never appears in these scenes, nor any character, pose or prop that looks like it: it has its own segments.');
-    expect(plain).not.toContain('x 0.27');
+    expect(plain).not.toContain('x 0.30');
   });
 
   it("Say What?'s v6 narrator, bigger and past the frame's edges (SW-031): the choreographer keeps x 0.33 clear, the look judge is told the crop is intended", () => {
@@ -557,7 +557,16 @@ describe("the prompts' narrator sentences (only where the profile has a narrator
     expect(framed.profile.visual.narrator.bleed).toBeDefined();
     expect(choreographySystemPrompt(framed)).toContain('people, props and text stand right of x 0.33 (code moves them if not).');
     const look = lookSystemPrompt(framed, true);
-    expect(look).toContain(`- ${NARRATOR_LOOK_LINE} ${NARRATOR_LOOK_BLEED}\n`);
+    // His line reads his actual corner (KI-357): the framed corner and x 0.33, as the choreographer is told; never "small".
+    const line = narratorLookLine(framed.profile.visual.narrator);
+    expect(line).toBe(
+      "A cartoon narrator (a retro TV with a face, drawn from approved vector art) stands in the bottom-left corner of story scenes, in the frame's left 0.24 below y 0.45; the story's people, props and words stand right of x 0.33. He is intended: never mark styleMatch, onBrief or composition down for him and never ask to remove or move him. If he covers a story character's face, a text pop or the object the scene is about, write that issue starting with 'NARRATOR:'.",
+    );
+    expect(look).toContain(`- ${line} ${NARRATOR_LOOK_BLEED}\n`);
+    expect(look).not.toContain(NARRATOR_LOOK_LINE);
+    // A narrator without a scale or a bleed keeps the fixed line, byte for byte.
+    expect(narratorLookLine(narrated.profile.visual.narrator!)).toBe(NARRATOR_LOOK_LINE);
+    expect(narratorLookLine({ height: 0.42 })).toBe(NARRATOR_LOOK_LINE);
     expect(NARRATOR_LOOK_BLEED).toBe("He is drawn larger and cut off by the frame's bottom and left edges on purpose, leaning in from the corner: never a cropping fault.");
     // Without a bleed the line is the one it was.
     expect(lookSystemPrompt(narrated, true)).not.toContain(NARRATOR_LOOK_BLEED);

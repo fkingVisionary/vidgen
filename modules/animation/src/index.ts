@@ -79,6 +79,8 @@ export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, renderLookO
 export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stage/inputs.ts';
 export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
 export { DEFAULT_ANIMATION_RENDER_CONFIG, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+// The render's checks that only inform (never counted in checksPassed, never a failed check to the Judge: KI-320).
+export { INFORMATION_CHECKS } from './sfx/checks.ts';
 // The narrator (a profile with visual.narrator): his windows, step-asides, reactions and mouth, and the corner kept clear.
 export {
   NARRATOR_ISSUE,
@@ -90,6 +92,7 @@ export {
   narratorIssueScenes,
   narratorMouth,
   narratorOf,
+  narrationLateMs,
   planNarrator,
   presenterCheck,
   presenterReport,
@@ -99,6 +102,7 @@ export {
   type NarratorPlan,
   type NarratorPlanInput,
   type NarratorScene,
+  type NarrationCharacters,
   type PlannedWindow,
 } from './stage/narrator.ts';
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';

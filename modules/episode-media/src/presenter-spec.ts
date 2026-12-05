@@ -14,6 +14,7 @@ import {
   narratorZone,
   presenterMascotFilesIn,
   type ChannelNarrator,
+  type NarratorSize,
   type PresenterBeat,
   type PresenterExpression,
   type PresenterPlacement,
@@ -24,7 +25,7 @@ import {
   type RenderScene,
   type RenderStylePack,
 } from '@docengine/core';
-import { needsHalo, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
+import { LIVELY_MOUTH_RULE, needsHalo, shiftTimings, timedMouthLevels, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
 import { frameAt, frameMs } from './tools.ts';
 
 /**
@@ -40,7 +41,10 @@ import { frameAt, frameMs } from './tools.ts';
  * block per frame, with the part's word timings moved from the frame
  * narration's clock to the scene's own (shiftTimings). Between words the
  * mouth is closed (the short flat line); where the narration is silent it is
- * at rest, and the face is its approved file exactly.
+ * at rest, and the face is its approved file exactly. A channel whose
+ * narrator's mouth is 'lively' (SW-031) talks with the stories' syllabic rule
+ * instead, on the part's words and the voice's characters as heard
+ * (SegmentMouth, SCENE-2).
  */
 
 /**
@@ -55,19 +59,28 @@ import { frameAt, frameMs } from './tools.ts';
  * rendered again without a story's narrator, and a transition over a still rendered again without him
  * (frameRenderVersionOf). Every other segment is drawn exactly as under episode-frame.2 and is still hashed with it,
  * so nothing already rendered is rendered again for it.
+ *
+ * episode-frame.4 (SCENE-2) changes only a cold open that draws the channel's narrator (his corner holds his art's
+ * whole reach, where his halo's light is measured; with the profile's scale, bleed and living motion he is drawn as in
+ * the stories) and every connective segment of a channel whose narrator's mouth is 'lively' (the syllabic rule on the
+ * voice's characters). A segment with neither keeps the version it had (NARRATED_ or UNNARRATED_FRAME_RENDER_VERSION).
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.3';
+export const FRAME_RENDER_VERSION = 'episode-frame.4';
+
+/** The version of a segment SCENE-2 does not touch that shows a clip or a still rendered again without a story's narrator: its picture is episode-frame.3's to the pixel. */
+export const NARRATED_FRAME_RENDER_VERSION = 'episode-frame.3';
 
 /** The version a segment the narrator change does not touch is hashed and reported with: its picture is episode-frame.2's to the pixel. */
 export const UNNARRATED_FRAME_RENDER_VERSION = 'episode-frame.2';
 
 /**
  * The version a segment is hashed and reported with: FRAME_RENDER_VERSION when its picture can differ from
- * episode-frame.2's for the same data (a cold open with the channel's narrator over its clips, or with a clip rendered
- * again without a story's narrator; a transition's still rendered again without him); UNNARRATED_FRAME_RENDER_VERSION
+ * episode-frame.3's for the same data (`own`: a cold open with the channel's narrator over its clips; or a segment of
+ * a channel with the lively mouth); else NARRATED_FRAME_RENDER_VERSION when it can differ from episode-frame.2's
+ * (`narrated`: a clip or a transition's still rendered again without a story's narrator); UNNARRATED_FRAME_RENDER_VERSION
  * otherwise.
  */
-export const frameRenderVersionOf = (narrated: boolean): string => (narrated ? FRAME_RENDER_VERSION : UNNARRATED_FRAME_RENDER_VERSION);
+export const frameRenderVersionOf = (narrated: boolean, own = false): string => (own ? FRAME_RENDER_VERSION : narrated ? NARRATED_FRAME_RENDER_VERSION : UNNARRATED_FRAME_RENDER_VERSION);
 
 /** Where a connective segment's files sit in the render's public directory. */
 export const FRAME_PUBLIC = {
@@ -139,9 +152,9 @@ export function clipVignetteLight(x: number, y: number, vignette: number = CLIP_
  * (Rec. 709, 0..255; null: not measured), under the vignette at his figure's centre, is near-black (needsHalo, the
  * planner's rule for a story's set).
  */
-export function coldOpenHalo(cornerLuma: number | null, height: number, aspect: number): boolean {
+export function coldOpenHalo(cornerLuma: number | null, size: NarratorSize, aspect: number): boolean {
   if (cornerLuma === null) return false;
-  const { figure } = narratorZone(height, aspect);
+  const { figure } = narratorZone(size, aspect);
   return needsHalo(cornerLuma * clipVignetteLight((figure.x0 + figure.x1) / 2, (figure.y0 + figure.y1) / 2));
 }
 
@@ -362,15 +375,27 @@ export function envelopeFrom(envelope: LoudnessEnvelope, fromBlock: number): Lou
 }
 
 /**
+ * The lively mouth of a connective segment (SW-031, the profile's narrator.mouth 'lively'; SCENE-2): the stories'
+ * syllabic rule (LIVELY_MOUTH_RULE) on the part's words and the voice's characters (PartNarration.timings), every
+ * timing moved onto the clock the narration is heard on: `lateMs` after the frame narration's own (narrationLateMs of
+ * the joined narration: an MP3 joined from takes is heard its priming late, as a story's is).
+ */
+export interface SegmentMouth {
+  lateMs: number;
+}
+
+/**
  * A presenter scene's mouth levels: the segment narration's loudness from
  * the scene's first frame, and the part's timings moved from the frame
  * narration's clock to the scene's (`offsetMs` takes the frame narration's
  * clock to the segment's; the scene starts `sceneStartMs` into the segment),
- * through timedMouthLevels. One level per frame of the scene.
+ * through timedMouthLevels. One level per frame of the scene. With `lively`,
+ * the syllabic rule on the timings as heard; without, MOUTH_RULE as before.
  */
-export function presenterMouthLevels(envelope: LoudnessEnvelope, timings: MouthTimings, offsetMs: number, sceneStartMs: number, frames: number): Uint8Array {
+export function presenterMouthLevels(envelope: LoudnessEnvelope, timings: MouthTimings, offsetMs: number, sceneStartMs: number, frames: number, lively?: SegmentMouth | null): Uint8Array {
   const first = frameAt(sceneStartMs);
-  return timedMouthLevels(envelopeFrom(envelope, first), shiftTimings(timings, offsetMs - frameMs(first)), frames);
+  if (!lively) return timedMouthLevels(envelopeFrom(envelope, first), shiftTimings(timings, offsetMs - frameMs(first)), frames);
+  return timedMouthLevels(envelopeFrom(envelope, first), shiftTimings(timings, offsetMs - frameMs(first) + lively.lateMs), frames, LIVELY_MOUTH_RULE);
 }
 
 // ── The track and the lower third ───────────────────────────────────────────
@@ -452,6 +477,8 @@ interface SpecCommon {
   overrides?: FrameOverrides;
   /** The tail after the narration (the cold open's closing beat), when it is not the role's own: a dry join's shortened one (dryTailMs). */
   tailMs?: number;
+  /** The lively mouth (a channel whose narrator's mouth is 'lively'): the presenter's and the cold open's narrator's. Absent: MOUTH_RULE, as before. */
+  mouth?: SegmentMouth | null;
 }
 
 export interface PresenterSpecInput extends SpecCommon {
@@ -486,7 +513,7 @@ function presenterParams(
 ): RenderPresenterParams {
   const overrides = a.overrides ?? {};
   const frames = Math.max(1, frameAt(o.sceneStartMs + o.sceneMs) - frameAt(o.sceneStartMs));
-  const levels = presenterMouthLevels(a.envelope, a.narration.timings, o.offsetMs, o.sceneStartMs, frames);
+  const levels = presenterMouthLevels(a.envelope, a.narration.timings, o.offsetMs, o.sceneStartMs, frames, a.mouth);
   const span = o.lowerThird ? lowerThirdSpan(o.lowerThirdFromMs, o.sceneMs) : null;
   return {
     backdrop: { image: o.backdrop.image, darken: overrides.darken ?? o.backdrop.darken, blurPx: overrides.blurPx ?? o.backdrop.blurPx },
@@ -578,9 +605,24 @@ export interface ColdOpenSpecInput extends SpecCommon {
   clips: ReadonlyMap<string, ColdOpenSceneClip>;
   /** The studio (or the set a fix names), for the fallbacks and the closing beat. */
   backdrop: PresenterBackdrop;
-  /** The channel's narrator on screen (profile.visual.narrator, SW-024): he speaks the cold open from his corner over its clips. Absent: the cold open is drawn as before. */
-  narrator?: Pick<ChannelNarrator, 'height'> | null;
+  /**
+   * The channel's narrator on screen (profile.visual.narrator, SW-024): he speaks the cold open from his corner over
+   * its clips. With the profile's scale and bleed (SW-031) he is drawn the size and in the place he has in the
+   * stories, and with its living motion he moves as he does there (SCENE-2). Absent: the cold open is drawn as before.
+   */
+  narrator?: ColdOpenNarratorSettings | null;
 }
+
+/** What of the profile's narrator the cold open's picture shows: his height, and his scale, bleed and motion where the profile has them. */
+export type ColdOpenNarratorSettings = Pick<ChannelNarrator, 'height'> & Partial<Pick<ChannelNarrator, 'scale' | 'bleed' | 'motion'>>;
+
+/** The cold open narrator's settings from the profile's narrator: his height, and his scale, bleed and motion only where it sets them (an unset one is left out, so the hash and the spec are as before). */
+export const coldOpenNarratorOf = (n: ChannelNarrator): ColdOpenNarratorSettings => ({
+  height: n.height,
+  ...(n.scale !== undefined ? { scale: n.scale } : {}),
+  ...(n.bleed ? { bleed: n.bleed } : {}),
+  ...(n.motion === 'living' ? { motion: n.motion } : {}),
+});
 
 // ── The narrator over the cold open's clips (SW-024) ─────────────────────────
 
@@ -628,22 +670,38 @@ export function coldOpenWindows(scenes: readonly ColdOpenNarratorScene[], durati
 }
 
 /**
+ * Where the cold open's living narrator settles (ms on the video's clock, strictly increasing, inside it): where each
+ * of its blocks' narration ends. A story's narrator settles at each sentence's end (sentenceEnds, from the captions'
+ * words); a cold-open block is a teaser line, and the frame's timeline has its words without their punctuation.
+ */
+export const coldOpenSettlesMs = (blocks: readonly Pick<FrameBlockTiming, 'endMs'>[], offsetMs: number, durationMs: number): number[] =>
+  [...new Set(blocks.map((b) => Math.round(b.endMs + offsetMs)).filter((t) => t > 0 && t < durationMs))].sort((x, y) => x - y).slice(0, NARRATOR_LIMITS.maxBeats);
+
+/**
  * The cold open's narrator: his windows over the clips (coldOpenWindows), his face and pose from the blocks'
  * presenter directions on the video's clock (as the presenter's own scenes take them, a fix's face and pose
  * included), and his mouth from the cold-open narration, one level per frame of the video (presenterMouthLevels from
- * the segment's start). Null when no run of clips is long enough for a window: the spec is then the one built before.
+ * the segment's start; with `mouth`, the lively rule). With the profile's scale and bleed he is drawn as in the
+ * stories' corner, and with its living motion he settles where each block ends (coldOpenSettlesMs). Null when no run
+ * of clips is long enough for a window: the spec is then the one built before.
  */
-export function coldOpenNarrator(a: Pick<ColdOpenSpecInput, 'narration' | 'envelope' | 'overrides'> & { narrator: Pick<ChannelNarrator, 'height'>; offsetMs: number; durationMs: number; scenes: readonly ColdOpenNarratorScene[] }): RenderNarrator | null {
+export function coldOpenNarrator(
+  a: Pick<ColdOpenSpecInput, 'narration' | 'envelope' | 'overrides' | 'mouth'> & { narrator: ColdOpenNarratorSettings; offsetMs: number; durationMs: number; scenes: readonly ColdOpenNarratorScene[] },
+): RenderNarrator | null {
   const windows = coldOpenWindows(a.scenes, a.durationMs);
   if (!windows.length) return null;
   const frames = Math.min(NARRATOR_LIMITS.maxFrames, Math.max(1, frameAt(a.durationMs)));
-  const levels = presenterMouthLevels(a.envelope, a.narration.timings, a.offsetMs, 0, frames);
+  const levels = presenterMouthLevels(a.envelope, a.narration.timings, a.offsetMs, 0, frames, a.mouth);
   return {
     files: presenterMascotFilesIn(FRAME_PUBLIC.mascotDir),
     height: a.narrator.height,
+    // Bigger and a bit off the screen (SW-031), as in the stories' corner (SCENE-2).
+    ...(a.narrator.scale !== undefined ? { scale: a.narrator.scale } : {}),
+    ...(a.narrator.bleed ? { bleed: a.narrator.bleed } : {}),
     windows,
     track: presenterTrack(a.narration.blocks, (ms) => ms + a.offsetMs, a.durationMs, a.overrides ?? {}).slice(0, NARRATOR_LIMITS.maxBeats),
     mouth: { levels: encodeMouthLevels(levels) },
+    ...(a.narrator.motion === 'living' ? { motion: { sentenceEndsMs: coldOpenSettlesMs(a.narration.blocks, a.offsetMs, a.durationMs) } } : {}),
   };
 }
 
@@ -704,6 +762,7 @@ export function buildColdOpenSpec(a: ColdOpenSpecInput): ConnectiveSpec {
         narration: a.narration,
         envelope: a.envelope,
         overrides,
+        mouth: a.mouth ?? null,
         narrator: a.narrator,
         offsetMs,
         durationMs: closer.endMs,

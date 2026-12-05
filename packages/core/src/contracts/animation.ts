@@ -192,6 +192,19 @@ export type AnimationPublicFile = z.infer<typeof AnimationPublicFile>;
 export const ANIMATION_RENDER_VARIANTS = ['FILM', 'EPISODE_MEMBER'] as const;
 export type AnimationRenderVariant = (typeof ANIMATION_RENDER_VARIANTS)[number];
 
+/** The render's checks for a channel's staging rules (SW-031: modules/animation stage/staging.ts), by name. */
+export const ANIMATION_STAGING_CHECKS = ['people', 'no-pops', 'props-grounded'] as const;
+export type AnimationStagingCheck = (typeof ANIMATION_STAGING_CHECKS)[number];
+
+/**
+ * What still breaks a channel's staging rule in the scenes as rendered, after the render's own re-staging (one entry
+ * per shot and rule broken; the check of that name fails): what the Judge names to the owner (KI-353).
+ */
+export const AnimationStagingReport = z.object({
+  problems: z.array(z.object({ check: z.enum(ANIMATION_STAGING_CHECKS), sceneId: z.string(), shotKey: z.string(), reason: z.string() })),
+});
+export type AnimationStagingReport = z.infer<typeof AnimationStagingReport>;
+
 /** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 export const AnimationRenderReport = z.object({
   width: z.number().int(),
@@ -251,6 +264,11 @@ export const AnimationRenderReport = z.object({
    * Written where the render has a narrator; absent elsewhere, and on every report made before it.
    */
   publicFiles: z.array(AnimationPublicFile).optional(),
+  /**
+   * The shots that still break the channel's staging rules (KI-353). Written where the channel has staging rules
+   * (empty when none is broken); absent elsewhere, and on every report made before it.
+   */
+  staging: AnimationStagingReport.optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

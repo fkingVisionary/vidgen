@@ -18,13 +18,13 @@ describe('the caption inset', () => {
     expect(1920 * Math.min(0.8, 1 - 2 * captionInset(undefined, 1920, 1080))).toBe(1920 * 0.8);
   });
 
-  it("is his reserved corner's right edge with him (about 0.18 of the width at 0.42 in 16:9)", () => {
+  it("is his reserved corner's right edge with him (about 0.21 of the width at 0.42 in 16:9, his art's reach included since SCENE-2)", () => {
     const inset = captionInset({ height: 0.42 }, 1920, 1080);
     expect(inset).toBe(narratorZone(0.42).reserved.x1);
-    expect(inset).toBeCloseTo(0.177, 3);
-    // Wider than the bold and shorts margins; the subtitle box narrows from 0.8 to about 0.65 of the width, centred.
+    expect(inset).toBeCloseTo(0.212, 3);
+    // Wider than the bold and shorts margins; the subtitle box narrows from 0.8 to about 0.58 of the width, centred.
     expect(inset).toBeGreaterThan(0.05);
-    expect(1 - 2 * inset).toBeCloseTo(0.647, 3);
+    expect(1 - 2 * inset).toBeCloseTo(0.575, 3);
     // It follows his height and the frame's shape.
     expect(captionInset({ height: 0.3 }, 1920, 1080)).toBeLessThan(inset);
     expect(captionInset({ height: 0.42 }, 1280, 720)).toBeCloseTo(inset, 12);

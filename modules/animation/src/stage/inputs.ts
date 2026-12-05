@@ -3,6 +3,7 @@ import type { Database, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { createVisualCatalog } from '@docengine/providers';
 import { InputError, loadStoryboard, versionFacts, type LoadedStoryboard } from '@docengine/storyboard';
+import { spineCharacters } from '@docengine/voice';
 import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
@@ -35,8 +36,9 @@ export interface RenderInputs {
   emotions: DeliveryEmotion[];
   notes: string[];
   /**
-   * The narration's characters on its clock, where its voice timed them (a sample's takes): the lively narrator's
-   * mouth closes on their bilabials (SW-031). Absent: words only (a storyboard's render reads its spine's words).
+   * The narration's characters on its clock, where its voice timed them (a sample's takes; a storyboard's, its pinned
+   * assembly's takes through its spine, spineCharacters): the lively narrator's mouth closes on their bilabials
+   * (SW-031; read only with narrator.mouth 'lively'). Absent or null: words only.
    */
   characters?: NarrationCharacters | null;
 }
@@ -150,6 +152,8 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     sourced,
     emotions: blocks.map((b) => b.emotion),
     notes: tiled.notes,
+    // The voice's character timings on the spine's clock, as the sample's are on its narration's (KI-356).
+    characters: spineCharacters(facts.spine.narration),
   };
 }
 

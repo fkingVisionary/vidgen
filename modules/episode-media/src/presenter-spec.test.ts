@@ -14,7 +14,9 @@ import {
   type RenderClipParams,
   type RenderPresenterParams,
 } from '@docengine/core';
-import { HALO, MOUTH_RULE, shiftTimings, specFrames, timedMouthLevels, type LoudnessEnvelope } from '@docengine/render';
+import { SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING } from '@docengine/channel';
+import { HALO, LIVELY_MOUTH_RULE, MOUTH_RULE, shiftTimings, specFrames, timedMouthLevels, type LoudnessEnvelope } from '@docengine/render';
+import { framePartCharacters } from './frame-render.ts';
 import {
   CLIP_VIGNETTE,
   CONNECTIVE_TIMING,
@@ -24,13 +26,16 @@ import {
   LOWER_THIRD_TEXT,
   MAX_DRY_JOIN_MS,
   MIN_TAIL_MS,
+  NARRATED_FRAME_RENDER_VERSION,
   PRESENTER_SETS,
   UNNARRATED_FRAME_RENDER_VERSION,
   buildColdOpenSpec,
   buildPresenterSpec,
   clipVignetteLight,
   coldOpenHalo,
+  coldOpenNarratorOf,
   coldOpenSceneSpans,
+  coldOpenSettlesMs,
   coldOpenWindows,
   connectiveTailMs,
   frameRenderVersionOf,
@@ -617,10 +622,170 @@ describe('the narrator\'s halo over a clip', () => {
 });
 
 describe('the frame render version', () => {
-  it('moves to episode-frame.3 only for a segment the narrator change can draw differently', () => {
-    expect(FRAME_RENDER_VERSION).toBe('episode-frame.3');
-    expect(frameRenderVersionOf(true)).toBe('episode-frame.3');
+  it('moves to episode-frame.4 only for a segment SCENE-2 can draw differently, and keeps every other segment on its version', () => {
+    expect(FRAME_RENDER_VERSION).toBe('episode-frame.4');
+    // The cold open with the channel's narrator, or any segment of a channel with the lively mouth.
+    expect(frameRenderVersionOf(true, true)).toBe('episode-frame.4');
+    expect(frameRenderVersionOf(false, true)).toBe('episode-frame.4');
+    // A clip or a still rendered again without a story's narrator, nothing of SCENE-2: episode-frame.3, as before.
+    expect(frameRenderVersionOf(true)).toBe(NARRATED_FRAME_RENDER_VERSION);
+    expect(NARRATED_FRAME_RENDER_VERSION).toBe('episode-frame.3');
     expect(frameRenderVersionOf(false)).toBe(UNNARRATED_FRAME_RENDER_VERSION);
     expect(UNNARRATED_FRAME_RENDER_VERSION).toBe('episode-frame.2');
+  });
+});
+
+describe("one narrator in the whole episode: the cold open's narrator and the presenter as the stories have them (SCENE-2)", () => {
+  const lead = CONNECTIVE_TIMING.leadMs;
+  const studio = { image: FRAME_PUBLIC.backdrop('presenter-studio'), darken: 0, blurPx: 0 };
+  /** Say What?'s v6 narrator as its profile has him (SW-031). */
+  const v6 = { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING };
+  /** A narrator without the settings (the profile's four numbers only). */
+  const plain = { ...SAY_WHAT_NARRATOR };
+  /** Two blocks with clips, then the presenter's own line; words with an m, a b and a p the voice timed. */
+  const narration: PartNarration = {
+    startMs: 0,
+    endMs: 6_000,
+    blocks: [
+      { key: 'CO-B1', startMs: 0, endMs: 1_800, presenter: { expression: 'investigating', pose: 'investigating' } },
+      { key: 'CO-B2', startMs: 2_000, endMs: 3_800, presenter: { expression: 'shocked', pose: 'shocked' } },
+      { key: 'CO-B3', startMs: 4_000, endMs: 6_000, presenter: { expression: 'excited', pose: 'presenting' } },
+    ],
+    timings: {
+      words: [
+        { startMs: 100, endMs: 1_700 },
+        { startMs: 2_300, endMs: 3_700 },
+        { startMs: 4_100, endMs: 5_900 },
+      ],
+      characters: null,
+    },
+  };
+  const { closer } = coldOpenSceneSpans(narration);
+  const envelope = envelopeOf(closer.endMs, shiftTimings(narration.timings, lead).words);
+  const clips = new Map([
+    ['CO-B1', { video: FRAME_PUBLIC.clip('a'), inMs: 10_000, outMs: 12_400, storyTitle: 'The Dancing Plague', halo: false }],
+    ['CO-B2', { video: FRAME_PUBLIC.clip('b'), inMs: 3_000, outMs: 5_000, storyTitle: 'The Great Molasses Flood', halo: true }],
+  ]);
+  const input = { ...common, segmentKey: 'COLD_OPEN', narration, envelope, clips, backdrop: studio };
+  const digest = (x: unknown) => createHash('sha256').update(JSON.stringify(x)).digest('hex');
+
+  it("at 16:9 draws him in the story corner's box with the settings, and builds the cold open it built before without them", () => {
+    // On: the profile's scale and bleed, as a story's spec carries them (narrate: height, scale, bleed).
+    const settings = coldOpenNarratorOf(v6);
+    expect(settings).toEqual({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 }, motion: 'living' });
+    const on = RenderSpec.parse(buildColdOpenSpec({ ...input, narrator: settings }).spec).narrator!;
+    expect([on.height, on.scale, on.bleed]).toEqual([0.42, 1.4, { left: 0.1, below: 0.18 }]);
+    const story = { height: v6.height, scale: v6.scale, bleed: v6.bleed };
+    const box = narratorZone(on, 16 / 9);
+    expect(box).toEqual(narratorZone(story, 16 / 9));
+    // His figure 0.588 of the frame's height, past its left and bottom edges; his corner x 0–0.242, y 0.450–1 (SW-031).
+    expect(box.figure.y1 - box.figure.y0).toBeCloseTo(0.588, 9);
+    expect(box.figure.x0).toBeCloseTo(-0.019, 3);
+    expect(box.figure.y1).toBeCloseTo(1.106, 3);
+    expect(box.reserved.x1).toBeCloseTo(0.242, 3);
+    expect(box.reserved.y0).toBeCloseTo(0.45, 3);
+    // Not the old size: larger than the corner without the settings.
+    expect(box.figure.y1 - box.figure.y0).toBeGreaterThan(narratorZone(0.42, 16 / 9).figure.y1 - narratorZone(0.42, 16 / 9).figure.y0);
+
+    // Off: his height only, and the spec to the byte as before SCENE-2 (digested at 7438239).
+    expect(coldOpenNarratorOf(plain)).toEqual({ height: 0.42 });
+    const off = buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(plain) });
+    expect(digest(off)).toBe('bad75462bfc07195360b391a3d6e225b1f6a4c2cd9d90bb2a52cd105e2e47986');
+    expect(digest(buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(plain), mouth: null }))).toBe('bad75462bfc07195360b391a3d6e225b1f6a4c2cd9d90bb2a52cd105e2e47986');
+    const n = off.spec.narrator!;
+    expect(Object.keys(n).sort()).toEqual(['files', 'height', 'mouth', 'track', 'windows']);
+    expect(narratorZone(n, 16 / 9).figure).toEqual(narratorZone(0.42, 16 / 9).figure);
+  });
+
+  it('is alive as in the stories with the living motion: he settles where each block ends', () => {
+    const on = buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(v6) }).spec.narrator!;
+    expect(on.motion).toEqual({ sentenceEndsMs: [lead + 1_800, lead + 3_800, lead + 6_000] });
+    expect(coldOpenSettlesMs(narration.blocks, lead, closer.endMs)).toEqual([lead + 1_800, lead + 3_800, lead + 6_000]);
+    // Inside the video, strictly increasing, at most one per block.
+    expect(coldOpenSettlesMs([{ endMs: 500 }, { endMs: 500 }, { endMs: 100_000 }], 0, 10_000)).toEqual([500]);
+    // The full-frame presenter's scenes stay full frame: the scenes are the ones built without him.
+    expect(buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(v6) }).spec.scenes).toEqual(buildColdOpenSpec(input).spec.scenes);
+  });
+
+  it("measures his halo's light in the corner he stands in", () => {
+    const framed = coldOpenNarratorOf(v6);
+    const { figure } = narratorZone(framed, 16 / 9);
+    const light = clipVignetteLight((figure.x0 + figure.x1) / 2, (figure.y0 + figure.y1) / 2);
+    // A luma that is near-black only under the vignette at his figure's centre.
+    const luma = HALO.nearBlackLuma / light - 0.01;
+    expect(coldOpenHalo(luma, framed, 16 / 9)).toBe(true);
+    expect(coldOpenHalo(HALO.nearBlackLuma / light + 0.5, framed, 16 / 9)).toBe(false);
+    // A bare height is the corner without the settings, as before.
+    expect(coldOpenHalo(HALO.nearBlackLuma, 0.42, 16 / 9)).toBe(coldOpenHalo(HALO.nearBlackLuma, { height: 0.42 }, 16 / 9));
+  });
+
+  /** Words with their characters (m, b, p among them) on the frame narration's clock: "mob", "pub", "map". */
+  const spoken = () => {
+    const words = [
+      { text: 'mob', startMs: 300, endMs: 900 },
+      { text: 'pub', startMs: 1_200, endMs: 1_800 },
+      { text: 'map', startMs: 2_200, endMs: 2_900 },
+    ];
+    const chars = { chars: [] as string[], startMs: [] as number[], endMs: [] as number[] };
+    for (const w of words) {
+      const each = (w.endMs - w.startMs) / w.text.length;
+      [...w.text].forEach((ch, i) => {
+        chars.chars.push(ch);
+        chars.startMs.push(w.startMs + i * each);
+        chars.endMs.push(w.startMs + (i + 1) * each);
+      });
+      chars.chars.push(' ');
+      chars.startMs.push(w.endMs);
+      chars.endMs.push(w.endMs);
+    }
+    return { words: words.map(({ startMs, endMs }) => ({ startMs, endMs })), chars };
+  };
+
+  it('talks with the lively mouth on the voice\'s characters as heard, and with MOUTH_RULE as before without it', () => {
+    const { words, chars } = spoken();
+    const part: PartNarration = { startMs: 0, endMs: 3_000, blocks: [{ key: 'B1', startMs: 0, endMs: 3_000, presenter: null }], timings: { words, characters: chars } };
+    const durationMs = presenterSegmentMs('INTRO', part);
+    const env = envelopeOf(durationMs, shiftTimings({ words }, lead).words);
+    const lateMs = 25.06;
+    const frames = Math.round((durationMs * 30) / 1000);
+    const lively = presenterMouthLevels(env, part.timings, lead, 0, frames, { lateMs });
+    expect(Array.from(lively)).toEqual(Array.from(timedMouthLevels(env, shiftTimings(part.timings, lead + lateMs), frames, LIVELY_MOUTH_RULE)));
+    // Every m, b and p closes his mouth at the frame it is heard (its time on the segment's clock, plus the priming).
+    const f = (ms: number) => Math.floor((ms + lead + lateMs) / FRAME_MS);
+    chars.chars.forEach((ch, k) => {
+      if (!'mbp'.includes(ch)) return;
+      const heard = Array.from(lively.subarray(f(chars.startMs[k]!), f(chars.endMs[k]! - 1) + 1));
+      expect(heard, `${ch} at ${chars.startMs[k]} ms`).toContain(MOUTH_LEVEL.closed);
+    });
+    // Without the lively mouth: the restrained rule, exactly as before (MOUTH_RULE, its one frame of lead, no priming).
+    expect(Array.from(presenterMouthLevels(env, part.timings, lead, 0, frames))).toEqual(Array.from(timedMouthLevels(env, shiftTimings(part.timings, lead), frames)));
+    expect(Array.from(presenterMouthLevels(env, part.timings, lead, 0, frames, null))).toEqual(Array.from(presenterMouthLevels(env, part.timings, lead, 0, frames)));
+
+    // The presenter segment and the cold open's narrator carry it.
+    const pres = buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration: part, envelope: env, backdrop: studio, lowerThird: null, mouth: { lateMs } });
+    expect(Array.from(decodeMouthLevels(presenterOf(pres.spec).mouth.levels))).toEqual(Array.from(lively));
+    const cold = buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(v6), mouth: { lateMs } });
+    const narratorLevels = decodeMouthLevels(cold.spec.narrator!.mouth.levels);
+    expect(Array.from(narratorLevels)).toEqual(Array.from(presenterMouthLevels(envelope, narration.timings, lead, 0, narratorLevels.length, { lateMs })));
+    // And a presenter segment without it is the one built before SCENE-2, to the byte (digested at 7438239).
+    const before = buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration, envelope, backdrop: studio, lowerThird: { kicker: 'A', title: 'B' } });
+    expect(digest(before)).toBe('f59304460b27f50dfcdcb8980fc13b0e832e5b2347da24ae76f2c59001768dc8');
+  });
+
+  it("gives each part its takes' characters on the frame narration's clock (the frame render's, KI-356)", () => {
+    const takes = new Map([
+      ['g0', { characters: { chars: ['a'], startMs: [10], endMs: [60] } }],
+      ['g1', { characters: { chars: ['m', 'e'], startMs: [100, 150], endMs: [150, 220] } }],
+      ['g2', { characters: null }],
+    ]);
+    const entries = [
+      { generationId: 'g0', startMs: 0 },
+      { generationId: 'g1', startMs: 4_000 },
+      { generationId: 'g2', startMs: 7_000 },
+    ];
+    // The part hears g1 and g2 (a block's timeline entries start inside the clip; the clip's own start places the characters).
+    const part = { takes: [{ generationId: 'g1', startMs: 4_050, endMs: 6_900 }, { generationId: 'g2', startMs: 7_000, endMs: 9_000 }] };
+    expect(framePartCharacters(part, entries, (id) => takes.get(id))).toEqual({ chars: ['m', 'e', ' '], startMs: [4_100, 4_150, 4_220], endMs: [4_150, 4_220, 4_220] });
+    expect(framePartCharacters({ takes: [{ generationId: 'g2', startMs: 7_000, endMs: 9_000 }] }, entries, (id) => takes.get(id))).toBeNull();
   });
 });
