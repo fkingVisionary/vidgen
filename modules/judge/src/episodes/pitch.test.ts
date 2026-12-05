@@ -267,7 +267,7 @@ describe('the prompts', () => {
       expect(at("THE OWNER'S TOPIC")).toBeLessThan(at('THE STORIES THE OWNER NAMED'));
       expect(all.at(-1)).toMatch(/^Pitch the episode's theme/);
       // A top-up and a repitch: neither block (the theme is fixed; the named stories are pitched already).
-      const topUp = { kind: 'TOP_UP', count: 3, theme: 'Money that stopped working', logline: 'A price that was not a price.', current: [], lacks: [], firstStories: null } as const;
+      const topUp: PitchPromptInput['ask'] = { kind: 'TOP_UP', count: 3, theme: 'Money that stopped working', logline: 'A price that was not a price.', current: [], lacks: [], firstStories: null };
       expect(pitchPrompt({ ...base, topic: 'Money that stopped working', named: PILOT, ask: topUp })).toBe(pitchPrompt({ ...base, ask: topUp }));
       // Empty or absent: the prompt as it was.
       expect(pitchPrompt({ ...base, topic: null, named: [], ask })).toBe(without);

@@ -298,7 +298,7 @@ describe("the owner's request: a topic, named stories, a runtime", () => {
     expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch((n) => (n <= 3 ? n : null))).success).toBe(true);
     expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch()).success).toBe(false);
     expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch((n) => (n === 1 ? 4 : null))).success).toBe(false);
-    expect(pitchOutputFor(keys, 'TOP_UP', 1).parse({ candidates: [story(1, 1)] }).candidates[0]!.named).toBe(1);
+    expect((pitchOutputFor(keys, 'TOP_UP', 1).parse({ candidates: [story(1, 1)] }).candidates[0] as { named?: number | null }).named).toBe(1);
   });
 
   it("answers a hold about a named story with KEEP_LOOKING, DROP or SWAP and its number; a NAMED pitch job names the story it looks for", () => {
