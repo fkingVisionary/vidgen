@@ -3,10 +3,10 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CARTOON_RENDER_STYLE, CONNECTIVE_BOUNDARY, RENDER_SPEC_VERSION, type RenderSpec } from '@docengine/core';
+import { CARTOON_RENDER_STYLE, CONNECTIVE_BOUNDARY, RENDER_SPEC_VERSION, encodeMouthLevels, presenterMascotFilesIn, type RenderSpec } from '@docengine/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { probeVideo } from './mix.ts';
-import { renderVideo } from './render.ts';
+import { renderStills, renderVideo } from './render.ts';
 
 /**
  * The clip template on real tools, as a cold open uses it: two pieces of one
@@ -119,5 +119,38 @@ describe('clip template render', () => {
     expect(share(shown[15]!, (v) => v < 30)).toBeGreaterThan(0.4);
     expect(share(shown[15]!, (v) => v > 150)).toBeGreaterThan(0.05);
     expect(share(shown[60]!, (v) => v < 30)).toBe(0);
+  });
+});
+
+describe('clip template with the narrator (SW-024)', () => {
+  it("hangs the lower third from the right when the spec has the narrator, and from the left without him", { timeout: 180_000 }, async () => {
+    // The narrator with no window: nothing of him is drawn (his files are not needed), but the spec has him.
+    const narrated: RenderSpec = {
+      ...spec,
+      narrator: {
+        files: presenterMascotFilesIn('mascot'),
+        height: 0.42,
+        windows: [],
+        track: [{ fromMs: 0, expression: 'default', pose: 'presenting' }],
+        mouth: { levels: encodeMouthLevels(new Uint8Array(75).fill(3)) },
+      },
+    };
+    const [plain] = await renderStills(spec, { frames: [15], outDir: join(dir, 'plain'), publicDir: dir, browserExecutable });
+    const [right] = await renderStills(narrated, { frames: [15], outDir: join(dir, 'narrated'), publicDir: dir, browserExecutable });
+    const gray = (png: string) => execFileSync(ffmpeg, ['-v', 'error', '-i', png, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 64 * 1024 * 1024 });
+    /** The share of a strip at the lower third's height (x0..x1 px) that is the bar's near-black. */
+    const bar = (f: Uint8Array, x0: number, x1: number) => {
+      let n = 0;
+      for (let y = H - 90; y < H - 50; y++) for (let x = x0; x < x1; x++) if (f[y * W + x]! < 30) n++;
+      return n / (40 * (x1 - x0));
+    };
+    const a = gray(plain!);
+    const b = gray(right!);
+    // Without him: the bar at the bottom left, nothing at the bottom right.
+    expect(bar(a, 20, 200)).toBeGreaterThan(0.4);
+    expect(bar(a, W - 200, W - 20)).toBeLessThan(0.05);
+    // With him: the bar at the bottom right, his corner clear of it.
+    expect(bar(b, W - 200, W - 20)).toBeGreaterThan(0.4);
+    expect(bar(b, 20, 200)).toBeLessThan(0.05);
   });
 });
