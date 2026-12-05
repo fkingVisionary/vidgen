@@ -1,6 +1,6 @@
 import { findChannel } from '@docengine/animation';
-import type { ActivityView } from '@docengine/core';
-import { ACTIVITY_PAGE_MAX, activityFeed, parseCursor, parseKinds } from '@docengine/judge';
+import { ACTIVITY_KINDS, type ActivityView } from '@docengine/core';
+import { ACTIVITY_PAGE_MAX, activityFeed, parseCursor, parseKinds, unknownKinds } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -12,7 +12,15 @@ const Query = z.object({
   /** Only lines at or after this time (ISO). */
   since: z.iso.datetime({ offset: true }).optional(),
   /** The kinds of line, comma-separated (APPROVAL, AUTOPILOT, JUDGEMENT, JOB_FAILED, JOB_DONE, PUBLICATION, STATUS, IDEAS, CHANNEL). */
-  kinds: z.string().trim().max(300).optional(),
+  kinds: z
+    .string()
+    .trim()
+    .max(300)
+    .superRefine((v, ctx) => {
+      const unknown = unknownKinds(v);
+      if (unknown.length > 0) ctx.addIssue({ code: 'custom', message: `unknown kind ${unknown.join(', ')}: the kinds are ${ACTIVITY_KINDS.join(', ')}` });
+    })
+    .optional(),
   /** The `next` of the page before: the older page. */
   before: z
     .string()
@@ -32,6 +40,6 @@ export async function activityRoutes(app: FastifyInstance, c: AppContainer): Pro
     const q = Query.parse(req.query ?? {});
     const channel = q.channel ? await findChannel(c.db, q.channel) : null;
     if (channel?.internal) throw new NotFoundError('Channel', q.channel!);
-    return activityFeed(c.db, { channelId: channel?.id ?? null, since: q.since ? new Date(q.since) : null, kinds: parseKinds(q.kinds), before: q.before ?? null, limit: q.limit });
+    return activityFeed(c.db, { channelId: channel?.id ?? null, since: q.since ? new Date(q.since) : null, kinds: parseKinds(q.kinds), before: q.before ?? null, limit: q.limit, episodes: c.env.EPISODES_ENABLED });
   });
 }

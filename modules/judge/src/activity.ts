@@ -15,6 +15,7 @@ import {
   fillWords,
   jobDoneWords,
   jobFailedWords,
+  plainError,
   judgementWords,
   statusChangeWords,
   type ActivityKind,
@@ -57,6 +58,8 @@ export interface ActivityQuery {
   /** The cursor of the page before (ActivityView.next). */
   before?: string | null;
   limit?: number;
+  /** EPISODES_ENABLED: the lines of an anthology's productions (episodes, their stories and frames) too. Default: films only. */
+  episodes?: boolean;
 }
 
 /** The project event types each kind reads. */
@@ -81,6 +84,14 @@ export function parseCursor(raw: string | null | undefined): { at: Date; id: str
 }
 
 export const cursorOf = (line: Pick<ActivityLine, 'at' | 'id'>) => `${line.at}|${line.id}`;
+
+/** The kinds named that the feed does not know ("NOPE" in "APPROVAL,NOPE"): the route answers 400 for any. */
+export function unknownKinds(raw: string | null | undefined): string[] {
+  return (raw ?? '')
+    .split(',')
+    .map((k) => k.trim())
+    .filter((k) => k !== '' && !(ACTIVITY_KINDS as readonly string[]).includes(k.toUpperCase()));
+}
 
 /** The kinds asked for ("APPROVAL,AUTOPILOT"), unknown ones dropped; none: the default ones. */
 export function parseKinds(raw: string | null | undefined): ActivityKind[] {
@@ -148,7 +159,7 @@ export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data
     }
     case 'JOB_FAILED': {
       const type = oneOf<JobType>(JOB_TYPES, row.job_type);
-      return type ? jobFailedWords(type, firstLine(text(d.error) ?? row.message, 240)) : firstLine(row.message);
+      return type ? jobFailedWords(type) : firstLine(row.message);
     }
     case 'JOB_SUCCEEDED': {
       const type = oneOf<JobType>(JOB_TYPES, row.job_type);
@@ -159,9 +170,9 @@ export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data
     case 'PUBLICATION_UPLOADED':
       return lines.uploaded;
     case 'PUBLICATION_FAILED':
-      return fillWords(lines.uploadFailed, { error: firstLine(text(d.error) ?? '', 240) });
+      return lines.uploadFailed;
     case 'IDEA_BATCH': {
-      if (d.status === 'FAILED') return fillWords(lines.ideasFailed, { error: firstLine(text(d.error) ?? '', 240) });
+      if (d.status === 'FAILED') return lines.ideasFailed;
       if (d.status === 'RUNNING') return fillWords(lines.ideasAsked, { n: num(d.requested) ?? 0 });
       return fillWords(lines.ideasPitched, { pitched: num(d.pitched) ?? 0, rejected: num(d.rejected) ?? 0, duplicates: num(d.duplicates) ?? 0 });
     }
@@ -188,6 +199,17 @@ export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data
   }
 }
 
+/**
+ * A failure's reason, under its line in one plain sentence (plainError: the provider's raw body left out); null for
+ * every other line, whose sentence says it all.
+ */
+export function activityDetail(row: Pick<ActivityRow, 'source' | 'message' | 'data'>): string | null {
+  const d = record(row.data);
+  if (row.source === 'JOB_FAILED') return plainError(text(d.error) ?? row.message?.replace(/^.*?failed after \d+ attempt\(s\):\s*/, '') ?? null);
+  if (row.source === 'PUBLICATION_FAILED' || (row.source === 'IDEA_BATCH' && d.status === 'FAILED')) return plainError(text(d.error));
+  return null;
+}
+
 /** Who did it, from the actor the row records (the Autopilot's and the Judge's lines are theirs whatever the actor). */
 export function activityWho(row: Pick<ActivityRow, 'source' | 'actor'>): ActivityLine['who'] {
   if (row.source === 'AUTOPILOT_ACTION') return 'AUTOPILOT';
@@ -212,6 +234,8 @@ export async function activityFeed(db: ProgressDb, q: ActivityQuery = {}): Promi
         AND (${since}::timestamptz IS NULL OR ${at} >= ${since}::timestamptz)
         AND (${before?.at ?? null}::timestamptz IS NULL OR ${at} < ${before?.at ?? null}::timestamptz OR (${at} = ${before?.at ?? null}::timestamptz AND ${id} COLLATE "C" < ${before?.id ?? null}::text COLLATE "C"))`;
   const owned = Prisma.sql`(c.id IS NULL OR NOT c.internal) AND (${channelId}::uuid IS NULL OR c.id = ${channelId}::uuid)`;
+  // An anthology's productions stay behind EPISODES_ENABLED: without it, a film's lines only.
+  const films = Prisma.sql`(${q.episodes === true} OR p.kind::text = 'FILM')`;
   // Each source cut to the page's size, in the page's order (its own time and id expressions: a branch of a UNION
   // cannot order by an expression of its output names).
   const page = (sql: Prisma.Sql, at: Prisma.Sql, id: Prisma.Sql) => Prisma.sql`(${sql} ORDER BY ${at} DESC, ${id} COLLATE "C" DESC LIMIT ${take})`;
@@ -228,7 +252,7 @@ export async function activityFeed(db: ProgressDb, q: ActivityQuery = {}): Promi
         FROM project_events e
         JOIN projects p ON p.id = e.project_id
         LEFT JOIN channels c ON c.id = p.channel_id
-       WHERE e.type = ANY(${types}::text[]) AND ${owned} ${window(Prisma.sql`e.created_at`, id)}`, Prisma.sql`e.created_at`, id),
+       WHERE e.type = ANY(${types}::text[]) AND ${owned} AND ${films} ${window(Prisma.sql`e.created_at`, id)}`, Prisma.sql`e.created_at`, id),
     );
   }
   if (has('PUBLICATION')) {
@@ -246,13 +270,14 @@ export async function activityFeed(db: ProgressDb, q: ActivityQuery = {}): Promi
           FROM publications pub
           JOIN projects p ON p.id = pub.project_id
           JOIN channels c ON c.id = pub.channel_id
-         WHERE ${s.when} AND ${owned} ${window(s.at, id)}`, s.at, id),
+         WHERE ${s.when} AND ${owned} AND ${films} ${window(s.at, id)}`, s.at, id),
       );
     }
   }
   if (has('IDEAS')) {
     const batch = Prisma.sql`('batch:' || b.id::text)`;
-    const at = Prisma.sql`COALESCE(b.finished_at, b.created_at)`;
+    // At the moment it was asked for: the line says what came of it once it finishes, and does not move in the feed.
+    const at = Prisma.sql`b.created_at`;
     parts.push(
       page(Prisma.sql`
       SELECT ${batch} AS line_id, ${at} AS at, 'IDEAS' AS kind, 'IDEA_BATCH' AS source, b.requested_by AS actor, NULL::text AS message,
@@ -338,6 +363,7 @@ export async function activityFeed(db: ProgressDb, q: ActivityQuery = {}): Promi
       production: r.project_id && r.project_slug ? { id: r.project_id, slug: r.project_slug, title: r.project_title ?? r.project_slug, kind: r.project_kind ?? 'FILM', href: `/projects/${r.project_slug}` } : null,
       who: activityWho(r),
       what: activityWhat(r),
+      detail: activityDetail(r),
       costUsd: costUsd === null ? null : Math.round(costUsd * 1_000_000) / 1_000_000,
       mock,
     };

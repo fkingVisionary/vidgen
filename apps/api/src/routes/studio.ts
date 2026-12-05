@@ -1,10 +1,11 @@
-import { ChooseThumbnailInput, ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput } from '@docengine/core';
+import { ChooseThumbnailInput, ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput, type AttentionSummary } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
-import { ApprovePublishInput } from '@docengine/judge';
+import { ApprovePublishInput, attentionSummary, unavailableAttention } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { boardCacheOf } from '../board-cache.ts';
 import { progressDeps, progressDurations } from './productions.ts';
 
 /**
@@ -24,7 +25,18 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
    * The approvals inbox: ideas waiting for a decision (best first), finished videos waiting to be watched, and the
    * "Needs you" queue, read with the board's own settings and measured durations (the board and the badge agree).
    */
-  app.get('/api/inbox', async () => c.ideas.inbox(progressDeps(c, progressDurations(c))));
+  app.get('/api/inbox', async () => c.ideas.inbox(progressDeps(c, progressDurations(c)), boardCacheOf(c)));
+
+  /**
+   * The badge's count alone (every page polls it): the queue's summary without its cards, from the board's shared
+   * reading. A queue that cannot be read answers `unavailable` with no count, as the inbox does.
+   */
+  app.get('/api/inbox/count', async (req): Promise<AttentionSummary> =>
+    attentionSummary(progressDeps(c, progressDurations(c)), { cache: boardCacheOf(c) }).catch((err: unknown) => {
+      req.log.error({ err: err instanceof Error ? err.message : String(err) }, 'the Needs-you count could not be read');
+      return unavailableAttention().attention;
+    }),
+  );
 
   app.get('/api/ideas', async (req) => c.ideas.list(ListQuery.parse(req.query ?? {})));
 

@@ -1,11 +1,12 @@
 import { boardCounts, deriveProgress, type FilmSnapshot } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { CTX, SCENARIOS, ago, approvedFilm, escalation, film, job, publication, render, verdict } from '../../../packages/core/src/production-progress.fixtures.ts';
-import { connectionCard, deriveAttention, ideaCard, productionCard, retryCall, type AttentionFilm, type AttentionHome } from './attention.ts';
+import { connectionCard, deriveAttention, ideaCard, productionCard, retryBasis, retryCall, type AttentionFilm, type AttentionHome, type RetryEstimate } from './attention.ts';
 
 const HOME: AttentionHome = { ideaIds: new Set(), videoProjectIds: new Set() };
 const of = (snapshot: FilmSnapshot, ctx = CTX): AttentionFilm => ({ snapshot, progress: deriveProgress(snapshot, ctx) });
-const card = (snapshot: FilmSnapshot, home = HOME) => productionCard(of(snapshot), home);
+const card = (snapshot: FilmSnapshot, home = HOME, estimates?: ReadonlyMap<string, RetryEstimate>) => productionCard(of(snapshot), home, estimates);
+const link = (key: string, label: string, href: string, note: string | null = null) => ({ key, label, href, post: null, priceUsd: null, confirm: null, note });
 const scenario = (name: string) => {
   const s = SCENARIOS[name];
   if (!s) throw new Error(`no scenario ${name}`);
@@ -20,13 +21,46 @@ describe('a production card', () => {
     expect(attention.productions).toBe(boardCounts(films.map((f) => f.progress)).needsYou);
   });
 
-  it('offers Retry of the job that failed the film as a call, with its price, and the film beside it', () => {
+  it('offers Retry of the job that failed the film as a call, asked once with its estimate and the spend against the cap, and the film beside it', () => {
     const c = card(failedResearch())!;
     expect(c).toMatchObject({ kind: 'JOB_FAILED', group: 'FAILED', sentence: 'Research failed after 3 tries', detail: 'The research provider answered 503 three times', code: 'JOB_FAILED' });
     expect(c.actions).toEqual([
-      { key: 'RETRY', label: 'Retry', href: '/projects/the-great-emu-war', post: '/api/jobs/job-research/retry', priceUsd: 4.5 },
-      { key: 'OPEN', label: 'Open', href: '/projects/the-great-emu-war', post: null, priceUsd: null },
+      {
+        key: 'RETRY',
+        label: 'Retry',
+        href: '/projects/the-great-emu-war',
+        post: '/api/jobs/job-research/retry',
+        priceUsd: 4.5,
+        confirm: "Retry: Research. It may spend about $4.50, an estimate from this step's usual cost. This video has spent $0.00 of its $15.00 cap.",
+        note: null,
+      },
+      link('OPEN', 'Open', '/projects/the-great-emu-war'),
     ]);
+  });
+
+  it("prices the retry with the Autopilot's estimate, and says where it comes from", () => {
+    // The film's last script run cost $6: stepEstimateUsd's figure, priced and named as this film's last run.
+    const script = film('FAILED', { failedFrom: 'SCRIPT_DRAFT', spend: { spentUsd: 3.1, includesEstimates: false, unpricedCalls: 0 }, latest: [job('SCRIPT', 'FAILED', { id: 'job-script' })] });
+    const c = card(script, HOME, new Map([['job-script', { usd: 6, basis: retryBasis('SCRIPT', 6) }]]))!;
+    expect(c.actions[0]).toMatchObject({ key: 'RETRY', priceUsd: 6, confirm: "Retry: Script. It may spend about $6.00, an estimate from this film's last run of it. This video has spent $3.10 of its $15.00 cap." });
+    expect([retryBasis('SCRIPT', 2), retryBasis('RESEARCH', 2.4), retryBasis('RESEARCH', 7)]).toEqual(['USUAL', 'CEILING', 'LAST_RUN']);
+    // A mock film says a real run's cost is what the figure is.
+    expect(card(film('FAILED', { failedFrom: 'RESEARCHING', mock: true, latest: [job('RESEARCH', 'FAILED')] }))!.actions[0]!.confirm).toBe(
+      "Retry: Research. This film ran on mock providers; a real run would cost about $4.50, an estimate from this step's usual cost. This video has spent $0.00 of its $15.00 cap.",
+    );
+  });
+
+  it('links to the film instead of retrying when the video is over its cap, or the retry would take it past', () => {
+    const over = card(failedResearch({}), HOME);
+    expect(over!.actions[0]!.post).not.toBeNull();
+    const spent = (spentUsd: number) => film('FAILED', { failedFrom: 'RESEARCHING', spend: { spentUsd, includesEstimates: false, unpricedCalls: 0 }, latest: [job('RESEARCH', 'FAILED')] });
+    expect(card(spent(30))!.actions).toEqual([link('OPEN', 'Open', '/projects/the-great-emu-war', 'Not retried from here: this video has spent $30.00, over its $15.00 cap. Open it to decide.')]);
+    expect(card(spent(12))!.actions).toEqual([link('OPEN', 'Open', '/projects/the-great-emu-war', 'Not retried from here: about $4.50 more would take this video past its $15.00 cap ($12.00 spent). Open it to decide.')]);
+    // Up to the cap exactly: the call, asked once.
+    expect(card(spent(10.5))!.actions[0]!.key).toBe('RETRY');
+    // A channel cap is the cap.
+    const capped = film('FAILED', { failedFrom: 'RESEARCHING', cap: { usd: 4, source: 'channel' }, latest: [job('RESEARCH', 'FAILED')] });
+    expect(card(capped)!.actions[0]).toMatchObject({ key: 'OPEN', post: null, note: 'Not retried from here: about $4.50 more would take this video past its $4.00 cap ($0.00 spent). Open it to decide.' });
   });
 
   it('links to the film instead when the retry route would refuse the job, or it has no price', () => {
@@ -40,8 +74,11 @@ describe('a production card', () => {
     expect(retryCall(film('FAILED', { failedFrom: 'EDITING', latest: [job('EDIT', 'FAILED')] }))).toBeNull();
     // Queued again already.
     expect(retryCall(film('FAILED', { failedFrom: 'RESEARCHING', active: [job('RESEARCH', 'QUEUED')], latest: [job('RESEARCH', 'FAILED', { id: 'job-old' })] }))).toBeNull();
+    // A storyboard job while another storyboard job runs (the route's requireNoStoryboardJob).
+    expect(retryCall(film('FAILED', { failedFrom: 'VISUAL_PLANNING', active: [job('STORYBOARD_PREVIEW', 'RUNNING')], latest: [job('VISUAL_PLAN', 'FAILED')] }))).toBeNull();
+    expect(retryCall(film('FAILED', { failedFrom: 'VISUAL_PLANNING', latest: [job('VISUAL_PLAN', 'FAILED')] }))).not.toBeNull();
     const c = card(film('FAILED', { failedFrom: 'EDITING', latest: [job('EDIT', 'FAILED')] }))!;
-    expect(c.actions).toEqual([{ key: 'OPEN', label: 'Open', href: '/projects/the-great-emu-war', post: null, priceUsd: null }]);
+    expect(c.actions).toEqual([link('OPEN', 'Open', '/projects/the-great-emu-war')]);
   });
 
   it('never calls anything but a retry: a nudge, a render again and every gate are links', () => {
@@ -51,10 +88,12 @@ describe('a production card', () => {
         if (a.post !== null) {
           expect(a.key, name).toBe('RETRY');
           expect(a.priceUsd, name).toBeGreaterThan(0);
-        } else expect(a.priceUsd, name).toBeNull();
+          // Asked once, with its price.
+          expect(a.confirm, name).toContain('It may spend about $');
+        } else expect([a.priceUsd, a.confirm], name).toEqual([null, null]);
       }
     }
-    expect(scenario('the Autopilot is idle (nothing started for ten minutes)')!.actions).toEqual([{ key: 'NUDGE', label: 'Nudge', href: '/projects/the-great-emu-war#judge', post: null, priceUsd: null }]);
+    expect(scenario('the Autopilot is idle (nothing started for ten minutes)')!.actions).toEqual([link('NUDGE', 'Nudge', '/projects/the-great-emu-war#judge')]);
     expect(scenario('render failed')!).toMatchObject({ kind: 'RENDER_FAILED', actions: [{ key: 'RENDER_AGAIN', href: '/projects/the-great-emu-war/animation#render', post: null }] });
   });
 
@@ -79,11 +118,12 @@ describe('a production card', () => {
     const listed = card(s, { ideaIds: new Set(), videoProjectIds: new Set([s.project.id]) })!;
     expect(listed).toMatchObject({ kind: 'GATE_2_FILM', group: 'DECISION', sentence: 'The Judge says it is not ready. Watch it and decide' });
     // A video the Judge sent back: the card opens it, it never approves it.
-    expect(listed.actions).toEqual([{ key: 'WATCH_VIDEO', label: 'Watch the video', href: `/#video-${s.project.id}`, post: null, priceUsd: null }]);
+    expect(listed.actions).toEqual([link('WATCH_VIDEO', 'Watch the video', `/#video-${s.project.id}`)]);
     expect(card(s)!.actions[0]!.href).toBe('/projects/the-great-emu-war/animation');
-    // A failed upload opens Gate 2 again, the same way.
-    const failed = approvedFilm({ fromIdea: true, render: render('SUCCEEDED', { judgement: verdict('PASS', 40), packagedAt: ago(38) }), publication: publication('FAILED', { error: 'The channel is not connected\n  at upload' }) });
-    expect(card(failed)).toMatchObject({ kind: 'UPLOAD_FAILED', group: 'FAILED', detail: 'The channel is not connected', actions: [{ key: 'APPROVE_AGAIN', href: '/projects/the-great-emu-war/animation', post: null }] });
+    // A failed upload opens Gate 2 again, the same way: "Open the video" (it approves nothing), its reason without the provider's raw body.
+    const error = 'the sign-in no longer works ({"error":"invalid_grant","error_description":"Bad Request"}): reconnect the channel\n  at upload';
+    const failed = approvedFilm({ fromIdea: true, render: render('SUCCEEDED', { judgement: verdict('PASS', 40), packagedAt: ago(38) }), publication: publication('FAILED', { error }) });
+    expect(card(failed)).toMatchObject({ kind: 'UPLOAD_FAILED', group: 'FAILED', label: 'Not published', sentence: 'The upload failed', detail: 'The sign-in no longer works: reconnect the channel', actions: [{ key: 'APPROVE_AGAIN', label: 'Open the video', href: '/projects/the-great-emu-war/animation', post: null }] });
   });
 
   it('is a stage gate at L0, with its anchor', () => {
@@ -96,6 +136,9 @@ describe('a production card', () => {
 
   it('is not made for a paused channel, an archived film, a running job, or a mock film without saying so', () => {
     expect(card(film('SCRIPT_REVIEW', { level: 'L0', channelStatus: 'PAUSED' }))).toBeNull();
+    // An approved upload the pause holds is no stall; one stuck mid-upload still is.
+    expect(scenario('paused channel: an approved upload not started waits for the channel, not stalled')).toBeNull();
+    expect(scenario('an upload stuck mid-way on a paused channel is still stuck')).toMatchObject({ kind: 'STALLED', group: 'FAILED' });
     expect(card(film('FAILED', { failedFrom: 'RESEARCHING', channelStatus: 'PAUSED', latest: [job('RESEARCH', 'FAILED')] }))).toBeNull();
     expect(card(film('SCRIPT_REVIEW', { level: 'L0', archived: true }))).toBeNull();
     expect(card(film('SCRIPT_DRAFT', { active: [job('SCRIPT', 'RUNNING')] }))).toBeNull();
@@ -120,8 +163,8 @@ describe('the other cards and the queue', () => {
     expect(ideaCard(idea, HOME).actions[0]!.href).toBe('/channels/odd-history');
   });
 
-  it("says a channel's publishing account is in error, with the error's first line", () => {
-    expect(connectionCard({ channel: idea.channel, error: 'invalid_grant: Token has been expired or revoked.\nstack', since: ago(60) })).toMatchObject({
+  it("says a channel's publishing account is in error, with the error's first line in plain words", () => {
+    expect(connectionCard({ channel: idea.channel, error: 'invalid_grant: Token has been expired or revoked. {"error":"invalid_grant"}\nstack', since: ago(60) })).toMatchObject({
       kind: 'CHANNEL_ERROR',
       group: 'FAILED',
       detail: 'invalid_grant: Token has been expired or revoked.',

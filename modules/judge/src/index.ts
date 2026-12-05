@@ -206,20 +206,27 @@ export {
 // The "Needs you" queue and the activity feed (dashboard S5).
 export {
   attentionQueue,
+  attentionSummary,
   connectionCard,
   deriveAttention,
   ideaCard,
   loadAttention,
   productionCard,
+  retryBasis,
   retryCall,
+  retryEstimator,
+  unavailableAttention,
   type AttentionConnection,
   type AttentionFilm,
   type AttentionHome,
   type AttentionIdea,
+  type AttentionLoad,
   type AttentionSources,
+  type RetryEstimate,
+  type RetryEstimator,
 } from './attention.ts';
-export { boardFilms } from './progress/loader.ts';
-export { ACTIVITY_PAGE, ACTIVITY_PAGE_MAX, activityFeed, activityWhat, activityWho, cursorOf, parseCursor, parseKinds, type ActivityQuery, type ActivityRow } from './activity.ts';
+export { BoardFilmsCache, boardFilms, type BoardFilms } from './progress/loader.ts';
+export { ACTIVITY_PAGE, ACTIVITY_PAGE_MAX, activityFeed, activityWhat, activityWho, cursorOf, parseCursor, parseKinds, unknownKinds, type ActivityQuery, type ActivityRow } from './activity.ts';
 export { IDEAS_PROMPT_VERSION, IDEAS_TASK, IdeasOutput, IdeasService, ideaWords, ideasPrompt, ideasSystemPrompt, repeats, toBatchView, toIdeaView, type IdeasDeps } from './ideas.ts';
 export { IdeasScheduler, type IdeasSchedulerConfig } from './scheduler.ts';
 export {

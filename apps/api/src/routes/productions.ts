@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from '../container.ts';
 import { findProject } from '../views.ts';
+import { boardCacheOf } from '../board-cache.ts';
 
 const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const Flag = z.enum(['true', 'false']).optional();
@@ -72,7 +73,7 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
     const q = BoardQuery.parse(req.query ?? {});
     // A misspelt channel is not "nothing needs you": it is no such channel (404, as the durations route answers).
     const channel = q.channel ? await findChannel(c.db, q.channel) : null;
-    return productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit });
+    return productionsBoard(deps, { ...(channel ? { channel: channel.id } : {}), view: q.view, archived: q.archived === 'true', internal: q.internal === 'true', limit: q.limit }, boardCacheOf(c));
   });
 
   app.get('/api/projects/:id/progress', async (req): Promise<ProductionProgress> => {
