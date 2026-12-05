@@ -17,15 +17,35 @@ import {
 } from '@docengine/core';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { ARM_POLICIES, buildMascotRig, findById, FIGURE_BOX, HALO, type MascotSources, PRESENTER_MOTION, presenterTimeline, RIG_MOVING_IDS, rigMotion, type RigMotion, rigTransforms } from './mascot-rig.ts';
+import {
+  ARM_POLICIES,
+  buildMascotRig,
+  changeSpan,
+  findById,
+  FIGURE_BOX,
+  HALO,
+  type MascotSources,
+  PRESENTER_MOTION,
+  presenterFrame,
+  presenterTimeline,
+  RIG_CHANGES,
+  rigChanges,
+  RIG_MOVING_IDS,
+  squashOf,
+  rigMotion,
+  type RigMotion,
+  rigTransforms,
+} from './mascot-rig.ts';
 import {
   ART_REACH,
   artReach,
   blinkAt,
+  blinksClearOf,
   blinkStarts,
   bodyLimits,
   bodyOrigin,
   bodyStyle,
+  eyesBase,
   eyesPivot,
   eyesTransform,
   HEAD_REACH,
@@ -36,8 +56,9 @@ import {
   movedReach,
   narratorBody,
   settleShape,
+  shutEyes,
 } from './narrator-motion.ts';
-import { narratorBox, narratorTimeline, narratorWindowFrames, settleAtEntries } from './narrator-overlay.tsx';
+import { narratorBox, narratorLife, narratorTimeline, narratorWindowFrames, settleAtEntries } from './narrator-overlay.tsx';
 
 /**
  * The narrator's living motion (SW-031): drawn only for a spec whose narrator
@@ -89,9 +110,10 @@ const living = (n = narrator(), width = 1920, height = 1080) => {
   const box = narratorBox(n, width, height);
   const windows = narratorWindowFrames(n.windows, FPS);
   const tl = narratorTimeline(n, windows, FRAMES, FPS);
-  const life = livingTimeline(n.motion!, FRAMES, FPS);
+  const life = narratorLife(n.motion!, tl);
   const limits = bodyLimits(box, n, width, height);
-  return { box, tl, life, limits, body: (f: number) => narratorBody(life, tl, f, limits) };
+  const squash = (f: number) => presenterFrame(tl, f).squash;
+  return { box, tl, life, limits, body: (f: number) => narratorBody(life, tl, f, limits, squash(f)), squash };
 };
 
 describe('the gate', () => {
@@ -197,7 +219,7 @@ describe('his corner', () => {
     for (const height of [0.3, 0.42, 0.5]) {
       it(`keeps him inside his corner, towards the picture and the captions halo and all (${w}×${h}, height ${height})`, () => {
         const n = narrator({ height });
-        const { box, body, limits } = living(n, w, h);
+        const { box, body, limits, squash } = living(n, w, h);
         const r = narratorZone(height, w / h).reserved;
         const corner = { x1: r.x1 * w, y0: r.y0 * h };
         let lean = 0;
@@ -206,13 +228,14 @@ describe('his corner', () => {
           const b = body(f);
           lean = Math.max(lean, Math.abs(b.deg));
           rise = Math.max(rise, -b.y);
-          // Right and up (the picture, the captions' inset): his whole reach, the halo included, inside the reserved corner.
-          for (const p of movedReach(box, b, true)) {
+          // Right and up (the picture, the captions' inset): his whole reach, the halo included, inside the reserved corner,
+          // squashed and stretched by a pose change too (NARR-1).
+          for (const p of movedReach(box, b, true, squash(f))) {
             expect(p.x, `frame ${f}`).toBeLessThanOrEqual(corner.x1 + 1e-6);
             expect(p.y, `frame ${f}`).toBeGreaterThanOrEqual(corner.y0 - 1e-6);
           }
           // Left and down (the frame's edges): his art inside the frame.
-          for (const p of movedReach(box, b, false)) {
+          for (const p of movedReach(box, b, false, squash(f))) {
             expect(p.x, `frame ${f}`).toBeGreaterThanOrEqual(-1e-6);
             expect(p.y, `frame ${f}`).toBeLessThanOrEqual(h + 1e-6);
           }
@@ -224,6 +247,33 @@ describe('his corner', () => {
       });
     }
   }
+
+  it('keeps him inside his corner and the frame through a pose change at any frame: the squash and the stretch about his soles (NARR-1)', () => {
+    const extremes = RIG_CHANGES.pose.dip.map(squashOf);
+    for (const [w, h] of sizes) {
+      for (const n of [narrator(), narrator({ scale: 1.4, bleed: { left: 0.1, below: 0.18 } })]) {
+        const { box, tl, life, limits } = living(n, w, h);
+        const r = narratorZone(n, w / h).reserved;
+        const corner = { x1: r.x1 * w, y0: r.y0 * h };
+        const bleeds = 'bleed' in n;
+        for (let f = 0; f < FRAMES; f += 2) {
+          for (const sq of extremes) {
+            const b = narratorBody(life, tl, f, limits, sq);
+            for (const p of movedBox(box, b, artReach(box, true), sq)) {
+              expect(p.x, `${w}×${h} frame ${f}`).toBeLessThanOrEqual(corner.x1 + 1e-6);
+              expect(p.y, `${w}×${h} frame ${f}`).toBeGreaterThanOrEqual(corner.y0 - 1e-6);
+            }
+            for (const p of bleeds ? movedBox(box, b, headReach(box), sq) : movedReach(box, b, false, sq)) {
+              expect(p.x, `${w}×${h} frame ${f}`).toBeGreaterThanOrEqual(-1e-6);
+              expect(p.y, `${w}×${h} frame ${f}`).toBeLessThanOrEqual(h + 1e-6);
+            }
+          }
+        }
+        // Without a squash the bounds are the ones he always had.
+        expect(narratorBody(life, tl, 100, limits, { x: 1, y: 1 })).toEqual(narratorBody(life, tl, 100, limits));
+      }
+    }
+  });
 
   it("the larger rig stays inside the figure's box: the antenna tips at full sway under the largest nod", () => {
     const tips = ['antenna-right-tip-shade', 'antenna-left-tip-shade'].map((id) => findById(rig.poses.front, id)!);
@@ -358,7 +408,7 @@ describe('bigger and a bit off the screen (SW-031)', () => {
   for (const [w, h] of sizes) {
     it(`keeps his face and antennae on screen, and his whole reach inside his larger corner, at every frame (${w}×${h})`, () => {
       const n = narrator(FRAMED);
-      const { box, body, limits } = living(n, w, h);
+      const { box, body, limits, squash } = living(n, w, h);
       const r = narratorZone(n, w / h).reserved;
       const corner = { x1: r.x1 * w, y0: r.y0 * h };
       let lean = 0;
@@ -367,11 +417,11 @@ describe('bigger and a bit off the screen (SW-031)', () => {
         const b = body(f);
         lean = Math.max(lean, Math.abs(b.deg));
         rise = Math.max(rise, -b.y);
-        for (const p of movedBox(box, b, artReach(box, true))) {
+        for (const p of movedBox(box, b, artReach(box, true), squash(f))) {
           expect(p.x, `frame ${f}`).toBeLessThanOrEqual(corner.x1 + 1e-6);
           expect(p.y, `frame ${f}`).toBeGreaterThanOrEqual(corner.y0 - 1e-6);
         }
-        for (const p of movedBox(box, b, headReach(box))) {
+        for (const p of movedBox(box, b, headReach(box), squash(f))) {
           expect(p.x, `frame ${f}`).toBeGreaterThanOrEqual(0);
           expect(p.x, `frame ${f}`).toBeLessThanOrEqual(w);
           expect(p.y, `frame ${f}`).toBeGreaterThanOrEqual(0);
@@ -410,6 +460,72 @@ describe('the blink', () => {
     const life = { blinks: starts };
     const s = starts[2]!;
     expect([s - 1, s, s + 1, s + 2, s + 3, s + 4, s + 5].map((f) => blinkAt(life, f))).toEqual([0, ...LIVING_MOTION.blinkShape, 0]);
+  });
+
+  it('keeps clear of a change of face or pose: a blink cut counts as a blink, so none lands within blinkClearSec of one (NARR-1)', () => {
+    const all = blinkStarts(FRAMES, FPS);
+    // A face change 12 frames after a natural blink would start, a pose change 20 frames before another.
+    const ms = (f: number) => (f * 1000) / FPS;
+    const { tl, life } = living(
+      narrator({
+        track: [
+          { fromMs: 0, expression: 'default', pose: 'front' },
+          { fromMs: ms(all[2]! + 12), expression: 'skeptical', pose: 'front' },
+          { fromMs: ms(all[5]! - 20), expression: 'excited', pose: 'presenting' },
+        ],
+      }),
+    );
+    const changes = rigChanges(tl.beats, tl.frames);
+    expect(changes.map((c) => c.kind)).toEqual(['face', 'pose']);
+    const clear = LIVING_MOTION.blinkClearSec * FPS;
+    const near = (b: number) => changes.some((c) => {
+      const span = changeSpan(c);
+      return b <= span.to + clear && b + LIVING_MOTION.blinkShape.length - 1 >= span.from - clear;
+    });
+    // Only the blinks beside a change go; the others keep their frames, and none comes within a second of a change.
+    expect(life.blinks).toEqual(all.filter((b) => !near(b)));
+    expect(all.filter((b) => !life.blinks.includes(b))).toEqual([all[2], all[5]]);
+    for (const b of life.blinks) expect(near(b), `blink at ${b}`).toBe(false);
+    // His eyes at every frame: shut by a change, or by a natural blink, never both at once.
+    for (let f = 0; f < FRAMES; f++) expect(presenterFrame(tl, f).eyes > 0 && blinkAt(life, f) > 0, `frame ${f}`).toBe(false);
+    // Without changes the blinks are the natural ones, as before.
+    expect(blinksClearOf(all, [], FPS)).toEqual(all);
+    expect(livingTimeline({ sentenceEndsMs: [] }, FRAMES, FPS).blinks).toEqual(all);
+    // A blink cut is shaped as a blink: the same closure frame by frame.
+    expect(RIG_CHANGES.face.eyes).toEqual(LIVING_MOTION.blinkShape);
+    expect(RIG_CHANGES.eyesShut).toBe(LIVING_MOTION.blinkShut);
+  });
+
+  it('a change shuts every face’s eyes, the excited face’s arcs too: filled eyes squeezed as a blink squeezes them, the arcs flattened onto their base line with their stroke (NARR-1)', () => {
+    for (const e of PRESENTER_EXPRESSIONS) {
+      const face = rig.faces[e].group;
+      expect(shutEyes(face, 0), e).toBeNull();
+      const shut = shutEyes(face, 1);
+      expect(shut, e).not.toBeNull();
+      if (e === 'excited') {
+        expect(shut && 'eyes' in shut).toBe(true);
+        continue;
+      }
+      // The same squeeze as the natural blink at every closure.
+      for (const k of [0.2, 0.5, 1]) expect(shutEyes(face, k), `${e} ${k}`).toEqual({ transform: eyesTransform(face, k) });
+    }
+    const excited = rig.faces.excited.group;
+    expect(eyesBase(excited)).toBe(466);
+    expect(eyesBase(rig.faces.default.group)).toBeNull();
+    const open = findById(excited, 'eyes')!;
+    const shut = shutEyes(excited, 1) as { eyes: typeof open };
+    // The group keeps its stroke and its paths' ids; only their heights change, onto the base line.
+    expect(shut.eyes.attrs).toEqual(open.attrs);
+    const ys = (g: typeof open) => g.children.flatMap((c) => ('attrs' in c ? (c.attrs.d!.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1) : []));
+    const xs = (g: typeof open) => g.children.flatMap((c) => ('attrs' in c ? (c.attrs.d!.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 0) : []));
+    expect(xs(shut.eyes)).toEqual(xs(open));
+    expect(Math.max(...ys(shut.eyes))).toBe(466);
+    // Open, the arcs rise 92 units above their base; shut, a tenth of that.
+    expect(466 - Math.min(...ys(open))).toBe(92);
+    expect(466 - Math.min(...ys(shut.eyes))).toBeCloseTo(9.2, 6);
+    expect(shut.eyes.children.filter((c) => 'attrs' in c).map((c) => (c as typeof open).attrs.id)).toEqual(['eye-right', 'eye-left']);
+    // The natural blink still leaves the excited face's eyes alone.
+    expect(eyesTransform(excited, 1)).toBeUndefined();
   });
 
   it('closes the filled eyes about their middle, and never the excited face’s outlined arcs', () => {

@@ -939,6 +939,64 @@ look and talk like the sample the owner approved.
   `scale`, `bleed`, `motion`). A channel without them renders, judges and
   checks as before. Known issues: KI-360 to KI-364.
 
+## SW-034: The narrator changes face with a blink and pose with a squash, never a fade
+
+Date: 2026-12-05. Decided by: the owner (NARR-1): "with the narrator it feels
+weird when we fade between his faces instead of like closing his eyes then
+opening them in a different pose or something yanno right now it just fades
+the transition".
+
+- Why it faded: the rig cross-faded a change of face over 4 frames (the old
+  face and the new drawn together, each part transparent) and dissolved a
+  change of pose over 6 (both drawings over each other, added with a
+  lighter blend). For up to a fifth of a second he showed two faces, or two
+  bodies, at once.
+- A change of face is a blink cut. At 30 fps, with the swap at frame S:
+  S−2 eyes half shut, S−1 shut (the old face), S shut (the new face), S+1
+  at 0.55, S+2 at 0.2, S+3 open (5 frames of eyes, about 0.17 s). Shut is
+  0.1 of the eyes' height, as his natural blink shuts them; the excited
+  face's outlined arcs flatten toward their base the same way.
+- A change of pose is a hard swap inside a squash. The figure dips toward
+  his soles by a share of his height and widens by half that share; his
+  eyes close and open as for a face, and the pose swaps at the low point:
+  S−3 dip 1% (eyes open), S−2 2.4% (half shut), S−1 3.6% (shut), S 4%
+  (shut, the swap), S+1 1.2% (0.55), S+2 a stretch of 1.2% (0.2), S+3 a
+  stretch of 0.8% (open), S+4 0.3%, S+5 at rest. The curve eases into the
+  dip over four frames, springs past rest and settles: 8 frames, about
+  0.27 s. A beat that changes both is one pose change.
+- One change at a time: every frame shows one pose and one face, never two
+  part transparent. Two changes close enough to overlap keep the eyes shut
+  between their swaps.
+- The mouth is unaffected. It is drawn on whichever face is showing, from
+  the same levels, and a swap on a closure keeps it closed. On the tuning
+  speech (four voices) the lively mouth still opens on 32–34% of the
+  talking frames, changes 6.2–6.6 times a second and closes on every heard
+  m, b and p.
+- His natural blinks (SW-031) stay as they are. A change counts as a blink,
+  so no natural blink falls within 1 s of one. A change that would land in
+  his first frames on screen is still moved to just before he comes on,
+  now by the new changes' lengths.
+- In his corner the squash stays inside his reserved corner and the frame:
+  his bounds are measured with it.
+- Where: everywhere the mascot is drawn, on every Say What? guide version
+  (v4 and v5 included). This covers the narrator in a story's corner (the
+  sample's too), the cold open's narrator and the presenter's own
+  full-frame segments. It is not gated behind `narrator.motion: 'living'`,
+  for four reasons. A fade is wrong wherever he changes face, and most
+  visible at full frame. He is Say What?'s alone (History & Economics has no
+  mascot and no narrator). The presenter's segments have no narrator
+  setting to gate on without a new profile field. One character should
+  change faces one way. Natural blinks stay with `motion`.
+- What the task left open, decided by the builder: the frames and the
+  curve above; the squash's widening (half the dip) and its pivot (his
+  soles); the blink clearance of 1 s; the excited face's arcs shutting by
+  flattening (they never blinked before). No version constant was moved.
+  None in `packages/render` or `modules/animation` keys a story render's
+  picture (a story renders again by its spec). The frame render's
+  (`FRAME_RENDER_VERSION`) is TITLE-1's to move. The frame render's picture
+  changes too: every presenter segment and the cold open's narrator.
+- **Built** (NARR-1, 2026-12-05).
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

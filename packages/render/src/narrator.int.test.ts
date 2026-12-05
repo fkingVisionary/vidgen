@@ -17,9 +17,9 @@ import {
 } from '@docengine/core';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FIGURE_BOX } from './compositions/mascot-rig.ts';
+import { FIGURE_BOX, presenterFrame } from './compositions/mascot-rig.ts';
 import { headReach } from './compositions/narrator-motion.ts';
-import { narratorBox } from './compositions/narrator-overlay.tsx';
+import { narratorBox, narratorTimeline, narratorWindowFrames } from './compositions/narrator-overlay.tsx';
 import { mouthLevels } from './mouth.ts';
 import { renderStills } from './render.ts';
 
@@ -318,6 +318,12 @@ describe('the narrator on screen (1080p stills)', () => {
     const living: RenderNarrator = { ...narrator(), ...framing, windows: [{ fromMs: 0, toMs: 4000, halo: false, enter: 'cut', exit: 'cut' }], motion: { sentenceEndsMs: [1500, 2900] } };
     const plain = await stills('framed-plain', spec(), frames);
     const on = await stills('framed', spec({ narrator: living }), frames);
+    // A change of pose (NARR-1) squashes him toward his soles for a few frames (frame 28 is in the one at 1 s): his
+    // tips come down by that share of his height, still drawn.
+    const tl = narratorTimeline(living, narratorWindowFrames(living.windows, 30), 120, 30);
+    const soles = narratorBox(size, W, H).top + FIGURE_BOX.y1 * narratorBox(size, W, H).unit;
+    const squashed = (f: number) => (1 - presenterFrame(tl, f).squash.y) * (soles - face.y0);
+    expect(squashed(28), 'frame 28 is squashed').toBeGreaterThan(0);
     for (const f of frames) {
       const d = differing(plain.get(f)!, on.get(f)!);
       expect(d, `frame ${f}: he is drawn`).not.toBeNull();
@@ -325,7 +331,7 @@ describe('the narrator on screen (1080p stills)', () => {
       expect(d!.y0, `frame ${f}: above his corner`).toBeGreaterThanOrEqual(corner.y0);
       expect([d!.x0, d!.y1], `frame ${f}: cut by the left and bottom edges`).toEqual([0, H]);
       expect(face.x0, 'his face and antennae inside the frame').toBeGreaterThan(0);
-      expect(Math.abs(d!.y0 - face.y0), `frame ${f}: his antenna tips drawn`).toBeLessThanOrEqual(0.06 * (face.y1 - face.y0));
+      expect(Math.abs(d!.y0 - face.y0), `frame ${f}: his antenna tips drawn`).toBeLessThanOrEqual(0.06 * (face.y1 - face.y0) + squashed(f));
     }
 
     // The captions, spoken while he is on screen: kept right of his corner, so they never meet him.

@@ -51,6 +51,14 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * every connective segment (presenterMouthLevels). A segment without the
  * channel's narrator and without the lively mouth keeps episode-frame.3 or .2
  * (frameRenderVersionOf), and is not rendered again.
+ *
+ * NARR-1 (SW-034, no fades on the mascot) changed mascot-rig.ts, presenter.tsx,
+ * narrator-motion.ts and narrator-overlay.tsx: a change of face is a blink
+ * cut and a change of pose a squash and a hard swap, in every presenter
+ * segment and on the cold open's narrator. That is a picture a viewer sees,
+ * so it needs a new FRAME_RENDER_VERSION; TITLE-1 moves it in the same
+ * release, and NARR-1 records only its new digest here. Record the digest
+ * again over both once they are merged.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
@@ -86,7 +94,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.4', digest: 'afd35c279fcc95aaad93a222ebf394f7de5c0712d3945128226eeadab9b903b7' };
+const RECORDED = { version: 'episode-frame.4', digest: '75bf53ad64f15e65856e5ff194439900ff9b6c86f27df8ad67bb978dfe69fbf6' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

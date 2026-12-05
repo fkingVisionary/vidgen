@@ -1,5 +1,18 @@
 import { narratorBleeds, narratorZone, type NarratorSize, type RenderNarratorMotion } from '@docengine/core';
-import { FIGURE_BOX, findById, HALO, isElement, PRESENTER_MOTION, type PresenterTimeline, type RigAmplitudes, type SvgElement } from './mascot-rig.ts';
+import {
+  changeSpan,
+  FIGURE_BOX,
+  findById,
+  HALO,
+  isElement,
+  PRESENTER_MOTION,
+  type PresenterTimeline,
+  RIG_CHANGES,
+  type RigAmplitudes,
+  type RigChange,
+  type RigSquash,
+  type SvgElement,
+} from './mascot-rig.ts';
 import { msToFrame } from './timing.ts';
 
 /**
@@ -20,8 +33,10 @@ import { msToFrame } from './timing.ts';
  * - a settle where each sentence ends: a small dip and a nod, the sway eased;
  * - a blink every few seconds: the face's #eyes squeezed shut about their
  *   middle over a few frames, on faces whose eyes are filled shapes (the
- *   excited face's outlined arcs do not blink), never over a face's
- *   cross-fade or a pose's dissolve (presenter.tsx).
+ *   excited face's outlined arcs do not blink). A change of face or pose
+ *   shuts his eyes too (NARR-1, mascot-rig.ts RIG_CHANGES: a blink cut, the
+ *   same shape as this blink), and counts as a blink: no blink comes within
+ *   blinkClearSec of one.
  *
  * Every value is a function of the frame alone (the spec's sentence ends and
  * mouth levels, and a fixed integer hash for the blinks), so frames render in
@@ -55,6 +70,8 @@ export const LIVING_MOTION = {
   blinkShut: 0.1,
   blinkFirstSec: 1.4,
   blinkGapSec: [2.4, 4.8] as const,
+  /** No blink comes closer than this (s) to a change of face or pose, which shuts his eyes itself (a blink cut counts as a blink). */
+  blinkClearSec: 1,
   /** The share of the corner's room round the figure the motion may use. */
   roomShare: 0.8,
 } as const;
@@ -88,23 +105,35 @@ export const blinkStarts = (frames: number, fps: number): number[] => {
   return out;
 };
 
+/**
+ * The blinks that start on `starts` less those within LIVING_MOTION.blinkClearSec of a change (its frames, from its
+ * lead-in to its last): a change shuts his eyes itself, so it counts as a blink and none lands right beside it.
+ */
+export const blinksClearOf = (starts: readonly number[], changes: readonly RigChange[], fps: number): number[] => {
+  const clear = Math.round(LIVING_MOTION.blinkClearSec * fps);
+  const last = LIVING_MOTION.blinkShape.length - 1;
+  const spans = changes.map(changeSpan);
+  return starts.filter((s) => spans.every((c) => s > c.to + clear || s + last < c.from - clear));
+};
+
 /** What the living motion reads from the spec, per frame. */
 export interface LivingTimeline {
   frames: number;
   fps: number;
   /** The settle's weight at each frame (0..1). */
   settle: Float32Array;
-  /** The frames blinks start on, in order. */
+  /** The frames blinks start on, in order (none within blinkClearSec of a change). */
   blinks: number[];
 }
 
-export function livingTimeline(motion: RenderNarratorMotion, frames: number, fps: number): LivingTimeline {
+/** `changes`: the rig's changes of face and pose on the same clock (rigChanges), which the blinks keep clear of. */
+export function livingTimeline(motion: RenderNarratorMotion, frames: number, fps: number, changes: readonly RigChange[] = []): LivingTimeline {
   const settle = new Float32Array(frames);
   for (const ms of motion.sentenceEndsMs) {
     const at = msToFrame(ms, fps);
     for (let k = 0; k < LIVING_MOTION.settleFrames && at + k < frames; k++) if (at + k >= 0) settle[at + k] = Math.max(settle[at + k]!, settleShape(k));
   }
-  return { frames, fps, settle, blinks: blinkStarts(frames, fps) };
+  return { frames, fps, settle, blinks: blinksClearOf(blinkStarts(frames, fps), changes, fps) };
 }
 
 /** How far shut his eyes are at a frame (0 open, 1 shut). */
@@ -201,9 +230,37 @@ export interface BodyLimits {
   /** The bob's and the settle's full size (px). */
   bobPx: number;
   settlePx: number;
+  /** Where he stands (px), which the bounds are measured from: a pose change's squash measures them again (squashedLimits). */
+  place: BodyPlace;
+}
+
+type PxBox = { x0: number; y0: number; x1: number; y1: number };
+
+/** The points the bounds are measured from (px): his soles' middle, his whole reach, what stays inside the frame's edges, his corner. */
+export interface BodyPlace {
+  o: { x: number; y: number };
+  all: PxBox;
+  art: PxBox;
+  corner: { x1: number; y0: number };
+  height: number;
 }
 
 const DEG = 180 / Math.PI;
+
+/** The lean and the room the bounds leave, measured from a place. */
+const boundsOf = ({ o, all, art, corner, height }: BodyPlace): Pick<BodyLimits, 'left' | 'right' | 'up' | 'down' | 'half'> => {
+  const L = LIVING_MOTION;
+  // A lean of θ about the soles moves a point `tall` above them sideways by tall·sinθ.
+  const lean = (room: number, tall: number) => DEG * Math.asin(Math.max(0, Math.min(1, (room * L.roomShare) / tall)));
+  const most = L.swayDeg + L.stressDeg;
+  return {
+    left: Math.min(most, lean(art.x0, o.y - art.y0)),
+    right: Math.min(most, lean(corner.x1 - all.x1, o.y - all.y0)),
+    up: Math.max(0, (all.y0 - corner.y0) * L.roomShare),
+    down: Math.max(0, (height - art.y1) * L.roomShare),
+    half: Math.max(o.x - all.x0, all.x1 - o.x),
+  };
+};
 
 export function bodyLimits(box: CanvasPlace, size: NarratorSize, width: number, height: number): BodyLimits {
   const L = LIVING_MOTION;
@@ -214,34 +271,44 @@ export function bodyLimits(box: CanvasPlace, size: NarratorSize, width: number, 
   // What stays inside his corner: his art's whole reach with the halo; and inside the frame's left and bottom edges: his figure, or past them his face and antennae.
   const all = artReach(box, true);
   const art = bleeds ? headReach(box) : figureReach(box, false);
-  // A lean of θ about the soles moves a point `tall` above them sideways by tall·sinθ.
-  const lean = (room: number, tall: number) => DEG * Math.asin(Math.max(0, Math.min(1, (room * L.roomShare) / tall)));
-  const most = L.swayDeg + L.stressDeg;
+  const place = { o, all, art, corner, height };
   return {
-    left: Math.min(most, lean(art.x0, o.y - art.y0)),
-    right: Math.min(most, lean(corner.x1 - all.x1, o.y - all.y0)),
-    up: Math.max(0, (all.y0 - corner.y0) * L.roomShare),
-    down: Math.max(0, (height - art.y1) * L.roomShare),
-    half: Math.max(o.x - all.x0, all.x1 - o.x),
+    ...boundsOf(place),
     bobPx: L.bob * (zone.figure.y1 - zone.figure.y0) * height,
     settlePx: L.settle * (zone.figure.y1 - zone.figure.y0) * height,
+    place,
   };
 }
 
+/**
+ * The bounds while a pose change squashes or stretches him about his soles (mascot-rig.ts RIG_CHANGES, NARR-1): his
+ * reach measured squashed, so the squash's widening and the stretch's rise stay inside his corner and the frame too.
+ */
+export const squashedLimits = (limits: BodyLimits, squash: RigSquash): BodyLimits => {
+  if (squash.x === 1 && squash.y === 1) return limits;
+  const { o } = limits.place;
+  const scaled = (b: PxBox): PxBox => ({ x0: o.x + (b.x0 - o.x) * squash.x, x1: o.x + (b.x1 - o.x) * squash.x, y0: o.y + (b.y0 - o.y) * squash.y, y1: o.y + (b.y1 - o.y) * squash.y });
+  return { ...limits, ...boundsOf({ ...limits.place, all: scaled(limits.place.all), art: scaled(limits.place.art) }) };
+};
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** The body's move at a frame: the breath's bob, the sway, the lean on a nod and the settle, inside the limits. */
-export function narratorBody(life: LivingTimeline, tl: Pick<PresenterTimeline, 'motion'>, frame: number, limits: BodyLimits): NarratorBody {
+/**
+ * The body's move at a frame: the breath's bob, the sway, the lean on a nod and the settle, inside the limits; with a
+ * pose change's `squash` at that frame (presenterFrame's), inside the limits of his squashed figure.
+ */
+export function narratorBody(life: LivingTimeline, tl: Pick<PresenterTimeline, 'motion'>, frame: number, limits: BodyLimits, squash?: RigSquash): NarratorBody {
   const L = LIVING_MOTION;
   const f = clamp(frame, 0, life.frames - 1);
   const t = f / life.fps;
   const s = life.settle[f] ?? 0;
   const lift = tl.motion[f]?.nodLift ?? 0;
-  const bob = -limits.bobPx * 0.5 * (1 - Math.cos(2 * Math.PI * PRESENTER_MOTION.breathHz * t));
+  const lim = squash ? squashedLimits(limits, squash) : limits;
+  const bob = -lim.bobPx * 0.5 * (1 - Math.cos(2 * Math.PI * PRESENTER_MOTION.breathHz * t));
   const sway = L.swayDeg * ((1 - L.swayMix) * Math.sin((2 * Math.PI * t) / L.swayPeriodSec[0]) + L.swayMix * Math.sin((2 * Math.PI * t) / L.swayPeriodSec[1] + 1.1));
-  const deg = clamp(sway * (1 - L.settleCalm * s) + L.stressDeg * lift, -limits.left, limits.right);
-  const tilt = limits.half * Math.sin(Math.abs(deg) / DEG);
-  const y = clamp(bob + limits.settlePx * s, -Math.max(0, limits.up - tilt), Math.max(0, limits.down - tilt));
+  const deg = clamp(sway * (1 - L.settleCalm * s) + L.stressDeg * lift, -lim.left, lim.right);
+  const tilt = lim.half * Math.sin(Math.abs(deg) / DEG);
+  const y = clamp(bob + lim.settlePx * s, -Math.max(0, lim.up - tilt), Math.max(0, lim.down - tilt));
   return { deg, y };
 }
 
@@ -253,8 +320,11 @@ export const headReach = (box: CanvasPlace): { x0: number; y0: number; x1: numbe
   y1: box.top + HEAD_REACH.y1 * box.unit,
 });
 
-/** The corners of a box (px) after the body's move. */
-export function movedBox(box: CanvasPlace, body: NarratorBody, r: { x0: number; y0: number; x1: number; y1: number }): { x: number; y: number }[] {
+/**
+ * The corners of a box (px) after the body's move, and first a pose change's squash (mascot-rig.ts RIG_CHANGES), which
+ * the rig draws about the same point, the middle of his soles.
+ */
+export function movedBox(box: CanvasPlace, body: NarratorBody, r: { x0: number; y0: number; x1: number; y1: number }, squash: RigSquash = { x: 1, y: 1 }): { x: number; y: number }[] {
   const o = bodyOrigin(box);
   const a = body.deg / DEG;
   const [c, s] = [Math.cos(a), Math.sin(a)];
@@ -264,14 +334,14 @@ export function movedBox(box: CanvasPlace, body: NarratorBody, r: { x0: number; 
     [r.x1, r.y1],
     [r.x0, r.y1],
   ].map(([x, y]) => {
-    const dx = x! - o.x;
-    const dy = y! - o.y;
+    const dx = (x! - o.x) * squash.x;
+    const dy = (y! - o.y) * squash.y;
     return { x: o.x + dx * c - dy * s, y: o.y + dx * s + dy * c + body.y };
   });
 }
 
-/** The corners of the figure's reach (with or without the halo) after the body's move (px). */
-export const movedReach = (box: CanvasPlace, body: NarratorBody, halo = true): { x: number; y: number }[] => movedBox(box, body, figureReach(box, halo));
+/** The corners of the figure's reach (with or without the halo) after the body's move and a squash (px). */
+export const movedReach = (box: CanvasPlace, body: NarratorBody, halo = true, squash?: RigSquash): { x: number; y: number }[] => movedBox(box, body, figureReach(box, halo), squash);
 
 /** The CSS transform of the figure's layer: a slide's shift (px), then the body's lift and its lean about his soles. */
 export const bodyStyle = (box: CanvasPlace, body: NarratorBody, dx: number): { transform: string; transformOrigin: string } => {
@@ -315,4 +385,49 @@ export const eyesTransform = (face: SvgElement, closure: number): string | undef
   if (y === null) return undefined;
   const k = 1 - (1 - LIVING_MOTION.blinkShut) * Math.min(1, closure);
   return `translate(0 ${+(y * (1 - k)).toFixed(4)}) scale(1 ${+k.toFixed(4)})`;
+};
+
+// ── Eyes shut for a change (NARR-1) ─────────────────────────────────────────
+
+const PLAIN_PATH = /^[\sMLCZ\d.,-]+$/;
+const bases = new WeakMap<SvgElement, number | null>();
+
+/**
+ * The height (master units) outlined eyes close onto: the base line of the excited face's arcs (the lowest point of
+ * their paths). Null: not outlined eyes, or not plain absolute paths.
+ */
+export function eyesBase(face: SvgElement): number | null {
+  if (bases.has(face)) return bases.get(face)!;
+  const eyes = findById(face, 'eyes');
+  let out: number | null = null;
+  if (eyes && !eyes.attrs.transform && (eyes.attrs.stroke || eyes.attrs.fill === 'none')) {
+    const paths = eyes.children.filter(isElement);
+    if (paths.length && paths.every((c) => c.tag === 'path' && !c.attrs.transform && c.attrs.d && PLAIN_PATH.test(c.attrs.d))) {
+      const ys = paths.flatMap((c) => (c.attrs.d!.match(NUMBER) ?? []).map(Number).filter((_, i) => i % 2 === 1));
+      if (ys.length && ys.every(Number.isFinite)) out = Math.max(...ys);
+    }
+  }
+  bases.set(face, out);
+  return out;
+}
+
+/**
+ * A face's eyes shut by a change of face or pose (mascot-rig.ts RIG_CHANGES; 0 open: null). Every face shuts them:
+ * filled eyes are squeezed about their middle as the blink squeezes them (`transform` for its #eyes); the excited
+ * face's outlined arcs are flattened onto their base line with their stroke kept (`eyes`, a copy of its #eyes with
+ * the arcs' heights scaled), a shut eye drawn as one ink line. Null: a face whose eyes are neither.
+ */
+export const shutEyes = (face: SvgElement, closure: number): { transform: string } | { eyes: SvgElement } | null => {
+  if (!(closure > 0)) return null;
+  const k = 1 - (1 - RIG_CHANGES.eyesShut) * Math.min(1, closure);
+  const y = eyesPivot(face);
+  if (y !== null) return { transform: `translate(0 ${+(y * (1 - k)).toFixed(4)}) scale(1 ${+k.toFixed(4)})` };
+  const base = eyesBase(face);
+  const eyes = base === null ? null : findById(face, 'eyes');
+  if (base === null || !eyes) return null;
+  const flatten = (d: string) => {
+    let i = 0;
+    return d.replace(NUMBER, (n) => (i++ % 2 === 1 ? String(+(base + (Number(n) - base) * k).toFixed(3)) : n));
+  };
+  return { eyes: { ...eyes, children: eyes.children.map((c) => (isElement(c) ? { ...c, attrs: { ...c.attrs, d: flatten(c.attrs.d!) } } : c)) } };
 };

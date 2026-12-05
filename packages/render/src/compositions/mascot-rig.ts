@@ -28,8 +28,9 @@ import {
  *   talking mouth's #mouth, with the clip paths they need.
  * - The pivots are read from the master's own comments (SPEC §7).
  * - presenterTimeline turns the spec's track and mouth levels into what every
- *   frame shows: the pose layers (a 6-frame dissolve, never interpolated),
- *   the faces (a 4-frame cross-fade) with their mouth state, and the motion
+ *   frame shows: one pose and one face with its mouth state, never two at
+ *   once (NARR-1: an expression change is a blink cut, a pose change a hard
+ *   swap hidden by a squash, as cut-out cartoons change them), and the motion
  *   (head nods on emphasis, antenna spring sway, arm sway, breathing).
  *
  * Every number is in master units (the master's viewBox 0 0 1000 1400).
@@ -408,12 +409,43 @@ export const approvedMouthState = (rig: MascotRig, e: PresenterSpeakingExpressio
 
 // ── Motion ───────────────────────────────────────────────────────────────────
 
+/**
+ * How the mascot changes his face and his pose (NARR-1; the owner on the guide v6 sample: "it feels weird when we fade
+ * between his faces instead of like closing his eyes then opening them in a different pose"). Never a fade: every
+ * frame shows one face and one pose, whole.
+ *
+ * - An expression change is a blink cut: his eyes close over two frames, the face swaps on a fully shut frame (the
+ *   second of two), and they open in the new face over two more, open on the third (about 0.2 s). The shape is the
+ *   living narrator's natural blink (narrator-motion.ts LIVING_MOTION.blinkShape), so a blink cut reads as a blink.
+ * - A pose change is a hard swap hidden by motion: his eyes close and the figure squashes down about its soles (4% of
+ *   its height, a little wider) over three frames, the pose (and the face, if it changes too) swaps on the squash's
+ *   low point, and he springs back up past his height (a 1.2% stretch, a little narrower) and settles over four
+ *   more, his eyes opening as he rises (8 frames, about 0.27 s).
+ *
+ * Each list is one value per frame of the change, from `lead` frames before the swap (the swap is the frame at index
+ * `lead`, the first to show the new face or pose).
+ */
+export const RIG_CHANGES = {
+  face: {
+    lead: 2,
+    /** How far shut his eyes are (1 shut). */
+    eyes: [0.5, 1, 1, 0.55, 0.2],
+    /** The figure's dip, a share of its height (positive: squashed down; negative: stretched up). */
+    dip: [0, 0, 0, 0, 0],
+  },
+  pose: {
+    lead: 3,
+    eyes: [0, 0.5, 1, 1, 0.55, 0.2, 0, 0],
+    dip: [0.01, 0.024, 0.036, 0.04, 0.012, -0.012, -0.008, -0.003],
+  },
+  /** A squash widens the figure by this share of its dip, and a stretch narrows it as much. */
+  widen: 0.5,
+  /** Shut eyes keep this share of their height (narrator-motion.ts's blink shuts them as far). */
+  eyesShut: 0.1,
+} as const;
+
 /** The rig's motion and timing constants. */
 export const PRESENTER_MOTION = {
-  /** Expression swaps cross-fade the #face group over this many frames. */
-  faceFadeFrames: 4,
-  /** Pose changes dissolve between the two pose drawings over this many frames. */
-  poseDissolveFrames: 6,
   /** Head nod on emphasis: at most this tilt (degrees) about the neck. */
   nodDeg: 2,
   /** A nod's shape: a swing with this period, decaying with this time constant (frames). */
@@ -576,24 +608,29 @@ export interface TimelineBeat {
   pose: PresenterPose;
 }
 
-/** One face drawn at a frame: the expression and its mouth (null: at rest, the face as its file draws it). */
+/** The face drawn at a frame: the expression and its mouth (null: at rest, the face as its file draws it). */
 export interface FaceLayer {
   expression: PresenterExpression;
   mouth: MouthState | null;
-  opacity: number;
 }
 
-/** One pose drawn at a frame. */
-export interface PoseLayer {
-  pose: PresenterPose;
-  opacity: number;
+/** The figure's squash about its soles: its width and height scales (1, 1: as drawn). */
+export interface RigSquash {
+  x: number;
+  y: number;
 }
+
+export const NO_SQUASH: RigSquash = Object.freeze({ x: 1, y: 1 });
 
 export interface PresenterFrame {
-  /** One layer, or two during a pose dissolve (the outgoing first). */
-  poses: PoseLayer[];
-  /** One face, or two during an expression cross-fade (the outgoing first). */
-  faces: FaceLayer[];
+  /** The one pose drawn, whole. */
+  pose: PresenterPose;
+  /** The one face drawn, whole, with its mouth. */
+  face: FaceLayer;
+  /** How far shut his eyes are for a change (RIG_CHANGES; 0 open): a blink cut's or a pose change's. */
+  eyes: number;
+  /** The figure's squash for a pose change (NO_SQUASH otherwise). */
+  squash: RigSquash;
   motion: RigMotion;
 }
 
@@ -669,34 +706,76 @@ const beatAt = (beats: readonly TimelineBeat[], frame: number) => {
  */
 export const fadeWeight = (k: number, n: number) => (k < 0 ? 0 : k >= n ? 1 : (k + 1) / (n + 1));
 
-/** The latest beat at or before `i` where `key` changed, and what it was before (null: never changed). */
-const lastChange = <K>(beats: readonly TimelineBeat[], i: number, key: (b: TimelineBeat) => K): { at: number; before: K } | null => {
-  for (let j = i; j > 0; j--) {
-    if (key(beats[j]!) !== key(beats[j - 1]!)) return { at: beats[j]!.from, before: key(beats[j - 1]!) };
-  }
-  return null;
+/** A change of the mascot on the frame clock: `at` is the swap, the first frame to show the new face or pose. */
+export interface RigChange {
+  at: number;
+  /** pose: the pose changes (the face may change with it, on the same swap); face: only the expression. */
+  kind: keyof Pick<typeof RIG_CHANGES, 'face' | 'pose'>;
+}
+
+/** The frames a change shows: from its lead-in to its last frame, both included. */
+export const changeSpan = (c: RigChange): { from: number; to: number } => {
+  const shape = RIG_CHANGES[c.kind];
+  return { from: c.at - shape.lead, to: c.at - shape.lead + shape.eyes.length - 1 };
 };
 
-/** What a frame shows. */
+const changesOf = new WeakMap<readonly TimelineBeat[], RigChange[]>();
+
+/**
+ * The changes a timeline's beats make, in time order: wherever the beat shown changes its face or its pose (a beat
+ * another one replaces on the same frame, or one at or past the timeline's end, is never shown and changes nothing).
+ * One swap per change: a beat that changes the pose and the face is one pose change.
+ */
+export const rigChanges = (beats: readonly TimelineBeat[], frames: number): RigChange[] => {
+  const cached = changesOf.get(beats);
+  if (cached) return cached.filter((c) => c.at < frames);
+  const out: RigChange[] = [];
+  let shown = beats[0];
+  for (let j = 1; j < beats.length; j++) {
+    const b = beats[j]!;
+    if (beats[j + 1] && beats[j + 1]!.from <= b.from) continue;
+    if (shown && b.from > 0 && (b.pose !== shown.pose || b.face !== shown.face)) out.push({ at: b.from, kind: b.pose !== shown.pose ? 'pose' : 'face' });
+    shown = b;
+  }
+  changesOf.set(beats, out);
+  return out.filter((c) => c.at < frames);
+};
+
+/** The changes whose frames include `frame`, each with how far into it the frame is (k: 0 at the swap). */
+const changesAt = (changes: readonly RigChange[], frame: number): { change: RigChange; k: number }[] => {
+  const out: { change: RigChange; k: number }[] = [];
+  for (const change of changes) {
+    const span = changeSpan(change);
+    if (span.from > frame) break;
+    if (frame <= span.to) out.push({ change, k: frame - change.at });
+  }
+  return out;
+};
+
+/** The squash of a figure that dips by `dip` (a share of its height; negative: stretched up). */
+export const squashOf = (dip: number): RigSquash => (dip === 0 ? NO_SQUASH : { x: 1 + RIG_CHANGES.widen * dip, y: 1 - dip });
+
+/**
+ * What a frame shows: one pose, one face (with the mouth its level gives that face), the eyes a change shuts and the
+ * squash a pose change makes. Changes never overlap when their beats are further apart than a change lasts (the
+ * planner keeps them seconds apart); closer ones keep his eyes shut from one swap to the next (each swap still on a
+ * shut frame), and the figure squashes for the nearest pose change only.
+ */
 export function presenterFrame(tl: PresenterTimeline, frame: number): PresenterFrame {
   const f = Math.max(0, Math.min(tl.frames - 1, frame));
-  const i = beatAt(tl.beats, f);
-  const beat = tl.beats[i]!;
-  const level = tl.levels[f];
-
-  const poses: PoseLayer[] = [];
-  const poseChange = lastChange(tl.beats, i, (b) => b.pose);
-  const pw = poseChange ? fadeWeight(f - poseChange.at, PRESENTER_MOTION.poseDissolveFrames) : 1;
-  if (poseChange && pw < 1) poses.push({ pose: poseChange.before, opacity: 1 - pw }, { pose: beat.pose, opacity: pw });
-  else poses.push({ pose: beat.pose, opacity: 1 });
-
-  const faces: FaceLayer[] = [];
-  const faceChange = lastChange(tl.beats, i, (b) => b.face);
-  const fw = faceChange ? fadeWeight(f - faceChange.at, PRESENTER_MOTION.faceFadeFrames) : 1;
-  if (faceChange && fw < 1) faces.push({ expression: faceChange.before, mouth: mouthFor(faceChange.before, level), opacity: 1 - fw });
-  faces.push({ expression: beat.face, mouth: mouthFor(beat.face, level), opacity: faceChange && fw < 1 ? fw : 1 });
-
-  return { poses, faces, motion: tl.motion[f]! };
+  const beat = tl.beats[beatAt(tl.beats, f)]!;
+  let eyes = 0;
+  let squash: { k: number; dip: number } | null = null;
+  const here = changesAt(rigChanges(tl.beats, tl.frames), f);
+  for (const { change, k } of here) {
+    const shape = RIG_CHANGES[change.kind];
+    eyes = Math.max(eyes, shape.eyes[k + shape.lead] ?? 0);
+    const dip = shape.dip[k + shape.lead] ?? 0;
+    if (dip !== 0 && (!squash || Math.abs(k) <= Math.abs(squash.k))) squash = { k, dip };
+  }
+  // Between two swaps whose changes overlap, his eyes stay shut: one long blink, not a flutter.
+  if (here.some((c) => c.k > 0) && here.some((c) => c.k < 0)) eyes = 1;
+  return { pose: beat.pose, face: { expression: beat.face, mouth: mouthFor(beat.face, tl.levels[f]) }, eyes, squash: squash ? squashOf(squash.dip) : NO_SQUASH, motion: tl.motion[f]! };
 }
 
 // ── Transforms ───────────────────────────────────────────────────────────────

@@ -210,6 +210,21 @@ Also the little mascot needs some body movement".
   skeptical, a neutral exclamation excited unless the story is somber).
   Only the master's own art moves; his design, colours and corner never
   change, and he never moves over the captions.
+- He never fades from one face or pose to another (SW-034). A change of
+  face is a blink cut: his eyes close over two frames, the new face takes
+  the old one's place on a frame where they are shut, and they open in it
+  over three (about 0.17 s). A change of pose is a hard swap inside a
+  squash: as his eyes close he dips toward his soles by up to 4% of his
+  height (widening by half that), the pose swaps at the lowest frame with
+  his eyes shut, and he overshoots 1.2% taller and settles as they open
+  (eight frames, about 0.27 s). A beat that changes both is one pose
+  change. A frame shows one face and one pose, never two at once. The
+  mouth keeps talking through both, drawn on whichever face is showing,
+  and a closure on the swap stays closed. A change counts as his blink: no
+  natural blink falls within a second of one. The excited face's outlined
+  arcs flatten to a line for a change. Every drawing of him changes this
+  way, on every guide version: his corner in the stories and the cold
+  open, and the presenter's own full-frame segments.
 - He is big and a bit off the screen (`narrator.scale` 1.4, `narrator.bleed`
   0.1 left and 0.18 below, SW-031): 1.4 times the 0.42 of SW-027, his head
   about 248 px tall at 1080p, his shins and shoes below the frame and the

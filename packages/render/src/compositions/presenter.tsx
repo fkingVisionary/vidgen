@@ -6,17 +6,18 @@ import {
   type PresenterSting,
   type RenderPresenterParams,
 } from '@docengine/core';
-import { createElement, type CSSProperties, type FC, Fragment, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createElement, type FC, Fragment, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { useImages } from './images.ts';
 import { LowerThird } from './lower-third.tsx';
-import { eyesTransform } from './narrator-motion.ts';
+import { eyesTransform, shutEyes } from './narrator-motion.ts';
 import {
   buildMascotRig,
   type FaceLayer,
   faceTree,
   FIGURE_BOX,
   HALO,
+  isElement,
   mascotBox,
   type MascotRig,
   presenterFrame,
@@ -24,6 +25,7 @@ import {
   type PresenterTimeline,
   meanLuma,
   needsHalo,
+  type RigSquash,
   rigTransforms,
   type SvgNode,
 } from './mascot-rig.ts';
@@ -37,12 +39,12 @@ import { msToFrame } from './timing.ts';
  * the logo sting on the side the presenter leaves free.
  *
  * The SVG files are fetched as text and parsed once per tab; each frame draws
- * the current pose (two during a 6-frame dissolve) as inline SVG with the
- * rig's transforms on the moving groups, the current face (two during a
- * 4-frame cross-fade) in place of the pose's own #face, and the talking mouth
- * in place of the face's #mouth while the narration speaks. Two layers are
- * dissolved exactly: the outgoing at 1 − w, the incoming at w added on top in
- * an isolated group, so nothing behind them shows through mid-dissolve.
+ * one pose, whole, as inline SVG with the rig's transforms on the moving
+ * groups, one face, whole, in place of the pose's own #face, and the talking
+ * mouth in place of the face's #mouth while the narration speaks. Nothing is
+ * ever drawn at partial opacity (NARR-1): a face changes by a blink cut (its
+ * eyes shut, the swap on a shut frame, open in the new face) and a pose by a
+ * hard swap on the low point of a squash about the soles (RIG_CHANGES).
  *
  * An episode's frame render skips a connective segment by a hash of its data,
  * not of this code. A change here that a viewer could see needs a bump of
@@ -165,25 +167,36 @@ const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode =>
   return createElement(node.tag, props, ...node.children.map((child, i) => draw(child, c, i)));
 };
 
-/** Two layers dissolved exactly: the outgoing at its opacity, the incoming added on top (plus-lighter) inside an isolated group. */
-const ADDED: CSSProperties = { mixBlendMode: 'plus-lighter' };
+/** How far his eyes are shut at a frame: by a change of face or pose (any face), or by the narrator's natural blink. */
+interface EyesShut {
+  /** A blink cut's or a pose change's closure (RIG_CHANGES): every face shuts its eyes, the excited face's arcs too. */
+  change: number;
+  /** The living narrator's natural blink (narrator-motion.ts): only faces whose eyes are filled shapes blink. */
+  blink?: number | undefined;
+}
 
-/** The face layers: the expression's #face as its file draws it at rest, with the talking mouth in place of its own while the narration speaks (faceTree). */
-const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string, blink?: number): ReactNode => {
-  const one = (f: FaceLayer, key: string) => {
-    // A blink (the narrator's living motion, narrator-motion.ts) squeezes the face's #eyes; none: the face as before.
-    const eyes = blink ? eyesTransform(rig.faces[f.expression].group, blink) : undefined;
-    return draw(faceTree(rig, f), eyes ? { ns, transforms: { eyes } } : { ns }, key);
-  };
-  if (faces.length === 1) return one(faces[0]!, 'face');
-  return (
-    <g style={{ isolation: 'isolate' }}>
-      <g opacity={faces[0]!.opacity}>{one(faces[0]!, 'face-out')}</g>
-      <g opacity={faces[1]!.opacity} style={ADDED}>
-        {one(faces[1]!, 'face-in')}
-      </g>
-    </g>
-  );
+/**
+ * The face: the expression's #face as its file draws it at rest, with the talking mouth in place of its own while the
+ * narration speaks (faceTree), and its #eyes shut as far as a change or a blink shuts them; none: the face as before.
+ */
+const faceNode = (rig: MascotRig, face: FaceLayer, ns: string, shut: EyesShut): ReactNode => {
+  const rest = rig.faces[face.expression].group;
+  const tree = faceTree(rig, face);
+  if (shut.change > 0) {
+    const eyes = shutEyes(rest, shut.change);
+    if (eyes && 'transform' in eyes) return draw(tree, { ns, transforms: { eyes: eyes.transform } }, 'face');
+    if (eyes) return draw({ ...tree, children: tree.children.map((c) => (isElement(c) && c.attrs.id === 'eyes' ? eyes.eyes : c)) }, { ns }, 'face');
+  }
+  const blink = shut.blink ? eyesTransform(rest, shut.blink) : undefined;
+  return draw(tree, blink ? { ns, transforms: { eyes: blink } } : { ns }, 'face');
+};
+
+/** A squash about the soles' middle (FIGURE_BOX's, master units), or undefined: none. */
+const squashTransform = (s: RigSquash): string | undefined => {
+  if (s.x === 1 && s.y === 1) return undefined;
+  const cx = (FIGURE_BOX.x0 + FIGURE_BOX.x1) / 2;
+  const cy = FIGURE_BOX.y1;
+  return `translate(${cx} ${cy}) scale(${+s.x.toFixed(5)} ${+s.y.toFixed(5)}) translate(${-cx} ${-cy})`;
 };
 
 // ── The mascot ───────────────────────────────────────────────────────────────
@@ -213,56 +226,51 @@ const PoseDrawing: FC<{
   rig: MascotRig;
   pose: PresenterPose;
   transforms: Record<string, string>;
-  faces: readonly FaceLayer[];
+  face: FaceLayer;
+  shut: EyesShut;
+  squash: RigSquash;
   ns: string;
   box: Box;
   halo: boolean;
-  style: CSSProperties;
-  blink?: number | undefined;
-}> = ({ rig, pose, transforms, faces, ns, box, halo, style, blink }) => {
+}> = ({ rig, pose, transforms, face, shut, squash, ns, box, halo }) => {
   const root = rig.poses[pose];
   const faceNs = `${ns}f-`;
-  const drawing = root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs, blink) }, i));
+  const drawing = root.children.map((child, i) => draw(child, { ns, transforms, face: faceNode(rig, face, faceNs, shut) }, i));
+  const haloed = halo ? <g filter={`url(#${ns}halo)`}>{drawing}</g> : drawing;
+  const squashed = squashTransform(squash);
   return (
-    <svg
-      viewBox={root.attrs.viewBox}
-      width={box.width}
-      height={box.height}
-      style={{ position: 'absolute', left: box.left, top: box.top, overflow: 'visible', ...style }}
-    >
+    <svg viewBox={root.attrs.viewBox} width={box.width} height={box.height} style={{ position: 'absolute', left: box.left, top: box.top, overflow: 'visible' }}>
       <defs>
         {rig.faceDefs.map((def, i) => draw(def, { ns: faceNs }, i))}
         {halo && <HaloFilter id={`${ns}halo`} />}
       </defs>
-      {halo ? <g filter={`url(#${ns}halo)`}>{drawing}</g> : drawing}
+      {squashed ? <g transform={squashed}>{haloed}</g> : haloed}
     </svg>
   );
 };
 
 /**
  * The mascot at a frame of its timeline, its master canvas in `box` (px): a presenter scene's, and the story's narrator
- * (narrator-overlay.tsx). `blink`: how far his eyes are shut (the narrator's living motion; absent or 0: open).
+ * (narrator-overlay.tsx). One pose and one face, whole, at every frame (presenterFrame); a change shuts his eyes and a
+ * pose change squashes him. `blink`: how far a natural blink shuts his eyes (the narrator's living motion, which keeps
+ * its blinks clear of the changes; absent or 0: open).
  */
 export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean; blink?: number }> = ({ rig, tl, frame, box, ns, halo, blink }) => {
   const shown = presenterFrame(tl, frame);
   const t = frame / tl.fps;
   return (
-    <AbsoluteFill style={{ isolation: 'isolate' }}>
-      {shown.poses.map((p, i) => (
-        <PoseDrawing
-          key={p.pose}
-          rig={rig}
-          pose={p.pose}
-          transforms={rigTransforms(rig.pivots, p.pose, shown.motion, t)}
-          faces={shown.faces}
-          ns={`${ns}${p.pose}-`}
-          box={box}
-          halo={halo}
-          style={i === 0 ? { opacity: p.opacity } : { opacity: p.opacity, ...ADDED }}
-          // Never a blink over a face's cross-fade or a pose's dissolve: one change at a time.
-          blink={shown.faces.length === 1 && shown.poses.length === 1 ? blink : undefined}
-        />
-      ))}
+    <AbsoluteFill>
+      <PoseDrawing
+        rig={rig}
+        pose={shown.pose}
+        transforms={rigTransforms(rig.pivots, shown.pose, shown.motion, t)}
+        face={shown.face}
+        shut={{ change: shown.eyes, blink }}
+        squash={shown.squash}
+        ns={`${ns}${shown.pose}-`}
+        box={box}
+        halo={halo}
+      />
     </AbsoluteFill>
   );
 };

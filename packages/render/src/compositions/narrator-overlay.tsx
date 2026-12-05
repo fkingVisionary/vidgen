@@ -1,8 +1,8 @@
 import { decodeMouthLevels, NARRATOR_LIMITS, narratorBleeds, narratorZone, type NarratorSize, type RenderNarrator, type RenderNarratorWindow } from '@docengine/core';
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
-import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, PRESENTER_MOTION, presenterTimeline, type PresenterTimeline, type TimelineBeat } from './mascot-rig.ts';
-import { blinkAt, bodyLimits, bodyStyle, LIVING_MOTION, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
+import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, presenterFrame, presenterTimeline, type PresenterTimeline, RIG_CHANGES, rigChanges, type TimelineBeat } from './mascot-rig.ts';
+import { blinkAt, bodyLimits, bodyStyle, LIVING_MOTION, type LivingTimeline, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
 import { Mascot, useMascotRig } from './presenter.tsx';
 import { useTheme } from './theme.tsx';
 import { msToFrame } from './timing.ts';
@@ -23,8 +23,10 @@ import { msToFrame } from './timing.ts';
  * - Face, pose, mouth and motion are the presenter's own rig and drawing
  *   (presenter.tsx), over one timeline for the whole video: the track's beats
  *   and the mouth levels count from its frame 0, and so do the breathing,
- *   the antenna sway and the nods, which carry on while he is away. He comes
- *   on in his window's pose and face, never mid-dissolve from one nobody saw
+ *   the antenna sway and the nods, which carry on while he is away. A face
+ *   changes by a blink cut and a pose by a squash and a hard swap, never a
+ *   fade (NARR-1, mascot-rig.ts RIG_CHANGES). He comes on in his window's
+ *   pose and face, never in the middle of a change nobody saw the start of
  *   (settleAtEntries).
  * - The halo is the window's own (decided at plan time from the set behind
  *   his corner).
@@ -113,25 +115,27 @@ export const narratorShown = (windows: readonly NarratorWindowFrames[], box: Nar
   return { box, dx: k < 1 ? -(1 - k) * narratorOffstage(box) : 0, halo: w.window.halo };
 };
 
-/** The longest change of the rig (frames): a pose's dissolve or a face's cross-fade. */
-const CHANGE_FRAMES = Math.max(PRESENTER_MOTION.poseDissolveFrames, PRESENTER_MOTION.faceFadeFrames);
+/** The longest change of the rig (frames, its lead-in and its swap included): a pose change's. */
+export const CHANGE_FRAMES = Math.max(RIG_CHANGES.pose.eyes.length, RIG_CHANGES.face.eyes.length);
 
 /**
- * The beats with every change that would still be dissolving on a window's
+ * The beats with every change whose frames would still show on a window's
  * first frames moved to before the window, while he is away (never into an
  * earlier window, nor onto the beat before it): he comes on already in the
- * new pose and face, never mid-dissolve from a pose nobody saw. The planner
- * puts a window's handover or climax reaction on its first frame. Changes
- * inside a window dissolve as the presenter's do.
+ * new pose and face, never in the middle of a change. The planner puts a
+ * window's handover or climax reaction on its first frame. Changes inside a
+ * window play as the presenter's do.
  */
 export const settleAtEntries = (beats: readonly TimelineBeat[], windows: readonly NarratorWindowFrames[]): TimelineBeat[] => {
   const out = beats.map((b) => ({ ...b }));
+  // A swap moved here ends its change (changeSpan) before the window's first frame.
+  const after = Math.max(RIG_CHANGES.pose.eyes.length - RIG_CHANGES.pose.lead, RIG_CHANGES.face.eyes.length - RIG_CHANGES.face.lead);
   windows.forEach((w, j) => {
     const floor = j > 0 ? windows[j - 1]!.to : 0;
     for (let i = 1; i < out.length; i++) {
       const b = out[i]!;
-      if (b.from < w.from - CHANGE_FRAMES || b.from >= w.from + CHANGE_FRAMES) continue;
-      b.from = Math.min(b.from, Math.max(floor, out[i - 1]!.from + 1, w.from - CHANGE_FRAMES));
+      if (b.from < w.from - after || b.from >= w.from + CHANGE_FRAMES) continue;
+      b.from = Math.min(b.from, Math.max(floor, out[i - 1]!.from + 1, w.from - after));
     }
   });
   return out;
@@ -152,6 +156,10 @@ export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth
   return withSettleNods({ ...tl, beats: settleAtEntries(tl.beats, windows) }, livingTimeline(narrator.motion, frames, fps));
 };
 
+/** His living motion over his timeline: the settles, and the blinks, kept clear of his changes of face and pose (a change shuts his eyes itself). */
+export const narratorLife = (motion: NonNullable<RenderNarrator['motion']>, tl: Pick<PresenterTimeline, 'beats' | 'frames' | 'fps'>): LivingTimeline =>
+  livingTimeline(motion, tl.frames, tl.fps, rigChanges(tl.beats, tl.frames));
+
 /** A stable id prefix for his inline SVG (React ids carry characters an SVG reference would have to escape). */
 const useNamespace = () => `n${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
 
@@ -166,7 +174,7 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   // His size and place: the height, and the scale and bleed when the spec has them (narratorZone).
   const size: NarratorSize = narrator;
   const box = useMemo(() => narratorBox(size, width, height), [size, width, height]);
-  const life = useMemo(() => (narrator.motion ? livingTimeline(narrator.motion, durationInFrames, fps) : null), [narrator.motion, durationInFrames, fps]);
+  const life = useMemo(() => (narrator.motion ? narratorLife(narrator.motion, tl) : null), [narrator.motion, tl]);
   const limits = useMemo(() => (life ? bodyLimits(box, size, width, height) : null), [life, box, size, width, height]);
   // Every frame is held until the vector set is parsed (once per tab), whether he is on screen in it or not.
   useLayoutEffect(() => {
@@ -176,8 +184,10 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   if (!rig || !shown) return null;
   const faded = shown.opacity === undefined ? {} : { opacity: shown.opacity };
   if (life && limits) {
+    // A pose change's squash (drawn by the rig about his soles) bounds his lean and lift at its frames too.
+    const body = narratorBody(life, tl, frame, limits, presenterFrame(tl, frame).squash);
     return (
-      <AbsoluteFill style={{ ...bodyStyle(shown.box, narratorBody(life, tl, frame, limits), shown.dx), ...faded }}>
+      <AbsoluteFill style={{ ...bodyStyle(shown.box, body, shown.dx), ...faded }}>
         <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} blink={blinkAt(life, frame)} />
       </AbsoluteFill>
     );
