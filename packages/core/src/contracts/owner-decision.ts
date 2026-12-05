@@ -281,7 +281,7 @@ export const DECISION_SOURCES = {
   ledger: (decisionKey: string) => `ledger:${decisionKey}`,
   pronunciation: (id: string, updatedAt: Date) => `pronunciation:${id}:${updatedAt.toISOString()}`,
   /** A film package's pick before Gate 2 (one record per value picked: the package keeps only the latest). */
-  packagePick: (id: string, what: 'title' | 'thumbnail', value: string) => `package:${id}:${what}:${value.slice(0, 200)}`,
+  packagePick: (id: string, what: 'title' | 'thumbnail', value: string) => `package:${id}:${what}:${value.slice(0, 200).replace(/#/g, '%23')}`,
   note: (id: string) => `note:${id}`,
   noteResolved: (id: string, status: string) => `note:${id}:${status}`,
   storyboardDecision: (id: string) => `storyboard-decision:${id}`,

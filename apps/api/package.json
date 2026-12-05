@@ -20,6 +20,7 @@
     "@docengine/database": "workspace:*",
     "@docengine/episode-media": "workspace:*",
     "@docengine/judge": "workspace:*",
+    "@docengine/learning": "workspace:*",
     "@docengine/pipeline": "workspace:*",
     "@docengine/providers": "workspace:*",
     "@docengine/render": "workspace:*",

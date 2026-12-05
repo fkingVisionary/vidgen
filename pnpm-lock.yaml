@@ -68,6 +68,9 @@ importers:
       '@docengine/judge':
         specifier: workspace:*
         version: link:../../modules/judge
+      '@docengine/learning':
+        specifier: workspace:*
+        version: link:../../modules/learning
       '@docengine/pipeline':
         specifier: workspace:*
         version: link:../../packages/pipeline
@@ -293,6 +296,18 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 4.6.5
+
+  modules/learning:
+    dependencies:
+      '@docengine/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@docengine/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@docengine/pipeline':
+        specifier: workspace:*
+        version: link:../../packages/pipeline
 
   modules/research:
     dependencies:

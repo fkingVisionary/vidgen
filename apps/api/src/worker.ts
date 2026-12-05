@@ -22,6 +22,8 @@ async function main() {
   process.on('SIGINT', () => void shutdown('SIGINT'));
 
   c.runner.start();
+  // Owner decision records: the backfill, then a nightly rebuild (idempotent, so a web service running it too is harmless).
+  c.decisionReconciler.start();
   // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.
   if (runsEpisodeSweep(env, 'worker')) c.director?.start();
 }
