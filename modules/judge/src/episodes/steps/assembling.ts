@@ -135,24 +135,32 @@ export interface Manifest {
   hash: string;
 }
 
+/** A segment's state in the owner's words (a reason the dashboard shows). */
+const SEGMENT_WORDS: Readonly<Record<EpisodeSegmentStatus, string>> = { PLANNED: 'not made yet', RENDERED: 'made without its file', FAILED: 'failed', SUPERSEDED: 'replaced' };
+
 /**
  * The manifest of the segments as they stand (null with why: a segment is not RENDERED or has no asset). The re-encodes
- * are carried from the newest rejected cut: those its fix asked for (an ASSEMBLY route; one that names no segment
- * re-encodes them all) and those its own manifest made, for each segment that is still the same (asset and hash).
+ * are carried from the cut that made them, the newest: its own (made by an earlier fix, or carried into it), and, while
+ * it is REJECTED, those its fix asks for (an ASSEMBLY route; one that names no segment re-encodes them all), each for
+ * a segment that is still the same (asset and hash) as in that cut. So the cut a fix made keeps its hash once it
+ * exists (v2 READY with INTRO re-encoded stands for the segments as they are), and a segment made again since is not
+ * re-encoded (its new file is normalised as any other).
  */
 export function manifestOf(s: Pick<FinishState, 'segments' | 'cuts' | 'fix'>): Manifest | { missing: string } {
   if (!s.segments.length) return { missing: 'the running order has no segment' };
   const notDone = s.segments.find((x) => x.status !== 'RENDERED' || !x.assetId || !x.inputHash);
-  if (notDone) return { missing: `segment ${notDone.key} is ${notDone.status === 'RENDERED' ? 'RENDERED without its file' : notDone.status}` };
+  if (notDone) return { missing: `segment ${notDone.key} is ${SEGMENT_WORDS[notDone.status]}` };
   const segments = s.segments.map((x) => ({ key: x.key, role: x.role, assetId: x.assetId!, inputHash: x.inputHash! }));
-  const rejected = [...s.cuts].reverse().find((c) => c.status === 'REJECTED') ?? null;
+  const newest = s.cuts.at(-1) ?? null;
   const reencode = new Set<string>();
-  if (rejected) {
-    const asked = (s.fix && s.fix.data.cutId === rejected.id ? s.fix.data.routes : []).filter((r) => r.kind === 'ASSEMBLY');
-    for (const r of asked) for (const k of r.segments.length ? r.segments : segments.map((x) => x.key)) reencode.add(k);
-    for (const k of rejected.reencode) reencode.add(k);
+  if (newest) {
+    for (const k of newest.reencode) reencode.add(k);
+    if (newest.status === 'REJECTED') {
+      const asked = (s.fix && s.fix.data.cutId === newest.id ? s.fix.data.routes : []).filter((r) => r.kind === 'ASSEMBLY');
+      for (const r of asked) for (const k of r.segments.length ? r.segments : segments.map((x) => x.key)) reencode.add(k);
+    }
     for (const k of [...reencode]) {
-      const before = rejected.manifestSegments.find((x) => x.key === k);
+      const before = newest.manifestSegments.find((x) => x.key === k);
       const now = segments.find((x) => x.key === k);
       if (!now || (before && (before.assetId !== now.assetId || before.inputHash !== now.inputHash))) reencode.delete(k);
     }
@@ -211,22 +219,27 @@ export function cutFailedHold(cut: Pick<CutState, 'id' | 'version'>, why: string
 export function decideAssembling(snap: EpisodeSnapshot, s: FinishState): Decision<AssembleAction> {
   const fix = fixDecision(snap, s, 'ASSEMBLING');
   if (fix) return fix;
-  if (liveJob(s, 'EPISODE_FRAME_RENDER')) return { kind: 'wait', why: "the frame's segments are being rendered: the cut is made once they are" };
+  if (liveJob(s, 'EPISODE_FRAME_RENDER')) return { kind: 'wait', why: "the presenter's parts are being rendered: the cut is made once they are" };
+  const cut = newestCut(s);
+  // Never a new cut while an assembly runs: its cut is waited for (the frame project runs one EPISODE_ASSEMBLE at a time).
+  const assembling = liveJob(s, 'EPISODE_ASSEMBLE');
+  if (assembling) {
+    const of = s.cuts.find((c) => c.id === assembling.cutId);
+    return { kind: 'wait', why: of ? `cut v${of.version} is being assembled` : 'an assembly of the episode runs: the next cut is made once it ends' };
+  }
   const m = manifestOf(s);
   if ('missing' in m) return { kind: 'status', to: 'PRODUCING', reason: `The episode cannot be assembled yet: ${m.missing}. It goes back to production until every segment is rendered` };
-  const cut = newestCut(s);
   const after = cut?.version ?? 0;
   const make = (why: string): Decision<AssembleAction> => ({ kind: 'act', action: { type: 'cut', after, manifest: m }, why });
   if (!cut || cut.manifestHash !== m.hash) return make(`cut v${after + 1} of the segments as they stand`);
   if (cut.status === 'READY') return { kind: 'status', to: 'QA', reason: `Cut v${cut.version} is assembled${cut.durationMs ? ` (${Math.round(cut.durationMs / 60000)} min)` : ''}: QA reviews it` };
   if (cut.status === 'ASSEMBLING') {
-    if (liveJob(s, 'EPISODE_ASSEMBLE', cut.id)) return { kind: 'wait', why: `cut v${cut.version} is being assembled` };
     const jobs = jobsOf(s, 'EPISODE_ASSEMBLE', cut.id);
     if (jobs.length >= MAX_ASSEMBLE_JOBS) {
-      const hold = cutFailedHold(cut, `${jobs.length} assembly jobs did not finish it; the last: ${jobs.at(-1)?.error ?? jobs.at(-1)?.status ?? '?'}`);
+      const hold = cutFailedHold(cut, `${jobs.length} assembly jobs did not finish it${jobs.at(-1)?.error ? `; the last: ${jobs.at(-1)!.error}` : ': the last one stopped without saying why'}`);
       return resumedFor(snap, hold.key) ? make(`a new cut after cut v${cut.version}, as the owner chose`) : { kind: 'hold', hold };
     }
-    return { kind: 'act', action: { type: 'job', cutId: cut.id }, why: `cut v${cut.version} is ASSEMBLING with no live job: a new job takes it over (KI-134)` };
+    return { kind: 'act', action: { type: 'job', cutId: cut.id }, why: `cut v${cut.version} has no assembly running: a new job takes it over (KI-134)` };
   }
   if (cut.status === 'FAILED') {
     const hold = cutFailedHold(cut, jobsOf(s, 'EPISODE_ASSEMBLE', cut.id).at(-1)?.error ?? 'its assembly failed');

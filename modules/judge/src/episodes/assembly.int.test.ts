@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { EPISODE_ASSEMBLER_VERSION, cutManifestHash } from '../../../episode-media/src/assemble.ts';
+import { Judge } from '../judge.ts';
+import { FakeStudioAI } from '../testing.ts';
 import { EPISODE_BUDGET_GRANTED, episodeBudget } from './budget.ts';
 import { seedCall } from './cost-fixtures.ts';
 import type { DirectorDeps } from './director-ctx.ts';
@@ -35,8 +37,14 @@ afterEach(async () => {
 
 const service = () => new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 });
 
-function director(o: { packager?: DirectorDeps['packager'] } = {}): EpisodeDirector {
-  const d = new EpisodeDirector({ db, projects: new ProjectService({ db }), nudgeMember: () => undefined, ...(o.packager ? { packager: o.packager } : {}) });
+const unused = () => {
+  throw new Error('not used (test)');
+};
+/** The real Judge on the scripted model (its rubric is what a pre-check's judgement records). */
+const judge = () => new Judge({ db, providers: { ai: new FakeStudioAI() }, voice: { qaOf: unused }, storyboards: { view: unused } } as never);
+
+function director(o: { packager?: DirectorDeps['packager']; judge?: boolean } = {}): EpisodeDirector {
+  const d = new EpisodeDirector({ db, projects: new ProjectService({ db }), nudgeMember: () => undefined, ...(o.packager ? { packager: o.packager } : {}), ...(o.judge ? { judge: judge() } : {}) });
   directors.push(d);
   return d;
 }
@@ -154,6 +162,31 @@ describe('the cut', () => {
     // The new cut assembled: on to QA, the failed one left as it is.
     await assembled(f, (await cuts(f.episodeId))[1]!.id);
     expect(await look(d, f.episodeId)).toMatchObject({ status: 'QA', waiting: 'QA reviews cut v2' });
+  });
+
+  it("an ASSEMBLY fix (QA: a segment's sound) makes one cut with the re-encode, waits for it, and takes it on to QA (review MUST-FIX 1)", async () => {
+    const d = director({ judge: true });
+    const { f, cutId } = await atQa(d);
+    await qaDone(f, cutId, [{ check: 'segment-av', target: 'ASSEMBLY', segmentKey: 'INTRO', detail: "INTRO's sound runs 400 ms past its picture (test)." }]);
+    // QA's blocking finding sends v1 back (the pre-check) and v2 is made with INTRO re-encoded.
+    const r = await look(d, f.episodeId);
+    expect(r).toMatchObject({ status: 'ASSEMBLING', waiting: 'cut v2 is being assembled' });
+    const row = (c: { version: number; status: string; manifest: unknown; manifestHash: string }) => ({ v: c.version, status: c.status, reencode: (c.manifest as { reencode?: string[] }).reencode ?? [], hash: c.manifestHash });
+    const [v1, v2] = (await cuts(f.episodeId)).map(row);
+    expect(v1).toMatchObject({ v: 1, status: 'REJECTED', reencode: [] });
+    expect(v2).toMatchObject({ v: 2, status: 'ASSEMBLING', reencode: ['INTRO'] });
+    expect(v2!.hash).not.toBe(v1!.hash);
+    // More looks while v2 is assembled: no refused third cut, no other job.
+    for (let i = 0; i < 3; i++) expect(await look(d, f.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'ASSEMBLING', waiting: 'cut v2 is being assembled' });
+    expect(await cuts(f.episodeId)).toHaveLength(2);
+    expect(await jobsOf(f.frameProjectId, 'EPISODE_ASSEMBLE')).toHaveLength(2);
+    // v2 READY: QA reviews it.
+    await assembled(f, (await cuts(f.episodeId))[1]!.id);
+    expect(await look(d, f.episodeId)).toMatchObject({ status: 'QA', waiting: 'QA reviews cut v2' });
+    expect((await cuts(f.episodeId)).map(row).map((c) => [c.v, c.status, c.reencode])).toEqual([
+      [1, 'REJECTED', []],
+      [2, 'READY', ['INTRO']],
+    ]);
   });
 
   it('goes back to production when a segment is not rendered', async () => {

@@ -227,4 +227,26 @@ describe('ASSEMBLING', () => {
     // S2 rendered again since: its re-encode is not carried.
     expect(manifestOf({ segments: segments({ S2: { inputHash: 'new' } }), cuts: [rejected], fix: null })).toMatchObject({ reencode: [] });
   });
+
+  it('an ASSEMBLY fix is kept once its cut exists: no other cut while it is assembled, and the READY cut goes on to QA (review MUST-FIX 1)', () => {
+    const v1 = cut(1, { status: 'REJECTED', rejectedBy: 'qa', rejectionTarget: ['ASSEMBLY'] });
+    const fix = { eventId: 'e', at: new Date(), requested: [true], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['INTRO sound runs long'] }], grants: [], reason: 'r' } };
+    const fixed = plainHash(segments(), ['INTRO']);
+    // The first look after the fix: v2 with INTRO re-encoded.
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1], fix }))).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1, manifest: { reencode: ['INTRO'], hash: fixed } } });
+    // v2 is being assembled (the newest cut is no longer the rejected one, so no fix is loaded): the look waits.
+    const v2 = cut(2, { status: 'ASSEMBLING', reencode: ['INTRO'], manifestHash: fixed });
+    const running = { id: 'a2', type: 'EPISODE_ASSEMBLE' as const, status: 'RUNNING' as const, error: null, cutId: 'cut-2', createdAt: new Date() };
+    expect(manifestOf({ segments: segments(), cuts: [v1, v2], fix: null })).toMatchObject({ reencode: ['INTRO'], hash: fixed });
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1, v2], jobs: [running] }))).toMatchObject({ kind: 'wait', why: 'cut v2 is being assembled' });
+    // Even when a segment changed meanwhile: no new cut while an assembly runs.
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1, v2], jobs: [running], segments: segments({ S1: { assetId: 'asset-S1-new' } }) }))).toMatchObject({ kind: 'wait' });
+    // v2 READY: ASSEMBLING moves on to QA, and QA reviews v2 (not "the segments changed").
+    const ready = { ...v2, status: 'READY' as const };
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [v1, ready], jobs: [{ ...running, status: 'SUCCEEDED' }] }))).toMatchObject({ kind: 'status', to: 'QA' });
+    expect(decideQa(snap('QA'), qaExtra({ cuts: [v1, ready], jobs: [], report: null, package: null }))).toMatchObject({ kind: 'act', action: { type: 'qa', cutId: 'cut-2' } });
+    // A later cut (v2 rejected for a story) keeps INTRO's re-encode while INTRO is the same.
+    const v2rejected = { ...v2, status: 'REJECTED' as const, rejectedBy: 'owner' };
+    expect(manifestOf({ segments: segments({ S1: { assetId: 'asset-S1-new' } }), cuts: [v1, v2rejected], fix: null })).toMatchObject({ reencode: ['INTRO'] });
+  });
 });
