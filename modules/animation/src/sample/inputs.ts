@@ -4,6 +4,7 @@ import type { EffectiveGuide } from '../channel/service.ts';
 import type { RenderInputs } from '../stage/inputs.ts';
 import { tileShots } from '../stage/spec.ts';
 import type { CastIndex, ShotInput, StageWord } from '../stage/types.ts';
+import { sameWord, writtenOf } from '../stage/written.ts';
 import type { SampleLine } from './narration.ts';
 
 /**
@@ -33,8 +34,17 @@ export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly S
   const { fixture } = a;
   const said = linesOf(fixture);
   const byShot = new Map(a.lines.map((l) => [l.shotKey, l]));
+  // Each word as the fixture's line writes it, with its punctuation, for the captions (SW-031); the bare word for the rest.
   const words: StageWord[] = [];
-  for (const l of a.lines) for (const w of l.words) words.push({ id: `w${words.length}`, text: w.word, startMs: w.startMs, endMs: w.endMs });
+  for (const l of a.lines) {
+    const text = said.find((x) => x.shotKey === l.shotKey)?.text ?? '';
+    const spans = wordSpans(text);
+    const written = spans.length === l.words.length ? writtenOf(text, spans) : [];
+    l.words.forEach((w, i) => {
+      const x = sameWord(w.word, written[i]);
+      words.push({ id: `w${words.length}`, text: w.word, startMs: w.startMs, endMs: w.endMs, ...(x && x !== w.word ? { written: x } : {}) });
+    });
+  }
   const lastEnd = Math.max(...a.lines.map((l) => l.words.at(-1)?.endMs ?? l.endMs));
   const starts = fixture.shots.map((s, i) => {
     const line = byShot.get(s.key);

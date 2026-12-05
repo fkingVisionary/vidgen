@@ -1,10 +1,11 @@
 import { DomainError, type StageContext } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders, type VoiceProvider } from '@docengine/providers';
-import { wordSpans } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import type { EffectiveGuide } from '../channel/service.ts';
 import { SAMPLE_DEFAULT_CAP_USD, SAMPLE_FIXTURES, SampleJobInput, isSampleInput, type SampleFixtureKey } from './contract.ts';
+import { wordSpans } from '@docengine/voice';
 import { SAMPLE_LEAD_MS, SAMPLE_TAIL_MS, linesOf, nominalLines, sampleRenderInputs } from './inputs.ts';
+import { sameWord, writtenOf } from '../stage/written.ts';
 import { voiceUsd } from './narration.ts';
 import { labelSample } from './render.ts';
 import { SAMPLE_BLOCKING_JOBS, StartSampleBody, busyReason, overCap, ownerFailure, sampleCap } from './service.ts';
@@ -137,6 +138,30 @@ describe('the fixture timed on its narration', () => {
     expect(inputs.shots[0]!.opener).toBe(true);
     // The fixture itself is untouched.
     expect(fixture.shots).toEqual(before);
+  });
+
+  it('gives the captions each word as the line writes it, with its punctuation and capitals (SW-031); everything else reads the bare word', () => {
+    const fixture = SAMPLE_FIXTURES['dancing-plague'];
+    const inputs = sampleRenderInputs({ fixture, lines: nominalLines(fixture), guide: { channelId: 'c' } as unknown as EffectiveGuide, cast: { characters: [], props: [], sets: [] } });
+    const shown = inputs.words.map((w) => w.written ?? w.text).join(' ');
+    expect(shown).toBe(fixture.narration!.map((l) => l.text).join(' '));
+    expect(shown).toContain("Later tales said fifteen died a day. The records? They don't say so. In the end, the dancers");
+    // Only the words whose written form differs carry one.
+    expect(inputs.words.filter((w) => w.written).map((w) => w.written)).toEqual(expect.arrayContaining(['1518.', 'day.', 'records?', 'so.', 'end,', "doctors'"]));
+    expect(inputs.words.every((w) => w.written !== w.text)).toBe(true);
+  });
+});
+
+describe('a word as the script writes it', () => {
+  it('takes the punctuation around it from its piece of the text, the opening mark on the first word and the closing on the last', () => {
+    const text = '“Hot blood,” said the doctors—twice. The cure? More dancing… (really).';
+    const spans = wordSpans(text);
+    expect(writtenOf(text, spans)).toEqual(['“Hot', 'blood,”', 'said', 'the', 'doctors—', 'twice.', 'The', 'cure?', 'More', 'dancing…', '(really).']);
+    expect(writtenOf("They don't say so.", wordSpans("They don't say so."))).toEqual(['They', "don't", 'say', 'so.']);
+    // A written form of another word is never used.
+    expect(sameWord('day', 'day.')).toBe('day.');
+    expect(sameWord('day', 'night.')).toBeUndefined();
+    expect(sameWord('day', undefined)).toBeUndefined();
   });
 });
 

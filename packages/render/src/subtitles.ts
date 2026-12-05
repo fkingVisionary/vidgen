@@ -9,8 +9,8 @@ import type { SegmentRole, SegmentTiming } from './episode/normalise.ts';
  * are written as SRT and WebVTT. Chapters come from the segment offsets.
  */
 
-/** Cues from word timings, by the caption rules of a style (subtitle: up to two lines of ~40 characters). */
-export const cuesFromWords = (words: readonly RenderCaptionWord[], style: RenderCaptionStyle = 'subtitle'): CaptionCue[] => buildCaptionCues(words, style);
+/** Cues from word timings, by the caption rules of a style (subtitle: up to two lines of ~40 characters), never across a scene cut (`cuts`, on the words' timeline). */
+export const cuesFromWords = (words: readonly RenderCaptionWord[], style: RenderCaptionStyle = 'subtitle', cuts: readonly number[] = []): CaptionCue[] => buildCaptionCues(words, style, cuts);
 
 /** Cues moved along the timeline (their words too). */
 export const shiftCues = (cues: readonly CaptionCue[], offsetMs: number): CaptionCue[] =>
@@ -27,6 +27,8 @@ export interface CaptionPart {
   /** Where the narration starts inside the segment's MP4 (its words are timed from there). Default 0. */
   narrationOffsetMs?: number;
   words: readonly RenderCaptionWord[];
+  /** Where the segment's scenes cut, on its words' timeline: a cue never spans one. Default none. */
+  cuts?: readonly number[];
 }
 
 /**
@@ -38,7 +40,7 @@ export interface CaptionPart {
 export const episodeCues = (parts: readonly CaptionPart[], style: RenderCaptionStyle = 'subtitle'): CaptionCue[] => {
   const all = parts.flatMap((p) => {
     const end = p.startMs + p.durationMs;
-    return shiftCues(cuesFromWords(p.words, style), p.startMs + (p.narrationOffsetMs ?? 0))
+    return shiftCues(cuesFromWords(p.words, style, p.cuts), p.startMs + (p.narrationOffsetMs ?? 0))
       .map((c) => ({ ...c, startMs: Math.round(c.startMs), endMs: Math.round(Math.min(c.endMs, end)) }))
       .filter((c) => c.endMs > c.startMs);
   });

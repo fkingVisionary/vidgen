@@ -15,6 +15,8 @@ export interface StageWord {
   /** On the narration (assembly) clock. */
   startMs: number;
   endMs: number;
+  /** The word as the script writes it, with its punctuation ("day.", "records?"): what the captions show. Absent: the bare word. */
+  written?: string;
 }
 
 export interface ShotInput {

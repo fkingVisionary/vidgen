@@ -160,7 +160,7 @@ export function assembleSpec(a: {
   });
   const durationMs = scenes[scenes.length - 1]!.endMs;
   const words: RenderCaptionWord[] = a.words
-    .map((w) => ({ text: captionText(w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
+    .map((w) => ({ text: captionText(w.written ?? w.text), startMs: Math.max(0, Math.round(w.startMs + offsetMs)), endMs: Math.min(durationMs, Math.round(w.endMs + offsetMs)) }))
     .filter((w) => w.text.length > 0 && w.endMs >= w.startMs && w.startMs < durationMs)
     .sort((x, y) => x.startMs - y.startMs);
   const spec = RenderSpec.parse({

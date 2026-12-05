@@ -28,16 +28,18 @@ export const captionInset = (narrator: Pick<RenderNarrator, 'height'> | undefine
  * dim. shorts: a few big words in the lower middle, the current one pops.
  * bold: one line of heavy white words with a thick black outline at the
  * bottom, the words spoken so far in the accent colour, the current one
- * popping a little. With the narrator, every style keeps clear of his corner
+ * popping a little. A cue breaks at every sentence end and scene cut (`cuts`,
+ * the scenes' starts). With the narrator, every style keeps clear of his corner
  * (captionInset) for the whole video, so a line never jumps when he comes or
  * goes.
  */
-export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height'> | undefined }> = ({ captions, narrator }) => {
+export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<RenderNarrator, 'height'> | undefined; cuts?: readonly number[] }> = ({ captions, narrator, cuts }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { style, width, height, u } = useTheme();
   const inset = captionInset(narrator, width, height);
-  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style), [captions]);
+  // A cue never runs across a scene cut (the spec's scene starts).
+  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style, cuts), [captions, cuts]);
   const ms = (frame * 1000) / fps;
   const cue = cueAt(cues, ms);
   if (!cue) return null;
