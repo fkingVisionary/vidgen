@@ -20,7 +20,8 @@ import { msToFrame } from './timing.ts';
  * - a settle where each sentence ends: a small dip and a nod, the sway eased;
  * - a blink every few seconds: the face's #eyes squeezed shut about their
  *   middle over a few frames, on faces whose eyes are filled shapes (the
- *   excited face's outlined arcs do not blink).
+ *   excited face's outlined arcs do not blink), never over a face's
+ *   cross-fade or a pose's dissolve (presenter.tsx).
  *
  * Every value is a function of the frame alone (the spec's sentence ends and
  * mouth levels, and a fixed integer hash for the blinks), so frames render in

@@ -259,7 +259,8 @@ export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; 
           box={box}
           halo={halo}
           style={i === 0 ? { opacity: p.opacity } : { opacity: p.opacity, ...ADDED }}
-          blink={blink}
+          // Never a blink over a face's cross-fade or a pose's dissolve: one change at a time.
+          blink={shown.faces.length === 1 && shown.poses.length === 1 ? blink : undefined}
         />
       ))}
     </AbsoluteFill>

@@ -7,7 +7,7 @@ import { sfxOf } from '../sfx/prompt.ts';
 import { onScreenTextOf, stagingRules } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { derivedCastPlan } from './direction.ts';
-import { spritesOf } from './motion.ts';
+import { spritesOf, withPoseBases } from './motion.ts';
 import { EXTRA_PEOPLE, checkNewCast, planScenes } from './plan.ts';
 import { ChoreographyOutput } from './schemas.ts';
 import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, groundedSurfaces, peopleShare, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type CheckedScene } from './staging.ts';
@@ -260,5 +260,13 @@ describe("the fixture's own plan obeys the people rule (SW-031)", () => {
     const problems = stagingProblems({ rules: ALL, scenes: planned.scenes, shots: f.shots, answered });
     expect(problems.filter((p) => p.check === 'people').map((p) => p.shotKey)).toEqual(['SH002', 'SH003']);
     expect(problems.filter((p) => p.check === 'no-pops').map((p) => p.shotKey)).toEqual(['SH002', 'SH003']);
+  });
+});
+
+describe('a character the shot needs is made', () => {
+  it("even when no scene shows its base drawing (its first pose stands from the scene's first frame)", () => {
+    const paths = ['cast/sets/set-a-market-corner-of-a-later.png', 'cast/characters/the-listeners-at-the-market-3/listening.png', 'cast/characters/the-listeners-at-the-market-3/doubtful.png', 'cast/characters/the-pamphlet-seller/base.png', 'cast/props/red-shoes.png'];
+    expect([...withPoseBases(paths)].sort()).toEqual([...paths, 'cast/characters/the-listeners-at-the-market-3/base.png'].sort());
+    expect(withPoseBases(['cast/characters/the-pamphlet-seller/base.png'])).toEqual(new Set(['cast/characters/the-pamphlet-seller/base.png']));
   });
 });
