@@ -398,7 +398,7 @@ export function JourneyRail({ j }: { j: Journey }) {
               <span className={`relative z-10 flex size-7 items-center justify-center rounded-full text-[13px] font-bold ${NODE[s.state]}`} aria-hidden="true">
                 {s.state === 'NOW' ? <span className="block size-2 rounded-full bg-white" /> : NODE_GLYPH[s.state]}
               </span>
-              <span className="w-full truncate px-px">{JOURNEY_WORDS.stops[s.stop]}</span>
+              <span className="tracking-[-0.01em] whitespace-nowrap">{JOURNEY_WORDS.stops[s.stop]}</span>
             </div>
           );
         })}
@@ -457,7 +457,7 @@ export function JourneyNowCard({ p, actions = true }: { p: ProductionWithJourney
   return (
     <section className="rounded-lg border border-stone-200 bg-white px-4 py-3" aria-label="Now" data-now-card data-tone={now.tone}>
       <div className="flex items-start gap-2.5">
-        <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]} ${now.tone === 'NOW' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+        <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]}`} aria-hidden="true" />
         <div className="min-w-0 space-y-0.5">
           <h2 className="text-base leading-snug font-semibold break-words text-stone-900">{now.text}</h2>
           {second && <p className="text-sm break-words text-stone-600">{second}</p>}
@@ -490,7 +490,7 @@ export function JourneySpend({ cost }: { cost: ProductionProgress['cost'] }) {
         </div>
       )}
       <p className="mt-1.5 text-xs text-stone-500 tabular-nums">
-        <AboutLocal usd={cost.spentUsd} ofUsd={cost.capUsd} className="first-letter:uppercase" />
+        <AboutLocal usd={cost.spentUsd} ofUsd={cost.capUsd} className="inline-block first-letter:uppercase" />
         {aboutLocal(cost.spentUsd) !== null && (cost.over || cost.includesEstimates) ? ' · ' : ''}
         {cost.over ? 'over the cap' : ''}
         {cost.over && cost.includesEstimates ? ', ' : ''}
