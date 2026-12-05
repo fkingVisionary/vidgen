@@ -112,6 +112,32 @@ potential, transitions, ending, runtime and audience appeal.
   measured and respectful on tragedies.
 - No voice auditions during ordinary production.
 
+### Sound effects
+
+Subtle sound effects in every story's mix (SW-030, 2026-12-05): "a
+background addition that you wouldn't notice until it's not there".
+
+- An ambience bed for each place (a market's murmur, a quiet counting-house
+  with a clock, rain on a window, a busy harbour) and a few spot effects on
+  the actions on screen (a door, footsteps, a typewriter, coins on a table,
+  paper, a bell, a gavel): at most **4 a minute**, never two at once.
+- Levels, measured against the narration: the ambience **30 dB** below the
+  voice under speech and **18 dB** below it between speech; a spot effect
+  **20 dB** below the voice; never above the music. A measure more than
+  **2 dB** short of its target fails the render's `sfx-levels` check.
+- Beds fade in and out over **300–800 ms** and duck under the voice; the
+  narrator's first **2.5 s** of each section are clear of effects.
+- The choreographer plans them from what is on screen; each render
+  generates its own sounds (reused across videos only once the owner
+  confirms the provider's terms allow it: `SFX_REUSE_ACROSS_VIDEOS`,
+  docs/design/SOUND_EFFECTS.md). A story whose sounds cannot be made renders
+  without them. The episode's own presenter
+  segments have none yet.
+- The numbers are the profile's `sfx`. The seed gives them once, as a new
+  guide version, to a channel seeded before them: production's gets them as
+  guide v5 on its next deploy; a project pinned to an earlier version renders
+  without them until it is moved.
+
 ## 7. Visual style profile — `say-what/cartoon`
 
 A **jovial cut-out cartoon: simple 2D cartoon figures with giant round heads,
@@ -210,6 +236,8 @@ Pending:
 Resolved:
 
 - The ElevenLabs voice: Jarnathan (§6), 2026-12-03.
+- Sound effects: subtle ambience and spot effects in every story (§6,
+  SW-030), 2026-12-05.
 - The episode budget: a three-story pilot first, about A$65 expected with a
   cap of about A$95 (US$45 / US$66), then five-story episodes (SW-012),
   2026-12-03.

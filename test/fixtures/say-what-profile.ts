@@ -22,9 +22,12 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  *   presence freely (a narrator needs a presenter-only stage). The canonical
  *   profile has the narrator on screen (SW-024, SW-027); the narrator's own
  *   tests turn it on.
+ * - `sfx` is left out: Say What? as stored before sound effects (SFX-1). The
+ *   canonical profile has them on (SW-030); the sound effects' own tests
+ *   turn them on.
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
-const canonical = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
+const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
 const { burnInCaptions: _burnInCaptions, narrator: _narrator, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 

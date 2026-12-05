@@ -6,6 +6,7 @@ import { renderSegments } from '../voice-markup.ts';
 import { normalizeVoiceSettings, sentVoiceSettings, settingProblem } from '../voice-settings.ts';
 import { ELEVENLABS_MODELS, UNKNOWN_MODEL } from './models.ts';
 import { ELEVENLABS_SETTINGS } from './settings.ts';
+import { generateSoundEffect, soundEffectsRate, soundEffectUsd } from './sound-effects.ts';
 import type {
   AudioMetadata,
   CharacterAlignment,
@@ -15,6 +16,8 @@ import type {
   PerformanceSegment,
   PronunciationRule,
   RenderedNarration,
+  SoundEffectRequest,
+  SoundEffectResult,
   Voice,
   VoiceCheck,
   VoiceModelCapabilities,
@@ -162,6 +165,8 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
       opts.usdPer1kChars !== undefined
         ? [{ provider: 'elevenlabs', unit: 'CHARACTERS', usdPerUnit: opts.usdPer1kChars / 1000, source: 'ELEVENLABS_USD_PER_1K_CHARS' }]
         : Object.entries(ELEVENLABS_PRICES_PER_1K).map(([model, usd]) => ({ provider: 'elevenlabs', model, unit: 'CHARACTERS', usdPerUnit: usd / 1000, source: PRICING_SOURCE }));
+    // Sound effects are priced per second generated, after every narration rate (readers that take the first rate find a narration's).
+    rates.push(soundEffectsRate('elevenlabs'));
     this.info = { kind: 'VOICE', name: 'elevenlabs', mock: false, rates };
     this.defaults = { model: opts.model, voiceId: opts.voiceId ?? null, outputFormat: opts.outputFormat };
     this.fetchImpl = opts.fetch ?? globalThis.fetch;
@@ -209,6 +214,15 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
       if (!token) break;
     }
     return [...voices.values()];
+  }
+
+  /** A sound effect (sound-effects.ts): one POST, never sent twice; the key never in an error. */
+  soundEffect(req: SoundEffectRequest): Promise<SoundEffectResult> {
+    return generateSoundEffect({ apiKey: this.opts.apiKey!, baseUrl: this.baseUrl, timeoutMs: this.timeoutMs, fetch: this.fetchImpl, detail: errorDetail }, req);
+  }
+
+  soundEffectUsd(seconds: number): number {
+    return soundEffectUsd(seconds);
   }
 
   /** The configured voice and model, looked up without generating anything. Never contains the key. */

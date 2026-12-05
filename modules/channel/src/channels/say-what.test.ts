@@ -5,6 +5,7 @@ import {
   CARTOON_STYLE_PACK,
   CHANNEL_VISUAL_PRESETS,
   ChannelProfile,
+  ChannelSfx,
   HISTORY_ECONOMICS_PROFILE,
   NewChannelGuideContent,
   NewChannelProfile,
@@ -29,6 +30,8 @@ import {
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
   SAY_WHAT_REACTION_POSE,
+  SAY_WHAT_SFX,
+  SAY_WHAT_SFX_DECISION,
   SAY_WHAT_VIDEO_CAP_USD,
   SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
@@ -209,6 +212,36 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(bible).toContain('narrates every story from the bottom-left corner of the frame');
     expect(bible).toContain(`(${SAY_WHAT_NARRATOR_DECISION.decision}, with the defaults of ${SAY_WHAT_NARRATOR_DECISION.defaults})`);
     expect(bible).toContain('never cast or painted into a story scene');
+  });
+
+  it("has subtle sound effects in every story, with the lead's defaults (SW-030)", () => {
+    expect(SAY_WHAT_SFX).toEqual({ ambience: { underSpeechDbBelowVoice: 30, betweenSpeechDbBelowVoice: 18 }, spot: { dbBelowVoice: 20, maxPerMinute: 4 }, fadeMs: { min: 300, max: 800 }, toleranceDb: 2, sectionClearMs: 2500 });
+    expect(ChannelSfx.parse(SAY_WHAT_SFX)).toEqual(SAY_WHAT_SFX);
+    expect(profile.sfx).toEqual(SAY_WHAT_SFX);
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.sfx).toEqual(SAY_WHAT_SFX);
+    // A copy: a profile built from it never shares the frozen constant.
+    expect(sayWhatProfile().sfx).not.toBe(SAY_WHAT_SFX);
+    // History & Economics has none.
+    expect(HISTORY_ECONOMICS_PROFILE).not.toHaveProperty('sfx');
+    // The bible states each number.
+    const { ambience, spot, fadeMs, toleranceDb, sectionClearMs } = SAY_WHAT_SFX;
+    const bible = section('### Sound effects').replace(/\s+/g, ' ');
+    expect(bible).toContain(`(${SAY_WHAT_SFX_DECISION.decision}, ${SAY_WHAT_SFX_DECISION.date})`);
+    expect(bible).toContain(`the ambience **${ambience.underSpeechDbBelowVoice} dB** below the voice under speech and **${ambience.betweenSpeechDbBelowVoice} dB** below it between speech`);
+    expect(bible).toContain(`a spot effect **${spot.dbBelowVoice} dB** below the voice; never above the music`);
+    expect(bible).toContain(`at most **${spot.maxPerMinute} a minute**`);
+    expect(bible).toContain(`more than **${toleranceDb} dB** short of its target fails the render's \`sfx-levels\` check`);
+    expect(bible).toContain(`over **${fadeMs.min}–${fadeMs.max} ms**`);
+    expect(bible).toContain(`first **${sectionClearMs / 1000} s** of each section`);
+    // The decision quotes the owner and states the same numbers.
+    const d = decision(SAY_WHAT_SFX_DECISION.decision).replace(/\s+/g, ' ');
+    expect(d).toContain(`## ${SAY_WHAT_SFX_DECISION.decision}: Subtle sound effects`);
+    expect(d).toContain(`Date: ${SAY_WHAT_SFX_DECISION.date}. Decided by: the owner ("I think sound effects are extremely important`);
+    expect(d).toContain("a background addition that you wouldn't notice until it's not there.\")");
+    expect(d).toContain(`the ambience ${ambience.underSpeechDbBelowVoice} dB below the voice under speech and ${ambience.betweenSpeechDbBelowVoice} dB below it between speech; a spot effect ${spot.dbBelowVoice} dB below the voice`);
+    expect(d).toContain(`at most ${spot.maxPerMinute} a minute`);
+    expect(d).toContain(`beds fade over ${fadeMs.min} to ${fadeMs.max} ms; nothing over the narrator's first ${sectionClearMs / 1000} s of a section`);
+    expect(d).toContain(`more than ${toleranceDb} dB short of a target fails`);
   });
 
   it('has the brand tokens and the fonts of §7, each font a stored brand asset of role font', () => {

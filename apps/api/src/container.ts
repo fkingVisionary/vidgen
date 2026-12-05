@@ -250,6 +250,7 @@ export function createContainer(
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
+      sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
     });
   }
   // Anthology episodes (EPISODES_ENABLED): the pitch and the episode media stages. Their jobs are queued by the

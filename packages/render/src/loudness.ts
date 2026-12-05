@@ -274,12 +274,18 @@ export const cueGains = (raw: CueRatios, role: MusicRole, maxGainDb: number = MU
   return { speechGainDb: +Math.min(s, g).toFixed(2), gapGainDb: +g.toFixed(2) };
 };
 
+/** dB below the voice under speech and in the gaps (the music's rule by default; sound effects bring their own). */
+export interface LevelFigures {
+  speechDb: number;
+  gapDb: number;
+}
+
 /** Whether measured ratios keep the rule (a missing ratio has nothing to break). */
-export const ratiosPass = (r: CueRatios, rule: Pick<typeof MUSIC_LEVEL_RULE, 'speechDb' | 'gapDb'> = MUSIC_LEVEL_RULE) =>
+export const ratiosPass = (r: CueRatios, rule: LevelFigures = MUSIC_LEVEL_RULE) =>
   (r.speechRatioDb === null || r.speechRatioDb >= rule.speechDb) && (r.gapRatioDb === null || r.gapRatioDb >= rule.gapDb);
 
 /** Gains lowered to fix measured ratios that break the rule (by the shortfall plus a margin). */
-export const correctGains = (g: CueGains, r: CueRatios, marginDb = 0.5, rule: Pick<typeof MUSIC_LEVEL_RULE, 'speechDb' | 'gapDb'> = MUSIC_LEVEL_RULE): CueGains => {
+export const correctGains = (g: CueGains, r: CueRatios, marginDb = 0.5, rule: LevelFigures = MUSIC_LEVEL_RULE): CueGains => {
   const speechShort = r.speechRatioDb !== null && r.speechRatioDb < rule.speechDb ? rule.speechDb - r.speechRatioDb + marginDb : 0;
   const gapShort = r.gapRatioDb !== null && r.gapRatioDb < rule.gapDb ? rule.gapDb - r.gapRatioDb + marginDb : 0;
   const gapGainDb = +clampGain(g.gapGainDb - gapShort, MUSIC_GAIN_LIMITS.max).toFixed(2);

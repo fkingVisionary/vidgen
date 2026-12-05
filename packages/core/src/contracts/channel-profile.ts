@@ -439,6 +439,45 @@ export const ChannelPublishing = z.strictObject({
 });
 export type ChannelPublishing = z.infer<typeof ChannelPublishing>;
 
+// ── Sound effects ────────────────────────────────────────────────────────────
+
+/**
+ * Sound effects in a story's mix (SW-030): an ambience bed for each place and
+ * a few spot effects on the actions on screen, far under the voice and never
+ * above the music (docs/design/SOUND_EFFECTS.md). Every level is dB below the
+ * narration's voice, measured the way the mixer measures music. Absent from a
+ * profile: no sound effects (History & Economics, and every version stored
+ * before it), and the render's prompts and mix are what they were.
+ */
+export const ChannelSfx = z
+  .strictObject({
+    ambience: z.strictObject({
+      /** The beds' short-term loudness under the narrator's speech, dB below the voice in the same window. */
+      underSpeechDbBelowVoice: z.number().min(12).max(60),
+      /** Between narration, dB below the voice's level over all its speech. */
+      betweenSpeechDbBelowVoice: z.number().min(6).max(60),
+    }),
+    spot: z.strictObject({
+      /** A spot effect's momentary loudness, dB below the voice's level. */
+      dbBelowVoice: z.number().min(10).max(60),
+      /** At most this many spot effects in any minute (0: ambience only). */
+      maxPerMinute: z.number().int().min(0).max(12),
+    }),
+    /** How long a bed fades in and out (a quarter of its length, within these); a spot effect fades out within the max. */
+    fadeMs: z.strictObject({ min: z.number().int().min(50).max(3000), max: z.number().int().min(50).max(3000) }),
+    /** The 'sfx-levels' check fails a measure more than this many dB short of its target. */
+    toleranceDb: z.number().min(0).max(6),
+    /** From a section's first word, nothing plays for this long (the narrator's first words stay clear). */
+    sectionClearMs: z.number().int().min(0).max(10000),
+  })
+  .superRefine((s, ctx) => {
+    if (s.ambience.betweenSpeechDbBelowVoice > s.ambience.underSpeechDbBelowVoice) {
+      ctx.addIssue({ code: 'custom', message: 'ambience between speech is set quieter than under speech (between speech is the louder of the two)', path: ['ambience', 'betweenSpeechDbBelowVoice'] });
+    }
+    if (s.fadeMs.min > s.fadeMs.max) ctx.addIssue({ code: 'custom', message: 'fadeMs.min is above fadeMs.max', path: ['fadeMs', 'min'] });
+  });
+export type ChannelSfx = z.infer<typeof ChannelSfx>;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The first family of a CSS font list ('"Bebas Neue", sans-serif' → 'Bebas Neue'). */
@@ -456,6 +495,8 @@ const PROFILE_SHAPE = {
   thumbnail: ChannelThumbnail.prefault({}),
   production: ChannelProduction.prefault({}),
   publishing: ChannelPublishing.prefault({}),
+  /** Sound effects in a story's mix (SW-030). Absent: none (History & Economics, and every version stored before it). */
+  sfx: ChannelSfx.optional(),
 };
 
 /**

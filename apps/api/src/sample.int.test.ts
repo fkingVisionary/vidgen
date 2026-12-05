@@ -68,6 +68,8 @@ class SampleAI implements AIProvider {
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.92, surfaces: [] });
     if (req.task === 'animation.look-judge') return answer({ scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     if (req.task !== 'animation.choreograph') throw new ProviderError('fake-ai', `unexpected task ${req.task}`, false);
+    // Asked for the sound (a channel with sound effects): the street's ambience and the dancers' feet on the cobbles.
+    const sound = (req.system ?? '').includes('THE SOUND\n');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     return answer({
       scenes: shots.map((shot) => {
@@ -81,6 +83,7 @@ class SampleAI implements AIProvider {
           pops: [{ at: w(4), until: null, text: '!', x: 0.3, y: 0.3, size: 110, colour: null, rotation: -8 }],
           shapes: [],
           camera: [],
+          ...(sound ? { sound: { ambience: 'a crowded street in a late medieval town, murmuring onlookers', effects: [{ what: 'bare feet stamping on cobbles', at: w(4), length: 'short' as const }] } } : {}),
         };
       }),
       newCast: { characters: [], poses: [{ character: 'dancer', pose: 'point', description: null }], props: [], sets: [] },
@@ -118,7 +121,8 @@ afterEach(async () => {
 });
 
 async function start(o: { mockAI?: boolean } = {}) {
-  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5' });
+  // Sounds shared across videos (SFX_REUSE_ACROSS_VIDEOS): the setting reaches a sample's render as it does a storyboard's.
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', SFX_REUSE_ACROSS_VIDEOS: 'true' });
   const base = createProviders(ALL_MOCK);
   const ai = new SampleAI();
   const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...base, ...(o.mockAI ? {} : { ai, image: new PricedImages(0.02) }) } });
@@ -137,7 +141,7 @@ async function start(o: { mockAI?: boolean } = {}) {
     queue: new PostgresJobQueue(db),
     projects: c.projects,
     providers: c.providers,
-    handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: createAnimationRenderStage({ ...size, concurrency: 2, narrationAudio: (id) => c.voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) }) },
+    handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: createAnimationRenderStage({ ...size, concurrency: 2, narrationAudio: (id) => c.voice.assemblyAudio(id), sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS, ...(browserExecutable ? { browserExecutable } : {}) }) },
     retryBaseDelayMs: 0,
   });
   return { c, ai, call, view, runner };
@@ -243,6 +247,15 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     expect(r.music.played).toBe(e.eligibleTracks > 0);
     expect(r.checks.find((c) => c.name === 'presenter')).toMatchObject({ ok: true });
     expect(r.checks.find((c) => c.name === 'probe')).toMatchObject({ ok: true });
+    // The channel's sound effects (its guide has them): placed, mixed under the rule, measured; the sounds kept in the shared library.
+    expect(r.checks.find((c) => c.name === 'sfx-levels')).toMatchObject({ ok: true, detail: expect.stringMatching(/^\d+ effect\(s\) keep the rule: /) });
+    expect(r.checks.find((c) => c.name === 'sfx')).toMatchObject({ ok: true, detail: expect.stringMatching(/\d+ generated, \d+ reused/) });
+    const sfx = (job.result as { report: { sfx?: { generated: number; placed: unknown[]; beds: number; spots: number } } }).report.sfx!;
+    expect(sfx.generated).toBeGreaterThan(0);
+    expect(sfx.placed.length).toBeGreaterThan(0);
+    const sounds = await db.mediaAsset.findMany({ where: { kind: { in: ['AMBIENCE', 'SFX'] } } });
+    expect(sounds.length).toBe(sfx.generated);
+    expect(sounds.every((a) => a.projectId === null && a.channelId === null && (a.metadata as { reuse?: string; sfxRender?: string }).reuse === 'across-videos' && (a.metadata as { sfxRender?: string }).sfxRender === sampleId)).toBe(true);
 
     // The spend: inside the cap, by provider, every call of the job labelled a sample in the ledger (the voice's included).
     expect(r.costs.ceilingUsd).toBe(3);
@@ -255,7 +268,8 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((x) => (x.request as { sample?: string } | null)?.sample === sampleId)).toBe(true);
     expect(new Set(calls.map((x) => x.kind))).toEqual(new Set(['VOICE', 'AI', 'IMAGE']));
-    expect(calls.filter((x) => x.kind === 'VOICE').every((x) => x.operation === 'generateNarration')).toBe(true);
+    // The voice provider's calls: the narration's, then the sound effects' (in the same spend and cap).
+    expect(new Set(calls.filter((x) => x.kind === 'VOICE').map((x) => x.operation))).toEqual(new Set(['generateNarration', 'soundEffect']));
     expect(s.ai.tasks).toContain('animation.choreograph');
     expect(s.ai.tasks).toContain('animation.look-judge');
 
