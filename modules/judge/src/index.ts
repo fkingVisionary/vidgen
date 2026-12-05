@@ -570,7 +570,7 @@ export { PILOT_PRIVACY_NOTE, STALE_CUT, gate2Approval, isPilot, type FinalDecisi
 // THUMB-1 (SW-035): the two thumbnail styles drawn over a painted scene, for the Sample page's thumbnail preview.
 export { readBrandSvg } from './thumbnails/brand-art.ts';
 export { BIG_HEAD_SHARE, composeBannerScene, composeBigReaction, type PresenterDrawing, type SceneThumbnail, type SceneThumbnailInput } from './thumbnails/compose.ts';
-export { COSTUME_NAMES, COSTUME_TOPICS, POSE_FOR_EXPRESSION, REACTION_EXPRESSIONS, figureSvg, rasterFigure } from './thumbnails/figure.ts';
+export { COSTUME_NAMES, COSTUME_TOPICS, POSE_FOR_EXPRESSION, isCostume, REACTION_EXPRESSIONS, figureSvg, rasterFigure } from './thumbnails/figure.ts';
 export { HEAD_ANCHOR, MAX_COSTUME_BYTES, costumeFit, validateCostumeSvg, type CostumeFit } from './thumbnails/costumes.ts';
 export { IDENTITY, IDENTITY_REGION, KEY_COLOUR, PAINT_SIZE, cutPaintedCostume, renderHeadForPaint } from './thumbnails/costume-paint.ts';
 export {
