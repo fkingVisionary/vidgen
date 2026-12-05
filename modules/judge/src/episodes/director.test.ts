@@ -353,13 +353,10 @@ describe('the ledger, the hold reason and the dispatch table', () => {
     expect(holdReasonOf('qa', 'x'.repeat(2000))).toHaveLength(1000);
   });
 
-  it('routes every status to a handler, the later ones to stubs that wait', () => {
+  it('routes every status to a handler, every step from ORDERING on built (A5b2, A5b3)', () => {
     expect(Object.keys(HANDLERS).sort()).toEqual([...EPISODE_STATUSES].sort());
-    for (const status of ['ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED'] as const) {
-      const d = HANDLERS[status].decide(snapshotOf({ episode: { status } }), undefined);
-      expect(d).toMatchObject({ kind: 'wait' });
-      expect((d as { why: string }).why).toMatch(/its step is not built yet \(A5b[23]\)$/);
-    }
+    // Each reads its facts first (load) and acts (apply): A5b2's ORDERING, NARRATING and PRODUCING, A5b3's from ASSEMBLING on.
+    for (const status of ['ORDERING', 'NARRATING', 'PRODUCING', 'ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED', 'PUBLISHED'] as const) expect(HANDLERS[status]).toMatchObject({ load: expect.any(Function), apply: expect.any(Function) });
     expect(CLOSED_STATUSES).toEqual(['DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED']);
   });
 });
@@ -372,7 +369,9 @@ describe('holds the facts raise or answer', () => {
     expect(rewoundStoryHold({ members: [rendered('FAILED')], resumes: [] })).toBeNull();
     expect(rewoundStoryHold({ members: [memberSnap(1, { status: 'SCRIPT_REVIEW', segmentStatus: 'PLANNED' })], resumes: [] })).toBeNull();
     const held = rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 4 })], resumes: [] });
-    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: 'story-rewound:proj-1:4', choices: [{ action: 'CONTINUE' }] });
+    expect(held).toMatchObject({ kind: 'order', code: 'hold', key: 'story-rewound:proj-1:4', choices: [{ action: 'CONTINUE' }, { action: 'REOPEN' }] });
+    // Once the episode is approved for publishing, the story is not reopened from the hold (KI-207).
+    expect(rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 4 })], resumes: [], episode: { status: 'APPROVED' } })?.choices).toEqual([{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }]);
     expect(rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 4 })], resumes: [resume('CONTINUE', 'story-rewound:proj-1:4')] })).toBeNull();
     expect(rewoundStoryHold({ members: [rendered('SCRIPT_REVIEW', { phaseSeq: 5 })], resumes: [resume('CONTINUE', 'story-rewound:proj-1:4')] })).toMatchObject({ key: 'story-rewound:proj-1:5' });
     expect(stuckHold('COMMISSIONING', 'failed: boom', 5)).toMatchObject({ kind: 'job-failed', code: 'stuck', key: 'director-stuck:COMMISSIONING:failed: boom' });

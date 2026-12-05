@@ -183,8 +183,12 @@ export function holdSentenceOf(reason: string): string {
  * For a story the owner named in the pitch request that could not be pitched (NAMED_RESUME_ACTIONS, each naming the
  * story by its number, `named`): look for it once more (one more pitch call), drop it (its place goes to the next
  * story), or swap in a spare candidate in its place (by its candidate key).
+ *
+ * REOPEN answers the hold on a finished story rewound by hand on its own project (the story the hold is about): it is
+ * reopened for its fix (its render is made again from where it was rewound, with the fix granted to it), instead of
+ * the episode going on with its render.
  */
-export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP'] as const;
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
 /** The choices about one story the owner named: each names it by its number (1 = the first named). */
 export const NAMED_RESUME_ACTIONS = ['KEEP_LOOKING', 'DROP', 'SWAP'] as const satisfies readonly EpisodeResumeAction[];
@@ -528,6 +532,8 @@ export type EpisodeApproveInput = z.infer<typeof EpisodeApproveInput>;
 export const EpisodeRejectInput = z
   .strictObject({
     decision: z.literal('REJECT'),
+    /** The cut the owner saw and rejects. It must be the one waiting at Gate 2 (the newest), or the rejection is refused (a 409). */
+    cutId: z.uuid(),
     reason: z.string().trim().min(10).max(2000),
     target: EpisodeRejectionTarget,
     kind: z.enum(['visual', 'words']).optional(),

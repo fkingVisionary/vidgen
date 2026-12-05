@@ -7,6 +7,7 @@ import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, ty
 import { DIRECTOR_ACTOR, lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
+import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
@@ -18,6 +19,9 @@ import { watched } from './waiting.ts';
  * Autopilot (released from their VOICE_COMPLETE hold by the status change), and the frame is written, narrated and
  * rendered for the running order in force. The Director:
  *
+ *   0. a cut sent back (A5b3: a REJECTED newest cut) has its fix started and its routes asked for first
+ *      (producingFixDecision, steps/assembling.ts): the stories and the frame parts its routes reopened are then made
+ *      again by the steps below, the frame's picture fix once the stories are rendered again;
  *   1. reconciles the stories' facts, releases a standby that is left (none should be: NARRATING releases it);
  *   2. goes back to ORDERING when a slot is open or the order does not tell the episode's stories (the owner replaced
  *      one): the new order is judged again, and its unchanged stories keep their renders (rule (b));
@@ -112,6 +116,8 @@ export interface ProducingExtra {
   /** Catalogue rows to write (a marked story's, or a RENDERED one's whose row is missing or names another render). */
   catalogue: CatalogueEntry[];
   frame: FrameFacts;
+  /** The newest cut and its fix (A5b3, loadProducingFix); absent in a test of production alone. */
+  fix?: FinishState;
 }
 
 export type ProducingAction =
@@ -121,7 +127,8 @@ export type ProducingAction =
   | { kind: 'SEGMENTS'; orderVersion: number; marks: SegmentMark[]; catalogue: CatalogueEntry[] }
   | { kind: 'FRAME_SCRIPT'; orderVersion: number }
   | { kind: 'FRAME_STALENESS'; fact: StaleFact; frameScriptId: string; baseVersion: number }
-  | { kind: 'FRAME_RENDER'; orderVersion: number };
+  | { kind: 'FRAME_RENDER'; orderVersion: number }
+  | { kind: 'FIX'; fix: FixAction };
 
 const ACTIVE: readonly JobStatus[] = ['QUEUED', 'RUNNING'];
 const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;
@@ -228,6 +235,9 @@ function frameRuntimeHold(check: RuntimeCheck, key: string): HoldSpec {
 }
 
 export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decision<ProducingAction> {
+  // A cut sent back: its fix is started and its routes asked for before production goes on (A5b3).
+  const fix = x.fix ? producingFixDecision(snap, x.fix) : null;
+  if (fix) return fix.kind === 'act' ? { kind: 'act', action: { kind: 'FIX', fix: fix.action }, why: fix.why } : fix;
   const { view } = x;
   if (!snap.episode.settings) return { kind: 'hold', hold: { kind: 'config', code: 'config', key: 'settings-unreadable', message: "The episode's settings cannot be read, so its production cannot be checked", choices: [{ action: 'CONTINUE', label: 'Go on: the settings are repaired' }] } };
   const reconcile = decideReconcile(snap);
@@ -495,7 +505,7 @@ async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<P
     if ('entry' in built) catalogue.push(built.entry);
     else ctx.logger.warn({ episodeId: snap.episode.id, projectId: w.projectId, missing: built.missing }, 'a rendered story cannot be catalogued: it lacks approved versions');
   }
-  return { view, marks, catalogue, frame: await loadFrameFacts(db, snap, view) };
+  return { view, marks, catalogue, frame: await loadFrameFacts(db, snap, view), fix: await loadProducingFix(db, snap) };
 }
 
 // ── Applying ─────────────────────────────────────────────────────────────────
@@ -612,6 +622,8 @@ export async function applyProducing(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
       return applyStaleness(ctx, snap, action);
     case 'FRAME_RENDER':
       return applyFrameRender(ctx, snap, action);
+    case 'FIX':
+      return x.fix ? applyFix(ctx, snap, x.fix, action.fix) : { wait: "the cut's fix was not read" };
   }
 }
 

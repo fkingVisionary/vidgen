@@ -213,30 +213,35 @@ describe('Gate 2: the finished episode', () => {
     expect(EpisodeFinalDecisionInput.parse({ decision: 'APPROVE', cutId, checkedNoCopy: true })).toEqual({ decision: 'APPROVE', cutId, checkedNoCopy: true });
     expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId, checkedNoCopy: 'yes' }).success).toBe(false);
     expect(EpisodeFinalDecisionInput.safeParse({ decision: 'APPROVE', cutId: cutId.toUpperCase() }).success).toBe(true);
-    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', reason: 'The second story drags in its middle.', target: ['S2'], checkedNoCopy: true }).success).toBe(false);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', cutId, reason: 'The second story drags in its middle.', target: ['S2'], checkedNoCopy: true }).success).toBe(false);
   });
 
-  it('rejects with a reason and a target: segments (by kind), the package only, or the whole episode', () => {
+  it('rejects the cut the owner saw, with a reason and a target: segments (by kind), the package only, or the whole episode', () => {
     const reason = 'The second story drags in its middle.';
-    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['S2', 'T2'], kind: 'words' })).toMatchObject({ target: ['S2', 'T2'], kind: 'words' });
-    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['PACKAGE'] }).decision).toBe('REJECT');
-    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', reason, target: ['EPISODE'] }).decision).toBe('REJECT');
-    for (const target of [['COLD_OPEN'], ['INTRO', 'CONCLUSION'], ['S12']]) expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', reason, target }).success, target.join()).toBe(true);
+    const cutId = '0197f3a0-7c1e-7d2a-9b3c-4d5e6f708192';
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', cutId, reason, target: ['S2', 'T2'], kind: 'words' })).toMatchObject({ cutId, target: ['S2', 'T2'], kind: 'words' });
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', cutId, reason, target: ['PACKAGE'] }).decision).toBe('REJECT');
+    expect(EpisodeFinalDecisionInput.parse({ decision: 'REJECT', cutId, reason, target: ['EPISODE'] }).decision).toBe('REJECT');
+    for (const target of [['COLD_OPEN'], ['INTRO', 'CONCLUSION'], ['S12']]) expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', cutId, reason, target }).success, target.join()).toBe(true);
+    expect(EpisodeFinalDecisionInput.safeParse({ decision: 'REJECT', cutId: cutId.toUpperCase(), reason, target: ['S2'] }).success).toBe(true);
   });
 
-  it('refuses a rejection without a reason or a target, a kind for the package or the episode, mixed or repeated targets', () => {
+  it('refuses a rejection without its cut, a reason or a target, a kind for the package or the episode, mixed or repeated targets', () => {
     const reason = 'The second story drags in its middle.';
+    const cutId = '0197f3a0-7c1e-7d2a-9b3c-4d5e6f708192';
     for (const bad of [
-      { decision: 'REJECT', reason: 'No.', target: ['S1'] },
-      { decision: 'REJECT', reason },
-      { decision: 'REJECT', reason, target: [] },
-      { decision: 'REJECT', reason, target: ['PACKAGE'], kind: 'visual' },
-      { decision: 'REJECT', reason, target: ['EPISODE'], kind: 'words' },
-      { decision: 'REJECT', reason, target: ['PACKAGE', 'S1'] },
-      { decision: 'REJECT', reason, target: ['S1', 'S1'] },
-      { decision: 'REJECT', reason, target: ['S0'] },
-      { decision: 'REJECT', reason, target: ['STORY_1'] },
-      { decision: 'DENY', reason, target: ['S1'] },
+      { decision: 'REJECT', reason, target: ['S1'] },
+      { decision: 'REJECT', cutId: 'the newest', reason, target: ['S1'] },
+      { decision: 'REJECT', cutId, reason: 'No.', target: ['S1'] },
+      { decision: 'REJECT', cutId, reason },
+      { decision: 'REJECT', cutId, reason, target: [] },
+      { decision: 'REJECT', cutId, reason, target: ['PACKAGE'], kind: 'visual' },
+      { decision: 'REJECT', cutId, reason, target: ['EPISODE'], kind: 'words' },
+      { decision: 'REJECT', cutId, reason, target: ['PACKAGE', 'S1'] },
+      { decision: 'REJECT', cutId, reason, target: ['S1', 'S1'] },
+      { decision: 'REJECT', cutId, reason, target: ['S0'] },
+      { decision: 'REJECT', cutId, reason, target: ['STORY_1'] },
+      { decision: 'DENY', cutId, reason, target: ['S1'] },
     ]) {
       expect(EpisodeFinalDecisionInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }

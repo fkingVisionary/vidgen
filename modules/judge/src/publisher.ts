@@ -354,8 +354,11 @@ export class Publisher {
    * publication failed holding a video id) is approved again only with the owner's word that the channel holds no copy
    * (input.checkedNoCopy): without it a 409 saying why, with the video id where one is known; with it a new
    * publication, a new decision and a new record, each saying who confirmed it.
+   *
+   * `opts.privacyNote` says why the privacy is what it is, after it in the approval's words (the Gate 2 service's
+   * "the pilot, SW-028": a channel's first episode goes out private, whatever the owner sent).
    */
-  async approveEpisode(episodeId: string, raw: EpisodeApproveInput, actor: string): Promise<PublicationView> {
+  async approveEpisode(episodeId: string, raw: EpisodeApproveInput, actor: string, opts: { privacyNote?: string } = {}): Promise<PublicationView> {
     const input = EpisodeApproveInput.parse(raw);
     const { db } = this.deps;
     const episode = await db.episode.findUnique({ where: { id: episodeId }, include: { frame: true } });
@@ -419,7 +422,7 @@ export class Publisher {
     if (publishAt && publishAt.getTime() < Date.now() + 60_000) throw new ConflictError('The publish time is in the past');
     // What was approved, in words: the Gate 2 approval's note and the record's message. No publish time: it uploads now.
     const when = publishAt ? `public at ${publishAt.toISOString()}` : `no publish time given: it uploads now and is ${privacy} as soon as the upload ends`;
-    const approvedWords = `Approved for publishing: "${title}"${variant ? `, the ${variant.layout} thumbnail` : ''}, ${privacy}, ${when}`;
+    const approvedWords = `Approved for publishing: "${title}"${variant ? `, the ${variant.layout} thumbnail` : ''}, ${privacy}${opts.privacyNote ? ` (${opts.privacyNote})` : ''}, ${when}`;
 
     const row = await db.$transaction(async (tx) => {
       // The cut's row is locked while the decision is made: of two approvals at once, the second sees the first's.
