@@ -9,6 +9,9 @@ import {
   attentionKindOf,
   compareAttention,
   judgementWords,
+  plainError,
+  retryConfirmWords,
+  retryHeldWords,
   runningWords,
   statusChangeWords,
 } from './attention.ts';
@@ -107,6 +110,25 @@ describe('the words', () => {
     expect(activityActorOf(null)).toBe('SYSTEM');
     expect(activityActorOf('dashboard')).toBe('OWNER');
     expect(activityActorOf('ana')).toBe('OWNER');
+  });
+
+  it("writes a failure's reason in one plain sentence, without the provider's raw body", () => {
+    expect(plainError('the sign-in no longer works ({"error":"invalid_grant","error_description":"Bad Request"}): reconnect the channel\n  at x')).toBe('The sign-in no longer works: reconnect the channel');
+    expect(plainError('invalid_grant: the sign-in has expired or was revoked')).toBe('invalid_grant: the sign-in has expired or was revoked');
+    expect(plainError('Request failed with status 400 {"error":{"code":400,"message":"quota"}}')).toBe('Request failed with status 400');
+    expect(plainError('Cost overrun: the render (about $6.00) is above the cap')).toBe('Cost overrun: the render (about $6.00) is above the cap');
+    expect(plainError('  \n')).toBeNull();
+    expect(plainError('x'.repeat(300), 20)).toHaveLength(20);
+  });
+
+  it('asks before a retry with its estimate and the spend against the cap, and holds one past the cap', () => {
+    const r = { step: 'Script', usd: 6, basis: 'LAST_RUN' as const, spentUsd: 3.1, capUsd: 15, mock: false };
+    expect(retryConfirmWords(r)).toBe("Retry: Script. It may spend about $6.00, an estimate from this film's last run of it. This video has spent $3.10 of its $15.00 cap.");
+    expect(retryConfirmWords({ ...r, capUsd: null })).toBe("Retry: Script. It may spend about $6.00, an estimate from this film's last run of it. This video has spent $3.10.");
+    expect(retryHeldWords({ ...r, over: false })).toBeNull();
+    expect(retryHeldWords({ ...r, spentUsd: 9.5, over: false })).toBe('Not retried from here: about $6.00 more would take this video past its $15.00 cap ($9.50 spent). Open it to decide.');
+    expect(retryHeldWords({ ...r, spentUsd: 16, over: true })).toBe('Not retried from here: this video has spent $16.00, over its $15.00 cap. Open it to decide.');
+    expect(retryHeldWords({ ...r, capUsd: null, over: false })).toBeNull();
   });
 
   it('writes the feed lines from the labels', () => {

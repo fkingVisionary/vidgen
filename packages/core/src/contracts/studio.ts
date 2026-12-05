@@ -233,6 +233,13 @@ export interface AttentionAction {
   post: string | null;
   /** What the call may spend, USD (an estimate; null: it spends nothing, or it is a link). */
   priceUsd: number | null;
+  /**
+   * A call is asked once before it is made: this question restates what it is, what it may spend (an estimate, and
+   * from where) and what the video has spent of its cap. Set for every call; null for a link.
+   */
+  confirm?: string | null;
+  /** One plain sentence under the action: why a link is offered where a call would spend past the cap. */
+  note?: string | null;
 }
 
 /** What a card is about: a film (later an episode or one of its stories), an idea, or a channel. */
@@ -281,6 +288,8 @@ export interface AttentionSummary {
   running: number;
   /** The clock the cards were read against (the database's): the browser ticks "for 3 h" from it. */
   serverNow: string;
+  /** The queue could not be read this time (no cards, no count): the ideas and videos lists are still there. */
+  unavailable?: boolean;
 }
 
 // ── The activity feed (dashboard S5: owner-controls OC-6) ─────────────────────────────────────────────────────────
@@ -310,6 +319,8 @@ export interface ActivityLine {
   who: ActivityActor;
   /** What happened, in a sentence: as recorded, or from ACTIVITY_WORDS. */
   what: string;
+  /** The specifics under it, in one plain sentence (a failure's reason, trimmed of the provider's raw body); null: none. */
+  detail?: string | null;
   /** What it cost, USD, when known (a judgement, a job's calls, an idea batch); null: nothing recorded. */
   costUsd: number | null;
   /** Done by mock providers. */

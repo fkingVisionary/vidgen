@@ -191,7 +191,7 @@ export const ATTENTION_WORDS = {
     ESCALATION: 'Escalated to you',
     JOB_FAILED: 'A step failed',
     RENDER_FAILED: 'The render failed',
-    UPLOAD_FAILED: 'The upload failed',
+    UPLOAD_FAILED: 'Not published',
     STALLED: 'Stalled',
     CHANNEL_ERROR: 'Publishing account error',
     GATE_1_EPISODE: 'Gate 1: a new episode',
@@ -214,9 +214,31 @@ export const ATTENTION_WORDS = {
   /** Buttons that are not the progress model's. */
   actions: {
     DECIDE_IDEA: 'Decide',
+    /** A failed upload's card opens the video on Home, where it is approved again (or not): it approves nothing itself. */
+    OPEN_VIDEO: 'Open the video',
   },
   /** What a call may spend, beside its button. */
-  price: 'May spend about {usd}',
+  price: 'May spend about {usd} (an estimate)',
+  /** A film made by mock providers: what a real run would cost, so the figure is not read as this film's spend. */
+  priceMock: 'Mock film: a real run would cost about {usd}',
+  /** Retry from a card: asked once, with what it may spend and what the video has spent; or not offered past the cap. */
+  retry: {
+    confirm: 'Retry: {step}. It may spend about {usd}, an estimate from {basis}.',
+    confirmMock: 'Retry: {step}. This film ran on mock providers; a real run would cost about {usd}, an estimate from {basis}.',
+    spent: 'This video has spent {spent} of its {cap} cap.',
+    spentNoCap: 'This video has spent {spent}.',
+    basis: {
+      USUAL: "this step's usual cost",
+      LAST_RUN: "this film's last run of it",
+      CEILING: "this film's research ceiling",
+    } satisfies Record<RetryBasis, string>,
+    yes: 'Retry now',
+    no: 'Cancel',
+    /** The route refused a second retry: one is queued or running already. */
+    running: 'It is being retried already; the card goes once its run starts.',
+    over: 'Not retried from here: this video has spent {spent}, over its {cap} cap. Open it to decide.',
+    wouldPass: 'Not retried from here: about {usd} more would take this video past its {cap} cap ({spent} spent). Open it to decide.',
+  },
   /** Since when a card has waited ({span}: "3 h", "2 d 4 h"). */
   since: 'for {span}',
   /** The empty queue, in one plain sentence with what the machine is doing. */
@@ -226,9 +248,13 @@ export const ATTENTION_WORDS = {
     one: '1 production is running.',
     many: '{n} productions are running.',
   },
-  /** A retry that was refused (the server says why). */
+  /** A retry that was refused (the server says why, in a sentence without ids). */
   callFailed: 'That did not work: {reason}',
-  /** The two lists below the queue, and why they are there: a decision is made in them. */
+  /** What a screen reader hears for a card's button: the action and what it is about ("Open: The Bank of Amsterdam"). */
+  actionFor: '{action}: {title}',
+  /** The queue could not be read this time; the lists below it still could. */
+  unavailable: 'The queue could not be read just now. It is tried again in a minute; the lists below are up to date.',
+  /** The two lists below the queue, and why they are there: a decision is made in them (each note shown when a card opens it). */
   ideasTitle: 'Ideas waiting',
   ideasNote: 'Each Gate 1 card above opens its idea here, where it is approved or denied.',
   videosTitle: 'Videos to watch',
@@ -238,6 +264,60 @@ export const ATTENTION_WORDS = {
   activityLink: 'Activity',
   activityHint: 'What the studio did, newest first',
 } as const;
+
+/** Where a retry's estimate comes from: the step's usual cost, this film's last run of it (it cost more), or the research ceiling it ran with (lower). */
+export const RETRY_BASES = ['USUAL', 'LAST_RUN', 'CEILING'] as const;
+export type RetryBasis = (typeof RETRY_BASES)[number];
+
+/** "$4.50". */
+export const moneyWords = (usd: number) => `$${(Math.round(usd * 100) / 100).toFixed(2)}`;
+
+/**
+ * A failure's reason in one plain sentence: its first line, without the provider's raw body (a parenthesised or bare
+ * JSON object or list, as an API error carries it), capitalised, cut at `max`. Null when nothing is left.
+ * "the sign-in no longer works ({"error":"invalid_grant"}): reconnect the channel" → "The sign-in no longer works: reconnect the channel".
+ */
+export function plainError(text: string | null | undefined, max = 200): string | null {
+  let line = (text ?? '').split('\n')[0]!;
+  line = line.replace(/\s*\([^()]*[{}[\]][^()]*\)/g, '').replace(/\s*[{[].*[}\]]/g, '');
+  line = line.replace(/\s+/g, ' ').replace(/\s+([:;,.])/g, '$1').trim().replace(/[:;,]$/, '').trim();
+  if (!line) return null;
+  // A sentence starts with a capital; a code ("invalid_grant") is left as it is.
+  if (/^[a-z][a-z'-]*(?=[\s:,.]|$)/.test(line)) line = line.charAt(0).toUpperCase() + line.slice(1);
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+export interface RetryCost {
+  /** The step, in words ("Research"). */
+  step: string;
+  /** The estimate of the run. */
+  usd: number;
+  basis: RetryBasis;
+  /** What the video has spent, and its cap (null: none can be read). */
+  spentUsd: number;
+  capUsd: number | null;
+  /** The film ran on mock providers. */
+  mock: boolean;
+}
+
+/** The question a card asks before it retries: what, what it may spend and from where, and what the video has spent of its cap. */
+export function retryConfirmWords(r: RetryCost): string {
+  const vars = { step: r.step, usd: moneyWords(r.usd), basis: ATTENTION_WORDS.retry.basis[r.basis], spent: moneyWords(r.spentUsd), cap: r.capUsd === null ? '' : moneyWords(r.capUsd) };
+  const what = fillWords(r.mock ? ATTENTION_WORDS.retry.confirmMock : ATTENTION_WORDS.retry.confirm, vars);
+  return `${what} ${fillWords(r.capUsd === null ? ATTENTION_WORDS.retry.spentNoCap : ATTENTION_WORDS.retry.spent, vars)}`;
+}
+
+/**
+ * Why a card links to the film instead of retrying: the video is over its cap already, or the run would take it past
+ * the cap. Null: the retry stays within the cap (or no cap can be read, which the confirmation says).
+ */
+export function retryHeldWords(r: Pick<RetryCost, 'usd' | 'spentUsd' | 'capUsd'> & { over: boolean }): string | null {
+  if (r.capUsd === null) return null;
+  const vars = { usd: moneyWords(r.usd), spent: moneyWords(r.spentUsd), cap: moneyWords(r.capUsd) };
+  if (r.over || r.spentUsd >= r.capUsd) return fillWords(ATTENTION_WORDS.retry.over, vars);
+  if (r.spentUsd + r.usd > r.capUsd) return fillWords(ATTENTION_WORDS.retry.wouldPass, vars);
+  return null;
+}
 
 /** The empty queue's second sentence: how many productions the machine is working on now. */
 export function runningWords(n: number): string {
@@ -279,16 +359,16 @@ export const ACTIVITY_WORDS = {
     judgement: 'Judged {thing}: {verdict}',
     judgementScore: '{score}/10',
     judgementAdvice: 'advice only',
-    jobFailed: '{job} failed: {error}',
+    jobFailed: '{job} failed',
     jobDone: '{job} finished',
     archived: 'Archived the film',
     unarchived: 'Brought the film back',
     published: 'Approved for publishing',
     uploaded: 'Uploaded',
-    uploadFailed: 'The upload failed: {error}',
+    uploadFailed: 'The upload failed',
     ideasAsked: 'Asked for {n} ideas',
     ideasPitched: 'Pitched {pitched} ideas ({rejected} rejected by the channel guide, {duplicates} repeats)',
-    ideasFailed: 'The ideas batch failed: {error}',
+    ideasFailed: 'The ideas batch failed',
     ideaApproved: 'Approved the idea "{title}"',
     ideaDenied: 'Denied the idea "{title}"',
     ideaRejected: 'The channel guide rejected the idea "{title}"',
@@ -310,8 +390,8 @@ export const ACTIVITY_WORDS = {
 export const statusChangeWords = (from: ProjectStatus, to: ProjectStatus) => fillWords(ACTIVITY_WORDS.lines.status, { from: STATUS_LABELS[from] ?? from, to: STATUS_LABELS[to] ?? to });
 /** "Approved: Script". */
 export const approvalWords = (gate: ApprovalGate, decision: ApprovalDecision) => fillWords(ACTIVITY_WORDS.lines.approval, { decision: DECISION_WORDS[decision] ?? decision, gate: GATE_LABELS[gate] ?? gate });
-/** "Script failed: the error's first line". */
-export const jobFailedWords = (type: JobType, error: string) => fillWords(ACTIVITY_WORDS.lines.jobFailed, { job: JOB_TYPE_LABELS[type] ?? type, error });
+/** "Script failed" (the error goes on the line's detail, as plainError writes it). */
+export const jobFailedWords = (type: JobType) => fillWords(ACTIVITY_WORDS.lines.jobFailed, { job: JOB_TYPE_LABELS[type] ?? type });
 export const jobDoneWords = (type: JobType) => fillWords(ACTIVITY_WORDS.lines.jobDone, { job: JOB_TYPE_LABELS[type] ?? type });
 export const verdictWords = (verdict: JudgeVerdict) => VERDICT_WORDS[verdict] ?? verdict;
 /** "Judged the script: passed to you (5.4/10)", with "advice only" when the Judge only advised. */

@@ -433,6 +433,15 @@ scenarios['paused channel: a published film is published'] = {
   snapshot: approvedFilm({ channelStatus: 'PAUSED', render: render('SUCCEEDED', { judgement: verdict('PASS'), packagedAt: ago(8) }), publication: publication('PUBLISHED') }),
   expect: { step: 'PUBLISH', who: 'NOBODY', health: 'OK', code: 'PUBLISHED', percent: 100 },
 };
+scenarios['paused channel: an approved upload not started waits for the channel, not stalled'] = {
+  snapshot: packaged({ channelStatus: 'PAUSED', publication: publication('SCHEDULED', { createdAt: ago(40), updatedAt: ago(40) }) }),
+  expect: { step: 'PUBLISH', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },
+};
+// One already uploading runs to its end through a pause (the publisher does not hold it), so it can still stall.
+scenarios['an upload stuck mid-way on a paused channel is still stuck'] = {
+  snapshot: packaged({ channelStatus: 'PAUSED', publication: publication('UPLOADING', { updatedAt: ago(40) }) }),
+  expect: { step: 'PUBLISH', who: 'STALLED', health: 'STUCK', code: 'UPLOAD_STUCK' },
+};
 scenarios['archived channel: its film says so'] = {
   snapshot: film('STORY_REVIEW', { level: 'L1', since: 30, channelStatus: 'ARCHIVED' }),
   expect: { step: 'SCRIPT', who: 'OWNER', health: 'OK', code: 'CHANNEL_PAUSED' },

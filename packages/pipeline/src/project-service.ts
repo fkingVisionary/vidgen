@@ -415,6 +415,12 @@ export class ProjectService {
         throw new ConflictError(`Only FAILED or CANCELLED jobs can be retried (job is ${old.status})`);
       }
       let project = await this.lockToChange(tx, old.projectId);
+      // A retry resumes the job's saved progress, so only the newest failed attempt of the same work is retried: an
+      // older one (a page read before the newer attempt failed) would resume an older checkpoint and redo paid work.
+      const newer = await tx.job.findMany({ where: { projectId: old.projectId, type: old.type, status: 'FAILED', createdAt: { gt: old.createdAt } }, select: { input: true }, take: 50 });
+      if (newer.some((j) => JSON.stringify(j.input ?? null) === JSON.stringify(old.input ?? null))) {
+        throw new ConflictError('This attempt is out of date: the same step was tried again since and failed again. Reload the page to retry its newest attempt.');
+      }
       const offFrame = frameJobRefusal(old.type, transitionContext(project));
       if (offFrame) throw new ConflictError(offFrame);
       if (project.kind === 'EPISODE_FRAME' && old.type === 'SCRIPT') {
