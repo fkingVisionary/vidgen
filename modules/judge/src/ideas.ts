@@ -25,6 +25,7 @@ import { z } from 'zod';
 import { attentionQueue, retryEstimator, unavailableAttention } from './attention.ts';
 import { channelFramingBlock } from './framing.ts';
 import { toPackageView } from './packaging.ts';
+import { SINGLE_FILM } from './single-film.ts';
 import type { BoardFilmsCache, ProgressDeps } from './progress/loader.ts';
 
 /**
@@ -567,8 +568,9 @@ export class IdeasService {
     const batches = (await db.ideaBatch.findMany({ where: { channel: open }, orderBy: { createdAt: 'desc' }, take: 10 })).map(toBatchView);
     const autonomous = await db.channel.findMany({ where: { status: 'ACTIVE', autonomyLevel: { not: 'L0' } }, select: { id: true, slug: true, name: true }, orderBy: { name: 'asc' } });
     const ideasPaused = (await Promise.all(autonomous.map((c) => ideasPause(db, c)))).filter((p): p is IdeasPauseView => p !== null);
-    // Gate 2: each project's newest finished render that no approval of a later phase has passed.
-    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED', project: { NOT: { kind: 'FILM', archivedAt: { not: null } }, OR: [{ channelId: null }, { channel: open }] } }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
+    // Gate 2: each single film's newest finished render that no approval of a later phase has passed. Never a story
+    // or the frame of an episode, which is packaged and published whole at its own Gate 2 (KI-377); never an archived film.
+    const renders = await db.animationRender.findMany({ where: { status: 'SUCCEEDED', project: { ...SINGLE_FILM, archivedAt: null, OR: [{ channelId: null }, { channel: open }] } }, orderBy: { createdAt: 'desc' }, take: 100, include: { project: { select: { id: true, title: true, status: true, channel: { select: { slug: true, name: true } } } } } });
     const seen = new Set<string>();
     const videos: InboxVideoView[] = [];
     for (const r of renders) {

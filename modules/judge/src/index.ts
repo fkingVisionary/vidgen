@@ -271,6 +271,7 @@ export {
 } from './packaging.ts';
 export { PublishError, YOUTUBE_SCOPES, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, type YouTubeConfig } from './youtube.ts';
 export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView, type PublicationView, type PublisherDeps } from './publisher.ts';
+export { EPISODE_PART_REFUSAL, SINGLE_FILM, SINGLE_FILM_SQL, episodePartOf, refuseEpisodePart, refuseEpisodePartPackage } from './single-film.ts';
 // Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md): the themed pitch, the resurfacing guard, Gate 1 (work package A4).
 export { ANTHOLOGY_IDEA_REFUSAL } from './ideas.ts';
 export {

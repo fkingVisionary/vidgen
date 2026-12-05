@@ -1,6 +1,6 @@
 import { ChooseThumbnailInput, ChooseTitleInput, GenerateIdeasInput, IDEA_STATUSES, IdeaDecisionInput, type AttentionSummary } from '@docengine/core';
 import { findChannel } from '@docengine/animation';
-import { ApprovePublishInput, attentionSummary, unavailableAttention } from '@docengine/judge';
+import { ApprovePublishInput, attentionSummary, refuseEpisodePart, refuseEpisodePartPackage, unavailableAttention } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
@@ -65,18 +65,23 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
   /** The project's YouTube package (null: none yet). */
   app.get('/api/projects/:id/package', async (req) => c.packager.latest(IdParams.parse(req.params).id));
 
-  /** Packages the project's newest finished render (one model call; the thumbnail composed from its set and cast). */
+  /**
+   * Packages the project's newest finished render (one model call; the thumbnail composed from its set and cast). A
+   * single film's only: a story or the frame of an episode is refused (409), before anything is paid (KI-377).
+   */
   app.post('/api/projects/:id/package', async (req, reply) => {
     const { id } = IdParams.parse(req.params);
+    await refuseEpisodePart(c.db, id);
     const pkg = await c.packager.package(id);
     req.log.info({ actor: actorOf(req), projectId: id, packageId: pkg.id }, 'video packaged');
     return reply.code(201).send(pkg);
   });
 
-  /** The title the person picked at Gate 2. */
+  /** The title the person picked at Gate 2 (never on a package of one story of an episode: 409). */
   app.put('/api/packages/:id/title', async (req) => {
     const { id } = IdParams.parse(req.params);
     const { title } = ChooseTitleInput.parse(req.body ?? {});
+    await refuseEpisodePartPackage(c.db, id);
     return c.packager.chooseTitle(id, title);
   });
 
@@ -84,6 +89,7 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
   app.put('/api/packages/:id/thumbnail', async (req) => {
     const { id } = IdParams.parse(req.params);
     const { layout } = ChooseThumbnailInput.parse(req.body ?? {});
+    await refuseEpisodePartPackage(c.db, id);
     const pkg = await c.packager.chooseThumbnail(id, layout);
     req.log.info({ actor: actorOf(req), packageId: id, layout }, 'thumbnail chosen');
     return pkg;
@@ -121,11 +127,15 @@ export async function studioRoutes(app: FastifyInstance, c: AppContainer): Promi
     return reply.code(204).send();
   });
 
-  /** Gate 2: approve the project's newest finished render for publishing (packaged first if it is not). */
+  /**
+   * Gate 2 of a single film: approve the project's newest finished render for publishing (packaged first if it is
+   * not). A story or the frame of an episode is refused (409): it is approved with the episode (KI-377).
+   */
   app.post('/api/projects/:id/publish', async (req, reply) => {
     const { id } = IdParams.parse(req.params);
     // Validated here; passed as sent, so a privacy not given is the channel's default (not the schema's).
     ApprovePublishInput.parse(req.body ?? {});
+    await refuseEpisodePart(c.db, id);
     const actor = actorOf(req);
     const pub = await c.publisher.approve(id, (req.body ?? {}) as ApprovePublishInput, actor);
     req.log.info({ actor, projectId: id, publicationId: pub.id, privacy: pub.privacy, publishAt: pub.publishAt }, 'approved for publishing');
