@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HISTORY_ECONOMICS_CHANNEL, type BrandFileView, type ChannelBrandView } from '@docengine/core';
 import { brandRoot, seedAnimationLibrary, seedSayWhat } from '@docengine/animation';
-import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES, SAY_WHAT_CHANNEL, sayWhatBrandFile } from '@docengine/channel';
+import { BRAND_REGISTRY, SAY_WHAT_BRAND_FILES, SAY_WHAT_CHANNEL, SAY_WHAT_COSTUME_FILES, sayWhatBrandFile } from '@docengine/channel';
 import type { Prisma } from '@docengine/database';
 import { pino } from 'pino';
 import { describe, expect, it } from 'vitest';
@@ -42,6 +42,10 @@ async function seedBrand(c: Awaited<ReturnType<typeof start>>['c']) {
   return r;
 }
 
+/** The thumbnails' costumes (SW-035), registered by the seed beside the brand set, awaiting the owner's approval. */
+const COSTUMES = SAY_WHAT_COSTUME_FILES.length;
+const byGroupFiles = (view: ChannelBrandView, key: string) => view.groups.find((g) => g.key === key)?.files ?? [];
+
 const fileOf = (view: ChannelBrandView, role: string): BrandFileView => {
   const f = view.groups.flatMap((g) => g.files).find((x) => x.role === role);
   if (!f) throw new Error(`The view has no file with the role ${role}`);
@@ -59,7 +63,8 @@ describe('the brand board', () => {
       expect(view.channel).toEqual({ id: seeded.channelId, slug: 'say-what', name: 'Say What?' });
       // The seed publishes the cut-out cartoon look on top of the first guide (SW-021): version 2.
       expect(view.guideVersion).toBe(2);
-      expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: 0, dates: ['2026-12-03'], decisions: ['SW-013', 'SW-014'], notes: [] });
+      // The set approved; the thumbnails' costumes (SW-035) beside it, awaiting the owner.
+      expect(view.set).toEqual({ name: 'say-what', version: 1, files: SAY_WHAT_BRAND_FILES.length + COSTUMES, approved: SAY_WHAT_BRAND_FILES.length, awaitingOwner: COSTUMES, dates: ['2026-12-03'], decisions: ['SW-013', 'SW-014'], notes: [] });
       expect(view.tagline).toBe('That Actually Happened.');
 
       // Every registered file once, in its group, in the order the profile names them.
@@ -71,9 +76,11 @@ describe('the brand board', () => {
         ['views', 'Other views', 3],
         ['mouths', 'Talking mouths', 18],
         ['fonts', 'Fonts', 3],
+        ['costumes', 'Thumbnail costumes', COSTUMES],
       ]);
       const all = view.groups.flatMap((g) => g.files);
-      expect(all.map((f) => f.role).sort()).toEqual(SAY_WHAT_BRAND_FILES.map((f) => f.role).sort());
+      expect(all.map((f) => f.role).sort()).toEqual([...SAY_WHAT_BRAND_FILES, ...SAY_WHAT_COSTUME_FILES].map((f) => f.role).sort());
+      expect(byGroupFiles(view, 'costumes').map((f) => [f.label, f.approval.status]).sort()).toEqual(SAY_WHAT_COSTUME_FILES.map((f) => [f.role.slice('costume.'.length).replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()), 'awaiting-owner']).sort());
       const rows = new Map((await db.mediaAsset.findMany({ where: { channelId: seeded.channelId } })).map((a) => [a.id, a]));
       for (const f of all) {
         const row = rows.get(f.assetId)!;
@@ -192,8 +199,8 @@ describe('a brand file that waits, and a row the media route refuses', () => {
       const master2 = await register('mascot.master');
       const view = (await app.inject({ method: 'GET', url: `/api/channels/${SAY_WHAT_CHANNEL.slug}/brand` })).json<ChannelBrandView>();
 
-      expect(view.set).toMatchObject({ version: 1, files: 47, approved: 45, awaitingOwner: 2 });
-      expect(view.groups.reduce((n, g) => n + g.approval.approved + g.approval.awaitingOwner, 0)).toBe(47);
+      expect(view.set).toMatchObject({ version: 1, files: 47 + COSTUMES, approved: 45, awaitingOwner: 2 + COSTUMES });
+      expect(view.groups.reduce((n, g) => n + g.approval.approved + g.approval.awaitingOwner, 0)).toBe(47 + COSTUMES);
       // The same roles in the same order as before: the waiting files took no approved file's place.
       expect(view.groups.map((g) => g.files.map((f) => f.assetId))).toEqual(before.groups.map((g) => g.files.map((f) => f.assetId)));
       const shocked = fileOf(view, 'mascot.head.shocked');
@@ -244,7 +251,7 @@ describe('a brand file that waits, and a row the media route refuses', () => {
         expect(listed.some((f) => f.assetId === r.id)).toBe(false);
         expect((await app.inject({ method: 'GET', url: `/api/media/${r.id}` })).statusCode).toBe(404);
       }
-      expect(view.set).toMatchObject({ files: SAY_WHAT_BRAND_FILES.length + 2 });
+      expect(view.set).toMatchObject({ files: SAY_WHAT_BRAND_FILES.length + COSTUMES + 2 });
       expect(view.groups.find((g) => g.key === 'other')!.files.map((f) => [f.assetId, f.role, f.label, f.mimeType])).toEqual([
         [photo.id, 'photo.owner', 'Photo owner', 'image/png'],
         [loose.id, 'template.end_card', 'Template end card', 'image/svg+xml'],

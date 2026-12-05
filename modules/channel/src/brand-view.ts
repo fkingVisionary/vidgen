@@ -158,6 +158,7 @@ const GROUP_LABELS: Record<BrandGroupKey, string> = {
   views: 'Other views',
   mouths: 'Talking mouths',
   fonts: 'Fonts',
+  costumes: 'Thumbnail costumes',
   other: 'Other files',
 };
 
@@ -177,6 +178,7 @@ function groupOf(r: BrandRecord): BrandGroupKey {
   if (r.role.startsWith('mascot.pose.')) return 'poses';
   if (r.role.startsWith('mascot.view.')) return 'views';
   if (r.role.startsWith('mascot.mouth.')) return 'mouths';
+  if (r.role.startsWith('costume.')) return 'costumes';
   return 'other';
 }
 
@@ -212,7 +214,7 @@ function labelOf(r: BrandRecord): string {
   if (r.role === brandRole.mascotMaster) return 'Front';
   const outlined = after(r.role, OUTLINED);
   if (outlined) return `${logoLabel(outlined)}, outlined`;
-  for (const prefix of ['logo.', 'mascot.head.', 'mascot.pose.', 'mascot.view.']) {
+  for (const prefix of ['logo.', 'mascot.head.', 'mascot.pose.', 'mascot.view.', 'costume.']) {
     const name = after(r.role, prefix);
     if (name) return prefix === 'logo.' ? logoLabel(name) : words(name);
   }
