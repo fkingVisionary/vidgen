@@ -74,8 +74,20 @@ export function ChannelPage() {
         )}
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
+      {/* The sample sits at the top, where the owner looks first: a short real render of the channel's look, voice and sound. */}
+      {!archived && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-stone-200 bg-white p-4" data-channel-sample-box>
+          <Link
+            to={`/channels/${encodeURIComponent(ref)}/sample`}
+            className="inline-flex min-h-11 shrink-0 items-center rounded-full bg-white px-4 text-sm font-semibold text-stone-900 ring-1 ring-stone-900 hover:bg-stone-50"
+            data-channel-sample
+          >
+            Make a 30-second sample
+          </Link>
+          <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">See and hear {name}'s look, narrator and sound on a short true story before you make a full video.</p>
+        </div>
+      )}
       <BrandSection channelRef={ref} />
-      {!archived && <Link to={`/channels/${encodeURIComponent(ref)}/sample`} className="inline-flex min-h-11 items-center text-sm font-medium text-stone-800 underline" data-channel-sample>Make a 30-second sample</Link>}
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}
       {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
