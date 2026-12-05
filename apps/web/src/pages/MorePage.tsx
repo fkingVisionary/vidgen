@@ -28,6 +28,22 @@ function LinkList({ items }: { items: { to: string; label: string; note: string 
 }
 
 /** More: everything that is not one of the four questions. The libraries, the projects table, and System. */
+
+/**
+ * Provider slots whose real work runs outside the slot, so the slot stays a mock on purpose (KNOWN_ISSUES KI-09):
+ * shown as "not used" with where the work really happens, not as a placeholder.
+ */
+const UNUSED_SLOTS: Record<string, string> = {
+  VIDEO: 'Not used: pictures are drawn, then animated by the studio\'s own renderer',
+  RENDER: 'Not used: videos are made by the animation render, which is real',
+  PUBLISHING: 'Not used: uploads go through each channel\'s own YouTube connection',
+};
+
+/** What a mock slot that does matter means for the videos. */
+const SLOT_NOTES: Record<string, string> = {
+  MUSIC: 'No background music yet: videos have narration and sound effects only',
+};
+
 export function MorePage() {
   return (
     <div className="space-y-6">
@@ -79,7 +95,8 @@ export function SystemPage() {
   const h = health.data;
   const tone = healthTone(h, health.isError);
   const slots = h ? providerSlots(h) : [];
-  const mock = slots.filter((s) => s.mock);
+  // Slots whose real work runs elsewhere (KI-09): a mock there is not a placeholder in any video, so it is not counted as one.
+  const mock = slots.filter((s) => s.mock && !UNUSED_SLOTS[s.kind]);
   return (
     <div className="space-y-6">
       <div>
@@ -137,9 +154,11 @@ export function SystemPage() {
                 <li key={s.kind} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm" data-slot={s.kind} data-mock={s.mock}>
                   <span className="min-w-0">
                     <span className="block font-medium text-stone-900">{s.kind.length <= 2 ? s.kind : s.kind.charAt(0) + s.kind.slice(1).toLowerCase()}</span>
-                    <span className="block text-xs break-words text-stone-500">{s.name}</span>
+                    <span className="block text-xs break-words text-stone-500">{s.mock ? (UNUSED_SLOTS[s.kind] ?? SLOT_NOTES[s.kind] ?? s.name) : s.name}</span>
                   </span>
-                  {s.mock ? (
+                  {s.mock && UNUSED_SLOTS[s.kind] ? (
+                    <span className="shrink-0 rounded-full bg-stone-100 px-2 py-0.5 text-xs font-semibold text-stone-600">not used</span>
+                  ) : s.mock ? (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">MOCK</span>
                   ) : (
                     <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-900">real</span>
