@@ -347,13 +347,13 @@ packages:
 |---|---|---|
 | V1 | DONE (`6cec2c0`) | One vocabulary: the six steps from the sixteen, the "now" sentence, a thumbnail per card, about A$ beside every US-dollar amount (`DISPLAY_FX_RATE`) |
 | V3 | DONE (live 2026-12-05, `16377cc`; the before-Start autonomy warning `b966229`) | New video: choose the story count (3-6), the length, a topic and the exact stories; Find stories; pick and Start (= Gate 1); the episode's page, its card on Making and Home, Needs-you cards for "ready to pick" and holds; the episode routes |
-| V4 | PLANNED | The episode on the board and its page in full (lanes as A5b2 moves them) |
+| V4 | DONE (live with this merge) | The episode on the board and its page in full: the now line, needs-you, the step rail, a lane per story with its steps, spend and player, the presenter's parts, the running order, runtime against the window, cost against the cap, refreshing; and KI-377 (an episode's story is never offered or accepted as a single film) |
 | V2 | PLANNED | The video page for single films |
 | V5 | DONE (live 2026-12-05) | Watch and approve, and Out (episodes with A5b3) |
 | SAMPLE-1 | DONE (live 2026-12-05, `65c5bbc`) | A 30-second sample of a channel's look and voice from its page, through the real story render; cap $3 by default |
 | SFX-1 | DONE (live 2026-12-05, `60d572e`) | Subtle sound effects in a channel's story mix (SW-030, docs/design/SOUND_EFFECTS.md); on for Say What? as guide v5 |
 | TOPICS-1 | DONE (live 2026-12-05) | Topic ideas generated per channel from its profile, stored, in a dropdown under "What's it about?" on New video; "Fresh ideas" makes a new set |
-| SCENE-1 | DONE (live with this merge) | The owner's notes on the first sample (SW-031, guide v6): people in every story shot, no floating words, grounded props, a living, larger narrator partly off the edge, livelier lip-sync, clean captions; checks 'people', 'no-pops' and 'props-grounded' send a shot back to restage and show in the render's checks |
+| SCENE-1 | DONE (live 2026-12-05, `7438239`) | The owner's notes on the first sample (SW-031, guide v6): people in every story shot, no floating words, grounded props, a living, larger narrator partly off the edge, livelier lip-sync, clean captions; checks 'people', 'no-pops' and 'props-grounded' send a shot back to restage and show in the render's checks |
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
 
