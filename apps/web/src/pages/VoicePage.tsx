@@ -7,6 +7,7 @@ import {
   PERFORMANCE_STRATEGY_LABELS,
   PRONUNCIATION_METHODS,
   PRONUNCIATION_METHOD_LABELS,
+  PRONUNCIATION_PROPOSAL_WORDS,
   PRONUNCIATION_STATUSES,
   PRONUNCIATION_STATUS_LABELS,
   PRONUNCIATION_TERM_KIND_LABELS,
@@ -17,6 +18,7 @@ import {
   type EffectiveVoiceConfig,
   type PerformanceStrategy,
   type PronunciationMethod,
+  type PronunciationProposalView,
   type PronunciationStatus,
   type ProjectDetailView,
   type VoicePlanChunkView,
@@ -99,7 +101,8 @@ export function VoicePage() {
   if (project.data && opened.current?.id !== id) opened.current = { id, run: project.data.narration.chosen?.number };
   const shown = runNumber ?? (opened.current?.id === id ? opened.current.run : undefined);
   const voice = useQuery({ queryKey: ['voice', id, shown], queryFn: () => api.voice(id, shown), enabled: runNumber !== undefined || project.isSuccess, refetchInterval: running ? 2_000 : false });
-  const linkedTab = params.get('tab') === 'generate' ? 'generate' : null;
+  // A link opens the tab it names: Audition & generate, or the names to decide (an episode's names hold, KI-370).
+  const linkedTab = params.get('tab') === 'generate' ? 'generate' : params.get('tab') === 'pronunciation' ? 'pronunciation' : null;
   const [tab, setTab] = useState<Tab>(linkedTab ?? 'run');
   const { hash, key } = useLocation();
   // A link (a next step) opens the tab it names: a run's takes are on the run tab.
@@ -1188,7 +1191,8 @@ function PronunciationTab({ items }: { items: VoicePronunciationView[] }) {
       {items
         .filter((x) => !x.withdrawn)
         .map((x) => (
-          <PronunciationRow key={x.id} item={x} />
+          // Read again after a decision: the row starts from what is now stored.
+          <PronunciationRow key={`${x.id}:${x.updatedAt}`} item={x} />
         ))}
       {withdrawn.length > 0 && (
         <Section title={`No longer detected (${withdrawn.length})`}>
@@ -1212,16 +1216,21 @@ function PronunciationRow({ item: x }: { item: VoicePronunciationView }) {
   const [status, setStatus] = useState<PronunciationStatus>(x.status);
   const save = useVoiceRequest(() => api.updatePronunciation(x.id, { method, pronunciation: method === 'DEFAULT' ? null : value, status }));
   const dirty = method !== x.method || (x.pronunciation ?? '') !== value || status !== x.status;
+  const proposal = x.status !== 'APPROVED' ? (x.proposal ?? null) : null;
+  // Phone first: every control of a row is at least 44 px tall to tap.
+  const field = 'min-h-11 rounded-md border border-stone-300 px-2 py-1 text-sm';
   return (
-    <div className="rounded-lg border border-stone-200 bg-white p-3">
+    <div className="rounded-lg border border-stone-200 bg-white p-3" data-pronunciation={x.term}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-stone-900">{x.term}</span>
+        <span className="font-medium break-words text-stone-900">{x.term}</span>
         <span className="text-xs text-stone-500">{PRONUNCIATION_TERM_KIND_LABELS[x.kind]}</span>
         <span className={`${pill} ${x.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : x.status === 'FLAGGED' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}`}>{PRONUNCIATION_STATUS_LABELS[x.status]}</span>
       </div>
       {x.hint && <p className="mt-1 text-xs text-stone-500">{x.hint}</p>}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <select value={method} onChange={(e) => setMethod(e.target.value as PronunciationMethod)} className="max-w-full min-w-0 rounded-md border border-stone-300 px-2 py-1 text-sm" aria-label={`How ${x.term} is said`}>
+      {proposal && <ProposalCard term={x.term} id={x.id} proposal={proposal} />}
+      {proposal && <p className="mt-3 text-xs font-medium text-stone-600">{PRONUNCIATION_PROPOSAL_WORDS.own}</p>}
+      <div className={`${proposal ? 'mt-1' : 'mt-2'} flex flex-wrap items-center gap-2`}>
+        <select value={method} onChange={(e) => setMethod(e.target.value as PronunciationMethod)} className={`max-w-full min-w-0 ${field}`} aria-label={`How ${x.term} is said`}>
           {PRONUNCIATION_METHODS.map((m) => (
             <option key={m} value={m}>
               {PRONUNCIATION_METHOD_LABELS[m]}
@@ -1229,20 +1238,46 @@ function PronunciationRow({ item: x }: { item: VoicePronunciationView }) {
           ))}
         </select>
         {method !== 'DEFAULT' && (
-          <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={method === 'ALIAS' ? 'Tessel' : method === 'IPA' ? 'ˈɦaːrlɛm' : 'HH AA1 R L EH0 M'} className="min-w-0 flex-1 rounded-md border border-stone-300 px-2 py-1 font-mono text-sm" aria-label={`Pronunciation of ${x.term}`} />
+          <input value={value} onChange={(e) => setValue(e.target.value)} placeholder={method === 'ALIAS' ? 'Tessel' : method === 'IPA' ? 'ˈɦaːrlɛm' : 'HH AA1 R L EH0 M'} className={`min-w-0 flex-1 font-mono ${field}`} aria-label={`Pronunciation of ${x.term}`} />
         )}
-        <select value={status} onChange={(e) => setStatus(e.target.value as PronunciationStatus)} className="rounded-md border border-stone-300 px-2 py-1 text-sm" aria-label={`Status of ${x.term}`}>
+        <select value={status} onChange={(e) => setStatus(e.target.value as PronunciationStatus)} className={field} aria-label={`Status of ${x.term}`}>
           {PRONUNCIATION_STATUSES.map((st) => (
             <option key={st} value={st}>
               {PRONUNCIATION_STATUS_LABELS[st]}
             </option>
           ))}
         </select>
-        <button disabled={!dirty || save.isPending} onClick={() => save.mutate(undefined)} className={secondary}>
+        <button disabled={!dirty || save.isPending} onClick={() => save.mutate(undefined)} className={`${secondary} min-h-11`}>
           Save
         </button>
       </div>
       {save.error && <p className="mt-1 text-xs text-red-700">{save.error.message}</p>}
+    </div>
+  );
+}
+
+/**
+ * What the pronunciation pass proposed for a name it left (KI-370): how it would be said, how sure the pass was in
+ * plain words, its reason, and one tap that decides the name that way through the same route as Save.
+ */
+function ProposalCard({ id, term, proposal: p }: { id: string; term: string; proposal: PronunciationProposalView }) {
+  const use = useVoiceRequest(() => api.updatePronunciation(id, { method: p.method, pronunciation: p.method === 'DEFAULT' ? null : p.pronunciation, status: 'APPROVED' }));
+  const W = PRONUNCIATION_PROPOSAL_WORDS;
+  return (
+    <div className="mt-2 space-y-2 rounded-md bg-sky-50 px-3 py-2.5 ring-1 ring-sky-200" data-proposal={p.method}>
+      <div className="space-y-0.5">
+        <p className="text-xs font-medium text-sky-900">
+          {W.title} · <span data-sureness>{p.sureness}</span>
+        </p>
+        <p className="text-sm font-medium break-words text-stone-900" data-saying>
+          {p.saying}
+        </p>
+        {p.note && <p className="text-xs break-words text-stone-600">{p.note}</p>}
+      </div>
+      <button disabled={use.isPending} onClick={() => use.mutate(undefined)} className={`${button} min-h-11 w-full bg-stone-900 text-white hover:bg-stone-800 sm:w-auto`} aria-label={`${W.use} for ${term}`} data-use-proposal>
+        {use.isPending ? W.using : W.use}
+      </button>
+      {use.error && <p className="text-xs text-red-700">{use.error.message}</p>}
     </div>
   );
 }

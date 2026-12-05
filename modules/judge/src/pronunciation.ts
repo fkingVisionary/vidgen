@@ -274,6 +274,19 @@ async function leftBy(db: Db, projectId: string): Promise<Map<string, { reason: 
 }
 
 /**
+ * What the pass proposed for each name of a project it left for the owner, in one language: its answer, by name (a
+ * name it did not answer, or left without asking, has none). The voice page shows it beside the name (KI-370).
+ */
+export async function pronunciationProposals(db: Db, projectId: string, language: string): Promise<Map<string, PronunciationSuggestion>> {
+  const out = new Map<string, PronunciationSuggestion>();
+  for (const [key, l] of await leftBy(db, projectId)) {
+    const [lang, ...term] = key.split('|');
+    if (lang === language && l.suggestion) out.set(term.join('|'), l.suggestion);
+  }
+  return out;
+}
+
+/**
  * The names of an episode that wait for its owner, live: every name a pass left on a member project that is not
  * archived (the frame, the stories) and that is still not approved. The owner card lists these; a name the owner
  * decides (the voice's pronunciation route) leaves the list, and the next look narrates.

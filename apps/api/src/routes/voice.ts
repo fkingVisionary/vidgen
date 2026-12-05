@@ -5,6 +5,7 @@ import {
   DuplicateVoiceProfileInput,
   NewVoiceProfileVersionInput,
   PlanVoiceRunInput,
+  pronunciationProposalView,
   RegenerateVoiceInput,
   SaveRunAsProfileInput,
   UpdatePronunciationInput,
@@ -16,7 +17,9 @@ import {
   type VoiceProductionView,
   type VoiceProfileHistoryView,
   type VoiceProfileLibraryView,
+  type VoiceView,
 } from '@docengine/core';
+import { pronunciationProposals } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { loadProduction, loadProfileHistory, loadProfileLibrary, loadVoiceView, parseClock } from '@docengine/voice';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -72,10 +75,14 @@ export async function voiceRoutes(app: FastifyInstance, c: AppContainer): Promis
     if (!c.realStages.includes('VOICE')) throw new ConflictError('The voice stage needs a real script stage here (AI_PROVIDER=anthropic): there is no script to narrate');
   };
 
-  app.get('/api/projects/:id/voice', async (req) => {
+  app.get('/api/projects/:id/voice', async (req): Promise<VoiceView> => {
     const project = await requireProject(req.params);
     const q = RunQuery.parse(req.query ?? {});
-    return loadVoiceView({ db: c.db, providers: c.providers, confirmCharacters: c.env.VOICE_CONFIRM_CHARACTERS, toJobView: toJobView as never }, project, q.run);
+    const view = await loadVoiceView({ db: c.db, providers: c.providers, confirmCharacters: c.env.VOICE_CONFIRM_CHARACTERS, toJobView: toJobView as never }, project, q.run);
+    // Beside each name the pronunciation pass left for the owner (an episode's member), what it proposed (KI-370).
+    const proposals = await pronunciationProposals(c.db, project.id, project.masterLanguage);
+    if (!proposals.size) return view;
+    return { ...view, pronunciations: view.pronunciations.map((p) => ({ ...p, proposal: p.status === 'APPROVED' ? null : pronunciationProposalView(proposals.get(p.term)) })) };
   });
 
   /** What a run would generate and cost (nothing is generated). */

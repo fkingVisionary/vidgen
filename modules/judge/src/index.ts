@@ -104,6 +104,7 @@ export {
   pronunciationCardKey,
   pronunciationCardMessage,
   pronunciationPrompt,
+  pronunciationProposals,
   pronunciationSystemPrompt,
   recordPronunciationCard,
   resolvePronunciations,

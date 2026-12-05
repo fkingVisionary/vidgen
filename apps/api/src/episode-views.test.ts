@@ -57,8 +57,8 @@ describe('needsYouOf', () => {
       members: [member({ names: ['Wipperzeit', 'Diocletian'] }), member({ n: null, title: 'x', projectId: 'f', names: ['Paracelsus'] }), member({ n: 3, title: 'The Edict', projectId: 'p3', escalation: { kind: 'budget', message: 'The VOICE step of K2 would take it over its cap (12 USD). Raise it.', at } })],
     });
     expect(needs).toEqual([
-      { kind: 'NAMES', title: 'Check how 2 names are said in “The Rat Bounty”', detail: 'Wipperzeit · Diocletian', story: 2, href: '/projects/p2/voice', action: W.needs.namesAction, since: null },
-      { kind: 'NAMES', title: "Check how 1 name is said in the presenter's parts", detail: 'Paracelsus', story: null, href: '/projects/f/voice', action: W.needs.namesAction, since: null },
+      { kind: 'NAMES', title: 'Check how 2 names are said in “The Rat Bounty”', detail: 'Wipperzeit · Diocletian', story: 2, href: '/projects/p2/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
+      { kind: 'NAMES', title: "Check how 1 name is said in the presenter's parts", detail: 'Paracelsus', story: null, href: '/projects/f/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
       { kind: 'STORY', title: '“The Edict”: its next step costs more than its budget allows', detail: 'The voice step of The Rat Bounty would take it over its cap ($12).', story: 3, href: '/projects/p3', action: W.needs.storyAction, since: at.toISOString() },
     ]);
     for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
