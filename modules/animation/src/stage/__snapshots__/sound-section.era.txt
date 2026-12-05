@@ -1,0 +1,11 @@
+THE SOUND
+- Give each scene a "sound": the ambience of its place and the spot effects of what it names or shows. They play quietly under the narrator's voice: a background you would only notice if it were gone.
+- ambience: the place's sound in a few words, for the story's own time and place, modern or old ("a busy 1630s Dutch market, murmuring crowd", "an open-plan office in the 2010s, keyboards and a printer", "rain on a window", "a modern airport terminal, rolling suitcases and a distant hum"). Scenes in the same set use the same words. null where silence fits (an insert card, an abstract or solemn moment).
+- effects: only for a thing the narration names or the scene shows: a coin paid, a phone buzzing, rats, a keyboard, a door, a gavel. Never for an abstract idea (a price, a law, a feeling, a number, a mood). Specific beats generic: never a whoosh, pop, impact, thud or sting (code adds the few that belong on the cuts). When in doubt, nothing: most scenes have none.
+  - "cue": the words it illustrates, quoted from the shot ("a chalk mark on a slate"), or the on-screen action it goes with ("the clerk stamps the deed"). An effect whose cue is not in its shot is left out.
+  - "what": that thing's sound, concretely, for the story's own time and place, modern or old ("coins clinking into a wooden box", "a phone vibrating on a desk", "small claws scurrying across stone", "a quill scratching on parchment", "fingers clattering on a laptop keyboard").
+  - "at": the word id where it is named or happens (one of the shot's), never the section's first words.
+  - "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s).
+  At most two in a scene and 4 a minute when the words have things to hear; none when they have not.
+- Never a voice saying words, singing, music or an instrument (the narration and the score carry those), never a famous recognisable sound.
+

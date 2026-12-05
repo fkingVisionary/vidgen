@@ -17,6 +17,12 @@ import { ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, S
  * answer of 'sfx-1' (no cues) is asked for again.
  */
 export const SFX_PROMPT_VERSION = 'sfx-2';
+/**
+ * Added last to the render checkpoint's version for a guide with an era policy (ERA-1, SW-036): its sound paragraph's
+ * examples are modern and historic side by side, and its figures wear the story's own time and place (periodCostume
+ * false). A guide without one keeps its version word for word, so a render saved under it is read as before.
+ */
+export const ERA_RENDER_PROMPT_SUFFIX = 'era-1';
 
 /** The channel's sound effects setting, or null (off). */
 export const sfxOf = (profile: Pick<ChannelProfile, 'sfx'>): ChannelSfx | null => profile.sfx ?? null;
@@ -83,18 +89,28 @@ export function choreographySchema(guide: Pick<ChannelStyleGuideContent, 'profil
 export function soundSection(guide: Pick<ChannelStyleGuideContent, 'profile'>): string {
   const sfx = sfxOf(guide.profile);
   if (!sfx) return '';
+  // A channel with an era policy (ERA-1): the story's own time and place, modern examples beside historic ones.
+  const era = !!guide.profile.editorial.commissioning.era;
+  const things = era ? 'a coin paid, a phone buzzing, rats, a keyboard, a door, a gavel' : 'chalk written with, a coin paid, rats, a quill, a door, a gavel';
+  const period = era ? "for the story's own time and place, modern or old" : 'for its period and place';
+  const whats = era
+    ? '"coins clinking into a wooden box", "a phone vibrating on a desk", "small claws scurrying across stone", "a quill scratching on parchment", "fingers clattering on a laptop keyboard"'
+    : '"chalk squeaking on a slate", "coins clinking into a wooden box", "small claws scurrying across stone", "a quill scratching on parchment", "a hammer striking a coin die"';
+  const places = era
+    ? '"a busy 1630s Dutch market, murmuring crowd", "an open-plan office in the 2010s, keyboards and a printer", "rain on a window", "a modern airport terminal, rolling suitcases and a distant hum"'
+    : '"a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"';
   const spots =
     sfx.spot.maxPerMinute > 0
-      ? `- effects: only for a thing the narration names or the scene shows: chalk written with, a coin paid, rats, a quill, a door, a gavel. Never for an abstract idea (a price, a law, a feeling, a number, a mood). Specific beats generic: never a whoosh, pop, impact, thud or sting (code adds the few that belong on the cuts). When in doubt, nothing: most scenes have none.
+      ? `- effects: only for a thing the narration names or the scene shows: ${things}. Never for an abstract idea (a price, a law, a feeling, a number, a mood). Specific beats generic: never a whoosh, pop, impact, thud or sting (code adds the few that belong on the cuts). When in doubt, nothing: most scenes have none.
   - "cue": the words it illustrates, quoted from the shot ("a chalk mark on a slate"), or the on-screen action it goes with ("the clerk stamps the deed"). An effect whose cue is not in its shot is left out.
-  - "what": that thing's sound, concretely, for its period and place ("chalk squeaking on a slate", "coins clinking into a wooden box", "small claws scurrying across stone", "a quill scratching on parchment", "a hammer striking a coin die").
+  - "what": that thing's sound, concretely, ${period} (${whats}).
   - "at": the word id where it is named or happens (one of the shot's), never the section's first words.
   - "length": short (a knock, a coin: about 1.5 s), medium (a door, footsteps: about 3 s) or long (a typewriter run: about 5 s).
   At most two in a scene and ${sfx.spot.maxPerMinute} a minute when the words have things to hear; none when they have not.`
       : '- effects: always empty (the channel uses ambience only).';
   return `THE SOUND
 - Give each scene a "sound": the ambience of its place and the spot effects of what it names or shows. They play quietly under the narrator's voice: a background you would only notice if it were gone.
-- ambience: the place's sound in a few words, for its period and place ("a busy 1630s Dutch market, murmuring crowd", "a quiet counting-house, a ticking clock", "rain on a window", "a busy harbour, gulls and creaking ropes"). Scenes in the same set use the same words. null where silence fits (an insert card, an abstract or solemn moment).
+- ambience: the place's sound in a few words, ${period} (${places}). Scenes in the same set use the same words. null where silence fits (an insert card, an abstract or solemn moment).
 ${spots}
 - Never a voice saying words, singing, music or an instrument (the narration and the score carry those), never a famous recognisable sound.
 

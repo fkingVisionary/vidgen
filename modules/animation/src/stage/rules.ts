@@ -228,9 +228,10 @@ export const isGroup = (c: { name: string; description: string }) => groupWords(
 
 /**
  * A group request split into N single people with visible variations (build,
- * a beard, a colour), the costume kept. Keys: `${key}-1`…
+ * a beard, a colour), the costume kept. Keys: `${key}-1`…. `period` false (a
+ * channel whose figures wear their own time and place, ERA-1): no "of the period".
  */
-export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'>, n = 3): CastPlanCharacter[] {
+export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'>, n = 3, period = true): CastPlanCharacter[] {
   const one = singularOf(c.name);
   const h = createHash('sha256').update(c.key).digest()[0]! % VARIATIONS.length;
   return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {
@@ -242,7 +243,7 @@ export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume'
       subjectKey: c.subjectKey,
       basis: c.basis === 'REAL_LABELLED' ? 'GENERIC' : c.basis,
       reuse: false,
-      description: `one single ${one} of the period, ${v.build}`,
+      description: `one single ${one}${period ? ' of the period' : ''}, ${v.build}`,
       costume: c.costume,
       features: `${v.mark}${c.features ? `; ${c.features}` : ''}`.slice(0, 300),
       role: c.role.slice(0, 200),
