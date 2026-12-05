@@ -19,12 +19,13 @@ function Line({ line, now }: { line: ActivityLine; now: number }) {
   const cost = costWords(line.costUsd);
   return (
     <li className="space-y-1 px-4 py-3" data-line={line.id} data-kind={line.kind}>
-      <div className="flex items-center justify-between gap-2 text-xs text-stone-600">
-        <span className="flex min-w-0 items-center gap-1.5">
+      {/* Who (and MOCK) on the left, the cost and the time on the right; on a narrow phone the right side drops to its own line, never under the labels. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-stone-600">
+        <span className="flex shrink-0 items-center gap-1.5">
           <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${WHO_TONE[line.who]}`}>{whoWords(line)}</span>
           {line.mock && <MockLabel />}
         </span>
-        <span className="shrink-0 tabular-nums">
+        <span className="ml-auto shrink-0 tabular-nums">
           {cost && <span className="mr-2 text-stone-800">{cost}</span>}
           <time dateTime={line.at}>{whenWords(line.at, now)}</time>
         </span>

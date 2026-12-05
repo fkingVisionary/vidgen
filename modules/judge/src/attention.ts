@@ -268,8 +268,7 @@ export interface AttentionLoad {
  * estimate. Internal channels are never read.
  */
 export async function loadAttention(deps: ProgressDeps, home: AttentionHome, load: AttentionLoad = {}): Promise<AttentionSources> {
-  const { now, films } = load.cache ? await load.cache.read(deps) : await boardFilms(deps);
-  const ideas = await deps.db.$queryRaw<{ id: string; title: string; created_at: Date; channel_id: string; slug: string; name: string; mock: boolean | null }[]>`
+  const ideasRead = deps.db.$queryRaw<{ id: string; title: string; created_at: Date; channel_id: string; slug: string; name: string; mock: boolean | null }[]>`
     SELECT i.id, i.title, i.created_at, c.id AS channel_id, c.slug, c.name, pc.is_mock AS mock
       FROM channel_ideas i
       JOIN channels c ON c.id = i.channel_id
@@ -278,12 +277,13 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
      WHERE i.status = 'PITCHED' AND c.status::text = 'ACTIVE' AND NOT c.internal
      ORDER BY i.score DESC, i.created_at DESC
      LIMIT 100`;
-  const connections = await deps.db.$queryRaw<{ channel_id: string; slug: string; name: string; last_error: string | null; updated_at: Date }[]>`
+  const connectionsRead = deps.db.$queryRaw<{ channel_id: string; slug: string; name: string; last_error: string | null; updated_at: Date }[]>`
     SELECT c.id AS channel_id, c.slug, c.name, cc.last_error, cc.updated_at
       FROM channel_connections cc
       JOIN channels c ON c.id = cc.channel_id
      WHERE cc.status = 'ERROR' AND c.status::text = 'ACTIVE' AND NOT c.internal
      ORDER BY cc.updated_at`;
+  const [{ now, films }, ideas, connections] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead]);
   const attentionFilms = films.map((f) => ({ snapshot: f.loaded.snapshot, progress: f.progress }));
   const estimates = new Map<string, RetryEstimate>();
   if (load.estimate) {
@@ -291,6 +291,8 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
       if (!needsOwner(f.progress) || f.progress.waitingOn.code !== 'JOB_FAILED') continue;
       const call = retryCall(f.snapshot);
       if (!call) continue;
+      // One by one: each is two or three short statements (measured: about 2 ms a film; reading four at a time
+      // saved nothing).
       const usd = await load.estimate(f.progress.id, call.type);
       if (usd !== null) estimates.set(call.jobId, { usd, basis: retryBasis(call.type, usd) });
     }

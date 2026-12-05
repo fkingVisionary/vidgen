@@ -253,7 +253,7 @@ export const ATTENTION_WORDS = {
   /** What a screen reader hears for a card's button: the action and what it is about ("Open: The Bank of Amsterdam"). */
   actionFor: '{action}: {title}',
   /** The queue could not be read this time; the lists below it still could. */
-  unavailable: 'The queue could not be read just now. It is tried again in a minute; the lists below are up to date.',
+  unavailable: 'The queue could not be read just now. It is read again within half a minute; the lists below are up to date.',
   /** The two lists below the queue, and why they are there: a decision is made in them (each note shown when a card opens it). */
   ideasTitle: 'Ideas waiting',
   ideasNote: 'Each Gate 1 card above opens its idea here, where it is approved or denied.',

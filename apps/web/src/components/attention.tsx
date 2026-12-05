@@ -108,7 +108,8 @@ function CardButton({ card }: { card: AttentionCard }) {
           )}
         </div>
       )}
-      {offer.price && <p className="text-xs text-stone-600 tabular-nums">{offer.price}</p>}
+      {/* The price under the button; while the question is open it says the same, so it is not repeated under it. */}
+      {offer.price && !asking && <p className="text-xs text-stone-600 tabular-nums">{offer.price}</p>}
       <p role="alert" className="text-xs break-words text-red-700 empty:hidden" data-call-failed>
         {call.isError ? callFailedWords(call.error.message) : ''}
       </p>
