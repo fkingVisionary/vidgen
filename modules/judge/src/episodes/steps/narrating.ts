@@ -1,5 +1,6 @@
+import { PROJECT_STATUSES } from '@docengine/core';
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler } from '../director-ctx.ts';
-import { loadProductionView, memberOf, recordedCheck, standbyOf, type ProductionView } from '../production-facts.ts';
+import { loadProductionView, memberOf, narratedOrLater, recordedCheck, standbyOf, type ProductionView } from '../production-facts.ts';
 import { measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { channelRefusal, cannotStartHold, resumedFor } from './common.ts';
@@ -14,7 +15,8 @@ import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, typ
  *   1. reconciles the stories' facts; releases a standby whose commission or research failed;
  *   2. goes back to ORDERING when a slot is open (a story replaced by the owner, say): the order is judged again;
  *   3. asks again for a tighten a measured check recorded and that did not happen (its story's script is unchanged);
- *   4. waits for every story at VOICE_COMPLETE with an approved, complete narration of its approved script;
+ *   4. waits for every story at VOICE_COMPLETE (or past it: rendered before a replacement brought the episode back)
+ *      with an approved, complete narration of its approved script;
  *   5. checks the measured runtime (MEASURED, keyed by the narrations' assembly ids) and carries out its action:
  *      in the window, the standby released to reserve and PRODUCING; under it, the standby promoted or a story added
  *      (under canCommit; `budget` when it does not fit) and ORDERING; over it, the weakest dropped (a new order by
@@ -31,6 +33,12 @@ export interface NarratingExtra {
 
 const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;
 
+/**
+ * Where a story's tighten can start from: its approved script, or narrated or later (a story already storyboarded or
+ * rendered when the episode came back from PRODUCING for a replacement is rewound to its approved script first).
+ */
+const TIGHTEN_FROM: readonly string[] = PROJECT_STATUSES.filter((s) => s === 'SCRIPT_APPROVED' || narratedOrLater({ status: s }));
+
 /** The measured check's key and its check as computed now (null: a story is not narrated yet: `waiting` says which). */
 export function measuredOf(snap: EpisodeSnapshot, view: ProductionView): { key: string; check: ReturnType<typeof measuredAction> } | { waiting: string[]; narrated: number; of: number } {
   const live = liveStories(snap);
@@ -40,7 +48,9 @@ export function measuredOf(snap: EpisodeSnapshot, view: ProductionView): { key: 
   for (const c of live) {
     const m = memberOf(snap, c);
     const fact = view.stories.get(c.key);
-    if (!m || m.status !== 'VOICE_COMPLETE' || m.activeJobs.length || !fact?.voice) {
+    // Narrated: held at VOICE_COMPLETE with nothing running, or past it (storyboarded or rendered before the episode came
+    // back from PRODUCING for a replacement: its narration is final).
+    if (!m || !narratedOrLater(m) || (m.status === 'VOICE_COMPLETE' && m.activeJobs.length) || !fact?.voice) {
       waiting.push(c.key);
       continue;
     }
@@ -75,7 +85,7 @@ export function decideNarrating(snap: EpisodeSnapshot, x: NarratingExtra): Decis
 
   const v = snap.episode.orderVersion;
   const measuredKeys = view.checks.filter((c) => c.check.stage === 'MEASURED' && c.check.orderVersion === v).map((c) => c.key);
-  const tighten = pendingTighten(snap, view, [...new Set(measuredKeys)].reverse(), ['VOICE_COMPLETE', 'SCRIPT_APPROVED'], settings.format);
+  const tighten = pendingTighten(snap, view, [...new Set(measuredKeys)].reverse(), TIGHTEN_FROM, settings.format);
   if (tighten) return { kind: 'act', action: tighten, why: `${tighten.candidateKey}'s script is cut to ${tighten.sec} s for the measured runtime` };
 
   const measured = measuredOf(snap, view);
