@@ -4,8 +4,9 @@ import type { Database, Prisma } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import { seedEpisodeFrame, type EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
 import type { DirectorDeps } from './director-ctx.ts';
-import { applyFix, loadProducingFix, producingFixDecision, type FixAction, type ProducingFix } from './steps/assembling.ts';
+import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './steps/assembling.ts';
 import type { AnyHandler } from './steps/index.ts';
+import { watched } from './steps/waiting.ts';
 
 /**
  * Rows and fakes for the integration tests of the episode's last steps (assembly.int.test.ts, final.int.test.ts): an
@@ -117,17 +118,18 @@ export async function approvedStoryboard(db: Database, story: { projectId: strin
 }
 
 /**
- * A stand-in for production (A5b2's PRODUCING): on a sent-back cut it first does what PRODUCING owes the fix
- * (producingFixDecision: its routes asked for, a failed one again once, a stall held), then the episode goes on to
- * assembly once every segment of its running order is RENDERED.
+ * A stand-in for production (A5b2's PRODUCING, with no frame script or narration to make here): on a sent-back cut it
+ * first does what PRODUCING does for the fix (producingFixDecision: its routes asked for, a failed one again once),
+ * then the episode goes on to assembly once every segment of its running order is RENDERED. Watched as PRODUCING is
+ * (steps/waiting.ts): a fix production never takes up is held `stalled`.
  */
-export const PRODUCING_STAND_IN: AnyHandler = {
+export const PRODUCING_STAND_IN: AnyHandler = watched<FixAction, FinishState>({
   load: (ctx, snap) => loadProducingFix(ctx.db, snap),
-  decide: (snap, s: ProducingFix) => {
+  decide: (snap, s) => {
     const fix = producingFixDecision(snap, s);
     if (fix) return fix;
     const open = s.segments.filter((x) => x.status !== 'RENDERED');
     return open.length ? { kind: 'wait', why: `production renders ${open.map((x) => x.key).join(', ')} (test stand-in)` } : { kind: 'status', to: 'ASSEMBLING', reason: 'Every segment is rendered (test stand-in for production)' };
   },
-  apply: (ctx, snap, action: FixAction, s: ProducingFix) => applyFix(ctx, snap, s, action),
-};
+  apply: (ctx, snap, action, s) => applyFix(ctx, snap, s, action),
+});

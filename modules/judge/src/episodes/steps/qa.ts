@@ -6,11 +6,12 @@ import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from '../../budget.ts';
 import { JudgeUnavailableError } from '../../judge.ts';
 import { EPISODE_PACKAGING_LEASE_MS } from '../../packaging.ts';
 import { EPISODE_BUDGET_GRANTED, frameCapUsd } from '../budget.ts';
-import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
+import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { FINAL_ARTIFACT_KIND, FINAL_GATE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary } from '../final-artifact.ts';
 import { EPISODE_PACKAGING_ESTIMATE_USD, centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, unmendableQa, type FixPlan, type QaBlocking } from '../fix-routes.ts';
 import { applyFix, fixDecision, grantAnswer, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
+import { watched } from './waiting.ts';
 
 /**
  * QA (docs/design/ANTHOLOGY_EPISODES.md §9, §10): the newest cut's QA, its package and its FINAL verdict, in that
@@ -383,4 +384,5 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
   }
 }
 
-export const qa: Handler<QaAction, QaExtra> = { load: loadQa, decide: decideQa, apply: applyQa };
+/** Its waits kept for the dashboard and watched for a stall (waiting.ts): a live QA job is progress. */
+export const qa = watched<QaAction, QaExtra>({ load: loadQa, decide: decideQa, apply: applyQa });

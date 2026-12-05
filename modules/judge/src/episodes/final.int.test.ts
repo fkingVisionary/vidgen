@@ -13,7 +13,8 @@ import { episodeCostReport } from './costs.ts';
 import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
 import { approvedStoryboard, assembled, fakeAnimation, fakePackager, PRODUCING_STAND_IN, qaDone, renderedEpisode, segmentRendered } from './finish-fixtures.ts';
-import { FIX_STALL_LOOKS, FIX_STALL_MS, loadFinish } from './steps/assembling.ts';
+import { loadFinish } from './steps/assembling.ts';
+import { EPISODE_DIRECTOR_WAITING, STALL_LOOKS, STALL_MIN_MS } from './steps/waiting.ts';
 import { loadSnapshot } from './director-ctx.ts';
 import { EPISODE_FIX_ROUTED, EPISODE_PACKAGING_ESTIMATE_USD, EpisodeFixRoutedData, FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, NEW_CUT_FRAME_USD, routeBrief, routedFix, sendBacksUsed } from './fix-routes.ts';
 import { EpisodeService, STALE_CUT } from './service.ts';
@@ -230,24 +231,33 @@ describe('FINAL', () => {
     expect(t.renders).toHaveLength(0);
   });
 
-  it(`a story sent back that production never takes up: after ${FIX_STALL_LOOKS} looks with nothing in progress the owner is told (review SHOULD-FIX 8)`, async () => {
+  it(`a story sent back that production never takes up is held by the one stall watch: ${STALL_LOOKS} looks over ${STALL_MIN_MS / 60_000} min or more with nothing in progress (review SHOULD-FIX 8)`, async () => {
     let now = Date.now();
     const s = studio({ clock: () => new Date(now) });
     const f = await renderedEpisode(db);
     const s1 = f.stories[0]!;
     await approvedStoryboard(db, s1);
     s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
-    const { r, cut: v1 } = await throughQa(s, f);
+    const { r } = await throughQa(s, f);
     expect(r).toMatchObject({ status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
-    // The render ends, and S1 is never made again from it: nothing runs or changes for it.
+    // The render ends, and S1 is never made again from it: nothing runs or changes for it. A look a minute.
     await db.animationRender.update({ where: { id: s.renders[0]!.renderId }, data: { status: 'SUCCEEDED' } });
-    now += FIX_STALL_MS - 60_000;
-    expect(await look(s, f.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: 'production renders S1 (test stand-in)' });
-    now += 2 * 60_000;
-    const held = await look(s, f.episodeId);
+    const waits: AdvanceResult[] = [];
+    let held: AdvanceResult | null = null;
+    for (let i = 0; i < 2 * STALL_LOOKS && !held; i++) {
+      now += 60_000;
+      const l = await look(s, f.episodeId);
+      if (l.outcome === 'HELD') held = l;
+      else waits.push(l);
+    }
+    // The look that moved the episode to PRODUCING was the first: STALL_LOOKS in all, the last STALL_MIN_MS after it.
+    expect(waits).toHaveLength(STALL_LOOKS - 2);
+    expect(waits.every((w) => w.outcome === 'ADVANCED' && w.status === 'PRODUCING' && w.waiting === 'production renders S1 (test stand-in)')).toBe(true);
     expect(held).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
-    expect(held.waiting).toMatch(/^S1, sent back with cut v1, is not being made again: nothing has run or changed for it for 3\d minutes\. It may be waiting for you on its project/);
-    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'stuck', key: `fix-stall:${v1.id}:S1` });
+    expect(held!.waiting).toMatch(new RegExp(`^The episode has waited ${STALL_MIN_MS / 60_000} min in PRODUCING \\(${STALL_LOOKS} looks\\) with nothing running and nothing changed: production renders S1 \\(test stand-in\\)`));
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'stalled' });
+    const kept = await db.projectEvent.findMany({ where: { projectId: f.frameProjectId, type: EPISODE_DIRECTOR_WAITING }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { data: true } });
+    expect(kept.at(-1)?.data).toMatchObject({ episodeId: f.episodeId, status: 'PRODUCING', why: 'production renders S1 (test stand-in)', idle: true, looks: STALL_LOOKS - 1 });
     expect(s.renders).toHaveLength(1);
   });
 

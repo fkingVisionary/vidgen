@@ -4,9 +4,9 @@ import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, HoldSpec
 
 /**
  * The Director's waits, kept and watched (A5b2 fix round, SHOULD-FIX 4). A step that waits (ORDERING, NARRATING,
- * PRODUCING) has its wait sentence kept as an EPISODE_DIRECTOR_WAITING event on the frame project, so the dashboard
- * reads what the episode waits for; and a wait with nothing in progress is counted, look by look, until the owner is
- * told:
+ * PRODUCING; since the A5b3 integration ASSEMBLING and QA too) has its wait sentence kept as an
+ * EPISODE_DIRECTOR_WAITING event on the frame project, so the dashboard reads what the episode waits for; and a wait
+ * with nothing in progress is counted, look by look, until the owner is told:
  *
  * - in progress: a job QUEUED or RUNNING on the frame or a live story, or a story's Autopilot acting on it. The
  *   sentence is kept when it changes (a new event); nothing is counted;
@@ -16,6 +16,10 @@ import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, HoldSpec
  * - after STALL_LOOKS looks, and at least STALL_MIN_MS since the first of them (a burst of nudges is not a stall; with
  *   the sweep every minute that is 5 looks over 4 minutes or more), the episode is held (`job-failed`/`stalled`) with
  *   the sentence of what it waits for. The owner's CONTINUE starts a new count.
+ *
+ * It is the one stall watch of the Director's steps: a cut's fix that production never takes up is held by it too
+ * (PRODUCING's wait). AWAITING_APPROVAL, APPROVED and PUBLISHED are not watched: they wait for the owner at Gate 2 or
+ * for the Publisher (an upload, a publish date days ahead), for as long as that takes.
  *
  * How the dashboard reads it: the newest EPISODE_DIRECTOR_WAITING event on the episode's frame project whose
  * `data.episodeId` is the episode. Its `data.why` is what the episode waits for while the episode is not held and its
@@ -150,14 +154,18 @@ export async function loadWaiting(ctx: DirectorCtx, snap: EpisodeSnapshot): Prom
   return waitingOf(row);
 }
 
-/** A step's handler with its waits kept and watched (above). */
-export function watched<A extends { kind: string }, X>(h: Handler<A, X>): Handler<A | WaitingStep, Watched<X>> {
+/**
+ * A step's handler with its waits kept and watched (above). Its actions are told from WAITING by their `kind` (A5b2's
+ * steps) or have none (A5b3's, keyed by `type`).
+ */
+export function watched<A extends object, X>(h: Handler<A, X>): Handler<A | WaitingStep, Watched<X>> {
   return {
     load: async (ctx, snap) => ({ inner: (h.load ? await h.load(ctx, snap) : undefined) as X, last: await loadWaiting(ctx, snap) }),
     decide: (snap, x) => decideWatched(h.decide, snap, x),
     apply: async (ctx, snap, action, x) => {
-      if (action.kind === 'WAITING') return applyWaiting(ctx, snap, action as WaitingStep);
-      if (!h.apply) throw new Error(`The handler decided ${action.kind} and has no apply`);
+      const named = action as { kind?: unknown; type?: unknown };
+      if (named.kind === 'WAITING') return applyWaiting(ctx, snap, action as WaitingStep);
+      if (!h.apply) throw new Error(`The handler decided ${String(named.kind ?? named.type)} and has no apply`);
       return h.apply(ctx, snap, action as A, x.inner);
     },
   };
