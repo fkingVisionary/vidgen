@@ -1,6 +1,9 @@
-import { sfxCacheKey, type PlannedSound } from '@docengine/animation';
+import { join } from 'node:path';
+import { PRESENTER_CAST_ROLE, ensureSounds, sfxCacheKey, type PlannedSound, type SoundScope } from '@docengine/animation';
 import { CastPlanReport, type ChannelSfx, type OpeningStyle } from '@docengine/core';
 import type { Database } from '@docengine/database';
+import type { StageContext } from '@docengine/pipeline';
+import { fileStorage } from '@docengine/providers';
 import type { EffectCue, EffectLevelRule } from '@docengine/render';
 import { z } from 'zod';
 import type { FlashCharacter, FlashProp, FlashSound } from './title-flash.ts';
@@ -67,12 +70,14 @@ export async function storyCastOf(db: Database, channelId: string, stories: read
 }
 
 /**
- * A preview's cast: the channel library's approved people and props, as one group (a preview has no episode). The
- * people in the library's order of age (the first the channel made first), at most `limit` of each read.
+ * A preview's cast: the channel library's approved people (never its presenter) and props, as one group (a preview
+ * has no episode). The people in the library's order of age (the first the channel made first), at most `limit` of
+ * each read.
  */
 export async function libraryCastOf(db: Database, channelId: string, limit = 24): Promise<{ groups: FlashCastGroup[]; files: Map<string, FlashFile> }> {
   const files = new Map<string, FlashFile>();
-  const characters = await db.castCharacter.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: [{ createdAt: 'asc' }, { key: 'asc' }], select: { key: true }, take: limit });
+  // Never the channel's presenter (the narrator mascot imported from the brand files): the flash casts story people.
+  const characters = await db.castCharacter.findMany({ where: { channelId, status: 'APPROVED', role: { not: PRESENTER_CAST_ROLE } }, orderBy: [{ createdAt: 'asc' }, { key: 'asc' }], select: { key: true }, take: limit });
   const props = await db.castProp.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: [{ createdAt: 'asc' }, { key: 'asc' }], select: { key: true }, take: limit });
   const group = await castGroupOf(db, channelId, 'library', { characterKeys: characters.map((c) => c.key), propKeys: props.map((p) => p.key) }, files);
   return { groups: [group], files };
@@ -87,12 +92,13 @@ async function castGroupOf(db: Database, channelId: string, groupKey: string, ke
         key: true,
         name: true,
         basis: true,
+        role: true,
         status: true,
         baseAsset: { select: { id: true, storageKey: true, checksumSha256: true } },
         poses: { where: { status: 'APPROVED' }, orderBy: { poseKey: 'asc' }, select: { poseKey: true, spriteAsset: { select: { id: true, storageKey: true, checksumSha256: true } } } },
       },
     });
-    if (!row) continue;
+    if (!row || row.role === PRESENTER_CAST_ROLE) continue;
     const poses: Record<string, string> = {};
     if (row.status === 'APPROVED') {
       const add = (pose: string, asset: { id: string; storageKey: string; checksumSha256: string | null }) => {
@@ -167,4 +173,62 @@ export function flashEffectCues(planned: readonly PlannedSound[], files: Readonl
     if (endMs - s.startMs < 80) return [];
     return [{ id: s.id, file: f.file, startMs: s.startMs, endMs, role: 'spot' as const, loop: false, fadeInMs: s.fadeInMs, fadeOutMs: Math.min(s.fadeOutMs, Math.floor((endMs - s.startMs) / 2)) }];
   });
+}
+
+/** The provider operation a sound effect is recorded under (as a story render's). */
+const SOUND_EFFECT_OPERATION = 'soundEffect';
+const AUDIO_EXT: Record<string, string> = { 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3', 'audio/flac': 'flac', 'audio/ogg': 'ogg' };
+
+/** A flash's sounds as the mix places them, and what the report says of them. */
+export interface FlashSounds {
+  cues: EffectCue[];
+  placed: { id: string; key: string; startMs: number; endMs: number; assetId: string | null }[];
+  generated: number;
+  reused: number;
+  missing: { key: string; why: string }[];
+  notes: string[];
+  /** What the sounds generated in this call were estimated at (USD). */
+  costUsd: number;
+}
+
+/**
+ * A flash's sounds, through the sound effects library (ensureSounds): each found again in `scope` (the shared
+ * library with SFX_REUSE_ACROSS_VIDEOS), else generated when `fits` allows its price (each call through the job's
+ * ledger), then fetched into `dir`. Never fails: a sound that cannot be had is left out and said so.
+ */
+export async function flashSoundsFor(ctx: StageContext, a: { sounds: readonly FlashSound[]; segmentKey: string; scope: SoundScope; fits: (usd: number) => Promise<boolean>; dir: string }): Promise<FlashSounds> {
+  const planned = flashPlannedSounds(a.sounds, a.segmentKey);
+  let asked = 0;
+  const ensured = await ensureSounds(
+    {
+      db: ctx.db,
+      scope: a.scope,
+      storage: ctx.providers.storage,
+      voice: ctx.providers.voice,
+      call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
+      fits: async (usd) => {
+        if (usd === null || !(await a.fits(usd))) return false;
+        asked += usd;
+        return true;
+      },
+      signal: ctx.signal,
+    },
+    planned,
+  );
+  const storage = fileStorage(ctx.providers.storage);
+  const files = new Map<string, { file: string; durationMs: number }>();
+  for (const f of ensured.files.values()) {
+    const file = join(a.dir, `${f.assetId}.${AUDIO_EXT[f.mimeType] ?? 'bin'}`);
+    try {
+      await storage.getToFile(f.storageKey, file, { signal: ctx.signal });
+      files.set(f.key, { file, durationMs: f.durationMs });
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      ensured.missing.push({ key: f.key, why: `its file could not be read from storage: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` });
+    }
+  }
+  const cues = flashEffectCues(planned, files);
+  const keyOf = new Map(planned.map((p) => [p.id, p.key]));
+  const placed = cues.map((c) => ({ id: c.id!, key: keyOf.get(c.id!)!, startMs: c.startMs, endMs: c.endMs, assetId: ensured.files.get(keyOf.get(c.id!)!)?.assetId ?? null }));
+  return { cues, placed, generated: ensured.generated, reused: ensured.reused, missing: ensured.missing, notes: ensured.notes, costUsd: +asked.toFixed(6) };
 }

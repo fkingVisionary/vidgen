@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
+import { TitlePreviewService } from '../title-preview.ts';
 
 /**
  * A channel's sample (modules/animation/src/sample): about 30 seconds of the
@@ -23,9 +24,22 @@ import type { AppContainer } from '../container.ts';
  *                                      channel is paused or archived; no voice; the narrator's files await approval
  *
  * The sample runs on the job runner (the worker) as an ANIMATION_RENDER job.
+ *
+ * The title intro preview (SW-033, title-preview.ts): the title flash of a typed title or a topic idea, with the real
+ * voice and the channel library's people and props, on its own cap of US$0.50.
+ *
+ *   GET  /api/channels/:ref/title-preview[?title=…] → 200 TitlePreviewView: the cap, the estimate for the title (or
+ *                                      a nominal one), the channel's topic ideas, the library's people and props, why
+ *                                      a tap would be refused now, and the latest preview (its video when DONE)
+ *   POST /api/channels/:ref/title-preview  { title, maxCostUsd? } → 202 TitlePreviewView
+ *                                      400 BAD_TITLE (empty, longer than 80 characters) / CAP_ABOVE_LIMIT
+ *                                      409 PREVIEW_RUNNING / SAMPLE_RUNNING / RENDER_RUNNING / OVER_CAP / CONFLICT
+ *
+ * It runs on the job runner as an EPISODE_FRAME_RENDER job of the sample project (only where the episode stages run).
  */
 
 const ChannelParams = z.object({ ref: z.string().min(1).max(200) });
+const PreviewQuery = z.object({ title: z.string().max(200).optional() });
 
 export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   const samples = new SampleService({
@@ -39,7 +53,19 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}),
   });
 
+  const previews = new TitlePreviewService({ db: c.db, projects: c.projects, providers: c.providers, realStage: c.realStages.includes('EPISODE_FRAME_RENDER'), maxAttempts: c.env.JOB_MAX_ATTEMPTS });
+
   app.get('/api/channels/:ref/sample', async (req) => samples.view(ChannelParams.parse(req.params).ref));
+
+  app.get('/api/channels/:ref/title-preview', async (req) => previews.view(ChannelParams.parse(req.params).ref, PreviewQuery.parse(req.query ?? {}).title));
+
+  app.post('/api/channels/:ref/title-preview', async (req, reply) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const view = await previews.start(ref, req.body ?? {}, actor);
+    req.log.info({ channel: view.channel.slug, previewId: view.preview?.id, estimateUsd: view.preview?.estimateUsd, actor }, 'title intro preview started');
+    return reply.code(202).send(view);
+  });
 
   app.post('/api/channels/:ref/sample', async (req, reply) => {
     const { ref } = ChannelParams.parse(req.params);

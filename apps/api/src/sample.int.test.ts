@@ -1,11 +1,16 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { SAY_WHAT_CHANNEL } from '@docengine/channel';
 import { createAnimationRenderStage, seedAnimationLibrary, seedSayWhat, type SampleView } from '@docengine/animation';
 import { HISTORY_ECONOMICS_CHANNEL } from '@docengine/core';
+import { TITLE_PREVIEW_CAP_USD, createEpisodeFrameRenderStage } from '@docengine/episode-media';
 import { EVENT, JobRunner, PostgresJobQueue, createMockStageHandlers } from '@docengine/pipeline';
-import { ALL_MOCK, ProviderError, createProviders, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
+import { ALL_MOCK, ProviderError, buildAssetKey, createProviders, fileStorage, type AIProvider, type ImageProvider, type ImageRequest, type ImageResult, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,6 +18,7 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import type { TitlePreviewView } from './title-preview.ts';
 
 /**
  * A channel's sample through its routes (SAMPLE-1), on MOCK voice and storage, a scripted AI that is not MOCK (so the
@@ -359,5 +365,134 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
     const stand = await m.call('POST', `/api/channels/${ref}/sample`, {});
     expect(stand.statusCode).toBe(409);
     expect(stand.json().message).toBe('Samples need the real animation engine, and this server runs it as a stand-in (no AI provider is configured).');
+  });
+});
+
+// ── The title intro preview (SW-033) ─────────────────────────────────────────
+
+/** The API with the episode stages on (or off), MOCK providers, and a runner whose frame render draws for real at a small size. */
+async function startPreview(o: { episodes?: boolean } = {}) {
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', ...(o.episodes === false ? {} : { EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model' }) });
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: createProviders(ALL_MOCK) });
+  const app = await buildApp(c);
+  open.push({ app, c });
+  const call = (method: 'GET' | 'POST', url: string, payload?: unknown, headers?: Record<string, string>) => app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as object }), ...(headers ? { headers } : {}) });
+  const runner = new JobRunner({
+    db,
+    queue: new PostgresJobQueue(db),
+    projects: c.projects,
+    providers: c.providers,
+    handlers: {
+      ...createMockStageHandlers(),
+      EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({ narrationAudio: async () => Promise.reject(new Error('a preview reads no assembly')), width: 640, height: 360, concurrency: 2, ...(browserExecutable ? { browserExecutable } : {}) }),
+    },
+    retryBaseDelayMs: 0,
+  });
+  return { c, call, runner };
+}
+
+/** Two people who can run (walk and cheer approved) and a coin purse in the channel's library, drawn as flat shapes. */
+async function seedLibraryCast(storage: Parameters<typeof fileStorage>[0], channelId: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'title-preview-cast-'));
+  try {
+    const guide = await db.channelStyleGuide.findFirstOrThrow({ where: { channelId }, orderBy: { version: 'desc' } });
+    const sprite = async (name: string, colour: string, size: string) => {
+      const file = join(dir, `${name}.png`);
+      await promisify(execFile)(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${colour}:s=${size}`, '-frames:v', '1', file]);
+      const bytes = new Uint8Array(await readFile(file));
+      const id = randomUUID();
+      const storageKey = buildAssetKey({ projectId: channelId, kind: 'IMAGE', assetId: id, ext: 'png' });
+      await fileStorage(storage).putFile(storageKey, file, { contentType: 'image/png' });
+      await db.mediaAsset.create({ data: { id, channelId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(bytes.byteLength), checksumSha256: createHash('sha256').update(bytes).digest('hex'), provider: 'test', isMock: true } });
+      return id;
+    };
+    for (const [key, name, colour] of [['banker', 'A banker', 'navy'], ['clerk', 'A clerk', 'brown']] as const) {
+      const base = await sprite(`${key}-base`, colour, '120x300');
+      const person = await db.castCharacter.create({ data: { channelId, key, name, description: name, role: 'person', basis: 'GENERIC', likenessRule: 'none', styleGuideId: guide.id, prompt: name, seed: 1, baseAssetId: base, baseOriginalAssetId: base, bbox: { x: 0, y: 0, width: 120, height: 300 }, status: 'APPROVED' } });
+      for (const pose of ['walk', 'cheer']) {
+        const a = await sprite(`${key}-${pose}`, colour, '120x300');
+        await db.castPose.create({ data: { characterId: person.id, poseKey: pose, description: pose, prompt: pose, seed: 1, spriteAssetId: a, originalAssetId: a, bbox: { x: 0, y: 0, width: 120, height: 300 }, status: 'APPROVED' } });
+      }
+    }
+    const purse = await sprite('purse', 'goldenrod', '120x120');
+    await db.castProp.create({ data: { channelId, key: 'coin-purse', name: 'A coin purse', description: 'a leather coin purse', styleGuideId: guide.id, prompt: 'purse', seed: 1, spriteAssetId: purse, originalAssetId: purse, bbox: { x: 0, y: 0, width: 120, height: 120 }, status: 'APPROVED' } });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe("a channel's title intro preview, through its routes (MOCK voice and storage, the frame render stage drawing for real)", () => {
+  it('shows its cost before the tap; 202, one at a time, then DONE with a 3-5 s flash of the library cast and its sounds, inside its cap; refused where episodes are off', { timeout: 300_000 }, async () => {
+    const s = await startPreview();
+    const seeded = await seedSayWhat(db, s.c.providers.storage, { voice: VOICE });
+    if (seeded.skipped) throw new Error(`The say-what seed was skipped: ${seeded.reason}`);
+    const ref = SAY_WHAT_CHANNEL.slug;
+    await seedLibraryCast(s.c.providers.storage, seeded.channelId);
+    await db.channelTopicIdeas.create({ data: { channelId: seeded.channelId, topics: ['Money that stopped working', 'Lost cities'], generatedAt: new Date() } });
+    const url = `/api/channels/${ref}/title-preview`;
+    const title = 'The Money That Stopped Working';
+
+    // Before the tap: the estimate for the typed title (MOCK: nothing to pay), the topic ideas, the library's people, its cap.
+    const before = await s.call('GET', `${url}?title=${encodeURIComponent(title)}`);
+    expect(before.statusCode).toBe(200);
+    const v0 = before.json<TitlePreviewView>();
+    expect(v0).toMatchObject({ capUsd: TITLE_PREVIEW_CAP_USD, maxChars: 80, refused: null, preview: null, topics: ['Money that stopped working', 'Lost cities'], cast: { people: 2, props: 1 }, estimate: { title, usd: { voice: 0, sounds: 0, total: 0 } } });
+    expect(v0.estimate!.characters).toBeGreaterThanOrEqual(title.length);
+
+    // A title that is empty or too long, or a cap above the preview's own: 400, nothing queued.
+    expect((await s.call('POST', url, { title: '  ' })).json()).toMatchObject({ error: 'BAD_TITLE' });
+    expect((await s.call('POST', url, { title: 'x'.repeat(81) })).statusCode).toBe(400);
+    expect((await s.call('POST', url, { title, maxCostUsd: 0.6 })).json()).toMatchObject({ error: 'CAP_ABOVE_LIMIT' });
+    expect(await db.job.count({ where: { type: 'EPISODE_FRAME_RENDER' } })).toBe(0);
+
+    // The tap: queued on the channel's sample project; a second tap, and a sample, wait for it.
+    const tap = await s.call('POST', url, { title });
+    expect(tap.statusCode).toBe(202);
+    const started = tap.json<TitlePreviewView>();
+    expect(started.preview).toMatchObject({ status: 'QUEUED', title, maxCostUsd: TITLE_PREVIEW_CAP_USD, estimateUsd: 0, spentUsd: 0, result: null });
+    expect(started.refusedCode).toBe('PREVIEW_RUNNING');
+    expect((await s.call('POST', url, { title: 'Lost cities' })).json()).toMatchObject({ error: 'PREVIEW_RUNNING' });
+    expect((await s.call('POST', `/api/channels/${ref}/sample`, {})).statusCode).toBe(409);
+    const job = await db.job.findFirstOrThrow({ where: { type: 'EPISODE_FRAME_RENDER' } });
+    const project = await db.project.findUniqueOrThrow({ where: { id: job.projectId } });
+    expect(project).toMatchObject({ channelId: seeded.channelId, slug: `sample-${ref}`, metadata: { sample: { channelId: seeded.channelId } } });
+    expect(project.archivedAt).not.toBeNull();
+
+    // The worker draws it.
+    await s.runner.drain();
+    const done = (await s.call('GET', url)).json<TitlePreviewView>();
+    const finished = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(finished.error).toBeNull();
+    expect(done.preview).toMatchObject({ status: 'DONE', title, error: null });
+    const r = done.preview!.result!;
+    expect(r.durationSec).toBeGreaterThanOrEqual(3);
+    expect(r.durationSec).toBeLessThanOrEqual(5);
+    expect(r.theme.key).toBe('money');
+    expect(r.characters.sort()).toEqual(['A banker', 'A clerk']);
+    expect(r.props).toEqual(['A coin purse']);
+    expect(r.sounds.placed).toBeGreaterThanOrEqual(2);
+    expect(r.sounds).toMatchObject({ missing: 0, levelsOk: true });
+    // Its words are the title's, landing in time order; its people stand in the theme's pose and run off.
+    const report = (finished.result as { report: { words: { text: string; atMs: number }[]; runOffMs: number } }).report;
+    expect(report.words.map((w) => w.text)).toEqual(title.split(' '));
+    expect(report.words.map((w) => w.atMs)).toEqual([...report.words.map((w) => w.atMs)].sort((a, b) => a - b));
+    expect(report.runOffMs).toBeGreaterThan(report.words.at(-1)!.atMs);
+    // Its spend: the title's narration and the sounds, through the ledger, inside its cap.
+    const calls = await db.providerCall.findMany({ where: { jobId: job.id } });
+    expect(new Set(calls.map((x) => x.operation))).toEqual(new Set(['generateNarration', 'soundEffect']));
+    expect(done.preview!.spentUsd).toBeLessThanOrEqual(TITLE_PREVIEW_CAP_USD);
+    // The video streams with byte ranges; the asset is the sample project's.
+    const head = await s.call('GET', r.videoUrl, undefined, { range: 'bytes=0-99' });
+    expect(head.statusCode).toBe(206);
+    expect(head.headers['content-type']).toMatch(/^video\/mp4/);
+    expect(await db.mediaAsset.findUniqueOrThrow({ where: { id: r.assetId } })).toMatchObject({ kind: 'VIDEO_CLIP', projectId: project.id, width: 640, height: 360 });
+    if (OUT) await dump('title-preview.mp4', (await s.call('GET', r.videoUrl)).rawPayload);
+    expect(done.refused).toBeNull();
+
+    // A server that does not run the episode stages: the page says so, and a tap is refused.
+    const off = await startPreview({ episodes: false });
+    const offView = (await off.call('GET', url)).json<TitlePreviewView>();
+    expect(offView).toMatchObject({ refusedCode: 'BLOCKED', refused: expect.stringMatching(/episode stages/) });
+    expect((await off.call('POST', url, { title })).statusCode).toBe(409);
   });
 });

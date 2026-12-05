@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CastLibrary, eligibleTracks, ensureSounds, narrationLateMs, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
+import { CastLibrary, eligibleTracks, narrationLateMs, planMusicCues, projectGuide, renderLookOf, type CueScene, type EffectiveGuide } from '@docengine/animation';
 import { BrandRegistryError, brandRole, channelBrandAssets, presenterMascotAssets, type RegisteredBrandAsset } from '@docengine/channel';
 import {
   AnimationPublicFile,
@@ -79,7 +79,8 @@ import {
   type PresenterBackdrop,
   type PresenterSetName,
 } from './presenter-spec.ts';
-import { TITLE_FLASH_SOUND_CAP_USD, flashEffectCues, flashEffectRule, flashPlannedSounds, openingStyleOf, storyCastOf, type FlashFile } from './frame-render-flash.ts';
+import { TITLE_FLASH_SOUND_CAP_USD, flashEffectRule, flashSoundsFor, openingStyleOf, storyCastOf, type FlashFile } from './frame-render-flash.ts';
+import { isTitlePreviewInput, runTitlePreview } from './frame-render-preview.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
 import { TITLE_FLASH_TIMING, buildTitleFlashSpec, chooseFlashCast, chooseTitleFlashTheme, titleFlashMs, type FlashCastChoice, type TitleFlashSpec, type TitleFlashThemeChoice } from './title-flash.ts';
 import { ffmpegBin, fileSha256, hashOf, meterFrames, removeDir, rendererVersion, run, runFfmpeg, secs } from './tools.ts';
@@ -187,11 +188,10 @@ export interface EpisodeFrameRenderDeps {
   sfxReuseAcrossVideos?: boolean;
 }
 
-/** The provider operation a sound effect is recorded under (as a story render's). */
-const SOUND_EFFECT_OPERATION = 'soundEffect';
 
+/** The stage. A job whose input is a title preview's (the channel page's, on its sample project) is the preview (frame-render-preview.ts). */
 export function createEpisodeFrameRenderStage(deps: EpisodeFrameRenderDeps): StageHandler & { type: 'EPISODE_FRAME_RENDER' } {
-  return { type: 'EPISODE_FRAME_RENDER', mock: false, run: (ctx) => new FrameRenderRun(ctx, deps).run() };
+  return { type: 'EPISODE_FRAME_RENDER', mock: false, run: (ctx) => (isTitlePreviewInput(ctx.job.input) ? runTitlePreview(ctx, deps, ctx.job.input) : new FrameRenderRun(ctx, deps).run()) };
 }
 
 /** The brand roles the outlined wordmark of the logo sting is read from, in order of preference. */
@@ -1256,42 +1256,19 @@ class FrameRenderRun {
    */
   private async flashSounds(flash: TitleFlashSpec, key: string, episodeId: string) {
     const { ctx } = this;
-    const planned = flashPlannedSounds(flash.sounds, key);
-    let asked = 0;
-    const ensured = await ensureSounds(
-      {
-        db: ctx.db,
-        scope: { acrossVideos: this.deps.sfxReuseAcrossVideos ?? false, projectId: ctx.project.id, renderId: `title-flash:${episodeId}` },
-        storage: ctx.providers.storage,
-        voice: ctx.providers.voice,
-        call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
-        fits: async (usd) => {
-          if (usd === null) return false;
-          if (!fitsUnder(this.flashSoundUsd, usd, TITLE_FLASH_SOUND_CAP_USD)) return false;
-          const cap = this.deps.frameCapUsd ? await this.deps.frameCapUsd(ctx) : DEFAULT_FRAME_CAP_USD;
-          if (!fitsUnder(await ledgerSpendUsd(ctx.db, { projectId: ctx.project.id }), usd, cap)) return false;
-          this.flashSoundUsd += usd;
-          asked += usd;
-          return true;
-        },
-        signal: ctx.signal,
+    return flashSoundsFor(ctx, {
+      sounds: flash.sounds,
+      segmentKey: key,
+      scope: { acrossVideos: this.deps.sfxReuseAcrossVideos ?? false, projectId: ctx.project.id, renderId: `title-flash:${episodeId}` },
+      fits: async (usd) => {
+        if (!fitsUnder(this.flashSoundUsd, usd, TITLE_FLASH_SOUND_CAP_USD)) return false;
+        const cap = this.deps.frameCapUsd ? await this.deps.frameCapUsd(ctx) : DEFAULT_FRAME_CAP_USD;
+        if (!fitsUnder(await ledgerSpendUsd(ctx.db, { projectId: ctx.project.id }), usd, cap)) return false;
+        this.flashSoundUsd += usd;
+        return true;
       },
-      planned,
-    );
-    const files = new Map<string, { file: string; durationMs: number }>();
-    for (const f of ensured.files.values()) {
-      const file = join(this.dir, 'sfx', `${f.assetId}.${AUDIO_EXT[f.mimeType] ?? 'bin'}`);
-      try {
-        await this.storage.getToFile(f.storageKey, file, { signal: ctx.signal });
-        files.set(f.key, { file, durationMs: f.durationMs });
-      } catch (err) {
-        ctx.signal.throwIfAborted();
-        ensured.missing.push({ key: f.key, why: `its file could not be read from storage: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` });
-      }
-    }
-    const cues = flashEffectCues(planned, files);
-    const placed = cues.map((c) => ({ id: c.id!, key: planned.find((p) => p.id === c.id)!.key, startMs: c.startMs, endMs: c.endMs, assetId: ensured.files.get(planned.find((p) => p.id === c.id)!.key)?.assetId ?? null }));
-    return { cues, placed, generated: ensured.generated, reused: ensured.reused, missing: ensured.missing, notes: ensured.notes, costUsd: +asked.toFixed(6) };
+      dir: join(this.dir, 'sfx'),
+    });
   }
 
   /**
