@@ -366,6 +366,7 @@ packages:
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
 | LEARN | PLANNED | The learning loop: every owner decision recorded with the Judge's verdict at the time and an optional one-tap reason; the Judge's agreement with the owner and rubric versions the owner approves; suggested rule changes and examples for the script, storyboard and choreographer; YouTube analytics from episode 2. Four phases, capture first, right after the pilot ([design/LEARNING_LOOP.md](design/LEARNING_LOOP.md)) |
+| SHORTS | PLANNED (designed) | SHORTS: designed. Six Shorts an episode from the stories' own moments: approved sentences lifted and re-voiced, a true 1080×1920 re-render of the story's staging, approved at Gate 2 with the episode, one a day once it is public, the Related video link set by the owner from a checklist; five packages SH-1 to SH-5 ([design/SHORTS.md](design/SHORTS.md)) |
 
 ## Stage 5: reliability (PLANNED)
 
