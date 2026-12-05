@@ -61,6 +61,8 @@ export interface SegmentMark {
   judgementId: string;
   durationMs: number;
   narrationOffsetMs: number;
+  /** The owner kept this render as it is though the Judge would not pass it (ACCEPT, KI-360): said so, not "passed". */
+  kept?: true;
 }
 
 /** A story whose approved script moved on since the frame's script was written for it (§7.3). */
@@ -261,7 +263,11 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
   }
   const v = snap.episode.orderVersion;
   if (x.marks.length || x.catalogue.length) {
-    const why = x.marks.length ? `${x.marks.map((m) => `${m.segmentKey} (${m.candidateKey})`).join(', ')} passed the Judge's render gate: ${x.marks.length === 1 ? 'its segment is' : 'their segments are'} rendered` : `the catalogue is written for ${x.catalogue.map((c) => c.storyKey).join(', ')}`;
+    const named = (ms: SegmentMark[]) => ms.map((m) => `${m.segmentKey} (${m.candidateKey})`).join(', ');
+    const passed = x.marks.filter((m) => !m.kept);
+    const kept = x.marks.filter((m) => m.kept);
+    const how = [passed.length ? `${named(passed)} passed the Judge's render gate` : null, kept.length ? `${named(kept)} ${kept.length === 1 ? 'was' : 'were'} kept by the owner as rendered` : null].filter(Boolean).join('; ');
+    const why = x.marks.length ? `${how}: ${x.marks.length === 1 ? 'its segment is' : 'their segments are'} rendered` : `the catalogue is written for ${x.catalogue.map((c) => c.storyKey).join(', ')}`;
     return { kind: 'act', action: { kind: 'SEGMENTS', orderVersion: v, marks: x.marks, catalogue: x.catalogue }, why };
   }
 
@@ -410,6 +416,7 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, view: Pi
       judgementId: j.id,
       durationMs: Number.isInteger(reported) && reported > 0 ? reported : (r.asset?.durationMs ?? 0),
       narrationOffsetMs: Number.isInteger(offset) && offset >= 0 ? offset : 0,
+      ...(accepted.includes(j.id) ? { kept: true as const } : {}),
     });
   }
   return out;
@@ -558,7 +565,7 @@ async function applySegments(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract
         data: {
           projectId: e.frameProjectId,
           type: EPISODE_SEGMENT_RENDERED,
-          message: `${m.segmentKey} (${m.candidateKey}) is rendered for running order v${a.orderVersion}: its render passed the Judge (${(m.durationMs / 1000).toFixed(1)} s)`,
+          message: `${m.segmentKey} (${m.candidateKey}) is rendered for running order v${a.orderVersion}: ${m.kept ? 'the owner kept its render as it is (the Judge would not pass it)' : 'its render passed the Judge'} (${(m.durationMs / 1000).toFixed(1)} s)`,
           data: json({ episodeId: e.id, orderVersion: a.orderVersion, segmentKey: m.segmentKey, candidateKey: m.candidateKey, projectId: m.projectId, renderId: m.renderId, assetId: m.assetId, judgementId: m.judgementId, durationMs: m.durationMs, narrationOffsetMs: m.narrationOffsetMs }),
         },
       });

@@ -876,6 +876,9 @@ describe("a story's render the Judge would not pass (KI-360)", () => {
     expect(kept!.message).toMatch(/^owner kept the render of ".+" as it is \(the Judge would not pass it\): it is the story's segment$/);
     await advance(d, ep.episodeId);
     expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId, assetId: r.assetId, durationMs: 298_000 });
+    // PILOT-DRY: the segment's fact says the owner kept it, not that it passed the Judge.
+    const [marked] = await events(ep.frameProjectId, EPISODE_SEGMENT_RENDERED);
+    expect(marked!.message).toMatch(/^S1 \(K\d+\) is rendered for running order v1: the owner kept its render as it is \(the Judge would not pass it\) \(298\.0 s\)$/);
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
     expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
   });
