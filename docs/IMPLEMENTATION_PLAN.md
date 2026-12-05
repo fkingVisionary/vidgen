@@ -361,6 +361,7 @@ packages:
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
 | LEARN | PLANNED | The learning loop: every owner decision recorded with the Judge's verdict at the time and an optional one-tap reason; the Judge's agreement with the owner and rubric versions the owner approves; suggested rule changes and examples for the script, storyboard and choreographer; YouTube analytics from episode 2. Four phases, capture first, right after the pilot ([design/LEARNING_LOOP.md](design/LEARNING_LOOP.md)) |
+| LEARN-0 | DONE (2026-12-05, not yet merged) | The learning loop's capture (Phase 0, [design/LEARNING_LOOP.md](design/LEARNING_LOOP.md) §3, SW-037). Every owner decision is recorded in `owner_decisions` with the Judge's verdict at the time and the agreement computed by code. A reconciler backfills the pilot's decisions and runs nightly. The one-tap "Why?" row is at Gate 1, Gate 2 and the sample page. Nothing learns yet. Phases 1 to 3 stay in LEARN |
 
 ## Stage 5: reliability (PLANNED)
 
