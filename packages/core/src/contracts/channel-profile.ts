@@ -422,7 +422,7 @@ export type ChannelBrand = z.infer<typeof ChannelBrand>;
  * The compositions the packager draws (1280×720). The last two are THUMB-1's (SW-035): banner-scene, the owner's own
  * drafts (the presenter big on the left third over the episode's painted scene, a yellow torn-paper banner with two to
  * four words, the key word biggest over a red brush stroke); big-reaction, the presenter's head huge with a topic
- * costume, one or two words in the same banner, small figures of the episode's cast reacting at the sides.
+ * costume, one or two words in the same banner, the episode's painted place behind him and nothing else.
  */
 export const THUMBNAIL_LAYOUTS = ['character-side', 'mascot-reaction', 'subject-dominant', 'banner-scene', 'big-reaction'] as const;
 export type ThumbnailLayout = (typeof THUMBNAIL_LAYOUTS)[number];

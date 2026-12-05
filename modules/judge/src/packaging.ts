@@ -615,7 +615,7 @@ export function toPackageView(row: VideoPackage, thumbnailUrl: string | null = r
 interface ReportShape {
   durationMs?: number;
   chapters?: { sectionKey: string; startMs: number; firstWords: string }[];
-  castPlan?: { characters?: { key: string; name: string; basis: string; role?: string }[] };
+  castPlan?: { characters?: { key: string; name: string; basis: string }[] };
   music?: { attributions?: string[] };
 }
 
@@ -1022,7 +1022,7 @@ export class Packager {
             }
             let putKey: string | null = null;
             try {
-              const drawn = await this.sceneThumbnail(episode.channelId, layout, option, story, scene.png ?? keyArt.get(story.key)!.png, profile.thumbnail, cut.id);
+              const drawn = await this.sceneThumbnail(episode.channelId, layout, option, scene.png ?? keyArt.get(story.key)!.png, profile.thumbnail, cut.id);
               if ('reason' in drawn) {
                 skipped.push({ layout, reason: drawn.reason });
                 continue;
@@ -1262,13 +1262,12 @@ export class Packager {
   /**
    * A thumbnail in one of THUMB-1's layouts: the presenter from his approved pose with an expression's face (the
    * option's, else the pose's own; big-reaction's default is the strongest reaction), a topic costume on his head for
-   * big-reaction, the words with the key word, over the scene; big-reaction with up to two of the story's own cast.
+   * big-reaction, the words with the key word, over the scene; nothing else in the frame (no side figures).
    */
   private async sceneThumbnail(
     channelId: string,
     layout: ThumbnailLayout,
     option: CheckedEpisodeOption,
-    story: EpisodeStoryMaterial,
     picture: Uint8Array | null,
     style: ChannelThumbnail,
     seed: string,
@@ -1298,36 +1297,8 @@ export class Packager {
     const words = option.text.toUpperCase().split(/\s+/).filter(Boolean);
     const keyWord = layout === 'banner-scene' && option.keyWord && words.some((w) => w.replace(/[^\p{L}\p{N}]/gu, '') === option.keyWord!.toUpperCase().replace(/[^\p{L}\p{N}]/gu, '')) ? option.keyWord : null;
     const input = { scene: picture, presenter: { pose: poseFile.svg, face, costume: costumeSvg }, text: option.text, keyWord, seed: `${seed}:${layout}`, fontFamily: style.fontFamily, background: style.background };
-    const t = layout === 'banner-scene' ? await composeBannerScene(input) : await composeBigReaction({ ...input, sideFigures: await this.storySprites(story, 2) });
+    const t = layout === 'banner-scene' ? await composeBannerScene(input) : await composeBigReaction(input);
     return { t, pose, expression, costume, keyWord, notes };
-  }
-
-  /**
-   * Up to `n` of a story's own cast (its render's cast plan) as transparent sprites, in a pose that reacts where one is
-   * approved (shocked, surprised, pointing…), else their base drawing. Never the presenter, never a real person.
-   */
-  private async storySprites(story: EpisodeStoryMaterial, n: number): Promise<Uint8Array[]> {
-    const { db, providers } = this.deps;
-    const cast = ((story.report ?? {}) as ReportShape).castPlan?.characters ?? [];
-    const project = await db.project.findUnique({ where: { id: story.projectId }, select: { channelId: true } });
-    if (!project?.channelId) return [];
-    const out: Uint8Array[] = [];
-    for (const c of cast) {
-      if (out.length >= n) break;
-      if (c.basis === 'REAL_LABELLED') continue;
-      const row = await db.castCharacter.findUnique({
-        where: { channelId_key: { channelId: project.channelId, key: c.key } },
-        select: { role: true, status: true, baseAsset: { select: { storageKey: true } }, poses: { where: { status: 'APPROVED' }, orderBy: { poseKey: 'asc' }, select: { poseKey: true, spriteAsset: { select: { storageKey: true } } } } },
-      });
-      if (!row || row.status !== 'APPROVED' || row.role === 'presenter') continue;
-      const reacting = row.poses.find((p) => REACTING_POSE.test(p.poseKey));
-      try {
-        out.push(await providers.storage.get(reacting?.spriteAsset.storageKey ?? row.baseAsset.storageKey));
-      } catch (err) {
-        this.logger.warn({ story: story.key, character: c.key, err: errText(err) }, 'a cast sprite could not be read for the thumbnail');
-      }
-    }
-    return out;
   }
 
   /**
@@ -1403,8 +1374,6 @@ export const PAYS_OFF_VERDICTS: readonly string[] = ['ESTABLISHED', 'PROBABLE'];
 const KEY_ART_BEFORE = 0.8;
 /** The presenter's pose a layout draws when the Packager names none. */
 const DEFAULT_POSE: Partial<Record<ThumbnailLayout, PresenterPoseFile>> = { 'mascot-reaction': 'shocked', 'character-side': 'presenting', 'banner-scene': 'shocked', 'big-reaction': 'shocked' };
-/** A cast pose that reads as a reaction (a story figure at the side of a big-reaction thumbnail). */
-const REACTING_POSE = /shock|surpris|gasp|scare|afraid|fear|panic|point|alarm|astonish|amaz|horrif|cheer|laugh/i;
 
 /** How a THUMB-1 variant's scene was made: painted (its call, cost and cap) or the story's own picture. */
 interface SceneRecord {
@@ -1465,7 +1434,7 @@ const EPISODE_LAYOUT_WORDS: Record<ThumbnailLayout, (mascot: boolean) => string>
   'mascot-reaction': () => "mascot-reaction: the story's picture on the left two-thirds, the presenter reacting on the right",
   'character-side': (m) => `character-side: the story's picture with the words on one side${m ? ', the presenter small in the opposite corner' : ''}`,
   'banner-scene': () => "banner-scene: a painted scene of the episode full-bleed, the presenter big on the left third, the words on a yellow torn-paper banner, the key word on its own line, biggest, over a red brush stroke",
-  'big-reaction': () => "big-reaction: the presenter's head huge in the middle, reacting, a topic costume on his head, the words on the banner across the top, small figures of the story's own cast reacting at the sides",
+  'big-reaction': () => "big-reaction: the presenter's head huge in the middle, reacting, a topic costume on his head, the words on the banner across the top, the story's place behind him and nothing else in the frame",
 };
 
 /** The most words a layout takes: its own limit (THUMBNAIL_LAYOUT_WORDS) within the channel's maxWords. */

@@ -327,8 +327,8 @@ investigating.
     strongest reaction, a topic costume on his head when one fits (detective's
     fedora, explorer's pith helmet, miner's helmet, laurel wreath, top hat,
     captain's cap, hard hat, lab goggles), one or two words in the same banner
-    across the top, and one or two small figures from the episode's own cast at
-    the sides.
+    across the top, the episode's painted place behind him and nothing else (no
+    side figures: they take away from the thumbnail).
   - Then `subject-dominant`. Each layout has its own words, checked like a
     title. The costumes await the owner's approval and are drawn meanwhile.
   - Never another channel's character, caption treatment (white outlined

@@ -12,9 +12,9 @@ import { STICKER_HALO, haloed, meanLuma, opaqueBox } from './halo.ts';
  *   centre with two to four words, the key word on its own line and biggest, over a red brush stroke.
  * - big-reaction, the principles of a recurring-character channel in our own expression: the presenter's head huge
  *   (55–70% of the frame's height) a little right of centre, in his strongest reaction, a topic costume on his head;
- *   one or two words in the same banner across the top, his head over the banner's lower edge; one or two small
- *   figures of the episode's own cast reacting at the sides; the painted scene behind, brightened, softened and lifted
- *   behind his head so the face pops.
+ *   one or two words in the same banner across the top, his head over the banner's lower edge; nothing else in the
+ *   frame (no side figures: the owner's call); the painted scene behind, only lightly softened so the story's place
+ *   reads at the sides, brightened, and lifted behind his head so the face pops.
  *
  * Everything is the channel's own: its mascot's approved vector files, its palette, its font, its banner.
  */
@@ -47,8 +47,6 @@ export interface SceneThumbnailInput {
   /** The channel's thumbnail font (its first family is used). */
   fontFamily: string;
   background?: string;
-  /** big-reaction: up to two of the episode's cast (their sprites, transparent PNG). */
-  sideFigures?: readonly Uint8Array[];
 }
 
 export interface SceneThumbnailGeometry {
@@ -58,7 +56,6 @@ export interface SceneThumbnailGeometry {
   /** The head's height (antenna tips to the casing's bottom) in px, and as a share of the frame's height. */
   headHeight: number;
   headShare: number;
-  sideFigures: Box[];
   halo: boolean;
 }
 
@@ -149,29 +146,22 @@ export async function composeBannerScene(a: SceneThumbnailInput): Promise<SceneT
     .png()
     .toBuffer();
   const headHeight = (HEAD_UNITS.casingBottom - HEAD_UNITS.antennaTop) * k;
-  return { png: new Uint8Array(png), geometry: { banner, presenter: p.box, headHeight, headShare: headHeight / H, sideFigures: [], halo: p.halo } };
-}
-
-/** A cast sprite trimmed and fitted to a height (at most a width), as a transparent PNG. */
-async function fittedSprite(png: Uint8Array, maxW: number, maxH: number): Promise<{ buf: Buffer; width: number; height: number }> {
-  const buf = await sharp(png).ensureAlpha().trim({ threshold: 10 }).resize({ width: maxW, height: maxH, fit: 'inside' }).png().toBuffer();
-  const m = await sharp(buf).metadata();
-  return { buf, width: m.width ?? maxW, height: m.height ?? maxH };
+  return { png: new Uint8Array(png), geometry: { banner, presenter: p.box, headHeight, headShare: headHeight / H, halo: p.halo } };
 }
 
 /** big-reaction (a recurring character's huge reaction, in our own expression): see the module's comment. */
 export async function composeBigReaction(a: SceneThumbnailInput): Promise<SceneThumbnail> {
   const { width: W, height: H } = FRAME;
   const family = firstFamily(a.fontFamily);
-  // The scene brighter, softer and simpler, so the face pops.
-  const soft = await sceneBase(a.scene, a.background ?? '#0B0B0E', (s) => s.blur(5).modulate({ brightness: 1.12, saturation: 1.25 }));
+  // The scene brighter and only lightly softened: with nothing at the sides, the story's place is what fills them.
+  const soft = await sceneBase(a.scene, a.background ?? '#0B0B0E', (s) => s.blur(1.5).modulate({ brightness: 1.08, saturation: 1.2 }));
   // The banner across the top: one line, the words as one key line.
   const words = a.text.trim().toUpperCase().split(/\s+/).filter(Boolean).join(' ');
   const banner = await layoutBanner([{ text: words, key: true }], family, { region: { x: Math.round(W * 0.07), y: Math.round(H * 0.025), width: Math.round(W * 0.86), height: Math.round(H * 0.3) }, maxKeySize: 230, tiltDeg: -2 });
   // The head 55–70% of the frame's height (antenna tips to the casing's bottom), its crown (the costume's top, or the
   // casing's) over the paper's lower edge: the paper under him, the words over him, so no word is ever hidden.
   const span = HEAD_UNITS.casingBottom - HEAD_UNITS.antennaTop;
-  const k = ((BIG_HEAD_SHARE.max - 0.02) * H) / span;
+  const k = ((BIG_HEAD_SHARE.max - 0.005) * H) / span;
   const crownU = costumeTop(a.presenter.costume) ?? HEAD_UNITS.casingTop;
   const paperBottom = banner.paper.y + banner.paper.height;
   const crownY = paperBottom - banner.paper.height * 0.36;
@@ -179,36 +169,18 @@ export async function composeBigReaction(a: SceneThumbnailInput): Promise<SceneT
   const wordsBottom = Math.max(...banner.lines.map((l) => l.box.y + l.box.height));
   const casingBottom = Math.max(crownY + (HEAD_UNITS.casingBottom - crownU) * k, wordsBottom + 6 + span * k);
   const cx = W * 0.54;
-  // A radial lift behind the head.
+  // A radial lift behind the head, kept to the head's own surround so the sides stay the scene.
   const headCy = casingBottom - ((HEAD_UNITS.casingBottom - HEAD_UNITS.casingTop) * k) / 2;
-  const lift = `<defs><radialGradient id="lift" cx="${cx}" cy="${headCy}" r="${H * 0.62}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFF6D0" stop-opacity="0.62"/><stop offset="0.55" stop-color="#FFF6D0" stop-opacity="0.25"/><stop offset="1" stop-color="#FFF6D0" stop-opacity="0"/></radialGradient></defs><rect width="${W}" height="${H}" fill="url(#lift)"/>`;
+  const lift = `<defs><radialGradient id="lift" cx="${cx}" cy="${headCy}" r="${H * 0.55}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFF6D0" stop-opacity="0.62"/><stop offset="0.55" stop-color="#FFF6D0" stop-opacity="0.25"/><stop offset="1" stop-color="#FFF6D0" stop-opacity="0"/></radialGradient></defs><rect width="${W}" height="${H}" fill="url(#lift)"/>`;
   const base = await sharp(soft).composite([svgLayer(lift)]).png().toBuffer();
   const p = await placePresenter(base, a.presenter, k, { ux: 500, uy: HEAD_UNITS.casingBottom, x: Math.round(cx), y: Math.round(casingBottom) });
-  // The side figures: small, standing on the bottom edge at either side, clear of the head.
-  const side: OverlayOptions[] = [];
-  const sideBoxes: Box[] = [];
-  const figures = (a.sideFigures ?? []).slice(0, 2);
-  const roomLeft = Math.max(0, p.box.x - 16);
-  const roomRight = Math.max(0, W - (p.box.x + p.box.width) - 16);
-  for (const [i, sprite] of figures.entries()) {
-    const right = figures.length === 1 ? roomRight >= roomLeft : i === 1;
-    const room = right ? roomRight : roomLeft;
-    if (room < 90) continue;
-    const f = await fittedSprite(sprite, Math.min(room, Math.round(W * 0.26)), Math.round(H * 0.46));
-    const left = right ? W - f.width - Math.round(W * 0.02) : Math.round(W * 0.02);
-    const top = H - f.height - Math.round(H * 0.015);
-    const alpha = await sharp(f.buf).ensureAlpha().extractChannel(3).blur(6).toBuffer();
-    const shadow = await sharp({ create: { width: f.width, height: f.height, channels: 3, background: '#000000' } }).joinChannel(await sharp(alpha).linear(0.5, 0).toBuffer()).png().toBuffer();
-    side.push({ input: shadow, left: Math.min(left + 6, W - f.width), top: Math.min(top + 6, H - f.height) }, { input: f.buf, left, top });
-    sideBoxes.push({ x: left, y: top, width: f.width, height: f.height });
-  }
-  // Order: the figures, the paper, the head over the paper's lower edge, the words.
+  // Order: the paper, the head over the paper's lower edge, the words.
   const png = await sharp(base)
-    .composite([...side, svgLayer(bannerSvg(banner, a.seed, 'paper')), ...p.layers, svgLayer(bannerSvg(banner, a.seed, 'words'))])
+    .composite([svgLayer(bannerSvg(banner, a.seed, 'paper')), ...p.layers, svgLayer(bannerSvg(banner, a.seed, 'words'))])
     .png()
     .toBuffer();
   const headHeight = span * k;
-  return { png: new Uint8Array(png), geometry: { banner, presenter: p.box, headHeight, headShare: headHeight / H, sideFigures: sideBoxes, halo: p.halo } };
+  return { png: new Uint8Array(png), geometry: { banner, presenter: p.box, headHeight, headShare: headHeight / H, halo: p.halo } };
 }
 
 /** Whether every word of a banner stays inside the frame (its tilted boxes), with a margin. */

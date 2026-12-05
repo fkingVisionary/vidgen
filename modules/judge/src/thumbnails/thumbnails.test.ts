@@ -14,8 +14,8 @@ import { SCENE_PAINT_CAP_USD, paintScene, scenePrompt } from './scene.ts';
 /**
  * THUMB-1's two styles (SW-035) drawn from the brand's own vector art over a stand-in scene: the words never leave the
  * frame, the banner is the same for the same seed, the key word is the biggest, the big reaction's head is 55-70% of
- * the frame's height and its side figures inside the frame; the episode Packager's words per layout; the scene's paint
- * with a MOCK image provider. Nothing is called.
+ * the frame's height with nothing at its sides but the scene, lightly softened; the episode Packager's words per layout;
+ * the scene's paint with a MOCK image provider. Nothing is called.
  */
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -31,8 +31,31 @@ async function standInScene(): Promise<Uint8Array> {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#2b3a55"/><stop offset="1" stop-color="#c2793a"/></linearGradient></defs><rect width="1280" height="720" fill="url(#g)"/>${stripes}</svg>`;
   return new Uint8Array(await sharp(Buffer.from(svg)).png().toBuffer());
 }
-/** A small figure of the cast: a transparent PNG with a coloured shape. */
-const sprite = async () => new Uint8Array(await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="600"><ellipse cx="150" cy="300" rx="120" ry="280" fill="#884422"/></svg>')).png().toBuffer());
+/** A strip at one side of a picture, below the banner, in grey: what a thumbnail shows at its side. */
+const sideStrip = async (png: Uint8Array, left: number) => sharp(png).extract({ left, top: 360, width: 120, height: 340 }).greyscale().raw().toBuffer();
+/** How closely two strips follow each other (Pearson's r over their pixels): 1 is the same picture, brightness aside. */
+function likeness(a: Buffer, b: Buffer): number {
+  const n = a.length;
+  let ma = 0;
+  let mb = 0;
+  for (let i = 0; i < n; i++) {
+    ma += a[i]!;
+    mb += b[i]!;
+  }
+  ma /= n;
+  mb /= n;
+  let ab = 0;
+  let aa = 0;
+  let bb = 0;
+  for (let i = 0; i < n; i++) {
+    const da = a[i]! - ma;
+    const db = b[i]! - mb;
+    ab += da * db;
+    aa += da * da;
+    bb += db * db;
+  }
+  return ab / Math.sqrt(aa * bb);
+}
 
 function inFrame(g: SceneThumbnailGeometry) {
   expect(wordsInsideFrame(g.banner, 8), 'every word inside the frame, with a margin').toBe(true);
@@ -120,30 +143,31 @@ describe('the two styles (SW-035)', () => {
     }
   }, 60_000);
 
-  it('big-reaction: the head 55-70% of the frame high, one or two words across the top, the side figures inside the frame', async () => {
+  it('big-reaction: the head 55-70% of the frame high, one or two words across the top, nothing at the sides but the scene', async () => {
     const scene = await standInScene();
-    const figure = await sprite();
-    for (const [text, c, figures] of [
-      ['Backfired', 'detective-fedora', 2],
-      ['Shrinkflation', 'laurel-wreath', 1],
-      ['Rat tails', null, 0],
-      ['Kipper!', 'miner-helmet', 2],
+    const plain = { left: await sideStrip(scene, 0), right: await sideStrip(scene, FRAME.width - 120) };
+    for (const [text, c] of [
+      ['Backfired', 'detective-fedora'],
+      ['Shrinkflation', 'laurel-wreath'],
+      ['Rat tails', null],
+      ['Kipper!', 'miner-helmet'],
     ] as const) {
-      const t = await composeBigReaction({ scene, presenter: { pose: pose('shocked'), face: head('shocked'), costume: c ? costume(c) : null }, text, seed: `test:${text}`, fontFamily: FONT, sideFigures: Array.from({ length: figures }, () => figure) });
+      const t = await composeBigReaction({ scene, presenter: { pose: pose('shocked'), face: head('shocked'), costume: c ? costume(c) : null }, text, seed: `test:${text}`, fontFamily: FONT });
       inFrame(t.geometry);
-      expect(t.geometry.headShare, text).toBeGreaterThanOrEqual(BIG_HEAD_SHARE.min);
+      // The head at the top of its range: with the sides empty, he carries the frame.
+      expect(t.geometry.headShare, text).toBeGreaterThanOrEqual(BIG_HEAD_SHARE.max - 0.01);
       expect(t.geometry.headShare, text).toBeLessThanOrEqual(BIG_HEAD_SHARE.max);
       // Slightly off centre, overlapping the banner's lower edge.
       const centre = t.geometry.presenter.x + t.geometry.presenter.width / 2;
       expect(Math.abs(centre - FRAME.width / 2)).toBeLessThan(FRAME.width * 0.12);
       expect(t.geometry.presenter.y).toBeLessThan(t.geometry.banner.bounds.y + t.geometry.banner.bounds.height);
-      expect(t.geometry.sideFigures).toHaveLength(figures);
-      for (const b of t.geometry.sideFigures) {
-        expect(b.x).toBeGreaterThanOrEqual(0);
-        expect(b.y).toBeGreaterThanOrEqual(0);
-        expect(b.x + b.width).toBeLessThanOrEqual(FRAME.width);
-        expect(b.y + b.height).toBeLessThanOrEqual(FRAME.height);
-      }
+      // No side figures (the owner's call): either side below the banner is the scene itself, only lightly softened, so
+      // the story's place reads there (a heavy blur, or anything drawn over it, falls well below this).
+      expect(t.geometry.presenter.x, text).toBeGreaterThan(120);
+      expect(t.geometry.presenter.x + t.geometry.presenter.width, text).toBeLessThan(FRAME.width - 120);
+      expect(t.geometry).not.toHaveProperty('sideFigures');
+      expect(likeness(await sideStrip(t.png, 0), plain.left), text).toBeGreaterThan(0.975);
+      expect(likeness(await sideStrip(t.png, FRAME.width - 120), plain.right), text).toBeGreaterThan(0.975);
     }
   }, 60_000);
 
