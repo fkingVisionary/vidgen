@@ -1,5 +1,5 @@
 import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, FRAME_STALENESS_CHECKED, type EpisodeStatus } from '@docengine/core';
-import { ProjectService } from '@docengine/pipeline';
+import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, type CandidateSpec, type Gate1Episode } from '../../../../test/fixtures/episode-director.ts';
 import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
@@ -10,6 +10,7 @@ import { reopenStory } from './budget.ts';
 import { DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector } from './director.ts';
 import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-facts.ts';
+import { DIRECTOR_STUCK_AFTER } from './steps/common.ts';
 
 /**
  * NARRATING and PRODUCING on a real database (A5b2). The measured runtime's actions: a story dropped (a new order by
@@ -427,5 +428,271 @@ describe('PRODUCING', () => {
     expect((await frameRenders(ep.frameProjectId)).map((j) => (j.input as { orderVersion: number }).orderVersion)).toEqual([2]);
     // Only K4's segment was marked in v2: the others came over with their renders.
     expect((await events(ep.frameProjectId, EPISODE_SEGMENT_RENDERED)).map((e) => (e.data as { orderVersion: number; projectId: string }).orderVersion)).toEqual([1, 1, 1, 2]);
+  });
+});
+
+/** The owner replaces `key` from a hold offering it (as resume does). */
+async function replace(ep: Gate1Episode, key: string): Promise<void> {
+  const ctx = new DirectorCtx({ db, projects: new ProjectService({ db }) }, ep.episodeId, async () => true);
+  expect(await ctx.escalate({ kind: 'order', code: 'hold', key: `test:replace:${key}`, message: 'The owner reviews the stories (test)', choices: [{ action: 'REPLACE', label: `Replace ${key}`, candidateKey: key }] }, 'PRODUCING')).toBe(true);
+  await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: key }, 'owner');
+}
+
+/** The replacement K4 commissioned from ORDERING, researched, accepted and scripted (`sec`), on a story engine 2 architecture. */
+async function replacement(d: EpisodeDirector, ep: Gate1Episode, sec = 330): Promise<string> {
+  const k4 = await storyOf(db, ep.episodeId, 'K4');
+  await researched(db, k4);
+  await scriptCommission(db, k4, 'ACCEPTED');
+  await advance(d, ep.episodeId);
+  await scriptApproved(db, k4, { estimatedSec: sec });
+  await db.storyArchitecture.updateMany({ where: { projectId: k4 }, data: { engineVersion: 2 } });
+  await cancelQueued(db, ep.episodeId);
+  return k4;
+}
+
+/** A story's revision landed (approved at `sec`, its SCRIPT job done): the project at SCRIPT_APPROVED on script v2. */
+async function revisionLanded(projectId: string, sec: number): Promise<void> {
+  await db.job.updateMany({ where: { projectId, type: 'SCRIPT', status: 'QUEUED' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+  const v1 = await db.script.findFirstOrThrow({ where: { projectId, version: 1 } });
+  await db.script.update({ where: { id: v1.id }, data: { status: 'SUPERSEDED' } });
+  await db.script.create({ data: { projectId, storyId: v1.storyId, version: 2, status: 'APPROVED', title: 'A story, tightened (test)', estimatedDurationSec: sec, qualityPassed: true } });
+  await db.project.update({ where: { id: projectId }, data: { status: 'SCRIPT_APPROVED', statusChangedAt: new Date() } });
+}
+
+describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)', () => {
+  it('S1: a replacement in PRODUCING, then the measure runs over: the rendered stories keep their renders, the replacement is cut, and once it is cut the owner is asked', async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
+    const profile = await voiceProfile(db);
+    const stories = await scriptedEpisode(db, d, ep);
+    await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
+    await until(d, ep.episodeId, 'NARRATING');
+    // 480.8 + 300.8 + 300.8 + 162.5 = 1244.9 s: inside.
+    await narrated(db, stories.K1!, 480_000, profile);
+    await narrated(db, stories.K2!, 300_000, profile);
+    await narrated(db, stories.K3!, 300_000, profile);
+    await until(d, ep.episodeId, 'PRODUCING');
+    for (const s of await segmentsOf(ep.episodeId, 1, 'STORY')) await renderPassed(db, s.storyProjectId!);
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY')).every((s) => s.status === 'RENDERED')).toBe(true);
+
+    await replace(ep, 'K3');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
+    const k4 = await replacement(d, ep);
+    await until(d, ep.episodeId, 'NARRATING');
+    // K4 narrated long: 480.8 + 300.8 + 400.8 + 162.5 = 1344.9 s, over 21.5 min at the pitched count. K1 is the
+    // longest but rendered: K4, the longest story that may be cut, is tightened (to 400 − 54.9 → 345 s).
+    await narrated(db, k4, 400_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: '2 of 3 stories are narrated (K4 is not yet)' });
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'TIGHTEN', 'K4']]);
+    expect(calls.rewound).toEqual([k4]);
+    expect(calls.revised.map((r) => [r.projectId, r.brief.match(/^Cut this script to (\d+) seconds/)?.[1]])).toEqual([[k4, '345']]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
+    expect(await db.job.count({ where: { projectId: stories.K1!, type: 'SCRIPT', status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
+    expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'RENDERED' });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
+
+    // The cut lands long (380 s) and is narrated: 480.8 + 300.8 + 380.8 + 162.5 = 1324.9 s, still over. K1 and K2 are
+    // rendered, K4 was tightened once in v2: no story may be cut, and the owner is asked.
+    await revisionLanded(k4, 380);
+    await narrated(db, k4, 380_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'NARRATING' });
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'ESCALATE', null]]);
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'runtime', code: 'runtime-window', choices: [{ action: 'PROCEED', label: 'Go on at 22.1 min' }, { action: 'CONTINUE', label: 'I changed a story: measure again' }] });
+    expect(held.message).toBe(
+      "The stories' narration measures 22.1 min with the frame's planned parts, over the episode's 15 min–21.5 min, and the Director cannot cut more on its own (K1, K2 are storyboarded or rendered already, so their scripts are not cut; K4 was tightened once in running order v2 already)",
+    );
+    await ep.episodes.resume(ep.episodeId, { action: 'PROCEED' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect(calls.rewound).toEqual([k4]);
+    expect(calls.revised).toHaveLength(1);
+  });
+
+  it('S5: a replacement in PRODUCING, then the estimate runs over at ORDERING: the replacement is tightened from its approved script, never the rendered story', async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
+    const profile = await voiceProfile(db);
+    // 500 + 300 + 300 + 162.5 = 1262.5 s: inside.
+    const stories = await scriptedEpisode(db, d, ep, { sec: { K1: 500, K2: 300, K3: 300 } });
+    await until(d, ep.episodeId, 'NARRATING');
+    for (const p of Object.values(stories)) await narrated(db, p, 300_000, profile);
+    await until(d, ep.episodeId, 'PRODUCING');
+    for (const s of await segmentsOf(ep.episodeId, 1, 'STORY')) await renderPassed(db, s.storyProjectId!);
+    await advance(d, ep.episodeId);
+    await replace(ep, 'K3');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
+    // K4 estimated at 400 s: 500 + 300 + 400 + 162.5 = 1362.5 s, over. K1 (the longest) is rendered: K4 is cut.
+    const k4 = await replacement(d, ep, 400);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING', waiting: '2 of 3 scripts are approved' });
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['ESTIMATE', 2, 'TIGHTEN', 'K4']]);
+    expect(calls.rewound).toEqual([]);
+    expect(calls.revised.map((r) => r.projectId)).toEqual([k4]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
+  });
+
+  it("S6: a story rendered but not yet marked when a replacement sends the order back is not cut, and is marked from its render once it is the story's narration", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
+    const profile = await voiceProfile(db);
+    const stories = await scriptedEpisode(db, d, ep);
+    await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
+    await until(d, ep.episodeId, 'NARRATING');
+    await narrated(db, stories.K1!, 480_000, profile);
+    await narrated(db, stories.K2!, 300_000, profile);
+    await narrated(db, stories.K3!, 300_000, profile);
+    await until(d, ep.episodeId, 'PRODUCING');
+    // K1's render passes before the Director looks; K3 is replaced in the same moment.
+    const k1Render = await renderPassed(db, stories.K1!, { durationMs: 481_000 });
+    await replace(ep, 'K3');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
+    const k4 = await replacement(d, ep);
+    await until(d, ep.episodeId, 'NARRATING');
+    expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'PLANNED' });
+    // Over (1344.9 s): K1 is storyboarded (its segment not marked yet): K4 is cut, not K1.
+    await narrated(db, k4, 400_000, profile);
+    await advance(d, ep.episodeId);
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'TIGHTEN', 'K4']]);
+    expect(calls.rewound).toEqual([k4]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
+    // K4's cut lands (340 s) and is narrated: 480.8 + 300.8 + 340.8 + 162.5 = 1284.9 s, inside: PRODUCING marks K1
+    // from its render, which was made from K1's narration as it stands.
+    await revisionLanded(k4, 340);
+    await narrated(db, k4, 340_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'RENDERED', animationRenderId: k1Render.renderId, durationMs: 481_000 });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
+  });
+
+  it("marks a story's segment only from a render of its current approved narration: a story narrated again after its render waits for its new render", async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    const story = s1!.storyProjectId!;
+    // Rendered from its narration, then narrated again (a voice fix on its own project) before the Director looks.
+    const old = await renderPassed(db, story);
+    await narrated(db, story, 290_000, profile);
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'PLANNED', animationRenderId: null });
+    expect(await db.catalogueStory.count({ where: { projectId: story } })).toBe(0);
+    // Rendered again from the new narration: marked from that render.
+    const again = await renderPassed(db, story, { durationMs: 291_000 });
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: again.renderId, durationMs: 291_000 });
+    expect(again.renderId).not.toBe(old.renderId);
+  });
+
+  it('a rendered story rewound by hand: the owner goes on, and NARRATING measures it by its render (no wait for a narration that never comes)', async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, episodeCapUsd: 100 });
+    const profile = await voiceProfile(db);
+    const stories = await producing(d, ep, profile);
+    for (const s of await segmentsOf(ep.episodeId, 1, 'STORY')) await renderPassed(db, s.storyProjectId!);
+    await advance(d, ep.episodeId);
+    await replace(ep, 'K3');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
+    const k4 = await replacement(d, ep);
+    await until(d, ep.episodeId, 'NARRATING');
+    // K1, rendered and carried into v2, is rewound by hand on its own project: the owner is told, and goes on.
+    await db.project.update({ where: { id: stories.K1! }, data: { status: 'SCRIPT_DRAFT', statusChangedAt: new Date() } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'NARRATING' });
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'order', code: 'hold', key: expect.stringMatching(/^story-rewound:/) });
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await narrated(db, k4, 300_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['MEASURED', 2, 'IN_WINDOW', null]]);
+    const measured = (await events(ep.frameProjectId, EPISODE_RUNTIME_CHECKED)).at(-1)!.data as { key: string; stories: { key: string; sec: number }[] };
+    expect(measured.stories.find((s) => s.key === 'K1')).toEqual({ key: 'K1', sec: 300.8 });
+    expect(calls.rewound).toEqual([]);
+  });
+});
+
+describe('A refused tighten is a refusal (KI-286)', () => {
+  it('S2: refused before anything moves (no story engine 2 architecture): nothing rewound or narrated again, counted on each sweep, and held for the owner after the usual number', async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const stories = await scriptedEpisode(db, d, ep);
+    await until(d, ep.episodeId, 'NARRATING');
+    const profile = await voiceProfile(db);
+    await narrated(db, stories.K1!, 400_000, profile);
+    await narrated(db, stories.K2!, 410_000, profile);
+    await narrated(db, stories.K3!, 400_000, profile);
+    const refusal = "refused: K2's script cannot be tightened for the runtime: its architecture v1 was built by story engine 1, and a revision needs a Story Engine 2.0 one";
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: refusal });
+    for (let i = 1; i < DIRECTOR_STUCK_AFTER; i++) {
+      expect(await d.sweep()).toBe(1);
+      expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    }
+    expect(await d.sweep()).toBe(1);
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'job-failed', code: 'stuck', key: `director-stuck:NARRATING:${refusal}` });
+    expect(held.message).toContain(refusal);
+    expect(calls.rewound).toEqual([]);
+    expect(calls.revised).toEqual([]);
+    expect(await db.voiceRun.count({ where: { projectId: stories.K2! } })).toBe(1);
+    expect(await checks(ep.frameProjectId)).toEqual([
+      ['ESTIMATE', 1, 'IN_WINDOW', null],
+      ['MEASURED', 1, 'TIGHTEN', 'K2'],
+    ]);
+  });
+
+  it('refused after the rewind: asked again while nothing moved, and once the story is narrated again it is measured again and not cut again (one narration more at most)', async () => {
+    const ai = new FakeStudioAI();
+    const projects = new ProjectService({ db });
+    const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } } as never);
+    const { scripts, calls } = spyScripts(projects);
+    let refuse = '';
+    const d = new EpisodeDirector({
+      db,
+      projects,
+      judge,
+      scripts: {
+        ...scripts,
+        reviseScript: async (...a: Parameters<ProjectService['reviseScript']>) => {
+          if (a[0] === refuse) {
+            calls.revised.push({ projectId: a[0], sections: [], brief: 'refused (test)' });
+            throw new ConflictError('The project changed meanwhile (test)');
+          }
+          return scripts.reviseScript(...a);
+        },
+      },
+    });
+    directors.push(d);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const stories = await scriptedEpisode(db, d, ep);
+    await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
+    refuse = stories.K2!;
+    await until(d, ep.episodeId, 'NARRATING');
+    const profile = await voiceProfile(db);
+    await narrated(db, stories.K1!, 400_000, profile);
+    await narrated(db, stories.K2!, 410_000, profile);
+    await narrated(db, stories.K3!, 400_000, profile);
+    const refusal = "refused: K2's script cannot be tightened for the runtime: The project changed meanwhile (test)";
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: refusal });
+    expect(calls.rewound).toEqual([stories.K2]);
+    expect((await db.project.findUniqueOrThrow({ where: { id: stories.K2! } })).status).toBe('SCRIPT_APPROVED');
+    // Asked again while K2 waits at its approved script (nothing narrated is thrown away by it).
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: refusal });
+    expect(calls.rewound).toEqual([stories.K2]);
+    // Its Autopilot narrates it again (NARRATING does not hold an approved script): the runtime is measured again, K2
+    // was tightened once in v1 and is not cut again: the next longest story is.
+    await narrated(db, stories.K2!, 410_000, profile);
+    refuse = '';
+    await advance(d, ep.episodeId);
+    expect(await checks(ep.frameProjectId)).toEqual([
+      ['ESTIMATE', 1, 'IN_WINDOW', null],
+      ['MEASURED', 1, 'TIGHTEN', 'K2'],
+      ['MEASURED', 1, 'TIGHTEN', 'K3'],
+    ]);
+    expect(calls.rewound).toEqual([stories.K2, stories.K3]);
+    expect(await db.voiceRun.count({ where: { projectId: stories.K2! } })).toBe(2);
   });
 });

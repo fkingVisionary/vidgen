@@ -1,7 +1,8 @@
-import { type EpisodeStatus, type RuntimeAction, type RuntimeCheck } from '@docengine/core';
+import { statusIndex, type EpisodeStatus, type ProjectStatus, type RuntimeAction, type RuntimeCheck } from '@docengine/core';
 import type { Job, Prisma, Tx } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
-import { canCommit, commitmentUsd } from '../budget.ts';
+import { budgetCheck, stepEstimateUsd } from '../../budget.ts';
+import { canCommit, commitmentUsd, episodeBudget } from '../budget.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { candidatesByKey, memberOf, narratedOrLater, openMembers, promoteStandby, recordRuntimeCheck, releaseStory, standbyOf, writeOrderVersion, type ProductionView } from '../production-facts.ts';
 import { nextByRank } from '../replacements.ts';
@@ -16,7 +17,9 @@ import { cannotStartHold } from './common.ts';
  * transaction that carries out its action, so a replay finds it done: a standby commissioned (or skipped and recorded:
  * Q2), the standby promoted, a story added (under canCommit: a story that does not fit holds the episode, `budget`),
  * the weakest story dropped. A tighten is recorded first and its revision asked for after the commit (the revision is
- * the project's own transaction); the step that decided it re-asks while the story's script is unchanged.
+ * the project's own transaction); the step that decided it re-asks while the story's script, and the measure the
+ * check was keyed on, are unchanged. A story storyboarded or rendered, or tightened once in the order version, is never
+ * cut (notCut): the check tightens another or escalates.
  */
 
 export type RuntimeActionStep = { kind: 'RUNTIME'; key: string; check: RuntimeCheck; wanted?: RuntimeAction };
@@ -26,6 +29,43 @@ export type TightenStep = { kind: 'TIGHTEN'; key: string; candidateKey: string; 
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const minutes = (s: number) => `${(s / 60).toFixed(1)} min`;
+
+/**
+ * Where a story's tighten starts from: its approved script, or its narration (rewound to its approved script first,
+ * and narrated again after the revision, under the story's own cap). Never a story storyboarded or later: its render
+ * stands for its narration (notCut).
+ */
+export const TIGHTEN_FROM: readonly ProjectStatus[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE'];
+
+/**
+ * Why a story's script is not cut for the runtime (null: it may be; a runtime check gives it as RuntimeStory.fixed):
+ *   - it is storyboarded or rendered (past VOICE_COMPLETE, or its segment in the order in force RENDERED): a render
+ *     stands for its narration, so cutting the script would throw the render away, and a finished story's spend is
+ *     no longer what the episode committed;
+ *   - it was tightened once in this order version already: at most one tighten per story per order version, so a
+ *     revision refused, or a narration that came back long again, never loops (KI-286).
+ */
+export function notCut(snap: EpisodeSnapshot, view: Pick<ProductionView, 'checks'>, c: CandidateSnap): string | null {
+  const m = memberOf(snap, c);
+  if (!m) return null;
+  const at = m.status === 'FAILED' ? m.failedFromStatus : m.status;
+  if (m.segmentStatus === 'RENDERED' || (at !== null && statusIndex(at) > statusIndex('VOICE_COMPLETE'))) return 'storyboarded or rendered already';
+  const v = snap.episode.orderVersion;
+  if (view.checks.some((r) => r.check.orderVersion === v && r.check.action === 'TIGHTEN' && r.check.target === c.key && !r.wanted)) return `tightened once in running order v${v} already`;
+  return null;
+}
+
+/** What an over-the-window hold adds when stories could not be cut ('': every story could). */
+export function notCutClause(snap: EpisodeSnapshot, view: Pick<ProductionView, 'checks'>, live: readonly CandidateSnap[]): string {
+  const why = new Map<string, string[]>();
+  for (const c of live) {
+    const w = notCut(snap, view, c);
+    if (w) why.set(w, [...(why.get(w) ?? []), c.key]);
+  }
+  return [...why]
+    .map(([w, keys]) => (w.startsWith('tightened') ? `${keys.join(', ')} ${keys.length === 1 ? 'was' : 'were'} ${w}` : `${keys.join(', ')} ${keys.length === 1 ? 'is' : 'are'} ${w}, so ${keys.length === 1 ? 'its script is' : 'their scripts are'} not cut`))
+    .join('; ');
+}
 
 /** Whether the episode is still as the decision saw it (its status, its order, no hold). */
 function unchanged(e: { status: EpisodeStatus; holdReason: string | null; orderVersion: number } | null, snap: EpisodeSnapshot): boolean {
@@ -179,29 +219,61 @@ export async function applyRuntime(ctx: DirectorCtx, snap: EpisodeSnapshot, view
   return 'did';
 }
 
-/** Asks for a TIGHTEN's revision: the story's narration rewound to its approved script first when it has one, then "cut to N s". */
+/**
+ * Asks for a TIGHTEN's revision: the story's narration rewound to its approved script first when it has one, then "cut
+ * to N s". Before anything moves: the story can start (startRefusal); its revision would be taken (the checks
+ * reviseScript makes: an approved Story Engine 2.0 architecture, which the script tells); and the story's own cap
+ * covers the revision and, when its narration is rewound, that narration made again (the SCRIPT and VOICE estimates,
+ * as the Autopilot checks a member's step; `budget` when it does not). A refusal before the rewind throws no
+ * narration away. A refusal (here, or the project's own after the rewind) is `refused:`, which the Director counts:
+ * the same refusal on DIRECTOR_STUCK_AFTER sweeps in a row holds the episode (stuckHold).
+ */
 export async function applyTighten(ctx: DirectorCtx, snap: EpisodeSnapshot, a: TightenStep): Promise<Applied> {
   const scripts = ctx.deps.scripts;
   if (!scripts) return { hold: scriptsMissingHold(`tighten ${a.candidateKey}'s script`) };
   const refused = await startRefusal(ctx.db, a.projectId);
   if (refused) return { hold: cannotStartHold(refused, `the tightening of ${a.candidateKey}'s script`) };
   const m = snap.members.find((x) => x.projectId === a.projectId);
+  const rewind = a.rewind && !!m && m.status !== 'SCRIPT_APPROVED';
+  const cannot = (why: string): Applied => ({ wait: `refused: ${a.candidateKey}'s script cannot be tightened for the runtime: ${why}` });
+  const approved = await ctx.db.storyArchitecture.findFirst({ where: { projectId: a.projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true, engineVersion: true } });
+  const base = await ctx.db.script.findUnique({ where: { projectId_version: { projectId: a.projectId, version: a.baseVersion } }, select: { storyId: true } });
+  if (!approved) return cannot('it has no approved story architecture');
+  if (approved.engineVersion !== 2) return cannot(`its architecture v${approved.version} was built by story engine 1, and a revision needs a Story Engine 2.0 one`);
+  if (!base || base.storyId !== approved.id) return cannot(`its script v${a.baseVersion} tells an architecture that is no longer the approved one`);
+  const member = (await episodeBudget(ctx.db, snap.episode.id)).members.find((x) => x.projectId === a.projectId);
+  const capUsd = member?.capUsd ?? 0;
+  const estimateUsd = (await stepEstimateUsd(ctx.db, a.projectId, 'SCRIPT')) + (rewind ? await stepEstimateUsd(ctx.db, a.projectId, 'VOICE') : 0);
+  const budget = budgetCheck(member?.spentUsd ?? 0, estimateUsd, capUsd, `Cutting ${a.candidateKey}'s script${rewind ? ' and narrating it again' : ''}`, "the episode's cap per story");
+  if (!budget.ok) {
+    return {
+      hold: {
+        kind: 'budget',
+        code: 'budget',
+        key: `story-cap:tighten:${a.key}:${a.candidateKey}:${capUsd}`,
+        message: `${a.candidateKey}'s script is to be cut to ${a.sec} s for the runtime, and the story's budget does not cover it: ${budget.reason}. Grant the story more to cut it`,
+        choices: [{ action: 'CONTINUE', label: "Go on: the story's budget is raised" }],
+        numbers: { spentUsd: budget.spentUsd, estimateUsd, capUsd },
+      },
+    };
+  }
   const brief = `Cut this script to ${a.sec} seconds or less: the episode runs over its runtime window. Keep the hook, the payoff and every key claim; cut repetition and the least needed detail first. Do not go below ${a.floorSec} seconds.`;
   try {
-    if (a.rewind && m && m.status !== 'SCRIPT_APPROVED') await scripts.rewind(a.projectId, { to: 'SCRIPT_APPROVED', reason: `The episode's Director tightens the script to ${a.sec} s for the runtime: its narration is made again after` }, DIRECTOR_ACTOR);
+    if (rewind) await scripts.rewind(a.projectId, { to: 'SCRIPT_APPROVED', reason: `The episode's Director tightens the script to ${a.sec} s for the runtime: its narration is made again after` }, DIRECTOR_ACTOR);
     await scripts.reviseScript(a.projectId, { baseVersion: a.baseVersion, brief }, DIRECTOR_ACTOR);
   } catch (err) {
-    if (err instanceof ConflictError) return { wait: `${a.candidateKey}'s script cannot be tightened now: ${err.message}` };
+    if (err instanceof ConflictError) return cannot(err.message);
     throw err;
   }
-  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, sec: a.sec }, "the Director asked for a story's script to be tightened");
+  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, sec: a.sec, estimateUsd }, "the Director asked for a story's script to be tightened");
   return 'did';
 }
 
 /**
  * The TIGHTEN a recorded check asked for and that has not happened yet (null: none): the check's story still has the
- * script the check cut (same id), is not being revised (no SCRIPT job, not in its script phase) and is at a status a
- * revision starts from (`from`: SCRIPT_APPROVED at ORDERING; VOICE_COMPLETE or SCRIPT_APPROVED at NARRATING).
+ * script the check cut (same id), is not being revised (no job running, not in its script phase), is not rendered (its
+ * segment in the order in force is not RENDERED), and is at a status a revision starts from (`from`: TIGHTEN_FROM; or
+ * SCRIPT_APPROVED alone, where a story rewound for its tighten has its revision asked again).
  */
 export function pendingTighten(snap: EpisodeSnapshot, view: ProductionView, keys: readonly string[], from: readonly string[], format: NonNullable<EpisodeSnapshot['episode']['settings']>['format']): TightenStep | null {
   for (const key of keys) {
@@ -211,7 +283,7 @@ export function pendingTighten(snap: EpisodeSnapshot, view: ProductionView, keys
     const m = c ? memberOf(snap, c) : null;
     const fact = c ? view.stories.get(c.key) : undefined;
     if (!c || !m || m.archived || fact?.script?.id !== r.tighten.scriptId) continue;
-    if (m.activeJobs.length || !from.includes(m.status)) continue;
+    if (m.activeJobs.length || m.segmentStatus === 'RENDERED' || !from.includes(m.status)) continue;
     const t = tightenToSec(r.check, format);
     return { kind: 'TIGHTEN', key, candidateKey: c.key, projectId: m.projectId, baseVersion: r.tighten.scriptVersion, sec: r.tighten.sec, floorSec: t.floorSec, rewind: m.status !== 'SCRIPT_APPROVED' };
   }

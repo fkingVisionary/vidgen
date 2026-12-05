@@ -27,10 +27,10 @@ import {
   type ProductionView,
 } from '../production-facts.ts';
 import { adjacencyPenalties, ORDER_PROBLEM_AT, proposeRunningOrder, validateOrderProposal, type AdjacentPair, type OrderStory } from '../running-order.ts';
-import { estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey } from '../runtime.ts';
+import { estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey, type RuntimeStory } from '../runtime.ts';
 import { applyCommissioning, decideCommissioning, liveStories, type CommissionAction, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, channelRefusal, resumedFor } from './common.ts';
-import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
+import { applyRuntime, applyTighten, notCut, notCutClause, pendingTighten, TIGHTEN_FROM, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
 
 /**
  * ORDERING (docs/design/ANTHOLOGY_EPISODES.md §5.1–§5.5). Every story the episode tells has an approved script, held
@@ -44,7 +44,8 @@ import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, typ
  *      version N+1 and supersedes version N, in one transaction (stories rendered under N stay RENDERED: rule (b));
  *   5. checks the estimated runtime (ESTIMATE, keyed by runtimeCheckKey over the script ids) and carries out its
  *      action: a standby (skipped when the budget does not cover it, Q2), the standby promoted, a story added (held
- *      `budget` when it does not fit), the weakest dropped, the longest tightened, or the owner asked (`runtime`);
+ *      `budget` when it does not fit), the weakest dropped, the longest story that may be cut tightened (never one
+ *      storyboarded or rendered, nor one tightened once in the order: notCut), or the owner asked (`runtime`);
  *   6. pre-checks the order by code (§5.4, Q1): a pair of similar stories side by side that another order avoids is
  *      sent back by code (a round); one no order avoids is stated to the Judge as a fact (no round);
  *   7. asks the Judge (EPISODE, on the frame project, the frame's cap), once per artifact (episode-artifact.ts): PASS
@@ -136,14 +137,15 @@ export function precheckOrder(ordered: readonly OrderStory[], format: NonNullabl
 function estimateOf(snap: EpisodeSnapshot, view: ProductionView, live: readonly CandidateSnap[]): { key: string; check: RuntimeCheck } | { missing: string } {
   const settings = snap.episode.settings!;
   const ids: string[] = [];
-  const stories: { key: string; sec: number; commissionScore: number }[] = [];
+  const stories: RuntimeStory[] = [];
   for (const c of live) {
     const fact = view.stories.get(c.key);
     const m = memberOf(snap, c);
     const sec = fact?.script?.estimatedSec ?? m?.script?.estimatedSec ?? null;
     if (!fact?.script || sec === null) return { missing: c.key };
     ids.push(fact.script.id);
-    stories.push({ key: c.key, sec, commissionScore: c.commissionScore ?? 0 });
+    // A story storyboarded or rendered before the episode came back, or tightened once in this order, is not cut.
+    stories.push({ key: c.key, sec, commissionScore: c.commissionScore ?? 0, fixed: !!notCut(snap, view, c) });
   }
   const key = runtimeCheckKey('ESTIMATE', snap.episode.orderVersion, ids);
   const recorded = recordedCheck(view, key);
@@ -243,7 +245,7 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
   const check = recorded.check;
   if (!recorded.wanted) {
     if (check.action === 'TIGHTEN') {
-      const t = pendingTighten(snap, view, [estimate.key], ['SCRIPT_APPROVED'], settings.format);
+      const t = pendingTighten(snap, view, [estimate.key], TIGHTEN_FROM, settings.format);
       if (t) return { kind: 'act', action: t, why: `${t.candidateKey}'s script is cut to ${t.sec} s for the runtime` };
       return { kind: 'wait', why: `${check.target}'s script is being tightened for the runtime` };
     }
@@ -257,7 +259,7 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
             kind: 'runtime',
             code: 'runtime-window',
             key,
-            message: `The stories' scripts are estimated at ${minutes(check.totalSec)}, ${over ? 'over' : 'under'} the episode's ${minutes(check.window.minSec)}–${minutes(check.window.maxSec)}, and the Director cannot ${over ? 'cut' : 'add'} more on its own${runtimeAdjustmentsUsed(view.checks.map((c) => ({ key: c.key, action: c.check.action })), estimate.key) >= EPISODE_LOOPS.runtimeAdjustments ? ` (its ${EPISODE_LOOPS.runtimeAdjustments} runtime adjustments are used)` : ''}`,
+            message: `The stories' scripts are estimated at ${minutes(check.totalSec)}, ${over ? 'over' : 'under'} the episode's ${minutes(check.window.minSec)}–${minutes(check.window.maxSec)}, and the Director cannot ${over ? 'cut' : 'add'} more on its own${runtimeAdjustmentsUsed(view.checks.map((c) => ({ key: c.key, action: c.check.action })), estimate.key) >= EPISODE_LOOPS.runtimeAdjustments ? ` (its ${EPISODE_LOOPS.runtimeAdjustments} runtime adjustments are used)` : over && notCutClause(snap, view, live) ? ` (${notCutClause(snap, view, live)})` : ''}`,
             choices: [{ action: 'PROCEED', label: `Go on at ${minutes(check.totalSec)}` }, { action: 'CONTINUE', label: "I changed a story's script: check again" }],
             numbers: { totalSec: check.totalSec, minSec: check.window.minSec, maxSec: check.window.maxSec },
           },
@@ -340,9 +342,10 @@ export function decideOrdering(snap: EpisodeSnapshot, x: OrderingExtra): Decisio
     return commissioning.kind === 'hold' ? commissioning : { kind: 'wait', why: commissioning.why };
   }
 
-  // 3. Every story's approved script.
+  // 3. Every story's approved script (a story rendered in the order in force counts, whatever its project's status:
+  // the episode goes on with its render, rewoundStoryHold).
   const members = live.map((c) => memberOf(snap, c)!);
-  const ready = members.filter((m) => scripted(m) && m.script && !m.activeJobs.includes('SCRIPT'));
+  const ready = members.filter((m) => (scripted(m) && m.script && !m.activeJobs.includes('SCRIPT')) || m.segmentStatus === 'RENDERED');
   if (ready.length < members.length) return { kind: 'wait', why: `${ready.length} of ${members.length} scripts are approved` };
   if (live.length < PILOT_MIN_STORIES) return { kind: 'wait', why: `the episode has ${live.length} stories: it tells at least ${PILOT_MIN_STORIES}` };
   return decideOrder(snap, x, live);

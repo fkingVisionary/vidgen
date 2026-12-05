@@ -5,7 +5,7 @@ import { spentUsd } from '../../budget.ts';
 import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
 import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, type CatalogueEntry } from '../catalogue.ts';
 import { DIRECTOR_ACTOR, lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
-import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView, type SegmentFact } from '../production-facts.ts';
+import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
@@ -277,15 +277,20 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
 
 // ── Loading ──────────────────────────────────────────────────────────────────
 
-/** The marks the durable facts give for the order's unrendered story segments (§6.5, rule (a)). One query at a time. */
-export async function segmentMarks(db: Database, snap: EpisodeSnapshot, segments: readonly SegmentFact[]): Promise<SegmentMark[]> {
-  const open = segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED');
+/**
+ * The marks the durable facts give for the order's unrendered story segments (§6.5, rule (a)): the newest passed render
+ * of the story, made from the story's current approved narration (the render's voiceAssemblyId is the narration the
+ * production view reads for its newest approved script: a render of an earlier narration never stands for a newer
+ * one), and, for a story reopened for a fix, made after its reopening. One query at a time.
+ */
+export async function segmentMarks(db: Database, snap: EpisodeSnapshot, view: Pick<ProductionView, 'segments' | 'stories'>): Promise<SegmentMark[]> {
+  const open = view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED');
   if (!open.length) return [];
   const ids = open.map((s) => s.storyProjectId!);
   const renders = await db.animationRender.findMany({
     where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, projectId: true, assetId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } },
+    select: { id: true, projectId: true, assetId: true, voiceAssemblyId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } },
   });
   const newest = new Map<string, (typeof renders)[number]>();
   for (const r of renders) if (!newest.has(r.projectId)) newest.set(r.projectId, r);
@@ -303,6 +308,11 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, segments
     const r = newest.get(s.storyProjectId!);
     const j = r ? judgements.find((x) => x.artifactId === r.id && passed.has(x.id)) : undefined;
     if (!r || !j) continue;
+    // The render's input is the story's current approved narration: one made from an earlier narration (the story was
+    // narrated again since, or has no approved narration now) waits for the render of this one.
+    const key = snap.candidates.find((c) => c.id === s.candidateId)?.key;
+    const voice = key ? view.stories.get(key)?.voice : undefined;
+    if (!voice || r.voiceAssemblyId !== voice.id) continue;
     // Rule (a): a story reopened for a fix is rendered again before its segment is marked; its earlier render does not count.
     const at = reopened.get(s.storyProjectId!);
     if (at && r.createdAt.getTime() <= at.getTime()) continue;
@@ -312,7 +322,7 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, segments
     out.push({
       segmentId: s.id,
       segmentKey: s.segmentKey,
-      candidateKey: snap.candidates.find((c) => c.id === s.candidateId)?.key ?? '?',
+      candidateKey: key ?? '?',
       projectId: s.storyProjectId!,
       renderId: r.id,
       assetId: r.assetId!,
@@ -417,7 +427,7 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
 async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<ProducingExtra> {
   const { db } = ctx;
   const view = await loadProductionView(db, snap);
-  const marks = await segmentMarks(db, snap, view.segments);
+  const marks = await segmentMarks(db, snap, view);
   // Catalogue rows: a story marked now, or rendered (carried over, or marked before a crash) with its row missing or behind.
   const rendered = view.segments.filter((s) => s.role === 'STORY' && s.status === 'RENDERED' && s.storyProjectId && s.animationRenderId).map((s) => ({ projectId: s.storyProjectId!, renderId: s.animationRenderId! }));
   const wanted = await staleCatalogue(db, [...rendered, ...marks.map((m) => ({ projectId: m.projectId, renderId: m.renderId }))]);

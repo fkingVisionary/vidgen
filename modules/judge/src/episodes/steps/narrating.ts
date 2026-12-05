@@ -1,11 +1,10 @@
-import { PROJECT_STATUSES } from '@docengine/core';
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler } from '../director-ctx.ts';
 import { loadProductionView, memberOf, narratedOrLater, recordedCheck, standbyOf, type ProductionView } from '../production-facts.ts';
-import { measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec } from '../runtime.ts';
+import { measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec, type RuntimeStory } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { channelRefusal, cannotStartHold, resumedFor } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
-import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
+import { applyRuntime, applyTighten, notCut, notCutClause, pendingTighten, TIGHTEN_FROM, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
 
 /**
  * NARRATING (docs/design/ANTHOLOGY_EPISODES.md §5.6, §6.6). The running order passed: the Autopilot narrates each
@@ -14,15 +13,17 @@ import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, typ
  *
  *   1. reconciles the stories' facts; releases a standby whose commission or research failed;
  *   2. goes back to ORDERING when a slot is open (a story replaced by the owner, say): the order is judged again;
- *   3. asks again for a tighten a measured check recorded and that did not happen (its story's script is unchanged);
- *   4. waits for every story at VOICE_COMPLETE (or past it: rendered before a replacement brought the episode back)
- *      with an approved, complete narration of its approved script;
- *   5. checks the measured runtime (MEASURED, keyed by the narrations' assembly ids) and carries out its action:
- *      in the window, the standby released to reserve and PRODUCING; under it, the standby promoted or a story added
- *      (under canCommit; `budget` when it does not fit) and ORDERING; over it, the weakest dropped (a new order by
- *      code, no Judge) and PRODUCING, or the longest tightened (rewound to its approved script, "cut to N s"),
- *      staying here; the owner (`runtime`) when none of these can be made. PRODUCING releases the stories' holds:
- *      every member is nudged with the status change (KI-122).
+ *   3. waits for every story at VOICE_COMPLETE (or past it: storyboarded or rendered before a replacement brought the
+ *      episode back; a story rendered in the order in force is measured by its render, whatever its project's status)
+ *      with an approved, complete narration of its approved script; meanwhile a story rewound for a tighten whose
+ *      revision did not start has it asked again (its script unchanged: nothing narrated is thrown away by it);
+ *   4. checks the measured runtime (MEASURED, keyed by the narrations' assembly ids, measured again before any tighten
+ *      is asked again) and carries out its action: in the window, the standby released to reserve and PRODUCING;
+ *      under it, the standby promoted or a story added (under canCommit; `budget` when it does not fit) and ORDERING;
+ *      over it, the weakest dropped (a new order by code, no Judge) and PRODUCING, or the longest story that may be cut
+ *      tightened (rewound to its approved script, "cut to N s"), staying here; the owner (`runtime`) when none of
+ *      these can be made. A story storyboarded or rendered, or tightened once in the order version, is never cut
+ *      (notCut). PRODUCING releases the stories' holds: every member is nudged with the status change (KI-122).
  */
 
 export type NarratingAction = ReconcileAction | ReleaseStandbyStep | RuntimeActionStep | TightenStep;
@@ -33,21 +34,24 @@ export interface NarratingExtra {
 
 const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;
 
-/**
- * Where a story's tighten can start from: its approved script, or narrated or later (a story already storyboarded or
- * rendered when the episode came back from PRODUCING for a replacement is rewound to its approved script first).
- */
-const TIGHTEN_FROM: readonly string[] = PROJECT_STATUSES.filter((s) => s === 'SCRIPT_APPROVED' || narratedOrLater({ status: s }));
-
 /** The measured check's key and its check as computed now (null: a story is not narrated yet: `waiting` says which). */
 export function measuredOf(snap: EpisodeSnapshot, view: ProductionView): { key: string; check: ReturnType<typeof measuredAction> } | { waiting: string[]; narrated: number; of: number } {
   const live = liveStories(snap);
   const waiting: string[] = [];
-  const stories: { key: string; sec: number; commissionScore: number }[] = [];
+  const stories: RuntimeStory[] = [];
   const ids: string[] = [];
   for (const c of live) {
     const m = memberOf(snap, c);
     const fact = view.stories.get(c.key);
+    const fixed = !!notCut(snap, view, c);
+    // Rendered in the order in force, its project rewound by hand since (rewoundStoryHold): the episode goes on with
+    // its render, which is measured (its length, keyed by the render).
+    const segment = view.segments.find((s) => s.role === 'STORY' && s.candidateId === c.id);
+    if (m && !narratedOrLater(m) && segment?.status === 'RENDERED' && segment.animationRenderId && segment.durationMs) {
+      ids.push(`render:${segment.animationRenderId}`);
+      stories.push({ key: c.key, sec: storySec(segment.durationMs), commissionScore: c.commissionScore ?? 0, fixed: true });
+      continue;
+    }
     // Narrated: held at VOICE_COMPLETE with nothing running, or past it (storyboarded or rendered before the episode came
     // back from PRODUCING for a replacement: its narration is final).
     if (!m || !narratedOrLater(m) || (m.status === 'VOICE_COMPLETE' && m.activeJobs.length) || !fact?.voice) {
@@ -55,7 +59,7 @@ export function measuredOf(snap: EpisodeSnapshot, view: ProductionView): { key: 
       continue;
     }
     ids.push(fact.voice.id);
-    stories.push({ key: c.key, sec: storySec(fact.voice.totalDurationMs), commissionScore: c.commissionScore ?? 0 });
+    stories.push({ key: c.key, sec: storySec(fact.voice.totalDurationMs), commissionScore: c.commissionScore ?? 0, fixed });
   }
   if (waiting.length) return { waiting, narrated: stories.length, of: live.length };
   const key = runtimeCheckKey('MEASURED', snap.episode.orderVersion, ids);
@@ -84,12 +88,16 @@ export function decideNarrating(snap: EpisodeSnapshot, x: NarratingExtra): Decis
   }
 
   const v = snap.episode.orderVersion;
-  const measuredKeys = view.checks.filter((c) => c.check.stage === 'MEASURED' && c.check.orderVersion === v).map((c) => c.key);
-  const tighten = pendingTighten(snap, view, [...new Set(measuredKeys)].reverse(), TIGHTEN_FROM, settings.format);
-  if (tighten) return { kind: 'act', action: tighten, why: `${tighten.candidateKey}'s script is cut to ${tighten.sec} s for the measured runtime` };
-
   const measured = measuredOf(snap, view);
-  if ('waiting' in measured) return { kind: 'wait', why: `${measured.narrated} of ${measured.of} stories are narrated (${measured.waiting.join(', ')} ${measured.waiting.length === 1 ? 'is' : 'are'} not yet)` };
+  if ('waiting' in measured) {
+    // A story rewound for a tighten whose revision did not start (refused after the rewind, or the Director stopped
+    // between the two): its revision is asked again while its script is unchanged. Once it is narrated again, the
+    // runtime is measured again first (a new key), and a story tightened once in this order is not cut again.
+    const measuredKeys = [...new Set(view.checks.filter((c) => c.check.stage === 'MEASURED' && c.check.orderVersion === v).map((c) => c.key))].reverse();
+    const again = pendingTighten(snap, view, measuredKeys, ['SCRIPT_APPROVED'], settings.format);
+    if (again) return { kind: 'act', action: again, why: `${again.candidateKey}'s script is cut to ${again.sec} s for the measured runtime (its revision asked again)` };
+    return { kind: 'wait', why: `${measured.narrated} of ${measured.of} stories are narrated (${measured.waiting.join(', ')} ${measured.waiting.length === 1 ? 'is' : 'are'} not yet)` };
+  }
   const { key, check } = measured;
   const recorded = recordedCheck(view, key);
   const standby = standbyOf(snap);
@@ -128,14 +136,18 @@ export function decideNarrating(snap: EpisodeSnapshot, x: NarratingExtra): Decis
           kind: 'runtime',
           code: 'runtime-window',
           key: holdKey,
-          message: `The stories' narration measures ${minutes(check.totalSec)} with the frame's planned parts, ${over ? 'over' : 'under'} the episode's ${minutes(check.window.minSec)}–${minutes(check.window.maxSec)}, and the Director cannot ${over ? 'cut' : 'add'} more on its own`,
+          message: `The stories' narration measures ${minutes(check.totalSec)} with the frame's planned parts, ${over ? 'over' : 'under'} the episode's ${minutes(check.window.minSec)}–${minutes(check.window.maxSec)}, and the Director cannot ${over ? 'cut' : 'add'} more on its own${over && notCutClause(snap, view, live) ? ` (${notCutClause(snap, view, live)})` : ''}`,
           choices: [{ action: 'PROCEED', label: `Go on at ${minutes(check.totalSec)}` }, { action: 'CONTINUE', label: 'I changed a story: measure again' }],
           numbers: { totalSec: check.totalSec, minSec: check.window.minSec, maxSec: check.window.maxSec },
         },
       };
     }
-    case 'TIGHTEN':
+    case 'TIGHTEN': {
+      // Asked once the check is recorded; asked again only while the measure it was keyed on stands (this key).
+      const t = pendingTighten(snap, view, [key], TIGHTEN_FROM, settings.format);
+      if (t) return { kind: 'act', action: t, why: `${t.candidateKey}'s script is cut to ${t.sec} s for the measured runtime` };
       return { kind: 'wait', why: `${check.target}'s script is being tightened for the runtime` };
+    }
     default:
       // PROMOTE_STANDBY, ADD_STORY and DROP move the episode on in the transaction that records them.
       return { kind: 'wait', why: `the measured check's ${check.action} is carried out` };
