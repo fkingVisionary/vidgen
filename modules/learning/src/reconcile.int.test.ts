@@ -143,6 +143,41 @@ describe('the decision reconciler', () => {
     expect(await db.ownerDecision.findUniqueOrThrow({ where: { id: captured!.id } })).toMatchObject({ kind: 'NOTE', stage: 'SAMPLE', artifactKind: 'sample', artifactId: job.id, reasonTags: ['scenes-empty'], reasonAsked: 'ASKED', mock: true });
   });
 
+  it("compares a name's pronunciation and a film's title and thumbnail with the machine's first proposal; a later pick is a record of its own", async () => {
+    const film = await researchedFilm('names');
+    await db.projectEvent.create({ data: { projectId: film.projectId, type: 'PRONUNCIATION_PASS', message: 'test', data: { left: [{ term: 'Diocletian', suggestion: { method: 'ALIAS', pronunciation: 'die-oh-KLEE-shun', confidence: 0.6 } }] } } });
+    const name = await db.voicePronunciation.create({ data: { projectId: film.projectId, language: 'en', term: 'Diocletian', kind: 'person', method: 'ALIAS', pronunciation: 'dye-oh-KLEE-shun', status: 'APPROVED', source: 'owner', updatedBy: 'owner' } });
+    const pkg = await db.videoPackage.create({
+      data: {
+        projectId: film.projectId,
+        renderId: film.dossierId,
+        titles: ['The bulb that broke a nation', 'Tulips, briefly'],
+        chosenTitle: 'Tulips, briefly',
+        description: 'd',
+        chapters: [],
+        tags: [],
+        thumbnails: [{ layout: 'subject-dominant', paysOff: false }, { layout: 'mascot-reaction', paysOff: true }],
+        chosenThumbnail: 'mascot-reaction',
+      },
+    });
+    const first = await reconcileDecisions(db);
+    expect(first).toMatchObject({ written: 3, byKind: { PRONUNCIATION: 1, TITLE_PICK: 1, THUMBNAIL_PICK: 1 } });
+    const rows = await listDecisions(db, { projectId: film.projectId });
+    expect(rows.find((r) => r.kind === 'PRONUNCIATION')).toMatchObject({ sourceKey: `pronunciation:${name.id}:${name.updatedAt.toISOString()}`, stage: 'NARRATE', machine: { method: 'ALIAS', pronunciation: 'die-oh-KLEE-shun', confidence: 0.6 }, agreement: 'OWNER_REJECTED', choice: { action: 'APPROVED', detail: { pronunciation: 'dye-oh-KLEE-shun' } } });
+    expect(rows.find((r) => r.kind === 'TITLE_PICK')).toMatchObject({ sourceKey: `package:${pkg.id}:title:Tulips, briefly`, stage: 'PACKAGE', agreement: 'OWNER_REJECTED', machine: { first: 'The bulb that broke a nation' }, reasonAsked: 'NOT_ASKED' });
+    expect(rows.find((r) => r.kind === 'THUMBNAIL_PICK')).toMatchObject({ agreement: 'AGREE', machine: { default: 'mascot-reaction' } });
+
+    // The owner changes the name and the title: two new records; the earlier ones stay.
+    const renamed = await db.voicePronunciation.update({ where: { id: name.id }, data: { pronunciation: 'die-oh-KLEE-shun' } });
+    await db.videoPackage.update({ where: { id: pkg.id }, data: { chosenTitle: 'The bulb that broke a nation' } });
+    expect(await reconcileDecisions(db)).toMatchObject({ written: 2, byKind: { PRONUNCIATION: 1, TITLE_PICK: 1 } });
+    const after = await listDecisions(db, { projectId: film.projectId });
+    expect(after.filter((r) => r.kind === 'PRONUNCIATION').map((r) => r.agreement).sort()).toEqual(['AGREE', 'OWNER_REJECTED']);
+    expect(after.find((r) => r.sourceKey === `pronunciation:${name.id}:${renamed.updatedAt.toISOString()}`)).toMatchObject({ agreement: 'AGREE' });
+    expect(after.filter((r) => r.kind === 'TITLE_PICK').map((r) => r.agreement).sort()).toEqual(['AGREE', 'OWNER_REJECTED']);
+    expect(await reconcileDecisions(db)).toMatchObject({ written: 0 });
+  });
+
   it('runs on a timer where the worker runs, and a run in hand is joined, never doubled', async () => {
     const film = await researchedFilm('timer');
     await projects.recordApproval(film.projectId, { gate: 'RESEARCH', decision: 'APPROVED' }, 'owner');
