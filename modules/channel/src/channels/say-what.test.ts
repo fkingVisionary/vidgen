@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CARTOON_STYLE_PACK,
   CHANNEL_VISUAL_PRESETS,
+  ChannelProfile,
   HISTORY_ECONOMICS_PROFILE,
   NewChannelGuideContent,
   NewChannelProfile,
@@ -23,6 +24,8 @@ import {
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
+  SAY_WHAT_NARRATOR,
+  SAY_WHAT_NARRATOR_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
   SAY_WHAT_REACTION_POSE,
@@ -180,6 +183,32 @@ describe('the canonical Say What? profile against its bible', () => {
     // The first look is what the canonical look no longer is.
     expect(profile.visual).not.toMatchObject(SAY_WHAT_FIRST_LOOK.visual);
     expect(look.promptFragment).not.toBe(SAY_WHAT_FIRST_LOOK.stylePack.promptFragment);
+  });
+
+  it('narrates every story from his corner: the narrator on screen with the defaults of SW-027 (SW-024)', () => {
+    // The profile parses with him (a narrator needs a presenter-only stage and a presenter) and carries the four numbers.
+    expect(ChannelProfile.safeParse(profile).success).toBe(true);
+    expect(SAY_WHAT_NARRATOR).toEqual({ targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 });
+    expect(profile.visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    expect(profile.visual).toMatchObject({ presence: 'presenter-only' });
+    expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    // Each number is the one SW-027 gives, as a share of the story or of the frame's height, and in seconds.
+    expect(SAY_WHAT_NARRATOR_DECISION).toEqual({ decision: 'SW-024', defaults: 'SW-027', date: '2026-12-04' });
+    const defaults = decision(SAY_WHAT_NARRATOR_DECISION.defaults).replace(/\s+/g, ' ');
+    expect(defaults).toContain(`Date: ${SAY_WHAT_NARRATOR_DECISION.date}.`);
+    expect(defaults).toContain(`the figure ${SAY_WHAT_NARRATOR.height} of the frame height`);
+    expect(defaults).toContain(`a target of ${SAY_WHAT_NARRATOR.targetCoverage * 100}% of each story, with a ${SAY_WHAT_NARRATOR.minCoverage * 100}% floor`);
+    expect(defaults).toContain(`The longest time away: ${SAY_WHAT_NARRATOR.maxAwayMs / 1000} s.`);
+    const owner = decision(SAY_WHAT_NARRATOR_DECISION.decision).replace(/\s+/g, ' ');
+    expect(owner).toContain(`Date: ${SAY_WHAT_NARRATOR_DECISION.date}. Decided by: the owner.`);
+    // The decision records it built, naming the guide version production's channel gets it in.
+    expect(owner).toMatch(/- \*\*Built\*\* \(PRES-6, \d{4}-\d{2}-\d{2}\): .*gets him as guide v3 on its next deploy/);
+    // The bible says so: he narrates every story from his corner, and is never cast into a scene.
+    const bible = section('## 7. Visual style profile').replace(/\s+/g, ' ');
+    expect(bible).toContain('narrates every story from the bottom-left corner of the frame');
+    expect(bible).toContain(`(${SAY_WHAT_NARRATOR_DECISION.decision}, with the defaults of ${SAY_WHAT_NARRATOR_DECISION.defaults})`);
+    expect(bible).toContain('never cast or painted into a story scene');
   });
 
   it('has the brand tokens and the fonts of §7, each font a stored brand asset of role font', () => {

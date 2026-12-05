@@ -5,6 +5,7 @@ import {
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
+  type ChannelNarrator,
   type ChannelProfileInput,
   type ChannelStylePack,
   type CreateChannelInput,
@@ -24,9 +25,11 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  *
  * The seed writes it once, as the channel's guide version 1; after that the
  * channel's versions are a person's, and this file never changes them. The
- * one exception is the look the owner decided on 2026-12-04 (SW-021): a
- * channel seeded with the first look (SAY_WHAT_FIRST_LOOK) gets it once, as a
- * new guide version (its version 1 stays as it is).
+ * two exceptions are the owner's decisions of 2026-12-04, each given once as a
+ * new guide version (the earlier versions stay as they are): the look
+ * (SW-021; a channel seeded with the first look, SAY_WHAT_FIRST_LOOK, gets
+ * it) and the narrator on screen (SW-024 with the defaults of SW-027; a
+ * channel none of whose versions has had one gets SAY_WHAT_NARRATOR).
  */
 
 export const SAY_WHAT_CHANNEL = {
@@ -184,6 +187,19 @@ export const SAY_WHAT_VISUAL_PRESET = 'cut-out-cartoon';
  */
 export const SAY_WHAT_LOOK = { visual: { medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none' } } as const;
 
+// ── The narrator on screen (SW-024, SW-027) ──────────────────────────────────
+
+/** The owner's decision that the presenter is on screen most of every video (SW-024), and the lead's defaults for it (SW-027). */
+export const SAY_WHAT_NARRATOR_DECISION = { decision: 'SW-024', defaults: 'SW-027', date: '2026-12-04' } as const;
+
+/**
+ * The presenter narrates every story from the bottom-left corner of the frame (SW-024): small (0.42 of the frame's
+ * height), facing into the picture, talking with the story's narration and reacting to it, stepping aside only where a
+ * shot needs the whole frame. The four numbers are SW-027's defaults, the profile's to change: on screen for 75% of
+ * each story (a render under 60% fails its 'presenter' check), and never away longer than 15 s by choice.
+ */
+export const SAY_WHAT_NARRATOR = { targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 } as const satisfies ChannelNarrator;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -265,7 +281,9 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       // The cut-out cartoon look (SW-021): flat colours in flat even light, no shading; time of day is a tint over the stage.
       ...SAY_WHAT_LOOK.visual,
       framing: 'illustrated true-story documentary',
+      // The presenter is never cast into a story scene; he narrates each story from his corner (SW-024, SW-027).
       presence: 'presenter-only',
+      narrator: { ...SAY_WHAT_NARRATOR },
       periodCostume: true,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
       render: {

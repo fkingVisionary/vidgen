@@ -489,7 +489,10 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
 });
 
 describe("the prompts' narrator sentences (only where the profile has a narrator)", () => {
-  const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+  // Say What?'s guide without the narrator (its channel file has him since PRES-6), and with him.
+  const canonical = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+  const { narrator: _narrator, ...plain } = canonical.profile.visual;
+  const sayWhat = { ...canonical, profile: { ...canonical.profile, visual: plain } };
   const narrated = { ...sayWhat, profile: { ...sayWhat.profile, visual: { ...sayWhat.profile.visual, narrator: NARRATOR } } };
 
   it('the look judge is told he is intended, and to start an issue about him with NARRATOR: (prompt version bumped)', () => {
