@@ -1117,9 +1117,9 @@ but I assume because if the recognisable character". Built by THUMB-1
   character, huge, reacting), not its expression: our presenter's head 55-70%
   of the frame, his strongest reaction, a topic costume, one or two words in
   our banner across the top with his head over the paper's lower edge (the
-  words over him), one or two figures of the episode's own cast at the sides,
-  the scene blurred and lifted. Never another channel's character, caption
-  treatment (white outlined capitals across the top edge), artwork or
+  words over him), nothing at the sides but the story's place, the scene
+  lightly softened and lifted behind him. Never another channel's character,
+  caption treatment (white outlined capitals across the top edge), artwork or
   distinctive expression.
 - **One painted scene per episode package**: one call through the channel's
   image model, task `studio.package.scene`, capped at $0.30 and priced first;
@@ -1144,12 +1144,20 @@ but I assume because if the recognisable character". Built by THUMB-1
   story or a topic: one painting, $0.30 cap, recorded on the sample's ledger.
 - What the task left open, decided by the builder: the geometry above
   (docs/design/THUMBNAILS.md: the presenter's casing 48% of the height on
-  banner-scene, the big head at 68%, the crown a third of the paper's height
-  into it); costumes on big-reaction only; the skew of 11°; the side figures'
-  reacting pose; the painting's prompt; single films never draw the new
+  banner-scene, the big head at 69.5%, the crown a third of the paper's height
+  into it); costumes on big-reaction only; the skew of 11°; the painting's
+  prompt; single films never draw the new
   layouts (they need an episode's painting and its own words); the test
   fixture `SAY_WHAT_PROFILE_V1` keeps the first layouts, as it keeps the
   other settings stored before their decisions.
+- **No side figures** (the owner, on the first renders: "those little
+  characters in the corner take away from the thumbnail"). big-reaction no
+  longer draws the episode's cast at the sides; the code path is deleted, not
+  left as an option. To keep the frame full the builder put the head at the
+  top of its range (69.5%, was 68%) and softens the scene far less (1.5 px,
+  was 5), with the lift kept to the head's surround, so the story's place
+  reads at the sides. The Packager's layout line no longer mentions side
+  figures; its prompt version stays 1.2 (not yet live).
 - **Built** (THUMB-1, 2026-12-06).
 
 ## Found in code, not yet written up

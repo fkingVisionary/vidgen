@@ -45,12 +45,18 @@ painted scene per episode package. Every word is set by code, never painted.
 
 ### big-reaction
 
-- **The scene** is blurred (5 px), brighter (1.12) and more saturated (1.25),
-  with a warm radial lift behind the head, so the face pops.
-- **The head** (antenna tips to the casing's bottom) is 68% of the frame's
-  height (the range is 55% to 70%), centred at 54% across: slightly off
-  centre. His face is the strongest reaction the Packager picked (shocked,
-  excited or skeptical before neutral; shocked by default).
+- **Nothing at the sides.** No side figures: the owner's call ("those little
+  characters in the corner take away from the thumbnail"). The head, the
+  banner and the story's place are the whole frame.
+- **The scene** is only lightly softened (1.5 px), brighter (1.08) and more
+  saturated (1.2), so the story's place reads at the sides; a warm radial lift
+  behind the head (a radius of 55% of the frame's height) makes the face pop
+  and fades out before the sides.
+- **The head** (antenna tips to the casing's bottom) is 69.5% of the frame's
+  height, the top of its range (55% to 70%), so it carries the frame with the
+  sides empty; centred at 54% across: slightly off centre. His face is the
+  strongest reaction the Packager picked (shocked, excited or skeptical before
+  neutral; shocked by default).
 - **The costume** (one of the eight below, or none) sits on his head, drawn
   from its own vector file; the antennae come through or beside it.
 - **The banner**: the same paper, one line of one or two words across the top
@@ -59,10 +65,6 @@ painted scene per episode package. Every word is set by code, never painted.
   height above the paper's bottom: the head overlaps the banner's lower edge.
   The paper is drawn under him and the words over him, so no word is ever
   hidden, and his antenna tips never rise into the words.
-- **One or two small figures** of the episode's own cast (a story's approved
-  characters in their reacting pose, never a labelled real person, never the
-  presenter) stand on the bottom edge at the sides, outside the head's box, at
-  most 26% of the width and 46% of the height each.
 
 ### On a phone
 
@@ -151,7 +153,7 @@ changed: the costume and the face are swapped in when the thumbnail is drawn.
   magnifying glass, the reading-question pose's open book. The Packager picks
   them through the expression (or the pose). Not supported: any other prop in
   his hands (his hands are part of each pose drawing, so a new prop needs a new
-  pose from the owner's set), and costumes on the side figures.
+  pose from the owner's set).
 
 ## The Packager's words per layout
 
