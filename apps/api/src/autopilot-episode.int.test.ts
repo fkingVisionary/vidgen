@@ -1,5 +1,5 @@
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
-import { ChannelProfile, EPISODE_STORY_REOPENED, EpisodeSettings, EpisodeStoryReopenedData, formatOf, type AutopilotStateView } from '@docengine/core';
+import { ChannelProfile, EPISODE_STORY_REOPENED, EpisodeSettings, EpisodeStoryReopenedData, formatOf, type AutopilotStateView, type VoiceView } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { Autopilot, EPISODE_BUDGET_GRANTED, EPISODE_PRONUNCIATION_PASS_FAILED, EPISODE_PRONUNCIATIONS_NEEDED, PRONUNCIATION_PASS_EVENT, PRONUNCIATION_TASK, PronunciationPass, RENDER_ADVICE_EVENT, commissionRecordFor, judgeTask, reopenStory, runtimeFloorSec } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, storyBlock, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
 
@@ -592,6 +593,48 @@ describe('a member of an episode waits where its episode is not ready for it (pl
     await s.autopilot.advance(story.projectId, 'nudge');
     expect(pronounced(s.ai)).toBe(1);
     expect((await actions(story.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+  });
+
+  it("shows the owner, beside each name the pass left, what it proposed and how sure it was in words; one tap decides it through the pronunciation route (KI-370)", async () => {
+    const s = start();
+    const ep = await episode({ episodeStatus: 'NARRATING', unnarrated: ['S1', 'S2'] });
+    const story = ep.stories[0]!;
+    await giveVoice(s, ep);
+    await names(story.projectId);
+    await setStatus(story.projectId, 'SCRIPT_APPROVED');
+    // The pass answers one name under the bar and leaves the other unanswered.
+    s.ai.pronunciations.push({ terms: [{ term: 'Veldmoor', method: 'ALIAS', pronunciation: 'FELT-more', confidence: 0.72, note: 'A Dutch-looking place name; the usual reading is inferred (test).' }] });
+    await s.autopilot.advance(story.projectId, 'nudge');
+    expect(pronounced(s.ai)).toBe(1);
+    expect(await db.voiceRun.count({ where: { projectId: story.projectId } })).toBe(0);
+
+    const app = await buildApp(s.c);
+    try {
+      const page = async () => {
+        const r = await app.inject({ method: 'GET', url: `/api/projects/${story.projectId}/voice` });
+        expect(r.statusCode).toBe(200);
+        return new Map((r.json() as VoiceView).pronunciations.map((p) => [p.term, p]));
+      };
+      const before = await page();
+      // Only what the pass produced: its answer beside the name it left with one; nothing beside the one it did not answer.
+      expect(before.get('Veldmoor')!.proposal).toEqual({ method: 'ALIAS', pronunciation: 'FELT-more', confidence: 0.72, note: 'A Dutch-looking place name; the usual reading is inferred (test).', saying: 'Say it like “FELT-more”', sureness: 'Fairly sure' });
+      expect(before.get('Anselm Brask')).toMatchObject({ status: 'PENDING', proposal: null });
+
+      // "Use this": the proposal sent as it is through the existing route decides the name; it then shows no proposal.
+      const d = before.get('Veldmoor')!;
+      const used = await app.inject({ method: 'PATCH', url: `/api/voice/pronunciations/${d.id}`, payload: { method: d.proposal!.method, pronunciation: d.proposal!.pronunciation, status: 'APPROVED' } });
+      expect(used.statusCode).toBe(200);
+      const after = await page();
+      expect(after.get('Veldmoor')).toMatchObject({ status: 'APPROVED', method: 'ALIAS', pronunciation: 'FELT-more', updatedBy: expect.any(String), proposal: null });
+      expect(after.get('Anselm Brask')).toMatchObject({ status: 'PENDING', proposal: null });
+      // A single film's page carries no proposal at all.
+      const film = await s.c.projects.createProject(tulipInput, 'test');
+      await names(film.id, ['Haarlem']);
+      const filmPage = (await app.inject({ method: 'GET', url: `/api/projects/${film.id}/voice` })).json() as VoiceView;
+      expect(filmPage.pronunciations.map((p) => [p.term, 'proposal' in p])).toEqual([['Haarlem', false]]);
+    } finally {
+      await app.close();
+    }
   });
 
   it("holds a narrated story until its episode's measured runtime is checked: no storyboard before the episode produces", async () => {

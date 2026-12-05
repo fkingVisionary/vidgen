@@ -132,7 +132,7 @@ describe('the episode as a progress view (V4)', () => {
       ['FRAME', 1110],
     ]);
     expect(g.runtime).toMatchObject({ window: { minSec: page.runtimeMinutes.min * 60, maxSec: page.runtimeMinutes.max * 60 } });
-    expect(g.needsYou.map((n) => [n.kind, n.title, n.detail, n.href])).toEqual([['NAMES', `Check how 2 names are said in “${g.stories[1]!.title}”`, 'Wipperzeit · Diocletian', `/projects/${s2}/voice`]]);
+    expect(g.needsYou.map((n) => [n.kind, n.title, n.detail, n.href])).toEqual([['NAMES', `Check how 2 names are said in “${g.stories[1]!.title}”`, 'Wipperzeit · Diocletian', `/projects/${s2}/voice?tab=pronunciation`]]);
     expect(g.shows).toEqual({ needsYou: true, rail: true, stories: true, frame: true, order: true, runtime: true, cost: true, cuts: false });
     noCodes(page);
 

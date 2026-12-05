@@ -912,7 +912,8 @@ export function needsYouOf(f: { status: EpisodeStatus; hold: Pick<EpisodeOpenHol
       title: m.names.length === 1 ? w.names.one.replace('{title}', title) : w.names.many.replace('{n}', String(m.names.length)).replace('{title}', title),
       detail: m.names.join(' · '),
       story: m.n,
-      href: `/projects/${m.projectId}/voice`,
+      // Straight to the names, each with what the pronunciation pass proposed for it (KI-370).
+      href: `/projects/${m.projectId}/voice?tab=pronunciation`,
       action: w.namesAction,
       since: null,
     });

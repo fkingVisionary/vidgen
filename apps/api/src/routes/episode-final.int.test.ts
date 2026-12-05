@@ -190,6 +190,21 @@ describe('Watch and approve (V5)', () => {
     ]);
   });
 
+  it("a failed upload's Details say the failure in plain words; the platform's text stays in the publication's record (KI-383)", async () => {
+    const s = await start();
+    const g = await s.atGate2();
+    await s.ok(await s.post(final(g.episodeId), { decision: 'APPROVE', cutId: g.cut.id, title: PACKAGE_TITLES[0], thumbnail: 'mascot-reaction', privacy: 'private' }));
+    await s.c.publisher.settled();
+    // The platform refused it, as the Publisher records a refusal.
+    const raw = 'the platform refused it: 403 {"error":{"code":403,"errors":[{"reason":"forbidden","message":"The request cannot be completed"}]}}';
+    const pub = await db.publication.findFirstOrThrow({ where: { episodeCutId: g.cut.id } });
+    await db.publication.update({ where: { id: pub.id }, data: { status: 'FAILED', externalVideoId: null, url: null, uploadedAt: null, error: raw } });
+    const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(v.publication).toMatchObject({ status: 'FAILED', sentence: 'The upload did not go through', error: 'The platform refused the video. What the platform said is kept with the episode’s record, for whoever looks into it.' });
+    expect(v.publication!.error).not.toMatch(/403|forbidden|[{}]/);
+    expect((await db.publication.findUniqueOrThrow({ where: { id: pub.id } })).error).toBe(raw);
+  });
+
   it('approving a second episode sends public and the date explicitly; without a privacy it is refused', async () => {
     const s = await start();
     const first = await s.atGate2();

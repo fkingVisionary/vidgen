@@ -33,6 +33,7 @@ export * from './script.ts';
 export * from './narration.ts';
 export * from './views.ts';
 export * from './voice-views.ts';
+export * from './pronunciation-proposal.ts';
 export * from './storyboard-views.ts';
 export * from './production-progress.ts';
 export * from './journey.ts';

@@ -2,6 +2,7 @@ import {
   EPISODE_FINAL_WORDS,
   EPISODE_PUBLICATION_STATUSES,
   EpisodeChapter,
+  uploadFailureDetails,
   type EpisodeFinalPackageView,
   type EpisodeFinalPrivacyView,
   type EpisodeFinalPublicationView,
@@ -54,7 +55,9 @@ export function publicationView(p: Prisma.PublicationGetPayload<object>): Episod
   const status = statusOf(p.status);
   const privacy = privacyOf(p.privacy);
   const sentence = status === 'PUBLISHED' ? `${EPISODE_FINAL_WORDS.publication.PUBLISHED}, ${privacy}` : EPISODE_FINAL_WORDS.publication[status];
-  return { id: p.id, status, sentence, title: p.title, privacy, publishAt: p.publishAt?.toISOString() ?? null, url: p.url, uploadedAt: p.uploadedAt?.toISOString() ?? null, error: status === 'FAILED' || status === 'WAITING' ? p.error : null };
+  // A failed upload is said in plain words; its text stays in the publication's record and the Publisher's logs (KI-383).
+  const error = status === 'FAILED' ? uploadFailureDetails(p.error) : status === 'WAITING' ? p.error : null;
+  return { id: p.id, status, sentence, title: p.title, privacy, publishAt: p.publishAt?.toISOString() ?? null, url: p.url, uploadedAt: p.uploadedAt?.toISOString() ?? null, error };
 }
 
 /** The titles and thumbnails Gate 2 offers: the ones that passed the pays-off check, up to three, the proposed one first. */

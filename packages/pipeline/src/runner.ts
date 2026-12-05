@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import type { Database, Job, Prisma } from '@docengine/database';
+import type { Database, Job, Prisma, Tx } from '@docengine/database';
 import { ProviderError, type ProviderSet } from '@docengine/providers';
 import { createStageContext } from './context.ts';
 import { NonRetryableError } from './errors.ts';
@@ -242,7 +242,26 @@ export class JobRunner {
     const retry = isRetryable(err) && job.attempts < job.maxAttempts;
     try {
       await this.o.db.$transaction(async (tx) => {
-        if (retry) {
+        // A job of an episode's member that was stopped while it ran (its episode cancelled, or the member archived) is
+        // never queued again: it ends CANCELLED, as the stop would have left it had it been queued (KI-381). Films never.
+        const stopped = retry ? await stoppedMemberOf(tx, job.projectId) : null;
+        if (stopped) {
+          const n = await tx.job.updateMany({
+            where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner },
+            data: { status: 'CANCELLED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
+          });
+          if (n.count === 0) return;
+          await tx.projectEvent.create({
+            data: {
+              projectId: job.projectId,
+              jobId: job.id,
+              type: EVENT.JOB_CANCELLED,
+              message: `${job.type} attempt ${job.attempts}/${job.maxAttempts} failed and is not tried again: ${STOPPED_WORDS[stopped]}: ${message}`.slice(0, 2_000),
+              data: { attempt: job.attempts, error: message, stopped },
+            },
+          });
+          log.warn({ durationMs, status: 'CANCELLED', stopped, err: message }, 'job failed; not retried: its episode or project was stopped');
+        } else if (retry) {
           const delayMs = retryDelayMs(job.attempts, this.o.retryBaseDelayMs, this.o.retryMaxDelayMs);
           const n = await tx.$executeRaw`
             UPDATE jobs
@@ -301,6 +320,18 @@ export class JobRunner {
       log.error({ err: errorMessage(err) }, 'job settle hook failed');
     }
   }
+}
+
+/** Why a member of an episode is stopped: its episode was cancelled, or the member itself archived (replaced, or closed with its episode). */
+type Stopped = 'EPISODE_CANCELLED' | 'ARCHIVED';
+const STOPPED_WORDS: Record<Stopped, string> = { EPISODE_CANCELLED: 'its episode was stopped', ARCHIVED: 'its project is archived' };
+
+/** Whether a project is an episode's member (story or frame) that is stopped; null for a film, or a member that goes on. */
+async function stoppedMemberOf(tx: Tx, projectId: string): Promise<Stopped | null> {
+  const p = await tx.project.findUnique({ where: { id: projectId }, select: { kind: true, archivedAt: true, episode: { select: { status: true } } } });
+  if (!p || p.kind === 'FILM') return null;
+  if (p.episode?.status === 'CANCELLED') return 'EPISODE_CANCELLED';
+  return p.archivedAt ? 'ARCHIVED' : null;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

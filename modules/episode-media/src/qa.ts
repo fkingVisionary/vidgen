@@ -323,7 +323,16 @@ export function parseCues(text: string): Cue[] {
 
 const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
-/** The captions (§9.1): some cues, none past the end, none overlapping, both files alike, and the narration's words all there (± 2%; ± 0.5% warns). */
+/**
+ * Captions with at least this many words and no sentence end in any cue warn (never block): the narration's
+ * punctuation was lost on the way to the cues, so sentences run together on screen (PILOT-DRY D10). Fewer words may be
+ * one unfinished line.
+ */
+export const CAPTION_SENTENCE_MIN_WORDS = 30;
+/** A sentence end in a cue: a full stop, question or exclamation mark or ellipsis, then a space or the cue's end ("3.5" is none). */
+const SENTENCE_END = /[.!?…]["'”’)\]]*(?=\s|$)/u;
+
+/** The captions (§9.1): some cues, none past the end, none overlapping, both files alike, and the narration's words all there (± 2%; ± 0.5% warns); captions with no sentence end at all warn. */
 export function captionFindings(srt: readonly Cue[], vtt: readonly Cue[], durationMs: number, narrationWords: number): EpisodeQaFinding[] {
   const out: EpisodeQaFinding[] = [];
   const f = (severity: 'blocking' | 'warning', detail: string, measured: number | null, threshold: number | null, atMs?: number) =>
@@ -344,6 +353,8 @@ export function captionFindings(srt: readonly Cue[], vtt: readonly Cue[], durati
   const share = (x: number) => `${(x * 100).toFixed(1)}%`;
   if (off > CAPTION_WORDS_TOLERANCE.blocking) f('blocking', `the captions have ${words} words, the narration ${narrationWords}: ${share(off)} apart`, +off.toFixed(4), CAPTION_WORDS_TOLERANCE.blocking);
   else if (off > CAPTION_WORDS_TOLERANCE.warning) f('warning', `the captions have ${words} words, the narration ${narrationWords}: ${share(off)} apart`, +off.toFixed(4), CAPTION_WORDS_TOLERANCE.warning);
+  if (words >= CAPTION_SENTENCE_MIN_WORDS && !srt.some((c) => SENTENCE_END.test(c.text.trim())))
+    f('warning', `no caption ends a sentence: none of the ${srt.length} cues has a full stop, question mark or exclamation mark, so sentences run together on screen`, 0, 1);
   return out;
 }
 

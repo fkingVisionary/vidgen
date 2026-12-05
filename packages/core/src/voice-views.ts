@@ -24,6 +24,7 @@ import type {
   VoiceTakeOverride,
 } from './contracts/voice.ts';
 import type { ChosenRunReason } from './narration.ts';
+import type { PronunciationProposalView } from './pronunciation-proposal.ts';
 import type { JobView } from './views.ts';
 
 /** Read models of the Voice Engine, as the API returns them. */
@@ -365,6 +366,11 @@ export interface VoicePronunciationView {
   updatedAt: string;
   /** The term that replaced it ("Thijs"), when the detector no longer finds this one (an entry never decided; it no longer blocks narration). */
   withdrawn: string | null;
+  /**
+   * What the pronunciation pass proposed for a name it left for the owner (an episode's story or frame), while the
+   * name is not approved; null or absent: the pass proposed nothing usable for it (KI-370).
+   */
+  proposal?: PronunciationProposalView | null;
 }
 
 export interface VoiceView {
