@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at the SCENE-1 merge (SW-031), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at the SCENE-2 merge (SW-032), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -18,8 +18,10 @@ the first version.
   live. The owner's first sample showed empty scenes, floating words, a
   still mascot with lips that did not follow the words, and captions without
   punctuation; SCENE-1 (SW-031, guide v6) fixes them and adds checks that
-  restage a failing shot. A failing shot that still fails after its restage
-  is delivered with the failed check shown, not stopped (KI-353). The pilot
+  restage a failing shot. SCENE-2 (SW-032) carries the same look, mouth
+  and narrator size into the episode's cold open and presenter, and a story
+  render whose staging check still fails is re-rendered once, then held for
+  the owner with the shot and the rule named. The pilot
   waits for a new sample on guide v6.
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,

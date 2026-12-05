@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at the V4 merge, which production runs once deployed. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
+Last updated: 2026-12-05 (UTC), at the SCENE-2 merge (SW-032), which production runs once deployed. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
 gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
@@ -13,6 +13,9 @@ livelier lip-sync on the voice's character timings, captions that keep punctuati
 cuts, and code checks before the render that send a failing shot back to restage. V4 makes an episode's page a
 progress view the owner can watch from a phone (each story's step, spend and player, the presenter's parts, the
 running order, runtime and cost against the cap), and stops Home offering an episode's story as a film (KI-377).
+SCENE-2 (SW-032) makes the pilot match the sample: the lively mouth on the voice's character times in every Say
+What? render including the cold open and presenter, one narrator size across the episode, and a staging check that
+still fails after one re-render held for the owner rather than passed.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
@@ -32,7 +35,7 @@ still describes V1 (KNOWN_ISSUES KI-96).
 
 **Production.**
 - Railway: one app service and PostgreSQL, behind Basic auth. It runs
-  the V4 merge once deployed. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
+  the SCENE-2 merge once deployed. `DISPLAY_FX_RATE=1.45` is set, so the dashboard shows "about
   A$X" beside each US-dollar amount.
 - Episodes are on (`EPISODES_ENABLED` true since 2026-12-05 03:58 UTC, with
   `QA_MODEL` set to a model none of the creators use; `EPISODES_AUTOPITCH`
