@@ -1,5 +1,5 @@
-import type { EpisodeDecisionInput, EpisodePageView, EpisodePitchInput, EpisodeReadinessView, EpisodeResumeInput, EpisodeSummaryView } from '@docengine/core';
-import type { EpisodeResumption, EpisodeService, PitchedEpisode, ThemeDecision } from '@docengine/judge';
+import type { EpisodeDecisionInput, EpisodePageView, EpisodePitchInput, EpisodeReadinessView, EpisodeResumeInput, EpisodeSummaryView, TopicIdeasFreshView } from '@docengine/core';
+import { TopicIdeasService, type EpisodeResumption, type EpisodeService, type PitchedEpisode, type ThemeDecision } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -35,12 +35,42 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     void reply.code(404).send({ error: 'NOT_FOUND', message: EPISODES_OFF });
     return null;
   };
+  /**
+   * The channels' topic ideas (TOPICS-1), with episodes on: made by the AI slot with the Ideas agent's model, in the
+   * ledger. Reading readiness may start a set in the background; the app waits for it when it closes.
+   */
+  const topics = c.episodes ? new TopicIdeasService({ db: c.db, providers: c.providers, logger: c.logger, ...(c.env.IDEAS_MODEL ? { model: c.env.IDEAS_MODEL } : {}) }) : null;
+  app.addHook('onClose', async () => topics?.settled());
 
-  /** Whether the channel can start an episode now, and what the New video sheet offers for it. */
+  /** Whether the channel can start an episode now, and what the New video sheet offers for it (its topic ideas among it). */
   app.get('/api/channels/:ref/episodes/readiness', async (req, reply): Promise<EpisodeReadinessView | undefined> => {
     if (!service(reply)) return;
     const { ref } = ChannelParams.parse(req.params);
-    return episodeReadiness({ db: c.db, videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, connection: (channelId) => c.publisher.connection(channelId), autopilotEnabled: c.env.AUTOPILOT_ENABLED }, ref);
+    const actor = actorOf(req);
+    return episodeReadiness(
+      {
+        db: c.db,
+        videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD,
+        connection: (channelId) => c.publisher.connection(channelId),
+        autopilotEnabled: c.env.AUTOPILOT_ENABLED,
+        ...(topics ? { topicIdeas: (channel, ready) => topics.view(channel, { ready, actor }) } : {}),
+      },
+      ref,
+    );
+  });
+
+  /**
+   * "Fresh ideas": a new set of the channel's topic ideas, made now (one AI call, a second for a bad answer), replacing
+   * the stored set. { topics, mock, costUsd }. 409 for an archived channel, or while a set is being made; 503 in plain
+   * words when none could be made (the stored set is kept).
+   */
+  app.post('/api/channels/:ref/topic-ideas', async (req, reply): Promise<TopicIdeasFreshView | undefined> => {
+    if (!service(reply) || !topics) return;
+    const { ref } = ChannelParams.parse(req.params);
+    const actor = actorOf(req);
+    const fresh = await topics.fresh(ref, actor);
+    req.log.info({ actor, channel: ref, topics: fresh.topics.length, mock: fresh.mock, costUsd: fresh.costUsd }, 'fresh topic ideas from the dashboard');
+    return fresh;
   });
 
   /** Starts an episode: EpisodePitchInput ({ stories?, topic?, named?, brief?, runtimeMinutes?, capUsd? }). 201 with the episode. */

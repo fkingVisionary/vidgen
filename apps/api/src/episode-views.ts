@@ -86,7 +86,15 @@ export interface ReadinessDeps {
   connection: (channelId: string) => Promise<{ configured: boolean; connected: boolean; status: string | null }>;
   /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
   autopilotEnabled?: boolean;
+  /**
+   * The channel's topic ideas (TOPICS-1: TopicIdeasService.view), given whether it can start an episode now (a set is
+   * made in the background only then). Unset: none (NO_TOPIC_IDEAS).
+   */
+  topicIdeas?: (channel: { id: string; slug: string; name: string; status: string }, ready: boolean) => Promise<EpisodeReadinessView['topicIdeas']>;
 }
+
+/** No topic ideas, and none being made. */
+export const NO_TOPIC_IDEAS: EpisodeReadinessView['topicIdeas'] = { topics: [], generatedAt: null, making: false, failed: false, mock: false, costUsd: null };
 
 /**
  * Whether a started episode runs on its own: its stories are moved by the Autopilot, which acts only when it is on and
@@ -106,7 +114,7 @@ export function episodeAutonomy(name: string, level: Parameters<typeof effective
  * Whether the channel can start an episode now, and if not why in plain words, mirroring the episode service's own
  * refusals (EpisodeService.pitch: archived, no guide, not an anthology, no episode budget, an episode already being
  * pitched), which it does not export; the format, each story count's length and cap, a single film's length and cap,
- * and the publishing connection.
+ * the publishing connection, and the channel's topic ideas (reading them may start a set in the background).
  */
 export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promise<EpisodeReadinessView> {
   const { db } = deps;
@@ -142,6 +150,7 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
     }
   }
   const caps = capsFor(production, { videoUsd: deps.videoCeilingUsd, animationUsd: Number.POSITIVE_INFINITY });
+  const topicIdeas = deps.topicIdeas ? await deps.topicIdeas(channel, refusal === null) : NO_TOPIC_IDEAS;
   return {
     channel: { id: channel.id, slug: channel.slug, name: channel.name, status: channel.status },
     kind: anthology ? 'EPISODE' : 'FILM',
@@ -152,6 +161,7 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
     film: anthology ? null : { minutes: config.minutes, capUsd: caps.videoUsd },
     connection,
     autonomy: episodeAutonomy(name, channel.autonomyLevel, deps.autopilotEnabled ?? true),
+    topicIdeas,
   };
 }
 

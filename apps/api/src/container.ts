@@ -1,7 +1,7 @@
 import { AnimationService, createAnimationRenderStage, setProjectChannel } from '@docengine/animation';
 import { createDatabase, type Database } from '@docengine/database';
 import { createEpisodeAssembleStage, createEpisodeFrameRenderStage, createEpisodeQaStage } from '@docengine/episode-media';
-import { Autopilot, EpisodeDirector, EpisodeService, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, createEpisodePitchStage, frameCapUsd, tokenKey } from '@docengine/judge';
+import { Autopilot, EpisodeDirector, EpisodeService, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, TOPIC_IDEAS_MOCK_FIXTURES, YouTubeClient, createEpisodePitchStage, frameCapUsd, tokenKey } from '@docengine/judge';
 import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
@@ -211,7 +211,8 @@ export function createContainer(
 ): AppContainer {
   const db = overrides.db ?? createDatabase({ connectionString: env.DATABASE_URL, maxConnections: env.DATABASE_POOL_SIZE });
   // Fails fast with a clear message if a provider is configured that is not implemented.
-  const providers = overrides.providers ?? createProviders(providerSelection(env), { settings: providerSettings(env) });
+  // The MOCK AI answers only with fixtures registered per task: the topic ideas' labelled placeholders (TOPICS-1).
+  const providers = overrides.providers ?? createProviders(providerSelection(env), { settings: providerSettings(env), aiFixtures: TOPIC_IDEAS_MOCK_FIXTURES });
   const queue: JobQueue = new PostgresJobQueue(db);
   // Forecasts only: the catalog prices what a storyboard would cost to produce later; nothing in it is ever called.
   const visualCatalog = createVisualCatalog(visualPricingSettings(env));
