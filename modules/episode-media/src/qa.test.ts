@@ -7,6 +7,7 @@ import {
   QA_SCORE_USE,
   areaScore,
   avFindings,
+  CAPTION_SENTENCE_MIN_WORDS,
   captionFindings,
   coverageFindings,
   createEpisodeQaStage,
@@ -200,11 +201,30 @@ describe('the captions', () => {
     expect(words(11)).toEqual([]);
     expect(words(12)).toEqual([['blocking', 0.0833, 0.02]]);
     expect(captionFindings(cues, cues, 5000, 0).map((f) => f.measured)).toEqual([1]);
-    const many = Array.from({ length: 100 }, (_, i) => ({ startMs: i * 100, endMs: i * 100 + 90, text: 'word' }));
+    const many = Array.from({ length: 100 }, (_, i) => ({ startMs: i * 100, endMs: i * 100 + 90, text: i === 99 ? 'word.' : 'word' }));
     expect(captionFindings(many, many, 20_000, 101).map((f) => [f.severity, f.measured, f.threshold])).toEqual([['warning', 0.0099, 0.005]]);
     expect(captionFindings(many, many, 20_000, 102).map((f) => [f.severity, f.measured, f.threshold])).toEqual([['warning', 0.0196, 0.005]]);
     expect(captionFindings(many, many, 20_000, 103).map((f) => [f.severity, f.measured, f.threshold])).toEqual([['blocking', 0.0291, 0.02]]);
     expect(captionFindings(many, many, 20_000, 100)).toEqual([]);
+  });
+
+  it('warns, never blocks, when no cue ends a sentence (PILOT-DRY D10): the punctuation was lost on the way to the cues', () => {
+    // As PILOT-DRY's pilot assembled them: the words all there, no full stop, question or exclamation mark anywhere.
+    const line = (i: number, text: string) => ({ startMs: i * 2000, endMs: i * 2000 + 1900, text });
+    const runOn = ['promise you that nobody made up', 'a single one of these Trading took', 'place in rooms above the taverns', 'and the price of 1.5 bulbs rose', 'until a single bulb cost a house', 'and then one morning nobody came'].map((t, i) => line(i, t));
+    const words = runOn.reduce((n, c) => n + c.text.split(' ').length, 0);
+    expect(words).toBeGreaterThanOrEqual(CAPTION_SENTENCE_MIN_WORDS);
+    const found = captionFindings(runOn, runOn, 20_000, words);
+    expect(found.map((f) => [f.check, f.area, f.severity, f.target, f.measured, f.threshold])).toEqual([['captions', 'captions', 'warning', 'ASSEMBLY', 0, 1]]);
+    expect(found[0]!.detail).toBe('no caption ends a sentence: none of the 6 cues has a full stop, question mark or exclamation mark, so sentences run together on screen');
+    // One sentence end anywhere is enough: a full stop, a question mark (before a closing quote), an ellipsis.
+    for (const end of ['came.', 'came?”', 'came…', 'came!']) {
+      const fixed = runOn.map((c, i) => (i === 5 ? { ...c, text: `and then one morning nobody ${end}` } : c));
+      expect(captionFindings(fixed, fixed, 20_000, words), end).toEqual([]);
+    }
+    // (The point in "1.5" above is no sentence end.) A short line with none is not judged.
+    const short = runOn.slice(0, 2);
+    expect(captionFindings(short, short, 20_000, short.reduce((n, c) => n + c.text.split(' ').length, 0))).toEqual([]);
   });
 });
 
