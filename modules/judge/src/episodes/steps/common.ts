@@ -1,5 +1,5 @@
-import { statusIndex, type EpisodeHoldChoice, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
-import type { EpisodeSnapshot, HoldSpec, ResumeSnap } from '../director-ctx.ts';
+import { JUDGE_GATE_LABELS, statusIndex, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
+import type { AutopilotEscalationSnap, EpisodeSnapshot, HoldSpec, MemberSnap, ResumeSnap } from '../director-ctx.ts';
 
 /**
  * What the handlers share: the holds every status can need (nothing can start, the budget cannot be read) and the
@@ -78,4 +78,94 @@ export function stuckHold(status: EpisodeStatus, error: string, times: number): 
     message: `The Director's ${status} step ended the same way ${times} times in a row, so it is no longer tried on its own: ${error.slice(0, 600)}`,
     choices: [{ action: 'CONTINUE', label: 'Go on: try the step again' }],
   };
+}
+
+/** The key of the hold a member's Autopilot escalation sets: `member-escalated:<projectId>:<AUTOPILOT_ACTION id>`. */
+export const MEMBER_ESCALATED = 'member-escalated:';
+
+/** Where a story can still be replaced from its hold (the Director commissions the replacement from there). */
+const REPLACEABLE_IN: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING'];
+
+/** The hold's kind by what the Autopilot escalated: its budget, its configuration, its research, else a step that stopped. */
+function escalationKind(x: AutopilotEscalationSnap): EpisodeHoldKind {
+  if (x.code === 'budget') return 'budget';
+  if (x.code === 'config') return 'config';
+  if (x.gate === 'RESEARCH' || x.gate === 'COMMISSION') return 'research';
+  return 'job-failed';
+}
+
+/** A member's escalation the Director surfaces: it stands, nothing runs on the project, and no other rule of the Director's holds for it. */
+function surfaced(m: MemberSnap): AutopilotEscalationSnap | null {
+  const x = m.escalated;
+  if (!x || m.archived || m.activeJobs.length || m.autopilotBusy) return null;
+  // A commission the Judge did not decide is COMMISSIONING's own hold (undecidedHold); a story whose research failed is the Director's to decide.
+  if (m.undecidedCommission && m.status === 'RESEARCH_REVIEW') return null;
+  if (m.status === 'FAILED' && m.failedFromStatus === 'RESEARCHING') return null;
+  return x;
+}
+
+/**
+ * A story (or the frame) its Autopilot escalated to a person, waiting there (PILOT-DRY). The Autopilot of a member writes
+ * its escalation on the member's own project ("it is yours now": a script sent back as often as it may be, a step over
+ * the story's cap, a job that failed after its retries), and nothing on the owner's screens reads a member's project:
+ * the Needs-you cards and the episode's page read the episode's hold. Without this the episode waited for ever with
+ * "nothing needs you". The episode is held (code member-escalated, once per escalation) with the story by its key and
+ * title and the Autopilot's own sentence; the owner decides the story on its own page (CONTINUE), or replaces it while
+ * the episode can still commission a replacement. When the story moves on (a person decided it there, or the Autopilot
+ * acted on it again) the facts have answered the hold and the Director clears it itself (memberEscalationAnswered).
+ */
+export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'resumes' | 'candidates'> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
+  for (const m of snap.members) {
+    const x = surfaced(m);
+    if (!x) continue;
+    const key = `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}`;
+    if (resumedFor(snap, key)) continue;
+    const label = m.candidateKey ? `${m.candidateKey} "${m.title}"` : `"${m.title}"`;
+    const candidate = snap.candidates.find((c) => c.projectId === m.projectId);
+    const replace = m.candidateKey && candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status) && REPLACEABLE_IN.includes(snap.episode.status);
+    return {
+      kind: escalationKind(x),
+      code: 'member-escalated',
+      key,
+      message: `Story ${label} waits for you${x.gate ? ` at ${JUDGE_GATE_LABELS[x.gate] ?? x.gate}` : ''}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 700)}`,
+      choices: [{ action: 'CONTINUE', label: `Go on: I decide ${m.candidateKey ?? 'the story'} on its own page` }, ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : [])],
+    };
+  }
+  const f = snap.frame;
+  const x = f.escalated;
+  if (x && !f.archived && !f.activeJobs.length && f.status !== 'FAILED') {
+    const key = `${MEMBER_ESCALATED}${snap.episode.frameProjectId}:${x.eventId}`;
+    if (!resumedFor(snap, key)) {
+      return {
+        kind: escalationKind(x),
+        code: 'member-escalated',
+        key,
+        message: `The episode's frame waits for you${x.gate ? ` at ${JUDGE_GATE_LABELS[x.gate] ?? x.gate}` : ''}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 700)}`,
+        choices: [{ action: 'CONTINUE', label: "Go on: I decide it on the frame's own page" }],
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * The member escalation the episode is held for, when the facts have answered it since (null: they have not): its
+ * project moved on (a person decided it on its page, a job started, the Autopilot acted again) or left the episode.
+ * The Director clears such a hold itself (DirectorCtx.clearAnsweredHold), as it does a commission decided by a person.
+ */
+export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  if (!escalation?.key.startsWith(MEMBER_ESCALATED)) return null;
+  const [projectId, eventId] = escalation.key.slice(MEMBER_ESCALATED.length).split(':');
+  if (projectId === snap.episode.frameProjectId) {
+    const f = snap.frame;
+    if (!f.archived && f.escalated?.eventId === eventId && !f.activeJobs.length) return null;
+    return { escalationId: escalation.id, heldAt, why: `the frame moved on since its Autopilot escalated it (it is ${f.status}${f.activeJobs.length ? `, ${f.activeJobs.join(', ')} running` : ''})` };
+  }
+  const m = snap.members.find((x) => x.projectId === projectId);
+  if (m && !m.archived && m.escalated?.eventId === eventId && !m.activeJobs.length) return null;
+  const who = m ? (m.candidateKey ?? `"${m.title}"`) : 'the story';
+  return { escalationId: escalation.id, heldAt, why: m?.archived ? `${who} is out of the episode` : `${who} moved on since its Autopilot escalated it (it is ${m?.status ?? 'gone'}${m?.activeJobs.length ? `, ${m.activeJobs.join(', ')} running` : ''})` };
 }

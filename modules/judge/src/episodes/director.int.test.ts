@@ -259,6 +259,64 @@ describe('a finished story rewound by hand', () => {
   });
 });
 
+describe("a story its Autopilot escalated (PILOT-DRY)", () => {
+  it("holds the episode with the story and the Autopilot's words, once; clears it itself when the story is decided on its page", async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'ADVANCED', status: 'SCRIPTING', waiting: '0 of 3 scripts are approved' });
+    for (const key of ['K1', 'K3']) await scriptApproved(db, await storyOf(db, ep.episodeId, key));
+    // K2's script was sent back as often as it may be: its Autopilot escalated it on the story's own project, where nothing the owner sees reads it.
+    const k2 = await storyOf(db, ep.episodeId, 'K2');
+    await db.project.update({ where: { id: k2 }, data: { status: 'SCRIPT_REVIEW', statusChangedAt: new Date(Date.now() - 60_000) } });
+    const message = 'Judge would send Script v3 "A story (test)" back again, but it has been sent back 2 time(s) already (the limit is 2): it is yours now — the script runs 1:20 of its 5:30';
+    const ev = await db.projectEvent.create({ data: { projectId: k2, type: 'AUTOPILOT_ACTION', message, data: { action: 'ESCALATED', gate: 'SCRIPT', judgementId: null, status: 'SCRIPT_REVIEW', level: 'L1', code: 'rounds-exhausted' } } });
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'job-failed', code: 'member-escalated', key: `member-escalated:${k2}:${ev.id}`, status: 'SCRIPTING', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] });
+    expect(held!.message).toContain('waits for you at the script: its Autopilot escalated it (rounds-exhausted). Judge would send Script v3');
+    expect((await episodeRow(ep.episodeId)).holdReason).toMatch(/^job-failed: Story K2 "[^"]+" waits for you at the script/);
+    // Looked at again while held: nothing more.
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', actions: 0 });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+
+    // The owner approves the script on the story's own page: the Director finds the hold answered, clears it, and goes on.
+    await scriptApproved(db, k2);
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'ORDERING' });
+    const [cleared] = (await events(ep.frameProjectId, EPISODE_RESUMED)).map((e) => EpisodeResumedData.parse(e.data));
+    expect(cleared).toMatchObject({ action: 'CONTINUE', by: 'director', code: 'member-escalated', note: 'K2 moved on since its Autopilot escalated it (it is SCRIPT_APPROVED)' });
+  });
+
+  it('lets the owner replace the story from the hold while the episode can still commission one', async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    await d.advance(ep.episodeId, 'test');
+    const k1 = await storyOf(db, ep.episodeId, 'K1');
+    await db.project.update({ where: { id: k1 }, data: { status: 'STORY_REVIEW', statusChangedAt: new Date(Date.now() - 60_000) } });
+    await db.projectEvent.create({ data: { projectId: k1, type: 'AUTOPILOT_ACTION', message: 'Cost overrun: the script (about $1.20) would take the project past its cap of $16.00', data: { action: 'ESCALATED', gate: null, judgementId: null, status: 'STORY_REVIEW', level: 'L1', code: 'budget', key: 'budget:STORY_REVIEW:SCRIPT:1' } } });
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'budget', code: 'member-escalated' });
+    await new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 }).resume(ep.episodeId, { action: 'REPLACE', candidateKey: 'K1' }, 'owner');
+    // K1 is out (archived, REJECTED): the episode goes back to COMMISSIONING for its replacement, and is not held for K1 again.
+    expect((await db.project.findUniqueOrThrow({ where: { id: k1 } })).archivedAt).not.toBeNull();
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'COMMISSIONING' });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+  });
+});
+
 describe('the status events', () => {
   it('writes one EPISODE_STATUS_CHANGED for every transition, from the pitch to ORDERING, and nudges the open members at each of its own', async () => {
     const nudged: string[] = [];
