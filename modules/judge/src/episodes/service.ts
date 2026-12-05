@@ -732,10 +732,10 @@ export class EpisodeService {
    * Gate 2 (docs/design/ANTHOLOGY_EPISODES.md §9.5): the owner's decision on the episode's newest cut. APPROVE is the
    * Publisher's (approveEpisode: the cut and the episode to APPROVED, its publication), with SW-028 applied first
    * (gate2Approval: the channel's pilot goes out private, at once, whatever was sent). REJECT names the cut the owner
-   * saw (another is a 409, STALE_CUT) and gives a reason, a target and a kind for a segment; in one transaction, the cut's row locked first, then the frame project and the episode (the
-   * Publisher's order): the cut's publication that has not started is withdrawn (one uploading or published is a 409,
-   * and nothing is changed); the Approval REJECTED with the reason and the cut; the cut REJECTED by the owner, with its
-   * reason and target; GATE2_REJECTED. Target EPISODE closes the episode (REJECTED, one ledger row per story,
+   * saw (another is a 409, STALE_CUT) and gives a reason, a target and a kind for a segment; in one transaction, the
+   * cut's row locked first, then the frame project and the episode (the Publisher's order): the cut's publication that
+   * has not started is withdrawn (one uploading or published is a 409, and nothing is changed); the Approval REJECTED
+   * with the reason and the cut; the cut REJECTED by the owner, with its reason and target; GATE2_REJECTED. Target EPISODE closes the episode (REJECTED, one ledger row per story,
    * `final:<cutId>:<candidateKey>`); any other is routed by the Director, which commits the fix under its lease. The
    * owner's rejections are not counted against EPISODE_LOOPS.finalSendBacks (the Director's are, and start again from
    * each of the owner's). Then the Director is nudged.
