@@ -228,7 +228,7 @@ describe("an episode's cards (V3)", () => {
       kind: 'EPISODE_HOLD',
       group: 'ESCALATED',
       label: 'An episode on hold',
-      sentence: 'We could not confirm "Diocletian\'s price edict, 301 AD": a search for it found nothing, so it cannot be researched. Gate 1 waits until it is answered.',
+      sentence: 'We could not confirm "Diocletian\'s price edict, 301 AD": a search for it found nothing, so it cannot be researched. You can pick the stories once it is answered.',
       since: ago(5),
       actions: [link('OPEN', 'Open the episode', `/episodes/${ID}`)],
     });

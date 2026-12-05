@@ -10,8 +10,9 @@ import { SHEET_WORDS, choiceLabel, placeYear, plainRefusal } from '../../episode
  */
 
 /**
- * The bar at the bottom, above the tab bar: "3 stories · about 15–21 min", "Costs at most $66 (about A$96)", the
- * publishing account when it is not connected, why the button cannot be pressed yet or what was refused, and the button.
+ * The bar at the bottom, above the tab bar: "3 stories · about 15–21 min · costs at most $66 (about A$96)", the
+ * publishing account when it is not connected (step one only: pass null elsewhere), why the button cannot be pressed
+ * yet or what was refused, and the button. Kept short, so the cards above it keep most of a phone's screen.
  */
 export function SheetBar({
   what,
@@ -24,26 +25,22 @@ export function SheetBar({
 }: {
   what: string;
   cost: string | null;
-  connection: { configured: boolean; connected: boolean } | null;
-  connectHref: string;
+  connection?: { configured: boolean; connected: boolean } | null;
+  connectHref?: string;
   note?: string | null;
   error?: string | null;
   children: ReactNode;
 }) {
   return (
-    <div className="sticky bottom-[calc(3.5rem+1px+env(safe-area-inset-bottom))] z-10 -mx-4 mt-6 space-y-2.5 border-t border-stone-200 bg-white px-4 pt-3 pb-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)] md:bottom-0 md:mx-0 md:rounded-t-lg md:border-x" data-sheet-bar>
-      <div>
-        <p className="text-base leading-snug font-semibold break-words text-stone-900" data-bar-what>
+    <div className="sticky bottom-[calc(3.5rem+1px+env(safe-area-inset-bottom))] z-10 -mx-4 mt-6 space-y-2 border-t border-stone-200 bg-white px-4 pt-2.5 pb-3 shadow-[0_-4px_12px_rgba(0,0,0,0.04)] md:bottom-0 md:mx-0 md:rounded-t-lg md:border-x" data-sheet-bar>
+      <p className="text-sm leading-snug break-words text-stone-700 tabular-nums">
+        <span className="text-[15px] font-semibold text-stone-900" data-bar-what>
           {what}
-        </p>
-        {cost && (
-          <p className="text-sm break-words text-stone-700 tabular-nums" data-bar-cost>
-            {cost}
-          </p>
-        )}
-      </div>
-      {connection && connection.configured && !connection.connected && (
-        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm leading-snug break-words text-amber-900" data-not-connected>
+        </span>
+        {cost && <span data-bar-cost> · {cost}</span>}
+      </p>
+      {connection && connectHref && connection.configured && !connection.connected && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs leading-snug break-words text-amber-900" data-not-connected>
           {SHEET_WORDS.notConnected}{' '}
           <a href={connectHref} className="font-medium underline">
             {SHEET_WORDS.connect}

@@ -72,6 +72,12 @@ export function MakingPage() {
 
       {d && d.items.length > 0 && (
         <>
+          {/* Under the episodes, the films have a heading of their own: the filter's counts are theirs. */}
+          {openEpisodes.length > 0 && (
+            <h2 className="flex items-center gap-x-2 pt-2 text-lg font-semibold" data-films-heading>
+              Films <span className="text-sm font-normal text-stone-500 tabular-nums">{d.items.length}</span>
+            </h2>
+          )}
           {showChips && (
             <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1" aria-label="Channel">
               <button type="button" className={channel === null ? chipOn : chipOff} aria-pressed={channel === null} onClick={() => set('channel', null)}>

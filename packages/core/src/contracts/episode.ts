@@ -161,6 +161,19 @@ export function holdSentenceOf(reason: string): string {
 }
 
 /**
+ * A hold's sentence as the dashboard shows it to the owner: holdSentenceOf, with the review where the stories are
+ * picked said in plain words instead of its name ("Gate 1"). The stored reason is left as it is.
+ */
+export function ownerHoldSentence(reason: string): string {
+  return holdSentenceOf(reason)
+    .replace(/Gate 1 waits until it is answered/g, 'You can pick the stories once it is answered')
+    .replace(/Gate 1 waits until each is answered/g, 'You can pick the stories once each is answered')
+    .replace(/\bheld at Gate 1\b/g, 'held until you pick the stories')
+    .replace(/\bat Gate 1\b/g, 'when you pick the stories')
+    .replace(/\bGate 1\b/g, 'picking the stories');
+}
+
+/**
  * What the owner can choose when they clear a hold (EpisodeService.resume): go on as things stand (after a fix made
  * elsewhere: a job retried, the guide repaired, the budget raised), pitch more stories once more, go on with the
  * stories at hand (never fewer than PILOT_MIN_STORIES), or replace one story (named by its candidate key). Each

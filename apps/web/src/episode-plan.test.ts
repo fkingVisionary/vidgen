@@ -52,9 +52,8 @@ describe('step one: the request', () => {
   });
 
   it('fills step one again from an episode turned down', () => {
-    const named = PILOT.map((line, i) => ({ named: i + 1, line, status: 'PINNED' as const, key: `K${i + 1}`, swapped: false, sentence: null, lookedAgain: false }));
-    expect(prefillFrom({ storiesTarget: 3, topic: 'Fixes that backfired', brief: null, named, runtimeMinutes: WINDOW_3 }, WINDOW_3)).toEqual({ stories: 3, minMinutes: '', maxMinutes: '', topic: 'Fixes that backfired', named: PILOT.join('\n'), brief: '' });
-    expect(prefillFrom({ storiesTarget: 3, topic: null, brief: 'Keep it light, please.', named: [], runtimeMinutes: { min: 16, max: 20 } }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.' });
+    expect(prefillFrom({ storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: PILOT, runtimeMinutes: WINDOW_3 }, WINDOW_3)).toEqual({ stories: 3, minMinutes: '', maxMinutes: '', topic: 'Fixes that backfired', named: PILOT.join('\n'), brief: '' });
+    expect(prefillFrom({ storiesTarget: 3, topic: null, brief: 'Keep it light, please.', asked: [], runtimeMinutes: { min: 16, max: 20 } }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.' });
   });
 });
 
@@ -62,10 +61,10 @@ describe('the bottom bar', () => {
   it('says the stories, the length and what it costs at most, in the owner\'s currency beside it', () => {
     expect(minutesWords(WINDOW_3)).toBe('about 15–21 min');
     expect(minutesWords({ min: 18, max: 18 })).toBe('about 18 min');
-    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 })).toEqual({ what: '3 stories · about 15–21 min', cost: 'Costs at most $66' });
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 })).toEqual({ what: '3 stories · about 15–21 min', cost: 'costs at most $66' });
     setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
-    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 }).cost).toBe('Costs at most $66 (about A$96)');
-    expect(barWords({ stories: null, window: { min: 12, max: 15 }, capUsd: 15.5 })).toEqual({ what: '1 film · about 12–15 min', cost: 'Costs at most $15.50 (about A$22)' });
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 }).cost).toBe('costs at most $66 (about A$96)');
+    expect(barWords({ stories: null, window: { min: 12, max: 15 }, capUsd: 15.5 })).toEqual({ what: '1 film · about 12–15 min', cost: 'costs at most $15.50 (about A$22)' });
   });
 });
 

@@ -182,14 +182,14 @@ export function validationField(body: unknown): { field: PitchField; message: st
 }
 
 /** Step one filled in again from an episode the owner turned down ("Not these, pitch again"). */
-export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' | 'brief' | 'named' | 'runtimeMinutes'>, window: MinuteRange | null = null): PitchDraft {
+export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' | 'brief' | 'asked' | 'runtimeMinutes'>, window: MinuteRange | null = null): PitchDraft {
   const own = window && (p.runtimeMinutes.min !== window.min || p.runtimeMinutes.max !== window.max);
   return {
     stories: p.storiesTarget,
     minMinutes: own ? minutes(p.runtimeMinutes.min) : '',
     maxMinutes: own ? minutes(p.runtimeMinutes.max) : '',
     topic: p.topic ?? '',
-    named: p.named.map((s) => s.line).join('\n'),
+    named: p.asked.join('\n'),
     brief: p.brief ?? '',
   };
 }
@@ -198,10 +198,10 @@ export const emptyDraft = (stories = 3): PitchDraft => ({ stories, minMinutes: '
 
 // ── The bottom bar ───────────────────────────────────────────────────────────
 
-/** "3 stories · about 15–21 min" and "Costs at most $66 (about A$95)". */
+/** "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ". */
 export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null }): { what: string; cost: string | null } {
   const what = [o.stories === null ? '1 film' : `${o.stories} ${o.stories === 1 ? 'story' : 'stories'}`, o.window ? minutesWords(o.window) : null].filter(Boolean).join(' · ');
-  return { what, cost: o.capUsd === null ? null : `Costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}` };
+  return { what, cost: o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}` };
 }
 
 /** The count's option (its window and cap), or null. */

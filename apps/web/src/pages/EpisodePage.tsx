@@ -2,7 +2,7 @@ import type { EpisodePageView, JourneyTone } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { ApiError, api, episodesApi } from '../api.ts';
+import { ApiError, episodesApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { HoldCard, HookCard, OpenHoldCard, SheetBar, bigButton } from '../components/episode/sheet.tsx';
 import { JourneyLanes, JourneyRail, JourneySpend, MockLabel } from '../components/progress.tsx';
@@ -33,7 +33,6 @@ export function EpisodePage() {
     refetchInterval: (query) => (query.state.data?.status === 'PITCHING' ? 4_000 : 15_000),
   });
   const e = q.data;
-  const connection = useQuery({ queryKey: ['connection', e?.channel.slug], queryFn: () => api.connection(e!.channel.slug), enabled: e !== undefined });
   if (q.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (q.isError) {
     const missing = q.error instanceof ApiError && q.error.status === 404;
@@ -51,7 +50,7 @@ export function EpisodePage() {
     <div className="space-y-5" data-episode-page={e!.status}>
       <Header e={e!} picking={picking} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}
-      {e!.status === 'PITCHED' && <Picking key={e!.picks.map((p) => p.key).join(',')} e={e!} connection={connection.data ?? null} />}
+      {e!.status === 'PITCHED' && <Picking key={e!.picks.map((p) => p.key).join(',')} e={e!} />}
       {!picking && <Following e={e!} />}
     </div>
   );
@@ -87,18 +86,18 @@ function Header({ e, picking }: { e: EpisodePageView; picking: boolean }) {
 
 /** What the owner asked for, under "Finding your stories…". */
 function Asked({ e }: { e: EpisodePageView }) {
-  if (!e.topic && e.named.length === 0 && !e.brief) return null;
+  if (!e.topic && e.asked.length === 0 && !e.brief) return null;
   return (
     <div className="space-y-1.5 rounded-lg border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700">
       <p className="font-semibold text-stone-900">You asked for</p>
       <p>
         {e.storiesTarget} stories{e.topic ? ` on "${e.topic}"` : ''}
       </p>
-      {e.named.length > 0 && (
+      {e.asked.length > 0 && (
         <ol className="list-decimal space-y-0.5 pl-5">
-          {e.named.map((s) => (
-            <li key={s.named} className="break-words">
-              {s.line}
+          {e.asked.map((line, i) => (
+            <li key={`${i}-${line}`} className="break-words">
+              {line}
             </li>
           ))}
         </ol>
@@ -130,7 +129,7 @@ function Finding({ e }: { e: EpisodePageView }) {
  * approves Gate 1 with the picked first; "Not these, pitch again" turns them down with a reason and goes back to step
  * one, filled in.
  */
-function Picking({ e, connection }: { e: EpisodePageView; connection: { configured: boolean; connected: boolean } | null }) {
+function Picking({ e }: { e: EpisodePageView }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [picked, setPicked] = useState<string[]>([]);
@@ -221,7 +220,7 @@ function Picking({ e, connection }: { e: EpisodePageView; connection: { configur
         )}
       </div>
 
-      <SheetBar what={bar.what} cost={bar.cost} connection={connection} connectHref={`/api/channels/${encodeURIComponent(e.channel.slug)}/youtube/connect`} note={startHint(counts)} error={start.isError ? plainRefusal(start.error.message) : null}>
+      <SheetBar what={bar.what} cost={bar.cost} note={startHint(counts)} error={start.isError ? plainRefusal(start.error.message) : null}>
         <button type="button" className={bigButton} disabled={!startEnabled(counts) || start.isPending} onClick={() => start.mutate()} data-start>
           {start.isPending ? 'Starting…' : SHEET_WORDS.start}
         </button>

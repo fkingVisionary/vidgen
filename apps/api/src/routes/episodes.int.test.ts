@@ -240,7 +240,7 @@ describe('the episode routes', () => {
       await sayWhat();
       const ep = await s.ok<{ id: string }>(await s.post('/api/channels/say-what/episodes/pitch', PILOT_REQUEST), 201);
       const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
-      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
+      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, asked: PILOT, named: [], picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
       expect(page.journey).toMatchObject({ kind: 'EPISODE', stop: 'STORIES', now: { tone: 'NOW', text: 'Finding stories' }, lanes: [], what: 'pilot · 3 stories' });
       expect((await s.get('/api/episodes/not-an-id')).statusCode).toBe(404);
       expect((await s.get('/api/episodes/0190a5a4-0000-7000-8000-000000000000')).statusCode).toBe(404);
@@ -268,7 +268,7 @@ describe('the episode routes', () => {
       expect(page.openHold).toEqual({
         kind: 'pitch',
         code: 'named-missing',
-        sentence: `${sentence} Gate 1 waits until it is answered.`,
+        sentence: `${sentence} You can pick the stories once it is answered.`,
         message: `${sentence} Gate 1 waits until it is answered.`,
         choices: [
           { action: 'KEEP_LOOKING', named: 2, label: `Keep looking for "${PILOT[1]}" (one more pitch call)` },

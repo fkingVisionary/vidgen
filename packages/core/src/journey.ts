@@ -742,12 +742,16 @@ export interface EpisodeSummaryView {
 
 /**
  * GET /api/episodes/:id: the episode (EpisodeView), and what the New video sheet's second step and the episode's page
- * show: the owner's request (topic, brief, named stories with their sentences), the stories to pick (pinned first, in
+ * show: the owner's request (topic, brief, the stories named as asked, and each with its state and sentence once the
+ * pitch has looked for them), the stories to pick (pinned first, in
  * the owner's order, then by rank), the open hold with its choices, the journey, the spend and the newest frame.
  */
 export interface EpisodePageView extends EpisodeView {
   topic: string | null;
   brief: string | null;
+  /** The stories the owner named, one line each, as asked (from the start, before the pitch has looked for them). */
+  asked: string[];
+  /** Each named story's state once the pitch has looked for them (empty before). */
   named: EpisodeNamedStoryView[];
   picks: EpisodePickView[];
   openHold: EpisodeOpenHoldView | null;
