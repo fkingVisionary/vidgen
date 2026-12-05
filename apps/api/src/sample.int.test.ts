@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SAY_WHAT_CHANNEL } from '@docengine/channel';
-import { createAnimationRenderStage, seedAnimationLibrary, seedSayWhat, type SampleView } from '@docengine/animation';
+import { SOUND_PREVIEW_CAP_USD, createAnimationRenderStage, seedAnimationLibrary, seedSayWhat, type SampleView, type SoundPreviewView } from '@docengine/animation';
 import { HISTORY_ECONOMICS_CHANNEL } from '@docengine/core';
 import { TITLE_PREVIEW_CAP_USD, createEpisodeFrameRenderStage } from '@docengine/episode-media';
 import { EVENT, JobRunner, PostgresJobQueue, createMockStageHandlers } from '@docengine/pipeline';
@@ -36,6 +36,13 @@ const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-hea
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
 const OUT = process.env.SAMPLE_OUT_DIR;
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
+
+/** Up to four heard words around the i-th, as the choreographer quotes them for an effect's cue (SOUND-3). */
+const cueAt = (heard: readonly { text: string }[], i: number) =>
+  heard
+    .slice(Math.max(0, Math.min(i, heard.length - 1) - 2), Math.min(i, heard.length - 1) + 2)
+    .map((h) => h.text)
+    .join(' ') || 'the dancers';
 
 /** The animation's calls scripted (every picture passes, every set has a floor, the look judge scores every scene 8), priced like a real model. */
 class SampleAI implements AIProvider {
@@ -76,7 +83,10 @@ class SampleAI implements AIProvider {
     if (req.task !== 'animation.choreograph') throw new ProviderError('fake-ai', `unexpected task ${req.task}`, false);
     // Asked for the sound (a channel with sound effects): the street's ambience and the dancers' feet on the cobbles.
     const sound = (req.system ?? '').includes('THE SOUND\n');
-    const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
+    const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => {
+      const heard = [.../words heard \(id text\): ([^\n]*)/.exec(m[2]!)?.[1]?.matchAll(/\b(w\d+) (\S+)/g) ?? []].map((w) => ({ id: w[1]!, text: w[2]! }));
+      return { key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]), heard };
+    });
     // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scene leaves them out.
     const popsOff = (req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops');
     return answer({
@@ -91,7 +101,8 @@ class SampleAI implements AIProvider {
           ...(popsOff ? {} : { pops: [{ at: w(4), until: null, text: '!', x: 0.3, y: 0.3, size: 110, colour: null, rotation: -8 }] }),
           shapes: [],
           camera: [],
-          ...(sound ? { sound: { ambience: 'a crowded street in a late medieval town, murmuring onlookers', effects: [{ what: 'bare feet stamping on cobbles', at: w(4), length: 'short' as const }] } } : {}),
+          // SOUND-3: the stamping quotes the words it sits on (its cue), as the sound paragraph asks.
+          ...(sound ? { sound: { ambience: 'a crowded street in a late medieval town, murmuring onlookers', effects: [{ cue: cueAt(shot.heard, 4), what: 'bare feet stamping on cobbles', at: shot.heard[Math.min(shot.heard.length - 1, 4)]?.id ?? w(4), length: 'short' as const }] } } : {}),
         };
       }),
       newCast: { characters: [], poses: [{ character: 'dancer', pose: 'point', description: null }], props: [], sets: [] },
@@ -304,6 +315,67 @@ describe("a channel's sample, through its routes (MOCK voice, storage and images
 
     // Done: the next one may start (and the page says nothing is in the way).
     expect(done.refused).toBeNull();
+
+    // SOUND-3: the sample kept what its sound was planned from, each effect with the words it illustrates (its cue).
+    const kept = (job.result as { sound?: { narrationAssetId: string; answers: Record<string, { effects: { cue: string }[] }>; words: unknown[] } }).sound!;
+    expect(kept.narrationAssetId).toEqual(expect.any(String));
+    expect(kept.words.length).toBeGreaterThan(40);
+    expect(Object.values(kept.answers).flatMap((a) => a.effects).every((e) => e.cue.length > 0)).toBe(true);
+
+    // The sound preview: before the tap, the sample it remixes, the cue list it would play, its estimate under its cap.
+    const sp = `/api/channels/${ref}/sound-preview`;
+    const spBefore = (await s.call('GET', sp)).json<SoundPreviewView>();
+    await dump('sound-preview-before.json', spBefore);
+    expect(spBefore).toMatchObject({ capUsd: SOUND_PREVIEW_CAP_USD, sample: { id: sampleId }, refused: null, refusedCode: null, preview: null, mock: { voice: true, storage: true } });
+    expect(SOUND_PREVIEW_CAP_USD).toBe(0.5);
+    expect(spBefore.estimateUsd).toBe(0);
+    const planned = spBefore.planned!.cues;
+    expect(planned.filter((x) => x.kind === 'bed').length).toBeGreaterThan(0);
+    // Each effect on its words, quiet under the talking: a spot under the words 20 dB under the voice, in a pause 16; a bed 26.
+    for (const x of planned) {
+      if (x.kind === 'bed') expect(x.aimDb).toBe(26);
+      else expect(x).toMatchObject({ aimDb: x.underSpeech ? 20 : 16, cue: expect.any(String), words: x.underSpeech ? expect.stringMatching(/\S/) : '' });
+    }
+    // A cap above its limit is a 400; a double tap starts one (202) and the other is told one is being made (409).
+    expect((await s.call('POST', sp, { maxCostUsd: 1 })).statusCode).toBe(400);
+    const spTaps = await Promise.all([s.call('POST', sp, {}), s.call('POST', sp, {})]);
+    expect(spTaps.map((t) => t.statusCode).sort()).toEqual([202, 409]);
+    expect(spTaps.find((t) => t.statusCode === 409)!.json()).toMatchObject({ error: 'PREVIEW_RUNNING' });
+    const spStarted = spTaps.find((t) => t.statusCode === 202)!.json<SoundPreviewView>();
+    expect(spStarted.preview).toMatchObject({ status: 'QUEUED', sampleId, maxCostUsd: 0.5, estimateUsd: 0, requestedBy: 'dashboard' });
+    // A sample waits while it is made (and says why).
+    const blocked = await s.call('POST', `/api/channels/${ref}/sample`, {});
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json()).toEqual({ error: 'RENDER_RUNNING', message: 'A sound preview is being made right now. A sample waits until it is done: try again in a moment.' });
+    await s.runner.drain();
+    const spDone = (await s.call('GET', sp)).json<SoundPreviewView>();
+    await dump('sound-preview-done.json', spDone);
+    const pj = await db.job.findUniqueOrThrow({ where: { id: spDone.preview!.jobId } });
+    expect(pj.error).toBeNull();
+    expect(spDone.preview).toMatchObject({ status: 'DONE', error: null, spentUsd: 0 });
+    const pr = spDone.preview!.result!;
+    expect(pr.audioUrl).toBe(`/api/media/${pr.assetId}`);
+    expect(pr.durationSec).toBeCloseTo(r.durationSec, 0);
+    // The sample's own sounds (the same library, the same keys): none made twice, nothing paid.
+    expect(pr.sounds).toMatchObject({ generated: 0, missing: [] });
+    expect(pr.sounds.reused).toBeGreaterThan(0);
+    expect(await db.mediaAsset.count({ where: { kind: { in: ['AMBIENCE', 'SFX'] } } })).toBe(sfx.generated);
+    expect(await db.providerCall.count({ where: { jobId: pj.id } })).toBe(0);
+    // The cue list: what played, each at its level (measured in the mix, within the rule's 2 dB), the mix's levels kept.
+    expect(pr.cues.length).toBeGreaterThan(0);
+    expect(pr.cues.every((x) => planned.some((p) => p.id === x.id && p.aimDb === x.aimDb && p.cue === x.cue))).toBe(true);
+    expect(pr.levelsOk).toBe(true);
+    for (const x of pr.cues.filter((c) => c.kind !== 'bed' && c.measuredDb !== null)) expect(Math.abs(x.measuredDb! - x.aimDb)).toBeLessThanOrEqual(2);
+    expect(pr.mock).toBe(true);
+    // The audio plays on the page: an m4a streamed with byte ranges.
+    const audio = await s.call('GET', pr.audioUrl, undefined, { range: 'bytes=0-99' });
+    expect(audio.statusCode).toBe(206);
+    expect(audio.headers['content-type']).toMatch(/^audio\/mp4/);
+    expect(await db.mediaAsset.findUniqueOrThrow({ where: { id: pr.assetId } })).toMatchObject({ kind: 'RENDER', mimeType: 'audio/mp4', projectId: project.id, metadata: { sampleId } });
+    if (OUT) await dump('sound-preview-placeholder-tones-timing-only.m4a', (await s.call('GET', pr.audioUrl)).rawPayload);
+    // The sample is still the newest sample on its page; nothing is in the way now.
+    expect((await s.view(ref)).sample).toMatchObject({ id: sampleId, status: 'DONE' });
+    expect(spDone.refused).toBeNull();
   });
 
   it('is refused (409) while any render runs, beyond the server limit (400), over its cap, on a paused channel, and where the render engine is a stand-in', { timeout: 120_000 }, async () => {

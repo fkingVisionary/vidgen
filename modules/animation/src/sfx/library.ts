@@ -28,6 +28,9 @@ import { soundRequestText, type PlannedSound } from './plan.ts';
  * credit) nothing more is asked for.
  */
 
+/** The ledger's operation of a sound effect's generation (the voice slot's call). */
+export const SOUND_EFFECT_OPERATION = 'soundEffect';
+
 export interface SoundFile {
   key: string;
   assetId: string;

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { SoundPreview } from '../components/SoundPreview.tsx';
 import { TitlePreview } from '../components/TitlePreview.tsx';
 import { VideoPlayer } from '../components/player.tsx';
 import { primary, secondary, summary } from '../components/ui.ts';
@@ -12,7 +13,8 @@ import { aboutLocal, setDisplayCurrency, withLocal } from '../format.ts';
  * channel has a track), so the owner can see whether it is up to scratch. The page shows what it may spend before
  * the tap, takes one confirm, shows the progress line while it is made, then the video with a download link and what
  * it found, in plain words. GET and POST /api/channels/:ref/sample (apps/api/src/routes/sample.ts). Below it, the
- * title intro preview (components/TitlePreview.tsx): an episode's 3 to 5 second title flash for a typed title.
+ * sound preview (components/SoundPreview.tsx: the newest sample mixed again with real sound effects, with its cue list)
+ * and the title intro preview (components/TitlePreview.tsx): an episode's 3 to 5 second title flash for a typed title.
  */
 
 type Status = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
@@ -179,7 +181,7 @@ export function SamplePage() {
               </p>
               <p>
                 {v.estimate.shots} scenes, read by {v.estimate.voice ?? 'no voice yet'}; {v.estimate.narrator ? 'the narrator on screen' : 'no narrator on screen (the channel has none)'};{' '}
-                {v.estimate.eligibleTracks > 0 ? `music from ${v.estimate.eligibleTracks} of the channel's tracks` : 'no music (the channel has no track for it yet)'}; no sound effects yet. It takes about 5 to 15 minutes.
+                {v.estimate.eligibleTracks > 0 ? `music from ${v.estimate.eligibleTracks} of the channel's tracks` : 'no music (the channel has no track for it yet)'}; sound effects where the channel has them, quietly under the talking. It takes about 5 to 15 minutes.
               </p>
             </div>
           )}
@@ -234,6 +236,8 @@ export function SamplePage() {
           )}
         </section>
       )}
+
+      <SoundPreview channelRef={ref} />
 
       <TitlePreview channelRef={ref} />
     </div>
@@ -303,7 +307,7 @@ function RunSection({ run }: { run: SampleRun }) {
         </Fact>
         <Fact term="Subtitles">{r.captions ? `Burned in, ${r.captions.words} words.` : 'None: the channel’s guide has no subtitles.'}</Fact>
         <Fact term="Music">{r.music.played ? r.music.note : 'None: the channel has no music track the sample could use, so it is narration only.'}</Fact>
-        <Fact term="Sound effects">None yet: they arrive with a later update, and samples get them by themselves.</Fact>
+        <Fact term="Sound effects">Where the channel has them, quietly under the talking. The sound preview below plays them for real and lists each one: its time, its words and its level.</Fact>
         <Fact term="Checks">{failed.length === 0 ? `All ${counted} checks passed.` : `${failed.length} of ${counted} flagged: ${failed.map((c) => `${c.name} (${c.detail})`).join('; ')}.`}</Fact>
       </dl>
       <details>
