@@ -25,7 +25,10 @@ async function main() {
     }, 25_000);
     force.unref();
     try {
+      // The worker is told before the HTTP server drains: a render in hand is abandoned and its job released at once (KI-23).
+      const workerStopped = c.runner.stop();
       await app.close();
+      await workerStopped;
       await c.close();
       logger.info('shutdown complete');
       process.exit(0);

@@ -376,12 +376,15 @@ export function createContainer(
     realStages,
     connectivity,
     async close() {
+      // The job runner first, without waiting on the rest (KI-23): a running job is aborted at once and handed back to
+      // the queue (no attempt used) well inside the time a shutdown is given, so the next worker resumes it.
+      const runnerStopped = runner.stop();
       ideasScheduler.stop();
       director?.stop();
       autopilot.stop();
       publisher.stop();
       await publisher.settled();
-      await runner.stop();
+      await runnerStopped;
       await ideas.settled();
       await director?.settled();
       await autopilot.settled();
