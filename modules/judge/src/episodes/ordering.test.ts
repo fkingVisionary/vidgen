@@ -199,7 +199,7 @@ describe('ORDERING: the code pre-check (§5.4, Q1)', () => {
     fresh.checks.push(recorded(s, stories, {}));
     expect(decideOrdering(s, extra(fresh))).toMatchObject({ kind: 'act', action: { kind: 'WRITE_ORDER', from: 1, order: { orderVersion: 2 }, sentBack: { by: 'code', forbiddenPairs: [['K1', 'K6']] } } });
 
-    const spent = viewOf(s, stories, { order: ['K2', 'K1', 'K6', 'K3', 'K4'], sentBacks: [0, 1].map((i) => ({ orderVersion: i, by: 'judge' as const, judgementId: `jb-${i}`, forbiddenPairs: [], createdAt: at(`2026-12-04T10:0${i}:00.000Z`) })) });
+    const spent = viewOf(s, stories, { order: ['K2', 'K1', 'K6', 'K3', 'K4'], sentBacks: [0, 1].map((i) => ({ orderVersion: i, by: 'judge' as const, judgementId: `jb-${i}`, forbiddenPairs: [], judged: null, createdAt: at(`2026-12-04T10:0${i}:00.000Z`) })) });
     spent.checks.push(recorded(s, stories, {}));
     const d = decideOrdering(s, extra(spent));
     expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'order', code: 'rounds-exhausted', key: 'order-rounds:v1', numbers: { roundsUsed: 2, rounds: EPISODE_LOOPS.episodeSendBacks } } });
@@ -214,7 +214,7 @@ describe('ORDERING: the Judge and its send-backs', () => {
   const judgement = (o: Partial<Judgement>): Judgement => ({ id: 'jud-1', projectId: 'frame', gate: 'EPISODE', artifactKind: 'episode', artifactId: 'x', artifactVersion: 1, verdict: 'PASS', summary: 'A strong order (test).', score: 8, fixes: [], ...o }) as unknown as Judgement;
 
   it('counts the send-backs since the owner last answered a rounds or Judge hold', () => {
-    const sb = (i: number) => ({ orderVersion: i, by: 'judge' as const, judgementId: `jb-${i}`, forbiddenPairs: [], createdAt: at(`2026-12-04T10:0${i}:00.000Z`) });
+    const sb = (i: number) => ({ orderVersion: i, by: 'judge' as const, judgementId: `jb-${i}`, forbiddenPairs: [], judged: null, createdAt: at(`2026-12-04T10:0${i}:00.000Z`) });
     const view = { sentBacks: [sb(1), sb(2), sb(3)] };
     expect(roundsUsed({ resumes: [] }, view)).toBe(3);
     const reset: ResumeSnap = { id: 'r', action: 'PROCEED', escalationKey: 'order-rounds:x', candidateKey: null, kind: 'order', code: 'rounds-exhausted', createdAt: at('2026-12-04T10:02:30.000Z') };

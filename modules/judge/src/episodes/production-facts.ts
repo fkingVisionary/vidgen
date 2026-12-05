@@ -74,6 +74,8 @@ export interface SentBackFact {
   by: 'code' | 'judge';
   judgementId: string | null;
   forbiddenPairs: [string, string][];
+  /** The order the Judge sent back, as orderIdentity gives it (null: by code, or recorded before it was kept). */
+  judged: string[] | null;
   createdAt: Date;
 }
 
@@ -166,7 +168,8 @@ export async function loadProductionView(db: Database, snap: EpisodeSnapshot): P
       const d = ev.data as Record<string, unknown> | null;
       const v = Number(d?.orderVersion);
       if (!d || !Number.isInteger(v)) return [];
-      return [{ orderVersion: v, by: d.by === 'judge' ? ('judge' as const) : ('code' as const), judgementId: typeof d.judgementId === 'string' ? d.judgementId : null, forbiddenPairs: pairsOf(d.forbiddenPairs), createdAt: ev.createdAt }];
+      const judged = Array.isArray(d.judgedOrder) && d.judgedOrder.every((k) => typeof k === 'string') ? (d.judgedOrder as string[]) : null;
+      return [{ orderVersion: v, by: d.by === 'judge' ? ('judge' as const) : ('code' as const), judgementId: typeof d.judgementId === 'string' ? d.judgementId : null, forbiddenPairs: pairsOf(d.forbiddenPairs), judged, createdAt: ev.createdAt }];
     }),
     stories,
   };
@@ -201,6 +204,20 @@ export function orderStoryOf(snap: EpisodeSnapshot, view: Pick<ProductionView, '
 /** The candidate keys of the order in force's STORY segments, in playback order. */
 export function orderKeys(snap: Pick<EpisodeSnapshot, 'candidates'>, view: Pick<ProductionView, 'segments'>): string[] {
   return view.segments.filter((s) => s.role === 'STORY').map((s) => snap.candidates.find((c) => c.id === s.candidateId)?.key ?? '?');
+}
+
+/**
+ * What makes two running orders the same order for the Judge (KI-280): the stories in playback order, each with the
+ * approved script it is told from (`K2@<script id>`). An order version is a new artifact, but an order with the same
+ * identity as one the Judge sent back is the same order: it is never written again, nor shown to the Judge again.
+ */
+export function orderIdentity(keys: readonly string[], view: Pick<ProductionView, 'stories'>): string[] {
+  return keys.map((k) => `${k}@${view.stories.get(k)?.script?.id ?? '?'}`);
+}
+
+/** The orders the Judge sent back (orderIdentity, joined), for a lookup. */
+export function ordersSentBack(view: Pick<ProductionView, 'sentBacks'>): Set<string> {
+  return new Set(view.sentBacks.flatMap((s) => (s.by === 'judge' && s.judged ? [s.judged.join('>')] : [])));
 }
 
 /** Whether the order in force tells exactly these stories. */

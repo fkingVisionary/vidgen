@@ -15,8 +15,10 @@ import {
   memberOf,
   narratedOrLater,
   openMembers,
+  orderIdentity,
   orderKeys,
   orderStoryOf,
+  ordersSentBack,
   orderTells,
   promoteStandby,
   recordedCheck,
@@ -26,7 +28,7 @@ import {
   writeOrderVersion,
   type ProductionView,
 } from '../production-facts.ts';
-import { adjacencyPenalties, ORDER_PROBLEM_AT, proposeRunningOrder, validateOrderProposal, type AdjacentPair, type OrderStory } from '../running-order.ts';
+import { adjacencyPenalties, ORDER_PROBLEM_AT, proposeRunningOrder, validateOrderProposal, type AdjacentPair, type OrderProposalResult, type OrderStory } from '../running-order.ts';
 import { estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey, type RuntimeStory } from '../runtime.ts';
 import { applyCommissioning, decideCommissioning, liveStories, type CommissionAction, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, channelRefusal, resumedFor } from './common.ts';
@@ -75,6 +77,8 @@ export interface SentBackWrite {
   forbiddenPairs: [string, string][];
   proposal: string | null;
   reason: string;
+  /** The order the Judge sent back (orderIdentity; null: a send-back by code). */
+  judgedOrder: string[] | null;
 }
 
 /** What the step reads beyond the snapshot. */
@@ -102,7 +106,7 @@ const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;
 
 /** The newest resume that resets the order's rounds: the owner answered an `order` hold the rounds or the Judge set. */
 function roundsResetAt(snap: Pick<EpisodeSnapshot, 'resumes'>): Date | null {
-  return snap.resumes.filter((r) => r.kind === 'order' && (r.code === 'rounds-exhausted' || r.code === 'judge-escalated')).at(-1)?.createdAt ?? null;
+  return snap.resumes.filter((r) => r.kind === 'order' && (r.code === 'rounds-exhausted' || r.code === 'judge-escalated' || r.code === 'no-other-order')).at(-1)?.createdAt ?? null;
 }
 
 /** The send-backs of the order counted against EPISODE_LOOPS.episodeSendBacks (since the owner last reset them). */
@@ -183,6 +187,41 @@ function orderChoices(snap: EpisodeSnapshot, view: ProductionView): EpisodeHoldC
   return [{ action: 'PROCEED', label: `Go on with running order v${snap.episode.orderVersion}` }, ...keys.slice(0, 12).map((k) => ({ action: 'REPLACE' as const, label: `Replace ${k}`, candidateKey: k }))];
 }
 
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const count = (n: number) => NUMBER_WORDS[n] ?? String(n);
+const clause = (text: string, n: number) => text.trim().replace(/[.\s]+$/, '').slice(0, n);
+
+/**
+ * The owner's hold when the Judge sent the order back and code has no other order the rules allow (KI-280): why, in
+ * plain words (every story of one subject, or the similar pairs no allowed order keeps apart), what the Judge said,
+ * its own order and why the rules refused it, and the choices of an order hold: go on with this order, or replace a
+ * story. Asked at once: the Judge is not asked about the same order again.
+ */
+export function noOtherOrderHold(snap: EpisodeSnapshot, view: ProductionView, ordered: readonly OrderStory[], j: Pick<Judgement, 'summary'>, result: Pick<OrderProposalResult, 'outcome' | 'proposed' | 'problems'>, key: string, used: number): HoldSpec {
+  const v = snap.episode.orderVersion;
+  const subjects = [...new Set(ordered.map((s) => s.subject))];
+  const pairs = adjacencyPenalties(ordered).filter((p) => p.penalty >= ORDER_PROBLEM_AT);
+  const why =
+    subjects.length === 1 && ordered.length > 1
+      ? `All ${count(ordered.length)} stories are about ${subjects[0]}, so two of them must sit side by side; the Judge would prefer they did not`
+      : pairs.length
+        ? `${pairs.map((p) => `${p.from} and ${p.to} are alike (${p.reasons.join(', ')})`).join('; ')}, and no order the opener and closer rules allow keeps them apart; the Judge would prefer they were not side by side`
+        : `The opener and closer rules allow no other order of these ${count(ordered.length)} stories, and the Judge would prefer another`;
+  const own = result.proposed.length
+    ? result.outcome === 'ACCEPTED'
+      ? ` Its own order (${result.proposed.join(', ')}) is this one.`
+      : ` Its own order (${result.proposed.join(', ')}) was refused: ${clause(result.problems.join('; '), 400)}.`
+    : ' It proposed no other order.';
+  return {
+    kind: 'order',
+    code: 'no-other-order',
+    key,
+    message: `${why} (it sent running order v${v} back: ${clause(j.summary, 300)}).${own} Go on with this order, or replace a story`,
+    choices: orderChoices(snap, view),
+    numbers: { roundsUsed: used, rounds: EPISODE_LOOPS.episodeSendBacks },
+  };
+}
+
 /** The Judge is not wired: nothing is judged (a deployment wires it). */
 const judgeMissingHold = (): HoldSpec => ({ kind: 'config', code: 'config', key: 'director-judge-missing', message: 'The Director cannot judge the running order: it has no Judge wired. Restart the service with the episode wiring', choices: [{ action: 'CONTINUE', label: 'Go on: it is wired now' }] });
 
@@ -215,6 +254,9 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
   const v = snap.episode.orderVersion;
   const forbidden = forbiddenPairsOf(view);
   const used = roundsUsed(snap, view);
+  // KI-280: an order the Judge sent back is never written again, nor shown to the Judge again.
+  const sentBack = ordersSentBack(view);
+  const identityOf = (order: RunningOrder) => orderIdentity(order.segments.flatMap((s) => (s.candidateKey ? [s.candidateKey] : [])), view);
 
   // 4. The running order: written when there is none, or when the stories it tells are not the episode's.
   const keys = live.map((c) => c.key);
@@ -275,9 +317,12 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
     const key = `order-rounds:v${v}`;
     const resumed = resumedFor(snap, key, 'PROCEED');
     if (resumed) return { kind: 'act', action: { kind: 'OVERRIDE', orderVersion: v, resumeId: resumed.id, judgementId: null, why: 'the owner went on with the order code would have sent back' }, why: 'the owner went on with the running order' };
+    if (sentBack.has(identityOf(pre.order).join('>'))) {
+      return { kind: 'hold', hold: { kind: 'order', code: 'no-other-order', key, message: `Running order v${v} has ${pre.problems.join('; ')}, and the order that keeps them apart is one the Judge already sent back: it is not shown to the Judge again. Go on with this order, or replace a story`, choices: orderChoices(snap, view), numbers: { roundsUsed: used, rounds: EPISODE_LOOPS.episodeSendBacks } } };
+    }
     if (used < EPISODE_LOOPS.episodeSendBacks) {
       const reason = `code sent running order v${v} back (§5.4): ${pre.problems.join('; ')}`;
-      return { kind: 'act', action: { kind: 'WRITE_ORDER', from: v, order: pre.order, search: pre.search, reason, forbiddenPairs: [...forbidden, ...pre.pairs], sentBack: { by: 'code', judgementId: null, forbiddenPairs: pre.pairs, proposal: null, reason: pre.problems.join('; ') } }, why: reason };
+      return { kind: 'act', action: { kind: 'WRITE_ORDER', from: v, order: pre.order, search: pre.search, reason, forbiddenPairs: [...forbidden, ...pre.pairs], sentBack: { by: 'code', judgementId: null, forbiddenPairs: pre.pairs, proposal: null, reason: pre.problems.join('; '), judgedOrder: null } }, why: reason };
     }
     return { kind: 'hold', hold: { kind: 'order', code: 'rounds-exhausted', key, message: `Running order v${v} has ${pre.problems.join('; ')}, and its ${EPISODE_LOOPS.episodeSendBacks} send-backs are used`, choices: orderChoices(snap, view), numbers: { roundsUsed: used, rounds: EPISODE_LOOPS.episodeSendBacks } } };
   }
@@ -292,6 +337,13 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
     return { kind: 'hold', hold: { kind: 'order', code: 'cannot-start', key, message: `Running order v${v} cannot be shown to the Judge: ${a.why}`, choices: [{ action: 'PROCEED', label: `Go on with running order v${v} without the Judge` }, { action: 'CONTINUE', label: "I shortened the episode's texts: try again" }], numbers: { chars: a.chars } } };
   }
   const j = x.judgement;
+  if ((!j || j.artifactId !== a.artifact.id) && sentBack.has(orderIdentity(orderKeys(snap, view), view).join('>'))) {
+    // The order in force tells its stories as an order the Judge already sent back: not asked again (KI-280).
+    const key = `order-judged:v${v}`;
+    const resumed = resumedFor(snap, key, 'PROCEED');
+    if (resumed) return { kind: 'act', action: { kind: 'OVERRIDE', orderVersion: v, resumeId: resumed.id, judgementId: null, why: 'the owner went on with an order the Judge had sent back' }, why: 'the owner went on with the running order' };
+    return { kind: 'hold', hold: { kind: 'order', code: 'no-other-order', key, message: `Running order v${v} tells the stories in an order the Judge already sent back, so it is not shown to the Judge again. Go on with this order, or replace a story`, choices: orderChoices(snap, view) } };
+  }
   if (!j || j.artifactId !== a.artifact.id) {
     const refused = channelRefusal(snap);
     if (refused) return { kind: 'hold', hold: cannotStartHold(refused, 'the Judge on the running order') };
@@ -304,13 +356,19 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
   if (j.verdict === 'SEND_BACK' && used < EPISODE_LOOPS.episodeSendBacks) {
     const fixes = fixesOf(j);
     const drop = droppedBy(fixes, orderKeys(snap, view));
-    if (drop) return { kind: 'act', action: { kind: 'DROP_FOR_JUDGE', judgementId: j.id, candidateKey: drop, reason: j.summary }, why: `the Judge sent running order v${v} back: drop ${drop}` };
+    if (drop) return { kind: 'act', action: { kind: 'DROP_FOR_JUDGE', judgementId: j.id, candidateKey: drop, reason: j.summary }, why: `the Judge sent running order v${v} back: drop ${drop}, a story the owner approved at Gate 1` };
     const proposal = (fixes.filter((f) => f.target?.trim().toLowerCase() === 'order').map((f) => f.instruction).join('\n') || fixes.map((f) => f.instruction).join('\n')).slice(0, 4000);
     const result = validateOrderProposal(proposal, ordered, settings.format, { orderVersion: v + 1, forbiddenPairs: forbidden });
+    const judged = orderIdentity(orderKeys(snap, view), view);
+    const next = identityOf(result.order);
+    // KI-280: the order code would write is the one the Judge just sent back (or another it sent back): no other
+    // order the rules allow, so the owner is asked at once, and the Judge is not asked about the same order again.
+    if (next.join('>') === judged.join('>') || sentBack.has(next.join('>'))) return { kind: 'hold', hold: noOtherOrderHold(snap, view, ordered, j, result, holdKey, used) };
     const reason = `the Judge sent running order v${v} back: ${j.summary.slice(0, 300)}${result.outcome === 'ACCEPTED' ? ' (its order taken)' : result.proposed.length ? ` (its order did not keep the rules: ${result.problems.join('; ').slice(0, 300)}; code's order with it as the tiebreak)` : ' (no order proposed: code proposes again)'}`;
-    return { kind: 'act', action: { kind: 'WRITE_ORDER', from: v, order: result.order, search: result.search, reason, forbiddenPairs: forbidden, sentBack: { by: 'judge', judgementId: j.id, forbiddenPairs: [], proposal: proposal || null, reason: j.summary.slice(0, 1000) } }, why: reason };
+    return { kind: 'act', action: { kind: 'WRITE_ORDER', from: v, order: result.order, search: result.search, reason, forbiddenPairs: forbidden, sentBack: { by: 'judge', judgementId: j.id, forbiddenPairs: [], proposal: proposal || null, reason: j.summary.slice(0, 1000), judgedOrder: judged } }, why: reason };
   }
-  const why = j.verdict === 'SEND_BACK' ? `The Judge sent running order v${v} back again and its ${EPISODE_LOOPS.episodeSendBacks} send-backs are used` : `The Judge did not decide running order v${v}`;
+  const refusedForBudget = j.precheck && (Array.isArray(j.risks) ? j.risks : []).some((r) => !!r && typeof r === 'object' && (r as { flag?: unknown }).flag === 'COST_OVERRUN');
+  const why = j.verdict === 'SEND_BACK' ? `The Judge sent running order v${v} back again and its ${EPISODE_LOOPS.episodeSendBacks} send-backs are used` : refusedForBudget ? `The frame's reserve cannot pay for the Judge's look at running order v${v}, so it was not judged` : `The Judge did not decide running order v${v}`;
   return {
     kind: 'hold',
     hold: { kind: 'order', code: j.verdict === 'SEND_BACK' ? 'rounds-exhausted' : 'judge-escalated', key: holdKey, message: `${why}: ${j.summary.slice(0, 600)}`, choices: orderChoices(snap, view), numbers: { roundsUsed: used, rounds: EPISODE_LOOPS.episodeSendBacks, ...(j.score !== null ? { score: j.score } : {}) } },
@@ -455,7 +513,7 @@ async function applyWriteOrder(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
           projectId: e.frameProjectId,
           type: EPISODE_ORDER_SENT_BACK,
           message: `Running order v${a.from} sent back by ${a.sentBack.by === 'code' ? 'code (two similar stories side by side that another order avoids)' : 'the Judge'}: ${a.sentBack.reason}`.slice(0, 2000),
-          data: json({ episodeId: e.id, orderVersion: a.from, by: a.sentBack.by, judgementId: a.sentBack.judgementId, forbiddenPairs: a.sentBack.forbiddenPairs, proposal: a.sentBack.proposal, dropped: null, reason: a.sentBack.reason }),
+          data: json({ episodeId: e.id, orderVersion: a.from, by: a.sentBack.by, judgementId: a.sentBack.judgementId, forbiddenPairs: a.sentBack.forbiddenPairs, proposal: a.sentBack.proposal, dropped: null, reason: a.sentBack.reason, judgedOrder: a.sentBack.judgedOrder }),
         },
       });
     }
@@ -497,14 +555,16 @@ async function applyJudge(ctx: DirectorCtx, snap: EpisodeSnapshot, x: OrderingEx
   }
 }
 
-async function applyDropForJudge(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<OrderingAction, { kind: 'DROP_FOR_JUDGE' }>): Promise<Applied> {
+async function applyDropForJudge(ctx: DirectorCtx, snap: EpisodeSnapshot, x: OrderingExtra, a: Extract<OrderingAction, { kind: 'DROP_FOR_JUDGE' }>): Promise<Applied> {
+  const judgedOrder = orderIdentity(orderKeys(snap, x.view), x.view);
   return ctx.db.$transaction(async (tx): Promise<Applied> => {
     const e = await lockEpisode(tx, snap.episode.id);
     if (!e || e.status !== snap.episode.status || e.holdReason !== null || e.orderVersion !== snap.episode.orderVersion) return { wait: 'the episode changed meanwhile' };
     const c = snap.candidates.find((x) => x.key === a.candidateKey);
     if (!c) return { wait: `${a.candidateKey} is not in the episode` };
     const at = { id: e.id, frameProjectId: e.frameProjectId };
-    const why = `The Judge dropped ${c.key} from running order v${e.orderVersion}: ${a.reason}`;
+    // Every story in the episode is one the owner approved at Gate 1 (the pitch they approved): said so.
+    const why = `The Judge dropped ${c.key} "${c.title}", a story the owner approved at Gate 1, from running order v${e.orderVersion}: ${a.reason}`;
     if (!(await releaseStory(tx, snap, at, c, { from: c.status, to: 'RESERVE', why, orderVersion: e.orderVersion, ledger: true, judgementId: a.judgementId, decidedBy: 'judge' }))) return { wait: `${c.key} changed meanwhile` };
     const standby = standbyOf(snap);
     const promoted = standby ? await promoteStandby(tx, snap, standby) : false;
@@ -512,8 +572,8 @@ async function applyDropForJudge(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Ext
       data: {
         projectId: e.frameProjectId,
         type: EPISODE_ORDER_SENT_BACK,
-        message: `Running order v${e.orderVersion} sent back by the Judge: ${c.key} dropped${promoted ? `, standby ${standby!.key} promoted into its slot` : ', a replacement is commissioned'}`.slice(0, 2000),
-        data: json({ episodeId: e.id, orderVersion: e.orderVersion, by: 'judge', judgementId: a.judgementId, forbiddenPairs: [], proposal: null, dropped: c.key, promoted: promoted ? standby!.key : null, reason: a.reason.slice(0, 1000) }),
+        message: `Running order v${e.orderVersion} sent back by the Judge: ${c.key} "${c.title}", a story the owner approved at Gate 1, dropped${promoted ? `, standby ${standby!.key} promoted into its slot` : ', a replacement is commissioned'}`.slice(0, 2000),
+        data: json({ episodeId: e.id, orderVersion: e.orderVersion, by: 'judge', judgementId: a.judgementId, forbiddenPairs: [], proposal: null, dropped: c.key, promoted: promoted ? standby!.key : null, reason: a.reason.slice(0, 1000), judgedOrder }),
       },
     });
     return 'did';
@@ -560,7 +620,7 @@ export async function applyOrdering(ctx: DirectorCtx, snap: EpisodeSnapshot, act
     case 'JUDGE':
       return applyJudge(ctx, snap, x, action);
     case 'DROP_FOR_JUDGE':
-      return applyDropForJudge(ctx, snap, action);
+      return applyDropForJudge(ctx, snap, x, action);
     case 'OVERRIDE':
       return applyOverride(ctx, snap, action);
   }
