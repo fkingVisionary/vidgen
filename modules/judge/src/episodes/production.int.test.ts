@@ -6,11 +6,12 @@ import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
-import { reopenStory } from './budget.ts';
+import { EPISODE_BUDGET_GRANTED, reopenStory } from './budget.ts';
 import { DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector } from './director.ts';
 import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-facts.ts';
 import { DIRECTOR_STUCK_AFTER } from './steps/common.ts';
+import { EPISODE_DIRECTOR_WAITING, STALL_LOOKS } from './steps/waiting.ts';
 
 /**
  * NARRATING and PRODUCING on a real database (A5b2). The measured runtime's actions: a story dropped (a new order by
@@ -694,5 +695,147 @@ describe('A refused tighten is a refusal (KI-286)', () => {
     ]);
     expect(calls.rewound).toEqual([stories.K2, stories.K3]);
     expect(await db.voiceRun.count({ where: { projectId: stories.K2! } })).toBe(2);
+  });
+});
+
+describe('PRODUCING: the frame lane checked before it moves on (the A5b2 review)', () => {
+  /** PRODUCING with every story rendered and marked, the frame narrated, and its first render SUCCEEDED. */
+  async function frameRendered(d: EpisodeDirector, ep: Gate1Episode, profile: string): Promise<void> {
+    await producing(d, ep, profile);
+    for (const s of await segmentsOf(ep.episodeId, 1, 'STORY')) await renderPassed(db, s.storyProjectId!);
+    await frameNarrated(db, ep.episodeId, 1, profile);
+    await advance(d, ep.episodeId);
+    expect((await frameRenders(ep.frameProjectId)).map((j) => j.status)).toEqual(['QUEUED']);
+    await frameRenderSettled(db, ep.episodeId, 1, 'SUCCEEDED');
+  }
+
+  it('S4: the newest frame render of the order FAILED while its parts are still RENDERED from an earlier one: held (job-failed), asked again on CONTINUE, then ASSEMBLING', async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await frameRendered(d, ep, await voiceProfile(db));
+    // A second frame render of v1 (as a fix of the frame's visuals asks for one, the parts left RENDERED), FAILED.
+    const frame = await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } });
+    const failed = await db.job.create({ data: { projectId: ep.frameProjectId, phaseSeq: frame.phaseSeq, type: 'EPISODE_FRAME_RENDER', status: 'FAILED', input: { episodeId: ep.episodeId, orderVersion: 1, fixes: { P1: ['test'] } }, error: 'The renderer stopped (test)', completedAt: new Date() } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-render-failed:${failed.id}`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBe('job-failed: The frame render of running order v1 failed: The renderer stopped (test)');
+
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect((await frameRenders(ep.frameProjectId)).map((j) => j.status)).toEqual(['SUCCEEDED', 'FAILED', 'QUEUED']);
+    await frameRenderSettled(db, ep.episodeId, 1, 'SUCCEEDED');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ASSEMBLING' });
+  });
+
+  it("renders the frame again, once, when a story's segment is marked with a new render after the frame render (a reopened story rendered again), then ASSEMBLING", async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await frameRendered(d, ep, await voiceProfile(db));
+    // S1 is reopened for a fix before the Director looks again: it waits for S1's new render, not ASSEMBLING.
+    const [s1] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    const story = s1!.storyProjectId!;
+    await db.$transaction((tx) => reopenStory(tx, { episodeId: ep.episodeId, projectId: story, grantUsd: 0, reason: 'The map shows the wrong river (test)', by: 'director' }));
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: '2 of 3 stories are rendered (S1 is not yet)' });
+
+    // Its new render passes: marked, and the frame's parts that show it (the cold open's clips, the transitions'
+    // stills) are rendered again by one new frame render of v1, asked once (CPU only: no grant).
+    const again = await renderPassed(db, story, { durationMs: 305_000 });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: "the frame's parts that show S1 (rendered again) are rendering" });
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: again.renderId });
+    expect((await frameRenders(ep.frameProjectId)).map((j) => [j.status, j.input])).toEqual([
+      ['SUCCEEDED', { episodeId: ep.episodeId, orderVersion: 1 }],
+      ['QUEUED', { episodeId: ep.episodeId, orderVersion: 1 }],
+    ]);
+    await advance(d, ep.episodeId);
+    expect(await frameRenders(ep.frameProjectId)).toHaveLength(2);
+    expect(await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED)).toEqual([]);
+    await frameRenderSettled(db, ep.episodeId, 1, 'SUCCEEDED');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ASSEMBLING' });
+    expect(await frameRenders(ep.frameProjectId)).toHaveLength(2);
+  });
+
+  it("checks the frame's cap before its script is asked for: held (budget) when the SCRIPT estimate does not fit, asked once the owner grants the frame more", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    const stories = await scriptedEpisode(db, d, ep);
+    await until(d, ep.episodeId, 'NARRATING');
+    for (const p of Object.values(stories)) await narrated(db, p, 300_000, profile);
+    // The frame has spent $4.50 more of its $6.00 reserve (earlier scripts, say): a script (about $2.00) does not fit.
+    await db.providerCall.create({ data: { projectId: ep.frameProjectId, kind: 'AI', provider: 'test', operation: 'frame.script', isMock: true, status: 'SUCCEEDED', actualCostUsd: 4.5 } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect(calls.frame).toEqual([]);
+    expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(0);
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'budget', code: 'budget', key: 'frame-cap:script:v1:6', choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }] });
+    // (The Judge's look at the running order, a mock call, is paid from the frame too: a cent or so.)
+    expect((await episodeRow(ep.episodeId)).holdReason).toMatch(
+      /^budget: Writing the frame's script for running order v1 \(about \$2\.00\) would take the frame's spend to \$6\.5\d, over its cap of \$6\.00 \(its reserve and grants; \$4\.5\d spent so far\)\. Grant the frame more to write it$/,
+    );
+
+    // The owner grants the frame $1.00: the script fits and is asked for, once.
+    await db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: 'A grant to the frame (test)', data: { projectId: ep.frameProjectId, usd: 1, reason: "The frame's script (test)" } } });
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is being written" });
+    expect(calls.frame).toEqual([1]);
+  });
+
+  it("holds when the frame's script job is cancelled (never a silent wait), and asks for it again on CONTINUE", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await producing(d, ep, await voiceProfile(db));
+    expect(calls.frame).toEqual([1]);
+    const job = await db.job.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } });
+    await db.job.update({ where: { id: job.id }, data: { status: 'CANCELLED', completedAt: new Date() } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBe("job-failed: The frame's script for running order v1 was cancelled");
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ key: `frame-script-failed:${job.id}`, choices: [{ action: 'CONTINUE', label: 'Write it again' }] });
+
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await advance(d, ep.episodeId);
+    expect(calls.frame).toEqual([1, 1]);
+    expect((await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, orderBy: { createdAt: 'asc' } })).map((j) => j.status)).toEqual(['CANCELLED', 'QUEUED']);
+  });
+});
+
+describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () => {
+  it(`keeps the wait sentence (EPISODE_DIRECTOR_WAITING), and holds (stalled) after ${STALL_LOOKS} looks over 4 min with nothing in progress: the frame stopped at its SCRIPT gate`, async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await producing(d, ep, await voiceProfile(db));
+    const writing = "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is being written";
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: writing });
+    const kept = async () => (await events(ep.frameProjectId, EPISODE_DIRECTOR_WAITING)).map((e) => e.data as { episodeId: string; status: string; why: string; looks: number; idle: boolean; since: string });
+    // Something is in progress (the frame's SCRIPT job): the sentence is kept once, and no look is counted.
+    expect((await kept()).filter((k) => k.why === writing)).toEqual([expect.objectContaining({ episodeId: ep.episodeId, status: 'PRODUCING', why: writing, looks: 0, idle: false })]);
+
+    // The frame's script job finished and its Autopilot stopped it at its SCRIPT gate (escalated there): no job runs,
+    // nothing changes. Each look is counted.
+    await db.job.updateMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.project.update({ where: { id: ep.frameProjectId }, data: { status: 'SCRIPT_REVIEW' } });
+    const gate = "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is with the Judge (its SCRIPT gate) or being revised";
+    for (let i = 0; i < STALL_LOOKS; i++) expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
+    expect((await kept()).filter((k) => k.why === gate).map((k) => [k.looks, k.idle])).toEqual([1, 2, 3, 4, 5].map((n) => [n, true]));
+    // Five looks within a minute are not a stall: one more keeps nothing more and holds nothing.
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', waiting: gate });
+    expect((await kept()).filter((k) => k.why === gate)).toHaveLength(STALL_LOOKS);
+
+    // The first of the looks was 5 minutes ago: held, with what the episode waits for.
+    const last = (await events(ep.frameProjectId, EPISODE_DIRECTOR_WAITING)).at(-1)!;
+    await db.projectEvent.update({ where: { id: last.id }, data: { data: { ...(last.data as Record<string, unknown>), since: new Date(Date.now() - 5 * 60_000).toISOString() } } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBe(
+      `job-failed: The episode has waited 5 min in PRODUCING (6 looks) with nothing running and nothing changed: ${gate}. Look at what it waits for (a hold or a stopped job on that project), then go on`,
+    );
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'job-failed', code: 'stalled', choices: [{ action: 'CONTINUE', label: 'Go on: look again' }], numbers: { looks: 6, minutes: 5 } });
+
+    // The owner goes on: a new count starts.
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
+    expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 1, idle: true });
   });
 });

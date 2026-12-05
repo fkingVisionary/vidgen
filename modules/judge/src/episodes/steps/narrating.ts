@@ -1,10 +1,11 @@
-import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler } from '../director-ctx.ts';
+import type { Applied, Decision, DirectorCtx, EpisodeSnapshot } from '../director-ctx.ts';
 import { loadProductionView, memberOf, narratedOrLater, recordedCheck, standbyOf, type ProductionView } from '../production-facts.ts';
 import { measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec, type RuntimeStory } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { channelRefusal, cannotStartHold, resumedFor } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, applyTighten, notCut, notCutClause, pendingTighten, TIGHTEN_FROM, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
+import { watched } from './waiting.ts';
 
 /**
  * NARRATING (docs/design/ANTHOLOGY_EPISODES.md §5.6, §6.6). The running order passed: the Autopilot narrates each
@@ -171,4 +172,5 @@ export async function applyNarrating(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
   }
 }
 
-export const narrating: Handler<NarratingAction, NarratingExtra> = { load: loadNarrating, decide: decideNarrating, apply: applyNarrating };
+/** Its waits kept for the dashboard and watched for a stall (waiting.ts). */
+export const narrating = watched<NarratingAction, NarratingExtra>({ load: loadNarrating, decide: decideNarrating, apply: applyNarrating });

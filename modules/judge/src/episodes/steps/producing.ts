@@ -1,16 +1,17 @@
 import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
-import { spentUsd } from '../../budget.ts';
+import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
 import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
 import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, type CatalogueEntry } from '../catalogue.ts';
-import { DIRECTOR_ACTOR, lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
+import { DIRECTOR_ACTOR, lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
+import { watched } from './waiting.ts';
 
 /**
  * PRODUCING (docs/design/ANTHOLOGY_EPISODES.md §6.5, §7, §7.9): the stories are storyboarded and rendered by their
@@ -28,11 +29,17 @@ import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runt
  *      (generateFrameScript; the Autopilot judges, approves and narrates it and stops at VOICE_COMPLETE); the frame
  *      re-checked against the stories' approved scripts (§7.3, FRAME_STALENESS_CHECKED: a story whose script changed in
  *      its hook, payoff or the claims the frame cites has the frame's adjacent parts revised); the FRAME runtime check
- *      once the frame is narrated (outside the window: the owner, `runtime`);
+ *      once the frame is narrated (outside the window: the owner, `runtime`). The frame's script and its revision are
+ *      paid from the frame's cap (frameCapUsd): each is checked against it before it starts (its SCRIPT estimate), and
+ *      held `budget` when it does not fit; a frame script job FAILED or CANCELLED holds `job-failed` ("Write it again");
  *   5. once every story segment is RENDERED and the frame narrated: the frame render (EPISODE_FRAME_RENDER for the
- *      order in force, under the frame's cap, frameCapUsd), ensured once; a failed one holds the episode (job-failed);
- *      asked for again when the frame was narrated again after its last render (the job renders the changed parts);
- *   6. every segment RENDERED by a render newer than the frame's narration: ASSEMBLING.
+ *      order in force, under the frame's cap, frameCapUsd), ensured once. Its jobs are read before anything else: a
+ *      live one is waited for; the newest one FAILED or CANCELLED holds the episode (job-failed, "Render it again"),
+ *      even with the parts still RENDERED from an earlier render. It is asked for again when the frame was narrated
+ *      again after its last render, or when a story's segment was marked RENDERED with a new render after it (a
+ *      reopened story rendered again: the cold open's clips and the transitions' stills follow the story's render;
+ *      the job renders only the parts whose input changed). CPU only: no grant, and asked once per such change;
+ *   6. every segment RENDERED by a frame render newer than the frame's narration and the stories' renders: ASSEMBLING.
  *
  * A superseded order is never rendered: the frame render is asked for the order in force only, re-checked under the
  * episode's lock, and the job itself refuses an order superseded meanwhile.
@@ -90,6 +97,10 @@ export interface FrameFacts {
   /** FRAME_STALENESS_CHECKED keys recorded. */
   checkedStale: string[];
   spentUsd: number;
+  /** What a SCRIPT job of the frame is reckoned to cost (stepEstimateUsd): the frame's script, or its revision. */
+  scriptEstimateUsd: number;
+  /** When each story render was marked as its segment (EPISODE_SEGMENT_RENDERED, by render id: the newest mark). */
+  storyMarkedAt: Map<string, Date>;
   /** The frame's whole cap (null: a grant cannot be read: `capProblem`). */
   capUsd: number | null;
   capProblem: string | null;
@@ -119,14 +130,33 @@ const list = (keys: readonly string[]) => (keys.length === 1 ? `${keys[0]} is` :
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
 /** A frame job's failure, as the owner sees it. */
-function frameJobHold(kind: 'script' | 'narration' | 'render', job: Pick<FrameJobFact, 'id' | 'error'> | null, key: string, v: number): HoldSpec {
+function frameJobHold(kind: 'script' | 'narration' | 'render', job: Pick<FrameJobFact, 'id' | 'error'> & { status?: JobStatus } | null, key: string, v: number): HoldSpec {
   const what = kind === 'script' ? `The frame's script for running order v${v}` : kind === 'narration' ? "The frame's narration" : `The frame render of running order v${v}`;
   return {
     kind: 'job-failed',
     code: 'job-failed',
     key,
-    message: `${what} failed${job?.error ? `: ${job.error.slice(0, 600)}` : ''}`,
+    message: `${what} ${job?.status === 'CANCELLED' ? 'was cancelled' : 'failed'}${job?.error ? `: ${job.error.slice(0, 600)}` : ''}`,
     choices: [{ action: 'CONTINUE', label: kind === 'render' ? 'Render it again' : kind === 'script' ? 'Write it again' : 'Go on: I retried it' }],
+  };
+}
+
+/**
+ * The frame's cap before a SCRIPT job of its own starts (the frame's script, or its revision for a changed story): its
+ * spend plus the SCRIPT estimate within frameCapUsd (null: it fits). The owner's grant raises the cap, and so the key.
+ */
+export function frameScriptBudgetHold(f: Pick<FrameFacts, 'spentUsd' | 'scriptEstimateUsd' | 'capUsd' | 'capProblem'>, what: string, to: string, key: string): HoldSpec | null {
+  if (f.capUsd === null) return unreadableBudgetHold(f.capProblem ?? "the frame's grants cannot be read");
+  const b = budgetCheck(f.spentUsd, f.scriptEstimateUsd, f.capUsd, what, "the frame's cap");
+  if (b.ok) return null;
+  const after = f.spentUsd + f.scriptEstimateUsd;
+  return {
+    kind: 'budget',
+    code: 'budget',
+    key: `${key}:${f.capUsd}`,
+    message: `${what} (about ${usd(f.scriptEstimateUsd)}) would take the frame's spend to ${usd(after)}, over its cap of ${usd(f.capUsd)} (its reserve and grants; ${usd(f.spentUsd)} spent so far). Grant the frame more to ${to}`,
+    choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }],
+    numbers: { spentUsd: b.spentUsd, estimateUsd: f.scriptEstimateUsd, capUsd: f.capUsd },
   };
 }
 
@@ -139,16 +169,24 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
     const jobs = f.jobs.filter((j) => j.type === 'SCRIPT' && j.orderVersion === v);
     if (jobs.some((j) => ACTIVE.includes(j.status))) return { kind: 'wait', why: `the frame's script for running order v${v} is being written` };
     const last = jobs.at(-1);
-    if (last?.status === 'FAILED' && frameStatus === 'FAILED') {
+    const write = (why: string): Decision<ProducingAction> => {
+      const hold = frameScriptBudgetHold(f, `Writing the frame's script for running order v${v}`, 'write it', `frame-cap:script:v${v}`);
+      return hold ? { kind: 'hold', hold } : { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v }, why };
+    };
+    // Its job FAILED (the frame project FAILED with it) or CANCELLED: the owner is asked, never a silent wait.
+    if (last && (last.status === 'CANCELLED' || (last.status === 'FAILED' && frameStatus === 'FAILED'))) {
       const key = `frame-script-failed:${last.id}`;
-      if (resumedFor(snap, key, 'CONTINUE')) return { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v }, why: `the owner asked for the frame's script for running order v${v} again` };
+      if (resumedFor(snap, key, 'CONTINUE')) return write(`the owner asked for the frame's script for running order v${v} again`);
       return { kind: 'hold', hold: frameJobHold('script', last, key, v) };
     }
     if (last) return { kind: 'wait', why: `the frame's script for running order v${v} is with the Judge (its SCRIPT gate) or being revised` };
     if (frameStatus === 'VOICE_GENERATING' || frameStatus === 'VOICE_REVIEW') return { kind: 'wait', why: `the frame's narration of its earlier script finishes before its script is written for running order v${v}` };
-    return { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v }, why: `the frame's script is written for running order v${v}` };
+    return write(`the frame's script is written for running order v${v}`);
   }
   const pending = f.stale.find((s) => !f.checkedStale.includes(s.key));
+  // The revision is paid from the frame's cap (KI-285): checked before it starts.
+  const revisionHold = pending?.stale ? frameScriptBudgetHold(f, `Revising the frame's script for ${pending.candidateKey}'s new script`, 'revise it', `frame-cap:stale:${pending.key}`) : null;
+  if (revisionHold) return { kind: 'hold', hold: revisionHold };
   if (pending) return { kind: 'act', action: { kind: 'FRAME_STALENESS', fact: pending, frameScriptId: f.script.id, baseVersion: f.script.version }, why: `${pending.candidateKey}'s script moved from v${pending.fromVersion} to v${pending.toVersion} since the frame was written: ${pending.stale ? `the frame's ${pending.reasons.join('; ')}` : 'the frame is not affected'}` };
   if (f.jobs.some((j) => j.type === 'SCRIPT' && ACTIVE.includes(j.status))) return { kind: 'wait', why: "the frame's script is being revised" };
   if (frameStatus === 'FAILED') {
@@ -225,32 +263,35 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
     return { kind: 'wait', why: frame ? `${stories}; ${frame.why}` : stories };
   }
 
-  // Every story is rendered and the frame narrated and checked: the frame render. A render older than the frame's
-  // approved narration rendered an earlier one (the frame was revised and narrated again, §7.3): it is asked for again,
-  // and the job renders only the parts whose narration changed (their input hash).
+  // Every story is rendered and the frame narrated and checked: the frame render. Its jobs come first: a live one is
+  // waited for, and the newest one FAILED or CANCELLED holds (even with the parts RENDERED from an earlier render: a
+  // fix's render, say). A render older than the frame's approved narration rendered an earlier one (the frame was
+  // revised and narrated again, §7.3), and one older than a story's mark took its clips and stills from the story's
+  // earlier render (a reopened story rendered again): it is asked for again, once, and the job renders only the parts
+  // whose input changed (their input hash).
   const connective = view.segments.filter((s) => s.role !== 'STORY');
   const jobs = x.frame.jobs.filter((j) => j.type === 'EPISODE_FRAME_RENDER' && j.orderVersion === v);
   const lastDone = jobs.filter((j) => j.status === 'SUCCEEDED').at(-1) ?? null;
   const renarrated = !!x.frame.voice && !!lastDone && lastDone.createdAt.getTime() < x.frame.voice.createdAt.getTime();
-  if (connective.every((s) => s.status === 'RENDERED') && !renarrated) {
-    return { kind: 'status', to: 'ASSEMBLING', reason: `Every part of running order v${v} is rendered (${storySegments.length} stories and ${connective.length} frame parts): the episode is assembled into its master now` };
-  }
+  const restoried = lastDone ? storySegments.filter((s) => (x.frame.storyMarkedAt.get(s.animationRenderId ?? '')?.getTime() ?? 0) > lastDone.createdAt.getTime()).map((s) => s.segmentKey) : [];
   if (jobs.some((j) => ACTIVE.includes(j.status))) {
     const done = connective.filter((s) => s.status === 'RENDERED').length;
-    return { kind: 'wait', why: renarrated ? `the frame's parts whose narration changed are rendering again` : `the frame's ${connective.length} parts are rendering (${done} done)` };
+    return { kind: 'wait', why: renarrated ? `the frame's parts whose narration changed are rendering again` : restoried.length ? `the frame's parts that show ${restoried.join(', ')} (rendered again) are rendering` : `the frame's ${connective.length} parts are rendering (${done} done)` };
   }
   const last = jobs.at(-1) ?? null;
   const failedParts = connective.filter((s) => s.status === 'FAILED');
   let again = false;
-  if (last?.status === 'FAILED' || failedParts.length) {
-    const key = `frame-render-failed:${last?.id ?? failedParts.map((s) => s.segmentKey).join(',')}`;
+  if (last?.status === 'FAILED' || last?.status === 'CANCELLED' || failedParts.length) {
+    const key = `frame-render-failed:${last && last.status !== 'SUCCEEDED' ? last.id : failedParts.map((s) => s.segmentKey).join(',')}`;
     if (!resumedFor(snap, key, 'CONTINUE')) {
-      const hold = frameJobHold('render', last, key, v);
-      if (failedParts.length && !last?.error) hold.message = `The frame render of running order v${v} failed: ${list(failedParts.map((s) => s.segmentKey))} not rendered`;
+      const hold = frameJobHold('render', last?.status === 'SUCCEEDED' ? null : last, key, v);
+      if (failedParts.length && (last?.status === 'SUCCEEDED' || !last?.error)) hold.message = `The frame render of running order v${v} failed: ${list(failedParts.map((s) => s.segmentKey))} not rendered`;
       return { kind: 'hold', hold };
     }
     again = true;
-  } else if (last?.status === 'SUCCEEDED' && !renarrated) {
+  } else if (connective.every((s) => s.status === 'RENDERED') && !renarrated && !restoried.length) {
+    return { kind: 'status', to: 'ASSEMBLING', reason: `Every part of running order v${v} is rendered (${storySegments.length} stories and ${connective.length} frame parts): the episode is assembled into its master now` };
+  } else if (last?.status === 'SUCCEEDED' && !renarrated && !restoried.length) {
     const missing = connective.filter((s) => s.status !== 'RENDERED').map((s) => s.segmentKey);
     const key = `frame-render-incomplete:${last.id}`;
     if (!resumedFor(snap, key, 'CONTINUE')) return { kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key, message: `The frame render of running order v${v} finished, and ${list(missing)} still not rendered`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] } };
@@ -271,7 +312,13 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
       },
     };
   }
-  const why = again ? `the frame render of running order v${v} is asked for again` : renarrated ? `the frame was narrated again after its render: the parts of running order v${v} whose narration changed are rendered again` : `every story is rendered and the frame narrated: the frame's ${connective.length} parts of running order v${v} are rendered`;
+  const why = again
+    ? `the frame render of running order v${v} is asked for again`
+    : renarrated
+      ? `the frame was narrated again after its render: the parts of running order v${v} whose narration changed are rendered again`
+      : restoried.length
+        ? `${list(restoried)} rendered again after the frame render: the frame's parts of running order v${v} that show ${restoried.length === 1 ? 'it' : 'them'} are rendered again`
+        : `every story is rendered and the frame narrated: the frame's ${connective.length} parts of running order v${v} are rendered`;
   return { kind: 'act', action: { kind: 'FRAME_RENDER', orderVersion: v }, why };
 }
 
@@ -403,6 +450,14 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
   const voice = script ? await db.voiceAssembly.findFirst({ where: { projectId: e.frameProjectId, scriptId: script.id, status: 'APPROVED', complete: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, totalDurationMs: true, createdAt: true } }) : null;
   const stale = script ? await frameStaleness(db, snap, view, script) : [];
   const checked = stale.length ? await db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: FRAME_STALENESS_CHECKED }, select: { data: true } }) : [];
+  const storyMarkedAt = new Map<string, Date>();
+  const marked = await db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: EPISODE_SEGMENT_RENDERED, data: { path: ['episodeId'], equals: e.id } }, select: { data: true, createdAt: true } });
+  for (const m of marked) {
+    const renderId = (m.data as { renderId?: unknown } | null)?.renderId;
+    if (typeof renderId !== 'string') continue;
+    const at = storyMarkedAt.get(renderId);
+    if (!at || at.getTime() < m.createdAt.getTime()) storyMarkedAt.set(renderId, m.createdAt);
+  }
   let capUsd: number | null = null;
   let capProblem: string | null = null;
   try {
@@ -419,6 +474,8 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
     stale,
     checkedStale: checked.map((c) => (c.data as { key?: unknown } | null)?.key).filter((k): k is string => typeof k === 'string'),
     spentUsd: await spentUsd(db, e.frameProjectId),
+    scriptEstimateUsd: await stepEstimateUsd(db, e.frameProjectId, 'SCRIPT'),
+    storyMarkedAt,
     capUsd,
     capProblem,
   };
@@ -487,7 +544,7 @@ async function applyFrameScript(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
   try {
     await scripts.generateFrameScript(snap.episode.frameProjectId, { episodeId: snap.episode.id, orderVersion: a.orderVersion }, DIRECTOR_ACTOR);
   } catch (err) {
-    if (err instanceof ConflictError) return { wait: `the frame's script cannot be asked for now: ${err.message}` };
+    if (err instanceof ConflictError) return { wait: `refused: the frame's script cannot be asked for now: ${err.message}` };
     throw err;
   }
   return 'did';
@@ -506,7 +563,7 @@ async function applyStaleness(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extrac
         DIRECTOR_ACTOR,
       );
     } catch (err) {
-      if (err instanceof ConflictError) return { wait: `the frame's revision cannot be asked for now: ${err.message}` };
+      if (err instanceof ConflictError) return { wait: `refused: the frame's revision cannot be asked for now: ${err.message}` };
       throw err;
     }
   }
@@ -558,4 +615,5 @@ export async function applyProducing(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
   }
 }
 
-export const producing: Handler<ProducingAction, ProducingExtra> = { load: loadProducing, decide: decideProducing, apply: applyProducing };
+/** Its waits kept for the dashboard and watched for a stall (waiting.ts). */
+export const producing = watched<ProducingAction, ProducingExtra>({ load: loadProducing, decide: decideProducing, apply: applyProducing });

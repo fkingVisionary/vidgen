@@ -4,7 +4,7 @@ import { ConflictError } from '@docengine/pipeline';
 import type { GateArtifact } from '../../artifacts.ts';
 import { JudgeUnavailableError } from '../../judge.ts';
 import { frameCapUsd } from '../budget.ts';
-import { DIRECTOR_ACTOR, lockEpisode, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
+import { DIRECTOR_ACTOR, lockEpisode, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { episodeArtifact, type EpisodeArtifactResult, type EpisodeDigestStory } from '../episode-artifact.ts';
 import {
   EPISODE_ORDER_OVERRIDDEN,
@@ -33,6 +33,7 @@ import { estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey, type RuntimeSt
 import { applyCommissioning, decideCommissioning, liveStories, type CommissionAction, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, channelRefusal, resumedFor } from './common.ts';
 import { applyRuntime, applyTighten, notCut, notCutClause, pendingTighten, TIGHTEN_FROM, type RuntimeActionStep, type TightenStep } from './runtime-actions.ts';
+import { watched } from './waiting.ts';
 
 /**
  * ORDERING (docs/design/ANTHOLOGY_EPISODES.md §5.1–§5.5). Every story the episode tells has an approved script, held
@@ -626,4 +627,5 @@ export async function applyOrdering(ctx: DirectorCtx, snap: EpisodeSnapshot, act
   }
 }
 
-export const ordering: Handler<OrderingAction, OrderingExtra> = { load: loadOrdering, decide: decideOrdering, apply: applyOrdering };
+/** Its waits kept for the dashboard and watched for a stall (waiting.ts). */
+export const ordering = watched<OrderingAction, OrderingExtra>({ load: loadOrdering, decide: decideOrdering, apply: applyOrdering });
