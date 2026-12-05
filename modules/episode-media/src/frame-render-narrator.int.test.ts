@@ -6,7 +6,7 @@ import { specFrames } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { clipSourceOf } from './cold-open.ts';
-import { FRAME_PUBLIC, FRAME_RENDER_VERSION, UNNARRATED_FRAME_RENDER_VERSION } from './presenter-spec.ts';
+import { FRAME_PUBLIC, FRAME_RENDER_VERSION, NARRATED_FRAME_RENDER_VERSION, UNNARRATED_FRAME_RENDER_VERSION } from './presenter-spec.ts';
 import { TEST_NARRATOR, footagePath, narrateStoryRender, renderFrame, seedEpisodeMedia, setFrameNarrator, type EpisodeMediaFixture } from './testing.ts';
 
 /**
@@ -109,7 +109,7 @@ describe('the narrator on screen in the frame render (a narrator in the profile 
     expect(decodeMouthLevels(narrator.mouth.levels)).toHaveLength(specFrames(cold));
     expect(RenderSpec.safeParse(cold).success).toBe(true);
 
-    // Its report: episode-frame.3, the clean clip and how long it took, his windows and time on screen.
+    // Its report: episode-frame.4 (his cold open), the clean clip and how long it took, his windows and time on screen.
     const report = (await reportOf(after.COLD_OPEN!.assetId!)).report as {
       frameRenderVersion: string;
       cleanClips: { renderId: string; frames: number; renderMs: number; frameRange: [number, number] }[];
@@ -152,9 +152,9 @@ describe('the narrator on screen in the frame render (a narrator in the profile 
     expect(i).toBeGreaterThanOrEqual(0);
     expect(s.renderer.specs[i]!.narrator).toBeUndefined();
     expect(s.renderer.options[i]!.files).toEqual([footagePath('S2')]);
-    // T1 is episode-frame.3 and says so; the intro and the conclusion are untouched (episode-frame.2).
+    // T1 is episode-frame.3 (a still rendered again without him; SCENE-2 leaves it as it was) and says so; the intro and the conclusion are untouched (episode-frame.2).
     const t1 = (await reportOf(done.T1!.assetId!)).report;
-    expect(t1).toMatchObject({ frameRenderVersion: FRAME_RENDER_VERSION, cleanStill: { renderId: s2.renderId, atMs: 1_000, frameRange: [30, 30], frames: 1 } });
+    expect(t1).toMatchObject({ frameRenderVersion: NARRATED_FRAME_RENDER_VERSION, cleanStill: { renderId: s2.renderId, atMs: 1_000, frameRange: [30, 30], frames: 1 } });
     for (const key of ['INTRO', 'CONCLUSION']) expect((await reportOf(done[key]!.assetId!)).report.frameRenderVersion, key).toBe(UNNARRATED_FRAME_RENDER_VERSION);
     // The presenter's own spec is unchanged: no narrator in a transition.
     expect(s.renderer.specs.find((x) => x.scenes[0]!.id === 'T1')!.narrator).toBeUndefined();
