@@ -245,12 +245,12 @@ describe('pairPenalty', () => {
 });
 
 describe('connectiveMidpointsSec', () => {
-  it('is the design’s 182.5 s for five stories with the seeded format', () => {
-    expect(connectiveMidpointsSec(FORMAT, 5)).toBe(182.5);
+  it('is the design’s 131.5 s for five stories with the seeded format: the title flash 4, the intro 20 (SW-033), 4 transitions of 10, the conclusion 67.5', () => {
+    expect(connectiveMidpointsSec(FORMAT, 5)).toBe(131.5);
   });
   it('scales the transitions with the story count', () => {
-    expect(connectiveMidpointsSec(FORMAT, 3)).toBe(162.5);
-    expect(connectiveMidpointsSec(FORMAT, 6)).toBe(192.5);
+    expect(connectiveMidpointsSec(FORMAT, 3)).toBe(111.5);
+    expect(connectiveMidpointsSec(FORMAT, 6)).toBe(141.5);
   });
 });
 
@@ -352,9 +352,9 @@ describe('proposeRunningOrder: pairs to keep apart', () => {
 
 describe('proposeRunningOrder: the shape', () => {
   it.each([
-    [3, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'CONCLUSION'], 900 + 162.5],
-    [5, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'T3', 'S4', 'T4', 'S5', 'CONCLUSION'], 1500 + 182.5],
-    [6, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'T3', 'S4', 'T4', 'S5', 'T5', 'S6', 'CONCLUSION'], 1800 + 192.5],
+    [3, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'CONCLUSION'], 900 + 111.5],
+    [5, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'T3', 'S4', 'T4', 'S5', 'CONCLUSION'], 1500 + 131.5],
+    [6, ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'T2', 'S3', 'T3', 'S4', 'T4', 'S5', 'T5', 'S6', 'CONCLUSION'], 1800 + 141.5],
   ])('%i stories', (n, keys, estimateSec) => {
     const order = propose(make(n), { orderVersion: 2 });
     expect(order.orderVersion).toBe(2);
@@ -362,7 +362,7 @@ describe('proposeRunningOrder: the shape', () => {
     expect(order.segments.map((s) => s.position)).toEqual(keys.map((_, i) => i));
     expect(order.estimateSec).toBe(estimateSec);
     const planned = Object.fromEntries(order.segments.map((s) => [s.role, s.plannedSec]));
-    expect(planned).toEqual({ COLD_OPEN: { min: 30, max: 60 }, INTRO: { min: 20, max: 40 }, STORY: { min: 240, max: 420 }, TRANSITION: { min: 5, max: 15 }, CONCLUSION: { min: 45, max: 90 } });
+    expect(planned).toEqual({ COLD_OPEN: { min: 3, max: 5 }, INTRO: { min: 15, max: 25 }, STORY: { min: 240, max: 420 }, TRANSITION: { min: 5, max: 15 }, CONCLUSION: { min: 45, max: 90 } });
     expect(storyKeys(order)).toHaveLength(n);
     expect(order.segments.filter((s) => s.role !== 'STORY').every((s) => s.candidateKey === null)).toBe(true);
     expect(RunningOrder.safeParse(order).success).toBe(true);
@@ -370,7 +370,7 @@ describe('proposeRunningOrder: the shape', () => {
 
   it('adds the scripts’ estimates exactly', () => {
     const order = propose(make(3, { K1: { estimatedSec: 301.1 }, K2: { estimatedSec: 299.7 }, K3: { estimatedSec: 310.3 } }));
-    expect(order.estimateSec).toBe(1073.6);
+    expect(order.estimateSec).toBe(1022.6);
   });
 
   it('refuses fewer than three stories, more than twelve, a key given twice, and a single-story format', () => {
@@ -473,7 +473,7 @@ describe('validateOrderProposal', () => {
     expect(result.problems).toEqual([]);
     expect(storyKeys(result.order)).toEqual(['K1', 'K4', 'K2', 'K3', 'K5']);
     expect(result.order.orderVersion).toBe(3);
-    expect(result.order.estimateSec).toBe(1682.5);
+    expect(result.order.estimateSec).toBe(1631.5);
   });
 
   it('reads the current order’s positions, not the candidate keys', () => {

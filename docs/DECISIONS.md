@@ -939,6 +939,32 @@ look and talk like the sample the owner approved.
   `scale`, `bleed`, `motion`). A channel without them renders, judges and
   checks as before. Known issues: KI-360 to KI-364.
 
+## SW-033: The opening: a title flash, then a 20-second intro that spoils nothing
+
+Date: 2026-12-06. Decided by: the owner (the opening), after approving the
+guide v6 sample as "really really strong": "we need to make a better intro
+not like a slideshow intro ... each video also needs its own unique 3-4
+seconds quick flash intro that reads the title like it can literally read
+the title and then go straight into the intro in the script like in a case
+where we are doing similar like cold cases etc there should be a 20 seconds
+intro explaining the video etc to bring the stories together without
+spoiling it even explaining any of the stories". The title's design is the
+technical lead's (INTRO-1), below.
+
+- The cold open is a **title flash** (`style: 'TITLE_FLASH'` on the format's
+  COLD_OPEN part, 3–5 s): its narration is exactly the episode's title, read
+  aloud as its words animate onto the screen, and nothing else (no greeting,
+  no teaser). Code writes it from the title; the writer never does. TITLE-1
+  draws it.
+- Then the **intro**, about 20 s (15–25 s, about 50 words at 150 words a
+  minute): the presenter's hello in the first person and the tagline, what
+  the video is about and why its stories belong together: the theme and the
+  promise only, never a story's names, places, dates, figures, events or
+  outcomes. Then straight into the first story.
+- Everything after the intro is unchanged: the stories, the transitions, the
+  conclusion and the end card. A format without the style (absent: TEASER)
+  is today's cold open, its prompts byte-identical.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

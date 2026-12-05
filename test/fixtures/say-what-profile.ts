@@ -28,14 +28,27 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  * - `visual.staging` is left out: Say What? as stored before its scenes with
  *   people and no floating words (SCENE-1). The canonical profile has them
  *   (SW-031); the staging's own tests turn them on.
+ * - The anthology's opening is the one before SW-033 (a 30-60 s teaser cold
+ *   open and a 20-40 s intro): the episode tests written before it run Say
+ *   What? as it was stored before it. The canonical profile opens with the
+ *   title flash and the 15-25 s intro (SW-033, INTRO-1); the opening's own
+ *   tests turn it on (withSayWhatOpening, or SAY_WHAT_PROFILE itself).
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
 const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
+/** The anthology's opening before SW-033: the teaser cold open and the 20-40 s intro. */
+const BEFORE_THE_TITLE_FLASH = { COLD_OPEN: { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } }, INTRO: { part: 'INTRO', seconds: { min: 20, max: 40 } } } as const;
+const editorial = {
+  ...canonical.editorial!,
+  formats: canonical.editorial!.formats!.map((f) => ({ ...f, parts: f.parts.map((p) => (p.part === 'COLD_OPEN' || p.part === 'INTRO' ? { ...BEFORE_THE_TITLE_FLASH[p.part], seconds: { ...BEFORE_THE_TITLE_FLASH[p.part].seconds } } : p)) })),
+};
+
 export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
   ...canonical,
+  editorial,
   visual,
   brand: { ...canonical.brand, colors: canonical.brand!.colors!.filter((c) => PRIMARY_TOKENS.includes(c.token)) },
   production: { videoCapUsd: null, animationCapUsd: null, imageModel: null, lookThreshold: null },

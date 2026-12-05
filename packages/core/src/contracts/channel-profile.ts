@@ -689,6 +689,11 @@ export function productionMinutes(format: ChannelFormat): MinuteRange {
   return format.stories ? format.stories.minutesEach : format.totalMinutes;
 }
 
+/** How a format's video opens: its COLD_OPEN part's style (TEASER when the part has none, when it has no cold open, or no format is known). */
+export function openingStyleOf(format: Pick<ChannelFormat, 'parts'> | null | undefined): OpeningStyle {
+  return format?.parts.find((p) => p.part === 'COLD_OPEN')?.style ?? 'TEASER';
+}
+
 /** The guide version a production was made with, recorded on its scripts and renders. */
 export const ChannelGuideRef = z.object({ id: z.uuid(), version: z.number().int().min(1) });
 export type ChannelGuideRef = z.infer<typeof ChannelGuideRef>;

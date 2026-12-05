@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createChannel } from '../../modules/animation/src/index.ts';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '../../modules/channel/src/index.ts';
+import { SAY_WHAT_PROFILE_V1 } from './say-what-profile.ts';
 import { EpisodeSettings, formatOf, ChannelProfile, type CommissioningOutcome, type EpisodeCandidateStatus, type EpisodeStatus, type StoryTone } from '../../packages/core/src/index.ts';
 import type { Database, Prisma } from '@docengine/database';
 import { CommissionRecord, EpisodeService, loadSnapshot, recordEpisodeStatus, type AdvanceResult, type CandidateSnap, type EpisodeDirector, type EpisodeSnapshot, type MemberSnap } from '../../modules/judge/src/index.ts';
@@ -307,8 +308,10 @@ export async function stored(db: Database, episodeId: string): Promise<EpisodeSn
 
 // ── Snapshots by hand (the handlers' pure decisions) ─────────────────────────
 
+// The Director's pure decisions on Say What?'s anthology before its title flash (SW-033): their runtime numbers were
+// worked out on its 182.5 s frame. The channels these fixtures make in the database have the canonical profile.
 const SETTINGS = (() => {
-  const profile = ChannelProfile.parse(SAY_WHAT_PROFILE);
+  const profile = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
   const format = formatOf(profile, 'ANTHOLOGY');
   return EpisodeSettings.parse({ format, commissioning: profile.editorial.commissioning, pilot: false, runtimeMinutes: format.totalMinutes, research: null, estimates: null });
 })();

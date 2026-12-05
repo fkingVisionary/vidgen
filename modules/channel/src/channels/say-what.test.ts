@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CARTOON_STYLE_PACK,
   CHANNEL_VISUAL_PRESETS,
+  ChannelFormat,
   ChannelProfile,
   ChannelSfx,
   HISTORY_ECONOMICS_PROFILE,
@@ -13,6 +14,7 @@ import {
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
   formatOf,
+  openingStyleOf,
   presenterMascotFilesIn,
 } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
@@ -28,6 +30,7 @@ import {
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_NARRATOR_DECISION,
+  SAY_WHAT_OPENING_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
   SAY_WHAT_REACTION_POSE,
@@ -40,6 +43,7 @@ import {
   SAY_WHAT_VOICE,
   sayWhatGuide,
   sayWhatProfile,
+  withSayWhatOpening,
 } from './say-what.ts';
 
 /**
@@ -131,6 +135,26 @@ describe('the canonical Say What? profile against its bible', () => {
       ['Transitions', `${anthology.parts[3]!.seconds!.min}–${anthology.parts[3]!.seconds!.max} s each`],
       ['Conclusion', `${anthology.parts[4]!.seconds!.min}–${anthology.parts[4]!.seconds!.max} s`],
     ]);
+  });
+
+  it('opens with a 3–5 s title flash, then a spoiler-free intro of about 20 s; the rest of the format as it was (SW-033)', () => {
+    const anthology = formatOf(profile, null);
+    expect(anthology.parts.slice(0, 2)).toEqual([
+      { part: 'COLD_OPEN', seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' },
+      { part: 'INTRO', seconds: { min: 15, max: 25 } },
+    ]);
+    expect(openingStyleOf(anthology)).toBe('TITLE_FLASH');
+    expect(anthology.parts.slice(2)).toEqual([
+      { part: 'STORY', seconds: null },
+      { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
+      { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
+    ]);
+    // A channel seeded before SW-033 (the teaser and the 20–40 s intro) gets exactly this format from withSayWhatOpening.
+    const before = ChannelFormat.parse({ ...anthology, parts: [{ part: 'COLD_OPEN', seconds: { min: 30, max: 60 } }, { part: 'INTRO', seconds: { min: 20, max: 40 } }, ...anthology.parts.slice(2)] });
+    expect(openingStyleOf(before)).toBe('TEASER');
+    expect(ChannelFormat.parse(withSayWhatOpening(before))).toEqual(anthology);
+    expect(SAY_WHAT_OPENING_DECISION.decision).toBe('SW-033');
+    expect(decision('SW-033')).toContain('title flash');
   });
 
   it('caps a story at $16 and a five-story episode at $110 (SW-012), the pilot scaled from it', () => {
