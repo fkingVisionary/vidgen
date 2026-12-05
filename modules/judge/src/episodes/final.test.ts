@@ -1,0 +1,230 @@
+import { EPISODE_LOOPS, type EpisodeStatus } from '@docengine/core';
+import { describe, expect, it } from 'vitest';
+import { snapshotOf } from '../../../../test/fixtures/episode-director.ts';
+import type { ResumeSnap } from './director-ctx.ts';
+import { fixesFromJudge, fixesFromOwner, fixesFromQa, grantsOf, kindOfInstruction, planRoutes, sendBacksUsed, targetsOf, type RoutableSegment } from './fix-routes.ts';
+import { ASSEMBLER_VERSION, decideAssembling, manifestHashOf, manifestOf, type CutState, type FinishState, type SegmentState } from './steps/assembling.ts';
+import { decideQa, type QaExtra } from './steps/qa.ts';
+
+const ORDER: RoutableSegment[] = [
+  { key: 'COLD_OPEN', role: 'COLD_OPEN', storyProjectId: null },
+  { key: 'INTRO', role: 'INTRO', storyProjectId: null },
+  { key: 'S1', role: 'STORY', storyProjectId: 'story-1' },
+  { key: 'T1', role: 'TRANSITION', storyProjectId: null },
+  { key: 'S2', role: 'STORY', storyProjectId: 'story-2' },
+  { key: 'CONCLUSION', role: 'CONCLUSION', storyProjectId: null },
+];
+
+const segments = (over: Partial<Record<string, Partial<SegmentState>>> = {}): SegmentState[] =>
+  ORDER.map((s, position) => ({ key: s.key, role: s.role, position, status: 'RENDERED', assetId: `asset-${s.key}`, inputHash: `hash-${s.key}`, storyProjectId: s.storyProjectId, ...over[s.key] }));
+
+const plainHash = (segs: SegmentState[], reencode: string[] = []) => manifestHashOf({ assemblerVersion: ASSEMBLER_VERSION, segments: segs.map((s) => ({ key: s.key, assetId: s.assetId!, inputHash: s.inputHash! })), reencode });
+
+function cut(version: number, o: Partial<CutState> = {}): CutState {
+  const segs = segments();
+  return {
+    id: `cut-${version}`,
+    version,
+    orderVersion: 1,
+    status: 'READY',
+    manifestHash: plainHash(segs),
+    manifestSegments: segs.map((s) => ({ key: s.key, assetId: s.assetId!, inputHash: s.inputHash! })),
+    reencode: [],
+    assembleJobId: null,
+    qaReportId: null,
+    finalJudgementId: null,
+    rejectedBy: null,
+    rejectionReason: null,
+    rejectionTarget: [],
+    durationMs: 1_000_000,
+    ...o,
+  };
+}
+
+const finish = (o: Partial<FinishState> = {}): FinishState => ({ segments: segments(), cuts: [cut(1)], jobs: [], fix: null, gate2: null, ...o });
+
+function qaExtra(o: Partial<QaExtra> = {}): QaExtra {
+  return {
+    ...finish(),
+    jobs: [{ id: 'qa-1', type: 'EPISODE_QA', status: 'SUCCEEDED', error: null, cutId: 'cut-1', createdAt: new Date() }],
+    report: { id: 'r1', blocking: [], reviewDone: true },
+    judgement: null,
+    package: { shortfall: null },
+    packager: true,
+    judge: true,
+    frame: { capUsd: 6, spentUsd: 2 },
+    frameGrantAt: null,
+    ...o,
+  };
+}
+
+const snap = (status: EpisodeStatus = 'QA', resumes: ResumeSnap[] = []) => snapshotOf({ episode: { status }, resumes });
+const resume = (key: string): ResumeSnap => ({ id: `r-${key}`, action: 'CONTINUE', escalationKey: key, candidateKey: null, kind: null, code: null, createdAt: new Date() });
+
+describe('the FINAL pre-check routes each blocking finding by its target', () => {
+  it('a story segment, a connective part, ASSEMBLY and PACKAGE each take their route', () => {
+    const qa = fixesFromQa([
+      { check: 'freeze', target: 'S2', segmentKey: 'S2', detail: 'S2 freezes for 4 s' },
+      { check: 'part-length', target: 'T1', segmentKey: 'T1', detail: 'T1 runs 40 s' },
+      { check: 'vision-review', target: 'QA', detail: 'not complete' },
+      { check: 'vision-review-budget', target: 'EPISODE', detail: 'over the ceiling' },
+    ]);
+    expect(qa.map((f) => [f.target, f.kind])).toEqual([
+      ['S2', 'visual'],
+      ['T1', 'words'],
+    ]);
+    const plan = planRoutes(qa, ORDER);
+    expect(plan.routes.map((r) => [r.kind, r.segments, r.projectId])).toEqual([
+      ['STORY_VISUAL', ['S2'], 'story-2'],
+      ['FRAME_WORDS', ['T1'], null],
+    ]);
+    expect(plan.rejectionTarget).toEqual(['S2', 'T1']);
+
+    const assembly = planRoutes(fixesFromQa([{ check: 'segment-av', target: 'ASSEMBLY', segmentKey: 'INTRO', detail: "INTRO's sound runs long" }]), ORDER);
+    expect(assembly.routes).toMatchObject([{ kind: 'ASSEMBLY', segments: ['INTRO'] }]);
+    expect(assembly.rejectionTarget).toEqual(['ASSEMBLY']);
+    // A segment routed makes a new master anyway: ASSEMBLY is not routed beside it.
+    expect(planRoutes([...fixesFromQa([{ check: 'av', target: 'ASSEMBLY', detail: 'drift' }]), { target: 'S1', kind: 'visual', instruction: 'x' }], ORDER).routes.map((r) => r.kind)).toEqual(['STORY_VISUAL']);
+    expect(planRoutes([{ target: 'PACKAGE', kind: null, instruction: 'one title left' }], ORDER)).toMatchObject({ routes: [{ kind: 'PACKAGE' }], rejectionTarget: ['PACKAGE'] });
+  });
+
+  it("a story's words beat its visual fixes; the frame's words take its visual fixes in; a key not in the order is unroutable", () => {
+    const plan = planRoutes(
+      [
+        { target: 'S1', kind: 'visual', instruction: 'a black shot' },
+        { target: 'S1', kind: 'words', instruction: 'a claim is overstated' },
+        { target: 'INTRO', kind: 'visual', instruction: 'the backdrop' },
+        { target: 'CONCLUSION', kind: null, instruction: 'the sign-off drags' },
+        { target: 'S4', kind: null, instruction: 'no such story' },
+      ],
+      ORDER,
+    );
+    expect(plan.routes.map((r) => [r.kind, r.segments])).toEqual([
+      ['STORY_WORDS', ['S1']],
+      ['FRAME_WORDS', ['INTRO', 'CONCLUSION']],
+    ]);
+    expect(plan.unroutable).toEqual(['S4: no such story']);
+    expect(planRoutes([{ target: 'INTRO', kind: 'visual', instruction: 'the pose' }], ORDER).routes).toMatchObject([{ kind: 'FRAME_VISUAL', segments: ['INTRO'] }]);
+  });
+
+  it("the Judge's fixes are routed by the key they name, a title or a thumbnail to PACKAGE; the owner's by their target and kind", () => {
+    expect(targetsOf({ target: 'T1', instruction: 'the join is abrupt' })).toEqual(['T1']);
+    expect(targetsOf({ target: null, instruction: 'The second title promises more than S2 says' })).toEqual(['PACKAGE']);
+    expect(targetsOf({ target: 'section 3', instruction: 'S2 drags in the middle' })).toEqual(['S2']);
+    expect(targetsOf({ target: null, instruction: 'pacing is uneven' })).toEqual([]);
+    expect(kindOfInstruction('the backdrop is off-model')).toBe('visual');
+    expect(kindOfInstruction('this line overstates the claim')).toBe('words');
+    const { items, unroutable } = fixesFromJudge([
+      { target: 'S2', instruction: 'the render has a black shot' },
+      { target: null, instruction: 'pacing is uneven' },
+    ]);
+    expect(items).toEqual([{ target: 'S2', kind: 'visual', instruction: 'the render has a black shot' }]);
+    expect(unroutable).toEqual(['pacing is uneven']);
+    expect(fixesFromOwner({ target: ['S2', 'T1'], kind: 'words', reason: 'The second story drags.' })).toEqual([
+      { target: 'S2', kind: 'words', instruction: 'The second story drags.' },
+      { target: 'T1', kind: 'words', instruction: 'The second story drags.' },
+    ]);
+    expect(fixesFromOwner({ target: ['EPISODE'], reason: 'Not this episode.' })).toEqual([]);
+  });
+
+  it("grants: a story route grants its story the estimate less the tail, the frame the tail once", () => {
+    const plan = planRoutes([{ target: 'S2', kind: 'visual', instruction: 'x' }, { target: 'PACKAGE', kind: null, instruction: 'y' }], ORDER);
+    const grants = grantsOf(plan, 'frame');
+    expect(grants).toEqual([
+      { projectId: 'story-2', usd: 2.2, why: expect.any(String) },
+      { projectId: 'frame', usd: 0.6, why: expect.any(String) },
+    ]);
+  });
+
+  it('QA blocking findings send the cut back (rejected_by qa) while the send-backs last, then it is packaged and goes to Gate 2 with its faults', () => {
+    const x = qaExtra({ report: { id: 'r1', blocking: [{ check: 'black', target: 'S1', segmentKey: 'S1', detail: 'black for 3 s' }], reviewDone: true }, package: null });
+    expect(decideQa(snap(), x)).toMatchObject({ kind: 'act', action: { type: 'reject', by: 'qa', plan: { rejectionTarget: ['S1'] }, precheck: { fixes: [{ target: 'S1' }] } } });
+    const used = [cut(1, { status: 'REJECTED', rejectedBy: 'qa' }), cut(2)].map((c) => ({ ...c, id: `cut-${c.version}` }));
+    const later = qaExtra({ ...x, cuts: used, jobs: [{ id: 'qa-2', type: 'EPISODE_QA', status: 'SUCCEEDED', error: null, cutId: 'cut-2', createdAt: new Date() }] });
+    expect(decideQa(snap(), later)).toMatchObject({ kind: 'act', action: { type: 'package' } });
+    expect(decideQa(snap(), { ...later, package: { shortfall: null } })).toMatchObject({ kind: 'act', action: { type: 'gate2', faults: { fixes: [{ target: 'S1' }] } } });
+  });
+
+  it("the pays-off check: a package short of two titles or a thumbnail sends PACKAGE back (rejected_by 'judge'); a full one is judged", () => {
+    expect(decideQa(snap(), qaExtra({ package: { shortfall: 'Only one title paid off' } }))).toMatchObject({ kind: 'act', action: { type: 'reject', by: 'judge', plan: { rejectionTarget: ['PACKAGE'] } } });
+    expect(decideQa(snap(), qaExtra())).toMatchObject({ kind: 'act', action: { type: 'judge', again: false } });
+  });
+
+  it('packaging waits for the frame cap: over it, a budget hold whose answer grants the frame what packaging needs', () => {
+    const over = qaExtra({ package: null, frame: { capUsd: 6, spentUsd: 5.8 } });
+    const held = decideQa(snap(), over);
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'budget', code: 'budget', key: 'package-budget:cut-1' } });
+    expect(decideQa(snap('QA', [resume('package-budget:cut-1')]), over)).toMatchObject({ kind: 'act', action: { type: 'package', grantUsd: 0.55 } });
+  });
+});
+
+describe('the QA rerun rule', () => {
+  const qaJobs = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `qa-${i + 1}`, type: 'EPISODE_QA' as const, status: 'SUCCEEDED' as const, error: null, cutId: 'cut-1', createdAt: new Date() }));
+  const notComplete = { id: 'r1', blocking: [{ check: 'vision-review', target: 'QA', detail: 'the review did not answer' }], reviewDone: false };
+
+  it(`runs QA again while every blocking finding targets QA, at most ${EPISODE_LOOPS.qaReruns} times, then holds`, () => {
+    for (let n = 1; n <= EPISODE_LOOPS.qaReruns; n++) expect(decideQa(snap(), qaExtra({ jobs: qaJobs(n), report: notComplete }))).toMatchObject({ kind: 'act', action: { type: 'qa' } });
+    const n = EPISODE_LOOPS.qaReruns + 1;
+    expect(decideQa(snap(), qaExtra({ jobs: qaJobs(n), report: notComplete }))).toMatchObject({ kind: 'hold', hold: { kind: 'qa', code: 'rounds-exhausted', key: `qa-reruns:cut-1:${n}` } });
+    expect(decideQa(snap('QA', [resume(`qa-reruns:cut-1:${n}`)]), qaExtra({ jobs: qaJobs(n), report: notComplete }))).toMatchObject({ kind: 'act', action: { type: 'qa' } });
+  });
+
+  it("vision-review-budget is the owner's (a budget hold), never a rerun or a send-back; a live QA job waits", () => {
+    const report = { id: 'r1', blocking: [{ check: 'vision-review-budget', target: 'EPISODE', detail: 'over the ceiling' }], reviewDone: false };
+    expect(decideQa(snap(), qaExtra({ report }))).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'qa-budget:cut-1:1' } });
+    expect(decideQa(snap(), qaExtra({ jobs: [{ ...qaJobs(1)[0]!, status: 'RUNNING' }], report: null }))).toMatchObject({ kind: 'wait' });
+    expect(decideQa(snap(), qaExtra({ jobs: [], report: null }))).toMatchObject({ kind: 'act', action: { type: 'qa' } });
+  });
+});
+
+describe('FINAL verdicts and send-back counting', () => {
+  const judged = (o: Partial<NonNullable<QaExtra['judgement']>>) => qaExtra({ judgement: { id: 'j1', verdict: 'PASS', summary: 'Keeps its promises.', score: 8.2, precheck: false, fixes: [], risks: [], createdAt: new Date(1000), ...o } });
+
+  it('PASS goes to Gate 2; SEND_BACK routes while allowed; ESCALATE goes to Gate 2; too large holds; a budget refusal is judged again after a grant (KI-121)', () => {
+    expect(decideQa(snap(), judged({}))).toMatchObject({ kind: 'act', action: { type: 'gate2', judgementId: 'j1', reason: expect.stringContaining('passed cut v1 (8.2/10)') } });
+    expect(decideQa(snap(), judged({ verdict: 'SEND_BACK', fixes: [{ target: 'T1', instruction: 'the join is abrupt' }] }))).toMatchObject({ kind: 'act', action: { type: 'reject', by: 'judge', plan: { routes: [{ kind: 'FRAME_WORDS' }] } } });
+    expect(decideQa(snap(), judged({ verdict: 'SEND_BACK', fixes: [{ target: null, instruction: 'uneven' }] }))).toMatchObject({ kind: 'act', action: { type: 'gate2' } });
+    expect(decideQa(snap(), judged({ verdict: 'ESCALATE', summary: 'A person should look' }))).toMatchObject({ kind: 'act', action: { type: 'gate2' } });
+    expect(decideQa(snap(), judged({ verdict: 'ESCALATE', precheck: true, summary: 'The episode is too large to judge: …' }))).toMatchObject({ kind: 'hold', hold: { kind: 'final', key: 'final-digest:cut-1' } });
+    const refused = { verdict: 'ESCALATE' as const, precheck: true, summary: 'over the cap', risks: [{ flag: 'COST_OVERRUN', severity: 'HIGH', detail: 'x' }] };
+    expect(decideQa(snap(), judged(refused))).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'final-budget:j1' } });
+    expect(decideQa(snap(), { ...judged(refused), frameGrantAt: new Date(2000) })).toMatchObject({ kind: 'act', action: { type: 'judge', again: true } });
+  });
+
+  it("counts the Director's send-backs since the owner's last rejection; the owner's are not counted", () => {
+    const c = (version: number, status: string, rejectedBy: string | null) => ({ version, status, rejectedBy });
+    expect(sendBacksUsed([])).toBe(0);
+    expect(sendBacksUsed([c(1, 'REJECTED', 'qa'), c(2, 'READY', null)])).toBe(1);
+    expect(sendBacksUsed([c(1, 'REJECTED', 'judge'), c(2, 'REJECTED', 'owner@example.com'), c(3, 'READY', null)])).toBe(0);
+    expect(sendBacksUsed([c(1, 'REJECTED', 'owner@example.com'), c(2, 'REJECTED', 'qa'), c(3, 'REJECTED', 'judge')])).toBe(2);
+    const exhausted = judged({ verdict: 'SEND_BACK', fixes: [{ target: 'S1', instruction: 'a shot is black' }] });
+    expect(decideQa(snap(), { ...exhausted, cuts: [cut(1, { id: 'c0', status: 'REJECTED', rejectedBy: 'judge' }), cut(2, { id: 'cut-1' })] })).toMatchObject({ kind: 'act', action: { type: 'gate2', reason: expect.stringContaining('the send-backs are used up') } });
+  });
+});
+
+describe('ASSEMBLING', () => {
+  it('reuses the cut of the same manifest hash, makes v(N+1) otherwise, takes over a cut with no live job, holds a failed one', () => {
+    expect(decideAssembling(snap('ASSEMBLING'), finish())).toMatchObject({ kind: 'status', to: 'QA' });
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ cuts: [] }))).toMatchObject({ kind: 'act', action: { type: 'cut', after: 0 } });
+    const changed = finish({ segments: segments({ S1: { assetId: 'asset-S1-new' } }) });
+    expect(decideAssembling(snap('ASSEMBLING'), changed)).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1 } });
+    const assembling = finish({ cuts: [cut(1, { status: 'ASSEMBLING' })], jobs: [{ id: 'a1', type: 'EPISODE_ASSEMBLE', status: 'FAILED', error: 'worker died', cutId: 'cut-1', createdAt: new Date() }] });
+    expect(decideAssembling(snap('ASSEMBLING'), assembling)).toMatchObject({ kind: 'act', action: { type: 'job', cutId: 'cut-1' } });
+    expect(decideAssembling(snap('ASSEMBLING'), { ...assembling, jobs: [{ ...assembling.jobs[0]!, status: 'RUNNING' }] })).toMatchObject({ kind: 'wait' });
+    const failed = finish({ cuts: [cut(1, { status: 'FAILED' })] });
+    expect(decideAssembling(snap('ASSEMBLING'), failed)).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', key: 'cut-failed:cut-1' } });
+    expect(decideAssembling(snap('ASSEMBLING', [resume('cut-failed:cut-1')]), failed)).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1 } });
+    expect(decideAssembling(snap('ASSEMBLING'), finish({ segments: segments({ S2: { status: 'PLANNED' } }) }))).toMatchObject({ kind: 'status', to: 'PRODUCING' });
+  });
+
+  it("carries the re-encodes an ASSEMBLY fix asked for (all segments when it names none), and a rejected cut's own for unchanged segments", () => {
+    const rejected = cut(1, { status: 'REJECTED', rejectedBy: 'qa', reencode: ['S2'] });
+    const fix = { eventId: 'e', at: new Date(), requested: [true], data: { episodeId: 'x', cutId: 'cut-1', cutVersion: 1, source: 'qa' as const, by: 'qa', routes: [{ kind: 'ASSEMBLY' as const, segments: ['INTRO'], projectId: null, instructions: ['av'] }], grants: [], reason: 'r' } };
+    const m = manifestOf({ segments: segments(), cuts: [rejected], fix });
+    expect(m).toMatchObject({ reencode: ['INTRO', 'S2'], hash: plainHash(segments(), ['INTRO', 'S2']) });
+    const all = manifestOf({ segments: segments(), cuts: [cut(1, { status: 'REJECTED' })], fix: { ...fix, data: { ...fix.data, routes: [{ ...fix.data.routes[0]!, segments: [] }] } } });
+    expect('reencode' in all && all.reencode).toEqual([...ORDER.map((s) => s.key)].sort());
+    // S2 rendered again since: its re-encode is not carried.
+    expect(manifestOf({ segments: segments({ S2: { inputHash: 'new' } }), cuts: [rejected], fix: null })).toMatchObject({ reencode: [] });
+  });
+});
