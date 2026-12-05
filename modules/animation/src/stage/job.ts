@@ -214,6 +214,8 @@ class RenderRun {
   private steps!: StepCheckpoint<string>;
   /** This attempt (recorded on the chunks it renders: a chunk of another run was rendered before a restart). */
   private readonly runId = randomUUID();
+  /** This attempt said where it resumed (a look re-stage after it says what it keeps instead). */
+  private resumeSaid = false;
   private readonly stepsMs: Record<string, number> = {};
   private input!: RenderJobInput;
 
@@ -992,7 +994,8 @@ class RenderRun {
     if (e.chunks.length < 2) return;
     const kept = e.chunks.filter((c) => c.reused).length;
     const data = { step, chunks: e.chunks.length, kept, fromEarlierRun: e.fromEarlierRun, scene: e.next ? e.next.firstScene + 1 : null, scenes: e.scenes };
-    if (e.fromEarlierRun > 0 && e.next) {
+    if (e.fromEarlierRun > 0 && e.next && !this.resumeSaid) {
+      this.resumeSaid = true;
       const line = `Rendering: resumed at scene ${e.next.firstScene + 1} of ${e.scenes} after a restart (${kept} of ${e.chunks.length} parts were already drawn)`;
       await ctx.progress(line, data);
       await ctx.db.projectEvent.create({ data: { projectId: ctx.project.id, jobId: ctx.job.id, type: EVENT.ANIMATION_RENDER_RESUMED, message: line, data: { renderId: input.renderId, scene: e.next.firstScene + 1, scenes: e.scenes, kept, chunks: e.chunks.length } as Prisma.InputJsonValue } });

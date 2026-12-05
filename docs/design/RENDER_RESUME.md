@@ -162,7 +162,7 @@ dropped or doubled), and the audio PCM equal sample for sample. Measured
 | Test | Chunks | PSNR min | PSNR mean | Frames identical |
 |---|---|---|---|---|
 | `packages/render/src/chunked-render.int.test.ts` (6 s, 640×360, a cut, a fade and a dip across chunk edges; interrupted in its third chunk) | 6 of 1 s | 41.42 dB | 47.36 dB | 1 of 180 |
-| `modules/animation/src/render.int.test.ts` (the story render job, interrupted 0.8 s into its third chunk by a runner stop, resumed by a second runner) | 7 of 4 s | 48.99 dB | 53.49 dB | 63 of 773 |
+| `modules/animation/src/render.int.test.ts` (the story render job, interrupted 0.8 s into its third chunk by a runner stop, resumed by a second runner) | 7 of 4 s | 48.9–49.0 dB | 53.4–53.5 dB (two runs) | 63 of 773 |
 
 In both the audio of the chunked video is equal to the single pass's sample
 for sample. 40 dB is the usual mark above which two encodes of a frame are
