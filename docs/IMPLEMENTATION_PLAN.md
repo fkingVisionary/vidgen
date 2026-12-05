@@ -352,7 +352,7 @@ packages:
 | V5 | IN PROGRESS | Watch and approve, and Out (episodes with A5b3) |
 | SAMPLE-1 | DONE (live 2026-12-05, `65c5bbc`) | A 30-second sample of a channel's look and voice from its page, through the real story render; cap $3 by default |
 | SFX-1 | DONE (live with this merge) | Subtle sound effects in a channel's story mix (SW-030, docs/design/SOUND_EFFECTS.md); on for Say What? as guide v5 |
-| TOPICS-1 | IN PROGRESS | Topic ideas generated per channel from its profile, stored, in a dropdown under "What's it about?" on New video; "Fresh ideas" makes a new set |
+| TOPICS-1 | DONE (live 2026-12-05) | Topic ideas generated per channel from its profile, stored, in a dropdown under "What's it about?" on New video; "Fresh ideas" makes a new set |
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
 

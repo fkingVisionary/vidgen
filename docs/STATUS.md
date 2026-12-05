@@ -5,8 +5,8 @@ gained A5b2 and A5b3 (the EpisodeDirector from the running order through narrati
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
 v5). Before that: PRES-3/5/6 (the narrator on screen, guide v4), OPS-1, PITCH-1, V3 and the before-Start warning.
-Being built: V5 (the screen where the owner watches the finished episode and taps Approve) and TOPICS-1 (topic
-ideas, generated per channel, in a dropdown on New video).
+Also live: TOPICS-1 (topic
+ideas, generated per channel, in a dropdown on New video). Being built: V5 (watch the finished episode, tap Approve).
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:
