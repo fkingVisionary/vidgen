@@ -2,7 +2,7 @@ import { AnimationService, createAnimationRenderStage, setProjectChannel } from 
 import { createDatabase, type Database } from '@docengine/database';
 import { createEpisodeAssembleStage, createEpisodeFrameRenderStage, createEpisodeQaStage } from '@docengine/episode-media';
 import { Autopilot, EpisodeDirector, EpisodeService, Judge, IdeasScheduler, IdeasService, Packager, PronunciationPass, Publisher, YouTubeClient, createEpisodePitchStage, frameCapUsd, tokenKey } from '@docengine/judge';
-import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler } from '@docengine/pipeline';
+import { JobRunner, NonRetryableError, PostgresJobQueue, ProjectService, createMockStageHandlers, projectHold, type JobQueue, type StageHandler, type StageHandlers } from '@docengine/pipeline';
 import type { HealthView, JobType, VisualCatalog } from '@docengine/core';
 import { createProviders, createVisualCatalog, describeProviders, probeStorage, type ProviderSet } from '@docengine/providers';
 import { createResearchStage, type ResearchConfig } from '@docengine/research';
@@ -205,6 +205,8 @@ export function createContainer(
     scriptConfig?: Partial<ScriptConfig>;
     voiceConfig?: Partial<VoiceStageConfig>;
     storyboardConfig?: Partial<Omit<StoryboardConfig, 'catalog'>>;
+    /** Stages in place of the ones built here (tests only: the episode e2e's ANIMATION_RENDER stub, design §12.4, Q5). */
+    stages?: Partial<StageHandlers>;
   } = {},
 ): AppContainer {
   const db = overrides.db ?? createDatabase({ connectionString: env.DATABASE_URL, maxConnections: env.DATABASE_POOL_SIZE });
@@ -260,6 +262,7 @@ export function createContainer(
     // QA_MODEL is required with EPISODES_ENABLED (parseEnv refuses to start without it).
     handlers.EPISODE_QA = createEpisodeQaStage({ qaModel: env.QA_MODEL!, frameCapUsd: frameCap });
   }
+  for (const stage of Object.values(overrides.stages ?? {})) if (stage) handlers[stage.type] = stage;
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
