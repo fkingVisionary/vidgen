@@ -32,8 +32,11 @@ postponed by every deploy. A look re-stage also rendered the whole video again.
   single pass gives.
 - The frame render (EPISODE_FRAME_RENDER) already resumes by its own unit,
   the connective segment (3 to 60 s; skipped when its row has the same input
-  hash and an asset). The same property is had there without chunks;
-  RESUME-1 adds its shutdown handling and its progress line.
+  hash and an asset). The same property is had there without chunks.
+  RESUME-1 adds its shutdown handling (the segment in hand is never marked
+  FAILED on a shutdown; the job notes it in `jobs.checkpoint.interrupted`)
+  and its progress line (the next attempt records `EPISODE_FRAME_RESUMED`
+  with the part it carries on at, once).
 
 ## Where a chunk is stored
 
@@ -104,6 +107,25 @@ spec, or the join fails (retryable).
 - At most one chunk set per running render: about the size of its silent
   video (a few hundred MB for a story at 1080p).
 
+## What the owner sees
+
+- While a render waits for the next worker after a restart, its story's lane
+  on the episode page says "Waits to carry on after a restart" (the render's
+  row is QUEUED with the note "Interrupted by a restart: it carries on where
+  it stopped").
+- When the next attempt has kept chunks, it records `ANIMATION_RENDER_RESUMED`
+  (render, scene, scenes, kept, chunks) and the lane says "Animating: resumed
+  at scene 7 of 12 after a restart" until the render ends. The scene is the
+  first scene of the first chunk still to draw, counted over the video's
+  scenes. The render's own progress log says the same, with how many parts
+  were kept.
+- The presenter's lane says the same for the frame render: "Waits to carry on
+  after a restart", then "Making the presenter's parts: resumed at part 3 of 5
+  after a restart".
+- A render of more than one chunk that starts fresh says in its log
+  "Rendering in 5 parts of about 60 s each: a restart carries on from the
+  part in hand"; a re-stage that keeps chunks says how many are unchanged.
+
 ## Cost
 
 - Each chunk opens the composition and the encoder again: about 2 s per
@@ -125,13 +147,19 @@ Both are CRF 18 encodes of the same frames, equally far from them.
 
 ## Not covered
 
+- A video up to 90 s is one chunk: a restart draws it again (at most about
+  13 minutes of render at 7 fps).
 - The narrator and the captions are in every chunk's digest whole: a change
-  to his plan (a step-aside the look judge asks for) renders every chunk again.
+  to his plan (a step-aside the look judge asks for) renders every chunk
+  again (KI-411).
 - A deploy that changes a drawing file of a template re-renders every chunk
-  with that template, even where the change does not touch what it shows.
+  with that template, even where the change does not touch what it shows
+  (KI-411).
 - Chunks of one render are not shared with another render of the same story
-  (a send-back renders again in full).
-- The frame render's segments are not split into chunks (they are short).
+  (a send-back renders again in full), and an abandoned render's chunks wait
+  for the next story render's sweep (KI-412).
+- The frame render's segments are not split into chunks (they are short): a
+  restart draws the segment in hand again.
 - The final upload and the silent checkpoint still buffer whole files (KI-24).
 - A crash without SIGTERM still waits for the lock timeout before the job is
   picked up again (KI-410).
