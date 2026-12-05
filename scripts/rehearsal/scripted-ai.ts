@@ -254,7 +254,7 @@ export class ScriptedAI extends FakeStudioAI {
     rmSync(file);
     const summary = `The people rule (the story's people on screen for most of every shot) is still broken in shot ${shot} (nobody is on screen of its first 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard`;
     this.note(`judge: the next render's judgement answers ESCALATE for ${shot} (SCENE-2's staging escalation, scripted on this base)`);
-    (this.judgements.ANIMATION ??= []).unshift({ verdict: 'ESCALATE', summary, score: 5.5 });
+    (this.judgements.ANIMATION ??= []).unshift({ verdict: 'ESCALATE', summary, score: 5 });
   }
 
   /** The sample test's scripted animation answers (apps/api/src/sample.int.test.ts), with keys of their own per render. */
