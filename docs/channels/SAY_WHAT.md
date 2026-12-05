@@ -154,10 +154,11 @@ story from his corner of the frame (below).
 - Characters and settings change with every story: the people, costumes,
   places and objects of the time and place where it happened, always in this
   one hand (the channel's style anchors: a figure and a set drawn in it).
-- Lively, never a stiff line-up: each person does one clear thing with an
-  expression; pops ("?", "!!", "z z z"), thought bubbles, a scale for a
-  comparison, maps with labels, banners, stamped documents, a sunburst insert
-  card for a lone object, title cards.
+- Lively, never a stiff line-up and never an empty set: each person does one
+  clear thing with an expression; thought bubbles holding a drawn thing, a
+  scale for a comparison, maps with labels, title cards. No words float on
+  the picture (no pops, no banners, no insert cards): the captions carry the
+  narration (SW-031, below).
 - Not photoreal, not an oil painting, not a 3D render, not photorealistic AI
   backgrounds, never a cartoon mascot pasted on a photo.
 - Direction (not compositions to copy): abandoned towns, lost ships, missing
@@ -174,6 +175,41 @@ story from his corner of the frame (below).
   the climax), and is never away longer than 15 s by choice. The story
   scenes have their own cast: it is never cast or painted into a story
   scene, and the stage keeps its corner clear.
+
+### Scenes
+
+Every story scene has its people in it, and nothing floats (SW-031,
+2026-12-05). The owner on the first sample: "why is there just mostly empty
+images without characters or anything going on and also the floating words.
+Also the little mascot needs some body movement".
+
+- Every story shot shows at least one person of the story doing what the
+  narration says, for most of the shot: never an empty set. An absence, a
+  legend or a record is told through people: townsfolk staring at the shoes
+  left at the shrine, a pamphlet seller telling the tale to a crowd, a clerk
+  at a ledger. A person a shot needs and the cast lacks is drawn the way the
+  cast library draws every character, under the render's cost ceiling.
+- There are no words on the picture: no pops ("?", "!!", a date, "THE
+  LEGEND SAYS…"), no banners, no words in a thought or speech bubble. The
+  captions carry the narration. The place and date of a story's first shot
+  are said by the narration (the stage has no lower third; the presenter's
+  own segments keep theirs).
+- A prop rests on the floor, the ground or a table top, or is held by a
+  character: never on a wall, a window sill or a shelf, never in mid-air.
+- The narrator is alive in his corner, restrained as his mouth is: he
+  breathes, sways a little, his antennae wobble, he nods on stressed words,
+  settles at the end of a sentence and changes face with the line's mood
+  between sentences, and blinks every few seconds. Only the master's own art
+  moves; his design, colours and corner never change.
+- Code checks each scene before anything is rendered (`people`, `no-pops`,
+  `props-grounded`): a shot that breaks a rule goes back to the
+  choreographer once with the reason, and a render that still breaks one
+  fails its checks. The look judge marks an empty scene and floating words
+  down.
+- These are the profile's `visual.staging` and `visual.narrator.motion`.
+  The seed gives them once, as a new guide version, to a channel seeded
+  before them: production's gets them as guide v6 on its next deploy; a
+  project pinned to an earlier version renders as it did until it is moved.
 
 ### The mascot (locked traits)
 

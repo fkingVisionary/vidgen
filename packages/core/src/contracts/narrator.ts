@@ -185,6 +185,18 @@ const NarratorMouthLevels = z
     if (bad >= 0) ctx.addIssue({ code: 'custom', message: `Frame ${bad} has mouth level ${levels[bad]} (0 closed, 1 half, 2 open, 3 rest)` });
   });
 
+/**
+ * His living motion (SW-031; the profile's narrator.motion 'living'): restrained, continuous body motion drawn from
+ * the master's own parts (a breathing bob, a gentle sway, the antennae, a nod on stressed words, a blink), and a
+ * settle where each of the narration's sentences ends. Every movement is a function of the frame alone, inside his
+ * reserved corner. Absent: he stands as before (his mouth and his reactions only).
+ */
+export const RenderNarratorMotion = z.object({
+  /** Where the narration's sentences end, ms on the video's timeline, in time order: he settles there. */
+  sentenceEndsMs: z.array(Ms).max(NARRATOR_LIMITS.maxBeats),
+});
+export type RenderNarratorMotion = z.infer<typeof RenderNarratorMotion>;
+
 const RenderNarratorObject = z.object({
   /** The presenter's vector set (SW-006), as a presenter scene names it. */
   files: PresenterMascotFiles,
@@ -196,6 +208,8 @@ const RenderNarratorObject = z.object({
   track: z.array(PresenterBeat).min(1).max(NARRATOR_LIMITS.maxBeats),
   /** The mouth over the whole video, from the story's narration (frames while he is away are simply not drawn). */
   mouth: z.object({ levels: NarratorMouthLevels }),
+  /** His living motion (SW-031). Absent: he stands as before. */
+  motion: RenderNarratorMotion.optional(),
 });
 
 /** A span of the video's timeline (ms), as windows and away runs are. */
@@ -219,6 +233,7 @@ export const narratorWindowIssues = (windows: readonly NarratorSpan[]): StageIss
 const narratorShapeIssues = (n: z.infer<typeof RenderNarratorObject>): StageIssue[] => [
   ...narratorWindowIssues(n.windows).map((i) => ({ path: ['windows', ...i.path], message: i.message })),
   ...(n.track.every((b, i) => i === 0 || b.fromMs > n.track[i - 1]!.fromMs) ? [] : [{ path: ['track'], message: 'Beats are out of time order' }]),
+  ...(!n.motion || n.motion.sentenceEndsMs.every((t, i, all) => i === 0 || t > all[i - 1]!) ? [] : [{ path: ['motion', 'sentenceEndsMs'], message: 'Sentence ends are out of time order' }]),
 ];
 
 /** The presenter as the story's narrator, drawn in the bottom-left corner over the scenes (see the file's comment). */

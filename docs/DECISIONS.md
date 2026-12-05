@@ -745,6 +745,48 @@ there."), with the technical lead's defaults (SFX-1).
   a project pinned to one renders without them until it is moved to v5.
   Known issues: KI-320 to KI-329.
 
+## SW-031: Scenes with people, no floating words, a living narrator
+
+Date: 2026-12-05. Decided by: the owner, on the first real sample (the
+Dancing Plague): "Some issues with the preview that need to get caught like
+why is there just mostly empty images without characters or anything going
+on and also the floating words. Also the little mascot needs some body
+movement maybe because it seems a little weird being fully static." With the
+technical lead's rules for each (SCENE-1).
+
+- Every Say What? story shot shows at least one person of the story doing
+  what the narration says, for most of the shot. An absence, a legend or a
+  record is told through people (townsfolk staring at the shoes left at the
+  shrine, a pamphlet seller telling the tale to a crowd, a clerk at a
+  ledger), never by an empty set. The rule is in the storyboard's shot plan,
+  the art director's cast and the choreographer's direction.
+- No floating words: no pops, no banners, no words in a bubble. The
+  choreographer's answer has no field for them and none is drawn from any
+  answer. The captions carry the narration; the place and date of a story's
+  first shot are said by the narration.
+- A prop rests on the floor, the ground or a table top, or is held: never on
+  a wall, a window sill or a shelf (the clog on the window ledge).
+- The narrator moves while he is on screen, restrained as his mouth is
+  (SW-024's option (b)): a breathing bob of a few pixels, a gentle sway, the
+  antennae wobbling, a small nod on stressed words, a settle and a change of
+  face (from his own expressions, by the line's mood) at sentence ends, a
+  blink every few seconds. The master's art, colours and design never
+  change, and he never leaves his corner or moves over the captions.
+- Code checks each render before it is rendered (`people`, `no-pops`,
+  `props-grounded`): a shot that breaks a rule is re-staged once with the
+  reason; one that still breaks it fails the render's checks. The look judge
+  marks an empty scene and floating words down.
+- Captions keep the script's punctuation and capitals and break at every
+  sentence end and scene cut (every channel with word captions).
+- **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging` and
+  `visual.narrator.motion`. The seed gives them once, as a new guide version,
+  to a Say What? channel none of whose versions has had a staging:
+  production's channel (at guide v5, the sound effects') gets them as guide
+  v6 on its next deploy (the deploy log says "Gave the channel its scenes as
+  guide v6"), and a channel made from now on has them from its version 1. A
+  project pinned to an earlier version renders as it did until it is moved.
+  Known issues: KI-350 to KI-359.
+
 ## Found in code, not yet written up
 
 Earlier sessions made these decisions, but no log records them. They are

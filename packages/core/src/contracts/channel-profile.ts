@@ -278,9 +278,35 @@ export const ChannelNarrator = z
     height: z.number().min(NARRATOR_LIMITS.height.min).max(NARRATOR_LIMITS.height.max),
     /** Longest run away (ms); optional step-asides give way to it. */
     maxAwayMs: z.number().int().min(4000).max(60000),
+    /**
+     * 'living' (SW-031): restrained continuous body motion while he is on screen (a breathing bob, a gentle
+     * sway, the antennae, a nod on stressed words, a settle and a change of face at sentence ends, a blink),
+     * drawn from the master's own parts and faces, never outside his corner. Absent or 'still': he stands
+     * as before (his talking mouth and his reactions only).
+     */
+    motion: z.enum(['still', 'living']).optional(),
   })
   .refine((n) => n.minCoverage <= n.targetCoverage, { message: 'minCoverage is above targetCoverage', path: ['minCoverage'] });
 export type ChannelNarrator = z.infer<typeof ChannelNarrator>;
+
+/**
+ * How a story's scenes are staged (SW-031; the owner on the first sample: "why is there just mostly empty images
+ * without characters or anything going on and also the floating words"). Absent: as before (History & Economics,
+ * and every version stored before it).
+ */
+export const ChannelStaging = z.strictObject({
+  /**
+   * Every story shot shows at least one of the story's people doing what the narration says: no empty sets. An
+   * absence, a legend or a document is told through people (onlookers at what is missing, a teller and listeners,
+   * a clerk at a ledger).
+   */
+  peopleInEveryShot: z.boolean(),
+  /** False: no floating words. The choreographer is asked for no pops (its answer has no field for them), a bubble holds no words, and none is drawn from any answer. */
+  textPops: z.boolean(),
+  /** A prop rests on the floor, the ground or a table top, or is held: never on a wall, a window sill or a shelf high on a wall, never in mid-air. */
+  propsGrounded: z.boolean(),
+});
+export type ChannelStaging = z.infer<typeof ChannelStaging>;
 
 export const ChannelVisual = z.strictObject({
   /** The picture medium the prompts name. */
@@ -315,6 +341,8 @@ export const ChannelVisual = z.strictObject({
    * style (History & Economics, and every version stored before it).
    */
   burnInCaptions: z.boolean().optional(),
+  /** How the story's scenes are staged (SW-031). Absent: as before. */
+  staging: ChannelStaging.optional(),
 });
 export type ChannelVisual = z.infer<typeof ChannelVisual>;
 

@@ -25,10 +25,13 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  * - `sfx` is left out: Say What? as stored before sound effects (SFX-1). The
  *   canonical profile has them on (SW-030); the sound effects' own tests
  *   turn them on.
+ * - `visual.staging` is left out: Say What? as stored before its scenes with
+ *   people and no floating words (SCENE-1). The canonical profile has them
+ *   (SW-031); the staging's own tests turn them on.
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
-const { burnInCaptions: _burnInCaptions, narrator: _narrator, ...visual } = canonical.visual!;
+const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visual } = canonical.visual!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
 export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {

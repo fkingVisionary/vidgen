@@ -26,12 +26,15 @@ import {
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
   SAY_WHAT_NARRATOR,
+  SAY_WHAT_NARRATOR_MOTION,
   SAY_WHAT_NARRATOR_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
   SAY_WHAT_REACTION_POSE,
+  SAY_WHAT_SCENES_DECISION,
   SAY_WHAT_SFX,
   SAY_WHAT_SFX_DECISION,
+  SAY_WHAT_STAGING,
   SAY_WHAT_VIDEO_CAP_USD,
   SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
@@ -173,10 +176,10 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(bible).not.toMatch(/not flat vector/);
     // The template names no anchors: the seed sets the cartoon look's approved drawings once they are stored.
     expect(look.anchors).toEqual({ character: null, set: null });
-    // Short words are drawn on the picture (pops, banners), as in the look's reference film.
+    // No words are drawn on the picture (SW-031: the owner's "floating words"); the captions carry the narration.
     expect(sayWhatGuide().pacing).toEqual(SAY_WHAT_PACING);
-    expect(SAY_WHAT_PACING.onScreenText).toBe('words');
-    expect(bible).toContain('pops');
+    expect(SAY_WHAT_PACING.onScreenText).toBe('none');
+    expect(bible).toContain('no words on the picture');
     // The storyboard preset the look resolves to exists, and is not the first look's.
     expect(CHANNEL_VISUAL_PRESETS.map((p) => p.key)).toContain(SAY_WHAT_VISUAL_PRESET);
     expect(SAY_WHAT_VISUAL_PRESET).not.toBe(SAY_WHAT_FIRST_LOOK.visualPreset);
@@ -192,10 +195,10 @@ describe('the canonical Say What? profile against its bible', () => {
     // The profile parses with him (a narrator needs a presenter-only stage and a presenter) and carries the four numbers.
     expect(ChannelProfile.safeParse(profile).success).toBe(true);
     expect(SAY_WHAT_NARRATOR).toEqual({ targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 });
-    expect(profile.visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    expect(profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION });
     expect(profile.visual).toMatchObject({ presence: 'presenter-only' });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
-    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual(SAY_WHAT_NARRATOR);
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION });
     // Each number is the one SW-027 gives, as a share of the story or of the frame's height, and in seconds.
     expect(SAY_WHAT_NARRATOR_DECISION).toEqual({ decision: 'SW-024', defaults: 'SW-027', date: '2026-12-04' });
     const defaults = decision(SAY_WHAT_NARRATOR_DECISION.defaults).replace(/\s+/g, ' ');
@@ -242,6 +245,24 @@ describe('the canonical Say What? profile against its bible', () => {
     expect(d).toContain(`at most ${spot.maxPerMinute} a minute`);
     expect(d).toContain(`beds fade over ${fadeMs.min} to ${fadeMs.max} ms; nothing over the narrator's first ${sectionClearMs / 1000} s of a section`);
     expect(d).toContain(`more than ${toleranceDb} dB short of a target fails`);
+  });
+
+  it('stages every story with people, no floating words and props on the floor or a table, the narrator alive in his corner (SW-031)', () => {
+    expect(SAY_WHAT_STAGING).toEqual({ peopleInEveryShot: true, textPops: false, propsGrounded: true });
+    expect(profile.visual.staging).toEqual(SAY_WHAT_STAGING);
+    expect(profile.visual.narrator?.motion).toBe('living');
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.staging).toEqual(SAY_WHAT_STAGING);
+    expect(sayWhatGuide().pacing.onScreenText).toBe('none');
+    // History & Economics has none: its scenes are staged as they always were.
+    expect(HISTORY_ECONOMICS_PROFILE.visual).not.toHaveProperty('staging');
+    expect(HISTORY_ECONOMICS_PROFILE.visual.narrator).toBeUndefined();
+    // The bible says so, and the decision quotes the owner.
+    const bible = section('### Scenes').replace(/\s+/g, ' ');
+    expect(bible).toContain(`(${SAY_WHAT_SCENES_DECISION.decision}, ${SAY_WHAT_SCENES_DECISION.date})`);
+    for (const rule of ['at least one person of the story', 'no words on the picture', 'rests on the floor, the ground or a table top', 'breathes, sways']) expect(bible).toContain(rule);
+    const d = decision(SAY_WHAT_SCENES_DECISION.decision).replace(/\s+/g, ' ');
+    expect(d).toContain(`## ${SAY_WHAT_SCENES_DECISION.decision}: Scenes with people, no floating words, a living narrator`);
+    expect(d).toContain('"Some issues with the preview that need to get caught like why is there just mostly empty images without characters or anything going on and also the floating words.');
   });
 
   it('has the brand tokens and the fonts of §7, each font a stored brand asset of role font', () => {
