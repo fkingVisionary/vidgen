@@ -778,6 +778,18 @@ technical lead's rules for each (SCENE-1).
   marks an empty scene and floating words down.
 - Captions keep the script's punctuation and capitals and break at every
   sentence end and scene cut (every channel with word captions).
+- The place and date stay with the narration: the lower third is a template
+  of the presenter's own segments and of clips, not of a story's stage, and
+  the narrator holds the bottom-left corner of every stage scene.
+- What the task left open, decided by the builder: the people rule counts an
+  actor on screen for at least half of a staged shot; a failing shot is
+  re-staged once before the render (steps `precheck` to `precheck.4`, under
+  the ceiling); a shot may get at most two GENERIC onlookers the story does
+  not name; the surfaces a prop may rest on are filtered in code (the
+  surfaces prompt is unchanged); "stressed words" are the narration's
+  loud onsets (an open mouth after a quiet stretch, at most one a second),
+  as the presenter's nods are, since the script's emphasis marks are not
+  carried to the render.
 - **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging` and
   `visual.narrator.motion`. The seed gives them once, as a new guide version,
   to a Say What? channel none of whose versions has had a staging:

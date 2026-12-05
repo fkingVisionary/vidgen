@@ -197,15 +197,29 @@ Also the little mascot needs some body movement".
 - A prop rests on the floor, the ground or a table top, or is held by a
   character: never on a wall, a window sill or a shelf, never in mid-air.
 - The narrator is alive in his corner, restrained as his mouth is: he
-  breathes, sways a little, his antennae wobble, he nods on stressed words,
-  settles at the end of a sentence and changes face with the line's mood
-  between sentences, and blinks every few seconds. Only the master's own art
-  moves; his design, colours and corner never change.
+  breathes (a bob of about 3 px at 1080p), sways and leans a degree or so,
+  his antennae wobble, he nods and leans in on stressed words, settles (a
+  small dip and nod) at the end of each sentence, and blinks every 2.4 to
+  4.8 s (not the excited face, whose eyes are outlined arcs). Between
+  sentences, while no reaction is showing, his face follows the line's
+  mood: curious investigating, tense skeptical, somber or reflective
+  thinking, excited excited, neutral his rest face (a neutral question
+  skeptical, a neutral exclamation excited unless the story is somber).
+  Only the master's own art moves; his design, colours and corner never
+  change, and he never moves over the captions.
+- The captions show the script's words as written, with their punctuation
+  and capitals, and a caption breaks at every sentence end and every scene
+  cut: no word is carried into the next sentence or the next shot.
 - Code checks each scene before anything is rendered (`people`, `no-pops`,
   `props-grounded`): a shot that breaks a rule goes back to the
   choreographer once with the reason, and a render that still breaks one
   fails its checks. The look judge marks an empty scene and floating words
   down.
+- More people cost more pictures: the 30-second sample's estimate goes from
+  about $4.44 to $5.47 (17 to 23 new pictures and their checks), all of it
+  the extra people; the rules themselves add a fraction of a cent of
+  prompt. A shot that breaks a rule before the render costs one more
+  choreographer call, under the render's ceiling.
 - These are the profile's `visual.staging` and `visual.narrator.motion`.
   The seed gives them once, as a new guide version, to a channel seeded
   before them: production's gets them as guide v6 on its next deploy; a
