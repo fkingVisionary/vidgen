@@ -23,7 +23,7 @@ import {
   elements,
   emphasisFrames,
   faceTree,
-  fadeWeight,
+  changeSpan,
   FIGURE_BOX,
   findById,
   HALO,
@@ -34,13 +34,18 @@ import {
   needsHalo,
   type MascotSources,
   mouthFor,
+  NO_SQUASH,
   parseSvg,
   PRESENTER_MOTION,
   presenterFrame,
+  type PresenterFrame,
   presenterTimeline,
+  type PresenterTimeline,
   readPivots,
   referencedIds,
   restMouth,
+  RIG_CHANGES,
+  rigChanges,
   RIG_LAYER_IDS,
   rigMotion,
   rigTransforms,
@@ -48,13 +53,14 @@ import {
   type SvgNode,
   vectorProblem,
 } from './mascot-rig.ts';
+import { LIVELY_MOUTH_RULE, shiftTimings, timedMouthLevels } from '../mouth.ts';
 
 /**
  * The presenter's rig against the canonical vector set in brand/say-what/mascot
  * (SW-006, SW-013): the layer ids and pivots of SPEC.md §7, the faces of every
  * expression, the talking mouths (mouths/README.md), the vector-only rule, and
- * the timeline the composition draws (rest versus closed, cross-fades,
- * dissolves, the motion's bounds).
+ * the timeline the composition draws (rest versus closed, the blink cut and
+ * the pose change's squash, never a fade (NARR-1), the motion's bounds).
  */
 
 const MASCOT = fileURLToPath(new URL('../../../../brand/say-what/mascot/', import.meta.url));
@@ -278,19 +284,18 @@ describe('rest is the approved art', () => {
     const restFace = findById(parseSvg(read(CANONICAL.skeptical)), 'face')!;
     const seen = new Set<string>();
     for (let f = 0; f < 30; f++) {
-      const faces = presenterFrame(tl, f).faces;
-      expect(faces).toHaveLength(1);
-      const tree = faceTree(rig, faces[0]!);
+      const face = presenterFrame(tl, f).face;
+      const tree = faceTree(rig, face);
       const line = findById(tree, 'mouth-line');
       if (tl.levels[f] === R) {
-        expect(faces[0]!.mouth, `frame ${f}`).toBeNull();
+        expect(face.mouth, `frame ${f}`).toBeNull();
         expect(tree, `frame ${f}`).toBe(rig.faces.skeptical.group);
         expect(sameTree(tree, restFace), `frame ${f}`).toBe(true);
         expect(line, `frame ${f}`).toBeNull();
         seen.add('rest');
       } else {
         const state = MOUTH_STATES[tl.levels[f] as 0 | 1 | 2];
-        expect(faces[0]!.mouth, `frame ${f}`).toBe(state);
+        expect(face.mouth, `frame ${f}`).toBe(state);
         expect(findById(tree, 'mouth'), `frame ${f}`).toBe(rig.mouths.skeptical[state].group);
         // The flat line is the closed state, and only the closed state.
         expect(line !== null, `frame ${f}`).toBe(state === 'closed');
@@ -306,14 +311,13 @@ describe('rest is the approved art', () => {
     expect(mouthFor('skeptical', undefined)).toBeNull();
   });
 
-  it('keeps every face at rest through a cross-fade between two silent beats', () => {
+  it('keeps every face at rest through a blink cut between two silent beats', () => {
     const track: PresenterBeat[] = PRESENTER_EXPRESSIONS.map((expression, i) => ({ fromMs: i * 500, expression, pose: 'front' }));
     const tl = presenterTimeline(track, new Uint8Array(0), 120, 30);
     for (let f = 0; f < 120; f++) {
-      for (const layer of presenterFrame(tl, f).faces) {
-        expect(layer.mouth, `frame ${f}`).toBeNull();
-        expect(faceTree(rig, layer), `frame ${f}`).toBe(rig.faces[layer.expression].group);
-      }
+      const layer = presenterFrame(tl, f).face;
+      expect(layer.mouth, `frame ${f}`).toBeNull();
+      expect(faceTree(rig, layer), `frame ${f}`).toBe(rig.faces[layer.expression].group);
     }
   });
 });
@@ -347,7 +351,7 @@ describe('the presenter timeline', () => {
 
   it('shows the approved mouth at rest and the closed file between syllables', () => {
     const tl = presenterTimeline(track, levelsOf('rr0120r'), 90, 30);
-    const at = (f: number) => presenterFrame(tl, f).faces.at(-1)!;
+    const at = (f: number) => presenterFrame(tl, f).face;
     expect(at(0)).toMatchObject({ expression: 'default', mouth: null });
     expect(at(2)).toMatchObject({ expression: 'default', mouth: 'closed' });
     expect(at(3)).toMatchObject({ mouth: 'half' });
@@ -369,29 +373,7 @@ describe('the presenter timeline', () => {
     levels[40] = MOUTH_LEVEL.open;
     const tl = presenterTimeline(neutral, levels, 60, 30);
     expect(tl.beats.map((b) => b.face)).toEqual(['neutral', 'default']);
-    expect(presenterFrame(tl, 40).faces.at(-1)).toMatchObject({ expression: 'default', mouth: 'open' });
-  });
-
-  it('cross-fades a face over 4 frames and dissolves a pose over 6, never interpolating', () => {
-    const tl = presenterTimeline(track, new Uint8Array(0), 120, 30);
-    expect(presenterFrame(tl, 29).faces).toEqual([{ expression: 'default', mouth: null, opacity: 1 }]);
-    const faces = [30, 31, 32, 33, 34].map((f) => presenterFrame(tl, f).faces);
-    expect(faces.map((x) => x.map((y) => [y.expression, +y.opacity.toFixed(2)]))).toEqual([
-      [['default', 0.8], ['thinking', 0.2]],
-      [['default', 0.6], ['thinking', 0.4]],
-      [['default', 0.4], ['thinking', 0.6]],
-      [['default', 0.2], ['thinking', 0.8]],
-      [['thinking', 1]],
-    ]);
-    // The pose stays through a face-only change.
-    expect(presenterFrame(tl, 31).poses).toEqual([{ pose: 'presenting', opacity: 1 }]);
-    const poses = [60, 61, 62, 63, 64, 65, 66].map((f) => presenterFrame(tl, f).poses);
-    expect(poses[0]!.map((p) => p.pose)).toEqual(['presenting', 'shocked']);
-    expect(poses.slice(0, 6).every((p) => p.length === 2 && Math.abs(p[0]!.opacity + p[1]!.opacity - 1) < 1e-9)).toBe(true);
-    expect(poses.slice(0, 6).map((p) => +p[1]!.opacity.toFixed(3))).toEqual([1, 2, 3, 4, 5, 6].map((k) => +(k / 7).toFixed(3)));
-    expect(poses[6]).toEqual([{ pose: 'shocked', opacity: 1 }]);
-    expect(fadeWeight(-1, 4)).toBe(0);
-    expect(fadeWeight(4, 4)).toBe(1);
+    expect(presenterFrame(tl, 40).face).toEqual({ expression: 'default', mouth: 'open' });
   });
 
   it('starts every motion at zero, so frame 0 is the drawing exactly as its file has it', () => {
@@ -440,6 +422,250 @@ describe('the presenter timeline', () => {
     expect(t['arm-right']).toMatch(/^translate\(0 -1\.952\) rotate\(0 330 812\)$/);
     // The shocked pose's hands rest on the casing: its arms ride the head.
     expect(rigTransforms(rig.pivots, 'shocked', motion, 1)['arm-left']).toBe(t.head);
+  });
+});
+
+// ── Changes of face and pose (NARR-1) ───────────────────────────────────────
+
+/** Every frame of a timeline as presenterFrame draws it. */
+const framesOf = (tl: PresenterTimeline) => Array.from({ length: tl.frames }, (_, f) => presenterFrame(tl, f));
+
+/** The frames where the face shown differs from the frame before, and where the pose does. */
+const swaps = (shown: readonly PresenterFrame[]) => ({
+  face: shown.flatMap((s, f) => (f > 0 && s.face.expression !== shown[f - 1]!.face.expression ? [f] : [])),
+  pose: shown.flatMap((s, f) => (f > 0 && s.pose !== shown[f - 1]!.pose ? [f] : [])),
+});
+
+/** A level per frame as the drawn face's mouth says it (rest: null). */
+const drawnLevel = (face: { mouth: string | null }) => (face.mouth === null ? R : MOUTH_STATES.indexOf(face.mouth as (typeof MOUTH_STATES)[number]));
+
+describe('changes of face and pose (NARR-1): never a fade', () => {
+  const track: PresenterBeat[] = [
+    { fromMs: 0, expression: 'default', pose: 'presenting' },
+    { fromMs: 1000, expression: 'thinking', pose: 'presenting' },
+    { fromMs: 2000, expression: 'shocked', pose: 'shocked' },
+    { fromMs: 3000, expression: 'shocked', pose: 'front' },
+    { fromMs: 4000, expression: 'excited', pose: 'front' },
+  ];
+  const tl = presenterTimeline(track, new Uint8Array(0), 150, 30);
+  const shown = framesOf(tl);
+
+  it('draws one face and one pose, whole, at every frame: no frame has two faces at partial opacity or two poses blended', () => {
+    for (const s of shown) {
+      expect(Object.keys(s).sort()).toEqual(['eyes', 'face', 'motion', 'pose', 'squash']);
+      expect(Object.keys(s.face).sort()).toEqual(['expression', 'mouth']);
+      expect(typeof s.pose).toBe('string');
+    }
+    // The drawing has nothing to blend with: no opacity and no blend mode on the mascot (presenter.tsx).
+    const presenter = readFileSync(fileURLToPath(new URL('./presenter.tsx', import.meta.url)), 'utf8');
+    const mascot = presenter.slice(presenter.indexOf('const faceNode'), presenter.indexOf('// ── Backdrop'));
+    expect(mascot).not.toMatch(/opacity|mixBlendMode|plus-lighter/);
+    expect(rigChanges(tl.beats, tl.frames)).toEqual([
+      { at: 30, kind: 'face' },
+      { at: 60, kind: 'pose' },
+      { at: 90, kind: 'pose' },
+      { at: 120, kind: 'face' },
+    ]);
+  });
+
+  it('changes a face by a blink cut: shut over 2 frames, the swap on a shut frame, open in the new face over 2 more (about 0.2 s)', () => {
+    const at = (f: number) => [shown[f]!.face.expression, shown[f]!.eyes, shown[f]!.squash.y] as const;
+    expect([27, 28, 29, 30, 31, 32, 33].map(at)).toEqual([
+      ['default', 0, 1],
+      ['default', 0.5, 1],
+      ['default', 1, 1],
+      ['thinking', 1, 1],
+      ['thinking', 0.55, 1],
+      ['thinking', 0.2, 1],
+      ['thinking', 0, 1],
+    ]);
+    // The pose stays through a face-only change, and nothing squashes.
+    for (let f = 25; f < 40; f++) expect([shown[f]!.pose, shown[f]!.squash], `frame ${f}`).toEqual(['presenting', NO_SQUASH]);
+    expect(RIG_CHANGES.face.eyes.length - 1).toBe(4);
+  });
+
+  it('lands every expression swap on a fully shut frame, after one', () => {
+    const { face } = swaps(shown);
+    expect(face).toEqual([30, 60, 120]);
+    for (const f of face) {
+      expect(shown[f]!.eyes, `frame ${f}`).toBe(1);
+      expect(shown[f - 1]!.eyes, `frame ${f - 1}`).toBe(1);
+    }
+  });
+
+  it('changes a pose by a hard swap on the low point of a squash, eyes shut, then a small overshoot as they open (8 frames, about 0.27 s)', () => {
+    const at = (f: number) => [shown[f]!.pose, shown[f]!.face.expression, shown[f]!.eyes, +(1 - shown[f]!.squash.y).toFixed(3), +shown[f]!.squash.x.toFixed(3)] as const;
+    expect([56, 57, 58, 59, 60, 61, 62, 63, 64, 65].map(at)).toEqual([
+      ['presenting', 'thinking', 0, 0, 1],
+      ['presenting', 'thinking', 0, 0.01, 1.005],
+      ['presenting', 'thinking', 0.5, 0.024, 1.012],
+      ['presenting', 'thinking', 1, 0.036, 1.018],
+      ['shocked', 'shocked', 1, 0.04, 1.02],
+      ['shocked', 'shocked', 0.55, 0.012, 1.006],
+      ['shocked', 'shocked', 0.2, -0.012, 0.994],
+      ['shocked', 'shocked', 0, -0.008, 0.996],
+      ['shocked', 'shocked', 0, -0.003, 0.999],
+      ['shocked', 'shocked', 0, 0, 1],
+    ]);
+    const { pose } = swaps(shown);
+    expect(pose).toEqual([60, 90]);
+    for (const f of pose) {
+      // The swap is the squash's low point and a shut frame; the figure is never squashed further.
+      const span = changeSpan({ at: f, kind: 'pose' });
+      const ys = Array.from({ length: span.to - span.from + 1 }, (_, k) => shown[span.from + k]!.squash.y);
+      expect(shown[f]!.squash.y, `frame ${f}`).toBe(Math.min(...ys));
+      expect(shown[f]!.squash.y).toBeCloseTo(0.96, 9);
+      expect(shown[f]!.eyes).toBe(1);
+      // The overshoot: taller than drawn after the swap, and back to as drawn.
+      expect(Math.max(...ys)).toBeCloseTo(1.012, 9);
+      expect(shown[span.to + 1]!.squash).toBe(NO_SQUASH);
+    }
+    // A pose change that changes the face too is one change: the face swaps with the pose, on the low point.
+    expect(swaps(shown).face).toContain(60);
+  });
+
+  it('one change at a time: changes further apart than a change lasts never overlap, and no blink rides a change', () => {
+    const spans = rigChanges(tl.beats, tl.frames).map(changeSpan);
+    for (let i = 1; i < spans.length; i++) expect(spans[i]!.from).toBeGreaterThan(spans[i - 1]!.to);
+    // Outside the changes his eyes are open and he stands as drawn.
+    for (let f = 0; f < tl.frames; f++) {
+      if (spans.some((s) => f >= s.from && f <= s.to)) continue;
+      expect([shown[f]!.eyes, shown[f]!.squash], `frame ${f}`).toEqual([0, NO_SQUASH]);
+    }
+  });
+
+  it('keeps his eyes shut from one swap to the next when beats come closer than a change lasts, every swap still on a shut frame', () => {
+    const close: PresenterBeat[] = [
+      { fromMs: 0, expression: 'default', pose: 'front' },
+      { fromMs: 1000, expression: 'thinking', pose: 'front' },
+      { fromMs: 1100, expression: 'skeptical', pose: 'presenting' },
+      { fromMs: 1167, expression: 'excited', pose: 'presenting' },
+    ];
+    const t = presenterTimeline(close, new Uint8Array(0), 60, 30);
+    const s = framesOf(t);
+    const { face, pose } = swaps(s);
+    expect(face).toEqual([30, 33, 35]);
+    expect(pose).toEqual([33]);
+    for (let f = 29; f <= 35; f++) expect(s[f]!.eyes, `frame ${f}`).toBe(1);
+    // One squash at a time: the nearest pose change's.
+    expect(s[33]!.squash.y).toBeCloseTo(0.96, 9);
+    // A beat replaced on its own frame, or one past the end, changes nothing.
+    const same = presenterTimeline([...close.slice(0, 2), { fromMs: 1010, expression: 'shocked', pose: 'front' }], new Uint8Array(0), 60, 30);
+    expect(rigChanges(same.beats, same.frames)).toEqual([{ at: 30, kind: 'face' }]);
+    expect(rigChanges(t.beats, 31)).toEqual([{ at: 30, kind: 'face' }]);
+  });
+
+  it('draws the mouth on whichever face shows, at its level: a swap on a closed frame keeps the closure', () => {
+    const levels = levelsOf('r'.repeat(26) + '22200011122200011122r');
+    const t = presenterTimeline(
+      [
+        { fromMs: 0, expression: 'default', pose: 'front' },
+        { fromMs: 1000, expression: 'thinking', pose: 'front' },
+        { fromMs: 1500, expression: 'investigating', pose: 'presenting' },
+      ],
+      levels,
+      60,
+      30,
+    );
+    const s = framesOf(t);
+    expect([levels[28], levels[29], levels[30]]).toEqual([MOUTH_LEVEL.open, MOUTH_LEVEL.closed, MOUTH_LEVEL.closed]);
+    expect(s[28]!.face).toEqual({ expression: 'default', mouth: 'open' });
+    expect(s[29]!.face).toEqual({ expression: 'default', mouth: 'closed' });
+    expect(s[30]!.face).toEqual({ expression: 'thinking', mouth: 'closed' });
+    expect(s[45]!.face).toEqual({ expression: 'investigating', mouth: 'open' });
+    for (let f = 0; f < 60; f++) expect(drawnLevel(s[f]!.face), `frame ${f}`).toBe(t.levels[f]);
+  });
+});
+
+// ── The lively mouth through the changes (NARR-1) ───────────────────────────
+
+interface TuningVoice {
+  voice: string;
+  frames: number;
+  heardLateMs: number;
+  amp: number[];
+  words: [number, number][];
+  chars: string;
+  charMs: [number, number][];
+}
+const TUNING = JSON.parse(readFileSync(fileURLToPath(new URL('../../test/fixtures/mouth-tuning-speech.json', import.meta.url)), 'utf8')) as { voices: TuningVoice[] };
+
+describe('the lively mouth through the changes (NARR-1, on the tuning speech)', () => {
+  const FRAME_MS = 1000 / 30;
+  const SPEAKING = PRESENTER_SPEAKING_EXPRESSIONS;
+
+  /** The lively narrator's levels on a tuning voice, as the story render makes them (characters, timed on the sound). */
+  const livelyLevels = (v: TuningVoice) =>
+    timedMouthLevels(
+      { energies: v.amp.map((a) => (a / 1e5) ** 2), blockMs: FRAME_MS },
+      shiftTimings({ words: v.words.map(([startMs, endMs]) => ({ startMs, endMs })), characters: { chars: [...v.chars], startMs: v.charMs.map((x) => x[0]), endMs: v.charMs.map((x) => x[1]) } }, v.heardLateMs),
+      v.frames,
+      LIVELY_MOUTH_RULE,
+    );
+
+  /** The frames of each heard m, b and p (not ph, nor a final mb), as mouth.test.ts counts them. */
+  const bilabialFrames = (v: TuningVoice) =>
+    [...v.chars].flatMap((ch, k) => {
+      const c = ch.toLowerCase();
+      const next = (v.chars[k + 1] ?? ' ').toLowerCase();
+      const prev = (v.chars[k - 1] ?? ' ').toLowerCase();
+      if (!'mbp'.includes(c) || (c === 'p' && next === 'h') || (c === 'b' && prev === 'm' && !/[a-z]/.test(next))) return [];
+      const [a, b] = v.charMs[k]!;
+      const from = Math.floor((a + v.heardLateMs) / FRAME_MS);
+      const to = Math.max(from, Math.floor((b - 1 + v.heardLateMs) / FRAME_MS));
+      return [[from, to] as const];
+    });
+
+  const stats = (levels: ArrayLike<number>, bilabials: readonly (readonly [number, number])[]) => {
+    let talking = 0;
+    let open = 0;
+    let changes = 0;
+    for (let f = 0; f < levels.length; f++) {
+      if (levels[f] === R) continue;
+      talking++;
+      if (levels[f] === MOUTH_LEVEL.open) open++;
+      if (f > 0 && levels[f - 1] !== R && levels[f] !== levels[f - 1]) changes++;
+    }
+    const closed = bilabials.filter(([a, b]) => Array.from({ length: b - a + 1 }, (_, k) => levels[a + k]).includes(MOUTH_LEVEL.closed)).length;
+    return { open: open / talking, changesPerSec: changes / (talking / 30), bilabialsClosed: closed / bilabials.length };
+  };
+
+  it('keeps its character timings through every swap: the mouth drawn is the level, frame for frame, on four voices', () => {
+    for (const v of TUNING.voices) {
+      const levels = livelyLevels(v);
+      const bilabials = bilabialFrames(v);
+      const closures = bilabials.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, k) => a + k)).filter((f) => levels[f] === MOUTH_LEVEL.closed);
+      // A change every 1.5 s or so, half of them moved onto a heard bilabial's closure, every third a pose change.
+      const track: PresenterBeat[] = [{ fromMs: 0, expression: 'default', pose: 'front' }];
+      let onClosure = 0;
+      for (let k = 1, target = 45; target < v.frames - 10; k++, target += 45) {
+        const near = k % 2 === 0 ? closures.find((f) => f >= target && f < target + 30) : undefined;
+        const at = near ?? target;
+        if (near !== undefined) onClosure++;
+        track.push({ fromMs: (at * 1000) / 30, expression: SPEAKING[k % SPEAKING.length]!, pose: k % 3 === 0 ? PRESENTER_POSES[(k / 3) % PRESENTER_POSES.length]! : track[k - 1]!.pose });
+      }
+      const t = presenterTimeline(track, levels, v.frames, 30);
+      const shown = framesOf(t);
+      const drawn = Uint8Array.from(shown.map((s) => drawnLevel(s.face)));
+      expect([...drawn], v.voice).toEqual([...levels]);
+      // The lively mouth's character (brand/say-what/mascot/mouths/README.md), measured on the mouth drawn.
+      const st = stats(drawn, bilabials);
+      expect(st, v.voice).toEqual(stats(levels, bilabials));
+      expect(Math.round(st.open * 100), v.voice).toBeGreaterThanOrEqual(32);
+      expect(Math.round(st.open * 100), v.voice).toBeLessThanOrEqual(34);
+      expect(+st.changesPerSec.toFixed(1), v.voice).toBeGreaterThanOrEqual(6.2);
+      expect(+st.changesPerSec.toFixed(1), v.voice).toBeLessThanOrEqual(6.6);
+      expect(st.bilabialsClosed, v.voice).toBe(1);
+      // Swaps on a closure keep it: the new face shows its closed mouth on the swap frame.
+      const { face, pose } = swaps(shown);
+      expect(onClosure, v.voice).toBeGreaterThanOrEqual(8);
+      for (const f of [...face, ...pose]) {
+        expect(shown[f]!.eyes, `${v.voice} frame ${f}`).toBe(1);
+        if (closures.includes(f)) expect(shown[f]!.face.mouth, `${v.voice} frame ${f}`).toBe('closed');
+      }
+      expect(face.length, v.voice).toBeGreaterThan(30);
+      expect(pose.length, v.voice).toBeGreaterThan(10);
+    }
   });
 });
 
