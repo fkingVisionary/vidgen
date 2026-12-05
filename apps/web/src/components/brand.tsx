@@ -1,5 +1,5 @@
 import type { BrandFileSetView, BrandFileVersionView, BrandFontView, BrandGroupView, BrandRegion, ChannelBrandView } from '@docengine/core';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { api } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
@@ -44,8 +44,12 @@ import {
  * its own beside it, marked. The tagline, colours and fonts' uses come from a
  * style guide version and say which.
  *
- * Read-only: nothing here uploads, approves or changes a file. Every picture
- * is an <img> of the media route's file; an SVG is never put into the page.
+ * Nothing here uploads or changes a brand file. The one decision made here is
+ * the topic costumes' (COSTUME-2): the costumes waiting for the owner's OK are
+ * shown first, unfolded (#costumes, where the channel page's line and the
+ * Needs-you card lead), each with Approve and Remove, and Approve all. Every
+ * picture is an <img> of the media route's file; an SVG is never put into the
+ * page.
  */
 export function BrandSection({ channelRef }: { channelRef: string }) {
   const brand = useQuery({ queryKey: ['channel-brand', channelRef], queryFn: () => api.channelBrand(channelRef) });
@@ -54,8 +58,88 @@ export function BrandSection({ channelRef }: { channelRef: string }) {
       <h2 className="text-base font-semibold text-stone-900">Brand</h2>
       {brand.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {brand.isError && <p className="text-sm break-words text-red-700">Could not load the brand: {plainReason(brand.error.message)}</p>}
+      {brand.data && <CostumesWaiting channelRef={channelRef} view={brand.data} />}
       {brand.data && <BrandBoard view={brand.data} />}
     </section>
+  );
+}
+
+/** The topic costumes waiting for the owner, as `costumeTiles` finds them (one tile per costume version that waits). */
+function waitingCostumes(view: ChannelBrandView): BrandFileVersionView[] {
+  const group = groupOf(view, 'costumes');
+  if (!group) return [];
+  return group.files.flatMap((f) => [...(f.approval.status !== 'approved' ? [f] : []), ...(f.waiting ? [f.waiting] : [])]).filter((f) => f.costume);
+}
+
+/** The channel page's line: "Costumes waiting for your OK (n)", leading to them on the Brand board; nothing when none waits. */
+export function CostumesWaitingLine({ channelRef }: { channelRef: string }) {
+  const brand = useQuery({ queryKey: ['channel-brand', channelRef], queryFn: () => api.channelBrand(channelRef) });
+  const n = brand.data ? waitingCostumes(brand.data).length : 0;
+  if (!n) return null;
+  return (
+    <a href="#costumes" className="mt-3 flex min-h-11 items-center gap-2 rounded-md border-2 border-amber-400 bg-amber-50 px-3 text-sm font-semibold text-amber-950 hover:bg-amber-100" data-costumes-waiting-line={n}>
+      Costumes waiting for your OK ({n}) →
+    </a>
+  );
+}
+
+const bigButton = 'inline-flex min-h-12 min-w-28 items-center justify-center rounded-md px-4 text-base font-semibold disabled:cursor-not-allowed disabled:opacity-50';
+
+/**
+ * "Costumes waiting for your OK": every costume that waits, large, each with Approve and Remove, and Approve all.
+ * Shown above the folded board, so it is never hidden; nothing when none waits.
+ */
+function CostumesWaiting({ channelRef, view }: { channelRef: string; view: ChannelBrandView }) {
+  const qc = useQueryClient();
+  const waiting = waitingCostumes(view);
+  const done = (next: ChannelBrandView) => {
+    qc.setQueryData(['channel-brand', channelRef], next);
+    for (const key of ['inbox', 'channel']) void qc.invalidateQueries({ queryKey: [key] });
+  };
+  const decide = useMutation({ mutationFn: (v: { key: string; decision: 'approve' | 'remove' }) => api.decideCostume(channelRef, v.key, v.decision), onSuccess: done });
+  const all = useMutation({ mutationFn: () => api.approveAllCostumes(channelRef), onSuccess: done });
+  const here = useRef<HTMLDivElement>(null);
+  // Arriving from the Needs-you card (/channels/<slug>#costumes): the block is brought into view once it is drawn.
+  useEffect(() => {
+    if (waiting.length && window.location.hash === '#costumes') here.current?.scrollIntoView({ block: 'start' });
+  }, [waiting.length]);
+  if (!waiting.length) return null;
+  const busy = decide.isPending || all.isPending;
+  const error = decide.error ?? all.error;
+  return (
+    <div id="costumes" ref={here} className="scroll-mt-20 space-y-3 rounded-md border-2 border-amber-400 bg-amber-50 p-3" data-costumes-waiting={waiting.length}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-base font-semibold text-amber-950">Costumes waiting for your OK ({waiting.length})</h3>
+        <button type="button" className={`${bigButton} bg-emerald-700 text-white hover:bg-emerald-800`} disabled={busy} onClick={() => all.mutate()} data-costume-approve-all>
+          Approve all
+        </button>
+      </div>
+      <p className="text-sm text-amber-950">The presenter wears these on his head in big-reaction thumbnails. Approve the ones you like; a removed costume is never drawn again.</p>
+      {error && (
+        <p role="alert" className="text-sm break-words text-red-700">
+          {plainReason(error.message)}
+        </p>
+      )}
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {waiting.map((f) => (
+          <li key={f.assetId} className="min-w-0 space-y-2 rounded-md bg-white p-2" data-costume={f.costume!.key}>
+            <Picture file={f} alt={`Costume: ${f.label.toLowerCase()}`} waiting={false} />
+            <p className="text-sm font-medium break-words text-stone-900">
+              {f.label}
+              {f.costume!.origin === 'generated' && <span className="block text-xs font-normal text-stone-600">Designed for an episode</span>}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={`${bigButton} flex-1 bg-emerald-700 text-white hover:bg-emerald-800`} disabled={busy} onClick={() => decide.mutate({ key: f.costume!.key, decision: 'approve' })} aria-label={`Approve ${f.label}`}>
+                Approve
+              </button>
+              <button type="button" className={`${bigButton} flex-1 border border-stone-400 bg-white text-stone-800 hover:bg-stone-100`} disabled={busy} onClick={() => decide.mutate({ key: f.costume!.key, decision: 'remove' })} aria-label={`Remove ${f.label}`}>
+                Remove
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -31,7 +31,7 @@ import {
   uploadSize,
   type UploadForm,
 } from '../animation-plan.ts';
-import { BrandSection } from '../components/brand.tsx';
+import { BrandSection, CostumesWaitingLine } from '../components/brand.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
@@ -83,6 +83,7 @@ export function ChannelPage() {
             <ChannelStateBanner channel={channel} />
           </div>
         )}
+        <CostumesWaitingLine channelRef={ref} />
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
       {/* The sample sits at the top, where the owner looks first: a short real render of the channel's look, voice and sound. */}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="aviator-cap" data-antennae="over">
+  <title>Say What? topic costume: 1920s aviator's leather cap with goggles</title>
+  <desc>A topic costume for thumbnails (COSTUME-2), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="translate(0 0)">
+    <path id="aviator-flap-right" fill="#7A4E2D" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 198 284 C 178 364, 174 462, 188 540 C 198 566, 250 570, 266 546 C 280 470, 282 380, 278 302 Z"/>
+    <path id="aviator-flap-left" fill="#7A4E2D" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 786 284 C 830 364, 840 462, 828 540 C 818 566, 790 570, 782 546 C 780 470, 780 380, 782 302 Z"/>
+    <path id="aviator-dome" fill="#8B5A33" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 222 310 C 210 196, 330 130, 500 130 C 670 130, 790 196, 778 310 C 600 290, 400 290, 222 310 Z"/>
+    <path id="aviator-dome-shade" fill="#6E4426" d="M 664 150 C 740 190, 784 244, 776 306 C 750 302, 732 300, 716 298 C 718 238, 702 190, 664 150 Z"/>
+    <path fill="none" stroke="#5C3A20" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M 500 134 C 500 190, 500 240, 500 290"/>
+    <path id="aviator-trim" fill="#F3E3C3" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 212 298 C 400 274, 600 274, 788 298 L 786 330 C 600 306, 400 306, 214 330 Z"/>
+    <path id="aviator-goggle-strap" fill="#4A3020" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 232 232 C 400 214, 600 214, 768 232 L 770 262 C 600 246, 400 246, 230 262 Z"/>
+    <path id="aviator-goggle-right" fill="#C8962E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 346 234 C 346 203.1, 374.7 178, 410 178 C 445.3 178, 474 203.1, 474 234 C 474 264.9, 445.3 290, 410 290 C 374.7 290, 346 264.9, 346 234 Z"/>
+    <path id="aviator-goggle-left" fill="#C8962E" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 526 234 C 526 203.1, 554.7 178, 590 178 C 625.3 178, 654 203.1, 654 234 C 654 264.9, 625.3 290, 590 290 C 554.7 290, 526 264.9, 526 234 Z"/>
+    <path id="aviator-lens-right" fill="#9ED8C8" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 370 234 C 370 215.2, 387.9 200, 410 200 C 432.1 200, 450 215.2, 450 234 C 450 252.8, 432.1 268, 410 268 C 387.9 268, 370 252.8, 370 234 Z"/>
+    <path id="aviator-lens-left" fill="#9ED8C8" stroke="#0B0B0E" stroke-width="10" stroke-linejoin="round" d="M 550 234 C 550 215.2, 567.9 200, 590 200 C 612.1 200, 630 215.2, 630 234 C 630 252.8, 612.1 268, 590 268 C 567.9 268, 550 252.8, 550 234 Z"/>
+    <path id="aviator-glint-right" fill="#FFFFFF" d="M 384 226 C 388 212, 404 206, 416 208 C 404 216, 394 228, 390 240 Z"/>
+    <path id="aviator-glint-left" fill="#FFFFFF" d="M 564 226 C 568 212, 584 206, 596 208 C 584 216, 574 228, 570 240 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" d="M 474 232 C 488 222, 512 222, 526 232"/>
+  </g>
+</svg>

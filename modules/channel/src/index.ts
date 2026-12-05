@@ -13,9 +13,12 @@ export { guideContent, type GuideRow } from './guide.ts';
 export { CHANNEL_GUIDE_EVENTS, adoptLatestGuide, anthologyFilmRefusal, channelConfigById, configScriptStyle, pinProjectGuide, projectGuideStatus, resolveChannelConfig, sizingMinutes, type AdoptedGuide, type ChannelConfig, type PinOptions, type ResolvedChannel, type ResolvedGuide } from './resolve.ts';
 export { BRAND_REGISTRY, BrandRegistryError, brandAssetKey, brandRole, channelBrandAssets, isBrandRegistryAsset, presenterMascotAssets, type BrandAssetMetadata, type BrandFileRef, type PresenterMascotAssets, type RegisteredBrandAsset } from './brand.ts';
 export { brandView, channelBrandRecords, channelBrandView, type BrandAssetRow, type BrandRecord, type BrandViewInput, type ServedAs } from './brand-view.ts';
+export { approveAllCostumes, costumeLibrary, costumesAwaiting, costumeWords, decideCostume, findCostume, generatedCostumeKey, registerGeneratedCostume, type CostumeDecision, type CostumeEntry, type GeneratedCostume } from './costume-library.ts';
 export {
   SAY_WHAT_BRAND_FILES,
+  SAY_WHAT_APPROVED_COSTUMES,
   SAY_WHAT_COSTUME_FILES,
+  SAY_WHAT_COSTUMES_APPROVAL,
   SAY_WHAT_THUMBNAILS_DECISION,
   SAY_WHAT_THUMBNAIL_LAYOUTS,
   SAY_WHAT_THUMBNAIL_LAYOUTS_V1,

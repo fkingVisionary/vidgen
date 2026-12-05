@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatChannel, type EpisodeFrameFixture, type SayWhatChannel } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, SPOKEN_TITLE_REASON, loadEpisodeEvidence } from './packaging.ts';
+import { COSTUME_DRAW_TASK, COSTUME_JUDGE_TASK } from './thumbnails/costume-maker.ts';
 import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
 import { buildFinalDigest } from './episodes/final-artifact.ts';
 import { EpisodeService, isPilot } from './episodes/service.ts';
@@ -2037,4 +2038,53 @@ describe("an episode's thumbnails in the two styles of SW-035", () => {
     for (const v of variants.slice(0, 2)) expect(v.scene).toMatchObject({ source: 'painted', mock: true, capUsd: 0.3, providerCallId: painted[0]!.id });
     expect((row.notes as string[]).join(' ')).toMatch(/Thumbnail scene: MOCK painted scene/);
   }, 120_000);
+
+  it("designs the episode's own costume for big-reaction (COSTUME-2), registers it awaiting the owner, and wears it again on the next cut", async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 3 });
+    const guide = await db.channelStyleGuide.findUniqueOrThrow({ where: { id: frame.channel.guideId } });
+    const profile = guide.profile as { thumbnail: object };
+    await db.channelStyleGuide.update({ where: { id: guide.id }, data: { profile: json({ ...profile, thumbnail: { ...profile.thumbnail, layouts: ['banner-scene', 'big-reaction', 'subject-dominant'] } }) } });
+    const design = { name: "a 1920s air-mail pilot's leather helmet", setting: 'the US air mail, 1920s' };
+    const answer = { ...SCENE_ANSWER, thumbnails: SCENE_ANSWER.thumbnails.map((t) => (t.layout === 'big-reaction' ? { ...t, costumeDesign: design } : t)) };
+    // MOCK: the hand-made aviator cap stands in for the drawing model's answer; the Judge's verdict is scripted.
+    const aviator = readFileSync('brand/say-what/costumes/costume_aviator-cap.svg', 'utf8');
+    const verdict = { candidates: [...'ABCDEFGH'].map((label) => ({ label, scores: { onModel: 8, readsAtPhoneSize: 8, fitsTheme: 9, craft: 8, faceClear: 8 }, clean: true, notes: [] })) };
+    const ai = new ScriptedAI({ ...frameMockFixtures(frame.stories), [EPISODE_PACKAGE_TASK]: answer, [COSTUME_DRAW_TASK]: { antennae: /data-antennae="under"/.test(aviator) ? 'under' : 'over', svg: aviator, notes: 'MOCK' }, [COSTUME_JUDGE_TASK]: verdict });
+    const s = studio({ ai, platform });
+    await unsaidClaim(frame);
+    await renderStories(s, frame);
+    await registerPoses(s, frame.channel.channelId, ['shocked', 'shrug_laugh']);
+    for (const head of ['shocked', 'excited', 'neutral']) await registerBrandFile(s, frame.channel.channelId, `mascot.head.${head}`, `brand/say-what/mascot/heads/head_${head}.svg`);
+    await registerBrandFile(s, frame.channel.channelId, 'costume.detective-fedora', 'brand/say-what/costumes/costume_detective-fedora.svg', 'approved');
+    await writeFrame(frame, ai);
+    const cut = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), chapters: cutChapters(frame), judged: 'field' });
+
+    const pkg = await s.packager.packageEpisode(frame.episodeId, cut.id);
+    const row = await db.videoPackage.findUniqueOrThrow({ where: { id: pkg.id } });
+    type Variant = { layout: string; costume?: string; costumeRecord?: { source: string; key: string | null; designers: string[]; candidates: { label: string; passed: boolean }[]; winner: string | null; costUsd: number; capUsd: number; mock: boolean } };
+    const big = (row.thumbnails as Variant[]).find((v) => v.layout === 'big-reaction')!;
+    expect(big.costume).toMatch(/^gen-/);
+    expect(big.costumeRecord).toMatchObject({ source: 'designed', key: big.costume, designers: ['drawn'], winner: 'A', capUsd: 0.4, mock: true });
+    expect(big.costumeRecord!.candidates.map((c) => [c.label, c.passed])).toEqual([
+      ['A', true],
+      ['B', true],
+      ['C', true],
+    ]);
+    // Three drawings and one Judge call, MOCK, on the episode's ledger (no improvement round: the Judge left no notes).
+    const tasks = (await db.providerCall.findMany({ where: { projectId: frame.frameProjectId } })).map((c) => (c.request as { task?: string } | null)?.task);
+    expect(tasks.filter((t) => t === COSTUME_DRAW_TASK)).toHaveLength(3);
+    expect(tasks.filter((t) => t === COSTUME_JUDGE_TASK)).toHaveLength(1);
+    // In the channel's library, awaiting the owner, with its brief.
+    const saved = await db.mediaAsset.findFirstOrThrow({ where: { channelId: frame.channel.channelId, metadata: { path: ['role'], equals: `costume.${big.costume}` } } });
+    expect(saved.metadata).toMatchObject({ registry: 'brand', approval: 'awaiting-owner', origin: 'generated', name: design.name });
+
+    // The next cut asks for the same design: worn again from the library, nothing drawn.
+    const before = await db.providerCall.count({ where: { projectId: frame.frameProjectId } });
+    const cut2 = await readyCut(s, { episodeId: frame.episodeId, frameProjectId: frame.frameProjectId, master: randomBytes(1024), version: 2, chapters: cutChapters(frame), judged: 'field' });
+    const pkg2 = await s.packager.packageEpisode(frame.episodeId, cut2.id);
+    const big2 = ((await db.videoPackage.findUniqueOrThrow({ where: { id: pkg2.id } })).thumbnails as Variant[]).find((v) => v.layout === 'big-reaction')!;
+    expect(big2).toMatchObject({ costume: big.costume, costumeRecord: { source: 'library', costUsd: 0 } });
+    const after = (await db.providerCall.findMany({ where: { projectId: frame.frameProjectId } })).slice(before).map((c) => (c.request as { task?: string } | null)?.task);
+    expect(after.filter((t) => t === COSTUME_DRAW_TASK || t === COSTUME_JUDGE_TASK)).toEqual([]);
+  }, 180_000);
 });

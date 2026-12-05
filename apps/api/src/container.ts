@@ -281,7 +281,9 @@ export function createContainer(
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
   const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
-  const packager = new Packager({ db, providers, logger, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
+  // COSTUME-2: an episode's costume is drawn by the Packager's model and judged by the Judge's (the edit: the channel's image model).
+  const costumeModels = { draw: env.PACKAGER_MODEL ?? env.AI_MODEL, judge: env.JUDGE_MODEL ?? env.AI_MODEL };
+  const packager = new Packager({ db, providers, logger, costumeModels, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
   const youtube = overrides.youtube ?? (env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null);
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
   // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs it).

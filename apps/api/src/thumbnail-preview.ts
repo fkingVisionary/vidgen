@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { SAMPLE_BLOCKING_JOBS, SAMPLE_FIXTURES, findChannel, getEffectiveGuide, libraryCaller, sampleFixtureOf } from '@docengine/animation';
-import { brandRole } from '@docengine/channel';
-import { THUMBNAIL_COSTUMES, THUMBNAIL_LAYOUT_WORDS, roundUsd, type ThumbnailCostume } from '@docengine/core';
+import { brandRole, costumeLibrary, type CostumeEntry } from '@docengine/channel';
+import { COSTUME_KEY, THUMBNAIL_LAYOUT_WORDS, roundUsd } from '@docengine/core';
 import type { Channel, Database, Prisma, Project, Tx } from '@docengine/database';
-import { COSTUME_NAMES, SCENE_PAINT_CAP_USD, composeBannerScene, composeBigReaction, paintScene, readBrandSvg, scenePriceUsd, type PaintedScene } from '@docengine/judge';
+import { COSTUME_NAMES, SCENE_PAINT_CAP_USD, isCostume, composeBannerScene, composeBigReaction, paintScene, readBrandSvg, scenePriceUsd, type PaintedScene } from '@docengine/judge';
 import { ConflictError, DomainError, type ProjectService } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
@@ -28,6 +28,9 @@ const SAMPLE_LOCK = 'docengine:channel-sample';
 const MAX_SUBJECT = 120;
 const MAX_TOPICS = 10;
 
+/** A costume's name for the page: a hand-made piece's own, a designed one's as it was asked for. */
+const costumeName = (e: CostumeEntry): string => (isCostume(e.key) ? COSTUME_NAMES[e.key] : e.name ? `${e.name[0]!.toUpperCase()}${e.name.slice(1)} (designed)` : e.key);
+
 export const StartThumbnailPreviewBody = z.strictObject({
   /** The subject (empty: the sample's story). */
   topic: z.string().trim().max(MAX_SUBJECT, `A topic is at most ${MAX_SUBJECT} characters`).optional(),
@@ -35,7 +38,8 @@ export const StartThumbnailPreviewBody = z.strictObject({
   words: z.string().trim().max(60).optional(),
   /** big-reaction's words (one or two; empty: the longest of the banner's words). */
   bigWords: z.string().trim().max(40).optional(),
-  costume: z.enum(THUMBNAIL_COSTUMES).nullable().optional(),
+  /** A costume of the channel's library: hand-made, or designed for an episode or kept from the Costume preview (COSTUME-2). */
+  costume: z.string().trim().max(60).regex(COSTUME_KEY, 'Not a costume of the library').nullable().optional(),
   maxCostUsd: z.number().positive().optional(),
 });
 
@@ -53,7 +57,7 @@ export interface ThumbnailPreviewRunView {
   subject: string;
   requestedBy: string;
   createdAt: string;
-  costume: ThumbnailCostume | null;
+  costume: string | null;
   scene: { source: 'painted' | 'fallback'; mock: boolean; costUsd: number | null; note: string | null };
   spentUsd: number;
   maxCostUsd: number;
@@ -68,7 +72,8 @@ export interface ThumbnailPreviewView {
   /** The sample's story: the subject when none is typed. */
   story: string;
   topics: string[];
-  costumes: { key: ThumbnailCostume; name: string }[];
+  /** The channel's library, never a removed piece: the hand-made ones, then the designed ones (COSTUME-2). */
+  costumes: { key: string; name: string }[];
   refused: string | null;
   refusedCode: ThumbnailPreviewRefusal | null;
   mock: { image: boolean; storage: boolean };
@@ -155,7 +160,7 @@ export class ThumbnailPreviewService {
       estimateUsd,
       story: SAMPLE_FIXTURES[sampleFixtureOf(guide)].title.text,
       topics: await this.topics(channel.id),
-      costumes: THUMBNAIL_COSTUMES.map((key) => ({ key, name: COSTUME_NAMES[key] })),
+      costumes: (await costumeLibrary(db, channel.id)).filter((e) => e.status !== 'removed').map((e) => ({ key: e.key, name: costumeName(e) })),
       refused: refusal?.message ?? null,
       refusedCode: refusal?.code ?? null,
       mock: { image: providers.image.info.mock, storage: providers.storage.info.mock },
@@ -191,7 +196,13 @@ export class ThumbnailPreviewService {
     };
     const pose = await art(brandRole.mascotPose('shocked'), 'shocked pose');
     const face = await art(brandRole.mascotHead('shocked'), 'shocked head');
-    const costume = body.costume ? await art(brandRole.costume(body.costume), `${COSTUME_NAMES[body.costume]} costume`, true) : null;
+    let costume: string | null = null;
+    if (body.costume) {
+      const entry = (await costumeLibrary(db, channel.id)).find((e) => e.key === body.costume);
+      if (!entry) throw new DomainError(`The library has no costume "${body.costume}"`, 404, 'NOT_FOUND');
+      if (entry.status === 'removed') throw new ConflictError(`The owner removed the costume "${entry.key}": it is never drawn again`);
+      costume = await art(brandRole.costume(entry.key), `${costumeName(entry)} costume`, true);
+    }
 
     let project: Project;
     try {
@@ -276,7 +287,7 @@ export class ThumbnailPreviewService {
       subject: String(m.subject ?? ''),
       requestedBy: String(m.requestedBy ?? 'unknown'),
       createdAt: first.createdAt.toISOString(),
-      costume: (m.costume as ThumbnailCostume | null) ?? null,
+      costume: typeof m.costume === 'string' ? m.costume : null,
       scene: { source: scene.source ?? 'fallback', mock: scene.mock ?? false, costUsd: scene.costUsd ?? null, note: scene.note ?? null },
       spentUsd: roundUsd(spent),
       maxCostUsd: scene.capUsd ?? SCENE_PAINT_CAP_USD,

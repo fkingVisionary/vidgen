@@ -1,5 +1,6 @@
 import { seedAnimationLibrary, seedSayWhat } from '@docengine/animation';
-import { SAY_WHAT_CHANNEL } from '@docengine/channel';
+import { readFileSync } from 'node:fs';
+import { SAY_WHAT_CHANNEL, decideCostume, registerGeneratedCostume } from '@docengine/channel';
 import { pino } from 'pino';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
@@ -62,6 +63,33 @@ describe('the thumbnail preview', () => {
       const again = (await app.inject({ method: 'POST', url, payload: {} })).json<ThumbnailPreviewView>();
       expect(again.preview).toMatchObject({ subject: 'The Dancing Plague (Strasbourg, 1518)', costume: null });
       expect(again.preview!.thumbnails.map((t) => t.text)).toEqual(['The Dancing Plague', 'Dancing']);
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  }, 60_000);
+
+  it('wears a designed costume of the library (COSTUME-2), and refuses a removed or unknown one', async () => {
+    const { c, app } = await start();
+    try {
+      const url = `/api/channels/${SAY_WHAT_CHANNEL.slug}/thumbnail-preview`;
+      const channelId = (await app.inject({ method: 'GET', url })).json<ThumbnailPreviewView>().channel.id;
+      // MOCK: a hand-made piece stands in for a designed one.
+      const svg = readFileSync('brand/say-what/costumes/costume_aviator-cap.svg', 'utf8');
+      const base = { svg, topic: 'The air mail', providerCallIds: [], costUsd: 0, judgeNotes: [], requestedFor: 'test', mock: true, generator: 'drawn' };
+      await registerGeneratedCostume(db, c.providers.storage, channelId, { ...base, key: 'gen-air-mail-pilots-helmet', name: "an air-mail pilot's helmet" });
+      await registerGeneratedCostume(db, c.providers.storage, channelId, { ...base, key: 'gen-mail-sack', name: 'a mail sack' });
+      await decideCostume(db, channelId, 'gen-mail-sack', 'remove', 'owner');
+      const view = (await app.inject({ method: 'GET', url })).json<ThumbnailPreviewView>();
+      expect(view.costumes).toContainEqual({ key: 'gen-air-mail-pilots-helmet', name: "An air-mail pilot's helmet (designed)" });
+      expect(view.costumes.map((x) => x.key)).not.toContain('gen-mail-sack');
+
+      const res = await app.inject({ method: 'POST', url, payload: { topic: 'The night air mail', costume: 'gen-air-mail-pilots-helmet' } });
+      expect(res.statusCode, res.body.slice(0, 300)).toBe(200);
+      expect(res.json<ThumbnailPreviewView>().preview).toMatchObject({ costume: 'gen-air-mail-pilots-helmet' });
+      expect((await app.inject({ method: 'POST', url, payload: { costume: 'gen-mail-sack' } })).statusCode).toBe(409);
+      expect((await app.inject({ method: 'POST', url, payload: { costume: 'gen-no-such-thing' } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url, payload: { costume: 'Not A Key!' } })).statusCode).toBe(400);
     } finally {
       await app.close();
       await c.close();

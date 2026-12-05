@@ -582,5 +582,32 @@ export { PILOT_PRIVACY_NOTE, STALE_CUT, gate2Approval, isPilot, type FinalDecisi
 // THUMB-1 (SW-035): the two thumbnail styles drawn over a painted scene, for the Sample page's thumbnail preview.
 export { readBrandSvg } from './thumbnails/brand-art.ts';
 export { BIG_HEAD_SHARE, composeBannerScene, composeBigReaction, type PresenterDrawing, type SceneThumbnail, type SceneThumbnailInput } from './thumbnails/compose.ts';
-export { COSTUME_NAMES, COSTUME_TOPICS, POSE_FOR_EXPRESSION, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
+export { COSTUME_NAMES, COSTUME_TOPICS, POSE_FOR_EXPRESSION, isCostume, REACTION_EXPRESSIONS, figureSvg, rasterFigure } from './thumbnails/figure.ts';
+export { HEAD_ANCHOR, MAX_COSTUME_BYTES, costumeFit, validateCostumeSvg, type CostumeFit } from './thumbnails/costumes.ts';
+export { IDENTITY, IDENTITY_REGION, KEY_COLOUR, PAINT_SIZE, cutPaintedCostume, renderHeadForPaint } from './thumbnails/costume-paint.ts';
+export {
+  COSTUME_BAR,
+  COSTUME_CANDIDATES,
+  COSTUME_DESIGNERS,
+  COSTUME_DRAW_PROMPT_VERSION,
+  COSTUME_DRAW_TASK,
+  COSTUME_JUDGE_PROMPT_VERSION,
+  COSTUME_JUDGE_TASK,
+  COSTUME_PAINT_PROMPT_VERSION,
+  COSTUME_PAINT_TASK,
+  COSTUME_RUBRIC,
+  COSTUME_SCORE_KEYS,
+  EPISODE_COSTUME_CAP_USD,
+  PREVIEW_COSTUME_CAP_USD,
+  clearsBar,
+  costumePlan,
+  costumePrices,
+  costumeSheet,
+  designCostume,
+  type CostumeBrief,
+  type CostumeCandidate,
+  type CostumeDesigner,
+  type CostumeDesignResult,
+} from './thumbnails/costume-maker.ts';
+export { EXAMPLE_COSTUMES, HAND_MADE_OFFERS, candidateRecord, costumeDesigners, costumeForThumbnail, costumeOffers, designInputs, type CostumeCandidateRecord, type CostumeChoice, type CostumeOffer, type CostumeRecord } from './thumbnails/costume-service.ts';
 export { SCENE_PAINT_CAP_USD, SCENE_PAINT_TASK, SCENE_PROMPT_VERSION, paintScene, scenePriceUsd, scenePrompt, type PaintedScene } from './thumbnails/scene.ts';

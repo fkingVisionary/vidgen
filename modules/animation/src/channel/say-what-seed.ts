@@ -47,7 +47,7 @@ import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isI
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
 import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems, reviseGuide } from './service.ts';
 // The thumbnails' step (THUMB-1, SW-035): its own import, so it merges beside the other steps' without touching theirs.
-import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_ERA_DECISION, SAY_WHAT_PERIOD_COSTUME, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, sayWhatEra } from '@docengine/channel';
+import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_COSTUMES_APPROVAL, SAY_WHAT_ERA_DECISION, SAY_WHAT_PERIOD_COSTUME, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, sayWhatEra } from '@docengine/channel';
 
 /**
  * The Say What? seed (Stage 3; every deploy runs it, after History &
@@ -441,6 +441,7 @@ function metadataOf(f: ReadFile): BrandAssetMetadata {
     source: f.file.path,
     approval: f.file.approval,
     ...(f.file.approvedBy ? { approvedBy: `${f.file.approvedBy.decision} (${f.file.approvedBy.date})` } : {}),
+    ...(f.file.approvedBy && 'words' in f.file.approvedBy && typeof f.file.approvedBy.words === 'string' ? { ownerWords: f.file.approvedBy.words } : {}),
     ...(f.file.role === brandRole.mascotMaster ? { castImport: VECTOR_MASTER_IMPORT } : {}),
     ...(f.viewBox ? { viewBox: f.viewBox } : {}),
   };
@@ -1232,6 +1233,34 @@ async function registerCostumes(db: Database, storage: StorageProvider, root: st
 }
 
 /**
+ * The owner's approval of THUMB-1's eight costumes (SAY_WHAT_COSTUMES_APPROVAL, 2026-12-06, in chat), recorded on the
+ * rows that a deploy registered awaiting the owner (5c99183 registered them so): under the channel's lock, each of the
+ * eight whose row the seed registered from its file and that still awaits the owner becomes approved, with the
+ * decision, its date and the owner's words. Once: an approved row is not touched again, a removed one stays removed,
+ * the other costumes (COSTUME-2's twelve, the generated ones) and every other field are left as they are. Called from
+ * withThumbnails right after the costumes are registered, so ERA-1's step after withThumbnails is untouched.
+ */
+async function approveCostumes(db: Database, channelId: string, notes: string[]): Promise<void> {
+  const approvedBy = `${SAY_WHAT_COSTUMES_APPROVAL.decision} (${SAY_WHAT_COSTUMES_APPROVAL.date})`;
+  const done = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+    const registry = await channelBrandAssets(tx, channelId);
+    const approved: string[] = [];
+    for (const file of SAY_WHAT_COSTUME_FILES.filter((f) => f.approvedBy)) {
+      const asset = registry.get(file.role);
+      if (!asset || asset.source !== file.path) continue;
+      const row = await tx.mediaAsset.findUnique({ where: { id: asset.assetId }, select: { metadata: true } });
+      const m = (row?.metadata ?? {}) as Record<string, unknown>;
+      if (m.approval !== 'awaiting-owner') continue;
+      await tx.mediaAsset.update({ where: { id: asset.assetId }, data: { metadata: json({ ...m, approval: 'approved', approvedBy, ownerWords: SAY_WHAT_COSTUMES_APPROVAL.words, licence: file.licence }) } });
+      approved.push(file.role.replace(/^costume\./, ''));
+    }
+    return approved;
+  }, TX);
+  if (done.length) notes.push(`Recorded the owner's approval of ${done.length} costume(s) (${approvedBy}, "${SAY_WHAT_COSTUMES_APPROVAL.words}"): ${done.join(', ')}`);
+}
+
+/**
  * The thumbnails' one guide version (SW-035): a channel the seed made whose newest version still has the layouts the
  * seed first gave it (SAY_WHAT_THUMBNAIL_LAYOUTS_V1) gets SAY_WHAT_THUMBNAIL_LAYOUTS (the banner over the painted
  * scene first, then the big reaction, then the subject), once, as a new version on top of its newest, under the
@@ -1246,6 +1275,7 @@ async function withThumbnails(db: Database, storage: StorageProvider, root: stri
   const notes = [...seeded.notes];
   const channelId = seeded.channelId;
   await registerCostumes(db, storage, root, channelId, notes);
+  await approveCostumes(db, channelId, notes);
   let change: SayWhatThumbnailsChange | null = null;
   try {
     change = await db.$transaction(async (tx) => {

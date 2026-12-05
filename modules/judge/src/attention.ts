@@ -68,6 +68,14 @@ export interface AttentionConnection {
   since: string;
 }
 
+/** A channel whose topic costumes wait for the owner's OK (COSTUME-2): how many, since when. */
+export interface AttentionCostumes {
+  channel: { id: string; slug: string; name: string };
+  count: number;
+  since: string;
+  mock: boolean;
+}
+
 /** What Home lists below the queue: a Gate 1 or Gate 2 card opens its place there. */
 export interface AttentionHome {
   ideaIds: ReadonlySet<string>;
@@ -113,6 +121,8 @@ export interface AttentionSources {
   films: readonly AttentionFilm[];
   ideas: readonly AttentionIdea[];
   connections: readonly AttentionConnection[];
+  /** Channels with costumes waiting for the owner's OK (absent: none read). */
+  costumes?: readonly AttentionCostumes[];
   /** Open episodes waiting on the owner (absent: episodes are switched off). */
   episodes?: readonly AttentionEpisode[];
   home: AttentionHome;
@@ -263,6 +273,26 @@ export function connectionCard(c: AttentionConnection): AttentionCard {
   };
 }
 
+/** A channel's costumes waiting for the owner's OK (COSTUME-2): its button opens the Brand page at the costumes. */
+export function costumesCard(c: AttentionCostumes): AttentionCard {
+  const href = `/channels/${c.channel.slug}#costumes`;
+  return {
+    id: `COSTUMES_WAITING:${c.channel.id}`,
+    kind: 'COSTUMES_WAITING',
+    group: ATTENTION_GROUP_OF.COSTUMES_WAITING,
+    subject: { type: 'CHANNEL', id: c.channel.id, title: c.channel.name, href },
+    production: null,
+    channel: c.channel,
+    label: `${ATTENTION_WORDS.kinds.COSTUMES_WAITING} (${c.count})`,
+    sentence: ATTENTION_WORDS.sentences.COSTUMES_WAITING,
+    detail: null,
+    since: c.since,
+    code: null,
+    actions: [link('OPEN_CHANNEL', ATTENTION_WORDS.actions.SEE_COSTUMES, href)],
+    mock: c.mock,
+  };
+}
+
 /**
  * An episode's card (V3): one for a pitched episode waiting for its stories to be picked (Gate 1; a weak pitch's hold,
  * which offers no choice, is decided there too, and says why in its detail), one for a hold the owner answers (the
@@ -335,7 +365,7 @@ function gate2Card(e: AttentionEpisode, href: string): AttentionCard {
 export function deriveAttention(src: AttentionSources): { cards: AttentionCard[]; attention: AttentionSummary } {
   const films = src.films.map((f) => productionCard(f, src.home, src.estimates)).filter((c): c is AttentionCard => c !== null);
   const episodes = (src.episodes ?? []).map(episodeCard).filter((c): c is AttentionCard => c !== null);
-  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard), ...episodes].sort(compareAttention);
+  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard), ...(src.costumes ?? []).map(costumesCard), ...episodes].sort(compareAttention);
   const running = src.films.filter((f) => MOVING.has(f.progress.waitingOn.who)).length;
   return { cards, attention: { count: cards.length, productions: films.length, running, serverNow: src.serverNow } };
 }
@@ -390,7 +420,16 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
      WHERE cc.status = 'ERROR' AND c.status::text = 'ACTIVE' AND NOT c.internal
      ORDER BY cc.updated_at`;
   const episodesRead = load.episodes ? readAttentionEpisodes(deps.db) : Promise.resolve([] as AttentionEpisode[]);
-  const [{ now, films }, ideas, connections, episodes] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead, episodesRead]);
+  // COSTUME-2: the topic costumes (brand registry rows, costume.*) waiting for the owner's OK, by channel.
+  const costumesRead = deps.db.$queryRaw<{ channel_id: string; slug: string; name: string; n: number; since: Date; mock: boolean | null }[]>`
+    SELECT c.id AS channel_id, c.slug, c.name, count(DISTINCT m.metadata->>'role')::int AS n, min(m.created_at) AS since, bool_or(m.is_mock) AS mock
+      FROM media_assets m
+      JOIN channels c ON c.id = m.channel_id
+     WHERE m.project_id IS NULL AND m.metadata->>'registry' = 'brand' AND m.metadata->>'role' LIKE 'costume.%' AND m.metadata->>'approval' = 'awaiting-owner'
+       AND c.status::text = 'ACTIVE' AND NOT c.internal
+     GROUP BY c.id, c.slug, c.name
+     ORDER BY min(m.created_at)`;
+  const [{ now, films }, ideas, connections, episodes, costumes] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead, episodesRead, costumesRead]);
   const attentionFilms = films.map((f) => ({ snapshot: f.loaded.snapshot, progress: f.progress }));
   const estimates = new Map<string, RetryEstimate>();
   if (load.estimate) {
@@ -409,6 +448,7 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
     films: attentionFilms,
     ideas: ideas.map((i) => ({ id: i.id, title: i.title, createdAt: i.created_at.toISOString(), channel: { id: i.channel_id, slug: i.slug, name: i.name }, mock: i.mock === true })),
     connections: connections.map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, error: c.last_error, since: c.updated_at.toISOString() })),
+    costumes: costumes.filter((c) => c.n > 0).map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, count: c.n, since: c.since.toISOString(), mock: c.mock === true })),
     ...(load.episodes ? { episodes } : {}),
     home,
     estimates,

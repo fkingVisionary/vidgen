@@ -66,6 +66,9 @@ export interface BrandRecord {
   approvedBy: string | null;
   viewBox: string | null;
   licence: string | null;
+  /** A topic costume's origin and, for a generated one, its name (COSTUME-2); hand-made for every other file. */
+  origin?: 'hand-made' | 'generated';
+  name?: string | null;
 }
 
 export interface BrandViewInput {
@@ -105,6 +108,8 @@ export async function channelBrandRecords(db: Db, channelId: string, servedAs: S
     const type = isBrandRegistryAsset(row) ? servedAs(row) : null;
     if (type === null) return [];
     const m = record(row.metadata);
+    // A costume the owner removed (COSTUME-2) is never drawn again and not shown: it stays registered so its name is not drawn again.
+    if (m.approval === 'removed') return [];
     return [
       {
         assetId: row.id,
@@ -120,6 +125,8 @@ export async function channelBrandRecords(db: Db, channelId: string, servedAs: S
         approvedBy: text(m.approvedBy),
         viewBox: text(m.viewBox),
         licence: text(m.licence),
+        origin: m.origin === 'generated' ? ('generated' as const) : ('hand-made' as const),
+        name: text(m.name),
       },
     ];
   });
@@ -212,6 +219,7 @@ function labelOf(r: BrandRecord): string {
     return [titled(f.slug), f.style === 'italic' ? 'Italic' : null, f.weightLabel].filter(Boolean).join(' ');
   }
   if (r.role === brandRole.mascotMaster) return 'Front';
+  if (r.origin === 'generated' && r.name) return r.name[0]!.toUpperCase() + r.name.slice(1);
   const outlined = after(r.role, OUTLINED);
   if (outlined) return `${logoLabel(outlined)}, outlined`;
   for (const prefix of ['logo.', 'mascot.head.', 'mascot.pose.', 'mascot.view.', 'costume.']) {
@@ -328,6 +336,7 @@ export function brandView({ channel, guide, records }: BrandViewInput): ChannelB
       sizeBytes: r.sizeBytes,
       version: r.version,
       approval: approvalOf(r),
+      ...(groupOf(r) === 'costumes' ? { costume: { key: r.role.slice('costume.'.length), origin: r.origin ?? 'hand-made', name: r.name ?? null } } : {}),
     };
   };
   const fileOf = ({ role, shown, waiting }: Shown): BrandFileView => {

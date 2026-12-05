@@ -495,11 +495,44 @@ export const PRESENTER_THUMBNAIL_LAYOUTS: readonly ThumbnailLayout[] = ['mascot-
 /** How many words each layout takes, at most (the profile's maxWords caps them too) and at least. */
 export const THUMBNAIL_LAYOUT_WORDS: Partial<Record<ThumbnailLayout, { min: number; max: number }>> = { 'banner-scene': { min: 2, max: 4 }, 'big-reaction': { min: 1, max: 2 } };
 /**
- * The topic costumes the brand set can draw on the presenter's head (THUMB-1): separate vector pieces over his
- * approved art (brand/say-what/costumes), registered awaiting the owner's approval.
+ * The hand-made topic costumes the brand set can draw on the presenter's head: separate vector pieces over his
+ * approved art (brand/say-what/costumes). THUMB-1's eight (approved by the owner, SW-035), then COSTUME-2's twelve
+ * (modern and historic, awaiting the owner). Since COSTUME-2 every episode's costume is designed for its own theme
+ * and setting; these are the designer's examples and the fallback when no design passes. A channel's library also
+ * holds the costumes designed for it (GENERATED_COSTUME_PREFIX): their keys are not in this list.
  */
-export const THUMBNAIL_COSTUMES = ['detective-fedora', 'explorer-hat', 'miner-helmet', 'laurel-wreath', 'top-hat', 'captain-cap', 'hard-hat', 'lab-goggles'] as const;
+export const THUMBNAIL_COSTUMES = [
+  'detective-fedora',
+  'explorer-hat',
+  'miner-helmet',
+  'laurel-wreath',
+  'top-hat',
+  'captain-cap',
+  'hard-hat',
+  'lab-goggles',
+  // COSTUME-2: modern
+  'astronaut-helmet',
+  'chef-toque',
+  'firefighter-helmet',
+  'baseball-cap',
+  'headset',
+  'graduation-cap',
+  // historic
+  'aviator-cap',
+  'viking-helmet',
+  'knight-helmet',
+  'crown',
+  'pirate-hat',
+  'cowboy-hat',
+] as const;
 export type ThumbnailCostume = (typeof THUMBNAIL_COSTUMES)[number];
+/** Who designs a channel's episode costumes (ChannelThumbnail.costumes). */
+export const THUMBNAIL_COSTUME_DESIGNERS = ['drawn', 'painted', 'both', 'library'] as const;
+export type ThumbnailCostumeDesigners = (typeof THUMBNAIL_COSTUME_DESIGNERS)[number];
+/** A costume drawn for a channel on demand (COSTUME-2) has a key with this prefix ("gen-aviator-leather-helmet"). */
+export const GENERATED_COSTUME_PREFIX = 'gen-';
+/** A costume's key in a channel's library: a hand-made one's, or a generated one's (lowercase words and hyphens). */
+export const COSTUME_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** How the code composes the thumbnail; the defaults are the composition the packager draws today. */
 export const ChannelThumbnail = z.strictObject({
@@ -522,6 +555,13 @@ export const ChannelThumbnail = z.strictObject({
   fontFamily: Text(200).default('DejaVu Sans, Inter, sans-serif'),
   maxWords: z.number().int().min(1).max(8).default(4),
   mascot: z.enum(['none', 'optional', 'preferred']).default('none'),
+  /**
+   * Who designs each episode's costume for big-reaction (COSTUME-2): 'drawn' (a model draws it as vector art to the
+   * head's anchor), 'painted' (the image model edits a render of his head, checked by code to keep him identical),
+   * 'both' (candidates from each, the Judge picks), or 'library' (no design: the closest hand-made piece). Absent:
+   * 'drawn', the recommended default (THUMBNAILS.md). Optional with no default, so a stored profile reads as it did.
+   */
+  costumes: z.enum(THUMBNAIL_COSTUME_DESIGNERS).optional(),
 });
 export type ChannelThumbnail = z.infer<typeof ChannelThumbnail>;
 

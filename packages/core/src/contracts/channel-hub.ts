@@ -67,6 +67,11 @@ export interface BrandFileVersionView {
   /** The brand set version the file belongs to. */
   version: number;
   approval: BrandApprovalView;
+  /**
+   * A topic costume's key and origin (COSTUME-2): hand-made, or generated on demand (with the name it was asked for).
+   * The Brand page offers Approve / Remove on a costume that awaits the owner, and Remove on an approved one. Absent for every other file.
+   */
+  costume?: { key: string; origin: 'hand-made' | 'generated'; name: string | null };
 }
 
 /**
