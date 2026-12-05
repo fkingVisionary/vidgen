@@ -96,6 +96,8 @@ async function main(): Promise<void> {
     WEB_DIST_DIR: '/nonexistent',
     ...(process.env.WORKER_POLL_INTERVAL_MS ? { WORKER_POLL_INTERVAL_MS: process.env.WORKER_POLL_INTERVAL_MS } : {}),
     ...(process.env.ANIMATION_RENDER_CONCURRENCY ? { ANIMATION_RENDER_CONCURRENCY: process.env.ANIMATION_RENDER_CONCURRENCY } : {}),
+    // A story over its cost share (PILOT-DRY step 4): a lower ceiling per story for the episodes pitched on this run.
+    ...(process.env.REHEARSAL_STORY_CAP_USD ? { STUDIO_MAX_VIDEO_COST_USD: process.env.REHEARSAL_STORY_CAP_USD } : {}),
   });
   const logger = createLogger(env, 'api');
   const scriptedVoice = process.env.REHEARSAL_VOICE === 'scripted';

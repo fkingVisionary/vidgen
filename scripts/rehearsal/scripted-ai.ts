@@ -201,6 +201,27 @@ export class ScriptedAI extends FakeStudioAI {
   }
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const r = await this.answerOf(req);
+    return this.heavy(req.task, r);
+  }
+
+  /**
+   * A story over its cost share (PILOT-DRY step 4): REHEARSAL_HEAVY=<task>:<n>:<output tokens> makes the n-th call of
+   * that task in this process report that many output tokens (a call that ran far longer than planned), so the story's
+   * spend passes its share and the Autopilot's own budget check refuses its next step.
+   */
+  private heavy<T>(task: string, r: ObjectGenerationResult<T>): ObjectGenerationResult<T> {
+    const [want, nth, tokens] = (process.env.REHEARSAL_HEAVY ?? '').split(':');
+    if (!want || task !== want) return r;
+    this.heavyCalls = (this.heavyCalls ?? 0) + 1;
+    if (this.heavyCalls !== Number(nth)) return r;
+    this.note(`${task} call ${nth}: reports ${tokens} output tokens (a call far longer than planned)`);
+    return { ...r, meta: { ...r.meta, usage: [...(r.meta.usage ?? []).filter((u) => u.unit !== 'OUTPUT_TOKENS'), { unit: 'OUTPUT_TOKENS' as const, quantity: Number(tokens) }] } };
+  }
+
+  private heavyCalls: number | undefined;
+
+  private async answerOf<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.asked.push(req.task);
     const user = req.messages.map((m) => m.content).join('\n');
     const answer = (object: unknown, out = 1_500): ObjectGenerationResult<T> => ({ object: req.schema.parse(object), meta: meta(user, out) });
