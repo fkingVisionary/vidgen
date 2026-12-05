@@ -292,8 +292,12 @@ export function tiltedCorners(b: Box, layout: Pick<BannerLayout, 'bounds' | 'til
   return ([[b.x, b.y], [b.x + b.width, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]] as [number, number][]).map(turn);
 }
 
-/** The banner as SVG markup (in frame pixels): the strips, the paper, the brush, the words. */
-export function bannerSvg(layout: BannerLayout, seed: string): string {
+/**
+ * The banner as SVG markup (in frame pixels): the strips, the paper, the brush, the words. `part` draws the paper (with
+ * its strips and brush) or the words alone, for a figure drawn between them (the big reaction's head over the paper's
+ * lower edge, under the words).
+ */
+export function bannerSvg(layout: BannerLayout, seed: string, part: 'all' | 'paper' | 'words' = 'all'): string {
   const C = BANNER_COLOURS;
   const cx = r1(layout.bounds.x + layout.bounds.width / 2);
   const cy = r1(layout.bounds.y + layout.bounds.height / 2);
@@ -314,15 +318,13 @@ export function bannerSvg(layout: BannerLayout, seed: string): string {
   const under = layout.strips.filter((s) => s.line < keyIndex);
   const over = layout.strips.filter((s) => s.line > keyIndex);
   const stripD = (s: (typeof layout.strips)[number]) => stripDs[layout.strips.indexOf(s)]!;
-  return [
-    `<g transform="rotate(${layout.tiltDeg} ${cx} ${cy})">`,
+  const paper = [
     shadow(paperD),
     `<path d="${paperD}" fill="${C.paper}"/>`,
     // The strips pasted over the paper's edge, as the drafts' white-on-black lines are.
     ...[...under, ...over].map((s) => shadow(stripD(s))),
     ...[...under, ...over].map((s) => `<path d="${stripD(s)}" fill="${C.strip}"/>`),
     `<path d="${brush}" fill="${C.brush}"/>`,
-    ...layout.lines.map(text),
-    '</g>',
-  ].join('');
+  ];
+  return [`<g transform="rotate(${layout.tiltDeg} ${cx} ${cy})">`, ...(part === 'words' ? [] : paper), ...(part === 'paper' ? [] : layout.lines.map(text)), '</g>'].join('');
 }

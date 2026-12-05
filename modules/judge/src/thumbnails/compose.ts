@@ -77,11 +77,17 @@ async function sceneBase(scene: Uint8Array | null, background: string, adjust: (
   return adjust(sharp(scene).resize(W, H, { fit: 'cover', position: 'attention' })).png().toBuffer();
 }
 
-/** The topmost costume ink in master units (the costume's own paths' y values; antenna tips without one). */
-function costumeTop(costume: string | null | undefined): number {
-  if (!costume) return HEAD_UNITS.antennaTop - 43;
-  const ys = [...costume.matchAll(/\bd="([^"]*)"/g)].flatMap((m) => [...m[1]!.matchAll(/-?\d+(?:\.\d+)?\s+(-?\d+(?:\.\d+)?)/g)].map((x) => Number(x[1])));
-  return Math.min(HEAD_UNITS.antennaTop - 43, ...ys) - 20;
+/**
+ * The topmost ink of a costume in master units, as drawn (its paths' y values through its own scale about the head's
+ * centre, the small tilt left out); null without one.
+ */
+function costumeTop(costume: string | null | undefined): number | null {
+  if (!costume) return null;
+  const group = /<g\b[^>]*\bid="costume"[^>]*>/.exec(costume)?.[0] ?? '';
+  const scale = Number(/scale\(\s*([\d.]+)/.exec(group)?.[1] ?? 1);
+  const pivot = Number(/translate\(\s*-?[\d.]+[\s,]+(-?[\d.]+)\s*\)\s*scale/.exec(group)?.[1] ?? 300);
+  const ys = [...costume.matchAll(/\bd="([^"]*)"/g)].flatMap((m) => [...m[1]!.matchAll(/-?\d+(?:\.\d+)?[\s,]+(-?\d+(?:\.\d+)?)/g)].map((x) => Number(x[1])));
+  return ys.length ? pivot + (Math.min(...ys) - pivot) * scale : null;
 }
 
 /**
@@ -132,7 +138,7 @@ export async function composeBannerScene(a: SceneThumbnailInput): Promise<SceneT
   // The presenter: the casing about 48% of the frame's height, his antenna tips near the top, his casing's left edge
   // near the frame's left: big on the left third, cropped at the waist.
   const k = (0.48 * H) / (HEAD_UNITS.casingBottom - HEAD_UNITS.casingTop);
-  const top = Math.max(costumeTop(a.presenter.costume), 0);
+  const top = Math.max(0, Math.min(HEAD_UNITS.antennaTop - 43, (costumeTop(a.presenter.costume) ?? Infinity) - 20));
   const p = await placePresenter(base, a.presenter, k, { ux: HEAD_UNITS.left, uy: top, x: Math.round(W * 0.012), y: Math.round(H * 0.03) });
   // The banner: from the presenter's head's right edge to near the frame's right, from the top down to about half.
   const x0 = Math.round(Math.max(W * 0.33, p.box.x + (HEAD_UNITS.right - HEAD_UNITS.left) * k * 0.86));
@@ -162,15 +168,16 @@ export async function composeBigReaction(a: SceneThumbnailInput): Promise<SceneT
   // The banner across the top: one line, the words as one key line.
   const words = a.text.trim().toUpperCase().split(/\s+/).filter(Boolean).join(' ');
   const banner = await layoutBanner([{ text: words, key: true }], family, { region: { x: Math.round(W * 0.07), y: Math.round(H * 0.025), width: Math.round(W * 0.86), height: Math.round(H * 0.3) }, maxKeySize: 230, tiltDeg: -2 });
-  // The head: its top (the costume's, or the antenna tips) over the banner's lower edge, its casing's bottom at 90%
-  // of the frame's height, the head 55–70% of the frame's height.
-  const topU = Math.max(0, costumeTop(a.presenter.costume));
-  const paperBottom = banner.paper.y + banner.paper.height;
-  const headTop = paperBottom - Math.min(banner.paper.height * 0.42, 96);
-  const casingBottom = H * 0.95;
-  let k = (casingBottom - headTop) / (HEAD_UNITS.casingBottom - topU);
+  // The head 55–70% of the frame's height (antenna tips to the casing's bottom), its crown (the costume's top, or the
+  // casing's) over the paper's lower edge: the paper under him, the words over him, so no word is ever hidden.
   const span = HEAD_UNITS.casingBottom - HEAD_UNITS.antennaTop;
-  k = Math.min((BIG_HEAD_SHARE.max * H) / span, Math.max((BIG_HEAD_SHARE.min * H) / span, k));
+  const k = ((BIG_HEAD_SHARE.max - 0.02) * H) / span;
+  const crownU = costumeTop(a.presenter.costume) ?? HEAD_UNITS.casingTop;
+  const paperBottom = banner.paper.y + banner.paper.height;
+  const crownY = paperBottom - banner.paper.height * 0.36;
+  // Never so high that his antenna tips reach into the words (a low costume, a wreath, would lift him that far).
+  const wordsBottom = Math.max(...banner.lines.map((l) => l.box.y + l.box.height));
+  const casingBottom = Math.max(crownY + (HEAD_UNITS.casingBottom - crownU) * k, wordsBottom + 6 + span * k);
   const cx = W * 0.54;
   // A radial lift behind the head.
   const headCy = casingBottom - ((HEAD_UNITS.casingBottom - HEAD_UNITS.casingTop) * k) / 2;
@@ -195,9 +202,9 @@ export async function composeBigReaction(a: SceneThumbnailInput): Promise<SceneT
     side.push({ input: shadow, left: Math.min(left + 6, W - f.width), top: Math.min(top + 6, H - f.height) }, { input: f.buf, left, top });
     sideBoxes.push({ x: left, y: top, width: f.width, height: f.height });
   }
-  // Order: the figures, the banner, the head over the banner's lower edge.
+  // Order: the figures, the paper, the head over the paper's lower edge, the words.
   const png = await sharp(base)
-    .composite([...side, svgLayer(bannerSvg(banner, a.seed)), ...p.layers])
+    .composite([...side, svgLayer(bannerSvg(banner, a.seed, 'paper')), ...p.layers, svgLayer(bannerSvg(banner, a.seed, 'words'))])
     .png()
     .toBuffer();
   const headHeight = span * k;
