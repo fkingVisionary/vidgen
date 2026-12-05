@@ -131,6 +131,10 @@ background addition that you wouldn't notice until it's not there".
   generated once and reused (docs/design/SOUND_EFFECTS.md). A story whose
   sounds cannot be made renders without them. The episode's own presenter
   segments have none yet.
+- The numbers are the profile's `sfx`. The seed gives them once, as a new
+  guide version, to a channel seeded before them: production's gets them as
+  guide v5 on its next deploy; a project pinned to an earlier version renders
+  without them until it is moved.
 
 ## 7. Visual style profile — `say-what/cartoon`
 

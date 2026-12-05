@@ -732,6 +732,15 @@ there."), with the technical lead's defaults (SFX-1).
   less as the library fills. A story whose sounds cannot be made renders
   without them and says so.
 - The design: [SOUND_EFFECTS.md](design/SOUND_EFFECTS.md).
+- **Built** (SFX-1, 2026-12-05): Say What?'s profile has `sfx` with these
+  numbers, so every story render of the channel plans, makes and mixes them.
+  The seed gives them once, as a new guide version, to a Say What? channel
+  none of whose versions has had them: production's channel (at guide v4,
+  the narrator's) gets them as guide v5 on its next deploy (the deploy log
+  says "Gave the channel its sound effects as guide v5"), and a channel made
+  from now on has them from its version 1. The earlier versions are kept, so
+  a project pinned to one renders without them until it is moved to v5.
+  Known issues: KI-320 to KI-329.
 
 ## Found in code, not yet written up
 

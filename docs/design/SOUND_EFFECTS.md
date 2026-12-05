@@ -66,7 +66,8 @@ later video reuses it. The provider's own documentation, checked on
   or other collection of sounds. The cache is our private storage, used only
   inside our own videos and never served, shared or sold on its own: we read
   that clause as being about offering the sounds to others, and the owner
-  should confirm that reading (below). The request sends no model, so the
+  should confirm that reading (KNOWN_ISSUES KI-322). `/api/media` serves no
+  AMBIENCE or SFX asset: a sound leaves the server only inside a video. The request sends no model, so the
   provider's default (not a beta) model makes it.
 
 Why not a curated library of CC0 files (option b): there is none in the
@@ -93,7 +94,7 @@ mixer sets each effect's level by measurement, as it does the music's:
 
 | | Target (Say What?) | Measured how |
 |---|---|---|
-| Ambience under speech | 30 dB below the voice | short-term (3 s windows) against the voice in the same window |
+| Ambience under speech | 30 dB below the voice | short-term (3 s windows) against the voice in the same window; a window where the voice is more than 20 dB under its level (a pause the words' timings call speech) against the voice's level |
 | Ambience between speech | 18 dB below the voice | short-term, against the voice's level over all its speech |
 | Spot effect | 20 dB below the voice | momentary (400 ms windows), against the voice's level |
 | All effects together | 20 dB below under speech, 18 dB between | short-term |
@@ -127,12 +128,17 @@ A story whose effects cannot be made (the provider down, refused, no
 credit, the render's ceiling reached, a file that will not decode) renders
 without them and says so in `sfx`; it never fails the render.
 
+The bus correction lowers every effect when all of them together are short
+of the voice (KI-326), and the check fails only an effect too loud, never
+one far quieter than its figure (KI-327).
+
 **Money.** Every generation is a provider call of the render's job, priced
 before it is made and checked against the render's ceiling like every other
 paid call; what it cost is in the render's spend (`costs.spentUsd`) and in
 the report's `sfx.costUsd`. The estimate shown before a render adds an
 upper bound for the effects (two beds and `maxPerMinute` long spots a
-minute, nothing cached) and the planning tokens.
+minute, nothing cached) and the planning tokens (KI-325). The ledger prices
+a generation at the API list price, $0.002 a second (KI-323).
 
 **Scope.** Story renders (ANIMATION_RENDER) only. A channel without
 `profile.sfx` renders byte for byte as before: the same prompts, schema,
@@ -141,7 +147,9 @@ goldens and the film snapshot are unchanged). The episode's connective
 presenter segments (cold open, introduction, transitions, conclusion) have
 none: they would need their own plan (no choreographer stages them: a short
 fixed ambience per segment kind, chosen by code, would do), effects passed
-to the episode frame render's mix, and the same `sfx-levels` check there.
+to the episode frame render's mix, and the same `sfx-levels` check there
+(KI-324). A Say What? story inside an episode is a story render, so it has
+its effects; the bed fades out with the story.
 
 ## The profile setting
 
@@ -160,9 +168,13 @@ sibling of `musicTone` would need a new column of `channel_style_guides`.
 | `sectionClearMs` | 2,500 | 0 to 10,000 |
 
 Production's Say What? channel gets it once, as a new guide version on top
-of its newest (the seed's `withSfx`, the narrator's pattern): projects
-pinned to an earlier version keep rendering without effects until someone
-moves them to the new one.
+of its newest (the seed's `withSfx`, the narrator's pattern): guide v5 on
+the next deploy (production is at v4, the narrator's), noted
+`sfx SW-030: …` and named in the deploy log. It is done once, under the
+channel's lock: a channel that has had `sfx` in any version is left as a
+person has it since (their own numbers, or none), as is a channel a person
+made. Projects pinned to an earlier version keep rendering without effects
+until someone moves them to the new one.
 
 ## Where it lives
 
@@ -174,4 +186,23 @@ moves them to the new one.
 - `packages/providers`: the voice provider's optional `soundEffect` (and its
   MOCK).
 - `modules/animation/src/stage/job.ts`: step 10 plans, sources and mixes the
-  effects inside the mix step (checkpointed), then the two checks.
+  effects inside the mix step (checkpointed), then the two checks; the
+  report's `sfx` section (stored with the report, not yet in the core
+  contract: KI-321).
+- `modules/animation/src/channel/say-what-seed.ts`: `withSfx`, the guide
+  version for a channel seeded before the switch-on.
+
+## Measured
+
+A 25.8 s MOCK render of Say What? (`modules/animation/src/sfx/sfx.int.test.ts`
+with `SFX_EVIDENCE_DIR`): one bed (5.5 to 25.8 s, after the section's clear
+span) measured 30.5 dB under the voice, one knock 20.5 dB (its twin in the
+first shot dropped, over the section's first words), all together 20.3 dB;
+`sfx-levels` passed; the whole mix -14.05 LUFS integrated (ffmpeg's ebur128:
+-13.8), true peak -4.4 dBTP; the two generations $0.043 of the render's
+$0.134. The MOCK narration is a short beep per chunk and silence, so these
+are relative measures; a real narration's are measured the same way.
+
+## Known issues
+
+KNOWN_ISSUES KI-320 to KI-329.
