@@ -1,28 +1,16 @@
-import { randomUUID } from 'node:crypto';
-import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EpisodeEscalatedData, holdReasonOf, type EpisodePageView } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
-import { EPISODE_PRONUNCIATIONS_NEEDED, EPISODE_RUNTIME_CHECKED, EpisodeDirector } from '@docengine/judge';
-import { EVENT, ProjectService } from '@docengine/pipeline';
+import { EPISODE_PROGRESS_WORDS as W, type EpisodePageView } from '@docengine/core';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf } from '../../../test/fixtures/episode-director.ts';
-import { seedEpisodeFrame } from '../../../test/fixtures/episode-frame.ts';
-import { gate2Episode } from '../../../test/fixtures/episode-gate2.ts';
-import { frameNarrated, renderPassed, voiceProfile } from '../../../test/fixtures/episode-production.ts';
+import { frameRenderingStage, gate2Stage, heldStage, startedStage } from '../../../test/fixtures/episode-progress.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { loadEpisodePage, loadEpisodeSummaries } from './episode-views.ts';
 
 /**
- * V4: the episode's progress read model against a seeded episode at four stages: just started (the stories commissioned
- * by the Director, one researching), stories mid-way with one held (scripted, at its research check with the Autopilot's
- * escalation and the episode's hold over it, researching), the presenter's parts rendering (every story animated and in
- * the order, the runtime checked, names to check), and at Gate 2. The facts the Director, the Autopilot and the jobs
- * record are written by the Director itself where it runs without a model (commissioning), else by hand as they leave
- * them. Nothing is paid.
+ * V4: the episode's progress read model against a seeded episode at four stages (test/fixtures/episode-progress.ts):
+ * just started, stories mid-way with one held, the presenter's parts rendering, and at Gate 2. Nothing is paid.
  */
 
 const db = useTestDatabase();
-const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
 /** What the page shows, on screen: no code, enum value, key or id in any of its sentences. */
 function noCodes(p: EpisodePageView) {
@@ -42,29 +30,9 @@ function noCodes(p: EpisodePageView) {
   for (const s of said) expect(s, s).not.toMatch(/\b[A-Z]{2,}(?:_[A-Z]+)+\b|\b[KPST]\d\b|[0-9a-f]{8}-[0-9a-f]{4}-/);
 }
 
-/** The Director's hold over a story, as DirectorCtx.escalate writes it: its EPISODE_ESCALATED event and hold_reason at the event's time. */
-async function holdOver(episodeId: string, frameProjectId: string, key: string, title: string) {
-  const message = `The Judge did not decide the commission of ${key} "${title}". Approve its research on the story's project to keep it, or replace it`;
-  const data = EpisodeEscalatedData.parse({ episodeId, kind: 'research', code: 'judge-escalated', key: `commission-escalated:${randomUUID()}`, status: 'COMMISSIONING', message, choices: [{ action: 'CONTINUE', label: `Go on: I decide ${key} on its project` }, { action: 'REPLACE', label: `Replace ${key}`, candidateKey: key }] });
-  const ev = await db.projectEvent.create({ data: { projectId: frameProjectId, type: EPISODE_ESCALATED, message: `The Director needs you (research): ${message}`, data: json(data) } });
-  await db.episode.update({ where: { id: episodeId }, data: { holdReason: holdReasonOf('research', message), heldAt: ev.createdAt } });
-}
-
-/** A runtime check as the Director records it (EPISODE_RUNTIME_CHECKED on the frame). */
-async function runtimeChecked(episodeId: string, frameProjectId: string, stage: 'ESTIMATE' | 'MEASURED' | 'FRAME', totalSec: number, stories: { key: string; sec: number }[], action = 'IN_WINDOW') {
-  await db.projectEvent.create({
-    data: { projectId: frameProjectId, type: EPISODE_RUNTIME_CHECKED, message: `runtime ${stage} (test)`, data: json({ episodeId, key: `${stage}:1:${totalSec}`, stage, orderVersion: 1, window: { minSec: 900, maxSec: 1290 }, totalSec, stories, frameSec: 140, action, target: null }) },
-  });
-}
-
 describe('the episode as a progress view (V4)', () => {
   it('just started: the stories commissioned, one researching, the presenter waits for them', async () => {
-    const ep = await seedGate1Approved(db, { stories: 3 });
-    const director = new EpisodeDirector({ db, projects: new ProjectService({ db }) });
-    await director.advance(ep.episodeId, 'test');
-    const k1 = await storyOf(db, ep.episodeId, 'K1');
-    const job = await db.job.findFirstOrThrow({ where: { projectId: k1, type: 'RESEARCH' } });
-    await db.job.update({ where: { id: job.id }, data: { status: 'RUNNING', startedAt: new Date() } });
+    const ep = await startedStage(db);
 
     const page = await loadEpisodePage(db, ep.episodeId);
     const g = page.progress;
@@ -95,19 +63,9 @@ describe('the episode as a progress view (V4)', () => {
   });
 
   it('stories mid-way with one held: scripted, at its check with an escalation and the hold over it, researching', async () => {
-    const ep = await seedGate1Approved(db, { stories: 3 });
-    const director = new EpisodeDirector({ db, projects: new ProjectService({ db }) });
-    await director.advance(ep.episodeId, 'test');
-    const [k1, k2, k3] = [await storyOf(db, ep.episodeId, 'K1'), await storyOf(db, ep.episodeId, 'K2'), await storyOf(db, ep.episodeId, 'K3')];
-    await researched(db, k1);
-    await scriptCommission(db, k1, 'ACCEPTED');
-    await scriptApproved(db, k1, { estimatedSec: 330 });
-    await researched(db, k2);
-    await db.projectEvent.create({ data: { projectId: k2, type: EVENT.AUTOPILOT_ACTION, message: 'The Judge could not decide whether to commission K2: it is yours now.', data: json({ action: 'ESCALATED', gate: 'RESEARCH', judgementId: null, status: 'RESEARCH_REVIEW', level: 'L1', code: 'judge-escalated', key: 'k2-commission' }) } });
-    await db.job.updateMany({ where: { projectId: k3, type: 'RESEARCH' }, data: { status: 'RUNNING', startedAt: new Date() } });
-    await db.job.updateMany({ where: { projectId: { in: [k1, k2] }, status: 'QUEUED' }, data: { status: 'CANCELLED' } });
-    const k2Title = (await db.episodeCandidate.findFirstOrThrow({ where: { episodeId: ep.episodeId, candidateKey: 'K2' } })).title;
-    await holdOver(ep.episodeId, ep.frameProjectId, 'K2', k2Title);
+    const ep = await heldStage(db);
+    const [k1, k2, k3] = ep.stories as [string, string, string];
+    const k2Title = ep.heldTitle;
 
     const page = await loadEpisodePage(db, ep.episodeId);
     const g = page.progress;
@@ -132,31 +90,8 @@ describe('the episode as a progress view (V4)', () => {
   });
 
   it("the presenter's parts rendering: every story animated and in the order, the runtime checked, names to check", async () => {
-    const f = await seedEpisodeFrame(db, { stories: 3 });
-    const profile = await voiceProfile(db);
-    for (const s of f.stories) {
-      const r = await renderPassed(db, s.projectId);
-      const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: r.assetId } });
-      await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId, orderVersion: 1, storyProjectId: s.projectId }, data: { status: 'RENDERED', assetId: asset.id, animationRenderId: r.renderId, durationMs: 300_000, narrationOffsetMs: 400 } });
-    }
-    await frameNarrated(db, f.episodeId, 1, profile);
-    await db.job.create({ data: { projectId: f.frameProjectId, type: 'EPISODE_FRAME_RENDER', status: 'RUNNING', phaseSeq: 1, startedAt: new Date(), input: json({ episodeId: f.episodeId, orderVersion: 1 }) } });
-    for (const key of ['COLD_OPEN', 'INTRO']) {
-      const assetId = randomUUID();
-      await db.mediaAsset.create({ data: { id: assetId, projectId: f.frameProjectId, kind: 'VIDEO_CLIP', storageKey: `test/${assetId}.mp4`, mimeType: 'video/mp4', durationMs: 12_000, provider: 'episode-frame-render', isMock: true } });
-      await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId, orderVersion: 1, segmentKey: key }, data: { status: 'RENDERED', assetId, durationMs: 12_000, narrationOffsetMs: 0 } });
-    }
-    const keys = ['K1', 'K2', 'K3'];
-    await runtimeChecked(f.episodeId, f.frameProjectId, 'ESTIMATE', 1060, keys.map((key) => ({ key, sec: 300 })));
-    await runtimeChecked(f.episodeId, f.frameProjectId, 'MEASURED', 1040, keys.map((key) => ({ key, sec: 300 })));
-    await runtimeChecked(f.episodeId, f.frameProjectId, 'FRAME', 1110, keys.map((key) => ({ key, sec: 300 })));
-    const s2 = f.stories[1]!.projectId;
-    const names = [];
-    for (const term of ['Wipperzeit', 'Diocletian']) {
-      const row = await db.voicePronunciation.create({ data: { projectId: s2, language: 'en', term, kind: 'PERSON', source: 'DETECTED' } });
-      names.push({ projectId: s2, projectTitle: 'x', role: 'STORY', language: 'en', pronunciationId: row.id, term, kind: 'PERSON', hint: null, status: 'PENDING', reason: 'unsure', suggestion: null });
-    }
-    await db.projectEvent.create({ data: { projectId: f.frameProjectId, type: EPISODE_PRONUNCIATIONS_NEEDED, message: '2 names (test)', data: json({ key: 'names-1', episodeId: f.episodeId, count: 2, names }) } });
+    const f = await frameRenderingStage(db);
+    const s2 = f.stories[1]!;
 
     const page = await loadEpisodePage(db, f.episodeId);
     const g = page.progress;
@@ -205,7 +140,7 @@ describe('the episode as a progress view (V4)', () => {
 
   it('at Gate 2: the finished video waits for the owner, its length on the runtime scale', async () => {
     const providers = createProviders(ALL_MOCK);
-    const g2 = await gate2Episode(db, providers.storage, { theme: 'Fixes that backfired' });
+    const g2 = await gate2Stage(db, providers.storage);
     const page = await loadEpisodePage(db, g2.episodeId);
     const g = page.progress;
     expect(page.status).toBe('AWAITING_APPROVAL');

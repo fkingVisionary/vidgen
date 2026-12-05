@@ -1,4 +1,4 @@
-import { clock, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
+import { EPISODE_PROGRESS_WORDS, clock, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -160,6 +160,8 @@ function StoryLane({ s }: { s: EpisodeStoryProgressView }) {
     s.runtime ? `${clock(s.runtime.seconds)} ${P.basis[s.runtime.basis]}` : null,
     s.spentUsd !== null ? `${usd(s.spentUsd)}${s.capUsd !== null ? ` of ${usd(s.capUsd)}` : ''}` : null,
   ].filter(Boolean);
+  // Its own needs-you and the hold over it, when the step's sentence does not already say them.
+  const own = [s.needsYou && s.needsYou !== s.doing ? s.needsYou : null, s.held && s.doing !== EPISODE_PROGRESS_WORDS.held ? EPISODE_PROGRESS_WORDS.held : null].filter((x): x is string => !!x);
   return (
     <li className="py-3" data-lane={s.n} data-state={s.state}>
       <div className="flex items-start gap-3">
@@ -181,6 +183,11 @@ function StoryLane({ s }: { s: EpisodeStoryProgressView }) {
           {s.done} of {s.total}
         </span>
       </div>
+      {own.map((line) => (
+        <p key={line} className="mt-0.5 text-xs font-semibold break-words text-amber-900" data-lane-needs>
+          {line}
+        </p>
+      ))}
       <p className="mt-0.5 text-xs break-words text-stone-500 tabular-nums">{facts.join(' · ')}</p>
       {(s.video || s.narration || s.href) && (
         <div className="mt-2 flex flex-wrap gap-2">
@@ -282,11 +289,15 @@ export function FrameLane({ frame }: { frame: NonNullable<EpisodeProgressView['f
 
 const ORDER_PART: Record<LaneStepState, string> = { ...STEP_BAR, WORKING: 'bg-sky-400', TODO: 'bg-stone-300' };
 
-/** The running order as one bar in playback order, each part as wide as its seconds; a tapped part says its facts and plays. */
+/**
+ * The running order: one bar in playback order, each part as wide as its seconds (a picture of it), then each part as
+ * a chip a thumb can tap; a tapped part is marked on the bar, says its facts and, once made, plays.
+ */
 export function RunningOrder({ order }: { order: NonNullable<EpisodeProgressView['order']> }) {
   const [picked, setPicked] = useState<number | null>(null);
   const widths = orderWidths(order.parts.map((p) => p.seconds));
   const part = picked !== null ? order.parts[picked] : null;
+  const said = (p: (typeof order.parts)[number]) => `${p.label}, ${clock(p.seconds)} ${p.measured ? P.measured : P.planned}`;
   return (
     <section className={card} aria-label={P.order} data-order>
       <div className="flex items-baseline justify-between gap-2">
@@ -294,31 +305,43 @@ export function RunningOrder({ order }: { order: NonNullable<EpisodeProgressView
         <span className="shrink-0 text-xs text-stone-500 tabular-nums">{clock(order.totalSec)}</span>
       </div>
       <p className="text-xs break-words text-stone-500">{order.why}</p>
-      <div className="mt-2 flex h-11 w-full overflow-hidden rounded-md" role="group" aria-label={P.order}>
+      <div className="mt-2 flex h-7 w-full overflow-hidden rounded-md" role="img" aria-label={order.parts.map(said).join('; ')}>
         {order.parts.map((p, i) => (
-          <button
+          <span
             key={`${p.label}-${i}`}
-            type="button"
             style={{ width: `${widths[i]}%` }}
-            onClick={() => setPicked((x) => (x === i ? null : i))}
-            aria-pressed={picked === i}
-            aria-label={`${p.label}, ${clock(p.seconds)}${p.measured ? '' : `, ${P.planned}`}`}
-            className={`relative min-w-0 border-r border-white text-[11px] font-semibold text-white last:border-r-0 ${ORDER_PART[p.state]} ${picked === i ? 'outline-2 -outline-offset-2 outline-stone-900' : ''} ${p.measured ? '' : 'opacity-80'}`}
+            className={`flex min-w-0 items-center justify-center border-r border-white text-[11px] font-semibold text-white last:border-r-0 ${ORDER_PART[p.state]} ${p.measured ? '' : 'opacity-75'} ${picked === i ? 'outline-2 -outline-offset-2 outline-stone-900' : ''}`}
             data-part-state={p.state}
           >
             {p.story !== null && <span className={p.state === 'WAIT' || p.state === 'TODO' ? 'text-stone-800' : ''}>{p.story}</span>}
-          </button>
+          </span>
         ))}
       </div>
-      {part ? (
+      <ol className="mt-2 flex flex-wrap gap-1.5" aria-label="Parts in order">
+        {order.parts.map((p, i) => (
+          <li key={`${p.label}-${i}`} className="min-w-0 max-w-full">
+            <button
+              type="button"
+              onClick={() => setPicked((x) => (x === i ? null : i))}
+              aria-pressed={picked === i}
+              aria-label={said(p)}
+              className={`inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full border px-3 text-xs ${picked === i ? 'border-stone-900 bg-stone-900 text-white' : 'border-stone-300 bg-white text-stone-800'}`}
+              data-order-part={i}
+            >
+              <span className={`size-2 shrink-0 rounded-full ${ORDER_PART[p.state]}`} aria-hidden="true" />
+              <span className="truncate">{p.story !== null ? `${p.story} ${p.label}` : p.label}</span>
+              <span className="shrink-0 tabular-nums opacity-70">{clock(p.seconds)}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+      {part && (
         <div className="mt-2 space-y-2 text-sm">
           <p className="break-words text-stone-800">
             <b className="font-semibold">{part.label}</b> · <span className="tabular-nums">{clock(part.seconds)}</span> {part.measured ? P.measured : P.planned}
           </p>
           {part.videoUrl && <VideoPlayer key={part.videoUrl} src={part.videoUrl} className="aspect-video w-full rounded-md bg-black" />}
         </div>
-      ) : (
-        <p className="mt-1.5 text-xs text-stone-500">Tap a part to see it.</p>
       )}
     </section>
   );
