@@ -217,7 +217,7 @@ describe('the prompts', () => {
 
   describe("the owner's brief", () => {
     const brief = 'For the pilot: the Hanoi rat bounty of 1902, Diocletian\'s price edict of 301 AD,\nand the Kipper- und Wipperzeit of the 1620s.';
-    const asks: PitchPromptInput['ask'][] = [
+    const asks: Exclude<PitchPromptInput['ask'], { kind: 'NAMED' }>[] = [
       { kind: 'INITIAL', count: 8 },
       { kind: 'INITIAL', count: 8, refusedTheme: { theme: 'Hoaxes that fooled the world', why: 'repeats a theme the owner denied in the last 90 days' } },
       { kind: 'TOP_UP', count: 3, theme: 'Money that stopped working', logline: 'Three times a price was not a price.', current: [{ line: 'K1 "The Rat Bounty" (Hanoi rat massacre, 1902)' }], lacks: ['the first 3 stories cover 1 era (at least 3): stories from other eras'], firstStories: 3 },

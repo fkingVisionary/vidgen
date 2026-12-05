@@ -165,17 +165,28 @@ export function holdSentenceOf(reason: string): string {
  * elsewhere: a job retried, the guide repaired, the budget raised), pitch more stories once more, go on with the
  * stories at hand (never fewer than PILOT_MIN_STORIES), or replace one story (named by its candidate key). Each
  * escalation offers the choices that make sense for it, in its event's data; resume accepts only those.
+ *
+ * For a story the owner named in the pitch request that could not be pitched (NAMED_RESUME_ACTIONS, each naming the
+ * story by its number, `named`): look for it once more (one more pitch call), drop it (its place goes to the next
+ * story), or swap in a spare candidate in its place (by its candidate key).
  */
-export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE'] as const;
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
+/** The choices about one story the owner named: each names it by its number (1 = the first named). */
+export const NAMED_RESUME_ACTIONS = ['KEEP_LOOKING', 'DROP', 'SWAP'] as const satisfies readonly EpisodeResumeAction[];
+
+/** A story the owner named, by its number in the pitch request's `named` (1 = the first). */
+const NamedNumber = z.number().int().min(1).max(12);
 
 /** One choice an escalation offers the owner. */
 export const EpisodeHoldChoice = z.strictObject({
   action: z.enum(EPISODE_RESUME_ACTIONS),
   /** What the button says. */
   label: Text(200),
-  /** REPLACE: the story it replaces. */
+  /** REPLACE: the story it replaces. SWAP: the spare it suggests (any spare candidate is accepted). */
   candidateKey: CandidateKey.optional(),
+  /** KEEP_LOOKING, DROP, SWAP: the story the owner named that the choice is about. */
+  named: NamedNumber.optional(),
 });
 export type EpisodeHoldChoice = z.infer<typeof EpisodeHoldChoice>;
 
@@ -193,7 +204,8 @@ export const EpisodeEscalatedData = z.looseObject({
   /** The episode's status, unchanged by the escalation. */
   status: z.enum(EPISODE_STATUSES),
   message: z.string().min(1),
-  choices: z.array(EpisodeHoldChoice).max(10),
+  /** At most 40: three for each story the owner named that could not be pitched, or a handful otherwise. */
+  choices: z.array(EpisodeHoldChoice).max(40),
   /** The numbers behind it (a budget refusal's committed, cap and headroom; counts used of their bounds). */
   numbers: z.record(z.string(), z.number()).optional(),
 });
@@ -204,11 +216,17 @@ export const EpisodeResumeInput = z
   .strictObject({
     action: z.enum(EPISODE_RESUME_ACTIONS),
     candidateKey: CandidateKey.optional(),
+    /** KEEP_LOOKING, DROP, SWAP: the story the owner named that the choice is about (its number, 1 = the first). */
+    named: NamedNumber.optional(),
     note: z.string().trim().max(1000).optional(),
   })
   .superRefine((d, ctx) => {
+    const aboutNamed = (NAMED_RESUME_ACTIONS as readonly string[]).includes(d.action);
     if (d.action === 'REPLACE' && !d.candidateKey) ctx.addIssue({ code: 'custom', message: 'REPLACE names the story it replaces (candidateKey)', path: ['candidateKey'] });
-    if (d.action !== 'REPLACE' && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE names a story', path: ['candidateKey'] });
+    if (d.action === 'SWAP' && !d.candidateKey) ctx.addIssue({ code: 'custom', message: 'SWAP names the spare story it puts in (candidateKey)', path: ['candidateKey'] });
+    if (d.action !== 'REPLACE' && d.action !== 'SWAP' && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE and SWAP name a story', path: ['candidateKey'] });
+    if (aboutNamed && d.named === undefined) ctx.addIssue({ code: 'custom', message: `${d.action} says which story you named it is about (named: its number)`, path: ['named'] });
+    if (!aboutNamed && d.named !== undefined) ctx.addIssue({ code: 'custom', message: 'only KEEP_LOOKING, DROP and SWAP are about a story you named', path: ['named'] });
   });
 export type EpisodeResumeInput = z.infer<typeof EpisodeResumeInput>;
 
@@ -220,6 +238,8 @@ export const EpisodeResumedData = z.looseObject({
   episodeId: z.uuid(),
   action: z.enum(EPISODE_RESUME_ACTIONS),
   candidateKey: CandidateKey.nullable(),
+  /** KEEP_LOOKING, DROP, SWAP: the story the owner named (absent before these choices existed). */
+  named: NamedNumber.nullable().optional(),
   note: z.string().nullable(),
   kind: z.enum(EPISODE_HOLD_KINDS).nullable(),
   code: z.string().nullable(),
@@ -296,14 +316,63 @@ const PitchBrief = z
   });
 
 /**
+ * One line of plain text in the owner's words (a topic, a story they name): tabs become spaces, it is trimmed, and it
+ * is `min` to `max` characters on one line. Refused: a line break or any other control character, text that is not
+ * well formed, and a line with nothing a reader can see.
+ */
+const PitchLine = (what: string, min: number, max: number) =>
+  z
+    .string()
+    .overwrite((line) => line.replace(/\t/g, ' '))
+    .trim()
+    .min(min, `${what} is at least ${min} characters`)
+    .max(max, `${what} is at most ${max} characters`)
+    .superRefine((line, ctx) => {
+      if (/[\n\r\u000b\u000c\u0085\u2028\u2029]/.test(line)) ctx.addIssue({ code: 'custom', message: `${what} is one line: it holds a line break` });
+      const control = OTHER_CONTROL.exec(line);
+      if (control) ctx.addIssue({ code: 'custom', message: `${what} is plain text: it holds a control character (U+${control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})` });
+      if (LONE_SURROGATE.test(line)) ctx.addIssue({ code: 'custom', message: `${what} is plain text: it holds half of a character (a lone surrogate)` });
+      if (!VISIBLE.test(line)) ctx.addIssue({ code: 'custom', message: `${what} has no visible character` });
+    });
+
+/** The theme the owner asks for, in their words ("Fixes that backfired"): the pitch's theme is this topic, worded by the writer. */
+export const PitchTopic = PitchLine('a topic', 3, 120);
+/** A story the owner names, in their words ("Hanoi rat bounty, 1902"): it is pitched, and first, or the owner is told why not. */
+export const NamedStoryLine = PitchLine('a named story', 3, 200);
+
+/** A runtime the owner asks for (minutes): min to max, inside the window the format gives the story count (the service checks). */
+export const PitchRuntime = z
+  .strictObject({ min: z.number().positive().max(600), max: z.number().positive().max(600) })
+  .refine((r) => r.min <= r.max, { message: 'a runtime runs from min to max minutes: min is not above max' });
+
+/**
  * A request to pitch an episode (the owner's, or the scheduler's): a pilot names its story count (3 to the format's
- * maximum; absent: the format's count) and may name a lower episode cap. The owner may add a brief. The service checks
- * the count against the format.
+ * maximum; absent: the format's count) and may name a lower episode cap. The owner may add a brief, which only steers
+ * the writer, and make binding requests: a `topic` (the episode's theme is that topic, worded by the writer), the
+ * stories they want (`named`, 1 to 12 lines, each a different story: every one is pitched, first and in their order,
+ * or they are told why it could not be and choose what to do), and a `runtimeMinutes` window. The service checks the
+ * count, the runtime and the named stories against the format and the story count, and the topic against the
+ * channel's open and recently denied themes.
  */
 export const EpisodePitchInput = z.strictObject({
   stories: z.number().int().min(PILOT_MIN_STORIES).max(12).optional(),
   capUsd: z.number().min(1).max(1000).optional(),
   brief: PitchBrief.optional(),
+  topic: PitchTopic.optional(),
+  named: z
+    .array(NamedStoryLine)
+    .min(1, 'name at least one story, or leave named out')
+    .max(12)
+    .superRefine((lines, ctx) => {
+      const seen = new Set<string>();
+      for (const [i, line] of lines.entries()) {
+        const key = line.toLowerCase().replace(/\s+/g, ' ');
+        if (seen.has(key)) ctx.addIssue({ code: 'custom', message: `story ${i + 1} ("${line}") is named twice`, path: [i] });
+        seen.add(key);
+      }
+    })
+    .optional(),
+  runtimeMinutes: PitchRuntime.optional(),
 });
 export type EpisodePitchInput = z.infer<typeof EpisodePitchInput>;
 
@@ -395,11 +464,19 @@ export type EpisodeFinalDecisionInput = z.infer<typeof EpisodeFinalDecisionInput
 // ── Job inputs (the Director enqueues them on the frame project) ─────────────
 
 /** EPISODE_PITCH: the initial themed pitch (theme + 6–8 candidates), or a top-up of candidates with the theme fixed. */
-export const EpisodePitchJobInput = z.strictObject({
-  episodeId: z.uuid(),
-  mode: z.enum(['INITIAL', 'TOP_UP']),
-  want: z.number().int().min(1).max(8),
-});
+export const EpisodePitchJobInput = z
+  .strictObject({
+    episodeId: z.uuid(),
+    /** NAMED: one more look for a story the owner named that the pitch could not confirm (the owner's KEEP_LOOKING). */
+    mode: z.enum(['INITIAL', 'TOP_UP', 'NAMED']),
+    want: z.number().int().min(1).max(8),
+    /** NAMED: the story's number in the owner's request (1 = the first named). */
+    named: NamedNumber.optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.mode === 'NAMED' && d.named === undefined) ctx.addIssue({ code: 'custom', message: 'a NAMED pitch says which story the owner named it looks for (named)', path: ['named'] });
+    if (d.mode !== 'NAMED' && d.named !== undefined) ctx.addIssue({ code: 'custom', message: 'only a NAMED pitch names a story', path: ['named'] });
+  });
 export type EpisodePitchJobInput = z.infer<typeof EpisodePitchJobInput>;
 
 /** EPISODE_FRAME_RENDER: the connective segments of one running order; fixes by segment key change only those segments. */
@@ -443,6 +520,11 @@ export const PitchCandidate = z.strictObject({
   risks: z.array(IdeaRisk).max(5),
   /** For a story rejected before as resolvable: what is new since (the guard admits it only with this). */
   newEvidence: z.string().trim().max(1200).nullable(),
+  /**
+   * The writer's mapping: the number of the story the owner named that this candidate is (null: none). Asked only of
+   * a pitch for an episode with named stories (pitchOutputFor); code checks it against the owner's words.
+   */
+  named: z.number().int().min(1).max(12).nullable().optional(),
 });
 export type PitchCandidate = z.infer<typeof PitchCandidate>;
 
@@ -459,9 +541,14 @@ export type PitchOutput = z.infer<typeof PitchOutput>;
 export const PitchTopUpOutput = z.strictObject({ candidates: z.array(PitchCandidate).min(1).max(8) });
 export type PitchTopUpOutput = z.infer<typeof PitchTopUpOutput>;
 
-/** The pitch's output for a channel: every candidate's scores have exactly the commissioning profile's criterion keys. */
-export function pitchOutputFor(criterionKeys: readonly string[], mode: EpisodePitchJobInput['mode'] = 'INITIAL') {
-  const candidate = PitchCandidate.extend({ scores: z.strictObject(Object.fromEntries(criterionKeys.map((k) => [k, PitchScore]))) });
+/**
+ * The pitch's output for a channel: every candidate's scores have exactly the commissioning profile's criterion keys.
+ * With `named` (the stories the owner named, 1 or more), every candidate also says which of them it is (`named`: its
+ * number, or null); without, the field is not asked for, and the schema is as it always was.
+ */
+export function pitchOutputFor(criterionKeys: readonly string[], mode: EpisodePitchJobInput['mode'] = 'INITIAL', named = 0) {
+  const scored = PitchCandidate.omit({ named: true }).extend({ scores: z.strictObject(Object.fromEntries(criterionKeys.map((k) => [k, PitchScore]))) });
+  const candidate = named > 0 ? scored.extend({ named: z.number().int().min(1).max(named).nullable() }) : scored;
   return mode === 'INITIAL' ? PitchOutput.extend({ candidates: z.array(candidate).min(6).max(8) }) : PitchTopUpOutput.extend({ candidates: z.array(candidate).min(1).max(8) });
 }
 
@@ -614,6 +701,10 @@ export const EpisodeSettings = z.looseObject({
   estimates: z.strictObject({ perStory: z.record(z.string(), z.number().nonnegative()), perEpisode: z.record(z.string(), z.number().nonnegative()) }).nullable().default(null),
   /** The owner's brief the episode was pitched with (absent: none). Every pitch job of the episode reads it from here. */
   brief: PitchBrief.optional(),
+  /** The topic the owner asked for (absent: none): the pitch's theme is this topic. */
+  topic: PitchTopic.optional(),
+  /** The stories the owner named, in their order (absent: none): each is pitched and pinned first, or the owner is asked. */
+  named: z.array(NamedStoryLine).min(1).max(12).optional(),
 });
 export type EpisodeSettings = z.infer<typeof EpisodeSettings>;
 
