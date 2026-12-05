@@ -206,7 +206,7 @@ describe('the owner decides the costumes (COSTUME-2)', () => {
       let view = approved.json<ChannelBrandView>();
       expect(fileOf(view, `costume.${first}`).approval.status).toBe('approved');
       expect(byGroupFiles(view, 'costumes').length).toBe(COSTUMES);
-      expect(view.set.awaitingOwner).toBe(WAITING_COSTUMES - 1);
+      expect(view.set?.awaitingOwner).toBe(WAITING_COSTUMES - 1);
       // Not approved twice.
       expect((await app.inject({ method: 'POST', url: url(`${first}/approve`) })).statusCode).toBe(409);
 
@@ -228,7 +228,7 @@ describe('the owner decides the costumes (COSTUME-2)', () => {
       const all = await app.inject({ method: 'POST', url: url('approve-all') });
       expect(all.statusCode, all.body).toBe(200);
       view = all.json<ChannelBrandView>();
-      expect(view.set.awaitingOwner).toBe(0);
+      expect(view.set?.awaitingOwner).toBe(0);
       expect(approvalOf(view, 'costumes')).toMatchObject({ approved: COSTUMES - 1, awaitingOwner: 0 });
       expect(await card()).toEqual([]);
       // Nothing waits: approving all again approves nothing and changes nothing.
