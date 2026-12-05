@@ -118,6 +118,8 @@ describe('the ideas scheduler with anthology episodes', () => {
     const ch = await channels();
     const { s, ideas, lines } = scheduler({ episodes: true }, { withEpisodes: false });
     expect(await s.tick()).toEqual(['history-economics']);
+    // The first tick's batch is written before the second tick looks (as the tests above do).
+    await ideas.settled();
     expect(await s.tick()).toEqual([]);
     await ideas.settled();
     expect(await batchesOf(ch.sayWhat.channelId)).toBe(0);
