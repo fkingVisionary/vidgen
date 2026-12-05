@@ -75,6 +75,15 @@ describe('storyLaneOf: a story through its seven steps', () => {
     expect(done.steps.every((s) => s.state === 'DONE')).toBe(true);
   });
 
+  it('a render a restart stopped: it waits to carry on, then says where it resumed (KI-23)', () => {
+    const base = story({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' });
+    expect(storyLaneOf({ ...base, render: { status: 'QUEUED', passed: false, interrupted: true } })).toMatchObject({ state: 'WAIT', doing: 'Waits to carry on after a restart' });
+    expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false, resumed: { scene: 7, scenes: 12 } } })).toMatchObject({ state: 'WORKING', doing: 'Animating: resumed at scene 7 of 12 after a restart' });
+    // Without a restart, as before.
+    expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false, resumed: null } })).toMatchObject({ doing: 'Animating' });
+    expect(storyLaneOf({ ...base, render: { status: 'QUEUED', passed: false, interrupted: false } })).toMatchObject({ doing: W.wait.QUEUED });
+  });
+
   it('the owner first: an escalation, the hold over it, names to check (unless a job runs)', () => {
     expect(storyLaneOf(story({ status: 'RESEARCH_REVIEW', escalation: { kind: 'judge-escalated' } }))).toMatchObject({ state: 'YOU', doing: 'The Judge wants you to look at it' });
     expect(storyLaneOf(story({ status: 'SCRIPT_APPROVED', held: true }))).toMatchObject({ state: 'YOU', doing: W.held });

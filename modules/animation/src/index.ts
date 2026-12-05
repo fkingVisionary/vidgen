@@ -78,7 +78,8 @@ export { CHOREOGRAPHY_PROMPT_VERSION, castBrief, choreographyPrompt, choreograph
 export { NARRATION_FILE, TITLE_CARD_MS, TRANSITION_MS, assembleSpec, renderLookOf, tileShots, type AssembledSpec, type SpecScene } from './stage/spec.ts';
 export { castIndex, loadRenderInputs, sections, type RenderInputs } from './stage/inputs.ts';
 export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type RenderEstimate } from './stage/estimate.ts';
-export { DEFAULT_ANIMATION_RENDER_CONFIG, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+export { DEFAULT_ANIMATION_RENDER_CONFIG, INTERRUPTED_NOTE, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
+export { CHUNK_PREFIX, CHUNK_TTL_MS, chunkKey, deleteChunks, storageChunkStore, sweepChunks } from './stage/chunk-store.ts';
 // The render's checks that only inform (never counted in checksPassed, never a failed check to the Judge: KI-320).
 export { INFORMATION_CHECKS } from './sfx/checks.ts';
 // The sound effects library, for the episode's title flash (SW-033): its whooshes, impacts and sting.

@@ -60,7 +60,11 @@ export const EPISODE_PROGRESS_WORDS = {
     ONE_RENDER: 'Waits: one story is animated at a time',
     PASSED: 'Passed by the Judge: it joins the episode at the next look',
     RETRY: 'Being tried again',
+    /** A render a restart (a deploy) stopped, waiting for the next worker: it carries on where it stopped (KI-23). */
+    RESTART: 'Waits to carry on after a restart',
   },
+  /** A render that carried on after a restart from the scene it had reached (KI-23). */
+  resumed: 'Animating: resumed at scene {scene} of {scenes} after a restart',
   failed: { RESEARCH: 'The research failed: the episode decides whether the story is replaced', RENDER: 'The animation failed', other: 'A step failed' },
   done: 'Done: it is in the episode',
   names: { one: 'Waits for you: how 1 name is said', many: 'Waits for you: how {n} names are said' },
@@ -226,8 +230,11 @@ export interface StoryFacts {
   /** The types of its jobs running, and queued. */
   running?: readonly JobType[];
   queued?: readonly JobType[];
-  /** Its newest animation render (null: none), and whether the Judge passed it (the Autopilot recorded its segment). */
-  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean } | null;
+  /**
+   * Its newest animation render (null: none), and whether the Judge passed it (the Autopilot recorded its segment);
+   * where its running attempt resumed after a restart, and whether it waits after one (KI-23).
+   */
+  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean } | null;
   /** Its part of the running order in force (null: no order yet). */
   segment?: { status: EpisodeSegmentStatus } | null;
   /** Another story of the episode is being animated now (one render at a time). */
@@ -303,10 +310,10 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', w.wait.QUEUED];
     } else if (at === 'RENDER') {
       if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') [state, doing] = ['FAILED', w.failed.RENDER];
-      else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', w.working.RENDER];
+      else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', render?.resumed ? fill(w.resumed, render.resumed) : w.working.RENDER];
       else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
       else if (f.otherRendering) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
-      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', w.wait.QUEUED];
+      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : w.wait.QUEUED];
       else [state, doing] = ['WAIT', w.wait.TURN];
     } else if (stepRuns || runningStep) {
       // A job of the step runs, or one of another (more research sent back from the check, a script tightened).

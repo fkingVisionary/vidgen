@@ -66,6 +66,7 @@ import {
   type StoryLaneStep,
   STORY_LANE_STEPS,
 } from '@docengine/core';
+import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
 import {
@@ -402,7 +403,18 @@ interface RenderRow {
   created_at: Date;
   /** SUCCEEDED with its MP4. */
   finished: boolean;
+  /** Queued again after a restart stopped it (KI-23). */
+  interrupted: boolean;
+  /** Where its running attempt resumed after a restart: the newest ANIMATION_RENDER_RESUMED since it started (KI-23). */
+  resumed: unknown;
 }
+
+const ResumedAt = z.object({ scene: z.number().int().positive(), scenes: z.number().int().positive() });
+/** Where a render's running attempt resumed, as its event says (null: it did not resume, or the event cannot be read). */
+const resumedOf = (data: unknown): { scene: number; scenes: number } | null => {
+  const r = ResumedAt.safeParse(data);
+  return r.success ? { scene: r.data.scene, scenes: r.data.scenes } : null;
+};
 
 interface ActionRow {
   project_id: string;
@@ -513,7 +525,12 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     // V4: each story's newest render, and its newest finished one.
     db.$queryRaw<RenderRow[]>`
       SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id, r.report, r.created_at,
-             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished
+             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished,
+             COALESCE(r.error = ${INTERRUPTED_NOTE}, false) AS interrupted,
+             (SELECT e.data FROM project_events e
+               WHERE e.project_id = r.project_id AND e.type = ${EVENT.ANIMATION_RENDER_RESUMED} AND e.data ->> 'renderId' = r.id::text
+                 AND e.created_at >= COALESCE(r.started_at, r.created_at)
+               ORDER BY e.created_at DESC LIMIT 1) AS resumed
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
@@ -975,7 +992,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       failedFromStatus: member?.failedFromStatus ?? null,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: render ? { status: render.status, passed: passedRender(action) } : null,
+      render: render ? { status: render.status, passed: passedRender(action), resumed: render.status === 'RUNNING' ? resumedOf(render.resumed) : null, interrupted: render.status === 'QUEUED' && render.interrupted } : null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
       escalation: escalation ? { kind: escalation.kind } : null,
