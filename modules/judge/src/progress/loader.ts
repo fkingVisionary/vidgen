@@ -33,6 +33,7 @@ import {
 import { ChannelConfigError, guideContent, type GuideRow } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
 import { SEND_BACK_LIMITS, STEP_ESTIMATES_USD, capsFor } from '../budget.ts';
+import { SINGLE_FILM_SQL } from '../single-film.ts';
 
 /**
  * The progress model's reader (docs/design/studio-audits/progress-model.md §3.11): the rows deriveProgress needs, for
@@ -332,7 +333,7 @@ export async function loadProductionSnapshots(db: ProgressDb, filter: SnapshotFi
       LEFT JOIN LATERAL (SELECT s.id FROM scripts s WHERE s.project_id = p.id AND s.status = 'APPROVED' ORDER BY s.version DESC LIMIT 1) sc ON true
       LEFT JOIN LATERAL (SELECT count(*)::int AS runs, COALESCE(bool_or(v.kind = 'FULL'), false) AS whole FROM voice_runs v WHERE v.script_id = sc.id) vr ON true
       LEFT JOIN LATERAL (SELECT s.id, s.version FROM storyboards s WHERE s.project_id = p.id AND s.scope = 'FULL' AND s.status = 'APPROVED' ORDER BY s.version DESC LIMIT 1) sb ON true
-     WHERE p.kind = 'FILM' AND ${where}
+     WHERE ${Prisma.raw(SINGLE_FILM_SQL)} AND ${where}
      ORDER BY p.created_at DESC, p.id
      LIMIT ${Math.max(1, Math.min(filter.max ?? BOARD_MAX_FILMS, 2000))}`;
   if (projects.length === 0) return [];

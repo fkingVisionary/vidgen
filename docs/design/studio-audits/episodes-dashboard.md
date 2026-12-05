@@ -8,6 +8,10 @@ Paths without a prefix are under `/home/user/vidgen`. A path that starts with `a
 
 Two sibling audits overlap this one and I have aligned with them instead of repeating them: `progress-model.md` (the shared percentage, steps and waiting-on model; its PM4 is the episode part) and `channel-identity.md` (the channel hub, brand assets and the readiness line). Where a proposal here is the same work, I say so.
 
+## Status
+
+**2026-12-05, V4 ("watch the episode being made"), branch `dash/v4`.** §4's page is built as a progress view: the now sentence, the needs-you stack (hold, names, a story's escalation, the gates), the step rail, a lane per story (seven steps, its picture, length, spend, its animation playing with captions from its narration's words), the presenter's parts, the running order (a bar and a chip per part), the running time against the window, the cost against the cap with each member, and the cuts with chapters. The card on Making and Home nests the stories ("2 of 3 stories drawn") with a needs-you badge. §4.3's refreshing is in place. The read model is `EpisodePageView.progress` and `EpisodeSummaryView.progress` (`packages/core/src/episode-progress.ts`, `apps/api/src/episode-views.ts`). Left out until their facts exist: the time left and percentage, the bounds used, the timeline, the other candidates, the commission score and band, and the footer (KI-375, KI-378). At Gate 2 the page is Watch and approve (V5). What the page reads that is not recorded well enough yet, and what V4 found elsewhere: KI-373, KI-374, KI-376, KI-379. KI-377 (an episode story offered on Home as a film to publish) is fixed.
+
 ---
 
 ## 0. The short version

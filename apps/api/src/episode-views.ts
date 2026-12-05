@@ -21,6 +21,15 @@ import {
   deriveEpisodeJourney,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
+  EPISODE_PROGRESS_WORDS,
+  classifyEscalation,
+  episodeNowOf,
+  frameLaneOf,
+  partLabel,
+  runtimeOf,
+  sectionsOf,
+  storiesLineOf,
+  storyLaneOf,
   type CandidateView,
   type CommissionBand,
   type CommissioningDecisionView,
@@ -38,14 +47,43 @@ import {
   type EpisodeStatus,
   type EpisodeSummaryView,
   type EpisodeView,
+  type EpisodeBudgetView,
+  type EpisodeFrameProgressView,
+  type EpisodeNeedView,
+  type EpisodeOrderView,
+  type EpisodeProgressSummaryView,
+  type EpisodeProgressView,
+  type EpisodeStoryProgressView,
+  type EscalationKind,
+  type JobType,
   type Journey,
+  type ProjectStatus,
+  type RuntimeCheckFact,
+  type StoryLane,
 } from '@docengine/core';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
-import { EPISODE_DIRECTOR_WAITING, EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, effectiveLevel, ownerTopUps, type NamedStory } from '@docengine/judge';
-import { NotFoundError } from '@docengine/pipeline';
+import {
+  EPISODE_DIRECTOR_WAITING,
+  EPISODE_NAMED_STORIES,
+  EPISODE_ORDER_OVERRIDDEN,
+  EPISODE_ORDER_SENT_BACK,
+  EPISODE_PRONUNCIATIONS_NEEDED,
+  EPISODE_RUNTIME_CHECKED,
+  EpisodeBudgetUnreadableError,
+  NamedStoriesData,
+  STEP_ESTIMATES_USD,
+  capsFor,
+  effectiveLevel,
+  episodeBudget,
+  ownerTopUps,
+  readRecordedCheck,
+  type EpisodeBudget,
+  type NamedStory,
+} from '@docengine/judge';
+import { EVENT, NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
-import { waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
+import { ownerWaitSentence, waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
 import { mediaUrl } from './media.ts';
 
 /**
@@ -213,7 +251,62 @@ interface Loaded {
   topUps: Map<string, EpisodeOwnerTopUps>;
   mock: Set<string>;
   now: Date;
+  /** V4, by project: the episodes' stories and frames. */
+  members: Map<string, MemberRow>;
+  /** V4, by project: the types of its jobs running and queued. */
+  jobTypes: Map<string, { running: JobType[]; queued: JobType[] }>;
+  /** V4, by story project: its newest animation render, and its newest finished one (with its MP4). */
+  renders: Map<string, { latest: RenderRow | null; finished: RenderRow | null }>;
+  /** V4, by project: the Autopilot's newest action since the project came to its status. */
+  actions: Map<string, ActionRow>;
+  /** V4, by project: the names that wait for the owner's pronunciation (the newest card's, not yet approved). */
+  names: Map<string, string[]>;
 }
+
+// ── V4's rows ────────────────────────────────────────────────────────────────
+
+interface MemberRow {
+  id: string;
+  episodeId: string | null;
+  kind: string;
+  title: string;
+  status: ProjectStatus;
+  failedFromStatus: ProjectStatus | null;
+  statusChangedAt: Date;
+  archivedAt: Date | null;
+}
+
+interface RenderRow {
+  project_id: string;
+  id: string;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  asset_id: string | null;
+  voice_assembly_id: string | null;
+  report: unknown;
+  created_at: Date;
+  /** SUCCEEDED with its MP4. */
+  finished: boolean;
+}
+
+interface ActionRow {
+  project_id: string;
+  data: unknown;
+  message: string;
+  created_at: Date;
+}
+
+/** The fields of an AUTOPILOT_ACTION event the progress view reads. */
+interface ActionData {
+  action?: string;
+  gate?: string | null;
+  code?: string;
+  key?: string;
+  judgementId?: string | null;
+  segment?: boolean;
+}
+
+/** An EPISODE_PRONUNCIATIONS_NEEDED card's names (the fields read). */
+const PronunciationCard = z.looseObject({ names: z.array(z.looseObject({ projectId: z.string(), pronunciationId: z.string(), term: z.string() })) });
 
 const group = <T, K>(rows: readonly T[], key: (r: T) => K): Map<K, T[]> => {
   const m = new Map<K, T[]>();
@@ -245,26 +338,29 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 }
 
 /**
- * The rows of these episodes (already read with EPISODE_INCLUDE): eight more statements, whatever their number, and
- * for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
+ * The rows of these episodes (already read with EPISODE_INCLUDE): ten more statements, whatever their number (V4 adds
+ * each story's renders and the Autopilot's newest action on each member), one more when a pronunciation card names
+ * names, and for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
  */
 async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
   const now = new Date();
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [candidates, segments, projects, jobs, spend, frames, events, mock, topUps] = await Promise.all([
+  const [candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
     db.episodeCandidate.findMany({ where: { episodeId: { in: ids } }, orderBy: [{ rank: 'asc' }, { candidateKey: 'asc' }] }),
     db.episodeSegment.findMany({ where: { episodeId: { in: ids }, status: { not: 'SUPERSEDED' } }, orderBy: [{ orderVersion: 'asc' }, { position: 'asc' }] }),
+    // The episodes' stories and frames.
     db.project.findMany({
-      where: { episodeId: { in: ids }, kind: 'EPISODE_STORY' },
-      select: { id: true, episodeId: true, status: true, failedFromStatus: true },
+      where: { OR: [{ episodeId: { in: ids }, kind: 'EPISODE_STORY' }, { id: { in: episodes.map((e) => e.frameProjectId) } }] },
+      select: { id: true, episodeId: true, kind: true, title: true, status: true, failedFromStatus: true, statusChangedAt: true, archivedAt: true },
     }),
-    // The jobs moving or waiting to move, by project: the episode's frame and its stories.
-    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number }[]>`
-      SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued
+    // The jobs moving or waiting to move, by project (the episode's frame and its stories), with their types.
+    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null }[]>`
+      SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued,
+             array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'RUNNING') AS running_types, array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'QUEUED') AS queued_types
         FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.status IN ('QUEUED', 'RUNNING')
        GROUP BY p.episode_id, p.id`,
@@ -277,7 +373,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     db.$queryRaw<EventRow[]>`
       (SELECT DISTINCT ON (e.project_id, e.type) e.project_id, e.type, e.data, e.created_at
          FROM project_events e
-        WHERE e.project_id IN (${frameList}) AND e.type IN (${EPISODE_NAMED_STORIES}, ${EPISODE_STATUS_CHANGED}, ${EPISODE_RESUMED})
+        WHERE e.project_id IN (${frameList}) AND e.type IN (${EPISODE_NAMED_STORIES}, ${EPISODE_STATUS_CHANGED}, ${EPISODE_RESUMED}, ${EPISODE_PRONUNCIATIONS_NEEDED})
         ORDER BY e.project_id, e.type, e.created_at DESC, e.id DESC)
       UNION ALL
       (SELECT DISTINCT ON (e.project_id) e.project_id, e.type, e.data, e.created_at
@@ -293,14 +389,31 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
       SELECT DISTINCT p.episode_id FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.is_mock`,
     Promise.all(episodes.filter((e) => e.status === 'PITCHED').map(async (e) => [e.id, await ownerTopUps(db, e.id)] as const)),
+    // V4: each story's newest render, and its newest finished one.
+    db.$queryRaw<RenderRow[]>`
+      SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id, r.report, r.created_at,
+             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished
+        FROM animation_renders r JOIN projects p ON p.id = r.project_id
+       WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
+       ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
+    // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
+    db.$queryRaw<ActionRow[]>`
+      SELECT DISTINCT ON (e.project_id) e.project_id, e.data, e.message, e.created_at
+        FROM project_events e JOIN projects p ON p.id = e.project_id
+       WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
+       ORDER BY e.project_id, e.created_at DESC, e.id DESC`,
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
   const resumedAt = new Map<string, Date>();
   const escalation = new Map<string, { at: Date; data: EpisodeEscalatedData }>();
   const waiting = new Map<string, WaitingData>();
+  const cards: { projectId: string; pronunciationId: string; term: string }[] = [];
   for (const ev of events) {
-    if (ev.type === EPISODE_NAMED_STORIES) {
+    if (ev.type === EPISODE_PRONUNCIATIONS_NEEDED) {
+      const d = PronunciationCard.safeParse(ev.data);
+      if (d.success) cards.push(...d.data.names);
+    } else if (ev.type === EPISODE_NAMED_STORIES) {
       const d = NamedStoriesData.safeParse(ev.data);
       if (d.success) named.set(ev.project_id, { at: ev.created_at, stories: d.data.stories });
     } else if (ev.type === EPISODE_STATUS_CHANGED) statusAt.set(ev.project_id, ev.created_at);
@@ -312,6 +425,18 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
       const d = EpisodeEscalatedData.safeParse(ev.data);
       if (d.success) escalation.set(ev.project_id, { at: ev.created_at, data: d.data });
     }
+  }
+  // The newest card's names that still wait (one more statement, only when a card names any).
+  const decided = cards.length ? await db.voicePronunciation.findMany({ where: { id: { in: cards.map((c) => c.pronunciationId) }, status: { not: 'APPROVED' } }, select: { id: true } }) : [];
+  const open = new Set(decided.map((d) => d.id));
+  const names = new Map<string, string[]>();
+  for (const c of cards) if (open.has(c.pronunciationId)) names.set(c.projectId, [...(names.get(c.projectId) ?? []), c.term]);
+  const renderOf = new Map<string, { latest: RenderRow | null; finished: RenderRow | null }>();
+  for (const r of renders) {
+    const cur = renderOf.get(r.project_id) ?? { latest: null, finished: null };
+    if (r.finished) cur.finished = r;
+    if (!cur.latest || r.created_at > cur.latest.created_at) cur.latest = r;
+    renderOf.set(r.project_id, cur);
   }
   const orderOf = new Map(episodes.map((e) => [e.id, e.orderVersion]));
   const running = new Set(jobs.filter((j) => j.running > 0).map((j) => j.project_id));
@@ -330,7 +455,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
       (s) => s.episodeId,
     ),
     stories: new Map(
-      [...group(projects, (p) => p.episodeId!)].map(([id, rows]) => [
+      [...group(members.filter((p) => p.kind === 'EPISODE_STORY'), (p) => p.episodeId!)].map(([id, rows]) => [
         id,
         // working: a job of it is running (a queued one no worker has taken is not work); queued: one waits to run (a
         // failed story's retry, say). waitsForYou: nothing of a story waits for the owner on its own yet (the Director
@@ -349,6 +474,11 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     topUps: new Map(topUps.filter((t): t is readonly [string, EpisodeOwnerTopUps] => t[1] !== null)),
     mock: new Set(mock.map((m) => m.episode_id)),
     now,
+    members: new Map(members.map((m) => [m.id, m])),
+    jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[] }])),
+    renders: renderOf,
+    actions: new Map(actions.map((a) => [a.project_id, a])),
+    names,
   };
 }
 
@@ -565,11 +695,403 @@ const waitingOf = (e: EpisodeRow, l: Loaded) => waitingViewOf(e, l.waiting.get(e
 /** The open hold of a listed episode. */
 const holdOf = (e: EpisodeRow, l: Loaded) => openHoldOf(e, l.escalation.get(e.frameProjectId), titlesOf(l.candidates.get(e.id) ?? []), l.named.get(e.frameProjectId)?.stories ?? []);
 
+// ── V4: the episode as a progress view ──────────────────────────────────────
+
+/**
+ * A member's escalation open now: the Autopilot's newest action since the member came to its status is ESCALATED (the
+ * Autopilot's own state() reads it so), classified by its code.
+ */
+export function escalationOf(a: Pick<ActionRow, 'data' | 'message' | 'created_at'> | undefined): { kind: EscalationKind; message: string; at: Date } | null {
+  const d = (a?.data ?? null) as ActionData | null;
+  if (!a || d?.action !== 'ESCALATED') return null;
+  return { kind: classifyEscalation({ code: d.code ?? null, key: d.key ?? null, judgementId: d.judgementId ?? null, message: a.message }), message: a.message, at: a.created_at };
+}
+
+/** The Judge passed the member's newest render as its segment (the Autopilot's newest action records it). */
+const passedRender = (a: Pick<ActionRow, 'data'> | undefined): boolean => {
+  const d = (a?.data ?? null) as ActionData | null;
+  return d?.action === 'APPROVED' && d.gate === 'ANIMATION' && d.segment === true;
+};
+
+/**
+ * Whether the open hold is about this story, outside a question about the running order (which offers to replace any
+ * story): the one story its REPLACE choice would replace, else the story its sentence names by key (the Director's
+ * sentences say `K3 "<title>"`; KI-373).
+ */
+export function heldOver(esc: (Pick<EpisodeEscalatedData, 'kind' | 'message'> & { choices?: readonly { action: string; candidateKey?: string | undefined }[] }) | null | undefined, key: string | null): boolean {
+  if (!esc || !key || esc.kind === 'order') return false;
+  const replaces = [...new Set((esc.choices ?? []).filter((c) => c.action === 'REPLACE' && c.candidateKey).map((c) => c.candidateKey))];
+  if (replaces.length === 1) return replaces[0] === key;
+  return new RegExp(`(?<![A-Za-z0-9])${key}(?![0-9])`).test(esc.message);
+}
+
+/** One member's facts that wait for the owner, as needsYouOf reads them. */
+export interface MemberNeedFacts {
+  /** The story's lane number (null: the presenter's parts). */
+  n: number | null;
+  title: string;
+  projectId: string;
+  escalation: { kind: EscalationKind; message: string; at: Date } | null;
+  names: readonly string[];
+}
+
+const quoted = (title: string) => `“${title}”`;
+const lowerFirst = (s: string) => (s ? s[0]!.toLowerCase() + s.slice(1) : s);
+/** The first sentence of the Autopilot's message, said plainly (no codes, keys or status names). */
+const firstSentence = (message: string, titles: StoryTitles) => {
+  const one = (message.split(/(?<=[.!?])\s+|\n/)[0] ?? message).replace(/(\d[\d.,]*)\s*USD\b/g, '$$$1');
+  return ownerWaitSentence(one.length > 220 ? `${one.slice(0, 219).trim()}…` : one, titles);
+};
+
+/**
+ * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
+ * page), then the names to check (on each member's voice page) and each member's escalation (on its project).
+ */
+export function needsYouOf(f: { status: EpisodeStatus; hold: Pick<EpisodeOpenHoldView, 'sentence' | 'at'> | null; finding: boolean; members: readonly MemberNeedFacts[]; titles?: StoryTitles }): EpisodeNeedView[] {
+  const w = EPISODE_PROGRESS_WORDS.needs;
+  const out: EpisodeNeedView[] = [];
+  if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at });
+  else if (f.status === 'PITCHED' && !f.finding) out.push({ kind: 'GATE_1', title: w.gate1, detail: null, story: null, href: null, action: w.answerAction, since: null });
+  else if (f.status === 'AWAITING_APPROVAL') out.push({ kind: 'GATE_2', title: w.gate2, detail: null, story: null, href: null, action: w.watchAction, since: null });
+  if (CLOSED_EPISODE_STATUSES.includes(f.status)) return out;
+  for (const m of f.members) {
+    if (!m.names.length) continue;
+    const title = m.n === null ? lowerFirst(EPISODE_PROGRESS_WORDS.frame.title) : quoted(m.title);
+    out.push({
+      kind: 'NAMES',
+      title: m.names.length === 1 ? w.names.one.replace('{title}', title) : w.names.many.replace('{n}', String(m.names.length)).replace('{title}', title),
+      detail: m.names.join(' · '),
+      story: m.n,
+      href: `/projects/${m.projectId}/voice`,
+      action: w.namesAction,
+      since: null,
+    });
+  }
+  for (const m of f.members) {
+    if (!m.escalation || (m.escalation.kind === 'pronunciation' && m.names.length)) continue;
+    const said = EPISODE_PROGRESS_WORDS.escalation[m.escalation.kind] ?? EPISODE_PROGRESS_WORDS.escalation.other!;
+    out.push({
+      kind: m.n === null ? 'FRAME' : 'STORY',
+      title: `${m.n === null ? EPISODE_PROGRESS_WORDS.frame.title : quoted(m.title)}: ${lowerFirst(said)}`,
+      detail: firstSentence(m.escalation.message, f.titles ?? {}),
+      story: m.n,
+      href: `/projects/${m.projectId}`,
+      action: m.n === null ? w.frameAction : w.storyAction,
+      since: m.escalation.at.toISOString(),
+    });
+  }
+  return out;
+}
+
+/** One lane with the facts it was said from. */
+interface LaneFacts {
+  n: number;
+  title: string;
+  era: string | null;
+  projectId: string | null;
+  candidate: CandidateRow | null;
+  member: MemberRow | null;
+  segment: SegmentRow | null;
+  lane: StoryLane;
+  escalation: ReturnType<typeof escalationOf>;
+  names: string[];
+  held: boolean;
+}
+
+/** The stories' lanes, in the journey's order (the running order once there is one, rank before), each from its facts. */
+function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
+  const candidates = l.candidates.get(e.id) ?? [];
+  const storySegments = (l.segments.get(e.id) ?? []).filter((s) => s.role === 'STORY');
+  const storyIds = (l.stories.get(e.id) ?? []).map((s) => s.projectId);
+  const rendering = (id: string) => (l.jobTypes.get(id)?.running.includes('ANIMATION_RENDER') ?? false) || l.renders.get(id)?.latest?.status === 'RUNNING';
+  const esc = e.holdReason ? l.escalation.get(e.frameProjectId)?.data : undefined;
+  return journey.lanes.map((jl) => {
+    const projectId = jl.projectId;
+    const c = (projectId ? candidates.find((x) => x.projectId === projectId) : candidates.find((x) => x.projectId === null && x.title === jl.title && (x.status === 'RESEARCHING' || x.status === 'ACCEPTED'))) ?? null;
+    const member = projectId ? (l.members.get(projectId) ?? null) : null;
+    const segment = storySegments.find((s) => (projectId !== null && s.storyProjectId === projectId) || (c !== null && s.candidateId === c.id)) ?? null;
+    const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
+    const render = projectId ? l.renders.get(projectId)?.latest : null;
+    const action = projectId ? l.actions.get(projectId) : undefined;
+    const escalation = escalationOf(action);
+    const names = projectId ? (l.names.get(projectId) ?? []) : [];
+    const held = heldOver(esc, c?.candidateKey ?? null);
+    const lane = storyLaneOf({
+      n: jl.n,
+      episodeStatus: e.status,
+      status: member?.status ?? null,
+      failedFromStatus: member?.failedFromStatus ?? null,
+      running: jobs?.running ?? [],
+      queued: jobs?.queued ?? [],
+      render: render ? { status: render.status, passed: passedRender(action) } : null,
+      segment: segment ? { status: segment.status } : null,
+      otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
+      escalation: escalation ? { kind: escalation.kind } : null,
+      names: names.length,
+      held,
+      empty: c === null && projectId === null,
+    });
+    return { n: jl.n, title: jl.title, era: jl.era, projectId, candidate: c, member, segment, lane, escalation, names, held };
+  });
+}
+
+/** The presenter's lane's facts: the frame project, its jobs, the running order's connective parts. */
+function frameOf(e: EpisodeRow, l: Loaded) {
+  const member = l.members.get(e.frameProjectId) ?? null;
+  const jobs = l.jobTypes.get(e.frameProjectId);
+  const parts = (l.segments.get(e.id) ?? []).filter((s) => s.role !== 'STORY');
+  const escalation = escalationOf(l.actions.get(e.frameProjectId));
+  const names = l.names.get(e.frameProjectId) ?? [];
+  const lane = frameLaneOf({
+    episodeStatus: e.status,
+    status: member?.status ?? null,
+    failedFromStatus: member?.failedFromStatus ?? null,
+    running: jobs?.running ?? [],
+    queued: jobs?.queued ?? [],
+    parts: parts.map((p) => ({ role: p.role, status: p.status })),
+    escalation: escalation ? { kind: escalation.kind } : null,
+    names: names.length,
+  });
+  return { member, parts, escalation, names, lane };
+}
+
+/** The episode's own jobs (on its frame) that are its step: the pitch, the assembly, the final check. */
+const OWN_JOBS: readonly JobType[] = ['EPISODE_PITCH', 'EPISODE_ASSEMBLE', 'EPISODE_QA'];
+
+/** The progress every read of the episode carries (the cards' and the page's): now, needs you, the lanes, activity. */
+function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null, journey: Journey, waiting: { sentence: string } | null) {
+  const lanes = lanesOf(e, journey, l);
+  const frame = lanes.length ? frameOf(e, l) : null;
+  const activity = activityOf(e, l, hold);
+  const titles = storyTitles(e, l);
+  const needsYou = needsYouOf({
+    status: e.status,
+    hold,
+    finding: !!activity.finding,
+    titles,
+    members: [
+      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names }] : [])),
+      ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names }] : []),
+    ],
+  });
+  const now = episodeNowOf({
+    status: e.status,
+    storiesTarget: e.storiesTarget,
+    held: hold !== null && isOpen(e.status),
+    journey: journey.now,
+    finding: !!activity.finding,
+    ownRunning: (l.jobTypes.get(e.frameProjectId)?.running ?? []).some((t) => OWN_JOBS.includes(t)),
+    lanes: lanes.map((x) => ({ n: x.n, at: x.lane.at, state: x.lane.state })),
+    frame: frame?.lane ?? null,
+    needs: needsYou,
+    waiting: waiting?.sentence ?? null,
+  });
+  const summary: EpisodeProgressSummaryView = {
+    now,
+    needsYou,
+    stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total })),
+    storiesLine: storiesLineOf(lanes.map((x) => x.lane)),
+    activity: { running: activity.running, queued: activity.queued },
+  };
+  return { summary, lanes, frame };
+}
+
+/** The page's own rows for the progress view: pictures, narrations, each member's spend, the runtime checks, the order's changes, the budget. */
+async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
+  const ids = [...l.members.values()].filter((m) => m.episodeId === e.id || m.id === e.frameProjectId).map((m) => m.id);
+  const idList = ids.length ? Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`)) : null;
+  const [thumbs, assemblies, spent, scripts, checks, orderEvents, budget] = await Promise.all([
+    idList
+      ? db.$queryRaw<{ project_id: string; id: string }[]>`
+          SELECT DISTINCT ON (a.project_id) a.project_id, a.id FROM media_assets a
+           WHERE a.project_id IN (${idList}) AND a.kind = 'IMAGE' AND a.mime_type LIKE 'image/%'
+           ORDER BY a.project_id, a.created_at DESC, a.id DESC`
+      : Promise.resolve([]),
+    idList
+      ? db.$queryRaw<{ project_id: string; id: string; total_duration_ms: number }[]>`
+          SELECT DISTINCT ON (v.project_id) v.project_id, v.id, v.total_duration_ms FROM voice_assemblies v
+           WHERE v.project_id IN (${idList}) AND v.complete AND v.status = 'APPROVED'
+           ORDER BY v.project_id, v.created_at DESC, v.id DESC`
+      : Promise.resolve([]),
+    idList
+      ? db.$queryRaw<{ project_id: string; total: string | null }[]>`
+          SELECT pc.project_id, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd, 0))::text AS total FROM provider_calls pc
+           WHERE pc.project_id IN (${idList}) GROUP BY pc.project_id`
+      : Promise.resolve([]),
+    // Each member's approved script's estimated length (the newest version).
+    idList
+      ? db.$queryRaw<{ project_id: string; estimated_duration_sec: number }[]>`
+          SELECT DISTINCT ON (s.project_id) s.project_id, s.estimated_duration_sec FROM scripts s
+           WHERE s.project_id IN (${idList}) AND s.status = 'APPROVED' AND s.estimated_duration_sec IS NOT NULL
+           ORDER BY s.project_id, s.version DESC`
+      : Promise.resolve([]),
+    db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: EPISODE_RUNTIME_CHECKED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, data: true, createdAt: true } }),
+    db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ORDER_SENT_BACK, EPISODE_ORDER_OVERRIDDEN] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 40, select: { type: true, data: true } }),
+    episodeBudget(db, e.id).catch((err: unknown) => {
+      if (err instanceof EpisodeBudgetUnreadableError) return null;
+      throw err;
+    }),
+  ]);
+  return {
+    thumbs: new Map(thumbs.map((t) => [t.project_id, mediaUrl(t.id)])),
+    assemblies: new Map(assemblies.map((a) => [a.project_id, { url: `/api/voice/assemblies/${a.id}/audio`, seconds: Math.round(a.total_duration_ms / 100) / 10 }])),
+    spent: new Map(spent.map((x) => [x.project_id, Math.round(num(x.total) * 100) / 100])),
+    scripts: new Map(scripts.map((x) => [x.project_id, x.estimated_duration_sec])),
+    checks: checks.flatMap((c) => {
+      const r = readRecordedCheck(c);
+      return r ? [r] : [];
+    }),
+    orderEvents: orderEvents.map((o) => ({ type: o.type, orderVersion: Number((o.data as { orderVersion?: unknown } | null)?.orderVersion ?? 0) })),
+    budget,
+  };
+}
+
+/** Why the running order in force is this one, in the owner's words (its version and the changes recorded on it). */
+export function orderWhy(version: number, events: readonly { type: string; orderVersion: number }[]): string {
+  const w = EPISODE_PROGRESS_WORDS.order;
+  if (events.some((x) => x.type === EPISODE_ORDER_OVERRIDDEN && x.orderVersion === version)) return w.overridden;
+  if (version <= 1) return w.first;
+  return events.some((x) => x.type === EPISODE_ORDER_SENT_BACK && x.orderVersion === version - 1) ? w.sentBack : w.redone;
+}
+
+/**
+ * The cost against the cap (§4.2): spent as the cards say it, committed and headroom from the episode's budget (A5a:
+ * each open member's cap, grants included), and each member against its own cap; committed is not shown, and why,
+ * while the budget cannot be read.
+ */
+export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'committedUsd' | 'headroomUsd' | 'members'> | null, laneOf: ReadonlyMap<string, number>): EpisodeBudgetView {
+  const m = EPISODE_PROGRESS_WORDS.members;
+  const members = (budget?.members ?? []).map((x) => {
+    const n = laneOf.get(x.projectId) ?? null;
+    const label = x.role === 'FRAME' ? m.FRAME : n !== null && !x.archived ? m.STORY.replace('{n}', String(n)) : m.REPLACED;
+    return { label, story: x.role === 'FRAME' || x.archived ? null : n, spentUsd: x.spentUsd, capUsd: x.capUsd, grantsUsd: x.grantsUsd };
+  });
+  members.sort((a, b) => (a.story ?? (a.label === m.FRAME ? 0 : 99)) - (b.story ?? (b.label === m.FRAME ? 0 : 99)));
+  const committed = budget ? Math.max(budget.committedUsd, cost.spentUsd) : null;
+  return {
+    spentUsd: cost.spentUsd,
+    capUsd: cost.capUsd ?? 0,
+    committedUsd: committed,
+    headroomUsd: budget ? budget.headroomUsd : null,
+    over: cost.over,
+    includesEstimates: cost.includesEstimates,
+    unpricedCalls: cost.unpricedCalls,
+    members,
+    unreadable: budget ? null : EPISODE_PROGRESS_WORDS.budgetUnreadable,
+  };
+}
+
+/** A part's planned seconds: the middle of its range. */
+const plannedMid = (s: SegmentRow) => {
+  const p = parsed(PlannedSec, s.plannedSec, { min: 0, max: 0 });
+  return Math.round((p.min + p.max) / 2);
+};
+
+/** The page's progress view: the summary's, with each story's picture, media, spend and length, the frame, the order, the runtime and the cost. */
+async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null, journey: Journey, waiting: { sentence: string } | null): Promise<EpisodeProgressView> {
+  const { summary, lanes, frame } = progressCore(e, l, hold, journey, waiting);
+  const rows = await progressRows(db, e, l);
+  const budgetOf = new Map((rows.budget?.members ?? []).map((m) => [m.projectId, m]));
+  const estimate = [...rows.checks].reverse().find((c) => c.check.stage === 'ESTIMATE')?.check ?? null;
+  const measured = [...rows.checks].reverse().find((c) => c.check.stage !== 'ESTIMATE')?.check ?? null;
+
+  const stories: EpisodeStoryProgressView[] = lanes.map((x, i) => {
+    const p = x.projectId;
+    const finished = p ? (l.renders.get(p)?.finished ?? null) : null;
+    const inEpisode = x.segment?.status === 'RENDERED' && !!x.segment.assetId;
+    const report = (finished?.report ?? null) as { durationMs?: unknown; narrationOffsetMs?: unknown } | null;
+    const renderMs = inEpisode && x.segment!.durationMs ? x.segment!.durationMs : typeof report?.durationMs === 'number' ? report.durationMs : null;
+    const offsetMs = inEpisode && x.segment!.narrationOffsetMs !== null ? x.segment!.narrationOffsetMs : typeof report?.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0;
+    const assemblyId = finished?.voice_assembly_id ?? null;
+    const videoAsset = inEpisode ? x.segment!.assetId! : (finished?.asset_id ?? null);
+    const narration = p ? (rows.assemblies.get(p) ?? null) : null;
+    const key = x.candidate?.candidateKey ?? null;
+    const measuredSec = key ? (measured?.stories.find((s) => s.key === key)?.sec ?? null) : null;
+    const estimatedSec = (p ? rows.scripts.get(p) : undefined) ?? (key ? (estimate?.stories.find((s) => s.key === key)?.sec ?? null) : null);
+    const runtime: EpisodeStoryProgressView['runtime'] =
+      renderMs !== null && videoAsset ? { seconds: Math.round(renderMs / 1000), basis: 'ANIMATION' } : narration ? { seconds: Math.round(narration.seconds), basis: 'NARRATION' } : measuredSec !== null ? { seconds: Math.round(measuredSec), basis: 'NARRATION' } : estimatedSec !== null ? { seconds: Math.round(estimatedSec), basis: 'ESTIMATE' } : null;
+    const member = p ? budgetOf.get(p) : undefined;
+    return {
+      ...summary.stories[i]!,
+      projectId: p,
+      era: x.era,
+      place: x.candidate?.region || null,
+      steps: x.lane.steps,
+      thumbnailUrl: p ? (rows.thumbs.get(p) ?? null) : null,
+      needsYou: x.lane.state === 'YOU' ? x.lane.doing : null,
+      held: x.held,
+      spentUsd: p ? (member?.spentUsd ?? rows.spent.get(p) ?? 0) : null,
+      capUsd: member?.capUsd ?? (p ? num(e.storyCapUsd) : null),
+      runtime,
+      narration,
+      video: videoAsset
+        ? { url: mediaUrl(videoAsset), seconds: renderMs !== null ? Math.round(renderMs / 1000) : null, inEpisode, captions: assemblyId ? { timelineUrl: `/api/voice/assemblies/${assemblyId}/timeline`, narrationOffsetMs: offsetMs ?? 0 } : null }
+        : null,
+      href: p ? `/projects/${p}` : null,
+    };
+  });
+
+  let frameView: EpisodeFrameProgressView | null = null;
+  if (frame) {
+    let before = 0;
+    const segments = l.segments.get(e.id) ?? [];
+    const labels = new Map<string, string>();
+    for (const s of segments) {
+      if (s.role === 'STORY') before++;
+      else labels.set(s.id, partLabel(s.role, before));
+    }
+    const fm = budgetOf.get(e.frameProjectId);
+    frameView = {
+      title: EPISODE_PROGRESS_WORDS.frame.title,
+      steps: frame.lane.steps,
+      state: frame.lane.state,
+      doing: frame.lane.doing,
+      done: frame.lane.done,
+      total: frame.lane.total,
+      parts: frame.parts.map((s, i) => ({ label: labels.get(s.id) ?? EPISODE_PROGRESS_WORDS.frame.parts[s.role], state: frame.lane.parts[i] ?? 'TODO', seconds: s.durationMs ? Math.round(s.durationMs / 1000) : null, videoUrl: s.status === 'RENDERED' && s.assetId ? mediaUrl(s.assetId) : null })),
+      spentUsd: fm?.spentUsd ?? rows.spent.get(e.frameProjectId) ?? 0,
+      capUsd: fm?.capUsd ?? null,
+      narration: rows.assemblies.get(e.frameProjectId) ?? null,
+    };
+  }
+
+  // The running order in force, each part as long as it is measured, else planned.
+  const segments = l.segments.get(e.id) ?? [];
+  let order: EpisodeOrderView | null = null;
+  if (segments.length) {
+    let before = 0;
+    const parts = segments.map((s) => {
+      if (s.role === 'STORY') {
+        const k = lanes.findIndex((x) => x.segment?.id === s.id);
+        const story = k >= 0 ? stories[k]! : null;
+        before++;
+        const seconds = s.durationMs ? Math.round(s.durationMs / 1000) : (story?.runtime?.seconds ?? plannedMid(s));
+        const state = s.status === 'RENDERED' ? 'DONE' : s.status === 'FAILED' ? 'FAILED' : story?.steps.at(-1)?.state === 'TODO' ? 'TODO' : (story?.state ?? 'TODO');
+        return { label: story?.title ?? partLabel('STORY', before - 1), story: story?.n ?? null, seconds, measured: !!s.durationMs || story?.runtime?.basis === 'NARRATION' || story?.runtime?.basis === 'ANIMATION', state, videoUrl: s.status === 'RENDERED' && s.assetId ? mediaUrl(s.assetId) : null } satisfies EpisodeOrderView['parts'][number];
+      }
+      const part = frameView?.parts[frame!.parts.findIndex((x) => x.id === s.id)];
+      return { label: part?.label ?? partLabel(s.role, before), story: null, seconds: s.durationMs ? Math.round(s.durationMs / 1000) : plannedMid(s), measured: !!s.durationMs, state: part?.state ?? 'TODO', videoUrl: part?.videoUrl ?? null } satisfies EpisodeOrderView['parts'][number];
+    });
+    order = { version: e.orderVersion, why: orderWhy(e.orderVersion, rows.orderEvents), parts, totalSec: parts.reduce((n, p) => n + p.seconds, 0) };
+  }
+
+  const win = view.runtimeMinutes.max > 0 ? { minSec: view.runtimeMinutes.min * 60, maxSec: view.runtimeMinutes.max * 60 } : null;
+  const checkFacts: RuntimeCheckFact[] = rows.checks.map((c) => ({ stage: c.check.stage, totalSec: c.check.totalSec, action: c.check.action, window: c.check.window, at: c.createdAt.toISOString() }));
+  const cut = [...view.cuts].reverse().find((c) => c.durationMs && (c.status === 'READY' || c.status === 'APPROVED')) ?? null;
+  const runtime = runtimeOf(win, checkFacts, cut ? { seconds: Math.round(cut.durationMs! / 1000), at: cut.finishedAt ?? cut.createdAt } : null);
+  const laneOf = new Map(lanes.flatMap((x) => (x.projectId ? [[x.projectId, x.n] as const] : [])));
+  const budget = budgetViewOf(costOf(e, l.spend), rows.budget, laneOf);
+  const progress = { ...summary, stories, frame: frameView, order, runtime, budget };
+  return { ...progress, shows: sectionsOf(progress, { status: e.status, cuts: view.cuts.length }) };
+}
+
 function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
   const view = episodeView(e, l);
   const hold = holdOf(e, l);
   const settings = EpisodeSettings.safeParse(e.settings);
   const topic = settings.success ? (settings.data.topic ?? null) : null;
+  const waiting = waitingOf(e, l);
+  const journey = journeyOf(e, view, l, hold);
   return {
     id: e.id,
     channel: e.channel,
@@ -581,8 +1103,8 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     pilot: view.pilot,
     open: isOpen(e.status),
     hold: hold ? { sentence: hold.sentence, at: hold.at } : null,
-    waiting: waitingOf(e, l),
-    journey: journeyOf(e, view, l, hold),
+    waiting,
+    journey,
     frameUrl: l.frames.get(e.id) ?? null,
     cost: costOf(e, l.spend),
     href: `/episodes/${e.id}`,
@@ -590,6 +1112,7 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     createdAt: e.createdAt.toISOString(),
     updatedAt: e.updatedAt.toISOString(),
     mock: l.mock.has(e.id),
+    progress: progressCore(e, l, hold, journey, waiting).summary,
   };
 }
 
@@ -636,6 +1159,9 @@ export async function loadEpisodePage(db: Database, id: string): Promise<Episode
   const openHold = holdOf(row, l);
   const namedStories = l.named.get(row.frameProjectId)?.stories ?? [];
   const named = namedStories.map((s) => namedView(s, openHold));
+  const waiting = waitingOf(row, l);
+  const journey = journeyOf(row, view, l, openHold);
+  const progress = await progressPage(db, row, view, l, openHold, journey, waiting);
   return {
     ...view,
     topic: settings.success ? (settings.data.topic ?? null) : null,
@@ -647,11 +1173,12 @@ export async function loadEpisodePage(db: Database, id: string): Promise<Episode
     named,
     picks: picksOf(view.candidates, namedStories),
     openHold,
-    waiting: waitingOf(row, l),
-    journey: journeyOf(row, view, l, openHold),
+    waiting,
+    journey,
     cost: costOf(row, l.spend),
     frameUrl: l.frames.get(row.id) ?? null,
     since: (l.statusAt.get(row.frameProjectId) ?? row.createdAt).toISOString(),
     mock: l.mock.has(row.id),
+    progress,
   };
 }

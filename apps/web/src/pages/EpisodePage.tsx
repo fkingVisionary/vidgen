@@ -7,7 +7,8 @@ import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { Uploading, WatchApprove, WentOut } from '../components/episode/WatchApprove.tsx';
 import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
 import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
-import { JourneyLanes, JourneyRail, JourneySpend, MockLabel } from '../components/progress.tsx';
+import { CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
+import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import {
   JUST_ASKED_MS,
   MORE_DEFAULT,
@@ -19,6 +20,7 @@ import {
   choiceCost,
   choicesFor,
   denialProblem,
+  episodeRefetchMs,
   findingMoreCount,
   lookingNamed,
   pickNumber,
@@ -43,10 +45,9 @@ export function EpisodePage() {
   const q = useQuery({
     queryKey: ['episode', id],
     queryFn: () => episodesApi.episode(id),
-    refetchInterval: (query) => {
-      const d = query.state.data;
-      return d?.status === 'PITCHING' || d?.topUps?.pending || d?.named.some((s) => s.looking) ? 4_000 : 15_000;
-    },
+    // Every 4 s while stories are being found, 5 s while a job runs or something waits for the owner, 30 s otherwise;
+    // never once it has ended (design §4.3).
+    refetchInterval: (query) => (query.state.data ? episodeRefetchMs(query.state.data) : 5_000),
   });
   // Said once the page has moved on: a Start this tab sent after the episode had started elsewhere.
   const [notice, setNotice] = useState<string | null>(null);
@@ -515,11 +516,14 @@ const DOT: Record<JourneyTone, string> = {
   ENDED: 'bg-stone-400 ring-stone-200',
 };
 
-/** Once started: the now sentence, the six steps with a lane per story, any hold as one card, and the spend against the cap. */
+/**
+ * Once started (V4, design §4.1): the now sentence; what needs the owner (the hold's choices answer it here); the
+ * steps; a lane per story with its seven steps, its picture, length and spend, and its animation once it exists; the
+ * presenter's parts; the running order; the running time against the window; the cost against the cap; the finished
+ * video. A section shows only once the Director has recorded what it says (the server's `shows`).
+ */
 function Following({ e, notice }: { e: EpisodePageView; notice: string | null }) {
-  const { now } = e.journey;
-  // What the Director waits for, in plain words, while no hold is open (V5); else the journey's own second line.
-  const second = (!e.openHold && e.waiting?.sentence) || (now.more ?? (now.left ? `${now.left[0]!.toUpperCase()}${now.left.slice(1)}.` : null));
+  const p = e.progress;
   return (
     <>
       {notice && (
@@ -527,28 +531,20 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
           {notice}
         </p>
       )}
-      <section className="rounded-lg border border-stone-200 bg-white px-4 py-3" aria-label="Now" data-now-card data-tone={now.tone}>
-        <div className="flex items-start gap-2.5">
-          <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]}`} aria-hidden="true" />
-          <div className="min-w-0 space-y-0.5">
-            <h2 className="text-base leading-snug font-semibold break-words text-stone-900">{now.text}</h2>
-            {second && <p className="text-sm break-words text-stone-600">{second}</p>}
-          </div>
-        </div>
-      </section>
-      {e.openHold && e.openHold.choices.length > 0 && <OpenHoldCard episodeId={e.id} hold={e.openHold} />}
-      {e.openHold && e.openHold.choices.length === 0 && (
-        <div className="rounded-md bg-amber-50 px-3 py-2 text-sm break-words text-amber-900">
-          <p>{e.openHold.sentence}</p>
-          <Details text={e.openHold.details} />
-        </div>
+      <ProgressNow now={p.now} />
+      {p.shows.needsYou && <NeedsYouStack e={e} />}
+      {p.shows.rail && (
+        <section className="rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>
+          <JourneyRail j={e.journey} />
+        </section>
       )}
-      <section className="space-y-3 rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>
-        <JourneyRail j={e.journey} />
-        {e.journey.lanes.length > 0 && <JourneyLanes lanes={e.journey.lanes} />}
-      </section>
-      <JourneySpend cost={e.cost} />
-      {e.journey.now.tone === 'ENDED' && (
+      {p.shows.stories && <StoryLanes stories={p.stories} />}
+      {p.shows.frame && p.frame && <FrameLane frame={p.frame} />}
+      {p.shows.order && p.order && <RunningOrder order={p.order} />}
+      {p.shows.runtime && p.runtime && <RuntimeWindow runtime={p.runtime} />}
+      {p.shows.cost && <CostAgainstCap budget={p.budget} stories={p.stories} />}
+      {p.shows.cuts && <Cuts cuts={e.cuts} />}
+      {p.now.tone === 'ENDED' && (
         <Link to={`/new?channel=${encodeURIComponent(e.channel.slug)}&from=${e.id}`} className={bigButton}>
           Start a new video
         </Link>

@@ -1,4 +1,4 @@
-import { EpisodePitchInput, type EpisodeCountOption, type EpisodePageView, type EpisodePickView, type EpisodeTopicIdeasView, type MinuteRange } from '@docengine/core';
+import { EpisodePitchInput, type EpisodeCountOption, type EpisodeNeedView, type EpisodePageView, type EpisodePickView, type EpisodeStoryLineView, type EpisodeTopicIdeasView, type LaneStepState, type MinuteRange } from '@docengine/core';
 import { withLocal } from './format.ts';
 
 /**
@@ -477,4 +477,147 @@ export function freshCostWords(costUsd: number | null, mock: boolean): string | 
   if (costUsd < 0.005) return 'less than 1¢';
   if (costUsd < 0.995) return `about ${Math.round(costUsd * 100)}¢`;
   return `about ${dollars(Math.round(costUsd * 100) / 100)}`;
+}
+
+// ── V4: the episode being made ───────────────────────────────────────────────
+
+/** How often an episode is read while it is being made (design §4.3): fast while it moves or asks, slow otherwise. */
+export const PROGRESS_FAST_MS = 5_000;
+export const PROGRESS_SLOW_MS = 30_000;
+/** While its stories are being found (V3): read faster still. */
+export const PROGRESS_FINDING_MS = 4_000;
+/** The statuses an episode ends in: nothing more moves, so it is read no more. */
+const ENDED_STATUSES = new Set(['DENIED', 'REJECTED', 'CANCELLED', 'PUBLISHED']);
+
+type Moving = { status: string; progress?: { activity: { running: boolean; queued: boolean }; needsYou: readonly unknown[] } | null };
+
+/** It moves (a job of a member runs or waits to run) or a card of it is open for the owner. */
+const moving = (e: Moving) => !!e.progress && (e.progress.activity.running || e.progress.activity.queued || e.progress.needsYou.length > 0);
+
+/**
+ * The episode page's refresh (§4.3): every 5 s while a job of any member runs or a card is open, every 30 s otherwise,
+ * and not at all once the episode ended; every 4 s while its stories are being found (V3's pitch, "Suggest more", a
+ * named story looked for again).
+ */
+export function episodeRefetchMs(e: (Moving & Partial<Pick<EpisodePageView, 'topUps' | 'named'>>) | undefined): number | false {
+  if (!e) return PROGRESS_SLOW_MS;
+  if (ENDED_STATUSES.has(e.status)) return false;
+  if (e.status === 'PITCHING' || e.topUps?.pending || e.named?.some((s) => s.looking)) return PROGRESS_FINDING_MS;
+  return moving(e) ? PROGRESS_FAST_MS : PROGRESS_SLOW_MS;
+}
+
+/** Making's and Home's open episodes: every 5 s while any of them moves or asks, every 30 s otherwise. */
+export function boardRefetchMs(episodes: readonly Moving[] | undefined): number {
+  return (episodes ?? []).some((e) => !ENDED_STATUSES.has(e.status) && moving(e)) ? PROGRESS_FAST_MS : PROGRESS_SLOW_MS;
+}
+
+/**
+ * The running order's bar: each part as wide as its seconds, a short part never narrower than `min` percent (so it
+ * can be seen and tapped), the widths adding up to 100.
+ */
+export function orderWidths(seconds: readonly number[], min = 4): number[] {
+  const total = seconds.reduce((n, s) => n + Math.max(0, s), 0);
+  if (!seconds.length) return [];
+  if (total <= 0) return seconds.map(() => 100 / seconds.length);
+  const raw = seconds.map((s) => (Math.max(0, s) / total) * 100);
+  const small = raw.map((w) => w < min);
+  const fixed = small.filter(Boolean).length * min;
+  const rest = raw.reduce((n, w, i) => (small[i] ? n : n + w), 0);
+  if (fixed >= 100 || rest <= 0) return seconds.map(() => 100 / seconds.length);
+  return raw.map((w, i) => (small[i] ? min : (w / rest) * (100 - fixed)));
+}
+
+/** Where the runtime scale puts the window and each marker, in percent of its width (a little room either side). */
+export function runtimeScale(window: { minSec: number; maxSec: number }, marks: readonly number[]): { from: number; to: number; window: { left: number; width: number }; marks: number[] } {
+  const lo = Math.min(window.minSec, ...marks);
+  const hi = Math.max(window.maxSec, ...marks);
+  const pad = Math.max(30, (hi - lo) * 0.15);
+  const from = Math.max(0, lo - pad);
+  const to = hi + pad;
+  const at = (s: number) => ((s - from) / (to - from)) * 100;
+  return { from, to, window: { left: at(window.minSec), width: at(window.maxSec) - at(window.minSec) }, marks: marks.map(at) };
+}
+
+/** A part of the narration as its timeline gives it: its words on the narration's clock. */
+export interface TimedWords {
+  words: readonly { word: string; startMs: number; endMs: number }[];
+}
+
+const vttTime = (ms: number) => {
+  const t = Math.max(0, Math.round(ms));
+  const h = Math.floor(t / 3_600_000);
+  const m = Math.floor((t % 3_600_000) / 60_000);
+  const s = Math.floor((t % 60_000) / 1000);
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(t % 1000).padStart(3, '0')}`;
+};
+
+/**
+ * A story's captions as WebVTT, from the narration its animation was timed on: each part's words in cues of at most
+ * `maxChars` characters (never across two parts), moved by where the narration starts in the MP4. Null with no words.
+ */
+export function captionsVtt(parts: readonly TimedWords[], offsetMs: number, maxChars = 42): string | null {
+  const cues: string[] = [];
+  for (const part of parts) {
+    let line: { word: string; startMs: number; endMs: number }[] = [];
+    const flush = () => {
+      if (!line.length) return;
+      cues.push(`${vttTime(line[0]!.startMs + offsetMs)} --> ${vttTime(line.at(-1)!.endMs + offsetMs)}\n${line.map((w) => w.word).join(' ')}`);
+      line = [];
+    };
+    for (const w of part.words) {
+      const text = [...line.map((x) => x.word), w.word].join(' ');
+      if (line.length && text.length > maxChars) flush();
+      line.push(w);
+      if (/[.!?]$/.test(w.word)) flush();
+    }
+    flush();
+  }
+  return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : null;
+}
+
+/** The words the progress view's own sections say (the server sends the rest). */
+export const PROGRESS_PAGE_WORDS = {
+  needsYou: 'Needs you',
+  stories: 'Stories',
+  order: 'Running order',
+  runtime: 'Running time',
+  cost: 'Cost so far',
+  cuts: 'The finished video',
+  play: 'Play',
+  listen: 'Listen',
+  hide: 'Hide',
+  openStory: 'Open the story',
+  inEpisode: 'In the episode: passed by the Judge',
+  notYetChecked: 'Not checked by the Judge yet',
+  noCaptions: 'No captions: its narration has no timed words',
+  stepOf: 'Step {n} of {total}: {step}',
+  allDone: 'All {total} steps done',
+  basis: { ANIMATION: 'animated', NARRATION: 'narrated', ESTIMATE: 'script estimate' },
+  planned: 'planned',
+  measured: 'measured',
+  window: 'window {from} to {to}',
+  spent: 'spent',
+  committed: 'committed',
+  cap: 'cap',
+  headroom: '{amount} left under the cap',
+  partEstimated: 'part of it is estimated',
+  over: 'over the cap',
+  grants: '{amount} added',
+  cut: { ASSEMBLING: 'Being put together', READY: 'Ready', REJECTED: 'Sent back', APPROVED: 'Approved', FAILED: 'Could not be put together' } as Readonly<Record<string, string>>,
+  chapters: 'Chapters',
+  newVideo: 'Start a new video',
+} as const;
+
+/** A story's seven steps as cells on its card: the done ones, then the one it is at (as it stands), then the rest. */
+export function storyCells(s: Pick<EpisodeStoryLineView, 'done' | 'total' | 'state'>): LaneStepState[] {
+  return Array.from({ length: s.total }, (_, i) => (i < s.done ? 'DONE' : i === s.done ? s.state : 'TODO'));
+}
+
+/**
+ * What a card lists under its now sentence: each thing that waits for the owner, at most `max`, the hold by its own
+ * sentence; a gate is left out (the now sentence already says it).
+ */
+export function cardNeeds(needs: readonly Pick<EpisodeNeedView, 'kind' | 'title' | 'detail'>[], max = 3): { lines: string[]; more: number } {
+  const said = needs.filter((n) => n.kind !== 'GATE_1' && n.kind !== 'GATE_2').map((n) => (n.kind === 'HOLD' && n.detail ? n.detail : n.title));
+  return { lines: said.slice(0, max), more: Math.max(0, said.length - max) };
 }

@@ -1,0 +1,718 @@
+import type { EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
+import type { EscalationKind } from './production-progress.ts';
+import { storiesWords, type JourneyTone } from './journey.ts';
+
+/**
+ * The episode as a progress view (V4; docs/design/studio-audits/episodes-dashboard.md §4): what the episode is doing
+ * now, what waits for the owner, how far each story is through its seven steps, the presenter's parts (the frame: cold
+ * open, introduction, links, ending), the running order, the runtime against its window and the cost against its cap.
+ * The read model (apps/api episode-views.ts) reads the facts the Director, the Autopilot and the jobs record, and these
+ * pure functions say them, so the page and the cards on Making and Home agree (§4.2: "the mapping from facts to a lane
+ * is a pure function ... in core"). Plain words only: no status names, codes, keys or ids reach the owner.
+ */
+
+// ── A story's seven steps ────────────────────────────────────────────────────
+
+/** A story's own steps, the owner's list (§4.2). */
+export const STORY_LANE_STEPS = ['RESEARCH', 'COMMISSION', 'STORY', 'SCRIPT', 'NARRATION', 'STORYBOARD', 'RENDER'] as const;
+export type StoryLaneStep = (typeof STORY_LANE_STEPS)[number];
+
+/**
+ * How a step stands: done, being done, being checked by the Judge, a wait (planned, or its turn), waiting for the
+ * owner, failed, not started.
+ */
+export const LANE_STEP_STATES = ['DONE', 'WORKING', 'JUDGE', 'WAIT', 'YOU', 'FAILED', 'TODO'] as const;
+export type LaneStepState = (typeof LANE_STEP_STATES)[number];
+
+/** One step of a lane: its label and how it stands. */
+export interface LaneStepView {
+  step: string;
+  label: string;
+  state: LaneStepState;
+}
+
+export const EPISODE_PROGRESS_WORDS = {
+  steps: { RESEARCH: 'Research', COMMISSION: 'Research check', STORY: 'Story', SCRIPT: 'Script', NARRATION: 'Narration', STORYBOARD: 'Storyboard', RENDER: 'Animation' } satisfies Record<StoryLaneStep, string>,
+  /** What the stories' line on a card says a story has been through ("2 of 3 stories drawn"). */
+  through: { RESEARCH: 'researched', COMMISSION: 'commissioned', STORY: 'planned', SCRIPT: 'scripted', NARRATION: 'voiced', STORYBOARD: 'drawn', RENDER: 'animated' } satisfies Record<StoryLaneStep, string>,
+  /** A step being done ("Writing the script"). */
+  working: { RESEARCH: 'Researching', COMMISSION: 'The Judge is checking the research', STORY: 'Planning the story', SCRIPT: 'Writing the script', NARRATION: 'Recording the narration', STORYBOARD: 'Drawing the storyboard', RENDER: 'Animating' } satisfies Record<StoryLaneStep, string>,
+  /** A story mining job: the story found in the research, before its plan. */
+  mining: 'Finding the story in the research',
+  /** A step at its gate, being checked. */
+  judge: {
+    RESEARCH: 'The Judge is checking the research',
+    COMMISSION: 'The Judge is checking the research',
+    STORY: 'The Judge is checking the story',
+    SCRIPT: 'The Judge is reading the script',
+    NARRATION: 'The narration is being checked',
+    STORYBOARD: 'The Judge is checking the storyboard',
+    RENDER: 'The Judge is watching the animation',
+  } satisfies Record<StoryLaneStep, string>,
+  /** What the stories are doing, said of several ("animating story 2 of 3"). */
+  doingOf: { RESEARCH: 'researching {stories}', COMMISSION: 'checking the research of {stories}', STORY: 'planning {stories}', SCRIPT: 'writing {stories}', NARRATION: 'voicing {stories}', STORYBOARD: 'storyboarding {stories}', RENDER: 'animating {stories}' } satisfies Record<StoryLaneStep, string>,
+  judgeOf: 'the Judge is checking {stories}',
+  wait: {
+    TURN: 'Waits its turn',
+    QUEUED: 'Waiting to start',
+    ORDER: 'Waits for the running order',
+    RUNTIME: 'Waits for the running time check',
+    ONE_RENDER: 'Waits: one story is animated at a time',
+    PASSED: 'Passed by the Judge: it joins the episode at the next look',
+    RETRY: 'Being tried again',
+  },
+  failed: { RESEARCH: 'The research failed: the episode decides whether the story is replaced', RENDER: 'The animation failed', other: 'A step failed' },
+  done: 'Done: it is in the episode',
+  names: { one: 'Waits for you: how 1 name is said', many: 'Waits for you: how {n} names are said' },
+  held: 'Waits for you: the episode is on hold over it',
+  notYet: 'Not started',
+  /** A story's escalation, by its kind: what the owner is asked, in their words. */
+  escalation: {
+    budget: 'Its next step costs more than its budget allows',
+    config: "Its channel's settings cannot be read",
+    'judge-unavailable': 'The Judge could not answer',
+    'judge-escalated': 'The Judge wants you to look at it',
+    'rounds-exhausted': 'It was sent back as often as it may be',
+    stuck: 'A decision on it did not go through',
+    'job-failed': 'A step of it failed',
+    'nothing-to-judge': 'Nothing of it is ready to be checked',
+    'cannot-start': 'Its next step could not start',
+    'cannot-approve': 'It passed, and the approval did not go through',
+    'cannot-send-back': 'It could not be sent back',
+    pronunciation: 'Names in it need your pronunciation',
+    other: 'It waits for you',
+  } as Readonly<Record<string, string>>,
+  frame: {
+    title: "The presenter's parts",
+    steps: { SCRIPT: 'Script', CHECK: 'Script check', NARRATION: 'Narration', PARTS: 'Parts' },
+    notYet: "Starts once the stories are voiced and their running time is checked",
+    writing: "Writing the presenter's script",
+    checking: "The Judge is reading the presenter's script",
+    recording: "Recording the presenter's lines",
+    recordingCheck: "The presenter's recording is being checked",
+    making: "Making the presenter's parts ({done} of {total} done)",
+    madeAll: "All the presenter's parts are made",
+    partsWait: "The presenter's parts are made once every story is animated",
+    failed: "A part of the presenter's failed",
+    parts: { COLD_OPEN: 'Cold open', INTRO: 'Introduction', TRANSITION: 'Link: story {a} to {b}', CONCLUSION: 'Ending', STORY: 'Story {n}' } satisfies Record<EpisodeSegmentRole, string>,
+  },
+  now: {
+    working: 'Working: {what}',
+    you: 'Needs you: {what}',
+    stopped: 'Stopped: {what}',
+    waiting: 'Waiting: {what}',
+    held: 'Needs you: the episode is on hold',
+    heldMore: 'Answer the question below and it goes on.',
+    pick: 'Needs you: pick the stories',
+    approve: 'Needs you: watch the finished video and approve it',
+    ended: { DENIED: 'Stopped: you turned the stories down', REJECTED: 'Stopped: you turned the finished video down', CANCELLED: 'Stopped: the episode was cancelled' },
+    published: 'Out: published',
+    alsoYou: { one: '1 thing below needs you.', many: '{n} things below need you.' },
+    nothingYou: 'Nothing needs you.',
+    more: '{n} more',
+    own: { PITCHING: 'finding stories', ORDERING: 'putting the stories in order', ASSEMBLING: 'putting the video together', QA: 'the final check is watching the video' } as Readonly<Partial<Record<EpisodeStatus, string>>>,
+  },
+  needs: {
+    gate1: 'Pick the stories',
+    gate2: 'Watch the finished video and approve it',
+    hold: 'The episode is on hold',
+    names: { one: 'Check how 1 name is said in {title}', many: 'Check how {n} names are said in {title}' },
+    namesAction: 'Check the names',
+    storyAction: 'Open the story',
+    frameAction: "Open the presenter's parts",
+    answerAction: 'Answer below',
+    watchAction: 'Watch below',
+  },
+  runtime: {
+    ESTIMATE: "The scripts' estimate",
+    MEASURED: 'The narration, measured',
+    FRAME: "The narration with the presenter's parts",
+    CUT: 'The finished video',
+    did: {
+      IN_WINDOW: 'in the window',
+      STANDBY: 'a standby story was commissioned',
+      ADD_STORY: 'a story was added',
+      PROMOTE_STANDBY: 'the standby story was brought in',
+      TIGHTEN: 'the longest story was shortened',
+      DROP: 'a story was dropped',
+      ESCALATE: 'outside the window: you were asked',
+    } as Readonly<Record<string, string>>,
+    verdict: { UNDER: 'under the window', INSIDE: 'inside the window', OVER: 'over the window' },
+  },
+  order: {
+    first: 'The first running order',
+    sentBack: 'Changed after the Judge sent the order back',
+    overridden: 'You went on with it after the Judge sent it back',
+    redone: 'Written again after a story changed',
+  },
+  members: { FRAME: "The presenter's parts", STORY: 'Story {n}', REPLACED: 'A replaced story' },
+  budgetUnreadable: "The episode's budget cannot be read right now: what is committed is not shown",
+} as const;
+
+const fill = (template: string, vars: Readonly<Record<string, string | number>>): string => template.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));
+const lower = (s: string): string => (s ? s[0]!.toLowerCase() + s.slice(1) : s);
+const upper = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+
+/** Where each project status puts a story among its seven steps (§4.2). */
+export const LANE_STEP_OF_STATUS: Readonly<Record<Exclude<ProjectStatus, 'FAILED'>, StoryLaneStep>> = {
+  IDEA: 'RESEARCH',
+  RESEARCHING: 'RESEARCH',
+  RESEARCH_REVIEW: 'COMMISSION',
+  RESEARCH_COMPLETE: 'STORY',
+  STORY_MINING: 'STORY',
+  STORY_SELECTION: 'STORY',
+  STORY_ARCHITECTING: 'STORY',
+  STORY_REVIEW: 'STORY',
+  STORY_APPROVED: 'STORY',
+  SCRIPT_DRAFT: 'SCRIPT',
+  SCRIPT_REVIEW: 'SCRIPT',
+  SCRIPT_APPROVED: 'SCRIPT',
+  VOICE_GENERATING: 'NARRATION',
+  VOICE_REVIEW: 'NARRATION',
+  VOICE_COMPLETE: 'NARRATION',
+  VISUAL_PLANNING: 'STORYBOARD',
+  STORYBOARD_REVIEW: 'STORYBOARD',
+  STORYBOARD_APPROVED: 'RENDER',
+  VISUAL_GENERATING: 'RENDER',
+  VISUAL_REVIEW: 'RENDER',
+  EDITING: 'RENDER',
+  RENDERING: 'RENDER',
+  QA: 'RENDER',
+  APPROVED: 'RENDER',
+  PUBLISHED: 'RENDER',
+};
+
+/** Statuses that finish their step: the story stands at the next one (STORYBOARD_APPROVED: at its animation). */
+const MILESTONES: ReadonlySet<ProjectStatus> = new Set(['STORY_APPROVED', 'SCRIPT_APPROVED', 'VOICE_COMPLETE']);
+/** Statuses at a gate: the Judge (or the checks) decide them. */
+const GATES: ReadonlySet<ProjectStatus> = new Set(['RESEARCH_REVIEW', 'STORY_SELECTION', 'STORY_REVIEW', 'SCRIPT_REVIEW', 'VOICE_REVIEW', 'STORYBOARD_REVIEW']);
+/** The jobs that do each step. */
+const STEP_JOBS: Readonly<Record<StoryLaneStep, readonly JobType[]>> = {
+  RESEARCH: ['RESEARCH'],
+  COMMISSION: [],
+  STORY: ['STORY_MINING', 'STORY_ARCHITECTURE', 'STORY_ANGLES'],
+  SCRIPT: ['SCRIPT'],
+  NARRATION: ['VOICE'],
+  STORYBOARD: ['VISUAL_PLAN', 'STORYBOARD_PREVIEW'],
+  RENDER: ['ANIMATION_RENDER'],
+};
+/** The episode statuses before its stories are narrated (a scripted story waits for the order) and before PRODUCING. */
+const BEFORE_NARRATING: ReadonlySet<EpisodeStatus> = new Set(['PITCHING', 'PITCHED', 'COMMISSIONING', 'SCRIPTING', 'ORDERING']);
+const BEFORE_PRODUCING: ReadonlySet<EpisodeStatus> = new Set([...BEFORE_NARRATING, 'NARRATING']);
+
+/** One story's facts, as the read model finds them. */
+export interface StoryFacts {
+  /** The lane's number (the journey's: running order once there is one, rank before). */
+  n: number;
+  episodeStatus: EpisodeStatus;
+  /** The story's project, or null while it has none yet. */
+  status: ProjectStatus | null;
+  failedFromStatus?: ProjectStatus | null;
+  /** The types of its jobs running, and queued. */
+  running?: readonly JobType[];
+  queued?: readonly JobType[];
+  /** Its newest animation render (null: none), and whether the Judge passed it (the Autopilot recorded its segment). */
+  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean } | null;
+  /** Its part of the running order in force (null: no order yet). */
+  segment?: { status: EpisodeSegmentStatus } | null;
+  /** Another story of the episode is being animated now (one render at a time). */
+  otherRendering?: boolean;
+  /** An escalation open on it (the Autopilot asked the owner since it came to its status). */
+  escalation?: { kind: EscalationKind | 'other' } | null;
+  /** How many of its names wait for the owner's pronunciation. */
+  names?: number;
+  /** The episode's hold is about this story. */
+  held?: boolean;
+  /** A slot no story fills yet. */
+  empty?: boolean;
+}
+
+/** A lane as the progress view says it. */
+export interface StoryLane {
+  steps: LaneStepView[];
+  /** The step it stands at (null: all done). */
+  at: StoryLaneStep | null;
+  /** How that step stands (DONE once every step is). */
+  state: LaneStepState;
+  /** The sentence for it: "Writing the script", "Waits for the running order". */
+  doing: string;
+  done: number;
+  total: number;
+}
+
+/**
+ * A story's seven steps from its facts (§4.2): the steps before the one it stands at are done, the ones after not
+ * started, and the one it stands at says what is happening to it: worked on (a job of the step runs), checked (at its
+ * gate), a planned wait (scripted, it waits for the running order; voiced, for the running time check; one story is
+ * animated at a time), the owner's (an escalation, names to check, the episode's hold over it), failed, or done (its
+ * animation passed the Judge and is the story's part of the running order).
+ */
+export function storyLaneOf(f: StoryFacts): StoryLane {
+  const running = new Set(f.running ?? []);
+  const queued = new Set(f.queued ?? []);
+  const failed = f.status === 'FAILED';
+  const eff: Exclude<ProjectStatus, 'FAILED'> = f.status === null ? 'IDEA' : failed ? (f.failedFromStatus && f.failedFromStatus !== 'FAILED' ? f.failedFromStatus : 'RESEARCHING') : (f.status as Exclude<ProjectStatus, 'FAILED'>);
+  let at: StoryLaneStep | null = LANE_STEP_OF_STATUS[eff];
+  if (!failed && MILESTONES.has(eff)) at = STORY_LANE_STEPS[STORY_LANE_STEPS.indexOf(at) + 1] ?? null;
+  const rendered = f.segment?.status === 'RENDERED';
+  if (at === 'RENDER' && rendered && !failed) at = null;
+
+  const w = EPISODE_PROGRESS_WORDS;
+  if (f.empty) return { steps: STORY_LANE_STEPS.map((step) => ({ step, label: w.steps[step], state: 'TODO' })), at: 'RESEARCH', state: 'TODO', doing: w.notYet, done: 0, total: STORY_LANE_STEPS.length };
+  let state: LaneStepState = 'DONE';
+  let doing: string = w.done;
+  if (at !== null) {
+    const stepRuns = STEP_JOBS[at].some((t) => running.has(t));
+    const stepQueued = STEP_JOBS[at].some((t) => queued.has(t));
+    const runningStep = STORY_LANE_STEPS.find((s) => STEP_JOBS[s].some((t) => running.has(t))) ?? null;
+    const anyRuns = running.size > 0;
+    const anyQueued = queued.size > 0;
+    const retried = failed && (anyRuns || anyQueued);
+    const render = f.render ?? null;
+    if (f.escalation && !anyRuns) {
+      state = 'YOU';
+      doing = w.escalation[f.escalation.kind] ?? w.escalation.other!;
+    } else if (f.held) {
+      state = 'YOU';
+      doing = w.held;
+    } else if ((f.names ?? 0) > 0 && !anyRuns) {
+      state = 'YOU';
+      doing = f.names === 1 ? w.names.one : fill(w.names.many, { n: f.names! });
+    } else if (failed && !retried) {
+      state = 'FAILED';
+      doing = at === 'RESEARCH' ? w.failed.RESEARCH : w.failed.other;
+    } else if (retried) {
+      [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', w.wait.QUEUED];
+    } else if (at === 'RENDER') {
+      if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') [state, doing] = ['FAILED', w.failed.RENDER];
+      else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', w.working.RENDER];
+      else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
+      else if (f.otherRendering) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
+      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', w.wait.QUEUED];
+      else [state, doing] = ['WAIT', w.wait.TURN];
+    } else if (stepRuns || runningStep) {
+      // A job of the step runs, or one of another (more research sent back from the check, a script tightened).
+      const s = stepRuns ? at : runningStep!;
+      state = 'WORKING';
+      doing = s === 'STORY' && running.has('STORY_MINING') ? w.mining : w.working[s];
+    } else if (GATES.has(eff)) {
+      [state, doing] = ['JUDGE', w.judge[at]];
+    } else if (at === 'NARRATION' && eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) {
+      [state, doing] = ['WAIT', w.wait.ORDER];
+    } else if (at === 'STORYBOARD' && eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)) {
+      [state, doing] = ['WAIT', w.wait.RUNTIME];
+    } else if (stepQueued || anyQueued) {
+      [state, doing] = ['WAIT', w.wait.QUEUED];
+    } else {
+      [state, doing] = ['WAIT', w.wait.TURN];
+    }
+  }
+  const atIndex = at === null ? STORY_LANE_STEPS.length : STORY_LANE_STEPS.indexOf(at);
+  const steps: LaneStepView[] = STORY_LANE_STEPS.map((step, i) => ({ step, label: w.steps[step], state: i < atIndex ? 'DONE' : i === atIndex ? state : 'TODO' }));
+  return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length };
+}
+
+/**
+ * The card's line for the stories, by the first step not every story is through: "2 of 3 stories drawn"; "All 3
+ * stories animated" once each is. Null without lanes.
+ */
+export function storiesLineOf(lanes: readonly Pick<StoryLane, 'steps'>[]): string | null {
+  if (lanes.length === 0) return null;
+  const total = lanes.length;
+  const doneAt = (i: number) => lanes.filter((l) => l.steps[i]?.state === 'DONE').length;
+  const i = STORY_LANE_STEPS.findIndex((_, k) => doneAt(k) < total);
+  if (i < 0) return `All ${total} ${total === 1 ? 'story' : 'stories'} ${EPISODE_PROGRESS_WORDS.through.RENDER}`;
+  return `${doneAt(i)} of ${total} ${total === 1 ? 'story' : 'stories'} ${EPISODE_PROGRESS_WORDS.through[STORY_LANE_STEPS[i]!]}`;
+}
+
+// ── The presenter's parts (the frame) ────────────────────────────────────────
+
+export interface FramePartFacts {
+  role: EpisodeSegmentRole;
+  status: EpisodeSegmentStatus;
+}
+
+export interface FrameFacts {
+  episodeStatus: EpisodeStatus;
+  /** The frame project's status. */
+  status: ProjectStatus | null;
+  failedFromStatus?: ProjectStatus | null;
+  running?: readonly JobType[];
+  queued?: readonly JobType[];
+  /** The connective parts of the running order in force, in playback order. */
+  parts: readonly FramePartFacts[];
+  escalation?: { kind: EscalationKind | 'other' } | null;
+  names?: number;
+}
+
+export interface FrameLane {
+  steps: LaneStepView[];
+  state: LaneStepState;
+  doing: string;
+  done: number;
+  total: number;
+  /** Each part's state, in playback order. */
+  parts: LaneStepState[];
+}
+
+/** The frame's statuses by its own steps: its script, the Judge's check, its narration. */
+const FRAME_STEP: Readonly<Partial<Record<ProjectStatus, 'SCRIPT' | 'CHECK' | 'NARRATION' | 'PARTS'>>> = {
+  SCRIPT_DRAFT: 'SCRIPT',
+  SCRIPT_REVIEW: 'CHECK',
+  SCRIPT_APPROVED: 'NARRATION',
+  VOICE_GENERATING: 'NARRATION',
+  VOICE_REVIEW: 'NARRATION',
+  VOICE_COMPLETE: 'PARTS',
+};
+const FRAME_STEPS = ['SCRIPT', 'CHECK', 'NARRATION', 'PARTS'] as const;
+
+/**
+ * The presenter's lane (§4.2, "the frame lane"): its script, the Judge's check of it, its narration, then its parts
+ * (cold open, introduction, the links, the ending). The frame is written for the final order once the stories are
+ * narrated and their running time is checked (PRODUCING): before that the lane says when it starts, so an empty lane
+ * never reads as a stall.
+ */
+export function frameLaneOf(f: FrameFacts): FrameLane {
+  const w = EPISODE_PROGRESS_WORDS.frame;
+  const running = new Set(f.running ?? []);
+  const queued = new Set(f.queued ?? []);
+  const parts: LaneStepState[] = f.parts.map((p) => (p.status === 'RENDERED' ? 'DONE' : p.status === 'FAILED' ? 'FAILED' : running.has('EPISODE_FRAME_RENDER') ? 'WORKING' : 'TODO'));
+  const label = (s: (typeof FRAME_STEPS)[number]) => w.steps[s];
+  const made = parts.filter((p) => p === 'DONE').length;
+  const allMade = parts.length > 0 && made === parts.length;
+  const lane = (at: number, state: LaneStepState, doing: string): FrameLane => ({
+    steps: FRAME_STEPS.map((s, i) => ({ step: s, label: label(s), state: i < at ? 'DONE' : i === at ? state : 'TODO' })),
+    state,
+    doing,
+    done: Math.min(at, FRAME_STEPS.length),
+    total: FRAME_STEPS.length,
+    parts,
+  });
+  if (BEFORE_PRODUCING.has(f.episodeStatus) && !running.size && !allMade) return lane(0, 'TODO', w.notYet);
+  if (allMade && !running.has('EPISODE_FRAME_RENDER') && !running.has('SCRIPT') && !running.has('VOICE')) return lane(FRAME_STEPS.length, 'DONE', w.madeAll);
+  const failed = f.status === 'FAILED';
+  const eff = failed ? (f.failedFromStatus ?? 'SCRIPT_DRAFT') : (f.status ?? 'SCRIPT_DRAFT');
+  const step = FRAME_STEP[eff] ?? 'SCRIPT';
+  const at = FRAME_STEPS.indexOf(step);
+  if (f.escalation && !running.size) return lane(at, 'YOU', EPISODE_PROGRESS_WORDS.escalation[f.escalation.kind] ?? EPISODE_PROGRESS_WORDS.escalation.other!);
+  if ((f.names ?? 0) > 0 && !running.size) return lane(at, 'YOU', f.names === 1 ? EPISODE_PROGRESS_WORDS.names.one : fill(EPISODE_PROGRESS_WORDS.names.many, { n: f.names! }));
+  if (failed && !running.size && !queued.size) return lane(at, 'FAILED', w.failed);
+  if (step === 'PARTS') {
+    if (parts.includes('FAILED') && !running.has('EPISODE_FRAME_RENDER')) return lane(at, 'FAILED', w.failed);
+    if (running.has('EPISODE_FRAME_RENDER')) return lane(at, 'WORKING', fill(w.making, { done: made, total: parts.length }));
+    if (queued.has('EPISODE_FRAME_RENDER')) return lane(at, 'WAIT', EPISODE_PROGRESS_WORDS.wait.QUEUED);
+    return lane(at, 'WAIT', w.partsWait);
+  }
+  if (step === 'SCRIPT') return running.has('SCRIPT') ? lane(at, 'WORKING', w.writing) : lane(at, 'WAIT', queued.size ? EPISODE_PROGRESS_WORDS.wait.QUEUED : EPISODE_PROGRESS_WORDS.wait.TURN);
+  if (step === 'CHECK') return lane(at, 'JUDGE', w.checking);
+  if (running.has('VOICE')) return lane(at, 'WORKING', w.recording);
+  if (eff === 'VOICE_REVIEW') return lane(at, 'JUDGE', w.recordingCheck);
+  return lane(at, 'WAIT', queued.size ? EPISODE_PROGRESS_WORDS.wait.QUEUED : EPISODE_PROGRESS_WORDS.wait.TURN);
+}
+
+/** A connective part's name: "Cold open", "Link: story 1 to 2", "Ending"; `before` is the number of stories ahead of it. */
+export function partLabel(role: EpisodeSegmentRole, before: number): string {
+  const p = EPISODE_PROGRESS_WORDS.frame.parts;
+  if (role === 'TRANSITION') return fill(p.TRANSITION, { a: before, b: before + 1 });
+  if (role === 'STORY') return fill(p.STORY, { n: before + 1 });
+  return p[role];
+}
+
+// ── The now ──────────────────────────────────────────────────────────────────
+
+/** The one "now" sentence the page and the cards show (§4.2: needs you, working, stopped; or waiting). */
+export interface EpisodeNowView {
+  tone: JourneyTone;
+  sentence: string;
+  /** The line under it (null: none). */
+  more: string | null;
+}
+
+export interface NowFacts {
+  status: EpisodeStatus;
+  storiesTarget: number;
+  held: boolean;
+  /** The journey's own now (deriveEpisodeJourney): said when nothing more specific is known. */
+  journey: { tone: JourneyTone; text: string; more: string | null };
+  /** PITCHED while stories are still being found (the journey says it). */
+  finding?: boolean;
+  /** The episode's own jobs running (on its frame project): the pitch, the assembly, the final check. */
+  ownRunning: boolean;
+  lanes: readonly (Pick<StoryLane, 'at' | 'state'> & { n: number })[];
+  frame: Pick<FrameLane, 'state' | 'doing'> | null;
+  needs: readonly Pick<EpisodeNeedView, 'title'>[];
+  /** The Director's wait sentence (V5), in the owner's words, or null. */
+  waiting: string | null;
+}
+
+const ENDED: ReadonlySet<EpisodeStatus> = new Set(['DENIED', 'REJECTED', 'CANCELLED']);
+
+/** "a, b and c". */
+const and = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
+
+/**
+ * The episode's now: stopped (it ended), the owner's (a hold, a gate, or something only they decide while nothing
+ * runs), working (what runs, story by story and the presenter's parts, with what needs the owner under it), or
+ * waiting (the Director's own sentence, else the journey's).
+ */
+export function episodeNowOf(f: NowFacts): EpisodeNowView {
+  const w = EPISODE_PROGRESS_WORDS.now;
+  const youMore = f.needs.length === 0 ? null : f.needs.length === 1 ? w.alsoYou.one : fill(w.alsoYou.many, { n: f.needs.length });
+  if (ENDED.has(f.status)) return { tone: 'ENDED', sentence: w.ended[f.status as keyof typeof w.ended], more: null };
+  if (f.status === 'PUBLISHED') return { tone: 'DONE', sentence: w.published, more: null };
+  if (f.held) return { tone: 'YOU', sentence: w.held, more: w.heldMore };
+  if (f.status === 'PITCHED' && !f.finding) return { tone: 'YOU', sentence: w.pick, more: null };
+  if (f.status === 'AWAITING_APPROVAL') return { tone: 'YOU', sentence: w.approve, more: null };
+  if (f.status === 'APPROVED') return { tone: f.journey.tone, sentence: f.journey.text, more: f.journey.more };
+
+  // What is being done: the episode's own step, the stories by what is done to them, the presenter's parts.
+  const clauses: string[] = [];
+  const own = w.own[f.status];
+  if (f.ownRunning && own) clauses.push(own);
+  const total = Math.max(1, f.storiesTarget);
+  const byStep = new Map<string, number[]>();
+  for (const l of f.lanes) {
+    if (l.at === null || (l.state !== 'WORKING' && l.state !== 'JUDGE')) continue;
+    const key = l.state === 'JUDGE' ? 'JUDGE' : l.at;
+    byStep.set(key, [...(byStep.get(key) ?? []), l.n]);
+  }
+  for (const [key, ns] of byStep) {
+    const stories = storiesWords(ns, total);
+    clauses.push(fill(key === 'JUDGE' ? EPISODE_PROGRESS_WORDS.judgeOf : EPISODE_PROGRESS_WORDS.doingOf[key as StoryLaneStep], { stories }));
+  }
+  if (f.frame?.state === 'WORKING' || f.frame?.state === 'JUDGE') clauses.push(lower(f.frame.doing));
+  if (clauses.length) {
+    const said = clauses.length > 3 ? [...clauses.slice(0, 2), fill(w.more, { n: clauses.length - 2 })] : clauses;
+    return { tone: 'NOW', sentence: fill(w.working, { what: and(said) }), more: youMore ?? w.nothingYou };
+  }
+  if (f.needs.length) {
+    const rest = f.needs.length - 1;
+    return { tone: 'YOU', sentence: fill(w.you, { what: lower(f.needs[0]!.title) }), more: rest === 0 ? null : rest === 1 ? w.alsoYou.one : fill(w.alsoYou.many, { n: rest }) };
+  }
+  if (f.journey.tone === 'FAILED') return { tone: 'FAILED', sentence: f.journey.text, more: f.journey.more };
+  if (f.waiting) return { tone: f.journey.tone === 'NOW' ? 'NOW' : 'WAITING', sentence: fill(f.journey.tone === 'NOW' ? w.working : w.waiting, { what: lower(f.waiting) }), more: f.journey.tone === 'NOW' ? w.nothingYou : null };
+  if (f.journey.tone === 'NOW') return { tone: 'NOW', sentence: fill(w.working, { what: lower(f.journey.text) }), more: w.nothingYou };
+  return { tone: f.journey.tone, sentence: upper(f.journey.text), more: f.journey.more };
+}
+
+// ── Needs you ────────────────────────────────────────────────────────────────
+
+/** What waits for the owner on this episode (§4.2 "Needs you"), each answered where its link (or this page) says. */
+export interface EpisodeNeedView {
+  kind: 'GATE_1' | 'HOLD' | 'NAMES' | 'STORY' | 'FRAME' | 'GATE_2';
+  title: string;
+  /** A second line (the names, the Autopilot's own sentence), or null. */
+  detail: string | null;
+  /** The story's lane number, when it is about one. */
+  story: number | null;
+  /** Where it is answered (null: on this page). */
+  href: string | null;
+  action: string;
+  since: string | null;
+}
+
+// ── The running order and the runtime ────────────────────────────────────────
+
+/** One part of the running order, as wide as its seconds. */
+export interface EpisodeOrderPartView {
+  label: string;
+  /** The story's lane number, for a story. */
+  story: number | null;
+  seconds: number;
+  /** Measured (rendered, or narrated); else planned (the format's range, or the script's estimate). */
+  measured: boolean;
+  state: LaneStepState;
+  /** Its MP4 once rendered (ranged, /api/media). */
+  videoUrl: string | null;
+}
+
+export interface EpisodeOrderView {
+  /** The running order's number (it changes when the Judge or the owner changes it). */
+  version: number;
+  /** Why it is this order, in the owner's words. */
+  why: string;
+  parts: EpisodeOrderPartView[];
+  totalSec: number;
+}
+
+export type RuntimeMarkKind = 'ESTIMATE' | 'MEASURED' | 'FRAME' | 'CUT';
+
+export interface EpisodeRuntimeMarkView {
+  kind: RuntimeMarkKind;
+  label: string;
+  seconds: number;
+  /** What the Director did on it ("in the window", "the longest story was shortened"), or null (the cut). */
+  did: string | null;
+  at: string;
+}
+
+export interface EpisodeRuntimeView {
+  /** The episode's window, in seconds. */
+  window: { minSec: number; maxSec: number };
+  /** Up to three markers (the scripts' estimate, the narration measured, the finished video), oldest first. */
+  marks: EpisodeRuntimeMarkView[];
+  /** The newest marker against the window. */
+  verdict: 'UNDER' | 'INSIDE' | 'OVER';
+  sentence: string;
+}
+
+/** "17:40"; "1:02:05". */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+export interface RuntimeCheckFact {
+  stage: 'ESTIMATE' | 'MEASURED' | 'FRAME';
+  totalSec: number;
+  action: string;
+  window: { minSec: number; maxSec: number };
+  at: string;
+}
+
+/**
+ * The runtime against the window (§4.2): the newest check of each stage, the narration said once (the check with the
+ * presenter's parts replaces the stories' alone), and the finished video's length. Null with nothing measured or
+ * estimated yet: the section is left out rather than drawn empty.
+ */
+export function runtimeOf(window: { minSec: number; maxSec: number } | null, checks: readonly RuntimeCheckFact[], cut: { seconds: number; at: string } | null): EpisodeRuntimeView | null {
+  const newest = (stage: RuntimeCheckFact['stage']) => checks.filter((c) => c.stage === stage).sort((a, b) => a.at.localeCompare(b.at)).at(-1) ?? null;
+  const w = EPISODE_PROGRESS_WORDS.runtime;
+  const marks: EpisodeRuntimeMarkView[] = [];
+  const mark = (c: RuntimeCheckFact | null) => {
+    if (c) marks.push({ kind: c.stage, label: w[c.stage], seconds: c.totalSec, did: w.did[c.action] ?? null, at: c.at });
+  };
+  mark(newest('ESTIMATE'));
+  mark(newest('FRAME') ?? newest('MEASURED'));
+  if (cut && cut.seconds > 0) marks.push({ kind: 'CUT', label: w.CUT, seconds: cut.seconds, did: null, at: cut.at });
+  const win = window && window.maxSec > 0 ? window : (checks.at(-1)?.window ?? null);
+  if (!marks.length || !win) return null;
+  const last = marks.at(-1)!;
+  const verdict = last.seconds < win.minSec ? 'UNDER' : last.seconds > win.maxSec ? 'OVER' : 'INSIDE';
+  return { window: win, marks, verdict, sentence: `${last.label}: ${clock(last.seconds)}, ${w.verdict[verdict]} of ${clock(win.minSec)} to ${clock(win.maxSec)}` };
+}
+
+// ── The cost ─────────────────────────────────────────────────────────────────
+
+/** The cost against the cap (§4.2), with each member against its own cap. */
+export interface EpisodeBudgetView {
+  spentUsd: number;
+  capUsd: number;
+  /** Spent plus what the open members may still spend (null: the budget cannot be read now). */
+  committedUsd: number | null;
+  /** The cap less what is committed (null: unknown). */
+  headroomUsd: number | null;
+  over: boolean;
+  /** Part of the spend is an estimate (a provider that reports no price). */
+  includesEstimates: boolean;
+  unpricedCalls: number;
+  members: { label: string; story: number | null; spentUsd: number; capUsd: number; grantsUsd: number }[];
+  /** Why committed is not shown, in plain words (null: it is). */
+  unreadable: string | null;
+}
+
+// ── The views ────────────────────────────────────────────────────────────────
+
+/** A story's line on a card: its title, where it stands and how far it is. */
+export interface EpisodeStoryLineView {
+  n: number;
+  title: string;
+  /** The step it stands at, in words ("Script"); null once all are done. */
+  step: string | null;
+  doing: string;
+  state: LaneStepState;
+  done: number;
+  total: number;
+}
+
+/** A story's lane on the page. */
+export interface EpisodeStoryProgressView extends EpisodeStoryLineView {
+  projectId: string | null;
+  era: string | null;
+  place: string | null;
+  steps: LaneStepView[];
+  /** Its newest picture (/api/media), or null. */
+  thumbnailUrl: string | null;
+  /** What it waits for from the owner, or null. */
+  needsYou: string | null;
+  /** The episode's hold is about it. */
+  held: boolean;
+  spentUsd: number | null;
+  capUsd: number | null;
+  /** Its length: the animation's, else the narration's, else the script's estimate (`basis` says which). */
+  runtime: { seconds: number; basis: 'ANIMATION' | 'NARRATION' | 'ESTIMATE' } | null;
+  /** Its approved narration to listen to. */
+  narration: { url: string; seconds: number } | null;
+  /**
+   * Its newest finished animation (ranged MP4): passed by the Judge and in the episode, or not yet. Captions come from
+   * its narration's timeline (`timelineUrl`, words on the narration's clock) shifted by where the narration starts in
+   * the MP4 (`narrationOffsetMs`).
+   */
+  video: { url: string; seconds: number | null; inEpisode: boolean; captions: { timelineUrl: string; narrationOffsetMs: number } | null } | null;
+  /** The story's own page. */
+  href: string | null;
+}
+
+export interface EpisodeFrameProgressView {
+  title: string;
+  steps: LaneStepView[];
+  state: LaneStepState;
+  doing: string;
+  done: number;
+  total: number;
+  parts: { label: string; state: LaneStepState; seconds: number | null; videoUrl: string | null }[];
+  spentUsd: number | null;
+  capUsd: number | null;
+  narration: { url: string; seconds: number } | null;
+}
+
+/** Which sections the page shows: one the facts cannot fill is left out, not drawn empty. */
+export interface EpisodeProgressSections {
+  needsYou: boolean;
+  rail: boolean;
+  stories: boolean;
+  frame: boolean;
+  order: boolean;
+  runtime: boolean;
+  cost: boolean;
+  cuts: boolean;
+}
+
+/** What a card on Making and Home adds (EpisodeSummaryView.progress). */
+export interface EpisodeProgressSummaryView {
+  now: EpisodeNowView;
+  needsYou: EpisodeNeedView[];
+  stories: EpisodeStoryLineView[];
+  /** "2 of 3 stories drawn" (null before the stories are picked). */
+  storiesLine: string | null;
+  /** A job of the episode is running, or queued (the page and the board refresh faster while one is). */
+  activity: { running: boolean; queued: boolean };
+}
+
+/** The episode's page as a progress view (EpisodePageView.progress). */
+export interface EpisodeProgressView extends EpisodeProgressSummaryView {
+  stories: EpisodeStoryProgressView[];
+  frame: EpisodeFrameProgressView | null;
+  order: EpisodeOrderView | null;
+  runtime: EpisodeRuntimeView | null;
+  budget: EpisodeBudgetView;
+  shows: EpisodeProgressSections;
+}
+
+/** The sections a page shows, from what its view holds (§4.1; the rail is replaced by a banner once it ended). */
+export function sectionsOf(v: Pick<EpisodeProgressView, 'needsYou' | 'stories' | 'frame' | 'order' | 'runtime'>, o: { status: EpisodeStatus; cuts: number }): EpisodeProgressSections {
+  const ended = ENDED.has(o.status);
+  return {
+    needsYou: v.needsYou.length > 0,
+    rail: !ended,
+    stories: v.stories.length > 0,
+    frame: v.frame !== null && v.stories.length > 0 && o.status !== 'DENIED',
+    order: (v.order?.parts.length ?? 0) > 0,
+    runtime: v.runtime !== null,
+    cost: true,
+    cuts: o.cuts > 0,
+  };
+}

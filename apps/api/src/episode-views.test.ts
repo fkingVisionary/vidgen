@@ -1,0 +1,103 @@
+import { EPISODE_PROGRESS_WORDS as W, type EpisodeCost } from '@docengine/core';
+import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
+import { describe, expect, it } from 'vitest';
+import { budgetViewOf, escalationOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
+
+/** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
+
+const at = new Date('2026-12-01T10:00:00Z');
+
+describe('escalationOf', () => {
+  it('reads an open escalation from the Autopilot’s newest action, classified by its code', () => {
+    expect(escalationOf({ data: { action: 'ESCALATED', gate: 'RESEARCH', code: 'judge-escalated', key: 'k', judgementId: 'j' }, message: 'The Judge could not decide.', created_at: at })).toEqual({ kind: 'judge-escalated', message: 'The Judge could not decide.', at });
+    expect(escalationOf({ data: { action: 'ESCALATED', code: 'cost-overrun' }, message: 'm', created_at: at })?.kind).toBe('budget');
+  });
+  it('anything else is not one', () => {
+    expect(escalationOf({ data: { action: 'APPROVED', gate: 'ANIMATION', segment: true }, message: 'm', created_at: at })).toBeNull();
+    expect(escalationOf(undefined)).toBeNull();
+  });
+});
+
+describe('heldOver', () => {
+  it('is the story the hold’s sentence names, never every story of an order question', () => {
+    const research = { kind: 'research' as const, message: 'The Judge did not decide the commission of K2 "The Rat Bounty". Approve its research on the story’s project to keep it, or replace it' };
+    expect(heldOver(research, 'K2')).toBe(true);
+    expect(heldOver(research, 'K1')).toBe(false);
+    expect(heldOver({ ...research, message: 'K12 "x"' }, 'K1')).toBe(false);
+    expect(heldOver({ kind: 'order', message: 'Running order v1 with K1, K2 and K3: no other order' }, 'K2')).toBe(false);
+    expect(heldOver(null, 'K2')).toBe(false);
+  });
+  it('is the one story its REPLACE choice would replace, whatever its sentence says', () => {
+    const hold = { kind: 'runtime' as const, message: 'K1 and K2 run long', choices: [{ action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] };
+    expect(heldOver(hold, 'K2')).toBe(true);
+    expect(heldOver(hold, 'K1')).toBe(false);
+  });
+});
+
+describe('needsYouOf', () => {
+  const member = (o: Partial<Parameters<typeof needsYouOf>[0]['members'][number]> = {}) => ({ n: 2, title: 'The Rat Bounty', projectId: 'p2', escalation: null, names: [], ...o });
+
+  it('the hold first, answered on the page', () => {
+    const needs = needsYouOf({ status: 'COMMISSIONING', hold: { sentence: 'Replace “The Rat Bounty” or decide it yourself.', at: at.toISOString() }, finding: false, members: [] });
+    expect(needs).toEqual([{ kind: 'HOLD', title: W.needs.hold, detail: 'Replace “The Rat Bounty” or decide it yourself.', story: null, href: null, action: W.needs.answerAction, since: at.toISOString() }]);
+  });
+
+  it('Gate 1 (unless stories are still being found) and Gate 2', () => {
+    expect(needsYouOf({ status: 'PITCHED', hold: null, finding: false, members: [] }).map((n) => n.kind)).toEqual(['GATE_1']);
+    expect(needsYouOf({ status: 'PITCHED', hold: null, finding: true, members: [] })).toEqual([]);
+    expect(needsYouOf({ status: 'AWAITING_APPROVAL', hold: null, finding: false, members: [] }).map((n) => n.kind)).toEqual(['GATE_2']);
+  });
+
+  it('names to check on each member’s voice page, and each escalation on its project, in plain words', () => {
+    const needs = needsYouOf({
+      status: 'NARRATING',
+      hold: null,
+      finding: false,
+      titles: { K2: 'The Rat Bounty' },
+      members: [member({ names: ['Wipperzeit', 'Diocletian'] }), member({ n: null, title: 'x', projectId: 'f', names: ['Paracelsus'] }), member({ n: 3, title: 'The Edict', projectId: 'p3', escalation: { kind: 'budget', message: 'The VOICE step of K2 would take it over its cap (12 USD). Raise it.', at } })],
+    });
+    expect(needs).toEqual([
+      { kind: 'NAMES', title: 'Check how 2 names are said in “The Rat Bounty”', detail: 'Wipperzeit · Diocletian', story: 2, href: '/projects/p2/voice', action: W.needs.namesAction, since: null },
+      { kind: 'NAMES', title: "Check how 1 name is said in the presenter's parts", detail: 'Paracelsus', story: null, href: '/projects/f/voice', action: W.needs.namesAction, since: null },
+      { kind: 'STORY', title: '“The Edict”: its next step costs more than its budget allows', detail: 'The voice step of The Rat Bounty would take it over its cap ($12).', story: 3, href: '/projects/p3', action: W.needs.storyAction, since: at.toISOString() },
+    ]);
+    for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
+  });
+
+  it('a pronunciation escalation with its names listed is said once; an ended episode asks nothing more', () => {
+    expect(needsYouOf({ status: 'NARRATING', hold: null, finding: false, members: [member({ names: ['A'], escalation: { kind: 'pronunciation', message: 'm', at } })] }).map((n) => n.kind)).toEqual(['NAMES']);
+    expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ names: ['A'] })] })).toEqual([]);
+  });
+});
+
+describe('orderWhy', () => {
+  it('the first order, one the Judge sent back, one the owner went on with, one written again', () => {
+    expect(orderWhy(1, [])).toBe(W.order.first);
+    expect(orderWhy(2, [{ type: EPISODE_ORDER_SENT_BACK, orderVersion: 1 }])).toBe(W.order.sentBack);
+    expect(orderWhy(1, [{ type: EPISODE_ORDER_OVERRIDDEN, orderVersion: 1 }])).toBe(W.order.overridden);
+    expect(orderWhy(3, [{ type: EPISODE_ORDER_SENT_BACK, orderVersion: 1 }])).toBe(W.order.redone);
+  });
+});
+
+describe('budgetViewOf: the cost against the cap', () => {
+  const cost: EpisodeCost = { spentUsd: 29.95, capUsd: 66, capSource: 'episode', capError: null, committedUsd: null, expectedTotalUsd: null, over: false, enforced: true, includesEstimates: true, unpricedCalls: 0 };
+  const members = [
+    { projectId: 's2', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 9.75, grantsUsd: 0, capUsd: 18, headroomUsd: 8.25 },
+    { projectId: 'f', role: 'FRAME' as const, archived: false, finished: false, open: true, spentUsd: 1.9, grantsUsd: 0, capUsd: 6, headroomUsd: 4.1 },
+    { projectId: 's1', role: 'STORY' as const, archived: false, finished: true, open: false, spentUsd: 11.2, grantsUsd: 2, capUsd: 20, headroomUsd: 0 },
+    { projectId: 'old', role: 'STORY' as const, archived: true, finished: false, open: false, spentUsd: 7.1, grantsUsd: 0, capUsd: 18, headroomUsd: 0 },
+  ];
+  it('spent, committed and headroom, with each member against its own cap, the presenter first then the stories in order', () => {
+    const v = budgetViewOf(cost, { committedUsd: 52.1, headroomUsd: 13.9, members }, new Map([['s1', 1], ['s2', 2], ['old', 3]]));
+    expect(v).toMatchObject({ spentUsd: 29.95, capUsd: 66, committedUsd: 52.1, headroomUsd: 13.9, includesEstimates: true, unreadable: null });
+    expect(v.members.map((m) => [m.label, m.story, m.spentUsd, m.capUsd, m.grantsUsd])).toEqual([
+      ["The presenter's parts", null, 1.9, 6, 0],
+      ['Story 1', 1, 11.2, 20, 2],
+      ['Story 2', 2, 9.75, 18, 0],
+      ['A replaced story', null, 7.1, 18, 0],
+    ]);
+  });
+  it('an unreadable budget shows the spend and says why committed is not shown', () => {
+    expect(budgetViewOf(cost, null, new Map())).toMatchObject({ spentUsd: 29.95, committedUsd: null, headroomUsd: null, members: [], unreadable: W.budgetUnreadable });
+  });
+});

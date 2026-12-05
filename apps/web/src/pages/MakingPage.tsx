@@ -8,6 +8,7 @@ import { NextEpisodeCard, OutCard } from '../components/episode/OutCard.tsx';
 import { WATCH_WORDS, episodeCounts, episodeMatches, nextEpisodeChannels } from '../episode-final-plan.ts';
 import { ProductionCard, useBoard } from '../components/progress.tsx';
 import { BOARD_FILTERS, NO_CHANNEL, channelChips, channelKey, filterCounts, groupByChannel, matchesFilter, orderForBoard, parseFilter, type BoardFilter } from '../making-plan.ts';
+import { boardRefetchMs } from '../episode-plan.ts';
 
 const chip = 'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium whitespace-nowrap';
 const chipOn = `${chip} bg-stone-900 text-white`;
@@ -26,7 +27,7 @@ export function MakingPage() {
   // The open episodes, above the films (none while episodes are switched off).
   // Episodes are read only while they are switched on (the health says so): no episode route is called otherwise.
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
-  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 15_000, enabled: health.data?.episodes === true });
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: (q) => boardRefetchMs(q.state.data), enabled: health.data?.episodes === true });
   const openEpisodes = episodes.data ?? [];
   const out = useQuery({ queryKey: ['episodes', 'out'], queryFn: episodesApi.out, refetchInterval: 60_000, enabled: health.data?.episodes === true });
   const outEpisodes = out.data?.out ?? [];
