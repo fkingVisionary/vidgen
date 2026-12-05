@@ -360,6 +360,7 @@ packages:
 | PILOT-FIX-2 | DONE (live with this merge) | The pass's proposal, sureness and "Use this" beside each name left for the owner (KI-370), no retry for a stopped episode's job (KI-381), no music flagged without music (KI-380), Gate 2's failed upload in plain words (KI-383), QA's warning on captions that end no sentence |
 | V6 | PLANNED | Step-in cards on the page (pronunciations, over the cap, swap a story) |
 | V7 | PLANNED | Tidy the old paths |
+| LEARN | PLANNED | The learning loop: every owner decision recorded with the Judge's verdict at the time and an optional one-tap reason; the Judge's agreement with the owner and rubric versions the owner approves; suggested rule changes and examples for the script, storyboard and choreographer; YouTube analytics from episode 2. Four phases, capture first, right after the pilot ([design/LEARNING_LOOP.md](design/LEARNING_LOOP.md)) |
 
 ## Stage 5: reliability (PLANNED)
 
