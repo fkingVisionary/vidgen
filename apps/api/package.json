@@ -18,6 +18,7 @@
     "@docengine/channel": "workspace:*",
     "@docengine/core": "workspace:*",
     "@docengine/database": "workspace:*",
+    "@docengine/episode-media": "workspace:*",
     "@docengine/judge": "workspace:*",
     "@docengine/pipeline": "workspace:*",
     "@docengine/providers": "workspace:*",

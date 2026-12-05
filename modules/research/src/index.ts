@@ -1,4 +1,5 @@
 export { createResearchStage } from './stage.ts';
+export { CostCeilingError, RESEARCH_FAILURE_KINDS, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, researchFailureKind, type ResearchFailureKind } from './failure.ts';
 export { DEFAULT_FOCUS_AREAS, DEFAULT_RESEARCH_CONFIG, type QualityThresholds, type ResearchConfig } from './config.ts';
 export { PROMPT_VERSION } from './prompts.ts';
 export { computeQualityReport } from './quality.ts';

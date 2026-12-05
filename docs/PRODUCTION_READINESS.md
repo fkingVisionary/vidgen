@@ -80,6 +80,7 @@ records for the Railway service, or what the lead set on production.
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` (or `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, read as a pair) | — | Turn the Publisher on | **Set as `YT_CLIENT_ID` and `YT_CLIENT_SECRET`** (a Google app shared with another project). The owner still sets up the Google app: the redirect URI `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`, the two APIs, the consent screen in production |
 | `TOKEN_ENCRYPTION_KEY` | — | 32 bytes, base64. Seals the channels' refresh tokens (KI-80) | Unknown. Set it before the first channel is connected |
 | `EPISODES_ENABLED` | false | Turns on everything for anthology episodes | **false** |
+| `EPISODES_AUTOPITCH` | false | With `EPISODES_ENABLED` and `AUTOPILOT_ENABLED`, the ideas scheduler pitches each anthology channel above L0 an episode on its own (the format's story count, no brief) whenever none is open. Off, only the owner pitches. Anthology channels get no single-film ideas either way | **false** (the pilot is pitched by the owner) |
 | `QA_MODEL` | — | The model of an episode's final QA. Required when `EPISODES_ENABLED` is true, and refused if it is a model that makes the work | Unknown (not needed while episodes are off) |
 
 ### Autonomy, models and render

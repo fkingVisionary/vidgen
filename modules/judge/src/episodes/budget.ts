@@ -1,8 +1,7 @@
-import { microsToUsd, usdToMicros, type EpisodeSegmentStatus } from '@docengine/core';
-import type { Database, Tx } from '@docengine/database';
-import { NotFoundError } from '@docengine/pipeline';
+import { EPISODE_STORY_REOPENED, EpisodeStoryReopenedData, microsToUsd, usdToMicros, type EpisodeSegmentStatus } from '@docengine/core';
+import type { Database, Prisma, Tx } from '@docengine/database';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
-import { spentUsd } from '../budget.ts';
 
 /**
  * The episode's committed cost (docs/design/ANTHOLOGY_EPISODES.md §11.2): what its member projects have spent, plus
@@ -62,6 +61,24 @@ export const EPISODE_BUDGET_GRANTED = 'EPISODE_BUDGET_GRANTED';
  */
 export const EpisodeBudgetGrantData = z.looseObject({ projectId: z.uuid(), usd: z.number().positive().finite(), reason: z.string() });
 export type EpisodeBudgetGrantData = z.infer<typeof EpisodeBudgetGrantData>;
+
+/**
+ * A grant on the episode's frame project that does not read as EpisodeBudgetGrantData: every budget read of the
+ * episode (grantsFor, episodeBudget, committedUsd, canCommit, frameCapUsd, the cost report) fails with it until the
+ * event is repaired by hand, because a budget never guesses. The Director holds the episode (kind config) on it; the
+ * Autopilot refuses a member's paid step (code config). Its message is as it always was: "The budget grant <eventId>
+ * on frame project <id> does not read as {projectId, usd, reason}: <the fields at fault>".
+ */
+export class EpisodeBudgetUnreadableError extends Error {
+  override readonly name = 'EpisodeBudgetUnreadableError';
+  constructor(
+    readonly eventId: string,
+    readonly frameProjectId: string,
+    problems: string,
+  ) {
+    super(`The budget grant ${eventId} on frame project ${frameProjectId} does not read as {projectId, usd, reason}: ${problems}`);
+  }
+}
 
 /** One grant, as recorded. */
 export interface BudgetGrant {
@@ -196,13 +213,14 @@ export async function episodeBudget(db: Db, episodeId: string): Promise<EpisodeB
   const projects = await db.project.findMany({ where: { OR: [{ id: episode.frameProjectId }, { episodeId: episode.id, kind: 'EPISODE_STORY' }] }, select: { id: true, archivedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const segments = await db.episodeSegment.findMany({ where: { episodeId: episode.id, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: { not: null } }, select: { storyProjectId: true, status: true } });
   const grants = await grantsOnFrame(db, episode.frameProjectId);
+  const spent = await spentByProject(db, projects.map((p) => p.id));
   const segmentOf = new Map(segments.map((s) => [s.storyProjectId!, s.status]));
   const storyCapMicros = usdToMicros(Number(episode.storyCapUsd));
   const members: BudgetMember[] = [];
   for (const p of projects) {
     const role = p.id === episode.frameProjectId ? 'FRAME' : 'STORY';
     const segmentStatus = role === 'STORY' ? (segmentOf.get(p.id) ?? null) : null;
-    const spentMicros = usdToMicros(await spentUsd(db, p.id));
+    const spentMicros = spent.get(p.id) ?? 0;
     const grantsMicros = usdToMicros(grants.get(p.id)?.usd ?? 0);
     const capMicros = (role === 'FRAME' ? usdToMicros(FRAME_RESERVE_USD) : storyCapMicros) + grantsMicros;
     const open = isOpen({ role, archivedAt: p.archivedAt, segmentStatus });
@@ -234,6 +252,18 @@ export async function episodeBudget(db: Db, episodeId: string): Promise<EpisodeB
   };
 }
 
+/**
+ * What each project has spent (micro-USD), in one query: spentUsd's sum (budget.ts) for every project at once, each
+ * rounded as spentUsd rounds it. A project with no provider call is not in the map (0).
+ */
+async function spentByProject(db: Db, projectIds: string[]): Promise<Map<string, number>> {
+  if (!projectIds.length) return new Map();
+  const rows = await db.$queryRaw<{ project_id: string; total: string | null }[]>`
+    SELECT project_id::text AS project_id, SUM(COALESCE(actual_cost_usd, estimated_cost_usd, 0))::text AS total
+      FROM provider_calls WHERE project_id = ANY(${projectIds}::uuid[]) GROUP BY project_id`;
+  return new Map(rows.map((r) => [r.project_id, r.total ? usdToMicros(microsToUsd(usdToMicros(Number(r.total)))) : 0]));
+}
+
 /** Σ over members of spent, plus Σ over open members of max(0, cap − spent) (USD). */
 export async function committedUsd(db: Db, episodeId: string): Promise<number> {
   return (await episodeBudget(db, episodeId)).committedUsd;
@@ -258,6 +288,51 @@ export async function canCommit(db: Db, episodeId: string, x: number): Promise<C
   };
 }
 
+/**
+ * The frame project's whole cap (USD, design §11.1): FRAME_RESERVE_USD plus every grant to the frame. The episode
+ * media stages (frame render, QA) are given it as their `frameCapUsd`, and the Director checks it before it packages a
+ * cut (packaging has no budget check of its own). An unreadable grant is EpisodeBudgetUnreadableError.
+ */
+export async function frameCapUsd(db: Db, episodeId: string): Promise<number> {
+  const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
+  if (!episode) throw new NotFoundError('Episode', episodeId);
+  const grants = await grantsOnFrame(db, episode.frameProjectId);
+  return microsToUsd(usdToMicros(FRAME_RESERVE_USD) + usdToMicros(grants.get(episode.frameProjectId)?.usd ?? 0));
+}
+
+/** What reopenStory writes: the grant (when the route costs something) and the reopening, both on the frame project. */
+export interface StoryReopening {
+  episodeId: string;
+  /** The finished story project to reopen. */
+  projectId: string;
+  /** The route's estimate (USD): granted to the story when more than 0. The caller asked canCommit for the REOPEN amount first. */
+  grantUsd: number;
+  reason: string;
+  by: string;
+}
+
+/**
+ * Reopens a finished story for a fix (§9.5), in the caller's transaction. The caller holds the episode's row lock
+ * (lockEpisode) in that transaction and has asked canCommit for the REOPEN commitment (commitmentUsd) under it, and
+ * been told yes: this function checks neither. Its STORY segment in the current order leaves RENDERED (PLANNED again), the grant is written
+ * (EPISODE_BUDGET_GRANTED, when `grantUsd` > 0) and EPISODE_STORY_REOPENED records who and why. The segment's status
+ * is the one signal that the story is open again: the budget counts its headroom from it (isOpen), and the Autopilot
+ * holds a story whose segment is RENDERED whatever events exist, so nothing written later can re-hold a story in
+ * mid-fix, and no timestamp is compared. A story whose segment is not RENDERED is not finished: a 409.
+ */
+export async function reopenStory(tx: Tx, r: StoryReopening): Promise<void> {
+  const episode = await tx.episode.findUnique({ where: { id: r.episodeId }, select: { frameProjectId: true, orderVersion: true } });
+  if (!episode) throw new NotFoundError('Episode', r.episodeId);
+  const moved = await tx.episodeSegment.updateMany({ where: { episodeId: r.episodeId, orderVersion: episode.orderVersion, role: 'STORY', storyProjectId: r.projectId, status: 'RENDERED' }, data: { status: 'PLANNED' } });
+  if (moved.count === 0) throw new ConflictError(`Story project ${r.projectId} is not finished in episode ${r.episodeId}'s running order v${episode.orderVersion} (its STORY segment is not RENDERED): it is open already, and a fix to it is a plain grant`);
+  if (r.grantUsd > 0) {
+    const data = EpisodeBudgetGrantData.parse({ projectId: r.projectId, usd: r.grantUsd, reason: r.reason });
+    await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The Director granted the story $${r.grantUsd.toFixed(2)} to reopen it: ${r.reason}`.slice(0, 2000), data: data as Prisma.InputJsonValue } });
+  }
+  const reopened = EpisodeStoryReopenedData.parse({ projectId: r.projectId, by: r.by, reason: r.reason });
+  await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_STORY_REOPENED, message: `${r.by} reopened the story for a fix: ${r.reason}`.slice(0, 2000), data: reopened as Prisma.InputJsonValue } });
+}
+
 // ── Internals ────────────────────────────────────────────────────────────────
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -272,7 +347,7 @@ async function grantsOnFrame(db: Db, frameProjectId: string): Promise<Map<string
   const byProject = new Map<string, { micros: number; grants: BudgetGrant[] }>();
   for (const e of events) {
     const parsed = EpisodeBudgetGrantData.safeParse(e.data);
-    if (!parsed.success) throw new Error(`The budget grant ${e.id} on frame project ${frameProjectId} does not read as {projectId, usd, reason}: ${parsed.error.issues.map((i) => `${i.path.join('.') || '(data)'} ${i.message}`).join('; ')}`);
+    if (!parsed.success) throw new EpisodeBudgetUnreadableError(e.id, frameProjectId, parsed.error.issues.map((i) => `${i.path.join('.') || '(data)'} ${i.message}`).join('; '));
     const { projectId, usd: amount, reason } = parsed.data;
     const entry = byProject.get(projectId) ?? { micros: 0, grants: [] };
     entry.micros += usdToMicros(amount);

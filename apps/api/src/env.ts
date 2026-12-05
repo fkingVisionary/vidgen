@@ -191,6 +191,13 @@ export const EnvSchema = z
     // Anthology episodes (docs/design/ANTHOLOGY_EPISODES.md §12.3)
     /** The feature flag: false (default), no episode is pitched, the episode routes answer 404 and no project is an episode's. */
     EPISODES_ENABLED: opt(z.stringbool().default(false)),
+    /**
+     * The ideas scheduler pitches episodes on its own (only with EPISODES_ENABLED and AUTOPILOT_ENABLED): each ACTIVE
+     * anthology channel above L0 with no episode being pitched or waiting for Gate 1 is pitched one (the format's story
+     * count, no brief). False (default): only the owner pitches an episode. Anthology channels get no single-film ideas
+     * either way.
+     */
+    EPISODES_AUTOPITCH: opt(z.stringbool().default(false)),
     /** The model of an episode's independent final QA (its vision review): required with EPISODES_ENABLED, and never a model that makes the work. */
     QA_MODEL: opt(z.string().trim().max(100).optional()),
 

@@ -18,7 +18,8 @@ import type { FrameFinding, GateFacts, RenderFacts } from './verdict.ts';
 
 export interface GateArtifact {
   gate: JudgeGate;
-  kind: 'research_dossier' | 'story_pack' | 'story_architecture' | 'script' | 'voice_assembly' | 'storyboard' | 'animation_render';
+  /** `episode` (a running order at the EPISODE gate) and `episode_final` (a cut and its package at EPISODE_FINAL): the Director's own gates. */
+  kind: 'research_dossier' | 'story_pack' | 'story_architecture' | 'script' | 'voice_assembly' | 'storyboard' | 'animation_render' | 'episode' | 'episode_final';
   id: string;
   version: number | null;
   /** "script v3", "the narration (voice run 2, assembly v1)". */

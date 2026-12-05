@@ -104,7 +104,8 @@ golden tests hold them.
 
 **Defaults that keep it manual:**
 - `AUTOPILOT_ENABLED=false`.
-- `EPISODES_ENABLED=false`.
+- `EPISODES_ENABLED=false` (and `EPISODES_AUTOPITCH=false`: with episodes on, only
+  the owner pitches one).
 - Every channel starts at autonomy L0. A paused or archived channel is
   treated as L0.
 - L2 and L3 run as L1.

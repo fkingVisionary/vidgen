@@ -794,6 +794,11 @@ export function rewordsTheme(theme: string, other: string): boolean {
  * subject is a different theme, whatever else it shares ("Rescues that went horribly wrong"), and so is one that
  * shares a word or two, no more.
  */
+/** Why a theme is refused, in plain words (what the pitch writer and the owner are told). */
+export function themeWhy(p: ThemeProblem): string {
+  return p.why === 'OPEN' ? `repeats the theme of an episode still open ("${p.theme}")` : `repeats a theme the owner denied in the last ${THEME_DENIAL_DAYS} days ("${p.theme}"${p.reason ? `: ${p.reason}` : ''})`;
+}
+
 export function themeGuard(snapshot: Pick<GuardSnapshot, 'themes'>, theme: string, now: Date): ThemeProblem | null {
   const key = themeKeyOf(theme);
   if (!key) return null;

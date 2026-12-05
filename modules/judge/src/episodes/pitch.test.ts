@@ -5,7 +5,33 @@ import { ChannelProfile as ChannelProfileSchema } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { criterionKeysIn } from '../testing.ts';
 import type { GuardSnapshot } from './guard.ts';
-import { EVIDENCE_SEARCHES, PITCH_VARIETY, PROBE_DROP_IN_PLAIN_WORDS, briefBlock, briefNames, checkVariety, dropInPlainWords, eraBucket, evidenceQueries, keyStories, pitchHistory, pitchPrompt, pitchSystemPrompt, probeCounts, rankStories, regionOf, topUpCount, type PitchPromptInput } from './pitch.ts';
+import { NAMED_NOT_FOUND } from './named.ts';
+import {
+  EVIDENCE_SEARCHES,
+  PITCH_VARIETY,
+  PROBE_DROP_IN_PLAIN_WORDS,
+  briefBlock,
+  briefNames,
+  checkVariety,
+  dropInPlainWords,
+  eraBucket,
+  evidenceQueries,
+  keyStories,
+  namedBlock,
+  namedOutcomes,
+  namedSummary,
+  pitchHistory,
+  pitchPrompt,
+  pitchSystemPrompt,
+  probeCounts,
+  rankStories,
+  regionOf,
+  topUpCount,
+  topicBlock,
+  topicRepeatHold,
+  topicTheme,
+  type PitchPromptInput,
+} from './pitch.ts';
 import { SAY_WHAT_CRITERIA, experimentsPitch, pitchScores, pitchStory, themedPitch } from './testing.ts';
 
 const profile: ChannelProfile = ChannelProfileSchema.parse(SAY_WHAT_PROFILE);
@@ -111,6 +137,23 @@ describe('the variety rule', () => {
     expect(regionOf('The Netherlands')).toBe('netherlands');
   });
 
+  it("never drops or demotes the stories the owner named: it judges the open slots, counting the named stories' eras, regions and tones", () => {
+    // Three named stories of one tone fill a pilot of three: nothing is asked of them but that five stories survive.
+    const named = [story('1900s', 'French Indochina, Hanoi', 'ABSURD'), story('4th century', 'Roman Empire', 'ABSURD'), story('1620s', 'Holy Roman Empire', 'ABSURD')];
+    const others = [story('17th century', 'Dutch Republic', 'SCANDAL'), story('18th century', 'France', 'TRAGEDY')];
+    expect(checkVariety([...named, ...others], 3, 3)).toEqual({ ok: true, survivors: 5, eras: 3, regions: 3, tones: 1, problems: [] });
+    // Without the pins, the same first three lack a tone.
+    expect(checkVariety([...named, ...others], 3).problems).toEqual(['the first 3 stories cover 1 tone (at least 2): stories of another tone']);
+    // Two named, one open slot: the open slot must add a tone (two named of one tone, plus one more).
+    expect(checkVariety([named[0]!, named[2]!, story('1980s', 'Cameroon', 'ABSURD'), ...others], 3, 2).problems).toEqual(['the first 3 stories cover 1 tone (at least 2): stories of another tone']);
+    expect(checkVariety([named[0]!, named[2]!, ...others, story('1980s', 'Cameroon', 'ABSURD')], 3, 2).ok).toBe(true);
+    // Two named of one era: the open slot adds one era, so two of three suffice (the rule's three is never asked of the pins).
+    expect(checkVariety([story('1900s', 'Peru', 'ABSURD'), story('1900s', 'Japan', 'TRAGEDY'), story('1980s', 'Chile', 'WONDER'), ...others], 3, 2).ok).toBe(true);
+    expect(checkVariety([story('1900s', 'Peru', 'ABSURD'), story('1900s', 'Japan', 'TRAGEDY'), story('1900s', 'Chile', 'WONDER'), ...others], 3, 2).problems).toEqual(['the first 3 stories cover 1 era (at least 2): stories from other eras']);
+    // Too few survivors is still too few.
+    expect(checkVariety(named, 3, 3).problems).toEqual(['only 3 stories survived the probe and the guard (at least 5 are needed)']);
+  });
+
   it('a top-up asks for what the survivors lack and two to choose from, three to eight', () => {
     expect(topUpCount({ survivors: 7 }, 5)).toBe(3);
     expect(topUpCount({ survivors: 4 }, 5)).toBe(3);
@@ -204,6 +247,75 @@ describe('the prompts', () => {
     expect(everyPrompt(base)).toBe(frozen);
   });
 
+  describe("the owner's topic and named stories", () => {
+    const PILOT = ['Hanoi rat bounty, 1902', "Diocletian's price edict, 301 AD", 'Kipper- und Wipperzeit, 1620s'];
+
+    it('are blocks of the first pitch only, after the brief and before the ask, the owner\'s words marked as data; without them the prompt is as it was', () => {
+      const ask = { kind: 'INITIAL', count: 6 } as const;
+      const without = pitchPrompt({ ...base, ask });
+      const withThem = pitchPrompt({ ...base, topic: 'Money that stopped working', named: PILOT, ask });
+      expect(withThem.replace(`${topicBlock('Money that stopped working')}\n`, '').replace(`${namedBlock(PILOT)}\n`, '')).toBe(without);
+      expect(withThem).toContain('> Money that stopped working');
+      expect(withThem).toContain("The episode's theme is this topic: word it in a few words of your own that keep its words and its meaning");
+      expect(withThem).toContain('1. > Hanoi rat bounty, 1902\n2. > Diocletian\'s price edict, 301 AD\n3. > Kipper- und Wipperzeit, 1620s');
+      expect(withThem).toContain('give its number in named (1 to 3); every other candidate has named null');
+      expect(withThem).toContain('never put another story in its place');
+      // A brief, a topic and named stories: the brief first, then the topic, then the stories, then the ask.
+      const all = pitchPrompt({ ...base, brief: 'Keep it light.', topic: 'Money that stopped working', named: PILOT, ask }).split('\n');
+      const at = (text: string) => all.findIndex((l) => l.startsWith(text));
+      expect(at("THE OWNER'S BRIEF")).toBeLessThan(at("THE OWNER'S TOPIC"));
+      expect(at("THE OWNER'S TOPIC")).toBeLessThan(at('THE STORIES THE OWNER NAMED'));
+      expect(all.at(-1)).toMatch(/^Pitch the episode's theme/);
+      // A top-up and a repitch: neither block (the theme is fixed; the named stories are pitched already).
+      const topUp: PitchPromptInput['ask'] = { kind: 'TOP_UP', count: 3, theme: 'Money that stopped working', logline: 'A price that was not a price.', current: [], lacks: [], firstStories: null };
+      expect(pitchPrompt({ ...base, topic: 'Money that stopped working', named: PILOT, ask: topUp })).toBe(pitchPrompt({ ...base, ask: topUp }));
+      // Empty or absent: the prompt as it was.
+      expect(pitchPrompt({ ...base, topic: null, named: [], ask })).toBe(without);
+    });
+
+    it('the one more look asks for that story alone, as named 1, for the fixed theme, saying why it was not confirmed', () => {
+      const look = pitchPrompt({ ...base, named: PILOT, ask: { kind: 'NAMED', theme: 'Money that stopped working', logline: 'A price that was not a price.', current: [{ line: 'K1 "The Tulip Crash" (Tulip mania, 1637) — 17th century, Dutch Republic, scandal; pitched' }], line: PILOT[1]!, why: NAMED_NOT_FOUND } });
+      expect(look).toContain('THE THEME (fixed): "Money that stopped working"');
+      expect(look).toContain('- K1 "The Tulip Crash"');
+      expect(look).toContain("1. > Diocletian's price edict, 301 AD");
+      expect(look).toContain(`The pitch could not confirm it the first time: ${NAMED_NOT_FOUND}. Pitch exactly this story, as one candidate with named 1`);
+      expect(look).not.toContain('Hanoi');
+    });
+
+    it("the theme is the topic: the writer's wording when it keeps the topic's words, else the owner's own", () => {
+      expect(topicTheme('Money that stopped working', 'When money stopped working')).toEqual({ theme: 'When money stopped working', by: 'WRITER' });
+      expect(topicTheme('money that stopped working', 'Secret projects of the Cold War')).toEqual({ theme: 'Money that stopped working', by: 'OWNER' });
+      expect(topicTheme('Plagues of dancing', '')).toEqual({ theme: 'Plagues of dancing', by: 'OWNER' });
+      expect(topicRepeatHold('Money that stopped working', 'repeats the theme of an episode still open ("Money that stopped working")')).toBe('pitch: the topic you asked for ("Money that stopped working") repeats the theme of an episode still open ("Money that stopped working")');
+    });
+
+    it('a named story is pinned when its candidate survived the guard and the probe; otherwise it is missing, with why in plain words', () => {
+      const retired = { rule: 'RETIRED' as const, reason: 'resurfaced: the story is retired (ledger x)' };
+      const assessed = [
+        { key: 'K1', dropped: null, verdict: null },
+        { key: 'K2', dropped: 'PROBE' as const, verdict: null },
+        { key: 'K3', dropped: 'GUARD' as const, verdict: { drop: retired } as never },
+      ];
+      const lines = ['Story one, 1902', 'Story two, 301', 'Story three, 1620', 'Story four, 1950'];
+      const mapping = [
+        { key: 'K1', why: null },
+        { key: 'K2', why: null },
+        { key: 'K3', why: null },
+        { key: null, why: 'the pitch did not include it' },
+      ];
+      const out = namedOutcomes(lines, mapping, assessed);
+      expect(out).toEqual([
+        { named: 1, line: 'Story one, 1902', key: 'K1', status: 'PINNED', why: null },
+        { named: 2, line: 'Story two, 301', key: null, status: 'MISSING', why: NAMED_NOT_FOUND },
+        { named: 3, line: 'Story three, 1620', key: null, status: 'MISSING', why: 'the channel retired this story, and a retired story is never pitched again' },
+        { named: 4, line: 'Story four, 1950', key: null, status: 'MISSING', why: 'the pitch did not include it' },
+      ]);
+      expect(namedSummary(out)).toBe(
+        `The owner's named story is pinned first: K1 for "Story one, 1902". We could not confirm "Story two, 301": ${NAMED_NOT_FOUND}. We could not confirm "Story three, 1620": the channel retired this story, and a retired story is never pitched again. We could not confirm "Story four, 1950": the pitch did not include it.`,
+      );
+    });
+  });
+
   it('searches for every source a story cites, the addresses first, three at most', () => {
     const subject = 'Philadelphia "Experiment", 1943';
     const check = { urls: ['https://a.example.org/1', 'https://b.example.org/2'], titles: ['The "deck" log', 'Navy yard disclosures'] };
@@ -217,7 +329,7 @@ describe('the prompts', () => {
 
   describe("the owner's brief", () => {
     const brief = 'For the pilot: the Hanoi rat bounty of 1902, Diocletian\'s price edict of 301 AD,\nand the Kipper- und Wipperzeit of the 1620s.';
-    const asks: PitchPromptInput['ask'][] = [
+    const asks: Exclude<PitchPromptInput['ask'], { kind: 'NAMED' }>[] = [
       { kind: 'INITIAL', count: 8 },
       { kind: 'INITIAL', count: 8, refusedTheme: { theme: 'Hoaxes that fooled the world', why: 'repeats a theme the owner denied in the last 90 days' } },
       { kind: 'TOP_UP', count: 3, theme: 'Money that stopped working', logline: 'Three times a price was not a price.', current: [{ line: 'K1 "The Rat Bounty" (Hanoi rat massacre, 1902)' }], lacks: ['the first 3 stories cover 1 era (at least 3): stories from other eras'], firstStories: 3 },

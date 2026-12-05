@@ -1,5 +1,5 @@
 import { buildApp } from './app.ts';
-import { createContainer } from './container.ts';
+import { createContainer, runsEpisodeSweep } from './container.ts';
 import { loadEnv } from './env.ts';
 import { createLogger } from './logger.ts';
 import { APP_VERSION } from './version.ts';
@@ -44,6 +44,8 @@ async function main() {
   if (env.WORKER_ENABLED) c.ideasScheduler.start();
   // Uploads what the person approved at Gate 2, when it is due (only with publishing credentials set).
   if (env.WORKER_ENABLED) c.publisher.start();
+  // The EpisodeDirector's sweep runs where the job runner runs, only with EPISODES_ENABLED.
+  if (runsEpisodeSweep(env, 'server')) c.director?.start();
   logger.info({ version: APP_VERSION, port: env.PORT, worker: env.WORKER_ENABLED, env: env.NODE_ENV }, 'documentary engine started');
 }
 

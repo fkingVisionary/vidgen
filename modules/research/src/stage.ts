@@ -11,6 +11,7 @@ import {
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError } from './failure.ts';
 import { ProviderError } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
 import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
@@ -69,8 +70,6 @@ export function createResearchStage(overrides: Partial<ResearchConfig> = {}): St
   };
 }
 
-/** The run's recorded spend passed RESEARCH_MAX_COST_USD. Not retried: raising the ceiling is a human decision. */
-class CostCeilingError extends NonRetryableError {}
 
 interface Candidate {
   id: string; // C12
@@ -257,7 +256,7 @@ class ResearchRun {
     );
     if (!report.passed) {
       const failed = report.checks.filter((c) => c.status === 'FAIL').map((c) => `${c.label} (${c.detail})`);
-      throw new NonRetryableError(`Research quality gate failed: ${failed.join('; ')}. Dossier v${dossier.version} saved as DRAFT for inspection.`);
+      throw new ResearchInsufficientError('QUALITY_GATE', RESEARCH_FAILURE_MESSAGES.QUALITY_GATE(failed, dossier.version));
     }
     return {
       dossierId: dossier.id,
@@ -408,7 +407,7 @@ class ResearchRun {
         queries: [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, this.cfg.maxQueriesPerQuestion),
       }))
       .filter((q) => q.question && q.queries.length > 0);
-    if (questions.length < 3) throw new NonRetryableError(`Research plan too thin (${questions.length} usable questions)`);
+    if (questions.length < 3) throw new ResearchInsufficientError('THIN_PLAN', RESEARCH_FAILURE_MESSAGES.THIN_PLAN(questions.length));
     this.stats.questions = questions.length;
     await this.save('plan', questions);
     await this.ctx.progress(`Research plan: ${questions.length} questions, ${questions.reduce((n, q) => n + q.queries.length, 0)} search queries`, {
@@ -491,7 +490,7 @@ class ResearchRun {
 
   // ── 3. Triage ──────────────────────────────────────────────────────────────
   private async triage(plan: PlanQuestion[], candidates: Candidate[]): Promise<Candidate[]> {
-    if (candidates.length === 0) throw new NonRetryableError('Discovery found no usable sources');
+    if (candidates.length === 0) throw new ResearchInsufficientError('NO_SOURCES', RESEARCH_FAILURE_MESSAGES.NO_SOURCES());
     // Keep the prompt bounded: strongest-first by coverage and score.
     const shortlist = [...candidates].sort((a, b) => b.questionIds.size - a.questionIds.size || b.score - a.score).slice(0, 220);
     const lines = shortlist
@@ -596,7 +595,7 @@ class ResearchRun {
       `Retrieval: ${unique} unique documents (${this.stats.retrievedNew} fetched, ${this.stats.retrievedFromCache} cached, ${this.stats.retrievalFailed} failed, ${this.stats.duplicates} duplicates; ` +
         `open-access copies found for ${this.stats.openAccessRecovered} of ${this.stats.openAccessLookups} unretrievable scholarly works)`,
     );
-    if (unique < 5) throw new NonRetryableError(`Only ${unique} source documents could be retrieved; not enough to research from`);
+    if (unique < 5) throw new ResearchInsufficientError('TOO_FEW_DOCUMENTS', RESEARCH_FAILURE_MESSAGES.TOO_FEW_DOCUMENTS(unique));
     await this.save('retrieved', retrieved.map(toSavedRetrieved));
     return retrieved;
   }
@@ -948,7 +947,7 @@ class ResearchRun {
     await this.ctx.progress(
       `Reading: ${this.stats.read} sources read (${this.stats.readFromCache} from cache, ${this.stats.readFailed} failed); ${this.stats.evidenceVerified} evidence items verified verbatim, ${this.stats.evidenceRejected} rejected (quote not found in text)`,
     );
-    if (evidence.size === 0) throw new NonRetryableError('No verifiable evidence was extracted from the retrieved sources');
+    if (evidence.size === 0) throw new ResearchInsufficientError('NO_EVIDENCE', RESEARCH_FAILURE_MESSAGES.NO_EVIDENCE());
     return evidence;
   }
 
@@ -1153,7 +1152,7 @@ class ResearchRun {
       SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls WHERE job_id = ${this.ctx.job.id}::uuid`;
     const spent = Number(row?.spent ?? 0);
     if (spent > this.cfg.maxCostUsd) {
-      throw new CostCeilingError(`Research stopped: estimated spend $${spent.toFixed(2)} exceeds the per-run ceiling of $${this.cfg.maxCostUsd}`);
+      throw new CostCeilingError(spent, this.cfg.maxCostUsd);
     }
   }
 
