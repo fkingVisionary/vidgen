@@ -148,7 +148,7 @@ export interface EpisodeFinalView {
   account: EpisodeFinalAccountView;
   canApprove: boolean;
   cannotApprove: string | null;
-  /** "Not this one" works on the cut waiting at Gate 2 (also while approved and not yet uploading). */
+  /** "Not this one" works on the cut waiting at Gate 2 (also after its upload failed; not while it uploads: KI-332). */
   canSendBack: boolean;
   cost: EpisodeCost;
   publication: EpisodeFinalPublicationView | null;
