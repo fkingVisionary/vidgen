@@ -102,6 +102,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await episodeSuggestRoutes(app, c);
   await benchRoutes(app, c);
   await brandRoutes(app, c);
+  await (await import('./routes/sample.ts')).sampleRoutes(app, c);
   await judgeRoutes(app, c);
   await productionRoutes(app, c);
   await activityRoutes(app, c);
