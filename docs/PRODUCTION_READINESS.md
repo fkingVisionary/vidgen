@@ -8,10 +8,11 @@ the first version.
   voice and its presenter (Stage 3). It is at autonomy L0.
 - Most of the anthology is built and tested on mocks: Stage 4's A1 to A4,
   A4b, A5a, A5b1, A6 and B1 to B6. The EpisodeDirector drives an episode
-  from Gate 1 to the running order (A5b1, live but switched off); the rest of
-  it (A5b2, A5b3) and the New video screen with the episode routes and cards
-  (V3) are being built. Episodes are
-  off on production (`EPISODES_ENABLED` false).
+  from Gate 1 to the running order (A5b1, live). The New video screen with
+  the episode routes and cards (V3) is live, and episodes are on in
+  production (`EPISODES_ENABLED` true since 2026-12-05). The rest of the
+  Director (A5b2, A5b3) is built and reviewed and merges next; until then an
+  episode is researched and scripted and waits at the running order.
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
   8, 6, 7 and 6 against 6 ($0.10).
@@ -80,9 +81,9 @@ records for the Railway service, or what the lead set on production.
 | `IMAGE_PROVIDER`, `RUNWARE_API_KEY` | mock, — | Cast and set images for ANIMATION_RENDER and the look bench | Set: the live look bench runs painted real images on production (STATUS) |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` (or `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, read as a pair) | — | Turn the Publisher on | **Set as `YT_CLIENT_ID` and `YT_CLIENT_SECRET`** (a Google app shared with another project). The owner still sets up the Google app: the redirect URI `https://vidgen-production-28f7.up.railway.app/api/oauth/youtube/callback`, the two APIs, the consent screen in production |
 | `TOKEN_ENCRYPTION_KEY` | — | 32 bytes, base64. Seals the channels' refresh tokens (KI-80) | Unknown. Set it before the first channel is connected |
-| `EPISODES_ENABLED` | false | Turns on everything for anthology episodes | **false** |
+| `EPISODES_ENABLED` | false | Turns on everything for anthology episodes | **true** (since 2026-12-05 03:58 UTC) |
 | `EPISODES_AUTOPITCH` | false | With `EPISODES_ENABLED` and `AUTOPILOT_ENABLED`, the ideas scheduler pitches each anthology channel above L0 an episode on its own (the format's story count, no brief) whenever none is open. Off, only the owner pitches. Anthology channels get no single-film ideas either way | **false** (the pilot is pitched by the owner) |
-| `QA_MODEL` | — | The model of an episode's final QA. Required when `EPISODES_ENABLED` is true, and refused if it is a model that makes the work | Unknown (not needed while episodes are off) |
+| `QA_MODEL` | — | The model of an episode's final QA. Required when `EPISODES_ENABLED` is true, and refused if it is a model that makes the work | Set: a model none of the creators use (the app started with it, so env validation found no clash) |
 
 ### Autonomy, models and render
 
@@ -154,7 +155,8 @@ Items stay unchecked until done and recorded in STATUS.md.
 - [ ] `VOICE_MAX_CHARACTERS` (12,000) confirmed against one measured story narration
 - [ ] `TOKEN_ENCRYPTION_KEY` set before connecting the channel
 - [ ] `JUDGE_MODEL` and `ANIMATION_QA_MODEL` set to a model other than the creators' (KI-70); `QA_MODEL` set to a model of its own
-- [ ] `EPISODES_ENABLED` turned on with `QA_MODEL` set, once the New video screen and routes (V3) are live; `EPISODES_AUTOPITCH` stays off until the pilot is published (SW-028)
+- [x] `EPISODES_ENABLED` turned on with `QA_MODEL` set, once the New video screen and routes (V3) are live (2026-12-05); `EPISODES_AUTOPITCH` stays off until the pilot is published (SW-028)
+- [ ] Say What? set to L1 by the owner before the pilot's Start (New video warns at L0)
 - [ ] `AUTOPILOT_ENABLED` decided (false keeps the Judge advisory only)
 - [ ] Renders kept safe from deploys: a separate render worker, or no deploys during a render (KI-23, KI-31)
 - [ ] `/api/health` reports real versus mock honestly (KI-09; the dashboard half is fixed)
