@@ -6,6 +6,7 @@ import {
   BRAND_REGISTRY,
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_CHANNEL,
+  SAY_WHAT_COSTUME_FILES,
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_NARRATOR,
   SAY_WHAT_NARRATOR_LIVING,
@@ -67,6 +68,8 @@ const db = useTestDatabase();
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 const ROOT = brandRoot();
 const FILES = SAY_WHAT_BRAND_FILES.length;
+/** The thumbnails' costumes (SW-035): registered beside the brand set by their own step (say-what-seed-thumbnails.int.test.ts). */
+const COSTUMES = SAY_WHAT_COSTUME_FILES.length;
 const fileSha = (path: string) => createHash('sha256').update(readFileSync(`${ROOT}/${path}`)).digest('hex');
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const meta = (row: { metadata: unknown }) => row.metadata as Record<string, Prisma.InputJsonValue>;
@@ -121,7 +124,7 @@ class BlipStorage extends MockStorageProvider {
 /** A copy of the image's brand files (and the fonts' licences) under a root of its own, to take files away from. */
 function brandTree(): string {
   const tree = mkdtempSync(join(tmpdir(), 'say-what-brand-'));
-  for (const p of new Set(SAY_WHAT_BRAND_FILES.flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))) {
+  for (const p of new Set([...SAY_WHAT_BRAND_FILES, ...SAY_WHAT_COSTUME_FILES].flatMap((f) => [f.path, ...(f.licenceFile ? [f.licenceFile] : [])]))) {
     mkdirSync(join(tree, dirname(p)), { recursive: true });
     cpSync(join(ROOT, p), join(tree, p));
   }
@@ -130,6 +133,8 @@ function brandTree(): string {
 
 /** The fill-in's note when storage fails it (the key it failed on, and why). */
 const STORAGE_FAILED = /^Storage could not be checked or written \(library\/brand\/say-what\/v1\/\S+: .+\): left for the next deploy$/;
+/** The thumbnails' step's note when storage fails it (SW-035). */
+const COSTUMES_STORAGE_FAILED = /^Storage could not take the thumbnails' costumes \(library\/brand\/say-what\/v1\/costume\.\S+: .+\): left for the next deploy$/;
 const registeredNote = (roles: readonly string[]) => `${roles.length} brand file(s) registered (${roles.join(', ')}); the channel's profile is a person's, so it names them only once they set it`;
 const presenterWhere = (channelId: string) => ({ channelId_key: { channelId, key: SAY_WHAT_PRESENTER.castKey } });
 const personMade = () => createChannel(db, { ...SAY_WHAT_CHANNEL, guide: sayWhatGuide() }, 'editor');
@@ -201,8 +206,8 @@ describe('seedSayWhat on an empty database', () => {
 
     // The brand registry: every approved file, as the channel's own library asset, with its provenance and checksum.
     const registry = await channelBrandAssets(db, channel.id);
-    expect(registry.size).toBe(FILES);
-    expect(await db.mediaAsset.count({ where: { channelId: channel.id, projectId: null } })).toBe(FILES + ANCHORS);
+    expect(registry.size).toBe(FILES + COSTUMES);
+    expect(await db.mediaAsset.count({ where: { channelId: channel.id, projectId: null } })).toBe(FILES + COSTUMES + ANCHORS);
     for (const f of SAY_WHAT_BRAND_FILES) {
       const a = registry.get(f.role)!;
       const row = await db.mediaAsset.findUniqueOrThrow({ where: { id: a.assetId } });
@@ -403,7 +408,7 @@ describe('seedSayWhat again (every deploy)', () => {
     expect(b.channelId).toBe(a.channelId);
     // The look's version is made once too (one of the two runs made it), and each anchor is imported once.
     expect([a.look, b.look].filter(Boolean)).toHaveLength(1);
-    expect(await counts()).toEqual({ channels: 1, guides: 2, assets: FILES + ANCHORS, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
+    expect(await counts()).toEqual({ channels: 1, guides: 2, assets: FILES + COSTUMES + ANCHORS, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 1, visualVersions: 1, cast: 1 });
   });
 
   it('two deploys at once on a channel a person made: its brand files, its voice family and its presenter, each filled in once', async () => {
@@ -415,7 +420,7 @@ describe('seedSayWhat again (every deploy)', () => {
     expect(runs.filter((r) => r.voiceFamilyCreated)).toHaveLength(1);
     expect(runs.filter((r) => r.presenterImported)).toHaveLength(1);
     expect(runs[0]!.voiceFamilyId).toBe(runs[1]!.voiceFamilyId);
-    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: FILES, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 0, visualVersions: 0, cast: 1 });
+    expect(await counts()).toEqual({ channels: 1, guides: 1, assets: FILES + COSTUMES, voiceFamilies: 1, voiceVersions: 1, visualFamilies: 0, visualVersions: 0, cast: 1 });
     expect(await db.channel.findUniqueOrThrow({ where: { id: made.channelId } })).toMatchObject({ voiceProfileFamilyId: runs[0]!.voiceFamilyId });
   });
 });
@@ -907,6 +912,7 @@ describe('seedSayWhat when storage fails on a channel that exists', () => {
       expect.stringMatching(STORAGE_FAILED),
       'The vector master is not registered yet: the presenter is imported once it is',
       'Pending: the presenter The Say What? presenter (say-what-presenter) is not in the say-what cast library yet',
+      expect.stringMatching(COSTUMES_STORAGE_FAILED),
     ]);
     expect(await db.mediaAsset.count()).toBe(0);
     storage.down = false;
@@ -922,7 +928,7 @@ describe('seedSayWhat when storage fails on a channel that exists', () => {
     const stored = SAY_WHAT_BRAND_FILES.slice(0, 10).map((f) => f.role);
     expect(stored[0]).toBe(brandRole.mascotMaster);
     expect(r).toMatchObject({ uploaded: 10, registered: 10, presenterImported: true });
-    expect(r.notes).toEqual([expect.stringMatching(STORAGE_FAILED), registeredNote(stored)]);
+    expect(r.notes).toEqual([expect.stringMatching(STORAGE_FAILED), registeredNote(stored), expect.stringMatching(COSTUMES_STORAGE_FAILED)]);
     expect(r.notes[0]).toContain('storage is unreachable');
     const registry = await channelBrandAssets(db, made.channelId);
     expect([...registry.keys()].sort()).toEqual([...stored].sort());
@@ -931,7 +937,7 @@ describe('seedSayWhat when storage fails on a channel that exists', () => {
     const next = await seed(storage);
     expect(next).toMatchObject({ uploaded: FILES - 10, registered: FILES - 10 });
     expect(next.notes).toEqual([registeredNote(SAY_WHAT_BRAND_FILES.slice(10).map((f) => f.role))]);
-    expect((await channelBrandAssets(db, made.channelId)).size).toBe(FILES);
+    expect((await channelBrandAssets(db, made.channelId)).size).toBe(FILES + COSTUMES);
   });
 });
 

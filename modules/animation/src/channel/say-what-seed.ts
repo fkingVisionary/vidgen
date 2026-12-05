@@ -43,6 +43,8 @@ import { importStyleAnchor } from '../cast/anchors.ts';
 import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isImportedVectorMaster, type PresenterImport } from '../cast/import.ts';
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
 import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems, reviseGuide } from './service.ts';
+// The thumbnails' step (THUMB-1, SW-035): its own import, so it merges beside the other steps' without touching theirs.
+import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1 } from '@docengine/channel';
 
 /**
  * The Say What? seed (Stage 3; every deploy runs it, after History &
@@ -224,6 +226,8 @@ export interface SayWhatSeeded {
   sfx: SayWhatSfxChange | null;
   /** The guide version this run made to give the channel's sound effects their flair (SOUND-2); null: none (done before, a person's numbers, or no sound effects: see the notes). Absent from a result made before it. */
   sfxFlair?: SayWhatSfxChange | null;
+  /** The guide version this run made to give the channel the thumbnails of SW-035 (THUMB-1); null: none (done before, a person's layouts, or a person's channel: see the notes). Absent from a result made before it. */
+  thumbnails?: SayWhatThumbnailsChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /**
@@ -507,7 +511,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))));
+    if (found.kind === 'channel') return withThumbnails(db, storage, root, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -520,7 +524,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))));
+    return withThumbnails(db, storage, root, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))));
   }
 }
 
@@ -1060,4 +1064,104 @@ async function withSfxFlair(db: Database, seeded: SayWhatSeedResult): Promise<Sa
     );
   }
   return { ...seeded, sfxFlair: change, notes };
+}
+
+// ── The thumbnails (SW-035, THUMB-1) ──────────────────────────────────────────
+
+/** What the note of the guide version that gave the channel the thumbnails of SW-035 starts with. */
+export const SAY_WHAT_THUMBNAILS_NOTE = `thumbnails ${SAY_WHAT_THUMBNAILS_DECISION.decision}`;
+
+/** The one guide version the seed makes for the thumbnails (SW-035). */
+export interface SayWhatThumbnailsChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The layouts it carries (SAY_WHAT_THUMBNAIL_LAYOUTS). */
+  layouts: string[];
+}
+
+const THUMBNAILS_DECIDED = `the owner's drafts of ${SAY_WHAT_THUMBNAILS_DECISION.date}, ${SAY_WHAT_THUMBNAILS_DECISION.decision}`;
+
+const sameLayouts = (a: unknown, b: readonly string[]): boolean => Array.isArray(a) && a.length === b.length && a.every((l, i) => l === b[i]);
+
+/**
+ * The costumes' vector files (SW-035) registered in the channel's brand registry as the brand set's files are, each
+ * awaiting the owner's approval (the thumbnails draw them meanwhile; the Brand page shows them for approval). Only the
+ * ones not registered yet are read and stored; one missing from the image, storage that fails, or a key another asset
+ * holds is noted and left for the next deploy. Never a failure of the deploy.
+ */
+async function registerCostumes(db: Database, storage: StorageProvider, root: string, channelId: string, notes: string[]): Promise<void> {
+  const before = await channelBrandAssets(db, channelId);
+  const toStore: ReadFile[] = [];
+  for (const file of SAY_WHAT_COSTUME_FILES.filter((f) => !before.has(f.role))) {
+    try {
+      toStore.push(await readBrandFile(root, file));
+    } catch (err) {
+      notes.push(`${message(err)}: the costume ${file.role} is left unregistered`);
+    }
+  }
+  if (!toStore.length) return;
+  const { stored, failure } = await storeFiles(storage, toStore);
+  if (failure) notes.push(`Storage could not take the thumbnails' costumes (${failure}): left for the next deploy`);
+  if (!stored.length) return;
+  await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+    const registered = await channelBrandAssets(tx, channelId);
+    for (const f of stored) {
+      if (registered.has(f.file.role)) continue;
+      const holder = await tx.mediaAsset.findUnique({ where: { storageKey: f.storageKey }, select: { id: true } });
+      if (holder) {
+        notes.push(`${f.file.role}: its key ${f.storageKey} is held by asset ${holder.id}: left as it is`);
+        continue;
+      }
+      await register(tx, channelId, f, randomUUID(), storage.info.mock);
+    }
+  }, TX);
+}
+
+/**
+ * The thumbnails' one guide version (SW-035): a channel the seed made whose newest version still has the layouts the
+ * seed first gave it (SAY_WHAT_THUMBNAIL_LAYOUTS_V1) gets SAY_WHAT_THUMBNAIL_LAYOUTS (the banner over the painted
+ * scene first, then the big reaction, then the subject), once, as a new version on top of its newest, under the
+ * channel's lock. A channel that has had the thumbnails' version, whose layouts a person changed, or that a person
+ * made, is left as it is; the earlier versions are never edited, so a project pinned to one keeps its thumbnails.
+ * Only the layouts change: a person's other thumbnail settings (words, font, the mascot's place) are kept. A channel
+ * the seed makes from now on has them already. The costumes are registered first (registerCostumes). Never a
+ * failure of the deploy.
+ */
+async function withThumbnails(db: Database, storage: StorageProvider, root: string, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  await registerCostumes(db, storage, root, channelId, notes);
+  let change: SayWhatThumbnailsChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      const newest = versions.at(-1);
+      if (!newest) return null;
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_THUMBNAILS_NOTE))) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      // Only the layouts the seed first gave it: a person's own layouts are theirs.
+      if (!sameLayouts((newest.profile as { thumbnail?: { layouts?: unknown } } | null)?.thumbnail?.layouts, SAY_WHAT_THUMBNAIL_LAYOUTS_V1)) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) =>
+          sameLayouts(content.profile.thumbnail.layouts, SAY_WHAT_THUMBNAIL_LAYOUTS_V1)
+            ? {
+                content: { ...content, profile: { ...content.profile, thumbnail: { ...content.profile.thumbnail, layouts: [...SAY_WHAT_THUMBNAIL_LAYOUTS] } } },
+                note: `${SAY_WHAT_THUMBNAILS_NOTE}: the thumbnails drawn as the owner's drafts (${THUMBNAILS_DECIDED}): the banner over the episode's painted scene first, then the big reaction with a topic costume, then the subject; the earlier versions keep their layouts for whatever is pinned to them`,
+              }
+            : null,
+        SAY_WHAT_SEED_ACTOR,
+      );
+      return guide ? { version: guide.version, layouts: [...guide.content.profile.thumbnail.layouts] } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The thumbnails (${SAY_WHAT_THUMBNAILS_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) notes.push(`Gave the channel its thumbnails as guide v${change.version} (${THUMBNAILS_DECIDED}: ${change.layouts.join(', ')}); its earlier versions are unchanged, so a project pinned to one keeps its thumbnails`);
+  return { ...seeded, thumbnails: change, notes };
 }
