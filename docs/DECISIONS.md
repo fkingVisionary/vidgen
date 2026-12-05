@@ -609,8 +609,9 @@ Date: 2026-12-04. Decided by: the owner.
   0.60, height 0.42, longest time away 15 s), so every story render of the
   channel draws him. The seed gives him once, as a new guide version, to a
   Say What? channel none of whose versions has had him: production's channel
-  (guide v1 the first look, v2 the cartoon look) gets him as guide v3 on its
-  next deploy, and a channel made from now on has him from its version 1.
+  got him as guide v4 on the deploy of 2026-12-05 02:41 UTC (its deploy log:
+  "Gave the channel its narrator on screen as guide v4"; it already had three
+  versions), and a channel made from now on has him from its version 1.
   The earlier versions are kept, so a project pinned to one renders without
   him.
 
@@ -676,6 +677,32 @@ on the journey design (phone mockups) and its three questions.
 - Approve for the pilot sends it out private on the proposed date. From
   episode 2, Approve means public at the proposed time. "For now": the owner
   may revisit it.
+- How it is enforced (the lead, 2026-12-05, A5b3's fix round): the pilot is
+  the channel's first episode to be published (no other episode of the
+  channel has a published upload). Its Approve uploads it private, whatever
+  the card sends, with no public date set on the platform, so it never goes
+  public by itself; the owner makes it public on the platform when ready.
+  From the channel's second episode the card's choice goes through.
+
+## SW-029: The owner gives a topic; the studio suggests the stories, as many as asked, and more on request
+
+Date: 2026-12-05. Decided by: the owner ("I should be able to put a general
+topic then the research agent / ideas goes and researches stories to fit in
+that niche, however many I say to suggest, and then I can pick from those. I
+don't want to have to come up with the concept / story for every story /
+episode").
+
+- New video leads with the topic. Naming exact stories stays possible but is
+  never required.
+- The owner says how many stories to suggest: from the episode's story count
+  to 12 (8 when not said). Each suggestion is checked as real and screened as
+  before; a pitch of 8 costs about $0.35, of 12 about $0.43.
+- While picking, the owner can ask for more ("Suggest more": 1 to 8 more, an
+  optional note to steer, at most 3 asks per episode, about $0.15 to $0.35
+  each). The new suggestions join the list after the earlier ones. Start waits
+  while an ask is being answered.
+- Built as PITCH-1 (the count, the ask, POST /api/episodes/:id/suggest) and V3
+  (the New video sheet and the episode page).
 
 ## Found in code, not yet written up
 

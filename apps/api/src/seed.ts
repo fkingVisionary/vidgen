@@ -103,7 +103,7 @@ function logSayWhat(r: SayWhatSeedResult): void {
   if (r.created) {
     console.log(`Seeded channel "Say What?" (${r.channelId}) at guide v1: ${r.registered} brand files registered (${r.uploaded} uploaded), its own voice family bound, its presenter imported from the vector master, its look the cut-out cartoon (the ${SAY_WHAT_VISUAL_PRESET} visual profile, ${r.visualProfileFamilyId})`);
   } else {
-    console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); its guide versions are left unchanged${r.look ? ', and one is added for its look' : ''}`);
+    console.log(`Channel "Say What?" already exists (${r.channelId}, slug "${r.slug}"); ${r.look || r.narrator ? `a guide version is added${r.look ? ` for its look (v${r.look.version})` : ''}${r.look && r.narrator ? ' and' : ''}${r.narrator ? ` for its narrator (v${r.narrator.version})` : ''}` : 'its guide versions are left unchanged'}`);
     if (r.registered) console.log(`Registered ${r.registered} missing Say What? brand file(s) (${r.uploaded} uploaded)`);
     if (r.voiceFamilyCreated) console.log(`Made the Say What? voice family and bound it to the channel (${r.voiceFamilyId})`);
     if (r.presenterImported) console.log('Imported the Say What? presenter from its vector master into the cast library');
