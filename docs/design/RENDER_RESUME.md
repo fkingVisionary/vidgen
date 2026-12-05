@@ -140,10 +140,23 @@ spec, or the join fails (retryable).
 
 Frames are drawn identically; only the H.264 encoding differs, because each
 chunk starts with its own keyframe and the encoder's look-ahead stops at the
-chunk's end. Measured on the test renders: every frame of a chunked render
-against the single pass is above 40 dB PSNR (mean above 45), SSIM above 0.99,
-the same frame count, the same start, and the audio sample for sample equal.
-Both are CRF 18 encodes of the same frames, equally far from them.
+chunk's end. Both are CRF 18 encodes of the same frames, equally far from
+them. The bar the tests hold: every frame of a chunked render against the
+single pass above 40 dB PSNR, the mean above 45, the same frame count and
+start, the frames at each chunk edge aligned with their neighbours (no frame
+dropped or doubled), and the audio PCM equal sample for sample. Measured
+(2026-12-05):
+
+| Test | Chunks | PSNR min | PSNR mean | Frames identical |
+|---|---|---|---|---|
+| `packages/render/src/chunked-render.int.test.ts` (6 s, 640×360, a cut, a fade and a dip across chunk edges; interrupted in its third chunk) | 6 of 1 s | 41.42 dB | 47.36 dB | 1 of 180 |
+| `modules/animation/src/render.int.test.ts` (the story render job, interrupted 0.8 s into its third chunk by a runner stop, resumed by a second runner) | 7 of 4 s | 48.99 dB | 53.49 dB | 63 of 773 |
+
+In both the audio of the chunked video is equal to the single pass's sample
+for sample. 40 dB is the usual mark above which two encodes of a frame are
+not told apart by eye; the test content (a fractal and a test pattern in the
+first, the story's sets and cast in the second) is harder to encode than a
+flat cartoon.
 
 ## Not covered
 
