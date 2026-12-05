@@ -1,4 +1,4 @@
-import type { ContinuitySpec, ShotSpec } from '@docengine/core';
+import type { ContinuitySpec, DeliveryEmotion, DeliveryEnergy, ScriptBlockClass, ShotSpec } from '@docengine/core';
 import type { AnchorCandidateSpec } from '../cast/service.ts';
 import type { ActorOutput, ChoreographyOutput, PopOutput } from '../stage/schemas.ts';
 import type { ShotInput, StageWord, SubjectInput } from '../stage/types.ts';
@@ -30,6 +30,22 @@ export interface BenchFixture {
    * staging of every shot.
    */
   direction?: ChoreographyOutput;
+  /**
+   * The fixture's narration: one line per shot, in shot order, in its channel's voice and style (about 65 words, some
+   * 25 s spoken). A channel's sample (sample/) is narrated from it with the channel's own voice and timed on what the
+   * voice returns; the look bench never reads it (it renders without a voice: KI-241).
+   */
+  narration?: FixtureLine[];
+}
+
+/** One line of a fixture's narration: what is said over a shot, and how (the rest of its delivery is the script's default). */
+export interface FixtureLine {
+  shotKey: string;
+  text: string;
+  emotion: DeliveryEmotion;
+  energy: DeliveryEnergy;
+  /** What kind of statement it is (a later legend is UNCERTAIN): the voice's performance reads it as a script block's. */
+  infoClass: ScriptBlockClass;
 }
 
 const spec = (o: Partial<ShotSpec>): ShotSpec => ({
@@ -103,7 +119,16 @@ export const BENCH_SHOTS: ShotInput[] = [
 /** Narration words over the 20 s, ~2.5 a second. */
 export const BENCH_WORDS: StageWord[] = words(['in', 'the', 'winter', 'of', '1637', 'bulbs', 'changed', 'hands']);
 
-export const HISTORY_ECONOMICS_FIXTURE: BenchFixture = { shots: BENCH_SHOTS, subjects: BENCH_SUBJECTS, words: BENCH_WORDS, period: 'Haarlem, 1637', title: { text: 'Tulip Mania', subtitle: 'look benchmark' } };
+/** Tulip Mania in 68 words, one line per shot (the sailor is a later legend, and said so). */
+export const BENCH_NARRATION: FixtureLine[] = [
+  { shotKey: 'SH001', text: 'Haarlem, winter 1637. In tavern back rooms, florists are trading tulip bulbs they have never even seen.', emotion: 'CURIOUS', energy: 'MEDIUM', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH002', text: 'Legend says a sailor once ate a priceless bulb, thinking it was an onion. Nobody can prove it.', emotion: 'CURIOUS', energy: 'MEDIUM', infoClass: 'UNCERTAIN' },
+  { shotKey: 'SH003', text: 'Then, in February, the buyers simply stop turning up.', emotion: 'TENSE', energy: 'LOW', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH004', text: "What's left are promises: notes for bulbs, at prices no one will pay.", emotion: 'REFLECTIVE', energy: 'MEDIUM', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH005', text: 'The auctioneer calls. The room stays empty. The tulip craze is over.', emotion: 'SOMBER', energy: 'LOW', infoClass: 'RECONSTRUCTION' },
+];
+
+export const HISTORY_ECONOMICS_FIXTURE: BenchFixture = { shots: BENCH_SHOTS, subjects: BENCH_SUBJECTS, words: BENCH_WORDS, period: 'Haarlem, 1637', title: { text: 'Tulip Mania', subtitle: 'look benchmark' }, narration: BENCH_NARRATION };
 
 // ── Say What?: the Dancing Plague, Strasbourg 1518 ─────────────────────────
 // Fictional or anonymous figures only (no real person's name or likeness); the presenter never appears. A single
@@ -305,7 +330,20 @@ export const SAY_WHAT_BENCH_DIRECTION: ChoreographyOutput = {
   },
 };
 
-export const SAY_WHAT_FIXTURE: BenchFixture = { shots: SAY_WHAT_BENCH_SHOTS, subjects: SAY_WHAT_BENCH_SUBJECTS, words: SAY_WHAT_BENCH_WORDS, period: 'Strasbourg, 1518', title: { text: 'The Dancing Plague', subtitle: 'look benchmark' }, direction: SAY_WHAT_BENCH_DIRECTION };
+/**
+ * The Dancing Plague in 65 words, in the channel's voice (conversational, evidence-led, a little cheeky): one line per
+ * shot, in the shots' order. The shrine comes before the doctors on screen, so the narration says "in the end" and
+ * "but first"; the fifteen deaths a day are a later tale, and said so.
+ */
+export const SAY_WHAT_NARRATION: FixtureLine[] = [
+  { shotKey: 'SH001', text: "Strasbourg, 1518. A woman starts dancing in the street, and she can't stop. Within weeks, dozens join her.", emotion: 'CURIOUS', energy: 'HIGH', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH002', text: "Later tales said fifteen died a day. The records? They don't say so.", emotion: 'CURIOUS', energy: 'MEDIUM', infoClass: 'UNCERTAIN' },
+  { shotKey: 'SH003', text: "In the end, the dancers were led to a saint's shrine and given red shoes.", emotion: 'REFLECTIVE', energy: 'LOW', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH004', text: "But first, the doctors' verdict: hot blood.", emotion: 'NEUTRAL', energy: 'MEDIUM', infoClass: 'DOCUMENTED' },
+  { shotKey: 'SH005', text: 'The cure? More dancing. The town hired musicians and built a stage.', emotion: 'EXCITED', energy: 'HIGH', infoClass: 'DOCUMENTED' },
+];
+
+export const SAY_WHAT_FIXTURE: BenchFixture = { shots: SAY_WHAT_BENCH_SHOTS, subjects: SAY_WHAT_BENCH_SUBJECTS, words: SAY_WHAT_BENCH_WORDS, period: 'Strasbourg, 1518', title: { text: 'The Dancing Plague', subtitle: 'look benchmark' }, direction: SAY_WHAT_BENCH_DIRECTION, narration: SAY_WHAT_NARRATION };
 
 /**
  * The style-anchor candidates the Say What? bench paints while the channel has

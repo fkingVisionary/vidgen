@@ -75,6 +75,7 @@ export function ChannelPage() {
         <p className="mt-2 text-xs text-stone-500">A guide version is never changed: a new rule makes the next version. Each video keeps the rules, styles and anchors of the version that was newest when it joined the channel until someone adopts a newer one on its project page (a video that joined before versions were pinned follows the newest until then); new videos start on this version. The autonomy level, the channel's voice and the pitch length are live settings that act on what happens next, and the cast library is shared by every version.</p>
       </div>
       <BrandSection channelRef={ref} />
+      {!archived && <Link to={`/channels/${encodeURIComponent(ref)}/sample`} className="inline-flex min-h-11 items-center text-sm font-medium text-stone-800 underline" data-channel-sample>Make a 30-second sample</Link>}
       {channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
       {!archived && <ConnectionSection channelRef={ref} />}
       {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
