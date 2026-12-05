@@ -471,3 +471,7 @@ export type { PublishErrorKind, UploadDetails, UploadFile, UploadRequest } from 
 // B6: what Gate 2 approved for an episode's publication (the upload sends exactly that), and the bound after which an
 // upload with no sign of life counts as interrupted.
 export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+// PITCH-1: how many stories the owner picks from, and "Suggest more" while the pitch waits for Gate 1. An episode read
+// shows the ask being answered with ownerTopUps (or pendingTopUp alone).
+export { askHeldKey, ownerTopUps, pendingTopUp, readOwnerAsks, type OwnerAsk } from './episodes/steps/pitching.ts';
+export { initialPitchCount, noteBlock, survivorsWanted } from './episodes/pitch.ts';
