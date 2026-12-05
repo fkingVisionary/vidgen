@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_PROFILE, brandRole, sayWhatBrandFile } from '@docengine/channel';
-import { ChannelProfile, THUMBNAIL_COSTUMES } from '@docengine/core';
+import { ChannelProfile, THUMBNAIL_COSTUMES, type PresenterHeadExpression, type PresenterPoseFile } from '@docengine/core';
 import { MockImageProvider } from '@docengine/providers';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
@@ -20,8 +20,8 @@ import { SCENE_PAINT_CAP_USD, paintScene, scenePrompt } from './scene.ts';
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const read = (path: string) => readFileSync(`${ROOT}${path}`, 'utf8');
-const pose = (p: string) => read(sayWhatBrandFile(brandRole.mascotPose(p)).path);
-const head = (e: string) => read(sayWhatBrandFile(brandRole.mascotHead(e)).path);
+const pose = (p: PresenterPoseFile) => read(sayWhatBrandFile(brandRole.mascotPose(p)).path);
+const head = (e: PresenterHeadExpression) => read(sayWhatBrandFile(brandRole.mascotHead(e)).path);
 const costume = (c: string) => read(SAY_WHAT_COSTUME_FILES.find((f) => f.role === brandRole.costume(c))!.path);
 const FONT = '"Bebas Neue", sans-serif';
 
