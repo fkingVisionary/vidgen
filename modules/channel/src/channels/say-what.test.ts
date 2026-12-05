@@ -180,7 +180,8 @@ describe('the canonical Say What? profile against its bible', () => {
     // The cartoon look's own values (the ones History & Economics reads), with the presenter only on the stage.
     const { medium, lighting, shading } = HISTORY_ECONOMICS_PROFILE.visual;
     expect([medium, lighting, shading]).toEqual(['cut-out cartoon', 'flat-even', 'none']);
-    expect(profile.visual).toMatchObject({ medium, lighting, shading, presence: 'presenter-only', periodCostume: true, burnInCaptions: true });
+    // SW-036 (ERA-1): the figures wear their story's own time and place, not a period costume always.
+    expect(profile.visual).toMatchObject({ medium, lighting, shading, presence: 'presenter-only', periodCostume: false, burnInCaptions: true });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
     // The locked traits are in the presenter's look.
     for (const trait of ['yellow casing', 'white screen', 'black facial features', 'red mouth', 'antennae with round tips', 'side speaker vents', 'yellow hoodie with a red question mark', 'dark backpack', 'white gloves', 'light chunky shoes']) {
