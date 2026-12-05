@@ -76,6 +76,8 @@ export interface SampleEstimate {
 }
 
 export type SampleStatus = 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
+/** BLOCKED: the channel or the server cannot make one (paused, no voice, files awaiting approval, unpriced, a stand-in engine). */
+export type SampleRefusal = 'BLOCKED' | 'SAMPLE_RUNNING' | 'RENDER_RUNNING' | 'OVER_CAP';
 
 export interface SampleResult {
   assetId: string;
@@ -121,8 +123,10 @@ export interface SampleView {
   channel: { id: string; slug: string; name: string };
   cap: { defaultUsd: number; maxUsd: number };
   estimate: SampleEstimate | null;
-  /** Why a tap would be refused now (null: it would start). */
+  /** Why a tap with the default cap would be refused now, in plain words (null: it would start). */
   refused: string | null;
+  /** Which kind of refusal: OVER_CAP is lifted by a higher cap (up to cap.maxUsd); the others are not. */
+  refusedCode: SampleRefusal | null;
   mock: { ai: boolean; image: boolean; voice: boolean; storage: boolean };
   sample: SampleRunView | null;
 }
@@ -175,7 +179,7 @@ export class SampleService {
   }
 
   /** The job in the way of a sample now, in plain words (null: none). */
-  private async busy(db: Db): Promise<{ code: string; message: string } | null> {
+  private async busy(db: Db): Promise<ReturnType<typeof busyReason> | null> {
     const job = await db.job.findFirst({
       where: { type: { in: [...SAMPLE_BLOCKING_JOBS] }, status: { in: ['QUEUED', 'RUNNING'] } },
       orderBy: { createdAt: 'asc' },
@@ -256,29 +260,33 @@ export class SampleService {
     const channel = await findChannel(db, channelRef);
     const project = await this.sampleProject(db, channel.id);
     let estimate: SampleEstimate | null = null;
-    let refused: string | null = null;
+    let refusal: { code: SampleRefusal; message: string } | null = null;
+    const refuse = (code: SampleRefusal, message: string | null | undefined) => (refusal ??= message ? { code, message } : null);
     try {
       const guide = await getEffectiveGuide(db, channel.id);
-      refused = await this.blocker(channel, guide);
+      refuse('BLOCKED', await this.blocker(channel, guide));
       let voice: SampleVoice | null = null;
       try {
         voice = await this.voiceFor(db, channel, guide, project);
       } catch (err) {
         if (!(err instanceof DomainError)) throw err;
-        refused ??= err.message;
+        refuse('BLOCKED', err.message);
       }
       estimate = await this.estimate(db, guide, sampleFixtureOf(guide), voice);
-      refused ??= overCap(estimate, sampleCap(undefined, ceilingUsd), ceilingUsd);
     } catch (err) {
       if (!(err instanceof DomainError)) throw err;
-      refused ??= err.message;
+      refuse('BLOCKED', err.message);
     }
-    refused ??= (await this.busy(db))?.message ?? null;
+    const busy = await this.busy(db);
+    if (busy) refuse(busy.code, busy.message);
+    if (estimate) refuse(estimate.usd.total === null ? 'BLOCKED' : 'OVER_CAP', overCap(estimate, sampleCap(undefined, ceilingUsd), ceilingUsd));
+    const refused = refusal as { code: SampleRefusal; message: string } | null;
     return {
       channel: { id: channel.id, slug: channel.slug, name: channel.name },
       cap: { defaultUsd: sampleCap(undefined, ceilingUsd), maxUsd: ceilingUsd },
       estimate,
-      refused,
+      refused: refused?.message ?? null,
+      refusedCode: refused?.code ?? null,
       mock: { ai: providers.ai.info.mock, image: providers.image.info.mock, voice: providers.voice.info.mock, storage: providers.storage.info.mock },
       sample: project ? await this.latest(project.id) : null,
     };
