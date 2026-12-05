@@ -119,6 +119,11 @@ describe('frameLaneOf: the presenter’s parts', () => {
     const making = frameLaneOf({ ...f, status: 'VOICE_COMPLETE', running: ['EPISODE_FRAME_RENDER'], parts: [{ role: 'COLD_OPEN', status: 'RENDERED' }, ...parts.slice(1)] });
     expect(making).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts (1 of 4 done)" });
     expect(making.parts).toEqual(['DONE', 'WORKING', 'WORKING', 'WORKING']);
+    // The frame project's own status stays IDEA from the pitch: a frame job running still says what is being done.
+    expect(frameLaneOf({ ...f, status: 'IDEA', running: ['EPISODE_FRAME_RENDER'] })).toMatchObject({ state: 'WORKING', doing: "Making the presenter's parts (0 of 4 done)", done: 3 });
+    expect(frameLaneOf({ ...f, status: 'IDEA', running: ['VOICE'] })).toMatchObject({ state: 'WORKING', doing: W.frame.recording, done: 2 });
+    const rendering = frameLaneOf({ ...f, status: 'IDEA', running: ['EPISODE_FRAME_RENDER'] });
+    expect(episodeNowOf({ status: 'PRODUCING', storiesTarget: 3, held: false, journey: { tone: 'NOW', text: 'Getting the next step ready', more: null }, ownRunning: false, lanes: [], frame: rendering, needs: [], waiting: null }).sentence).toBe("Working: making the presenter's parts (0 of 4 done)");
     const made = frameLaneOf({ ...f, episodeStatus: 'ASSEMBLING', status: 'VOICE_COMPLETE', parts: parts.map((p) => ({ ...p, status: 'RENDERED' as const })) });
     expect(made).toMatchObject({ state: 'DONE', done: 4, doing: W.frame.madeAll });
   });

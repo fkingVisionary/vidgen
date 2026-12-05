@@ -113,6 +113,8 @@ describe('EPISODE_PITCH', () => {
     // What was written.
     const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
     expect(row).toMatchObject({ status: 'PITCHED', theme: 'Experiments that went horribly wrong', themeKey: 'experiments-went-horribly-wrong', logline: 'Experiments that went horribly wrong: true stories (test logline).', holdReason: null });
+    // The frame project is named after the episode, not "Episode (pitching)".
+    expect((await db.project.findUniqueOrThrow({ where: { id: row.frameProjectId } })).title).toBe('Experiments that went horribly wrong');
     const candidates = await db.episodeCandidate.findMany({ where: { episodeId: ep.id }, orderBy: { rank: 'asc' } });
     expect(candidates).toHaveLength(8);
     expect(candidates[0]).toMatchObject({ candidateKey: 'K1', storyKey: 'lake-nyos-disaster-1986', status: 'PITCHED', era: '1980s', region: 'Cameroon', tone: 'TRAGEDY', pitchScore: 9, rank: 1, newEvidence: null, probe: { searches: 2, results: 6, preferredHits: 2, coverageHits: 1 } });

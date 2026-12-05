@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createProviders } from '@docengine/providers';
+import { frameRenderOptions } from './container.ts';
 import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingSettings } from './env.ts';
 
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
@@ -16,6 +17,12 @@ describe('parseEnv', () => {
     expect(env.PORT).toBe(3000);
     expect(env.DASHBOARD_PASSWORD).toBeUndefined();
     expect(env.VOICE_PROVIDER).toBe('mock');
+  });
+
+  it('ANIMATION_RENDER_CONCURRENCY reaches the episode frame render too, as it does the story renders (KI-300)', () => {
+    expect(frameRenderOptions(parseEnv({ ...base, ANIMATION_RENDER_CONCURRENCY: '2' }))).toEqual({ concurrency: 2 });
+    expect(frameRenderOptions(parseEnv({ ...base, ANIMATION_RENDER_CONCURRENCY: '', ANIMATION_QA_MODEL: 'look-model' }))).toEqual({ qaModel: 'look-model' });
+    expect(frameRenderOptions(parseEnv(base))).toEqual({});
   });
 
   it('coerces numbers and booleans', () => {

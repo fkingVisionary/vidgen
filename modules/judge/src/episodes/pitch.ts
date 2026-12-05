@@ -1110,6 +1110,8 @@ class PitchRun {
             data: { status: 'PITCHED', theme: initial.theme, themeKey: initial.themeKey, logline: initial.logline, whyItWorks: initial.whyItWorks, ...(initial.hold ? { holdReason: initial.hold, heldAt: at } : {}) },
           });
           await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, from: 'PITCHING', to: 'PITCHED', reason: `the pitch is in: "${initial.theme}"`, by: 'pitch', jobId: ctx.job.id });
+          // The frame project is named after the episode from here on, not "Episode (pitching)".
+          await tx.project.update({ where: { id: episode.frameProjectId }, data: { title: initial.theme } });
         }
         const kept = result.candidates.filter((c) => c.status === 'PITCHED').length;
         const probeDrops = result.candidates.filter((c) => c.dropped === 'PROBE').length;

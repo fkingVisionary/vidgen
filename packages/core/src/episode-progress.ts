@@ -403,7 +403,11 @@ export function frameLaneOf(f: FrameFacts): FrameLane {
   if (allMade && !running.has('EPISODE_FRAME_RENDER') && !running.has('SCRIPT') && !running.has('VOICE')) return lane(FRAME_STEPS.length, 'DONE', w.madeAll);
   const failed = f.status === 'FAILED';
   const eff = failed ? (f.failedFromStatus ?? 'SCRIPT_DRAFT') : (f.status ?? 'SCRIPT_DRAFT');
-  const step = FRAME_STEP[eff] ?? 'SCRIPT';
+  // A frame job running says the step first: the frame project's own status does not follow the Director's jobs (it
+  // stays IDEA from the pitch), so during the frame render the lane said it waited (PILOT-DRY: "Getting the next step
+  // ready" for the 14 minutes of the render).
+  const byJob = running.has('EPISODE_FRAME_RENDER') ? 'PARTS' : running.has('VOICE') ? 'NARRATION' : running.has('SCRIPT') ? 'SCRIPT' : null;
+  const step = byJob ?? FRAME_STEP[eff] ?? 'SCRIPT';
   const at = FRAME_STEPS.indexOf(step);
   if (f.escalation && !running.size) return lane(at, 'YOU', EPISODE_PROGRESS_WORDS.escalation[f.escalation.kind] ?? EPISODE_PROGRESS_WORDS.escalation.other!);
   if ((f.names ?? 0) > 0 && !running.size) return lane(at, 'YOU', f.names === 1 ? EPISODE_PROGRESS_WORDS.names.one : fill(EPISODE_PROGRESS_WORDS.names.many, { n: f.names! }));

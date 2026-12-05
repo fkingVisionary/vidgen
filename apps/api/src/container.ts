@@ -171,6 +171,15 @@ export const nudgeAfterJob =
   };
 
 /**
+ * The episode frame render's options from the environment (KI-300): the render concurrency the story renders take
+ * (ANIMATION_RENDER_CONCURRENCY, when set) and the look-check model.
+ */
+export const frameRenderOptions = (env: Pick<Env, 'ANIMATION_RENDER_CONCURRENCY' | 'ANIMATION_QA_MODEL'>): { concurrency?: number; qaModel?: string } => ({
+  ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
+  ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
+});
+
+/**
  * Whether this process runs the EpisodeDirector's sweep: only with EPISODES_ENABLED, and only where the job runner
  * runs (the worker always; the API only with WORKER_ENABLED). Elsewhere the Director only answers nudges.
  */
@@ -259,7 +268,7 @@ export function createContainer(
   if (env.EPISODES_ENABLED) {
     if (!providers.ai.info.mock) handlers.EPISODE_PITCH = createEpisodePitchStage(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {});
     const frameCap = (ctx: { project: { episodeId: string | null } }) => frameCapUsd(db, ctx.project.episodeId!);
-    handlers.EPISODE_FRAME_RENDER = createEpisodeFrameRenderStage({ narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId), frameCapUsd: frameCap, ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
+    handlers.EPISODE_FRAME_RENDER = createEpisodeFrameRenderStage({ narrationAudio: (assemblyId) => voice.assemblyAudio(assemblyId), frameCapUsd: frameCap, ...frameRenderOptions(env) });
     handlers.EPISODE_ASSEMBLE = createEpisodeAssembleStage({});
     // QA_MODEL is required with EPISODES_ENABLED (parseEnv refuses to start without it).
     handlers.EPISODE_QA = createEpisodeQaStage({ qaModel: env.QA_MODEL!, frameCapUsd: frameCap });
