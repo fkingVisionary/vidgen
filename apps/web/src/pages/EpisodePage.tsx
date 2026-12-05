@@ -7,7 +7,7 @@ import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { Uploading, WatchApprove, WentOut } from '../components/episode/WatchApprove.tsx';
 import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
 import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
-import { CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
+import { ChannelNote, CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNow, RunningOrder, RuntimeWindow, StoryLanes } from '../components/episode/EpisodeProgress.tsx';
 import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import {
   JUST_ASKED_MS,
@@ -532,6 +532,8 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
         </p>
       )}
       <ProgressNow now={p.now} />
+      {/* The paused channel's sentence is the now sentence itself; the note under it is its way back (and L0's words). */}
+      <ChannelNote note={p.channelNote} />
       {p.shows.needsYou && <NeedsYouStack e={e} />}
       {p.shows.rail && (
         <section className="rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>

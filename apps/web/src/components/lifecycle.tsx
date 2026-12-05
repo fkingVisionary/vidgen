@@ -178,7 +178,8 @@ function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; act
     },
   });
   const cancels = asked ? archiveCancelsLine(view.data?.archiveCancels ?? 0) : null;
-  const words = level ? resumeAtLevel(channel.name, level) : channelConfirm(action, channel.name);
+  const restoring = level ? resumeAtLevel(channel.name, level) : null;
+  const words = restoring ?? channelConfirm(action, channel.name);
   return (
     <ConfirmSheet
       words={words}
@@ -189,7 +190,7 @@ function ChannelConfirm({ channel, action, onClose }: { channel: ChannelRef; act
       error={change.error?.message ?? null}
       onConfirm={(reason) => change.mutate({ reason, restore: false })}
       onClose={onClose}
-      {...(level && 'restore' in words ? { first: { label: words.restore, onConfirm: (reason: string) => change.mutate({ reason, restore: true }) } } : {})}
+      {...(restoring ? { first: { label: restoring.restore, onConfirm: (reason: string) => change.mutate({ reason, restore: true }) } } : {})}
     >
       {asked && targets.length > 0 && (
         <label className="mt-4 block text-sm text-stone-800">

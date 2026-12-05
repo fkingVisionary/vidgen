@@ -189,6 +189,18 @@ describe('episodeNowOf: the now line', () => {
     expect(episodeNowOf(now())).toMatchObject({ tone: 'WAITING', sentence: 'Waiting: the next step is not running yet' });
     expect(episodeNowOf(now({ journey: { tone: 'NOW', text: 'Getting the next step ready', more: null } }))).toMatchObject({ tone: 'NOW', sentence: 'Working: getting the next step ready' });
   });
+
+  it('a paused or archived channel leads the sentence while the episode is open; what runs goes on under it (KI-366)', () => {
+    const lanes = [{ n: 1, at: 'RENDER' as const, state: 'WORKING' as const }];
+    const paused = { name: 'Say What?', status: 'PAUSED' as const };
+    expect(episodeNowOf(now({ lanes, channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Work already running finishes: animating story 1 of 3.' });
+    expect(episodeNowOf(now({ channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Waiting: the next step is not running yet' });
+    expect(episodeNowOf(now({ held: true, channel: { name: 'Say What?', status: 'ARCHIVED' } }))).toMatchObject({ sentence: 'Say What? is archived: this episode goes on when you bring it back.', more: W.now.held });
+    // Active, or the episode over: as before.
+    expect(episodeNowOf(now({ lanes, channel: { name: 'Say What?', status: 'ACTIVE' } })).sentence).toBe('Working: animating story 1 of 3');
+    expect(episodeNowOf(now({ status: 'CANCELLED', channel: paused })).sentence).toBe('Stopped: the episode was cancelled');
+    expect(episodeNowOf(now({ status: 'PUBLISHED', channel: paused })).sentence).toBe(W.now.published);
+  });
 });
 
 describe('runtimeOf: the runtime against its window', () => {

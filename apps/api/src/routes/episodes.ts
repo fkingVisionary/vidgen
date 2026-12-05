@@ -89,13 +89,13 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.get('/api/episodes', async (req, reply): Promise<{ items: EpisodeSummaryView[] } | undefined> => {
     if (!service(reply)) return;
     const { open } = ListQuery.parse(req.query ?? {});
-    return { items: await loadEpisodeSummaries(c.db, { open: open === 'true' }) };
+    return { items: await loadEpisodeSummaries(c.db, { open: open === 'true', autopilotEnabled: c.env.AUTOPILOT_ENABLED }) };
   });
 
   /** One episode, as its page shows it. */
   app.get('/api/episodes/:id', async (req, reply): Promise<EpisodePageView | undefined> => {
     if (!service(reply)) return;
-    return loadEpisodePage(c.db, episodeId(req.params));
+    return loadEpisodePage(c.db, episodeId(req.params), { autopilotEnabled: c.env.AUTOPILOT_ENABLED });
   });
 
   /** Gate 1: { decision: 'APPROVE', first?, strike? } or { decision: 'DENY', reason }. */

@@ -138,6 +138,32 @@ describe('the episode as a progress view (V4)', () => {
     expect(card!.progress.storiesLine).toBe('All 3 stories animated');
   });
 
+  it('its channel paused: the page and the card lead with it; resumed at L0: they say the stories wait (KI-365, KI-366)', async () => {
+    const ep = await startedStage(db);
+    const { channelId } = await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId }, select: { channelId: true } });
+    const channel = await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED', autonomyLevel: 'L0' } });
+    const paused = `${channel.name} is paused: this episode goes on when you resume it.`;
+
+    const page = await loadEpisodePage(db, ep.episodeId);
+    expect(page.progress.now).toEqual({ tone: 'WAITING', sentence: paused, more: 'Work already running finishes: researching story 1 of 3.' });
+    expect(page.progress.channelNote).toEqual({ kind: 'PAUSED', sentence: paused, href: `/channels/${channel.slug}`, link: 'Resume it on its page' });
+    const [card] = await loadEpisodeSummaries(db, { open: true });
+    expect(card!.progress.now.sentence).toBe(paused);
+    expect(card!.progress.channelNote?.kind).toBe('PAUSED');
+
+    // Resumed at L0 (by design): nothing is paused, and the page and card say the stories wait for the owner.
+    await db.channel.update({ where: { id: channelId }, data: { status: 'ACTIVE', autonomyLevel: 'L0' } });
+    const resumed = await loadEpisodePage(db, ep.episodeId);
+    expect(resumed.progress.now.sentence).toBe('Working: researching story 1 of 3');
+    expect(resumed.progress.channelNote).toMatchObject({ kind: 'L0', href: `/channels/${channel.slug}`, link: 'Set the level on its page' });
+    expect(resumed.progress.channelNote!.sentence).toMatch(/is set to L0 \(you approve every step\), so the stories of this episode wait for you at every step\. Set it to L1 on the channel page/);
+    expect((await loadEpisodeSummaries(db, { open: true }))[0]!.progress.channelNote?.kind).toBe('L0');
+    // At L1: nothing to say; with the Autopilot switched off: that.
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    expect((await loadEpisodePage(db, ep.episodeId)).progress.channelNote).toBeNull();
+    expect((await loadEpisodePage(db, ep.episodeId, { autopilotEnabled: false })).progress.channelNote?.kind).toBe('AUTOPILOT_OFF');
+  });
+
   it('at Gate 2: the finished video waits for the owner, its length on the runtime scale', async () => {
     const providers = createProviders(ALL_MOCK);
     const g2 = await gate2Stage(db, providers.storage);

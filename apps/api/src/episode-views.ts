@@ -48,6 +48,7 @@ import {
   type EpisodeSummaryView,
   type EpisodeView,
   type EpisodeBudgetView,
+  type EpisodeChannelNoteView,
   type EpisodeFrameProgressView,
   type EpisodeNeedView,
   type EpisodeOrderView,
@@ -141,12 +142,52 @@ export const NO_TOPIC_IDEAS: EpisodeReadinessView['topicIdeas'] = { topics: [], 
  */
 export function episodeAutonomy(name: string, level: Parameters<typeof effectiveLevel>[0], autopilot: boolean): EpisodeReadinessView['autonomy'] {
   const effective = effectiveLevel(level);
-  const message = !autopilot
-    ? `The studio's autopilot is switched off, so once you tap Start the stories of this episode wait for you at every step.`
-    : effective === 'L0'
-      ? `${name} is set to L0 (you approve every step), so once you tap Start its stories wait for you at every step. Set it to L1 on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.`
-      : null;
+  const A = AUTONOMY_WORDS;
+  const message = !autopilot ? A.off.before : effective === 'L0' ? `${A.l0.before.replace('{name}', name)} ${A.raise}` : null;
   return { level: effective, autopilot, runsOnItsOwn: message === null, message };
+}
+
+/**
+ * Why a started episode's stories wait for the owner at every step, before Start (V3, episodeAutonomy) and while it
+ * runs (KI-365: a channel resumed at L0, say): the same words, the second said of a running episode.
+ */
+export const AUTONOMY_WORDS = {
+  off: {
+    before: "The studio's autopilot is switched off, so once you tap Start the stories of this episode wait for you at every step.",
+    running: "The studio's autopilot is switched off, so the stories of this episode wait for you at every step.",
+  },
+  l0: {
+    before: '{name} is set to L0 (you approve every step), so once you tap Start its stories wait for you at every step.',
+    running: '{name} is set to L0 (you approve every step), so the stories of this episode wait for you at every step.',
+  },
+  raise: 'Set it to L1 on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.',
+} as const;
+
+/** The statuses in which an episode's stories are being made: the channel's level decides whether they wait for the owner. */
+const STORY_STATUSES: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING'];
+
+/** The episode's channel as the views read it. */
+interface ChannelFacts {
+  name: string;
+  slug: string;
+  status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED';
+  autonomyLevel: Parameters<typeof effectiveLevel>[0];
+}
+
+/**
+ * What the episode's channel does to it, said on its page and its card with a link to the channel's page (null:
+ * nothing): paused or archived while the episode is open (KI-366); at L0, or with the Autopilot off, while its stories
+ * are being made (KI-365).
+ */
+export function channelNoteOf(status: EpisodeStatus, channel: ChannelFacts | null, autopilot: boolean): EpisodeChannelNoteView | null {
+  if (!channel || !isOpen(status)) return null;
+  const href = `/channels/${encodeURIComponent(channel.slug)}`;
+  const w = EPISODE_PROGRESS_WORDS.channel;
+  if (channel.status !== 'ACTIVE') return { kind: channel.status, sentence: w[channel.status].replace('{name}', channel.name), href, link: w.link[channel.status] };
+  if (!STORY_STATUSES.includes(status)) return null;
+  if (!autopilot) return { kind: 'AUTOPILOT_OFF', sentence: AUTONOMY_WORDS.off.running, href, link: w.link.AUTOPILOT_OFF };
+  if (effectiveLevel(channel.autonomyLevel) === 'L0') return { kind: 'L0', sentence: `${AUTONOMY_WORDS.l0.running.replace('{name}', channel.name)} ${AUTONOMY_WORDS.raise}`, href, link: w.link.L0 };
+  return null;
 }
 
 /**
@@ -261,6 +302,16 @@ interface Loaded {
   actions: Map<string, ActionRow>;
   /** V4, by project: the names that wait for the owner's pronunciation (the newest card's, not yet approved). */
   names: Map<string, string[]>;
+  /** By channel id: its name, status and level (KI-365, KI-366). */
+  channels: Map<string, ChannelFacts>;
+  /** AUTOPILOT_ENABLED (unset: on). */
+  autopilot: boolean;
+}
+
+/** What the episodes' views are read with besides the database. */
+export interface EpisodeViewOptions {
+  /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
+  autopilotEnabled?: boolean;
 }
 
 // ── V4's rows ────────────────────────────────────────────────────────────────
@@ -342,14 +393,17 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
  * each story's renders and the Autopilot's newest action on each member), one more when a pronunciation card names
  * names, and for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
  */
-async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
+async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map() };
+  const autopilot = o.autopilotEnabled ?? true;
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
+  const [channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
+    // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
+    db.channel.findMany({ where: { id: { in: [...new Set(episodes.map((e) => e.channelId))] } }, select: { id: true, name: true, slug: true, status: true, autonomyLevel: true } }),
     db.episodeCandidate.findMany({ where: { episodeId: { in: ids } }, orderBy: [{ rank: 'asc' }, { candidateKey: 'asc' }] }),
     db.episodeSegment.findMany({ where: { episodeId: { in: ids }, status: { not: 'SUPERSEDED' } }, orderBy: [{ orderVersion: 'asc' }, { position: 'asc' }] }),
     // The episodes' stories and frames.
@@ -479,6 +533,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     renders: renderOf,
     actions: new Map(actions.map((a) => [a.project_id, a])),
     names,
+    channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
+    autopilot,
   };
 }
 
@@ -864,6 +920,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   const frame = lanes.length ? frameOf(e, l) : null;
   const activity = activityOf(e, l, hold);
   const titles = storyTitles(e, l);
+  const channel = l.channels.get(e.channelId) ?? null;
   const needsYou = needsYouOf({
     status: e.status,
     hold,
@@ -885,9 +942,11 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     frame: frame?.lane ?? null,
     needs: needsYou,
     waiting: waiting?.sentence ?? null,
+    channel: channel ? { name: channel.name, status: channel.status } : null,
   });
   const summary: EpisodeProgressSummaryView = {
     now,
+    channelNote: channelNoteOf(e.status, channel, l.autopilot),
     needsYou,
     stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total })),
     storiesLine: storiesLineOf(lanes.map((x) => x.lane)),
@@ -1120,13 +1179,13 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
  * GET /api/episodes: open episodes first, then the newest first (open: every open one, and only them; otherwise the
  * open ones and the newest closed ones, `closed` at most). Episodes of internal channels are never listed.
  */
-export async function loadEpisodeSummaries(db: Database, o: { open?: boolean; closed?: number } = {}): Promise<EpisodeSummaryView[]> {
+export async function loadEpisodeSummaries(db: Database, o: { open?: boolean; closed?: number } & EpisodeViewOptions = {}): Promise<EpisodeSummaryView[]> {
   const notInternal = { channel: { internal: false } } satisfies Prisma.EpisodeWhereInput;
   const [open, closed] = await Promise.all([
     db.episode.findMany({ where: { ...notInternal, status: { notIn: [...CLOSED_EPISODE_STATUSES] } }, include: EPISODE_INCLUDE, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     o.open ? Promise.resolve([] as EpisodeRow[]) : db.episode.findMany({ where: { ...notInternal, status: { in: [...CLOSED_EPISODE_STATUSES] } }, include: EPISODE_INCLUDE, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: o.closed ?? 20 }),
   ]);
-  const l = await loadRows(db, [...open, ...closed]);
+  const l = await loadRows(db, [...open, ...closed], o);
   return l.episodes.map((e) => summaryOf(e, l));
 }
 
@@ -1137,12 +1196,12 @@ export function suggestOf(settings: unknown): number | null {
 }
 
 /** GET /api/episodes/:id: the episode as its page shows it (a 404 for none, or one of an internal channel). */
-export async function loadEpisodePage(db: Database, id: string): Promise<EpisodePageView> {
+export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOptions = {}): Promise<EpisodePageView> {
   const e = UUID.test(id) ? await db.episode.findUnique({ where: { id }, include: { ...EPISODE_INCLUDE, channel: { select: { id: true, slug: true, name: true, internal: true } } } }) : null;
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
   const [l, ledger, cuts, channel] = await Promise.all([
-    loadRows(db, [row]),
+    loadRows(db, [row], o),
     db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' } }),
     db.channel.findUniqueOrThrow({ where: { id: row.channelId }, select: { status: true } }),

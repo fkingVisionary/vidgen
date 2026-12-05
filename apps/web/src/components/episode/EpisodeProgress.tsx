@@ -1,4 +1,4 @@
-import { EPISODE_PROGRESS_WORDS, clock, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
+import { EPISODE_PROGRESS_WORDS, clock, type EpisodeChannelNoteView, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -62,6 +62,33 @@ export function ProgressNow({ now }: { now: EpisodeNowView }) {
           {now.more && <p className="text-sm break-words text-stone-600">{now.more}</p>}
         </div>
       </div>
+    </section>
+  );
+}
+
+/**
+ * What the episode's channel does to it (KI-365, KI-366): paused or archived, or at L0 (or the Autopilot off) while the
+ * stories are made, in plain words with a link to the channel's page. `compact` on a card: one line, the link above the
+ * card's own tap area.
+ */
+export function ChannelNote({ note, compact = false }: { note: EpisodeChannelNoteView | null; compact?: boolean }) {
+  if (!note) return null;
+  if (compact) {
+    return (
+      <p className="text-xs leading-snug break-words text-amber-900" data-channel-note={note.kind}>
+        {note.kind === 'L0' || note.kind === 'AUTOPILOT_OFF' ? `${note.sentence} ` : ''}
+        <Link to={note.href} className="relative z-10 font-semibold underline">
+          {note.link}
+        </Link>
+      </p>
+    );
+  }
+  return (
+    <section className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3" role="status" data-channel-note={note.kind}>
+      <p className="text-sm leading-snug break-words text-amber-950">{note.sentence}</p>
+      <Link to={note.href} className="inline-flex min-h-11 items-center justify-center rounded-md bg-amber-900 px-4 text-sm font-semibold text-white hover:bg-amber-800" data-channel-note-link>
+        {note.link}
+      </Link>
     </section>
   );
 }

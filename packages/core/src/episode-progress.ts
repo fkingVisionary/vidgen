@@ -147,6 +147,17 @@ export const EPISODE_PROGRESS_WORDS = {
   },
   members: { FRAME: "The presenter's parts", STORY: 'Story {n}', REPLACED: 'A replaced story' },
   budgetUnreadable: "The episode's budget cannot be read right now: what is committed is not shown",
+  /**
+   * The episode's channel, while it holds the episode (KI-366: paused or archived, said first in the now sentence) or
+   * leaves its stories to the owner at every step (KI-365: at L0, or the Autopilot off, while the episode runs).
+   */
+  channel: {
+    PAUSED: '{name} is paused: this episode goes on when you resume it.',
+    ARCHIVED: '{name} is archived: this episode goes on when you bring it back.',
+    /** After the pause, what was running goes on: "Work already running finishes: animating story 1 of 3." */
+    running: 'Work already running finishes: {what}.',
+    link: { PAUSED: 'Resume it on its page', ARCHIVED: 'Bring it back on its page', L0: 'Set the level on its page', AUTOPILOT_OFF: 'Open its page' },
+  },
 } as const;
 
 const fill = (template: string, vars: Readonly<Record<string, string | number>>): string => template.replace(/\{(\w+)\}/g, (_, key: string) => String(vars[key] ?? ''));
@@ -443,6 +454,8 @@ export interface NowFacts {
   needs: readonly Pick<EpisodeNeedView, 'title'>[];
   /** The Director's wait sentence (V5), in the owner's words, or null. */
   waiting: string | null;
+  /** The episode's channel (KI-366): while it is not ACTIVE, the now sentence says so first. Absent: not known. */
+  channel?: { name: string; status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED' } | null;
 }
 
 const ENDED: ReadonlySet<EpisodeStatus> = new Set(['DENIED', 'REJECTED', 'CANCELLED']);
@@ -456,6 +469,18 @@ const and = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.s
  * waiting (the Director's own sentence, else the journey's).
  */
 export function episodeNowOf(f: NowFacts): EpisodeNowView {
+  const now = workNowOf(f);
+  const ch = f.channel;
+  // KI-366: a paused (or archived) channel holds the episode, whatever it is doing; said first, until it is over.
+  if (!ch || ch.status === 'ACTIVE' || ENDED.has(f.status) || f.status === 'PUBLISHED') return now;
+  const c = EPISODE_PROGRESS_WORDS.channel;
+  const working = EPISODE_PROGRESS_WORDS.now.working.replace('{what}', '');
+  const more = now.tone === 'NOW' ? fill(c.running, { what: lower(now.sentence.startsWith(working) ? now.sentence.slice(working.length) : now.sentence) }) : now.sentence;
+  return { tone: 'WAITING', sentence: fill(c[ch.status], { name: ch.name }), more };
+}
+
+/** The episode's now from its own work alone (episodeNowOf says the channel first when it holds the episode). */
+function workNowOf(f: NowFacts): EpisodeNowView {
   const w = EPISODE_PROGRESS_WORDS.now;
   const youMore = f.needs.length === 0 ? null : f.needs.length === 1 ? w.alsoYou.one : fill(w.alsoYou.many, { n: f.needs.length });
   if (ENDED.has(f.status)) return { tone: 'ENDED', sentence: w.ended[f.status as keyof typeof w.ended], more: null };
@@ -682,8 +707,24 @@ export interface EpisodeProgressSections {
 }
 
 /** What a card on Making and Home adds (EpisodeSummaryView.progress). */
+/**
+ * What the episode's channel does to it, in plain words, with a link to the channel's page (null: nothing): paused or
+ * archived (KI-366), or, while the episode runs, at L0 or with the Autopilot off so its stories wait for the owner at
+ * every step (KI-365, in the words New video uses before Start).
+ */
+export interface EpisodeChannelNoteView {
+  kind: 'PAUSED' | 'ARCHIVED' | 'L0' | 'AUTOPILOT_OFF';
+  sentence: string;
+  /** The channel's page, where it is resumed or its level set. */
+  href: string;
+  /** The link's words. */
+  link: string;
+}
+
 export interface EpisodeProgressSummaryView {
   now: EpisodeNowView;
+  /** The channel's note (KI-365, KI-366), or null. */
+  channelNote: EpisodeChannelNoteView | null;
   needsYou: EpisodeNeedView[];
   stories: EpisodeStoryLineView[];
   /** "2 of 3 stories drawn" (null before the stories are picked). */

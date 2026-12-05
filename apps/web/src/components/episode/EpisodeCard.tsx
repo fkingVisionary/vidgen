@@ -5,6 +5,7 @@ import { cardNeeds, storyCells } from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
 import { AboutLocal, JourneyChip, JourneyMini, MockLabel } from '../progress.tsx';
 import { ChannelMark } from './ChannelMark.tsx';
+import { ChannelNote } from './EpisodeProgress.tsx';
 
 const NOW_TEXT: Record<JourneyTone, string> = { NOW: 'text-stone-900', YOU: 'text-amber-900', FAILED: 'text-red-800', DONE: 'text-emerald-900', WAITING: 'text-stone-700', ENDED: 'text-stone-600' };
 const HATCH = 'bg-[repeating-linear-gradient(135deg,#d6d3d1_0_3px,#f5f5f4_3px_6px)]';
@@ -98,6 +99,7 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
       <p className={`text-sm leading-snug break-words ${NOW_TEXT[p.now.tone]}`} data-now>
         {p.now.sentence}
       </p>
+      <ChannelNote note={p.channelNote} compact />
       {needs.lines.length > 0 && (
         <ul className="space-y-0.5 text-xs leading-snug text-amber-900" aria-label="Needs you">
           {needs.lines.map((line, i) => (
