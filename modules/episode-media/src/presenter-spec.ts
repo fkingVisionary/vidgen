@@ -64,8 +64,13 @@ import { frameAt, frameMs } from './tools.ts';
  * whole reach, where his halo's light is measured; with the profile's scale, bleed and living motion he is drawn as in
  * the stories) and every connective segment of a channel whose narrator's mouth is 'lively' (the syllabic rule on the
  * voice's characters). A segment with neither keeps the version it had (NARRATED_ or UNNARRATED_FRAME_RENDER_VERSION).
+ *
+ * episode-frame.5 (SW-033, the title flash): a cold open whose format part has style TITLE_FLASH is the title flash
+ * (title-flash.ts, packages/render's title-flash.tsx), always hashed with this version. The segments episode-frame.4
+ * named (the channel's narrator over the cold open, the lively mouth) move to it too: the narrator's blink cut
+ * (narrator-overlay.tsx, presenter.tsx) changes their picture. A segment with neither keeps episode-frame.3 or .2.
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.4';
+export const FRAME_RENDER_VERSION = 'episode-frame.5';
 
 /** The version of a segment SCENE-2 does not touch that shows a clip or a still rendered again without a story's narrator: its picture is episode-frame.3's to the pixel. */
 export const NARRATED_FRAME_RENDER_VERSION = 'episode-frame.3';
@@ -75,8 +80,8 @@ export const UNNARRATED_FRAME_RENDER_VERSION = 'episode-frame.2';
 
 /**
  * The version a segment is hashed and reported with: FRAME_RENDER_VERSION when its picture can differ from
- * episode-frame.3's for the same data (`own`: a cold open with the channel's narrator over its clips; or a segment of
- * a channel with the lively mouth); else NARRATED_FRAME_RENDER_VERSION when it can differ from episode-frame.2's
+ * episode-frame.3's for the same data (`own`: a cold open with the channel's narrator over its clips, a title flash, or
+ * a segment of a channel with the lively mouth); else NARRATED_FRAME_RENDER_VERSION when it can differ from episode-frame.2's
  * (`narrated`: a clip or a transition's still rendered again without a story's narrator); UNNARRATED_FRAME_RENDER_VERSION
  * otherwise.
  */

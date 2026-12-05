@@ -51,9 +51,15 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * every connective segment (presenterMouthLevels). A segment without the
  * channel's narrator and without the lively mouth keeps episode-frame.3 or .2
  * (frameRenderVersionOf), and is not rendered again.
+ *
+ * episode-frame.5 (SW-033, the title flash): a cold open whose format part has style TITLE_FLASH is drawn by
+ * title-flash.tsx (its motion in title-flash-motion.ts, laid in by episode.tsx) from the spec title-flash.ts builds;
+ * the three joined SOURCES (their timing, themes and motion constants are in them). The segments episode-frame.4
+ * named move to episode-frame.5 with it: NARR-1's blink cut changes the narrator's picture without a bump of its own.
+ * A segment without the flash, the narrator or the lively mouth keeps episode-frame.3 or .2.
  */
 
-/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
+/** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
 const SOURCES = [
   '../../../packages/render/src/compositions/presenter.tsx',
   '../../../packages/render/src/compositions/clip.tsx',
@@ -64,7 +70,10 @@ const SOURCES = [
   '../../../packages/render/src/compositions/mascot-rig.ts',
   '../../../packages/render/src/compositions/timing.ts',
   '../../../packages/render/src/mouth.ts',
+  '../../../packages/render/src/compositions/title-flash.tsx',
+  '../../../packages/render/src/compositions/title-flash-motion.ts',
   './presenter-spec.ts',
+  './title-flash.ts',
 ];
 
 /** The timing and look constants a segment is built with (those of other packages too). */
@@ -86,7 +95,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.4', digest: 'afd35c279fcc95aaad93a222ebf394f7de5c0712d3945128226eeadab9b903b7' };
+const RECORDED = { version: 'episode-frame.5', digest: '319a7684218a9af60df1656e799fbb9a39d373c642260cbb27b995d1ba3c718e' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

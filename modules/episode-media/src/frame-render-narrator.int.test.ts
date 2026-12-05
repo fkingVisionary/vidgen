@@ -109,7 +109,7 @@ describe('the narrator on screen in the frame render (a narrator in the profile 
     expect(decodeMouthLevels(narrator.mouth.levels)).toHaveLength(specFrames(cold));
     expect(RenderSpec.safeParse(cold).success).toBe(true);
 
-    // Its report: episode-frame.4 (his cold open), the clean clip and how long it took, his windows and time on screen.
+    // Its report: FRAME_RENDER_VERSION (his cold open), the clean clip and how long it took, his windows and time on screen.
     const report = (await reportOf(after.COLD_OPEN!.assetId!)).report as {
       frameRenderVersion: string;
       cleanClips: { renderId: string; frames: number; renderMs: number; frameRange: [number, number] }[];

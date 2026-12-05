@@ -81,6 +81,9 @@ export { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, estimateRender, expectedNeeds, type
 export { DEFAULT_ANIMATION_RENDER_CONFIG, NARRATOR_DIR, createAnimationRenderStage, mascotDownloads, narrationArgs, summaryOf, type AnimationRenderConfig } from './stage/job.ts';
 // The render's checks that only inform (never counted in checksPassed, never a failed check to the Judge: KI-320).
 export { INFORMATION_CHECKS } from './sfx/checks.ts';
+// The sound effects library, for the episode's title flash (SW-033): its whooshes, impacts and sting.
+export { ensureSounds, type EnsuredSounds, type SoundFile, type SoundLibraryDeps, type SoundScope } from './sfx/library.ts';
+export { SFX_CACHE_VERSION, sfxCacheKey, type PlannedSound } from './sfx/plan.ts';
 // The narrator (a profile with visual.narrator): his windows, step-asides, reactions and mouth, and the corner kept clear.
 export {
   NARRATOR_ISSUE,

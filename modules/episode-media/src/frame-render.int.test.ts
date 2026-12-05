@@ -1,13 +1,18 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { RenderTitleFlashParams } from '@docengine/core';
 import { probeVideo } from '@docengine/render';
-import { fileStorage } from '@docengine/providers';
+import { buildAssetKey, fileStorage } from '@docengine/providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
+import { FLASH_PUBLIC } from './frame-render-flash.ts';
 import { FrameSegmentAssetMeta } from './frame-render.ts';
-import { CONNECTIVE_TIMING, FRAME_PUBLIC, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
+import { CONNECTIVE_TIMING, FRAME_PUBLIC, FRAME_RENDER_VERSION, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
 import { TEST_SIZE, renderFrame, seedEpisodeMedia, type EpisodeMediaFixture } from './testing.ts';
+import { TITLE_FLASH_THEMES, TITLE_FLASH_TIMING, shownWord, titleFlashMs, type TitleFlashThemeKey } from './title-flash.ts';
+import { runFfmpeg } from './tools.ts';
 
 /**
  * EPISODE_FRAME_RENDER against a real database and ffmpeg, on mock providers
@@ -39,6 +44,67 @@ const segmentsOf = async (s: EpisodeMediaFixture) =>
   Object.fromEntries(
     (await db.episodeSegment.findMany({ where: { episodeId: s.frame.episodeId, orderVersion: s.frame.orderVersion }, orderBy: { position: 'asc' } })).map((x) => [x.segmentKey, x] as const),
   );
+
+/** The episode's COLD_OPEN style in its settings' format (null: none, the teaser). */
+async function setOpening(s: EpisodeMediaFixture, style: 'TITLE_FLASH' | null) {
+  const row = await db.episode.findUniqueOrThrow({ where: { id: s.frame.episodeId }, select: { settings: true } });
+  const settings = row.settings as { format: { parts: { part: string; style?: string }[] } };
+  const parts = settings.format.parts.map(({ style: _style, ...p }) => (p.part === 'COLD_OPEN' && style ? { ...p, style } : p));
+  await db.episode.update({ where: { id: s.frame.episodeId }, data: { settings: { ...settings, format: { ...settings.format, parts } } } });
+}
+
+/** A PNG sprite stored for the channel's library. */
+async function sprite(s: EpisodeMediaFixture, name: string, colour: string): Promise<string> {
+  const file = join(s.dir, `${name}.png`);
+  await runFfmpeg(['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${colour}:s=40x90`, '-frames:v', '1', file]);
+  const bytes = new Uint8Array(await readFile(file));
+  const id = randomUUID();
+  const storageKey = buildAssetKey({ projectId: s.frame.frameProjectId, kind: 'IMAGE', assetId: id, ext: 'png' });
+  await fileStorage(s.providers.storage).putFile(storageKey, file, { contentType: 'image/png' });
+  await db.mediaAsset.create({ data: { id, channelId: s.frame.channel.channelId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(bytes.byteLength), checksumSha256: createHash('sha256').update(bytes).digest('hex'), provider: 'test', isMock: true } });
+  return id;
+}
+
+/**
+ * Each story's cast as the library holds it: S1 a trader (approved, with walk and cheer) and a king shown with his
+ * name (REAL_LABELLED, never cast), S2 a minter (approved, walk and shocked); S1 a coin purse, S2 a crate. Each
+ * story's render report plans its own.
+ */
+async function seedFlashCast(s: EpisodeMediaFixture) {
+  const channelId = s.frame.channel.channelId;
+  const styleGuideId = s.frame.channel.guideId;
+  const person = async (key: string, basis: 'FICTION' | 'REAL_LABELLED', poses: string[]) => {
+    const base = await sprite(s, `${key}-base`, 'blue');
+    const c = await db.castCharacter.create({
+      data: { channelId, key, name: key, description: key, role: 'person', basis, likenessRule: 'none', styleGuideId, prompt: key, seed: 1, baseAssetId: base, baseOriginalAssetId: base, bbox: { x: 0, y: 0, width: 40, height: 90 }, status: 'APPROVED' },
+    });
+    for (const pose of poses) {
+      const a = await sprite(s, `${key}-${pose}`, 'green');
+      await db.castPose.create({ data: { characterId: c.id, poseKey: pose, description: pose, prompt: pose, seed: 1, spriteAssetId: a, originalAssetId: a, bbox: { x: 0, y: 0, width: 40, height: 90 }, status: 'APPROVED' } });
+    }
+  };
+  const prop = async (key: string, description: string) => {
+    const a = await sprite(s, `prop-${key}`, 'red');
+    await db.castProp.create({ data: { channelId, key, name: key, description, styleGuideId, prompt: key, seed: 1, spriteAssetId: a, originalAssetId: a, bbox: { x: 0, y: 0, width: 40, height: 40 }, status: 'APPROVED' } });
+  };
+  await person('king', 'REAL_LABELLED', ['walk', 'cheer']);
+  await person('trader', 'FICTION', ['walk', 'cheer']);
+  await person('minter', 'FICTION', ['walk', 'shocked']);
+  await prop('coin-purse', 'a leather coin purse');
+  await prop('crate', 'a wooden crate');
+  const plan = (characters: string[], props: string[]) => ({
+    castPlan: {
+      source: 'derived',
+      period: '1600s',
+      characters: characters.map((key) => ({ key, name: key, reuse: true, basis: 'FICTION', subjectKey: null, costume: '', features: '', description: key })),
+      props: props.map((key) => ({ key, reuse: true, description: key })),
+      sets: [],
+      notes: [],
+    },
+  });
+  await db.animationRender.update({ where: { id: s.renders.S1!.renderId }, data: { report: { variant: 'EPISODE_MEMBER', narrationOffsetMs: 0, ...plan(['king', 'trader'], ['coin-purse']) } } });
+  await db.animationRender.update({ where: { id: s.renders.S2!.renderId }, data: { report: { variant: 'EPISODE_MEMBER', narrationOffsetMs: 0, ...plan(['minter'], ['crate']) } } });
+}
 
 describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real database and ffmpeg)', () => {
   it('renders each connective segment once; an unchanged segment is not rendered again, and a fix re-renders only the segment it names', { timeout: 90_000 }, async () => {
@@ -163,6 +229,76 @@ describe('EPISODE_FRAME_RENDER (mock providers, a scripted renderer, real databa
     expect(cleared.T1!.inputHash).toBe(done.T1!.inputHash);
     expect(cleared.INTRO).toMatchObject({ assetId: kept.INTRO!.assetId, inputHash: kept.INTRO!.inputHash });
     expect((s.renderer.specs[6]!.scenes[0]!.params as { backdrop: { image: string } }).backdrop.image).toBe(FRAME_PUBLIC.still('T1'));
+  });
+
+  it("a cold open whose format part has the TITLE_FLASH style is the title flash; without the style it is the teaser, as it was", { timeout: 120_000 }, async () => {
+    const s = await setup();
+    // ── The teaser first (no style): what a channel without the flash renders.
+    const teaser = await frameRender(s);
+    expect(teaser.status, teaser.error ?? '').toBe('SUCCEEDED');
+    const before = await segmentsOf(s);
+    const teaserSpec = s.renderer.specs[0]!;
+
+    // ── The style on: only the cold open is rendered again, as the flash.
+    await seedFlashCast(s);
+    await setOpening(s, 'TITLE_FLASH');
+    const run = await frameRender(s);
+    expect(run.status, run.error ?? '').toBe('SUCCEEDED');
+    expect(run.result).toMatchObject({ rendered: ['COLD_OPEN'], skipped: ['INTRO', 'T1', 'CONCLUSION'] });
+    const spec = s.renderer.specs.at(-1)!;
+    expect(spec.scenes.map((x) => x.template)).toEqual(['title-flash']);
+    expect(spec.narrator).toBeUndefined();
+    expect(spec.captions).toBeUndefined();
+    const done = await segmentsOf(s);
+    expect(done.COLD_OPEN).toMatchObject({ status: 'RENDERED', narrationOffsetMs: TITLE_FLASH_TIMING.leadMs });
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: done.COLD_OPEN!.assetId! } });
+    const meta = FrameSegmentAssetMeta.parse(asset.metadata);
+    // Its length is the flash's own (its read, then the tail): no dry-join shortening.
+    expect(spec.durationMs).toBe(titleFlashMs(meta.narrationMs!).durationMs);
+    // The words on screen are the words heard, each landing on its own time, in time order.
+    const params = spec.scenes[0]!.params as RenderTitleFlashParams;
+    expect(params.words.map((w) => w.text)).toEqual(meta.words.slice(0, 24).map((w) => shownWord(w.text)).filter(Boolean));
+    for (const [i, w] of params.words.entries()) expect(w.atMs, w.text).toBeGreaterThanOrEqual(TITLE_FLASH_TIMING.leadMs + meta.words[i]!.startMs);
+    // The people: one from each story in the running order, never the king (a real person shown with his name).
+    // Each stands in the theme's first pose they have (the base drawing, `neutral`, last).
+    const theme = TITLE_FLASH_THEMES[(asset.metadata as { report: { titleFlash: { theme: { key: TitleFlashThemeKey } } } }).report.titleFlash.theme.key];
+    const standOf = (key: string, poses: string[]) => FLASH_PUBLIC.pose(key, theme.stand.find((p) => p === 'neutral' || poses.includes(p))!);
+    expect(params.actors.map((x) => [x.stand, x.run])).toEqual([
+      [standOf('trader', ['walk', 'cheer']), FLASH_PUBLIC.pose('trader', 'walk')],
+      [standOf('minter', ['walk', 'shocked']), FLASH_PUBLIC.pose('minter', 'walk')],
+    ]);
+    expect(params.props.map((x) => x.sprite).sort()).toEqual([FLASH_PUBLIC.prop('coin-purse'), FLASH_PUBLIC.prop('crate')].sort());
+    // The report: the version, the theme and why, the cast and why, the sounds placed and their levels.
+    const report = (asset.metadata as { report: Record<string, unknown> }).report as {
+      frameRenderVersion: string;
+      scenes: { template: string }[];
+      titleFlash: { theme: { key: string; reason: string }; characters: { key: string }[]; castNotes: string[]; sounds: { placed: { id: string }[]; generated: number; costUsd: number; missing: unknown[]; levels: { ok: boolean } | null } };
+    };
+    expect(report.frameRenderVersion).toBe(FRAME_RENDER_VERSION);
+    expect(report.scenes.map((x) => x.template)).toEqual(['title-flash']);
+    expect(report.titleFlash.characters.map((c) => c.key)).toEqual(['trader', 'minter']);
+    expect(report.titleFlash.castNotes.join(' ')).toContain('king (a real person');
+    expect(report.titleFlash.theme.reason).toBeTruthy();
+    expect(report.titleFlash.sounds.missing).toEqual([]);
+    expect(report.titleFlash.sounds.placed.length).toBeGreaterThanOrEqual(2);
+    expect(report.titleFlash.sounds.generated).toBeLessThanOrEqual(3);
+    expect(report.titleFlash.sounds.costUsd).toBe(0);
+    expect(report.titleFlash.sounds.levels?.ok).toBe(true);
+    // The stored file is what its spec asked for.
+    const local = join(s.dir, 'flash.mp4');
+    await fileStorage(s.providers.storage).getToFile(asset.storageKey, local);
+    expect((await probeVideo(local, { width: TEST_SIZE.width, height: TEST_SIZE.height, durationMs: spec.durationMs })).check?.problems).toEqual([]);
+
+    // ── Nothing changed: nothing is rendered again.
+    const again = await frameRender(s);
+    expect(again.result).toMatchObject({ rendered: [], skipped: CONNECTIVE });
+
+    // ── The style off again: the cold open is the teaser, from the same inputs as before the flash, drawn the same.
+    await setOpening(s, null);
+    const back = await frameRender(s);
+    expect(back.result).toMatchObject({ rendered: ['COLD_OPEN'], skipped: ['INTRO', 'T1', 'CONCLUSION'] });
+    expect((await segmentsOf(s)).COLD_OPEN!.inputHash).toBe(before.COLD_OPEN!.inputHash);
+    expect(s.renderer.specs.at(-1)).toEqual(teaserSpec);
   });
 
   it('refuses an order whose stories are not all rendered, and leaves a superseded order alone', { timeout: 60_000 }, async () => {
