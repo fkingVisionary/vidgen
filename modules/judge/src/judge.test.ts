@@ -1,5 +1,5 @@
 import { CommissionOutput, CommissioningProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, JUDGE_VERDICTS, JudgeOutput, MODEL_VERDICTS, Rubric, historyEconomicsGuide, type StoryboardQaFinding, type VoiceQaFinding } from '@docengine/core';
-import { EPISODE_SCRIPT_RUBRIC } from '@docengine/script';
+import { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC } from '@docengine/script';
 import { describe, expect, it } from 'vitest';
 import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopilot.ts';
 import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
@@ -339,6 +339,12 @@ describe('the COMMISSION rubric', () => {
     expect(baseRubricFor('SCRIPT', { key: 'ANTHOLOGY', stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } } }, 'presenter-only', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_RUBRIC);
     // Only its SCRIPT gate: its other gates are a film's.
     expect(baseRubricFor('VOICE', null, 'every-scene', 'EPISODE_FRAME')).toBe(BASE_RUBRICS.VOICE);
+    // SW-033: a format that opens on its title judges the intro on giving nothing away, not the cold open's tease.
+    const stories = { min: 5, max: 6, minutesEach: { min: 4, max: 7 } };
+    const parts = (style?: 'TITLE_FLASH') => [{ part: 'COLD_OPEN' as const, seconds: { min: 3, max: 5 }, ...(style ? { style } : {}) }, { part: 'INTRO' as const, seconds: { min: 15, max: 25 } }];
+    expect(baseRubricFor('SCRIPT', { key: 'ANTHOLOGY', stories, parts: parts('TITLE_FLASH') }, 'presenter-only', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_TITLE_FLASH_RUBRIC);
+    expect(baseRubricFor('SCRIPT', { key: 'ANTHOLOGY', stories, parts: parts() }, 'presenter-only', 'EPISODE_FRAME')).toBe(EPISODE_SCRIPT_RUBRIC);
+    expect(rubricFor('SCRIPT', guide, { key: 'ANTHOLOGY', stories, parts: parts('TITLE_FLASH') }, 'every-scene', { kind: 'EPISODE_FRAME' }).version).toBe('episode-script.2-title-flash+guide.3');
   });
 });
 

@@ -1,5 +1,5 @@
-import { HISTORY_ECONOMICS_PROFILE, Rubric, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type CommissioningProfile, type GuideRuleArea, type JudgeGate, type MinuteRange, type ProjectKind, type RubricCriterion } from '@docengine/core';
-import { EPISODE_SCRIPT_RUBRIC } from '@docengine/script';
+import { HISTORY_ECONOMICS_PROFILE, Rubric, openingStyleOf, parseScriptStyle, type ChannelFormat, type ChannelStyleGuideContent, type ChannelVisual, type CommissioningProfile, type GuideRuleArea, type JudgeGate, type MinuteRange, type ProjectKind, type RubricCriterion } from '@docengine/core';
+import { EPISODE_SCRIPT_RUBRIC, episodeScriptRubric } from '@docengine/script';
 import { commissionRubric } from './commissioning.ts';
 
 /**
@@ -271,11 +271,12 @@ export const FRAME_SCRIPT_RUBRIC: Rubric = EPISODE_SCRIPT_RUBRIC;
  * The base rubric of a gate for a production's format and its channel's stage: an anthology's story is judged as a
  * story, everything else as a single film; a stage with only the presenter, or no recurring figure, is judged on who
  * is on screen (stagePresenceRubrics) rather than on characters in every scene. An episode's frame (kind
- * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC). `narrator`: the render under review carries
+ * EPISODE_FRAME) has a SCRIPT rubric of its own (FRAME_SCRIPT_RUBRIC; SW-033: a format that opens on a title flash
+ * judges the intro on giving nothing away instead of the cold open's tease). `narrator`: the render under review carries
  * the narrator on screen (a presenter-only stage's render is judged on him too).
  */
-export function baseRubricFor(gate: JudgeGate, format: Pick<ChannelFormat, 'key' | 'stories'> | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM', narrator = false): Rubric {
-  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return FRAME_SCRIPT_RUBRIC;
+export function baseRubricFor(gate: JudgeGate, format: (Pick<ChannelFormat, 'key' | 'stories'> & Partial<Pick<ChannelFormat, 'parts'>>) | null = null, presence: StagePresence = 'every-scene', kind: ProjectKind = 'FILM', narrator = false): Rubric {
+  if (gate === 'SCRIPT' && kind === 'EPISODE_FRAME') return format?.parts ? episodeScriptRubric(openingStyleOf({ parts: format.parts })) : FRAME_SCRIPT_RUBRIC;
   const story = format?.key === 'ANTHOLOGY' && format.stories ? anthologyStoryRubrics(format.stories.minutesEach)[gate] : undefined;
   const staged = presence !== 'every-scene' ? stagePresenceRubrics(presence, narrator)[gate] : undefined;
   return story ?? staged ?? BASE_RUBRICS[gate];
@@ -329,7 +330,7 @@ export interface RubricOptions {
 export function rubricFor(
   gate: JudgeGate,
   guide: { version: number; content: Pick<ChannelStyleGuideContent, 'rules'> & { scriptStyle?: string; profile?: { editorial: { commissioning: CommissioningSource['profile'] } } } } | null,
-  format: Pick<ChannelFormat, 'key' | 'stories'> | null = null,
+  format: (Pick<ChannelFormat, 'key' | 'stories'> & Partial<Pick<ChannelFormat, 'parts'>>) | null = null,
   presence: StagePresence = 'every-scene',
   opts: RubricOptions = {},
 ): Rubric {

@@ -55,6 +55,21 @@ export const SAY_WHAT_PROFILE_V1: ChannelProfileInput = {
 };
 
 /**
+ * SAY_WHAT_PROFILE_V1 with the anthology's opening of SW-033 (the canonical one): a 3-5 s title flash, then the 15-25 s
+ * spoiler-free intro. The opening's own tests run on it.
+ */
+export const SAY_WHAT_PROFILE_V1_TITLE_FLASH: ChannelProfileInput = {
+  ...SAY_WHAT_PROFILE_V1,
+  editorial: {
+    ...editorial,
+    formats: editorial.formats.map((f) => {
+      const own = canonical.editorial!.formats!.find((x) => x.key === f.key)!;
+      return { ...f, parts: f.parts.map((p) => (p.part === 'COLD_OPEN' || p.part === 'INTRO' ? JSON.parse(JSON.stringify(own.parts.find((x) => x.part === p.part)!)) : p)) };
+    }),
+  },
+};
+
+/**
  * A channel drawn in dramatic light with cel shading on a presenter-only
  * stage: the look Say What? was first configured with (dropped by the owner's
  * decision SW-021; the channel is a cut-out cartoon now). The engine still

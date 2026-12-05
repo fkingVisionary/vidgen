@@ -1,0 +1,343 @@
+import { createHash } from 'node:crypto';
+import { Rubric, spokenWordCount, type EpisodeScriptMeta } from '@docengine/core';
+import { EvidenceBase } from '@docengine/story/shared';
+import { fakeEvidenceInput } from '@docengine/story/testing';
+import { describe, expect, it } from 'vitest';
+import { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, episodeScriptRubric } from './episode-rubric.ts';
+import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
+import {
+  checkIntroSpoilers,
+  checkTitleFlash,
+  episodeTitleOf,
+  framePrechecks,
+  frameRulesOf,
+  renderFrameContext,
+  storySpecifics,
+  titleFlashBlock,
+  validateFrame,
+  wordBudget,
+  type EpisodeFrameContext,
+  type FrameCheckBlock,
+  type FrameCheckSection,
+  type FrameRulesContext,
+  type StorySpecifics,
+} from './episode.ts';
+
+/**
+ * The episode's opening (SW-033): a title flash whose words are the episode's title, written by code, then an intro of
+ * about 20 seconds that spoils no story. A format without the style (a teaser) keeps its prompts byte for byte.
+ */
+
+const framing = (text: string): FrameCheckBlock => ({ text, infoClass: 'FRAMING', claimKeys: [] });
+const doc = (text: string, claimKeys: string[]): FrameCheckBlock => ({ text, infoClass: 'DOCUMENTED', claimKeys });
+const section = (key: string, seq: number, blocks: FrameCheckBlock[]): FrameCheckSection => ({ seq, key, blocks });
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** The pilot's three stories (SW-017), as their scripts name them (a few lines each). */
+const PILOT = {
+  S1: [
+    'In 1902, Hanoi had a rat problem.',
+    'The French colonial government under Paul Doumer offered a bounty: one cent for every rat tail handed in.',
+    'Within weeks, officials noticed rats running through the streets without tails.',
+    'By 1902 the city was counting more than 20,000 tails in a single day.',
+  ],
+  S2: [
+    'In 301 AD, the Roman emperor Diocletian had a problem with prices.',
+    'His Edict on Maximum Prices fixed the cost of more than 1,000 goods, from a pound of pork to a lawyer\'s fee.',
+    'Merchants in Nicomedia simply stopped selling.',
+  ],
+  S3: [
+    'In the 1620s, the German lands were at war, and the coins in people\'s pockets were shrinking.',
+    'Mints across the Holy Roman Empire clipped and debased their coins in what came to be called the Kipper- und Wipperzeit.',
+    'In Augsburg, prices rose tenfold within a few years.',
+  ],
+} as const;
+const OWN = ['Say What?', 'That Actually Happened.', 'Professor Quill', 'Money that stopped working'];
+const SPECIFICS: StorySpecifics[] = Object.entries(PILOT).map(([key, texts]) => storySpecifics(key, texts, OWN));
+
+/** A theme-level intro of about 20 seconds at 150 words a minute (about 50 words). */
+const GOOD_INTRO = [
+  "Hi, I'm Professor Quill, and this is Say What? That Actually Happened.",
+  'Today is about money that stopped working: three times someone in charge tried to fix a problem with a rule, and the rule fought back.',
+  "Each one sounded sensible on paper. Here's the first.",
+];
+
+describe("the title flash's title (episodeTitleOf)", () => {
+  it("is the episode's theme as the owner approved it: spaces collapsed, no closing full stop, a capital first, at most 100 characters", () => {
+    expect(episodeTitleOf('money that stopped working.')).toBe('Money that stopped working');
+    expect(episodeTitleOf('  Fixes   that backfired :  ')).toBe('Fixes that backfired');
+    expect(episodeTitleOf('')).toBe('');
+    const long = episodeTitleOf(`${'word '.repeat(30)}end`);
+    expect(long.length).toBeLessThanOrEqual(100);
+    expect(long.endsWith('word')).toBe(true);
+  });
+});
+
+describe('the title flash (checkTitleFlash, titleFlashBlock)', () => {
+  const title = 'Money that stopped working';
+
+  it("the COLD_OPEN's one block is the title exactly: a FRAMING line citing no claim", () => {
+    const block = titleFlashBlock(title);
+    expect(block.text).toBe(title);
+    expect(block.infoClass).toBe('FRAMING');
+    expect(block.claimKeys).toEqual([]);
+    expect(checkTitleFlash(section('COLD_OPEN', 1, [block]), title)).toEqual([]);
+  });
+
+  it('anything else is a TITLE problem: other words, a greeting, a teaser, a second block, a claim', () => {
+    const kinds = (blocks: FrameCheckBlock[]) => checkTitleFlash(section('COLD_OPEN', 1, blocks), title).map((f) => [f.kind, f.severity, f.section]);
+    expect(kinds([framing('Money that stopped working!')])).toEqual([['TITLE', 'PROBLEM', 1]]);
+    expect(kinds([framing(`Hello! ${title}`)])).toEqual([['TITLE', 'PROBLEM', 1]]);
+    expect(kinds([framing(title), framing('Three stories you will not believe.')])).toEqual([['TITLE', 'PROBLEM', 1]]);
+    expect(kinds([doc(title, ['S1:C001'])])).toEqual([['TITLE', 'PROBLEM', 1]]);
+    expect(checkTitleFlash(section('COLD_OPEN', 1, [framing('Something else')]), title)[0]!.detail).toBe(
+      `Section 1 (COLD_OPEN): a title flash reads the episode's title and nothing else, "${title}", as one FRAMING line citing no claim (it says "Something else")`,
+    );
+  });
+});
+
+describe("the stories' specifics (storySpecifics)", () => {
+  it("reads each story's people, places, figures and dates from its script, and leaves the presenter's own words out", () => {
+    const [s1, s2, s3] = SPECIFICS;
+    expect(s1!.names).toEqual(expect.arrayContaining(['hanoi', 'french', 'paul', 'doumer']));
+    expect(s1!.figures).toEqual(expect.arrayContaining([1902, 20000]));
+    expect(s2!.names).toEqual(expect.arrayContaining(['roman', 'diocletian', 'edict', 'nicomedia']));
+    expect(s2!.figures).toEqual(expect.arrayContaining([301, 1000]));
+    expect(s3!.names).toEqual(expect.arrayContaining(['german', 'holy', 'empire', 'kipper', 'wipperzeit', 'augsburg']));
+    expect(s3!.figures).toEqual([1620]);
+    // A word the script writes in lower case somewhere is no name; a small number is no key figure.
+    expect(s1!.names).not.toContain('within');
+    expect(s1!.figures).not.toContain(1);
+    // The channel's and the presenter's names, the tagline and the theme are the presenter's own.
+    expect(storySpecifics('S9', ['Say What? viewers met Professor Quill in Hanoi.'], OWN).names).toEqual(['hanoi']);
+  });
+
+  it('reads calendar dates as keys', () => {
+    expect(storySpecifics('S1', ['The bounty ended on 3 May 1902, and nobody missed it.']).dates).toEqual(['3 may', 'may 1902']);
+  });
+});
+
+describe("the intro's spoiler check (checkIntroSpoilers)", () => {
+  const intro = (...texts: string[]) => section('INTRO', 2, texts.map(framing));
+  const said = (s: FrameCheckSection) => checkIntroSpoilers(s, SPECIFICS, 3);
+
+  it('passes a theme-level intro: the greeting, the tagline, the theme and why the stories belong together, and the number of stories', () => {
+    expect(said(intro(...GOOD_INTRO))).toEqual([]);
+    // About 20 seconds at 150 words a minute.
+    const words = GOOD_INTRO.reduce((n, t) => n + spokenWordCount(t), 0);
+    expect(words).toBeGreaterThanOrEqual(wordBudget({ min: 15, max: 25 }).min);
+    expect(words).toBeLessThanOrEqual(wordBudget({ min: 15, max: 25 }).max);
+  });
+
+  it("catches a story's name or place, with the story it belongs to", () => {
+    const found = said(intro('Hi, I am Professor Quill.', 'From Hanoi to the court of Diocletian, money misbehaved.'));
+    expect(found.map((f) => [f.kind, f.severity, f.section, f.ref, f.count])).toEqual([['INTRO_SPOILER', 'PROBLEM', 2, '2.2', 2]]);
+    expect(found[0]!.detail).toBe(
+      `Section 2 (INTRO), block 2.2: the intro says "Hanoi" (S1), "Diocletian" (S2): it gives the theme and the promise only, never a story's people, places, dates or figures (say what the stories share, not what is in them)`,
+    );
+    expect(said(intro('Tonight we visit Augsburg.'))[0]!.detail).toContain('"Augsburg" (S3)');
+  });
+
+  it("catches a story's date or key figure, a calendar date and an era, but not the number of stories", () => {
+    expect(said(intro('It starts in 1902.'))[0]!.detail).toContain('"1902" (S1)');
+    expect(said(intro('Twenty thousand tails a day.'))[0]!.detail).toContain('"Twenty thousand" (S1)');
+    expect(said(intro('A story from the 1620s.'))[0]!.detail).toContain('"1620s"');
+    expect(said(intro('A story from the seventeenth century.'))[0]!.detail).toContain('"seventeenth century"');
+    expect(said(intro('It ended on 3 May 1902.'))[0]!.detail).toContain('"3 May 1902"');
+    expect(said(intro('Three stories, one theme.'))).toEqual([]);
+  });
+
+  it('catches a claim cited in the intro: it states no story fact', () => {
+    const found = checkIntroSpoilers(section('INTRO', 2, [doc('Rats without tails ran through the streets.', ['S1:C003'])]), SPECIFICS, 3);
+    expect(found.map((f) => f.kind)).toEqual(['INTRO_SPOILER']);
+    expect(found[0]!.detail).toContain('"S1:C003" (S1)');
+    expect(found[0]!.detail).toContain('and cites no claim');
+  });
+});
+
+describe("a title-flash episode's checks (validateFrame, framePrechecks)", () => {
+  const title = 'Money that stopped working';
+  const meta: EpisodeScriptMeta = {
+    episodeId: 'episode-test',
+    orderVersion: 1,
+    parts: [
+      { seq: 1, key: 'COLD_OPEN', words: wordBudget({ min: 3, max: 5 }), ahead: ['S1', 'S2', 'S3'] },
+      { seq: 2, key: 'INTRO', words: wordBudget({ min: 15, max: 25 }), ahead: ['S1', 'S2', 'S3'] },
+      { seq: 3, key: 'T1', words: wordBudget({ min: 5, max: 15 }), ahead: ['S2', 'S3'] },
+      { seq: 4, key: 'T2', words: wordBudget({ min: 5, max: 15 }), ahead: ['S3'] },
+      { seq: 5, key: 'CONCLUSION', words: { min: 1, max: 200, target: 100 }, ahead: [] },
+    ],
+    stories: ['S1', 'S2', 'S3'].map((key) => ({ key, projectId: `p-${key}`, scriptId: `s-${key}`, scriptVersion: 1, voiceAssemblyId: null, cited: ['C001'], payoff: [] })),
+    ownWords: OWN,
+    opening: { style: 'TITLE_FLASH', title, specifics: SPECIFICS },
+  };
+  const transition = (seq: number, key: string) => section(key, seq, [framing('And that was only the beginning of the trouble with rules about money.')]);
+  const frame = (introLines: readonly string[], cold: FrameCheckBlock[] = [titleFlashBlock(title)]) => [
+    section('COLD_OPEN', 1, cold),
+    section('INTRO', 2, introLines.map(framing)),
+    transition(3, 'T1'),
+    transition(4, 'T2'),
+    section('CONCLUSION', 5, [framing('That is all for today. That Actually Happened.')]),
+  ];
+
+  it('a title flash has no word budget (the title runs as long as it runs), and a theme-level intro passes', () => {
+    expect(framePrechecks(meta, frame(GOOD_INTRO))).toEqual([]);
+    // Four words for a 3–5 s part (7–12 words) would be a budget problem in any other part.
+    expect(spokenWordCount(title)).toBeLessThan(meta.parts[0]!.words.min * 0.85);
+  });
+
+  it("sends back an intro that names a story, and a cold open that is not the title, each by its section", () => {
+    const found = framePrechecks(meta, frame(['Hi, I am Professor Quill. That Actually Happened.', 'Tonight: Hanoi, Diocletian and the Kipper- und Wipperzeit, from 301 to the 1620s, and nobody saw it coming.'], [framing('Welcome back!')]));
+    // (The short intro misses its budget, and its framing line's numbers are figures too: those are the checks' own.)
+    expect(found.filter((f) => f.kind === 'TITLE' || f.kind === 'INTRO_SPOILER').map((f) => [f.kind, f.section, f.count ?? 1])).toEqual([
+      ['TITLE', 1, 1],
+      ['INTRO_SPOILER', 2, 6],
+    ]);
+    const detail = found.find((f) => f.kind === 'INTRO_SPOILER')!.detail;
+    for (const said of ['"Hanoi" (S1)', '"Diocletian" (S2)', '"Kipper" (S3)', '"Wipperzeit" (S3)', '"1620s"', '"301" (S2)']) expect(detail).toContain(said);
+  });
+
+  it('a teaser episode (no opening recorded) is checked as before: its cold open keeps its budget, its intro no spoiler check', () => {
+    const { opening: _opening, ...teaser } = meta;
+    const found = framePrechecks(teaser, frame(['Tonight: Hanoi and Diocletian.']));
+    expect(found.map((f) => f.kind)).toEqual(['WORDS', 'WORDS']);
+  });
+
+  it('a frame run checks the same (validateFrame with the rules of its context)', () => {
+    const ctx: FrameRulesContext = {
+      parts: meta.parts,
+      stories: meta.stories.map((s) => ({ key: s.key, title: `Story ${s.key}`, cited: s.cited, payoff: s.payoff })),
+      union: EvidenceBase.union([{ prefix: 'S1', base: new EvidenceBase(fakeEvidenceInput()) }]),
+      episode: { theme: 'Money that stopped working', logline: '' },
+      channel: { name: 'Say What?', tagline: 'That Actually Happened.', presenter: { castKey: 'host', name: 'Professor Quill', aliases: [] } },
+      flash: { title, specifics: SPECIFICS },
+    };
+    const rules = frameRulesOf(ctx);
+    expect(rules.opening).toEqual({ title, specifics: SPECIFICS });
+    const kinds = validateFrame(frame(['Tonight, Hanoi.']), rules).filter((f) => f.severity === 'PROBLEM').map((f) => [f.kind, f.section]);
+    expect(kinds).toContainEqual(['INTRO_SPOILER', 2]);
+    expect(kinds.some(([k, s]) => k === 'WORDS' && s === 1)).toBe(false);
+    expect(frameRulesOf({ ...ctx, flash: null }).opening).toBeUndefined();
+  });
+});
+
+describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
+  // The prompts' hashes at 93a0940, before SW-033: a format without the style gets exactly these.
+  const BEFORE = {
+    writer: 'bc789313a8cc07f57d327c76be03403f9164e775be1311d5874d16df7d3d19b6',
+    repair: '9943b211eecae7e4cea7b16756ef7667b416ed29fa44f216078423647d0e60db',
+    fact: '52d5cd557880048e961575100ba2755a134933fa0aea522c143604db59875c8f',
+    override: 'baa9baafb80a3a862a37fc8e0b016ad3ab129e19d66f69152faf6cedc5ef671a',
+    context: '1c39edc07506589b47c14942b5caf507fd31289187c691fa18bf48e37b8d76fb',
+    contextOnly: '998fe41abc7f90c182666a80f39af6c03c5d85d2c8fccd025a09acaf3262b523',
+  };
+
+  /** A writer's context (the parts and two stories), as a teaser's frame run renders it. */
+  const context = (): EpisodeFrameContext => {
+    const union = EvidenceBase.union([
+      { prefix: 'S1', base: new EvidenceBase(fakeEvidenceInput()) },
+      { prefix: 'S2', base: new EvidenceBase(fakeEvidenceInput()) },
+    ]);
+    const keys = [...union.claims.keys()];
+    const part = (seq: number, key: string, role: 'COLD_OPEN' | 'INTRO' | 'TRANSITION' | 'CONCLUSION', s: { min: number; max: number }, between: [string, string] | null, ahead: string[], title: string) => ({ seq, key, role, seconds: s, words: wordBudget(s), aim: wordBudget(s).target, between, ahead, title });
+    const own = (key: string) => keys.filter((k) => k.startsWith(`${key}:`)).map((k) => k.split(':')[1]!);
+    const story = (key: string) => ({
+      key,
+      projectId: `p-${key}`,
+      title: `Story ${key}`,
+      centralQuestion: 'Why?',
+      coldOpen: { text: 'An opening line.', basis: 'FACT' },
+      scriptId: 's',
+      scriptVersion: 1,
+      voiceAssemblyId: null,
+      measured: false,
+      seconds: 300,
+      hook: [{ key: '1.1', text: 'Hook text.', infoClass: 'DOCUMENTED', claimKeys: ['C001'] }],
+      ending: [{ key: '9.1', text: 'End text.', infoClass: 'DOCUMENTED', claimKeys: ['C002'] }],
+      cited: own(key).slice(0, 4),
+      payoff: [],
+      teaseable: own(key).slice(0, 2),
+      other: [],
+      evidence: null as never,
+      texts: [],
+    });
+    return {
+      episode: { id: 'e', theme: 'Money that stopped working', logline: 'Three times money broke.', whyItWorks: 'Because.', orderVersion: 1 },
+      order: ['COLD_OPEN', 'INTRO', 'S1', 'T1', 'S2', 'CONCLUSION'],
+      parts: [
+        part(1, 'COLD_OPEN', 'COLD_OPEN', { min: 30, max: 60 }, null, ['S1', 'S2'], 'Cold open'),
+        part(2, 'INTRO', 'INTRO', { min: 20, max: 40 }, null, ['S1', 'S2'], 'Introduction'),
+        part(3, 'T1', 'TRANSITION', { min: 5, max: 15 }, ['S1', 'S2'], ['S2'], 'T1 (S1 → S2)'),
+        part(4, 'CONCLUSION', 'CONCLUSION', { min: 45, max: 90 }, null, [], 'Conclusion'),
+      ],
+      stories: [story('S1'), story('S2')],
+      window: { minSec: 600, maxSec: 900 },
+      storiesSec: 600,
+      frameTargetSec: 120,
+      tight: false,
+      channel: { name: 'Say What?', tagline: 'That Actually Happened.', promise: 'Stories.', presenter: { castKey: 'host', name: 'Quill', aliases: [] }, personality: ['curious'], framing: 'documentary', delivery: 'warm', guide: null },
+      style: null as never,
+      fictionDevices: 'forbidden',
+      union,
+      opening: 'TEASER',
+      flash: null,
+    };
+  };
+
+  it('a teaser (no style, the default) gets every prompt and the context exactly as before SW-033', () => {
+    expect(sha(episodeWriterSystemPrompt())).toBe(BEFORE.writer);
+    expect(sha(episodeWriterSystemPrompt('TEASER'))).toBe(BEFORE.writer);
+    expect(sha(episodeRepairSystemPrompt('TEASER'))).toBe(BEFORE.repair);
+    expect(sha(episodeFactCheckSystemPrompt('TEASER'))).toBe(BEFORE.fact);
+    expect(sha(frameStyleOverride('TEASER'))).toBe(BEFORE.override);
+    expect(sha(FRAME_STYLE_OVERRIDE)).toBe(BEFORE.override);
+    expect(sha(renderFrameContext(context()))).toBe(BEFORE.context);
+    expect(sha(renderFrameContext(context(), new Set([3])))).toBe(BEFORE.contextOnly);
+  });
+
+  it("a title flash's writer never writes the cold open; its intro is the theme and the promise, about twenty seconds, spoiling nothing", () => {
+    const writer = episodeWriterSystemPrompt('TITLE_FLASH');
+    expect(writer).toContain("- COLD_OPEN: a title flash. The episode opens on its title, read aloud as its words flash onto the screen, and nothing else. It is written for you, word for word: never write it");
+    expect(writer).toContain('- INTRO: about twenty seconds, straight after the title.');
+    expect(writer).toContain("Never spoil or explain any story: no story's people, names, places, dates, figures, events or outcomes, and no claim (every block of it is FRAMING).");
+    expect(writer).toContain('(INTRO, T1, …, CONCLUSION; never the COLD_OPEN)');
+    expect(writer).not.toContain('Tease the episode');
+    // The transitions and the conclusion are the teaser's, word for word.
+    const line = (p: string, key: string) => p.split('\n').find((l) => l.startsWith(`- ${key}`));
+    for (const key of ['Each transition', 'CONCLUSION']) expect(line(writer, key)).toBe(line(episodeWriterSystemPrompt(), key));
+    expect(episodeRepairSystemPrompt('TITLE_FLASH')).toContain("An INTRO that names a story's person, place, date or figure, or cites a claim, is rewritten as FRAMING lines of the theme and the promise");
+    expect(episodeFactCheckSystemPrompt('TITLE_FLASH')).toContain("a story's person, name, place, date, figure, event or outcome in the INTRO is a spoiler. Report each one as CRITICAL, kind SPOILER");
+    expect(frameStyleOverride('TITLE_FLASH')).toBe(TITLE_FLASH_STYLE_OVERRIDE);
+    expect(TITLE_FLASH_STYLE_OVERRIDE).toContain('The episode opens on its title, read aloud (the COLD_OPEN, written for you); the INTRO follows straight after it.');
+  });
+
+  it("a title flash's context shows the title, marks the cold open as written by code and lists what the intro never says", () => {
+    const c = context();
+    const flash: EpisodeFrameContext = { ...c, opening: 'TITLE_FLASH', flash: { title: 'Money that stopped working', specifics: [{ story: 'S1', names: ['hanoi'], figures: [1902], dates: [] }] }, parts: c.parts.map((p) => (p.key === 'COLD_OPEN' ? { ...p, seconds: { min: 3, max: 5 }, title: 'Title flash' } : p)) };
+    const text = renderFrameContext(flash);
+    expect(text).toContain('Title (the episode opens on it, read aloud): "Money that stopped working"');
+    expect(text).toContain('1. COLD_OPEN — Title flash: "Money that stopped working", the title read aloud (3–5 s); written for you: do not write it');
+    expect(text).toContain("# What the INTRO never says (each story's names, figures and dates, from its script): the theme and the promise only\nS1: Hanoi, 1902");
+    expect(renderFrameContext(flash, new Set([2]))).toContain('code  1. COLD_OPEN — Title flash');
+  });
+});
+
+describe("the frame's SCRIPT rubric by its opening", () => {
+  it('a teaser keeps episode-script.1; a title flash judges the intro on its new job (a spoiler fails it) and not the cold open as a tease', () => {
+    expect(episodeScriptRubric()).toBe(EPISODE_SCRIPT_RUBRIC);
+    expect(episodeScriptRubric('TEASER')).toBe(EPISODE_SCRIPT_RUBRIC);
+    const r = episodeScriptRubric('TITLE_FLASH');
+    expect(r).toBe(EPISODE_SCRIPT_TITLE_FLASH_RUBRIC);
+    expect(Rubric.safeParse(r).success).toBe(true);
+    expect(r.version).toBe('episode-script.2-title-flash');
+    expect(r.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
+      ['intro', 3, 7],
+      ['transitions', 2, 6],
+      ['conclusion', 1.5, 6],
+      ['accuracy', 3, 7],
+      ['presenter-voice', 1.5, 6],
+    ]);
+    expect(r.criteria[0]!.question).toContain("a story's person, place, date, figure, event or outcome in it fails this criterion");
+    expect(r.criteria.reduce((n, c) => n + c.weight, 0)).toBe(EPISODE_SCRIPT_RUBRIC.criteria.reduce((n, c) => n + c.weight, 0));
+  });
+});

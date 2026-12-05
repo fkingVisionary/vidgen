@@ -1,4 +1,4 @@
-import type { Rubric, RubricCriterion } from '@docengine/core';
+import type { OpeningStyle, Rubric, RubricCriterion } from '@docengine/core';
 
 /**
  * The SCRIPT gate's rubric for an anthology episode's frame script (docs/design/ANTHOLOGY_EPISODES.md §7.4): the cold
@@ -28,3 +28,29 @@ export const EPISODE_SCRIPT_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
     c('presenter-voice', 'Presenter voice', 'First person, conversational, curious, occasionally cheeky, never mocking victims?', 1.5, 6),
   ],
 };
+
+/**
+ * The SCRIPT gate's rubric for the frame of an episode that opens on its title (SW-033): the cold open is the title
+ * alone, written by code and held to it by the pre-checks, so it is not judged as a tease; the intro is judged on its
+ * new job, a spoiler failing it. Every other criterion is EPISODE_SCRIPT_RUBRIC's, word for word.
+ */
+export const EPISODE_SCRIPT_TITLE_FLASH_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
+  gate: 'SCRIPT',
+  version: 'episode-script.2-title-flash',
+  artifact:
+    "The frame script: the title flash (the episode's title alone, written by code), the introduction, each transition (between which stories) and the conclusion as numbered sections, each block with its cited claims and verdicts; the quality gate and the fact check. Name every fix by section number.",
+  passScore: 7.5,
+  criteria: [
+    c(
+      'intro',
+      'Introduction',
+      "Straight after the title, does the intro (about twenty seconds) greet in the presenter's first person, say the tagline, and say what the video is about and why its stories belong together — the theme and the promise only? It must spoil and explain no story: a story's person, place, date, figure, event or outcome in it fails this criterion.",
+      3,
+      7,
+    ),
+    ...EPISODE_SCRIPT_RUBRIC.criteria.filter((x) => x.id !== 'cold-open-tease' && x.id !== 'intro'),
+  ],
+};
+
+/** The frame's SCRIPT rubric by how its episode opens: a teaser (EPISODE_SCRIPT_RUBRIC, as it always was) or a title flash. */
+export const episodeScriptRubric = (opening: OpeningStyle = 'TEASER'): Rubric & { gate: 'SCRIPT' } => (opening === 'TITLE_FLASH' ? EPISODE_SCRIPT_TITLE_FLASH_RUBRIC : EPISODE_SCRIPT_RUBRIC);

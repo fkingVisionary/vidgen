@@ -25,7 +25,7 @@ import {
   type ScriptBlockClass,
   type ScriptDelivery,
 } from '../../packages/core/src/index.ts';
-import { SAY_WHAT_PROFILE_V1 } from './say-what-profile.ts';
+import { SAY_WHAT_PROFILE_V1, SAY_WHAT_PROFILE_V1_TITLE_FLASH } from './say-what-profile.ts';
 
 /**
  * Shared builders for anthology episode tests (docs/design/ANTHOLOGY_EPISODES.md): a Say What? channel, approved and
@@ -282,8 +282,8 @@ export interface SayWhatChannel {
   name: string;
 }
 
-/** The Say What? channel with guide v1 carrying the channel's profile (test/fixtures/say-what-profile.ts). */
-export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?: string } = {}): Promise<SayWhatChannel> {
+/** The Say What? channel with guide v1 carrying the channel's profile (test/fixtures/say-what-profile.ts; `titleFlash`: with the opening of SW-033). */
+export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?: string; titleFlash?: boolean } = {}): Promise<SayWhatChannel> {
   const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
   const name = o.name ?? 'Say What?';
   const channel = await db.channel.create({ data: { slug: o.slug ?? `say-what-${uid()}`, name } });
@@ -297,7 +297,7 @@ export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?
       pacing: json(guide.pacing),
       rules: json(guide.rules),
       scriptStyle: 'CURIOSITY_DOCUMENTARY',
-      profile: json(SAY_WHAT_PROFILE_V1),
+      profile: json(o.titleFlash ? SAY_WHAT_PROFILE_V1_TITLE_FLASH : SAY_WHAT_PROFILE_V1),
     },
   });
   return { channelId: channel.id, guideId: row.id, name };
@@ -558,6 +558,8 @@ export interface EpisodeFrameOptions {
   /** The episode's runtime window in minutes; default the format's, scaled to the number of stories. */
   runtimeMinutes?: { min: number; max: number };
   channel?: SayWhatChannel;
+  /** The episode opens on its title (SW-033): its guide and settings carry the title flash and the 15-25 s intro. */
+  titleFlash?: boolean;
   frameStatus?: ProjectStatus;
   episodeStatus?: EpisodeStatus;
 }
@@ -572,8 +574,8 @@ const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'];
 export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}): Promise<EpisodeFrameFixture> {
   const n = o.stories ?? 3;
   if (n < 2 || n > SYNTHETIC_STORIES.length) throw new Error(`An episode fixture tells 2–${SYNTHETIC_STORIES.length} stories, not ${n}`);
-  const channel = o.channel ?? (await seedSayWhatChannel(db));
-  const profile = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+  const channel = o.channel ?? (await seedSayWhatChannel(db, { titleFlash: o.titleFlash }));
+  const profile = ChannelProfile.parse(o.titleFlash ? SAY_WHAT_PROFILE_V1_TITLE_FLASH : SAY_WHAT_PROFILE_V1);
   const format = formatOf(profile, 'ANTHOLOGY');
   const settings = EpisodeSettings.parse({ format, commissioning: profile.editorial.commissioning, pilot: n < formatStoryCount(format), runtimeMinutes: o.runtimeMinutes ?? scaledRuntimeWindow(format, n), research: null, estimates: null });
 

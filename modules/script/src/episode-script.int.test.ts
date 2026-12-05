@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { recheckForApproval } from './editing.ts';
-import { FRAME_STYLE_OVERRIDE } from './episode-prompts.ts';
+import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE } from './episode-prompts.ts';
 import { EPISODE_SCRIPT_TASKS, framePrechecks, loadFrameVersion } from './episode.ts';
 import { createScriptStage } from './stage.ts';
 
@@ -201,6 +201,50 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.row).toMatchObject({ qualityPassed: true, stats: { repaired: true, problemsLeft: 0 } });
     expect(v1.draft.sections[0]!.blocks.flatMap((b) => b.claimKeys)).not.toContain('S1:C005');
     expect(framePrechecks(v1.meta, sectionsOf(v1))).toEqual([]);
+  });
+
+  it('opens a title-flash episode (SW-033) on its title, written by code; an intro that names a story is sent back once with the reason', async () => {
+    const frame = await seedEpisodeFrame(db, { titleFlash: true });
+    const title = 'Things that refused to behave';
+    const good = frameWriterOutput(frame.stories);
+    // The writer is not asked for the cold open; one that writes it anyway is ignored. Its intro names S1's town and year.
+    const spoiled = structuredClone(good);
+    spoiled.parts[1]!.blocks.splice(2, 0, framingBlock('First stop: Veldmoor, where the town hall clock had other ideas.'));
+    const repaired = { parts: good.parts.filter((p) => p.key !== 'COLD_OPEN') };
+    const s = setup({ [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: repaired, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.repair, EPISODE_SCRIPT_TASKS.factCheck]);
+    const system = (task: string) => s.ai.requests.find((r) => r.task === task)!.system ?? '';
+    expect(system(EPISODE_SCRIPT_TASKS.write).endsWith(`\n\n${TITLE_FLASH_STYLE_OVERRIDE}`)).toBe(true);
+    expect(system(EPISODE_SCRIPT_TASKS.write)).toContain('never the COLD_OPEN');
+    expect(system(EPISODE_SCRIPT_TASKS.factCheck)).toContain('THIS EPISODE OPENS ON ITS TITLE.');
+    const prompt = s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[0]!;
+    expect(prompt).toContain(`Title (the episode opens on it, read aloud): "${title}"`);
+    expect(prompt).toContain(`1. COLD_OPEN — Title flash: "${title}", the title read aloud (3–5 s); written for you: do not write it`);
+    expect(prompt).toContain("# What the INTRO never says (each story's names, figures and dates, from its script): the theme and the promise only\nS1: Anselm, Brask, Veldmoor, 41, 1892, march 1892\n");
+    const [repairPrompt, ...more] = s.ai.prompts(EPISODE_SCRIPT_TASKS.repair);
+    expect(more).toEqual([]);
+    expect(repairPrompt).toContain('- Section 2 (INTRO), block 2.3: the intro says "Veldmoor" (S1): it gives the theme and the promise only, never a story\'s people, places, dates or figures (say what the stories share, not what is in them) [INTRO_SPOILER]');
+    expect(repairPrompt).not.toContain('## 1. COLD_OPEN');
+
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.row).toMatchObject({ qualityPassed: true, stats: { repaired: true, problemsLeft: 0 } });
+    const [cold, intro] = v1.draft.sections;
+    expect(cold!.blocks.map((b) => [b.text, b.infoClass, b.claimKeys])).toEqual([[title, 'FRAMING', []]]);
+    expect(intro!.blocks.map((b) => b.text).join(' ')).not.toContain('Veldmoor');
+    expect(v1.meta.parts.slice(0, 2)).toEqual([
+      { seq: 1, key: 'COLD_OPEN', words: { min: 7, max: 12, target: 10 }, ahead: ['S1', 'S2', 'S3'] },
+      { seq: 2, key: 'INTRO', words: { min: 37, max: 62, target: 50 }, ahead: ['S1', 'S2', 'S3'] },
+    ]);
+    expect(v1.meta.opening).toMatchObject({ style: 'TITLE_FLASH', title });
+    expect(v1.meta.opening!.specifics.map((x) => x.story)).toEqual(['S1', 'S2', 'S3']);
+    expect(v1.meta.opening!.specifics[0]).toEqual({ story: 'S1', names: ['anselm', 'brask', 'veldmoor'], figures: [41, 1892], dates: ['march 1892'] });
+    expect(framePrechecks(v1.meta, sectionsOf(v1))).toEqual([]);
+    // The gate's own check reads the opening from the version: a cold open edited away from the title is sent back.
+    const edited = sectionsOf(v1).map((x) => (x.seq === 1 ? { ...x, blocks: [{ ...x.blocks[0]!, text: 'Welcome back!' }] } : x));
+    expect(framePrechecks(v1.meta, edited).map((f) => [f.kind, f.section])).toEqual([['TITLE', 1]]);
   });
 
   it('keeps the draft when the repair is worse, and the gate reports what is left', async () => {
