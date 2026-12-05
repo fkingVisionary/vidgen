@@ -181,7 +181,8 @@ export function SamplePage() {
               </p>
             </div>
           )}
-          <details>
+          {/* Open when the estimate is above the default limit: raising it is how such a sample starts. */}
+          <details open={v.refusedCode === 'OVER_CAP'}>
             <summary className={summary}>Change the limit</summary>
             <label className="mt-2 block text-sm text-stone-700">
               Spend at most (US dollars, up to {capText(v.cap.maxUsd)})
