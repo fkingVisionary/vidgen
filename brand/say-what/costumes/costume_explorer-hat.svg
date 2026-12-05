@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="explorer-hat" data-antennae="over">
+  <title>Say What? topic costume: explorer hat</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(5 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="pith-brim" fill="#C9AE76" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 146 314 C 196 266, 804 266, 854 314 C 866 334, 836 350, 792 342 C 680 326, 320 326, 208 342 C 164 350, 134 334, 146 314 Z"/>
+    <path id="pith-dome" fill="#DCC592" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 272 300 C 262 200, 352 140, 500 140 C 648 140, 738 200, 728 300 C 580 288, 420 288, 272 300 Z"/>
+    <path id="pith-dome-shade" fill="#C2A66E" d="M 640 160 C 700 190, 730 240, 724 296 C 690 292, 676 292, 664 292 C 672 240, 664 196, 640 160 Z"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 500 146 C 500 190, 500 236, 500 286"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 420 150 C 400 196, 392 240, 394 288"/>
+    <path fill="none" stroke="#0B0B0E" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M 580 150 C 600 196, 608 240, 606 288"/>
+    <path id="pith-band" fill="#6B4A2B" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 274 262 C 420 248, 580 248, 726 262 L 728 300 C 580 288, 420 288, 272 300 Z"/>
+    <path id="pith-button" fill="#C2A66E" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 474 144 C 474 124, 526 124, 526 144 C 526 152, 474 152, 474 144 Z"/>
+  </g>
+</svg>

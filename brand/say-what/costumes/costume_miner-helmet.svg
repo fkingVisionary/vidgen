@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="miner-helmet" data-antennae="over">
+  <title>Say What? topic costume: miner's helmet with a lamp</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(-4 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="helmet-dome" fill="#E53935" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 262 300 C 252 196, 348 138, 500 138 C 652 138, 748 196, 738 300 C 580 286, 420 286, 262 300 Z"/>
+    <path id="helmet-dome-shade" fill="#B9282B" d="M 654 156 C 716 190, 746 240, 736 298 C 712 296, 696 294, 684 294 C 690 236, 680 190, 654 156 Z"/>
+    <path id="helmet-brim" fill="#C62F31" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 214 304 C 300 280, 700 280, 786 304 C 800 316, 786 332, 760 328 C 660 312, 340 312, 240 328 C 214 332, 200 316, 214 304 Z"/>
+    <path id="lamp-mount" fill="#6E737C" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 462 236 L 538 236 L 532 282 L 468 282 Z"/>
+    <path id="lamp-housing" fill="#8A9099" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 448 196 C 448 150, 552 150, 552 196 C 552 242, 448 242, 448 196 Z"/>
+    <path id="lamp-lens" fill="#FFF6C8" stroke="#0B0B0E" stroke-width="12" stroke-linejoin="round" d="M 466 196 C 466 170, 534 170, 534 196 C 534 222, 466 222, 466 196 Z"/>
+    <path id="lamp-glint" fill="#FFFFFF" d="M 478 186 C 482 177, 496 175, 500 180 C 496 188, 484 191, 478 186 Z"/>
+    <g id="lamp-rays"><path fill="none" stroke="#FFD700" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" d="M 500 130 L 500 100"/><path fill="none" stroke="#FFD700" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" d="M 462 140 L 446 114"/><path fill="none" stroke="#FFD700" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" d="M 538 140 L 554 114"/></g>
+  </g>
+</svg>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 1000 1400" data-costume="hard-hat" data-antennae="over">
+  <title>Say What? topic costume: hard hat</title>
+  <desc>A topic costume for thumbnails (THUMB-1), drawn in the mascot master's units so it sits on #head of the master, every pose and every expression head (with the head files' own transform). Thick ink outline, flat fills, one cel shade. data-antennae="over": the code draws the pose's own #antennae again over it, so they come through the hat. A separate piece drawn over the mascot: his master, heads and poses are unchanged. Awaiting the owner's approval.</desc>
+  <g id="costume" transform="rotate(4 500 290) translate(500 300) scale(1.12) translate(-500 -300)">
+    <path id="hardhat-dome" fill="#FF9A1F" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 266 300 C 256 196, 350 136, 500 136 C 650 136, 744 196, 734 300 C 580 288, 420 288, 266 300 Z"/>
+    <path id="hardhat-dome-shade" fill="#E07A00" d="M 656 154 C 716 186, 744 238, 732 298 C 710 296, 694 294, 682 294 C 688 236, 680 190, 656 154 Z"/>
+    <path id="hardhat-ridge" fill="#FFB34D" stroke="#0B0B0E" stroke-width="14" stroke-linejoin="round" d="M 470 140 C 470 132, 530 132, 530 140 L 536 290 C 512 288, 488 288, 464 290 Z"/>
+    <path id="hardhat-brim" fill="#F28A0F" stroke="#0B0B0E" stroke-width="20" stroke-linejoin="round" d="M 196 304 C 300 284, 700 284, 804 304 C 818 318, 800 334, 770 330 C 660 314, 340 314, 230 330 C 200 334, 182 318, 196 304 Z"/>
+  </g>
+</svg>
