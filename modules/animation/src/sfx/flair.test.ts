@@ -7,7 +7,7 @@ import { sfxUpperUsd } from '../stage/estimate.ts';
 import { choreographySystemPrompt } from '../stage/prompts.ts';
 import { ChoreographyOutput } from '../stage/schemas.ts';
 import { effectCues, flairReport, sfxChecks } from './checks.ts';
-import { FLAIR_KINDS, FLAIR_SOUNDS, FLAIR_SPACING_MS, SPOT_OVER_SPEECH_DB, WHOOSH_LEAD_MS, flairMoments, flairOf, spotFigure, stressedSentence, wordsUnder } from './flair.ts';
+import { FLAIR_KINDS, FLAIR_SOUNDS, FLAIR_SPACING_MS, SPOT_OVER_SPEECH_DB, WHOOSH_LEAD_MS, flairMoments, flairOf, mixEffectsOf, spotFigure, stressedSentence, wordsUnder } from './flair.ts';
 import { contentWords, cueFits, isGeneric, meaningless } from './meaning.ts';
 import { planSounds, type SoundScene, type SoundWord } from './plan.ts';
 import { choreographySchema, soundSection, type SceneSoundOutput } from './prompt.ts';
@@ -74,6 +74,11 @@ describe('the gate, the numbers and the prompt', () => {
     expect([spotFigure(FLAIR, true), spotFigure(FLAIR, false)]).toEqual([20, 16]);
     // SW-030's numbers: every spot keeps its 20 dB.
     expect([spotFigure(SUBTLE, true), spotFigure(SUBTLE, false)]).toEqual([20, 20]);
+  });
+
+  it('guide v7 mixes as heard (spot effects without the duck, every figure after it); SW-030 at 20 dB mixes as it did', () => {
+    expect(mixEffectsOf([], FLAIR)).toEqual({ cues: [], rule: FLAIR, heard: true });
+    expect(mixEffectsOf([], SUBTLE)).toEqual({ cues: [], rule: SUBTLE });
   });
 
   it('the sound paragraph asks for meaning first: a cue per effect, nothing abstract, specific beats generic, when in doubt nothing', () => {
@@ -301,6 +306,73 @@ describe('the levels: under the words quietly, a little louder in a pause', () =
     const [lv] = sfxChecks({ rule: FLAIR, placed, beds: 3, spots: 4, generated: 6, reused: 0, missing: [], clear: plan.clear, levels: report, mixedWithout: null, flair: flairReport(placed, DURATION, []) });
     expect(lv).toMatchObject({ ok: false });
     expect(lv!.detail).toContain(`${coins} more than 2 dB short of the rule`);
+  });
+
+  // As heard (KI-400): the voice's duck, a side-chain compressor keyed by the voice, takes 10 dB off under the words
+  // here and nothing in the gaps. The spot effects play without it, the beds keep it, and every figure is measured after
+  // it: the band proves what is heard.
+  const DUCK = new Float64Array(BLOCKS).map((_, b) => (speech.some((s) => b * 100 >= s.startMs && b * 100 < s.endMs) ? 0.1 : 1));
+  /** The mix as heard: a spot as metered (unducked), a bed through the duck. */
+  const heardOf = (e: PlannedEffect, energies: Float64Array) => (e.unducked ? energies : energies.map((x, i) => x * DUCK[i]!));
+  const levelHeard = (ignore?: string) => levelEffects({ cues, rule: FLAIR, durationMs: DURATION, voice, voiceLufs: -20, speech, gaps, meter: meter(ignore), heard: { duck: DUCK } });
+
+  it('as heard: spot effects play without the duck, the beds keep it, and each lands on its figure after it', async () => {
+    const { planned, report } = await levelHeard();
+    expect(report).toMatchObject({ ok: true, heard: true });
+    expect(planned.filter((p) => p.role === 'spot').every((p) => p.unducked === true)).toBe(true);
+    expect(planned.filter((p) => p.role === 'ambience').some((p) => p.unducked)).toBe(false);
+    // What is heard, recomputed here from the mix: a spot's loudest 400 ms and a bed's energy over the words it plays under.
+    const heardDb = async (p: PlannedEffect) => {
+      const e = heardOf(p, await meter()(p));
+      if (p.role === 'spot') {
+        let best = 0;
+        for (let b = Math.floor(p.startMs / 100); b + 4 <= Math.ceil(p.endMs / 100) || b === Math.floor(p.startMs / 100); b++) best = Math.max(best, (e[b]! + e[b + 1]! + e[b + 2]! + e[b + 3]!) / 4);
+        return -20 - (10 * Math.log10(best) - 0.691);
+      }
+      // A bed: the voice against the bed over the speech it plays under.
+      let v = 0;
+      let x = 0;
+      for (let b = 0; b < BLOCKS; b++) if (b * 100 >= p.startMs && b * 100 < p.endMs && speech.some((s) => b * 100 >= s.startMs && b * 100 < s.endMs)) [v, x] = [v + voice[b + 1]! - voice[b]!, x + e[b]!];
+      return 10 * Math.log10(v / x);
+    };
+    for (const p of planned) {
+      const r = report.effects.find((e) => e.id === p.id)!;
+      const heard = await heardDb(p);
+      if (p.role === 'spot') {
+        // Under the words about 20 dB under the voice, in a pause about 16: never louder than 18 or 14.
+        const aim = wordsUnder(p, words).length > 0 ? 20 : 16;
+        expect(r.targetDb).toBe(aim);
+        expect(heard).toBeCloseTo(aim, 0);
+        expect(heard).toBeGreaterThanOrEqual(aim - 2);
+        expect(r.peakRatioDb!).toBeCloseTo(heard, 1);
+      } else {
+        // A bed is measured after the duck: 26 under the voice as heard, so it is set 10 dB louder under the words than
+        // it would be without the duck, above its level in the gaps where it has any (nothing is taken off there).
+        expect(r.speechRatioDb!).toBeCloseTo(26, 0);
+        expect(heard).toBeGreaterThanOrEqual(FLAIR.ambience.underSpeechDbBelowVoice - 2);
+        expect(Math.abs(heard - r.speechRatioDb!)).toBeLessThan(1.5);
+        if (r.gapRatioDb !== null) expect(p.speechGainDb).toBeGreaterThan(p.gapGainDb);
+        if (r.gapRatioDb !== null) expect(r.gapRatioDb).toBeGreaterThanOrEqual(FLAIR.ambience.betweenSpeechDbBelowVoice - 2);
+      }
+    }
+    // Before the duck the same beds read 26 too: measured there, they would be heard 10 dB quieter than their figure.
+    const before = (await level()).report.effects.filter((e) => e.role === 'ambience');
+    const asHeard = report.effects.filter((e) => e.role === 'ambience');
+    for (const [b, h] of before.map((e, i) => [e, asHeard[i]!] as const)) expect(h.speechGainDb - b.speechGainDb).toBeCloseTo(10, 0);
+    const [lv] = sfxChecks({ rule: FLAIR, placed, beds: 3, spots: 4, generated: 6, reused: 0, missing: [], clear: plan.clear, levels: report, mixedWithout: null, flair: flairReport(placed, DURATION, []) });
+    expect(lv).toMatchObject({ name: 'sfx-levels', ok: true });
+    expect(lv!.detail).toContain('spot effects under the words 20.0 dB under the voice (aim 20)');
+    expect(lv!.detail).toContain('spot effects in a pause 16.0 dB under the voice (aim 16)');
+    expect(lv!.detail).toContain('measured as heard');
+  });
+
+  it('as heard: a spot left louder than its band (18 under the words) fails the check', async () => {
+    const coins = cues.find((c) => c.dbBelowVoice === 20)!.id!;
+    const { report } = await levelHeard(coins);
+    const e = report.effects.find((x) => x.id === coins)!;
+    expect(e.peakRatioDb).toBeCloseTo(16, 0);
+    expect(e.ok).toBe(false);
+    expect(report.ok).toBe(false);
   });
 });
 

@@ -37,7 +37,7 @@ import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
-import { flairOf, spotsOverSpeech } from '../sfx/flair.ts';
+import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
 import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
 import { SOUND_EFFECT_OPERATION, ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
@@ -461,7 +461,7 @@ class RenderRun {
           // whose sounds cannot be had, or whose mix with them fails, is mixed without them and says so.
           const sounds = await this.sounds_(soundPlan, dir);
           await ctx.progress(`Sound effects: ${sounds.cues.length} in the mix (${sounds.ensured.generated} generated, ${sounds.ensured.reused} reused, ${sounds.ensured.missing.length} could not be had)`, { step: 'mix', sounds: sounds.cues.length });
-          const effects: MixEffects = { cues: sounds.cues, rule: sfx };
+          const effects: MixEffects = mixEffectsOf(sounds.cues, sfx);
           let r: MixAudioResult;
           let mixedWithout: string | null = null;
           try {

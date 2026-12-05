@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EffectCue, EffectLevelRule } from './effects.ts';
-import { type MusicCue, mixAudio, parseLoudnorm } from './mix.ts';
+import { type MusicCue, duckFactors, mixAudio, parseLoudnorm } from './mix.ts';
 
 /**
  * Sound effect levels on real ffmpeg with generated tone stems (as the music
@@ -87,6 +87,45 @@ describe('sound effect levels', () => {
     expect(voice - measureBand(out, 5.0, 5.4, 6000)).toBeGreaterThanOrEqual(RULE.spot.dbBelowVoice - RULE.toleranceDb);
     // ... and the effects are really there, not silenced.
     expect(voice - measureBand(out, 4.6, 6.9, 4000)).toBeLessThan(RULE.ambience.betweenSpeechDbBelowVoice + 12);
+  });
+
+  it('as heard (SOUND-3): the spot effects play without the duck and land on their figures in the encoded mix; the bed is set after it', { timeout: 180_000 }, async () => {
+    const narration = join(dir, 'narration.wav');
+    // The duck's power factor per 100 ms block: well under 1 while the voice speaks, back to 1 in the gap.
+    const duck = await duckFactors(narration, 12_000);
+    const dbOf = (a: number, b: number) => 10 * Math.log10(duck.slice(a, b).reduce((x, y) => x + y, 0) / (b - a));
+    expect(dbOf(15, 35)).toBeLessThan(-6);
+    expect(dbOf(55, 70)).toBeGreaterThan(-0.5);
+
+    // Say What?'s guide v7 figures: beds 26 under the voice under speech and 18 between; a spot under the words (2 s)
+    // 20 under the voice, one in the gap (5 s) 16 under; the bus keeps the smaller.
+    const V7: EffectLevelRule = { ambience: { underSpeechDbBelowVoice: 26, betweenSpeechDbBelowVoice: 18 }, spot: { dbBelowVoice: 16 }, toleranceDb: 2 };
+    const heardCues: EffectCue[] = [effects[0]!, { ...effects[1]!, id: 'knock', startMs: 2000, endMs: 3500, dbBelowVoice: 20 }, { ...effects[1]!, dbBelowVoice: 16 }];
+    const out = join(dir, 'heard.m4a');
+    const mix = await mixAudio({ narration, words, out, durationMs: 12_000, effects: { cues: heardCues, rule: V7, heard: true } });
+    const fx = mix.effects!;
+    expect(fx).toMatchObject({ ok: true, heard: true });
+    const [market, knock, door] = fx.effects;
+    expect(knock!.peakRatioDb!).toBeCloseTo(20, 0);
+    expect(door!.peakRatioDb!).toBeCloseTo(16, 0);
+    // Measured after the duck: 26 under the voice in its loudest 3 s under speech as heard (where the duck lets go in a
+    // pause between the words), 18 in the gap.
+    expect(market!.speechRatioDb!).toBeCloseTo(26, 0);
+    expect(market!.gapRatioDb!).toBeCloseTo(18, 0);
+
+    // Independent check on the encoded mix: what is heard, each source isolated by its band.
+    const voice = measureBand(out, 1.5, 3.5, 220);
+    const underWords = voice - measureBand(out, 2.0, 2.4, 6000);
+    const inPause = voice - measureBand(out, 5.0, 5.4, 6000);
+    expect(underWords).toBeGreaterThanOrEqual(18);
+    expect(underWords).toBeLessThanOrEqual(23);
+    expect(inPause).toBeGreaterThanOrEqual(14);
+    expect(inPause).toBeLessThanOrEqual(19);
+    // The bed under the words: never louder than its band, and there (not silenced).
+    const bed = voice - measureBand(out, 1.5, 3.5, 4000);
+    expect(bed).toBeGreaterThanOrEqual(24);
+    expect(bed).toBeLessThanOrEqual(34);
+    expect(voice - measureBand(out, 5.0, 7.0, 4000)).toBeCloseTo(18, 0);
   });
 
   it('effects without music: their own bus under the voice; the report is absent when none were asked for', { timeout: 120_000 }, async () => {

@@ -1,4 +1,5 @@
 import type { ChannelSfx } from '@docengine/core';
+import type { EffectCue, MixEffects } from '@docengine/render';
 import type { SpotLength } from './prompt.ts';
 
 /**
@@ -50,6 +51,12 @@ export const SPOT_PRIORITY: Readonly<Record<SpotKind, number>> = { action: 0, im
 
 /** Whether a channel's sound effects have SOUND-3's two levels and accents: spot effects in a pause louder than over a word. */
 export const flairOf = (sfx: Pick<ChannelSfx, 'spot'>): boolean => sfx.spot.dbBelowVoice < SPOT_OVER_SPEECH_DB;
+/**
+ * The mixer's effects for a channel's sound: with flair (SOUND-3), as heard (spot effects without the voice's duck,
+ * every figure measured after it, so a spot under the words is heard 20 dB under the voice and one in a pause 16);
+ * without (SW-030's v5 and v6), measured before the duck as SFX-1 mixed them.
+ */
+export const mixEffectsOf = (cues: readonly EffectCue[], sfx: ChannelSfx): MixEffects => ({ cues, rule: sfx, ...(flairOf(sfx) ? { heard: true } : {}) });
 
 /** The figure a spot effect keeps: under the narrator's words SPOT_OVER_SPEECH_DB (or the profile's, if quieter), wholly in a pause the profile's. */
 export const spotFigure = (sfx: Pick<ChannelSfx, 'spot'>, underSpeech: boolean): number => (underSpeech ? Math.max(SPOT_OVER_SPEECH_DB, sfx.spot.dbBelowVoice) : sfx.spot.dbBelowVoice);
@@ -177,8 +184,8 @@ export interface OverSpeech {
 /**
  * The spot effects that play over a spoken word for more than OVER_WORD_TOLERANCE_MS, and how far under the voice they
  * are there: the measured peak ratio (its loudest 400 ms) less what its fades take off where it meets the word. An
- * upper bound of its loudness there (it assumes the sound is at its peak all along), before the mixer's duck under the
- * voice, which lowers it further.
+ * upper bound of its loudness there (it assumes the sound is at its peak all along). With flair the mix is as heard: a
+ * spot effect plays without the duck under the voice, so this is what is heard (KI-400, fixed).
  */
 export function spotsOverSpeech(cues: readonly (Span & { id: string; role: string; fadeInMs: number; fadeOutMs: number })[], peakRatio: (id: string) => number | null, words: readonly Span[]): OverSpeech[] {
   const out: OverSpeech[] = [];

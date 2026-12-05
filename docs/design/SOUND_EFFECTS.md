@@ -133,6 +133,8 @@ mixer sets each effect's level by measurement, as it does the music's:
   ramps, as a music cue's), and the effects bus is side-chained to the voice
   with the music bus's own settings, so the duck only lowers both by the same
   amount: an effect under the music before the duck stays under it after.
+  (SOUND-3, guide v7: the spot effects play without the duck and every
+  figure is measured as heard, after it; see "Meaning and levels", 3.)
 - Fades: a bed fades in and out over 300 to 800 ms (a quarter of its length,
   within those bounds). A spot effect keeps its attack (a 20 ms fade in, so
   a knock still knocks) and fades out over 300 ms or a third of its length.
@@ -236,8 +238,8 @@ v6) plans exactly as SFX-1 did.
 over a spoken word: where a spot overlaps a word by more than 30 ms, its
 measured peak ratio less what its fades take off there must be at least 20
 dB under the voice (`SPOT_OVER_SPEECH_DB`, within the tolerance). That is an
-upper bound of its loudness over the word, before the mixer's duck under the
-voice lowers it further. The report's `sfx.flair` holds the kinds placed,
+upper bound of its loudness over the word, as heard: a spot effect plays
+without the mixer's duck under the voice (KI-400, fixed). The report's `sfx.flair` holds the kinds placed,
 the spot effects and beds a minute, and any spot over a word; the `sfx`
 check's detail says the density and the kinds.
 
@@ -341,9 +343,8 @@ the scenes as staged and their storyboard beats):
   a ceiling, not a target. When more want a place, the choreographer's
   actions keep theirs first, then impacts, then whooshes.
 
-**3. Under the talking, quietly.** The levels, against the voice, measured
-as the `sfx-levels` check always has (before the mixer's duck under the
-voice, within `toleranceDb`, 2 dB):
+**3. Under the talking, quietly.** The levels, against the voice, as heard
+(after the mixer's duck under the voice; within `toleranceDb`, 2 dB):
 
 | | Figure | Band the test holds |
 |---|---|---|
@@ -361,10 +362,37 @@ kinds apart ("spot effects under the words X dB under the voice (aim 20)",
 planned story with a scripted meter and proves no effect is louder than its
 band. A spot forced louder fails.
 
-The mixer's duck (the same sidechain compressor the music has, keyed by the
-voice) then lowers anything under the words further. On the tulip story
-below it took 5 to 14 dB more off the spots under the words and 8 to 11 dB
-off the beds, so what is heard there is quieter than the figure (KI-400).
+**As heard (KI-400, fixed).** The mixer's duck (the same sidechain
+compressor the music has, keyed by the voice: threshold 0.03, ratio 8, 20 ms
+attack, 400 ms release) used to lower the whole effects bus under the words
+after the levels were set and checked: on the tulip story it took 1 to 14 dB
+more off the spots under the words (set at 20, heard 21 to 34 dB under) and
+8 to 11 dB off the beds. Now, with guide v7 (`mixEffectsOf`,
+`MixEffects.heard`):
+
+- *Spot effects take no duck.* They go to the mix on their own bus, unducked:
+  their level is already set against the voice, so what is set is what is
+  heard (under the words 20 dB under the voice, in a pause 16).
+- *Beds keep the duck*, on the ducked effects bus as before.
+- *Every figure is measured after the duck.* The duck's gain depends on the
+  voice alone, so the mixer reads it once per render as a power factor per
+  100 ms block (`duckFactors`, `mix.ts`: a steady tone through the same
+  compressor keyed by the narration, against the tone alone) and multiplies
+  each bed's measured energies by it before measuring (`levelEffects`,
+  `heard`). A bed is set louder under speech by what the duck takes off, so
+  it is heard on its figure; its short-term windows include the short pauses
+  inside speech where the duck lets go, so under the words themselves it can
+  sit a little lower than 26. The beds stay at least 1 dB under the music,
+  both ducked; a spot effect is held to the voice only (unducked, it stands
+  over the ducked music under the words by design).
+- The band tests prove the heard levels: `sfx/flair.test.ts` levels the
+  story with a 10 dB duck under the words and checks, from the mix as heard,
+  no spot louder than 18 under the words or 14 in a pause and every bed on
+  26; `effects.int.test.ts` mixes on real ffmpeg and measures the encoded
+  file, each source in its own band.
+- SW-030's v5 and v6 numbers (spot 20 dB) and every mix without effects
+  (History & Economics, TITLE-1's title flash, the episode media) are mixed
+  exactly as before.
 
 **4. Density.** Up to about 4 to 6 spot effects a minute when the script
 has things to hear (chalk, coins, a gavel, a spade), none when it has not:
@@ -406,11 +434,11 @@ new paragraph.
 | | Before (SOUND-2) | After (SOUND-3) |
 |---|---|---|
 | Spot effects | 7: 3 whooshes, 1 punch-in thump, 3 actions with no words about them (a gavel after the chalk sentence, a door, coins after "a flower again") | 6: chalk on "a chalk mark on a slate", a gavel on "the auctioneer called the price", slates on "waving their slates", a spade on "back into the ground", a whoosh into the tavern (a new place), a thump on the turn ("…somebody did something strange.") |
-| Where | all in pauses, 15.7 dB under the voice | all on their words, 20.0 dB under the voice before the duck |
+| Where | all in pauses, 15.7 dB under the voice (before the duck) | all on their words, heard 20.0 dB under the voice (no duck on them) |
 | A minute | 6.3 | 5.4 |
-| Beds under speech / between | 25.7 / 17.5 dB | 26.0 / 18.8 dB |
+| Beds under speech / between | 25.7 / 17.5 dB (before the duck) | 26.0 / 18.3 dB as heard (the duck takes 10 to 11 dB off them under speech) |
 | Left out | 9 pops, impacts over words, spacing | a door nobody mentions (cue not in the shot), "a low boom" (generic), the reveal's thump on "Silence." (2 s from the gavel), two whooshes (overlap, the ceiling) |
-| `sfx-levels`, loudness | passes, -14.19 LUFS | passes, -14.18 LUFS, -1.09 dBTP |
+| `sfx-levels`, loudness | passes, -14.19 LUFS | passes, -14.18 LUFS, -1.03 dBTP |
 
 ## Music onto the server (SOUND-2)
 

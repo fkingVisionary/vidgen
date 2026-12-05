@@ -768,8 +768,9 @@ there."), with the technical lead's defaults (SFX-1).
     nothing to hear.
   - Under the talking, quietly: a spot over the narrator's words 20 dB under
     the voice, one in a pause 16 dB, beds 26 dB under speech and 18 between
-    (each within 2 dB, measured before the mixer's duck, which lowers
-    anything under the words further: KI-400).
+    (each within 2 dB, as heard: the spot effects play without the mixer's
+    duck under the voice, the beds keep it, and every figure is measured
+    after it; KI-400, fixed).
   - Say What?'s guide v7 is changed in place (the seed's one flair version,
     its note marking SW-030 and SOUND-3), not a v8. The Sample page gets a
     Sound preview: the newest sample mixed again with real sound effects

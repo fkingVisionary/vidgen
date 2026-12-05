@@ -142,7 +142,7 @@ export function sfxChecks(r: Pick<SfxReport, 'rule' | 'placed' | 'beds' | 'spots
       ...(over.length ? [`${over.join(', ')} over a section's first words`] : []),
       ...(loudOverWords.length ? [`${loudOverWords.map((x) => x.id).join(', ')} over the narrator's words less than ${r.flair!.overSpeechDb} dB under the voice`] : []),
     ];
-    levels = { name: 'sfx-levels', ok: l.ok && over.length === 0 && loudOverWords.length === 0, detail: problems.length ? `${problems.join('; ')} (see the sfx levels report)` : `${l.effects.length} effect(s) keep the rule: ${measured.join('; ')}` };
+    levels = { name: 'sfx-levels', ok: l.ok && over.length === 0 && loudOverWords.length === 0, detail: problems.length ? `${problems.join('; ')} (see the sfx levels report)` : `${l.effects.length} effect(s) keep the rule: ${measured.join('; ')}${l.heard ? '; measured as heard (the beds after the duck under the voice, spot effects without it)' : ''}` };
   }
   const kinds = r.flair ? (Object.entries(r.flair.kinds) as [SpotKind, number][]).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`) : [];
   const density = r.flair ? `; ${r.flair.perMinute.spots} spot effect(s) and ${r.flair.perMinute.beds} bed(s) a minute${kinds.length ? ` (${kinds.join(', ')})` : ''}` : '';
