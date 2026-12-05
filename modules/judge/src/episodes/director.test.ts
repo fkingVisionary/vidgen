@@ -3,12 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { candidateSnap, commissionSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import type { EpisodeSnapshot, MemberSnap, ResumeSnap } from './director-ctx.ts';
 import { commissionRow, pendingGuardRows, reconcileMember } from './ledger.ts';
+import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, shortLine, unanswered, type NamedState, type NamedStory } from './named.ts';
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
 import { rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
-import { decidePitching, initialPitchWant } from './steps/pitching.ts';
+import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -69,6 +70,102 @@ describe('PITCHING and PITCHED', () => {
   it('holds (config) instead of pitching in a paused channel, and waits for Gate 1 once pitched', () => {
     expect(decidePitching(pitching({ episode: { channel: { name: 'Say What?', status: 'PAUSED' } } }))).toMatchObject({ kind: 'hold', hold: { kind: 'config', code: 'cannot-start' } });
     expect(decidePitching(snapshotOf({ episode: { status: 'PITCHED' } }))).toEqual({ kind: 'wait', why: 'Gate 1: the owner decides the theme' });
+  });
+});
+
+describe("the stories the owner named", () => {
+  const PILOT = ['Hanoi rat bounty, 1902', "Diocletian's price edict, 301 AD", 'Kipper- und Wipperzeit, 1620s'];
+  const c = (key: string, title: string, subjectKey: string, named: number | null = null) => ({ key, c: { title, subjectKey, named } });
+
+  it("maps each named line to the one candidate the writer says it is, when the owner's words bear it out", () => {
+    expect(namedMatches(PILOT[0]!, { title: 'The Great Hanoi Rat Hunt', subjectKey: 'Hanoi rat massacre, 1902' })).toBe(true);
+    expect(namedMatches(PILOT[1]!, { title: 'The Emperor Who Fixed Every Price', subjectKey: "Diocletian's Edict on Maximum Prices, 301" })).toBe(true);
+    expect(namedMatches(PILOT[2]!, { title: 'The Clipping Years', subjectKey: 'Kipper- und Wipperzeit, 1619–1623' })).toBe(true);
+    expect(namedMatches(PILOT[0]!, { title: 'The Tulip Crash', subjectKey: 'Tulip mania, 1637' })).toBe(false);
+    const keyed = [c('K1', 'The Tulip Crash', 'Tulip mania, 1637'), c('K2', 'The Great Hanoi Rat Hunt', 'Hanoi rat massacre, 1902', 1), c('K3', 'The Tulip Crash again', 'Tulip mania, 1637', 2), c('K4', 'The Clipping Years', 'Kipper- und Wipperzeit, 1619–1623', 3), c('K5', 'Kipper und Wipper', 'Kipper- und Wipperzeit, 1620s', 3)];
+    expect(mapNamed(PILOT, keyed)).toEqual([
+      { key: 'K2', why: null },
+      // The writer said K3 is it; its words say otherwise: not taken on trust.
+      { key: null, why: 'the story the pitch gave for it ("The Tulip Crash again") is not it' },
+      { key: null, why: 'the pitch gave more than one story for it' },
+    ]);
+    // A story the writer did not map at all, even one whose words match: not pinned (the mapping is the writer's to state).
+    expect(mapNamed([PILOT[0]!], [c('K1', 'The Great Hanoi Rat Hunt', 'Hanoi rat massacre, 1902')])).toEqual([{ key: null, why: 'the pitch did not include it' }]);
+  });
+
+  it('says what became of a story in one plain sentence; the pinned are in the owner\'s order', () => {
+    expect(missingSentence({ line: PILOT[1]!, why: NAMED_NOT_FOUND })).toBe(`We could not confirm "Diocletian's price edict, 301 AD": ${NAMED_NOT_FOUND}.`);
+    expect(shortLine('x'.repeat(80))).toHaveLength(60);
+    const story = (named: number, status: NamedStory['status'], key: string | null = null): NamedStory => ({ named, line: PILOT[named - 1] ?? `Story ${named}`, status, key, swapped: false, why: status === 'PINNED' ? null : NAMED_NOT_FOUND, lookedAgain: false });
+    const stories = [story(3, 'PINNED', 'K4'), story(1, 'PINNED', 'K2'), story(2, 'MISSING'), story(4, 'LOOKING'), story(5, 'DROPPED')];
+    expect(pinnedKeys(stories)).toEqual(['K2', 'K4']);
+    expect(unanswered(stories).map((s) => s.named)).toEqual([2, 4]);
+  });
+
+  describe('at PITCHED', () => {
+    const state = (stories: Partial<NamedStory>[]): NamedState => ({
+      eventId: 'named-ev-1',
+      at: at('2026-12-04T11:00:00.000Z'),
+      stories: stories.map((s, i) => ({ named: i + 1, line: PILOT[i]!, status: 'PINNED', key: `K${i + 1}`, swapped: false, why: null, lookedAgain: false, ...s })),
+    });
+    const initial = (pendingHold: string | null = null) => ({ id: 'p1', status: 'SUCCEEDED' as const, mode: 'INITIAL' as const, error: null, createdAt: at('2026-12-04T10:00:00.000Z'), completedAt: at('2026-12-04T10:05:00.000Z'), result: { pendingHold } as never });
+    const look = (named: number, status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED') => ({ id: `n${named}`, status, mode: 'NAMED' as const, named, error: status === 'FAILED' ? 'ProviderError: overloaded' : null, createdAt: at('2026-12-04T11:10:00.000Z'), completedAt: null, result: null });
+    const pitched = (named: NamedState | null, over: Partial<Omit<EpisodeSnapshot, 'episode'>> = {}) => {
+      const base = snapshotOf({ episode: { status: 'PITCHED', storiesTarget: 3 }, named, pitchJobs: [initial()], ...over });
+      return { ...base, candidates: base.candidates.map((x) => ({ ...x, status: 'PITCHED' as const })) };
+    };
+
+    it('waits for Gate 1 when every named story is pinned (or there are none)', () => {
+      expect(decidePitched(pitched(null))).toEqual({ kind: 'wait', why: 'Gate 1: the owner decides the theme' });
+      expect(decidePitched(pitched(state([{}, {}, {}])))).toEqual({ kind: 'wait', why: 'Gate 1: the owner decides the theme' });
+      expect(decidePitching(pitched(state([{}, { status: 'DROPPED', key: null }, {}])))).toMatchObject({ kind: 'wait' });
+    });
+
+    it("holds the episode for a story it could not confirm: one sentence each, KEEP_LOOKING once, DROP, and SWAP with the best spare", () => {
+      const snap = pitched(state([{}, { status: 'MISSING', key: null, why: NAMED_NOT_FOUND }, { key: 'K3' }]));
+      // K1 and K3 pinned; one open slot (K2); the spares are K4… by rank.
+      expect(sparesOf(snap, ['K1', 'K3']).map((x) => x.key)).toEqual(['K4', 'K5', 'K6', 'K7', 'K8']);
+      const d = decidePitched(snap);
+      expect(d).toEqual({
+        kind: 'hold',
+        hold: {
+          kind: 'pitch',
+          code: 'named-missing',
+          key: 'named-missing:named-ev-1:0',
+          message: `We could not confirm "Diocletian's price edict, 301 AD": ${NAMED_NOT_FOUND}. Gate 1 waits until it is answered.`,
+          choices: [
+            { action: 'KEEP_LOOKING', named: 2, label: `Keep looking for "Diocletian's price edict, 301 AD" (one more pitch call)` },
+            { action: 'DROP', named: 2, label: `Drop "Diocletian's price edict, 301 AD": its place goes to the next story` },
+            { action: 'SWAP', named: 2, candidateKey: 'K4', label: `Swap in K4 "The Gate to Hell" for "Diocletian's price edict, 301 AD"` },
+          ],
+          numbers: { named: 3, pinned: 2, missing: 1, spares: 5 },
+        },
+      });
+      // Looked for once already: no KEEP_LOOKING. No spare: no SWAP.
+      const once = pitched(state([{}, { status: 'MISSING', key: null, why: NAMED_NOT_FOUND, lookedAgain: true }, {}]));
+      const noSpare = { ...once, candidates: once.candidates.slice(0, 3) };
+      expect((decidePitched(noSpare) as { hold: { choices: { action: string }[] } }).hold.choices.map((x) => x.action)).toEqual(['DROP']);
+      // The pitch's own hold, left for this: said in the same hold.
+      const weak = pitched(state([{ status: 'MISSING', key: null, why: 'the pitch did not include it' }, {}, {}]), { pitchJobs: [initial('pitch: not enough distinct candidates')] });
+      expect(decidePitched(weak)).toMatchObject({ hold: { message: 'We could not confirm "Hanoi rat bounty, 1902": the pitch did not include it. Gate 1 waits until it is answered; the pitch is also held at Gate 1: not enough distinct candidates.' } });
+    });
+
+    it('keeps looking with one NAMED pitch job for the story, waits for it, and holds again (no more looks) when it ends without an answer', () => {
+      const looking = (jobs: ReturnType<typeof look>[]) => pitched(state([{}, { status: 'LOOKING', key: null, why: NAMED_NOT_FOUND, lookedAgain: true }, {}]), { pitchJobs: [initial(), ...jobs] });
+      expect(decidePitched(looking([]))).toEqual({ kind: 'act', action: { kind: 'ENSURE_NAMED', named: 2 }, why: `the owner asked to keep looking for "Diocletian's price edict, 301 AD"` });
+      expect(decidePitched(looking([look(2, 'QUEUED')]))).toEqual({ kind: 'wait', why: `the second look for "Diocletian's price edict, 301 AD" is running` });
+      const failed = decidePitched(looking([look(2, 'FAILED')]));
+      expect(failed).toMatchObject({ kind: 'hold', hold: { code: 'named-missing', key: 'named-missing:named-ev-1:1', message: `We could not confirm "Diocletian's price edict, 301 AD": the second look failed (ProviderError: overloaded). Gate 1 waits until it is answered.` } });
+      expect((failed as { hold: { choices: { action: string }[] } }).hold.choices.map((x) => x.action)).toEqual(['DROP', 'SWAP']);
+      // A paused channel: no look starts (config, cannot-start).
+      expect(decidePitched({ ...looking([]), episode: { ...looking([]).episode, channel: { name: 'Say What?', status: 'PAUSED' } } })).toMatchObject({ kind: 'hold', hold: { kind: 'config', code: 'cannot-start' } });
+    });
+
+    it("once each named story is answered, sets the pitch's own hold it left (weak-pitch, no choice: Gate 1 decides it), once", () => {
+      const weak = pitched(state([{}, { status: 'DROPPED', key: null }, {}]), { pitchJobs: [initial('pitch: not enough distinct candidates')] });
+      expect(decidePitched(weak)).toEqual({ kind: 'hold', hold: { kind: 'pitch', code: 'weak-pitch', key: 'pitch-held:p1', message: 'not enough distinct candidates', choices: [] } });
+      expect(decidePitched({ ...weak, escalations: [{ id: 'e1', key: 'pitch-held:p1', kind: 'pitch', code: 'weak-pitch', createdAt: at('2026-12-04T11:20:00.000Z') }] })).toMatchObject({ kind: 'wait' });
+    });
   });
 });
 

@@ -792,7 +792,10 @@ class PitchRun {
     const current = existing.map((c) => ({ line: `${c.candidateKey} "${c.title}" (${c.subjectKey}) — ${c.era}, ${c.region}, ${c.tone.toLowerCase()}; ${c.status.toLowerCase()}` }));
     const out = await this.call<PitchTopUpOutput>(0, 'TOP_UP', criteria, system, pitchPrompt({ ...base, ask: { kind: 'NAMED', theme: episode.theme, logline: episode.logline, current, line, why: story.why ?? 'the pitch did not include it' } }), 1);
     const after = lastOf(existing);
-    const known = existing.map((c) => ({ storyKey: c.storyKey, texts: [c.title, c.subjectKey] }));
+    // A story the pitch dropped (the probe found nothing, say) is not one the episode has: the writer may give it again,
+    // better named, and it is checked again like any story.
+    const kept = existing.filter((c) => c.status !== 'DROPPED');
+    const known = kept.map((c) => ({ storyKey: c.storyKey, texts: [c.title, c.subjectKey] }));
     const { keyed, duplicates } = keyStories(out.candidates, after.key + 1, known);
     const mapping = mapNamed([line], keyed);
     const assessed = await this.assess(keyed, snapshot, criteria, preferred, episode.id);
@@ -803,9 +806,9 @@ class PitchRun {
     if (outcome.status === 'MISSING' && !mapping[0]!.key) {
       const pinnedNow = pinnedKeys(state!.stories);
       const given = out.candidates.filter((c) => c.named === 1);
-      const had = given.length === 1 ? existing.find((c) => c.storyKey === storyKeyOf(given[0]!.subjectKey) || repeats(`${given[0]!.title} ${given[0]!.subjectKey}`, [c.title, c.subjectKey]) !== null) : undefined;
+      const had = given.length === 1 ? kept.find((c) => c.storyKey === storyKeyOf(given[0]!.subjectKey) || repeats(`${given[0]!.title} ${given[0]!.subjectKey}`, [c.title, c.subjectKey]) !== null) : undefined;
       if (had && had.status === 'PITCHED' && !pinnedNow.includes(had.candidateKey) && namedMatches(line, had)) outcome = { ...outcome, status: 'PINNED', key: had.candidateKey, why: null };
-      else if (had) outcome = { ...outcome, why: had.status === 'PITCHED' ? `the second look gave ${had.candidateKey} ("${had.title}"), which is not it or is already in another story's place` : `the second look gave the story the pitch had left out (${had.candidateKey}, "${had.title}")` };
+      else if (had) outcome = { ...outcome, why: `the second look gave ${had.candidateKey} ("${had.title}"), which the episode has already${had.status === 'PITCHED' ? '' : ` (${had.status.toLowerCase()})`} and is not it, or is in another story's place` };
     }
     const ranked = ordered(assessed, after.rank);
     const result = { ...this.result(episode, 'NAMED', 'TOPPED_UP', ranked, duplicates, null, null, null, episode.theme, episode.themeKey), named: [outcome] };

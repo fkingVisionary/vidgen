@@ -10,6 +10,8 @@ import {
   EpisodeDecisionInput,
   EpisodeFinalDecisionInput,
   EpisodePitchInput,
+  EpisodePitchJobInput,
+  EpisodeResumeInput,
   EpisodeSettings,
   PILOT_MIN_STORIES,
   RunningOrder,
@@ -231,6 +233,84 @@ describe('Gate 2: the finished episode', () => {
     ]) {
       expect(EpisodeFinalDecisionInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+  });
+});
+
+describe("the owner's request: a topic, named stories, a runtime", () => {
+  const PILOT = ['Hanoi rat bounty, 1902', "Diocletian's price edict, 301 AD", 'Kipper- und Wipperzeit, 1620s'];
+
+  it('takes a topic (one line, 3 to 120 characters), 1 to 12 named stories (one line each, none twice) and a runtime, each optional', () => {
+    expect(EpisodePitchInput.parse({ stories: 3, named: PILOT, topic: '  Money that stopped working ', runtimeMinutes: { min: 16, max: 20 } })).toEqual({ stories: 3, named: PILOT, topic: 'Money that stopped working', runtimeMinutes: { min: 16, max: 20 } });
+    // A tab is a space; the ends are trimmed.
+    expect(EpisodePitchInput.parse({ named: ['\tHanoi rat\tbounty, 1902 '] }).named).toEqual(['Hanoi rat bounty, 1902']);
+    // Without any of them, the input is as it was.
+    expect(EpisodePitchInput.parse({ brief: 'Pitch the Hanoi rat bounty of 1902 first.' })).toEqual({ brief: 'Pitch the Hanoi rat bounty of 1902 first.' });
+    const issue = (bad: unknown) => EpisodePitchInput.safeParse(bad).error?.issues.map((i) => i.message) ?? [];
+    expect(issue({ named: [] })).toEqual(['name at least one story, or leave named out']);
+    expect(issue({ named: ['Hanoi rat bounty, 1902', 'hanoi  RAT bounty, 1902'] })).toEqual(['story 2 ("hanoi  RAT bounty, 1902") is named twice']);
+    expect(issue({ named: ['Hanoi rat bounty,\n1902'] })).toEqual(['a named story is one line: it holds a line break']);
+    expect(issue({ topic: 'Money\u2028that stopped working' })).toEqual(['a topic is one line: it holds a line break']);
+    expect(issue({ runtimeMinutes: { min: 20, max: 16 } }).length).toBe(1);
+    for (const bad of [
+      { topic: 'ab' },
+      { topic: 'x'.repeat(121) },
+      { topic: '\u200b\u200b\u200b\u200b' },
+      { named: ['ab'] },
+      { named: ['x'.repeat(201)] },
+      { named: Array.from({ length: 13 }, (_, i) => `Story number ${i + 1}`) },
+      { named: ['Hanoi rat\u0000 bounty'] },
+      { runtimeMinutes: { min: 0, max: 20 } },
+      { runtimeMinutes: { min: 10, max: 601 } },
+      { runtimeMinutes: { min: 10 } },
+      { runtimeMinutes: { min: 10, max: 20, extra: 1 } },
+    ]) expect(EpisodePitchInput.safeParse(bad).success, JSON.stringify(bad).slice(0, 60)).toBe(false);
+    // The settings: no key without them (an episode pitched before parses as it did).
+    const base = { format: ANTHOLOGY, commissioning: SAY_WHAT.editorial.commissioning, pilot: true, runtimeMinutes: scaledRuntimeWindow(ANTHOLOGY, 3) };
+    expect(EpisodeSettings.parse(base)).not.toHaveProperty('topic');
+    expect(EpisodeSettings.parse(base)).not.toHaveProperty('named');
+    expect(EpisodeSettings.parse({ ...base, topic: 'Money that stopped working', named: PILOT })).toMatchObject({ topic: 'Money that stopped working', named: PILOT });
+  });
+
+  it('asks the writer which named story each candidate is only when there are named stories: the schema is otherwise as it was', () => {
+    const keys = SAY_WHAT.editorial.commissioning.criteria.map((c) => c.key);
+    const scores = Object.fromEntries(keys.map((k) => [k, 7]));
+    const story = (n: number, named?: number | null) => ({
+      title: `Story number ${n}`,
+      subjectKey: `Subject ${n}, 1959`,
+      hook: 'Nine hikers left their tent in the night.',
+      premise: 'What the investigators found, and what they never explained.',
+      angle: 'Told from the search party.',
+      evidenceNotes: 'The criminal case file and the diaries are published.',
+      subject: 'history',
+      era: '1950s',
+      region: 'Russia',
+      tone: 'MYSTERY',
+      scores,
+      risks: [],
+      newEvidence: null,
+      ...(named === undefined ? {} : { named }),
+    });
+    const pitch = (named?: (n: number) => number | null | undefined) => ({ theme: 'Money that stopped working', logline: 'Three times a price was not a price.', whyItWorks: 'Every story has a turn.', candidates: Array.from({ length: 6 }, (_, i) => story(i + 1, named?.(i + 1))) });
+    // Without named stories: no field (one given is refused, as before).
+    expect(pitchOutputFor(keys).safeParse(pitch()).success).toBe(true);
+    expect(pitchOutputFor(keys).safeParse(pitch(() => null)).success).toBe(false);
+    // With three: every candidate says which it is (1 to 3, or null).
+    expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch((n) => (n <= 3 ? n : null))).success).toBe(true);
+    expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch()).success).toBe(false);
+    expect(pitchOutputFor(keys, 'INITIAL', 3).safeParse(pitch((n) => (n === 1 ? 4 : null))).success).toBe(false);
+    expect(pitchOutputFor(keys, 'TOP_UP', 1).parse({ candidates: [story(1, 1)] }).candidates[0]!.named).toBe(1);
+  });
+
+  it("answers a hold about a named story with KEEP_LOOKING, DROP or SWAP and its number; a NAMED pitch job names the story it looks for", () => {
+    expect(EpisodeResumeInput.parse({ action: 'KEEP_LOOKING', named: 2 })).toMatchObject({ action: 'KEEP_LOOKING', named: 2 });
+    expect(EpisodeResumeInput.parse({ action: 'SWAP', named: 2, candidateKey: 'K7' })).toMatchObject({ action: 'SWAP', named: 2, candidateKey: 'K7' });
+    for (const bad of [{ action: 'DROP' }, { action: 'SWAP', named: 2 }, { action: 'DROP', named: 2, candidateKey: 'K7' }, { action: 'CONTINUE', named: 1 }, { action: 'KEEP_LOOKING', named: 0 }, { action: 'KEEP_LOOKING', named: 13 }]) {
+      expect(EpisodeResumeInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(EpisodeResumeInput.parse({ action: 'REPLACE', candidateKey: 'K3' })).toMatchObject({ action: 'REPLACE', candidateKey: 'K3' });
+    expect(EpisodePitchJobInput.parse({ episodeId: EPISODE_ID, mode: 'NAMED', want: 1, named: 2 }).named).toBe(2);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'NAMED', want: 1 }).success).toBe(false);
+    expect(EpisodePitchJobInput.safeParse({ episodeId: EPISODE_ID, mode: 'INITIAL', want: 6, named: 1 }).success).toBe(false);
   });
 });
 
