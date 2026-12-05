@@ -68,8 +68,8 @@ export const REHEARSAL_FLAGS = {
 
 /**
  * The seed gives Say What? its own voice (SW-011), a profile for the real voice provider; with the voice slot MOCK no
- * story can be narrated on it ("Profile Say What? presenter v1 is for elevenlabs; the configured voice provider is
- * mock": each story escalates cannot-start). The rehearsal gives the channel a profile for the MOCK voice instead, as
+ * story can be narrated on it (the profile is refused as being for another voice provider than the configured one:
+ * each story escalates cannot-start). The rehearsal gives the channel a profile for the MOCK voice instead, as
  * the owner would on the voice profiles page (POST /api/voice/profiles, then the channel's voice), once.
  */
 async function mockVoiceForSayWhat(c: ReturnType<typeof createContainer>, logger: ReturnType<typeof createLogger>): Promise<void> {

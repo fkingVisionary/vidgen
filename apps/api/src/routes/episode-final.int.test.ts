@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { EPISODE_STATUS_CHANGED, type EpisodeFinalView, type EpisodePageView, type EpisodesOutView, type EpisodeSummaryView } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, EPISODE_STATUS_CHANGED, type EpisodeFinalView, type EpisodePageView, type EpisodesOutView, type EpisodeSummaryView } from '@docengine/core';
 import { EPISODE_DIRECTOR_WAITING, GATE2_REJECTED, STALE_CUT, YouTubeClient, tokenKey } from '@docengine/judge';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
@@ -227,11 +227,12 @@ describe('Watch and approve (V5)', () => {
     const s = await start({}, { noPublishingClient: true });
     const g = await s.atGate2();
     const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
-    expect(v).toMatchObject({ canApprove: false, cannotApprove: 'Publishing to YouTube is not set up on this server yet', canSendBack: true, account: { configured: false, connected: true } });
+    const words = EPISODE_FINAL_WORDS.cannot.notConfigured;
+    expect(v).toMatchObject({ canApprove: false, cannotApprove: words, canSendBack: true, account: { configured: false, connected: true } });
     for (const body of [{ decision: 'APPROVE', cutId: g.cut.id, privacy: 'private' }, { decision: 'APPROVE', cutId: g.cut.id }]) {
       const refused = await s.post(final(g.episodeId), body);
       expect(refused.statusCode).toBe(409);
-      expect(refused.json()).toEqual({ error: 'CONFLICT', message: 'Publishing to YouTube is not set up on this server yet' });
+      expect(refused.json()).toEqual({ error: 'CONFLICT', message: words });
     }
     expect(await db.episode.findUniqueOrThrow({ where: { id: g.episodeId } })).toMatchObject({ status: 'AWAITING_APPROVAL' });
     expect(await db.publication.count({ where: { episodeCutId: g.cut.id } })).toBe(0);
