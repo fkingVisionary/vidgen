@@ -1,6 +1,6 @@
 # Status: what exists, honestly
 
-Last updated: 2026-12-05 (UTC), at the PILOT-DRY merge (the pilot rehearsed on mocks), which production runs once deployed. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
+Last updated: 2026-12-05 (UTC), at the PILOT-FIX merge (ready for pilot day), which production runs once deployed. PILOT-DRY is live since `e85d788`. SCENE-2 (SW-032) is live since `056d573`. V4 is live since `d280da7`. SCENE-1 (SW-031) is live since `7438239`; the deploy gave Say What? guide v6. Since `b966229` production
 gained A5b2 and A5b3 (the EpisodeDirector from the running order through narration, pictures, assembly, the
 episode's final check and Gate 2 to the upload, with the pilot fixed private), SAMPLE-1 (a 30-second sample of a
 channel's look and voice, made from its page) and SFX-1 (subtle sound effects in Say What?'s story mix, as guide
@@ -25,6 +25,12 @@ Approve is refused in plain words on a server with no publishing client, and epi
 punctuation. Run D took 2 h 03 min on 4 CPUs (about 6.5 to 7 h estimated on production, mostly model, voice and
 picture work at concurrency 1) and recorded US$7.63 at list prices, a floor, not a forecast. It leaves KI-365 to
 KI-372 open; scripts/rehearsal/ holds the kit.
+PILOT-FIX closes what the owner would meet on the pilot's day: Resume offers "Resume at L1, as before the pause"
+(the owner's choice; a pause still drops to L0), the episode page says when its channel is paused or at L0, New
+video shows the expected cost before Start (about US$50 for 3 stories from the Autopilot's step estimates, labelled
+an estimate; the cap stays US$66) and the page shows committed and expected while it runs, "Stop this episode"
+cancels queued work and starts nothing more (running work finishes; refused from Gate 2), and a failed step is named
+without its raw error. KI-365, KI-366, KI-367, KI-369, KI-371, KI-278 and KI-300 are fixed; KI-380 to KI-383 open.
 The Stage 1 audit (at `fe2d081`) wrote the first version.
 
 Related docs:

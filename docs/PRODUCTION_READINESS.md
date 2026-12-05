@@ -1,6 +1,6 @@
 # Production readiness
 
-Last updated: 2026-12-05 (UTC), at the PILOT-DRY merge (the pilot rehearsed on mocks), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
+Last updated: 2026-12-05 (UTC), at the PILOT-FIX merge (ready for pilot day), which production runs once deployed. The Stage 1 audit (at `fe2d081`) wrote
 the first version.
 
 **Can the platform produce a Say What? episode today? No.**
@@ -29,6 +29,10 @@ the first version.
   pictures were scripted or MOCK. On production (32 CPUs, 32 GB, 100 GB of
   temporary disk) its memory and disk warnings do not bite: the OPS-1 probe
   peaked at about 9 GB, and assembly needs about 2.5 GB.
+- PILOT-FIX gives the owner what the pilot's day needs: the expected cost
+  before Start (an estimate from the Autopilot's step costs, KI-382), a
+  Stop button, Resume at the level before a pause, and holds that name the
+  failed step in plain words.
 - The cut-out cartoon look has not passed the bar live. Its second bench run
   scored 7, 8, 6, 5 and 5 against 6; after LOOK3 the third run passed: 6,
   8, 6, 7 and 6 against 6 ($0.10).
