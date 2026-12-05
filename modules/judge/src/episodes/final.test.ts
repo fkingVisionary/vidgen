@@ -41,7 +41,7 @@ function cut(version: number, o: Partial<CutState> = {}): CutState {
   };
 }
 
-const finish = (o: Partial<FinishState> = {}): FinishState => ({ segments: segments(), cuts: [cut(1)], jobs: [], fix: null, gate2: null, ...o });
+const finish = (o: Partial<FinishState> = {}): FinishState => ({ segments: segments(), cuts: [cut(1)], jobs: [], fix: null, gate2: null, grants: [], ...o });
 
 function qaExtra(o: Partial<QaExtra> = {}): QaExtra {
   return {
@@ -54,6 +54,7 @@ function qaExtra(o: Partial<QaExtra> = {}): QaExtra {
     judge: true,
     frame: { capUsd: 6, spentUsd: 2 },
     frameGrantAt: null,
+    packaging: { failures: 0, lastError: null, refusedSince: null },
     ...o,
   };
 }
@@ -154,7 +155,28 @@ describe('the FINAL pre-check routes each blocking finding by its target', () =>
     const over = qaExtra({ package: null, frame: { capUsd: 6, spentUsd: 5.8 } });
     const held = decideQa(snap(), over);
     expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'budget', code: 'budget', key: 'package-budget:cut-1' } });
-    expect(decideQa(snap('QA', [resume('package-budget:cut-1')]), over)).toMatchObject({ kind: 'act', action: { type: 'package', grantUsd: 0.55 } });
+    expect(decideQa(snap('QA', [resume('package-budget:cut-1')]), over)).toMatchObject({ kind: 'act', action: { type: 'package', grantUsd: 0.55, holdKey: 'package-budget:cut-1' } });
+  });
+
+  it("one answer is one grant: once the owner's grant is booked, the next shortfall asks again (review MUST-FIX 2)", () => {
+    const answered = snap('QA', [{ ...resume('package-budget:cut-1'), createdAt: new Date(1000) }]);
+    expect(decideQa(answered, qaExtra({ package: null, frame: { capUsd: 6, spentUsd: 5.5 } }))).toMatchObject({ kind: 'act', action: { type: 'package', grantUsd: 0.25 } });
+    // The grant booked (cap 6.25); the package call paid $0.50 and then failed: short again, and the owner is asked.
+    const granted = { projectId: 'frame', usd: 0.25, holdKey: 'package-budget:cut-1', createdAt: new Date(2000) };
+    const later = decideQa(answered, qaExtra({ package: null, frame: { capUsd: 6.25, spentUsd: 6 }, grants: [granted], packaging: { failures: 1, lastError: 'a thumbnail could not be composed', refusedSince: null } }));
+    expect(later).toMatchObject({ kind: 'hold', hold: { key: 'package-budget:cut-1', choices: [{ label: 'Grant the frame $0.50 and package it' }] } });
+    // A grant for another hold does not spend this answer.
+    expect(decideQa(answered, qaExtra({ package: null, frame: { capUsd: 6.25, spentUsd: 6 }, grants: [{ ...granted, holdKey: 'final-budget:j0' }] }))).toMatchObject({ kind: 'act', action: { type: 'package', grantUsd: 0.5 } });
+  });
+
+  it(`packaging runs that fail are tried at most ${3} times, then the owner is told; each "go on" allows one more`, () => {
+    const failing = (failures: number) => qaExtra({ package: null, packaging: { failures, lastError: 'the presenter pose file could not be read', refusedSince: null } });
+    expect(decideQa(snap(), failing(2))).toMatchObject({ kind: 'act', action: { type: 'package' } });
+    const held = decideQa(snap(), failing(3));
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key: 'package-failed:cut-1:3', choices: [{ action: 'CONTINUE', label: 'Package it once more' }] } });
+    expect(held.kind === 'hold' && held.hold.message).toContain('the presenter pose file could not be read');
+    expect(decideQa(snap('QA', [resume('package-failed:cut-1:3')]), failing(3))).toMatchObject({ kind: 'act', action: { type: 'package' } });
+    expect(decideQa(snap('QA', [resume('package-failed:cut-1:3')]), failing(4))).toMatchObject({ kind: 'hold', hold: { key: 'package-failed:cut-1:4' } });
   });
 });
 
@@ -171,7 +193,17 @@ describe('the QA rerun rule', () => {
 
   it("vision-review-budget is the owner's (a budget hold), never a rerun or a send-back; a live QA job waits", () => {
     const report = { id: 'r1', blocking: [{ check: 'vision-review-budget', target: 'EPISODE', detail: 'over the ceiling' }], reviewDone: false };
-    expect(decideQa(snap(), qaExtra({ report }))).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'qa-budget:cut-1:1' } });
+    // The frame can afford the review ($2 of $6 spent, the review's ceiling $1): a grant changes nothing, and the hold says what must change.
+    const plain = decideQa(snap(), qaExtra({ report }));
+    expect(plain).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'qa-budget:cut-1:1', choices: [{ label: "Run QA again: the review's ceiling or the model's price was changed" }] } });
+    expect(plain.kind === 'hold' && plain.hold.message).toContain('so a grant changes nothing');
+    expect(decideQa(snap('QA', [resume('qa-budget:cut-1:1')]), qaExtra({ report }))).toMatchObject({ kind: 'act', action: { type: 'qa', cutId: 'cut-1' } });
+    // The frame's cap binds ($5.60 of $6): the answer grants the frame what the review may need, once (review SHOULD-FIX 2).
+    const short = qaExtra({ report, frame: { capUsd: 6, spentUsd: 5.6 } });
+    expect(decideQa(snap(), short)).toMatchObject({ kind: 'hold', hold: { key: 'qa-budget:cut-1:1', choices: [{ label: 'Grant the frame $0.60 and run QA again' }] } });
+    const answered = snap('QA', [{ ...resume('qa-budget:cut-1:1'), createdAt: new Date(1000) }]);
+    expect(decideQa(answered, short)).toMatchObject({ kind: 'act', action: { type: 'qa', grantUsd: 0.6, holdKey: 'qa-budget:cut-1:1' } });
+    expect(decideQa(answered, { ...short, grants: [{ projectId: 'frame', usd: 0.6, holdKey: 'qa-budget:cut-1:1', createdAt: new Date(2000) }] })).toMatchObject({ kind: 'hold' });
     expect(decideQa(snap(), qaExtra({ jobs: [{ ...qaJobs(1)[0]!, status: 'RUNNING' }], report: null }))).toMatchObject({ kind: 'wait' });
     expect(decideQa(snap(), qaExtra({ jobs: [], report: null }))).toMatchObject({ kind: 'act', action: { type: 'qa' } });
   });

@@ -8,6 +8,7 @@ import { Judge } from '../judge.ts';
 import { Publisher } from '../publisher.ts';
 import { FakeStudioAI } from '../testing.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, episodeBudget } from './budget.ts';
+import { seedCall } from './cost-fixtures.ts';
 import { episodeCostReport } from './costs.ts';
 import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { FINAL_TARGET_RULE, TOO_LARGE_PREFIX } from './final-artifact.ts';
@@ -41,11 +42,11 @@ const unused = () => {
   throw new Error('not used by the FINAL gate (test)');
 };
 
-function studio() {
+function studio(o: { renderUsd?: number } = {}) {
   const ai = new FakeStudioAI();
   const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } });
   const { packager, calls: packaged } = fakePackager();
-  const { animation, renders } = fakeAnimation(db);
+  const { animation, renders } = fakeAnimation(db, o.renderUsd === undefined ? {} : { totalUsd: o.renderUsd });
   const projects = new ProjectService({ db });
   const nudged: string[] = [];
   const d = new EpisodeDirector({ db, projects, judge, packager, fixes: { projects, animation, renderCeilingUsd: 10 }, videoCeilingUsd: 20, handlers: { PRODUCING: PRODUCING_STAND_IN }, nudgeMember: () => undefined });
@@ -188,6 +189,43 @@ describe('FINAL', () => {
       [2, 'PASS'],
     ]);
     await costsAddUp(f);
+  });
+
+  it("a story's render again over what the story has left: the owner's answer grants the story the shortfall once; over the render ceiling, a grant changes nothing (review SHOULD-FIX 2)", async () => {
+    const s = studio();
+    const f = await renderedEpisode(db);
+    const s1 = f.stories[0]!;
+    await approvedStoryboard(db, s1);
+    // S1 has spent most of its cap: after the fix's grant it has $0.70 left, and its render again is estimated at $1.50.
+    const cap = (await episodeBudget(db, f.episodeId)).members.find((m) => m.projectId === s1.projectId)!.capUsd;
+    await seedCall(db, { projectId: s1.projectId, task: 'animation.render', actualUsd: cap + (FIX_ROUTE_ESTIMATES_USD.STORY_VISUAL - FIX_TAIL_USD) - 0.7 });
+    s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
+    const { r, cut: v1 } = await throughQa(s, f);
+    expect(r).toMatchObject({ outcome: 'HELD', status: 'QA' });
+    const key = `fix-render-budget:${v1.id}:${s1.projectId}`;
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', code: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $0.80 and render it again' }] });
+    expect(s.renders).toHaveLength(0);
+    await s.service.resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect(s.renders).toHaveLength(1);
+    const forKey = (await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key);
+    expect(forKey.map((g) => [g.projectId, g.usd])).toEqual([[s1.projectId, 0.8]]);
+    await look(s, f.episodeId);
+    expect((await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key)).toHaveLength(1);
+
+    // Over the most one render may cost: the hold says so, and its answer grants nothing.
+    const t = studio({ renderUsd: 11 });
+    const g = await renderedEpisode(db);
+    await approvedStoryboard(db, g.stories[0]!);
+    t.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
+    const { r: held } = await throughQa(t, g);
+    expect(held).toMatchObject({ outcome: 'HELD' });
+    expect(held.waiting).toContain('a grant changes nothing');
+    const before = (await grants(g.frameProjectId)).length;
+    await t.service.resume(g.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await look(t, g.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect(await grants(g.frameProjectId)).toHaveLength(before);
+    expect(t.renders).toHaveLength(0);
   });
 
   it('a digest too large to judge: a FINAL judgement of the Director\'s own and a hold; the owner takes it to Gate 2 unjudged', async () => {

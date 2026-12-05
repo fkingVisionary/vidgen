@@ -1,9 +1,10 @@
 import { EPISODE_ESCALATED, EPISODE_LOOPS, EpisodeEscalatedData } from '@docengine/core';
-import { ProjectService } from '@docengine/pipeline';
+import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { EPISODE_ASSEMBLER_VERSION, cutManifestHash } from '../../../episode-media/src/assemble.ts';
+import { DEFAULT_MAX_REVIEW_COST_USD } from '../../../episode-media/src/vision-review.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
 import { EPISODE_BUDGET_GRANTED, episodeBudget } from './budget.ts';
@@ -13,7 +14,8 @@ import { EpisodeDirector, type AdvanceResult } from './director.ts';
 import { assembled as assembledFixture, fakePackager, qaDone as qaDoneFixture, renderedEpisode as renderedFixture, type QaFindingSeed } from './finish-fixtures.ts';
 import { EpisodeService } from './service.ts';
 import { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, manifestHashOf } from './steps/assembling.ts';
-import { EPISODE_PACKAGING_ESTIMATE_USD } from './steps/qa.ts';
+import { EPISODE_PACKAGING_LEASE_MS } from '../packaging.ts';
+import { EPISODE_PACKAGING_ESTIMATE_USD, EPISODE_PACKAGING_FAILED, MAX_PACKAGE_TRIES, QA_REVIEW_CEILING_USD } from './steps/qa.ts';
 
 /**
  * ASSEMBLING and QA in the EpisodeDirector on a real database (A5b3): one cut per manifest hash however many looks,
@@ -95,6 +97,8 @@ describe('the cut', () => {
     const manifest = cut!.manifest as { assemblerVersion: string; segments: { key: string; assetId: string; inputHash: string }[] };
     expect(manifest.segments.map((s) => s.key)).toEqual(f.order);
     expect(ASSEMBLER_VERSION).toBe(EPISODE_ASSEMBLER_VERSION);
+    // The QA review's ceiling the Director grants against is the one episode QA holds its review to.
+    expect(QA_REVIEW_CEILING_USD).toBe(DEFAULT_MAX_REVIEW_COST_USD);
     expect(cut!.manifestHash).toBe(cutManifestHash(manifest));
     const reencode = { ...manifest, reencode: ['S2', 'INTRO', 'S2'] };
     expect(manifestHashOf(reencode)).toBe(cutManifestHash(reencode));
@@ -254,6 +258,88 @@ describe('QA', () => {
     const grants = await db.projectEvent.findMany({ where: { projectId: f.frameProjectId, type: EPISODE_BUDGET_GRANTED } });
     expect(grants.map((g) => (g.data as { usd: number }).usd)).toEqual([need]);
     // Packaged: FINAL is next, and this Director has no Judge.
-    expect(r).toMatchObject({ status: 'QA', waiting: 'the FINAL verdict needs the Judge, and none is wired to the Director' });
+    expect(r).toMatchObject({ status: 'QA', waiting: 'the final review needs the Judge, and none is wired to the Director' });
+  });
+
+  it("grants once per answer: a paid run that failed leaves the frame short again, and the owner is asked again (review MUST-FIX 2)", async () => {
+    let frame = '';
+    let n = 0;
+    const done = new Set<string>();
+    const packager: NonNullable<DirectorDeps['packager']> = {
+      packageEpisode: async (_e: string, cutId: string) => {
+        n++;
+        // The Packager's call is paid ($0.50), then the run fails (a thumbnail could not be composed).
+        await seedCall(db, { projectId: frame, task: 'studio.package.episode', actualUsd: 0.5 });
+        if (n === 1) throw new Error('a thumbnail could not be composed (test)');
+        done.add(cutId);
+        return {} as never;
+      },
+      forEpisodeCut: async (cutId: string) => (done.has(cutId) ? ({ shortfall: null } as never) : null),
+    };
+    const d = director({ packager });
+    const { f, cutId } = await atQa(d);
+    frame = f.frameProjectId;
+    await seedCall(db, { projectId: f.frameProjectId, task: 'episode.qa.vision', actualUsd: 5.5 });
+    await qaDone(f, cutId, []);
+    expect(await look(d, f.episodeId)).toMatchObject({ outcome: 'HELD' });
+    await service().resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    // The answer: $0.25 granted, the run paid $0.50 and failed.
+    expect((await look(d, f.episodeId)).waiting).toMatch(/could not be packaged \(try 1 of 3\): a thumbnail could not be composed/);
+    // The next look is short again: the owner is asked, nothing more is granted by itself.
+    const again = await look(d, f.episodeId);
+    expect(again).toMatchObject({ outcome: 'HELD', status: 'QA' });
+    const grants = await db.projectEvent.findMany({ where: { projectId: f.frameProjectId, type: EPISODE_BUDGET_GRANTED }, orderBy: { createdAt: 'asc' } });
+    expect(grants.map((g) => [(g.data as { usd: number }).usd, (g.data as { holdKey: string }).holdKey])).toEqual([[0.25, `package-budget:${cutId}`]]);
+    expect(n).toBe(1);
+    const asked = (await escalations(f.frameProjectId)).filter((e) => e.key === `package-budget:${cutId}`);
+    expect(asked.map((e) => e.choices[0]!.label)).toEqual(['Grant the frame $0.25 and package it', 'Grant the frame $0.50 and package it']);
+    // The second answer: one more grant, and the run that succeeds.
+    await service().resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    await look(d, f.episodeId);
+    expect(n).toBe(2);
+    expect((await db.projectEvent.findMany({ where: { projectId: f.frameProjectId, type: EPISODE_BUDGET_GRANTED } })).map((g) => (g.data as { usd: number }).usd).sort()).toEqual([0.25, 0.5]);
+  });
+
+  it(`a run that pays and fails, with the Packager's 409s between, is tried ${MAX_PACKAGE_TRIES} times and then held; a refusal past the lease counts as a try (review MUST-FIX 2)`, async () => {
+    let frame = '';
+    let calls = 0;
+    let paid = 0;
+    // As the real Packager answers: a run pays and fails (a pose file missing); the next ask within the lease is a 409.
+    const packager: NonNullable<DirectorDeps['packager']> = {
+      packageEpisode: async () => {
+        calls++;
+        if (calls % 2 === 0) throw new ConflictError('Cut v1 is being packaged by another run (its call to the Packager started 30 s ago): ask again once its package is stored, or after 12:10 if that run stopped');
+        paid++;
+        await seedCall(db, { projectId: frame, task: 'studio.package.episode', actualUsd: 0.4 });
+        throw new Error('the presenter pose file could not be read (test)');
+      },
+      forEpisodeCut: async () => null,
+    };
+    const d = director({ packager });
+    const { f, cutId } = await atQa(d);
+    frame = f.frameProjectId;
+    await qaDone(f, cutId, []);
+    for (let i = 0; i < 16; i++) await d.advance(f.episodeId, 'sweep');
+    const e = await db.episode.findUniqueOrThrow({ where: { id: f.episodeId }, select: { holdReason: true } });
+    expect(e.holdReason).not.toBeNull();
+    expect(paid).toBe(MAX_PACKAGE_TRIES);
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `package-failed:${cutId}:${MAX_PACKAGE_TRIES}`, choices: [{ action: 'CONTINUE', label: 'Package it once more' }] });
+
+    // A refusal that lasts past one packaging lease is a failed try, not a wait for ever.
+    const g = await renderedEpisode();
+    const refusing = fakePackager({ conflict: true });
+    const d2 = director({ packager: refusing.packager });
+    await look(d2, g.episodeId);
+    const [c2] = await cuts(g.episodeId);
+    await assembled(g, c2!.id);
+    await look(d2, g.episodeId);
+    await qaDone(g, c2!.id, []);
+    expect((await look(d2, g.episodeId)).waiting).toMatch(/being packaged by another run/);
+    const refusal = await db.projectEvent.findFirstOrThrow({ where: { projectId: g.frameProjectId, type: EPISODE_PACKAGING_FAILED } });
+    expect(refusal.data).toMatchObject({ cutId: c2!.id, refused: true });
+    await db.projectEvent.update({ where: { id: refusal.id }, data: { createdAt: new Date(Date.now() - EPISODE_PACKAGING_LEASE_MS - 60_000) } });
+    expect((await look(d2, g.episodeId)).waiting).toMatch(/kept refusing for longer than its lease/);
+    const tries = await db.projectEvent.findMany({ where: { projectId: g.frameProjectId, type: EPISODE_PACKAGING_FAILED }, orderBy: { createdAt: 'asc' } });
+    expect(tries.map((t) => (t.data as { refused: boolean }).refused)).toEqual([true, false]);
   });
 });

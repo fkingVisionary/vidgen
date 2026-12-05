@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { EpisodeCutManifest, type EpisodeCutStatus, type EpisodeSegmentRole, type EpisodeSegmentStatus, type EpisodeStatus, type JobStatus, type JobType } from '@docengine/core';
 import type { Database, Job, Tx } from '@docengine/database';
-import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
+import { EPISODE_BUDGET_GRANTED } from '../budget.ts';
+import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type ResumeSnap } from '../director-ctx.ts';
 import { GATE2_REJECTED, Gate2RejectedData, ROUTE_WORDS, fixesFromOwner, planRoutes, requestRoute, routedFix, startFix, type RoutedFix } from '../fix-routes.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
@@ -81,6 +82,26 @@ export interface FinishState {
   fix: RoutedFix | null;
   /** The owner's rejection of the newest cut at Gate 2 (null: none). */
   gate2: Gate2RejectedData | null;
+  /** The grants booked on the frame project, oldest first: each with the hold whose answer it was (null: no hold's). */
+  grants: GrantSeen[];
+}
+
+/** A grant as the Director reads it back: to whom, how much, when, and the hold it answered (a budget hold's "go on"). */
+export interface GrantSeen {
+  projectId: string;
+  usd: number;
+  holdKey: string | null;
+  createdAt: Date;
+}
+
+/**
+ * The owner's answer to a budget hold whose "go on" grants (key `key`), while it is not spent: one answer, one grant.
+ * Null: the hold was never answered, or a grant was booked for it since the newest answer (the next shortfall asks again).
+ */
+export function grantAnswer(snap: Pick<EpisodeSnapshot, 'resumes'>, s: Pick<FinishState, 'grants'>, key: string): ResumeSnap | null {
+  const answer = resumedFor(snap, key);
+  if (!answer) return null;
+  return s.grants.some((g) => g.holdKey === key && g.createdAt >= answer.createdAt) ? null : answer;
 }
 
 const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
@@ -116,7 +137,12 @@ export async function loadFinish(db: Database, snap: EpisodeSnapshot): Promise<F
     const ev = await db.projectEvent.findFirst({ where: { projectId: frameProjectId, type: GATE2_REJECTED, data: { path: ['cutId'], equals: newest.id } }, orderBy: { createdAt: 'desc' }, select: { data: true } });
     gate2 = Gate2RejectedData.safeParse(ev?.data).data ?? null;
   }
+  const granted = await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_BUDGET_GRANTED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { data: true, createdAt: true } });
   return {
+    grants: granted.map((g) => {
+      const d = (g.data ?? {}) as { projectId?: unknown; usd?: unknown; holdKey?: unknown };
+      return { projectId: typeof d.projectId === 'string' ? d.projectId : '', usd: typeof d.usd === 'number' ? d.usd : 0, holdKey: typeof d.holdKey === 'string' ? d.holdKey : null, createdAt: g.createdAt };
+    }),
     segments: segments.map((s) => ({ key: s.segmentKey, role: s.role, position: s.position, status: s.status, assetId: s.assetId, inputHash: s.inputHash, storyProjectId: s.storyProjectId })),
     cuts,
     jobs: jobs.map((j) => ({ id: j.id, type: j.type, status: j.status, error: j.error, cutId: typeof (j.input as { cutId?: unknown } | null)?.cutId === 'string' ? (j.input as { cutId: string }).cutId : null, createdAt: j.createdAt })),
@@ -196,7 +222,7 @@ export function fixDecision(snap: EpisodeSnapshot, s: FinishState, here: Episode
 export async function applyFix(ctx: DirectorCtx, snap: EpisodeSnapshot, s: FinishState, action: FixAction): Promise<Applied> {
   const cut = newestCut(s);
   if (!cut || cut.id !== action.cutId) return { wait: 'the cut moved on' };
-  if (action.type === 'request-fix') return s.fix ? requestRoute(ctx, snap, s.fix) : { wait: 'its fix is not started' };
+  if (action.type === 'request-fix') return s.fix ? requestRoute(ctx, snap, s.fix, lockEpisode) : { wait: 'its fix is not started' };
   // A rejection without a started fix: the owner's at Gate 2 (GATE2_REJECTED), else what the cut records.
   const items = s.gate2 ? fixesFromOwner({ target: s.gate2.target, kind: s.gate2.kind, reason: s.gate2.reason }) : fixesFromOwner({ target: cut.rejectionTarget, reason: cut.rejectionReason ?? 'Sent back' });
   const plan = planRoutes(items, s.segments);

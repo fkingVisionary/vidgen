@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { projectCaps, renderMaxCostUsd, spentUsd } from '../budget.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
 import type { Applied, DirectorCtx, EpisodeSnapshot, HoldSpec } from './director-ctx.ts';
+import { resumedFor } from './steps/common.ts';
 
 /**
  * The fix routes of a cut sent back (docs/design/ANTHOLOGY_EPISODES.md §9.5): by QA (a blocking finding: the FINAL
@@ -34,6 +35,8 @@ import type { Applied, DirectorCtx, EpisodeSnapshot, HoldSpec } from './director
 type Db = Database | Tx;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const usd = (n: number) => `$${n.toFixed(2)}`;
+/** A shortfall in whole cents rounded up, from micro-dollars (0.7999999 is 0.80, never 0.81). */
+export const centsUp = (x: number) => Math.max(0, Math.ceil(Math.round(x * 1e6) / 1e4) / 100);
 
 export const FIX_ROUTE_KINDS = ['ASSEMBLY', 'PACKAGE', 'FRAME_VISUAL', 'FRAME_WORDS', 'STORY_VISUAL', 'STORY_WORDS'] as const;
 export type FixRouteKind = (typeof FIX_ROUTE_KINDS)[number];
@@ -341,6 +344,42 @@ export function fixBudgetHold(cut: { id: string; version: number }, plan: FixPla
   };
 }
 
+/** The lock a grant and a fix take (director-ctx's lockEpisode: the frame project's row, then the episode's), passed in. */
+export type EpisodeLock = (tx: Tx, id: string) => Promise<{ frameProjectId: string; status: string } | null>;
+
+/**
+ * Grants `usd` to a member of the episode (its frame, or a story being fixed) as the owner's answer to the budget hold
+ * `holdKey`, recorded on the grant (EPISODE_BUDGET_GRANTED's `holdKey`): one answer, one grant (grantAnswer). The
+ * commitment is checked against the episode cap under the episode's lock; when it does not fit nothing is written and
+ * the owner is told what to raise (a budget hold, key `<holdKey>:episode`).
+ */
+export async function grantFor(ctx: DirectorCtx, a: { projectId: string; usd: number; to: string; what: string; holdKey: string; lockEpisode: EpisodeLock }): Promise<HoldSpec | null> {
+  return ctx.db.$transaction(async (tx) => {
+    const e = await a.lockEpisode(tx, ctx.episodeId);
+    if (!e) return null;
+    const budget = await episodeBudget(tx, ctx.episodeId);
+    const x = commitmentUsd(grantCommitment(budget, a.projectId, a.usd));
+    if (budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      return {
+        kind: 'budget',
+        code: 'budget',
+        key: `${a.holdKey}:episode`,
+        message: `The episode cannot afford to grant ${a.to} ${usd(a.usd)} for ${a.what}: it has ${usd(budget.committedUsd)} committed of its ${usd(budget.episodeCapUsd)} cap. Raise the episode's cap, then go on`,
+        choices: [{ action: 'CONTINUE', label: "Go on: the episode's cap is raised" }],
+        numbers: { requestedUsd: a.usd, committedUsd: budget.committedUsd, capUsd: budget.episodeCapUsd },
+      } satisfies HoldSpec;
+    }
+    const data = EpisodeBudgetGrantData.parse({ projectId: a.projectId, usd: a.usd, reason: `${a.what}, as the owner chose`, holdKey: a.holdKey });
+    await tx.projectEvent.create({ data: { projectId: e.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The Director granted ${a.to} ${usd(a.usd)}: ${data.reason}`.slice(0, 2000), data: json(data) } });
+    return null;
+  });
+}
+
+/** Whether a grant answering the hold `holdKey` was booked at or after `since` (the owner's answer). */
+export async function grantedSince(db: Db, frameProjectId: string, holdKey: string, since: Date): Promise<boolean> {
+  return !!(await db.projectEvent.findFirst({ where: { projectId: frameProjectId, type: EPISODE_BUDGET_GRANTED, createdAt: { gte: since }, data: { path: ['holdKey'], equals: holdKey } }, select: { id: true } }));
+}
+
 /**
  * Starts a cut's fix in one transaction (the cut's row locked first, then the frame project and the episode, the
  * Publisher's order): the Director's rejection of the cut when it is the one sending it back (with its pre-check
@@ -427,7 +466,7 @@ const ACTIVE: JobStatus[] = ['QUEUED', 'RUNNING'];
  * episode's render turn, §6.7), the frame's render with the fixes by part, the frame's script revised. A route that
  * cannot be asked for now waits (another story renders) or holds the episode (its render is blocked or over its cap).
  */
-export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix): Promise<Applied> {
+export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix, lock: EpisodeLock): Promise<Applied> {
   const i = fix.requested.findIndex((done) => !done);
   if (i < 0) return { wait: 'every route of the fix is asked for' };
   const route = fix.data.routes[i]!;
@@ -466,7 +505,7 @@ export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix:
       return 'did';
     }
     case 'STORY_VISUAL':
-      return renderStoryAgain(ctx, snap, fix, route);
+      return renderStoryAgain(ctx, snap, fix, route, lock);
     default:
       return { wait: 'nothing to ask for' };
   }
@@ -475,30 +514,84 @@ export async function requestRoute(ctx: DirectorCtx, snap: EpisodeSnapshot, fix:
 const DIRECTOR = 'director';
 const FrameParts = z.looseObject({ orderVersion: z.number(), parts: z.array(z.looseObject({ seq: z.number(), key: z.string() })) });
 
-/** A story's render again with the fixes (§9.5): in the episode's render turn (one story render at a time, §6.7), within the story's cap and its cap per render. */
-async function renderStoryAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix, route: FixRoute): Promise<Applied> {
+/** What a story's render again needs and may spend: the estimate, the most one render may cost, and what the story has left. */
+async function renderRoom(db: Db, ctx: DirectorCtx, snap: EpisodeSnapshot, projectId: string, storyboard: { id: string; version: number }) {
+  const fixes = ctx.deps.fixes!;
+  const estimate = await fixes.animation.estimate(projectId, storyboard.id, storyboard.version);
+  const caps = await projectCaps(db, projectId, { videoUsd: ctx.deps.videoCeilingUsd ?? 15, animationUsd: fixes.renderCeilingUsd });
+  const member = (await episodeBudget(db, ctx.episodeId)).members.find((m) => m.projectId === projectId);
+  const remainingUsd = Math.max(0, (member?.capUsd ?? snap.episode.storyCapUsd) - (await spentUsd(db, projectId)));
+  const totalUsd = estimate.totalUsd;
+  // A grant helps only when the story's budget binds, not the ceiling per render.
+  const shortUsd = totalUsd !== null && totalUsd <= caps.animationUsd && totalUsd > remainingUsd ? centsUp(totalUsd - remainingUsd) : 0;
+  return { blocked: estimate.blocked, totalUsd, ceilingUsd: caps.animationUsd, remainingUsd, shortUsd };
+}
+
+/**
+ * A story's render again with the fixes (§9.5): in the episode's render turn (one story render at a time, §6.7), within
+ * the story's cap and its cap per render, in a transaction given the Autopilot's render turn's time (60 s). Over the
+ * story's budget, the owner is asked to grant the story what the render lacks (a budget hold whose "go on" grants it,
+ * once); over the ceiling one render may cost, or with no price, a grant would change nothing, and the owner is told
+ * what has to change first.
+ */
+async function renderStoryAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: RoutedFix, route: FixRoute, lock: EpisodeLock): Promise<Applied> {
   const { db } = ctx;
   const fixes = ctx.deps.fixes!;
   const projectId = route.projectId!;
+  const story = `Story ${route.segments.join(', ')}`;
   const storyboard = await db.storyboard.findFirst({ where: { projectId, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
-  if (!storyboard) throw new ConflictError(`Story ${route.segments.join(', ')} has no approved storyboard to render again`);
-  return db.$transaction(async (tx) => {
-    const [turn] = await tx.$queryRaw<{ free: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`episode-render:${ctx.episodeId}`}, 0)) AS free`;
-    if (!turn?.free) return { wait: `story ${route.segments.join(', ')} waits its turn to render again (another story is asking for its render)` };
-    const other = await tx.job.findFirst({ where: { type: 'ANIMATION_RENDER', status: { in: ACTIVE }, projectId: { not: projectId }, project: { episodeId: ctx.episodeId, kind: 'EPISODE_STORY' } }, select: { projectId: true } });
-    if (other) return { wait: `story ${route.segments.join(', ')} waits its turn to render again (another story of the episode renders)` };
-    const estimate = await fixes.animation.estimate(projectId, storyboard.id, storyboard.version);
-    const key = `fix-render:${fix.data.cutId}:${projectId}`;
-    if (estimate.blocked) return { hold: { kind: 'final', code: 'render-blocked', key, message: `Story ${route.segments.join(', ')} cannot be rendered again for its fix: ${estimate.blocked}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }] } satisfies HoldSpec };
-    const caps = await projectCaps(tx, projectId, { videoUsd: ctx.deps.videoCeilingUsd ?? 15, animationUsd: fixes.renderCeilingUsd });
-    const grants = (await episodeBudget(tx, ctx.episodeId)).members.find((m) => m.projectId === projectId);
-    const remaining = Math.max(0, (grants?.capUsd ?? snap.episode.storyCapUsd) - (await spentUsd(tx, projectId)));
-    const allowed = Math.min(caps.animationUsd, remaining);
-    if (estimate.totalUsd === null || estimate.totalUsd > allowed) {
-      return { hold: { kind: 'budget', code: 'budget', key, message: `Story ${route.segments.join(', ')}'s render again for its fix ${estimate.totalUsd === null ? 'cannot be priced' : `(about ${usd(estimate.totalUsd)}) is over what it may spend (${usd(allowed)})`}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }], numbers: { estimateUsd: estimate.totalUsd ?? 0, allowedUsd: allowed } } satisfies HoldSpec };
+  if (!storyboard) throw new ConflictError(`${story} has no approved storyboard to render again`);
+  const key = `fix-render:${fix.data.cutId}:${projectId}`;
+  const budgetKey = `fix-render-budget:${fix.data.cutId}:${projectId}`;
+  // The owner's "go on" on the budget hold: the story is granted what the render lacks first (one answer, one grant).
+  const answer = resumedFor(snap, budgetKey);
+  if (answer && !(await grantedSince(db, snap.episode.frameProjectId, budgetKey, answer.createdAt))) {
+    const room = await renderRoom(db, ctx, snap, projectId, storyboard);
+    if (room.shortUsd > 0) {
+      const hold = await grantFor(ctx, { projectId, usd: room.shortUsd, to: story.toLowerCase(), what: `its render again for the fix of cut v${fix.data.cutVersion}`, holdKey: budgetKey, lockEpisode: lock });
+      if (hold) return { hold };
     }
-    const byShot = { '*': route.instructions.map((x) => x.slice(0, 500)).slice(0, 8) };
-    await fixes.animation.render(projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, estimate.totalUsd) }, DIRECTOR, { fixes: byShot });
-    return 'did' as const;
-  });
+  }
+  return db.$transaction(
+    async (tx): Promise<Applied> => {
+      const [turn] = await tx.$queryRaw<{ free: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`episode-render:${ctx.episodeId}`}, 0)) AS free`;
+      if (!turn?.free) return { wait: `${story.toLowerCase()} waits its turn to render again (another story is asking for its render)` };
+      const other = await tx.job.findFirst({ where: { type: 'ANIMATION_RENDER', status: { in: ACTIVE }, projectId: { not: projectId }, project: { episodeId: ctx.episodeId, kind: 'EPISODE_STORY' } }, select: { projectId: true } });
+      if (other) return { wait: `${story.toLowerCase()} waits its turn to render again (another story of the episode renders)` };
+      const room = await renderRoom(tx, ctx, snap, projectId, storyboard);
+      if (room.blocked) return { hold: { kind: 'final', code: 'render-blocked', key, message: `${story} cannot be rendered again for its fix: ${room.blocked}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }] } satisfies HoldSpec };
+      const allowed = Math.min(room.ceilingUsd, room.remainingUsd);
+      if (room.totalUsd === null) {
+        return { hold: { kind: 'budget', code: 'budget', key: budgetKey, message: `${story}'s render again for its fix cannot be priced, so it is not started: a grant changes nothing until its storyboard can be priced`, choices: [{ action: 'CONTINUE', label: 'Go on: it can be priced now' }], numbers: { allowedUsd: allowed } } satisfies HoldSpec };
+      }
+      if (room.totalUsd > room.ceilingUsd) {
+        return {
+          hold: {
+            kind: 'budget',
+            code: 'budget',
+            key: budgetKey,
+            message: `${story}'s render again for its fix (about ${usd(room.totalUsd)}) is over the most one render may cost (${usd(room.ceilingUsd)}, the channel's or the platform's ceiling): a grant changes nothing. Raise that ceiling, or shorten the storyboard, then go on`,
+            choices: [{ action: 'CONTINUE', label: 'Go on: the ceiling is raised' }],
+            numbers: { estimateUsd: room.totalUsd, ceilingUsd: room.ceilingUsd },
+          } satisfies HoldSpec,
+        };
+      }
+      if (room.totalUsd > room.remainingUsd) {
+        return {
+          hold: {
+            kind: 'budget',
+            code: 'budget',
+            key: budgetKey,
+            message: `${story}'s render again for its fix (about ${usd(room.totalUsd)}) is over what the story has left (${usd(room.remainingUsd)})`,
+            choices: [{ action: 'CONTINUE', label: `Grant the story ${usd(room.shortUsd)} and render it again` }],
+            numbers: { estimateUsd: room.totalUsd, remainingUsd: room.remainingUsd, grantUsd: room.shortUsd },
+          } satisfies HoldSpec,
+        };
+      }
+      const byShot = { '*': route.instructions.map((x) => x.slice(0, 500)).slice(0, 8) };
+      await fixes.animation.render(projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, room.totalUsd) }, DIRECTOR, { fixes: byShot });
+      return 'did';
+    },
+    { maxWait: 20_000, timeout: 60_000 },
+  );
 }

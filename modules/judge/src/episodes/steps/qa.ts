@@ -4,11 +4,12 @@ import { ConflictError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { STEP_ESTIMATES_USD, budgetCheck, spentUsd } from '../../budget.ts';
 import { JudgeUnavailableError } from '../../judge.ts';
-import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, canCommit, frameCapUsd } from '../budget.ts';
+import { EPISODE_PACKAGING_LEASE_MS } from '../../packaging.ts';
+import { EPISODE_BUDGET_GRANTED, frameCapUsd } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec } from '../director-ctx.ts';
 import { FINAL_ARTIFACT_KIND, FINAL_GATE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary } from '../final-artifact.ts';
-import { fixesFromJudge, fixesFromQa, planRoutes, recordJudgementRow, sendBackAllowed, startFix, type FixPlan, type QaBlocking } from '../fix-routes.ts';
-import { applyFix, fixDecision, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
+import { centsUp, fixesFromJudge, fixesFromQa, grantFor, planRoutes, recordJudgementRow, sendBackAllowed, startFix, type FixPlan, type QaBlocking } from '../fix-routes.ts';
+import { applyFix, fixDecision, grantAnswer, jobsOf, liveJob, loadFinish, manifestOf, newestCut, type CutState, type FinishState, type FixAction } from './assembling.ts';
 import { cannotStartHold, resumedFor } from './common.ts';
 
 /**
@@ -37,13 +38,23 @@ import { cannotStartHold, resumedFor } from './common.ts';
 
 /** Packaging an episode: the package call, the pays-off check and its one repair call (USD). */
 export const EPISODE_PACKAGING_ESTIMATE_USD = 0.75;
+/** Packaging runs of one cut that may fail (each may have paid its call) before the owner is told; each "go on" allows one more. */
+export const MAX_PACKAGE_TRIES = 3;
+/**
+ * What one QA's vision review may cost (USD): @docengine/episode-media's DEFAULT_MAX_REVIEW_COST_USD (no deployment
+ * sets another; the judge package does not depend on episode-media, and assembly.int.test.ts checks the two agree).
+ */
+export const QA_REVIEW_CEILING_USD = 1;
+/** The ProjectEvent (on the frame project) of a packaging run the Director asked for that failed, or that the Packager refused (409). */
+export const EPISODE_PACKAGING_FAILED = 'EPISODE_PACKAGING_FAILED';
+export const EpisodePackagingFailedData = z.looseObject({ episodeId: z.string(), cutId: z.string(), cutVersion: z.number().int(), error: z.string(), refused: z.boolean() });
 
 export type QaAction =
   | FixAction
-  | { type: 'qa'; cutId: string }
-  | { type: 'package'; cutId: string; grantUsd?: number }
+  | { type: 'qa'; cutId: string; grantUsd?: number; holdKey?: string }
+  | { type: 'package'; cutId: string; grantUsd?: number; holdKey?: string }
   | { type: 'reject'; cutId: string; by: 'qa' | 'judge'; plan: FixPlan; precheck: { summary: string; fixes: JudgeFix[] } | null }
-  | { type: 'judge'; cutId: string; again: boolean; grantUsd?: number }
+  | { type: 'judge'; cutId: string; again: boolean; grantUsd?: number; holdKey?: string }
   | { type: 'gate2'; cutId: string; reason: string; judgementId: string | null; faults: { summary: string; fixes: JudgeFix[] } | null };
 
 export interface QaReportState {
@@ -63,6 +74,8 @@ export interface QaExtra extends FinishState {
   frame: { capUsd: number; spentUsd: number };
   /** The newest grant to the frame (KI-121: a FINAL refused for its budget is judged again after one). */
   frameGrantAt: Date | null;
+  /** The newest cut's packaging runs that failed (each may have paid), the last one's error, and since when the Packager refuses (409; null: it does not). */
+  packaging: { failures: number; lastError: string | null; refusedSince: Date | null };
 }
 
 const QaItem = z.looseObject({ check: z.string(), target: z.string(), segmentKey: z.string().nullish(), detail: z.string().optional(), message: z.string().optional() });
@@ -80,7 +93,11 @@ export async function loadQa(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<Q
   const judgement = cut ? await ctx.judgementFor(frame, FINAL_GATE, cut.id) : null;
   const pkg = cut && ctx.deps.packager ? await ctx.deps.packager.forEpisodeCut(cut.id) : null;
   const grant = await ctx.db.projectEvent.findFirst({ where: { projectId: frame, type: EPISODE_BUDGET_GRANTED, data: { path: ['projectId'], equals: frame } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
+  const tries = cut ? (await ctx.db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_PACKAGING_FAILED, data: { path: ['cutId'], equals: cut.id } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { data: true, createdAt: true } })).map((e) => ({ ...EpisodePackagingFailedData.parse(e.data), at: e.createdAt })) : [];
+  const failed = tries.filter((t) => !t.refused);
+  const last = tries.at(-1);
   return {
+    packaging: { failures: failed.length, lastError: failed.at(-1)?.error ?? null, refusedSince: last?.refused ? last.at : null },
     ...s,
     report,
     judgement,
@@ -91,6 +108,9 @@ export async function loadQa(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<Q
     frameGrantAt: grant?.createdAt ?? null,
   };
 }
+
+/** A cut's state in the owner's words. */
+const CUT_WORDS: Readonly<Record<CutState['status'], string>> = { ASSEMBLING: 'still being assembled', READY: 'ready', REJECTED: 'sent back', APPROVED: 'approved', FAILED: 'failed' };
 
 const fixesOfPlan = (plan: FixPlan): JudgeFix[] =>
   plan.routes.flatMap((r) => (r.kind === 'PACKAGE' || r.kind === 'ASSEMBLY' ? [{ target: r.kind, instruction: r.instructions.join(' · ').slice(0, 1500) }] : r.segments.map((k) => ({ target: k, instruction: r.instructions.join(' · ').slice(0, 1500) })))).slice(0, 12);
@@ -103,7 +123,7 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   const m = manifestOf(x);
   if ('missing' in m) return { kind: 'status', to: 'PRODUCING', reason: `The cut no longer stands for the episode: ${m.missing}. It goes back to production` };
   const cut = newestCut(x);
-  if (!cut || cut.manifestHash !== m.hash || cut.status !== 'READY') return { kind: 'status', to: 'ASSEMBLING', reason: cut && cut.manifestHash === m.hash ? `Cut v${cut.version} is ${cut.status}: it is assembled first` : 'The segments changed since the newest cut: a new cut is assembled' };
+  if (!cut || cut.manifestHash !== m.hash || cut.status !== 'READY') return { kind: 'status', to: 'ASSEMBLING', reason: cut && cut.manifestHash === m.hash ? `Cut v${cut.version} is ${CUT_WORDS[cut.status]}: it is assembled first` : 'The segments changed since the newest cut: a new cut is assembled' };
   const j = x.judgement;
   if (j) return decideVerdict(snap, x, cut, j);
 
@@ -114,7 +134,7 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   if (!x.report) {
     const last = qaJobs.at(-1);
     if (last?.status === 'FAILED' || last?.status === 'CANCELLED') {
-      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key: `qa-failed:${last.id}`, message: `The QA of cut v${cut.version} failed (${(last.error ?? last.status).slice(0, 400)}): the cut is not judged without it`, choices: [{ action: 'CONTINUE', label: 'Run QA again' }] };
+      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key: `qa-failed:${last.id}`, message: `The QA of cut v${cut.version} ${last.error ? `failed (${last.error.slice(0, 400)})` : last.status === 'CANCELLED' ? 'was stopped' : 'failed without saying why'}: the cut is not judged without it`, choices: [{ action: 'CONTINUE', label: 'Run QA again' }] };
       return resumedFor(snap, hold.key) ? runQa('QA again, as the owner chose') : { kind: 'hold', hold };
     }
     if (last?.status === 'SUCCEEDED') return { kind: 'wait', why: `cut v${cut.version}'s QA finished without a report it can read` };
@@ -123,8 +143,24 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   const blocking = x.report.blocking;
   const budgetFinding = blocking.find((b) => b.check === 'vision-review-budget');
   if (budgetFinding) {
-    const hold: HoldSpec = { kind: 'budget', code: 'budget', key: `qa-budget:${cut.id}:${qaJobs.length}`, message: `QA could not make the vision review of cut v${cut.version} in full: ${budgetFinding.detail.slice(0, 500)}`, choices: [{ action: 'CONTINUE', label: 'Run QA again: the ceiling or the cap is raised' }] };
-    return resumedFor(snap, hold.key) ? runQa('QA again after the budget hold') : { kind: 'hold', hold };
+    // The review is held to its own ceiling and to the frame's cap: a grant to the frame makes room when the frame's cap
+    // is what binds (one answer, one grant); otherwise the ceiling or the model's price has to change first.
+    const key = `qa-budget:${cut.id}:${qaJobs.length}`;
+    const need = centsUp(x.frame.spentUsd + QA_REVIEW_CEILING_USD - x.frame.capUsd);
+    const detail = `QA could not make the vision review of cut v${cut.version} in full: ${budgetFinding.detail.slice(0, 500)}`;
+    if (need > 0) {
+      const hold: HoldSpec = { kind: 'budget', code: 'budget', key, message: detail, choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and run QA again` }], numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, reviewCeilingUsd: QA_REVIEW_CEILING_USD, grantUsd: need } };
+      return grantAnswer(snap, x, key) ? { kind: 'act', action: { type: 'qa', cutId: cut.id, grantUsd: need, holdKey: key }, why: `grant the frame ${usd(need)} and run QA of cut v${cut.version} again` } : { kind: 'hold', hold };
+    }
+    const hold: HoldSpec = {
+      kind: 'budget',
+      code: 'budget',
+      key,
+      message: `${detail}. The frame can afford the review (${usd(x.frame.spentUsd)} spent of its ${usd(x.frame.capUsd)}), so a grant changes nothing: the review's own ceiling (${usd(QA_REVIEW_CEILING_USD)} a QA run) or the QA model's price has to change first`,
+      choices: [{ action: 'CONTINUE', label: "Run QA again: the review's ceiling or the model's price was changed" }],
+      numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, reviewCeilingUsd: QA_REVIEW_CEILING_USD },
+    };
+    return resumedFor(snap, key) ? runQa('QA again after the budget hold') : { kind: 'hold', hold };
   }
   if (blocking.length && blocking.every((b) => b.target === 'QA')) {
     if (qaJobs.length <= EPISODE_LOOPS.qaReruns) return runQa(`the vision review of cut v${cut.version} is not complete: QA again (${qaJobs.length} of ${EPISODE_LOOPS.qaReruns} reruns)`);
@@ -141,20 +177,27 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
     return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'qa', plan: qaPlan, precheck: { summary: `QA found ${faults.length} blocking fault(s) in cut v${cut.version}: ${faults.map((f) => `${f.target} ${f.instruction}`).join('; ')}`.slice(0, 1800), fixes } }, why: `QA's blocking findings send cut v${cut.version} back` };
   }
 
-  // 3. Packaging.
+  // 3. Packaging: at most MAX_PACKAGE_TRIES runs that fail (each "go on" one more), within the frame's cap.
   if (!x.package) {
-    if (!x.packager) return { kind: 'wait', why: 'the cut is packaged before FINAL, and no Packager is wired to the Director' };
+    if (!x.packager) return { kind: 'wait', why: 'the cut is packaged before the final review, and no Packager is wired to the Director' };
+    const { failures, lastError } = x.packaging;
+    if (failures >= MAX_PACKAGE_TRIES) {
+      const key = `package-failed:${cut.id}:${failures}`;
+      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key, message: `Cut v${cut.version} could not be packaged: ${failures} tries failed, and each may have paid for its call to the Packager. The last: ${(lastError ?? 'it stopped without saying why').slice(0, 500)}`, choices: [{ action: 'CONTINUE', label: 'Package it once more' }], numbers: { tries: failures } };
+      if (!resumedFor(snap, key)) return { kind: 'hold', hold };
+    }
     const check = budgetCheck(x.frame.spentUsd, EPISODE_PACKAGING_ESTIMATE_USD, x.frame.capUsd, 'Packaging the episode', "the frame's reserve and its grants");
     if (check.ok) return { kind: 'act', action: { type: 'package', cutId: cut.id }, why: `package cut v${cut.version}` };
-    const need = Math.ceil((x.frame.spentUsd + EPISODE_PACKAGING_ESTIMATE_USD - x.frame.capUsd) * 100) / 100;
-    const hold: HoldSpec = { kind: 'budget', code: 'budget', key: `package-budget:${cut.id}`, message: `${check.reason}: cut v${cut.version} is not packaged`, choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and package it` }], numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, estimateUsd: EPISODE_PACKAGING_ESTIMATE_USD } };
-    return resumedFor(snap, hold.key) ? { kind: 'act', action: { type: 'package', cutId: cut.id, grantUsd: need }, why: `grant the frame ${usd(need)} and package cut v${cut.version}` } : { kind: 'hold', hold };
+    const key = `package-budget:${cut.id}`;
+    const need = centsUp(x.frame.spentUsd + EPISODE_PACKAGING_ESTIMATE_USD - x.frame.capUsd);
+    const hold: HoldSpec = { kind: 'budget', code: 'budget', key, message: `${check.reason}: cut v${cut.version} is not packaged`, choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and package it` }], numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, estimateUsd: EPISODE_PACKAGING_ESTIMATE_USD } };
+    return grantAnswer(snap, x, key) ? { kind: 'act', action: { type: 'package', cutId: cut.id, grantUsd: need, holdKey: key }, why: `grant the frame ${usd(need)} and package cut v${cut.version}` } : { kind: 'hold', hold };
   }
 
   // 4. The pre-check: the package's shortfall after the pays-off check.
   if (x.package.shortfall && allowed) {
     const plan = planRoutes([{ target: 'PACKAGE', kind: null, instruction: x.package.shortfall }], x.segments);
-    return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'judge', plan, precheck: { summary: `The package of cut v${cut.version} falls short of FINAL: ${x.package.shortfall}`.slice(0, 1800), fixes: fixesOfPlan(plan) } }, why: `cut v${cut.version}'s package falls short: send PACKAGE back` };
+    return { kind: 'act', action: { type: 'reject', cutId: cut.id, by: 'judge', plan, precheck: { summary: `The package of cut v${cut.version} falls short of the final review: ${x.package.shortfall}`.slice(0, 1800), fixes: fixesOfPlan(plan) } }, why: `cut v${cut.version}'s package falls short: send PACKAGE back` };
   }
   if (faults.length || x.package.shortfall) {
     const listed = [...faults.map((f) => `${f.target}: ${f.instruction}`), ...(x.package.shortfall ? [`PACKAGE: ${x.package.shortfall}`] : [])];
@@ -163,8 +206,8 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   }
 
   // 5. The FINAL verdict.
-  if (!x.judge) return { kind: 'wait', why: 'the FINAL verdict needs the Judge, and none is wired to the Director' };
-  return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: false }, why: `the FINAL verdict on cut v${cut.version}` };
+  if (!x.judge) return { kind: 'wait', why: 'the final review needs the Judge, and none is wired to the Director' };
+  return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: false }, why: `the final review of cut v${cut.version}` };
 }
 
 function decideVerdict(snap: EpisodeSnapshot, x: QaExtra, cut: CutState, j: NonNullable<QaExtra['judgement']>): Decision<QaAction> {
@@ -185,23 +228,15 @@ function decideVerdict(snap: EpisodeSnapshot, x: QaExtra, cut: CutState, j: NonN
   if (costOverrun(j.risks)) {
     const key = `final-budget:${j.id}`;
     if (x.frameGrantAt && x.frameGrantAt > j.createdAt) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true }, why: `the frame was granted more since the Judge was refused for its budget: judge cut v${cut.version} again (KI-121)` };
-    if (resumedFor(snap, key)) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true, grantUsd: STEP_ESTIMATES_USD.JUDGE }, why: `grant the frame the Judge's call and judge cut v${cut.version} again (KI-121)` };
-    return { kind: 'hold', hold: { kind: 'budget', code: 'budget', key, message: `The Judge's FINAL call on cut v${cut.version} does not fit the frame's budget: ${j.summary}`.slice(0, 900), choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(STEP_ESTIMATES_USD.JUDGE)} and judge it again` }], numbers: { capUsd: x.frame.capUsd, spentUsd: x.frame.spentUsd } } };
+    if (grantAnswer(snap, x, key)) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true, grantUsd: STEP_ESTIMATES_USD.JUDGE, holdKey: key }, why: `grant the frame the Judge's call and judge cut v${cut.version} again (KI-121)` };
+    return { kind: 'hold', hold: { kind: 'budget', code: 'budget', key, message: `The Judge's final review of cut v${cut.version} does not fit the frame's budget: ${j.summary}`.slice(0, 900), choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(STEP_ESTIMATES_USD.JUDGE)} and judge it again` }], numbers: { capUsd: x.frame.capUsd, spentUsd: x.frame.spentUsd } } };
   }
   return gate2(`The Judge escalated cut v${cut.version} to you${scored}: ${j.summary}`);
 }
 
-/** Grants the frame `usd` (a GRANT commitment, checked under the episode's lock): a budget hold when the episode cannot afford it. */
-async function grantFrame(ctx: DirectorCtx, snap: EpisodeSnapshot, usdAmount: number, why: string, key: string): Promise<HoldSpec | null> {
-  return ctx.db.$transaction(async (tx: Tx) => {
-    await lockEpisode(tx, ctx.episodeId);
-    const check = await canCommit(tx, ctx.episodeId, usdAmount);
-    if (!check.ok) return { kind: 'budget', code: 'budget', key: `${key}:episode`, message: `${why}, but the episode cannot afford it: ${check.reason}`, choices: [{ action: 'CONTINUE', label: 'Go on: the episode can afford it now' }], numbers: { requestedUsd: usdAmount, committedUsd: check.committedUsd, capUsd: check.capUsd } } satisfies HoldSpec;
-    const data = EpisodeBudgetGrantData.parse({ projectId: snap.episode.frameProjectId, usd: usdAmount, reason: why });
-    await tx.projectEvent.create({ data: { projectId: snap.episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `The Director granted the frame ${usd(usdAmount)}: ${why}`.slice(0, 2000), data: data as Prisma.InputJsonValue } });
-    return null;
-  });
-}
+/** Grants the frame `usd` as the owner's answer to the hold `holdKey` (one answer, one grant): a budget hold when the episode cannot afford it. */
+const grantFrame = (ctx: DirectorCtx, snap: EpisodeSnapshot, usdAmount: number, what: string, holdKey: string): Promise<HoldSpec | null> =>
+  grantFor(ctx, { projectId: snap.episode.frameProjectId, usd: usdAmount, to: 'the frame', what, holdKey, lockEpisode });
 
 async function finalBase(ctx: DirectorCtx, snap: EpisodeSnapshot, cut: { id: string; version: number }) {
   const rubric = await ctx.deps.judge!.rubric(snap.episode.frameProjectId, FINAL_GATE);
@@ -241,21 +276,47 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
   const frame = snap.episode.frameProjectId;
   switch (action.type) {
     case 'qa': {
+      if (action.grantUsd && action.holdKey) {
+        const hold = await grantFrame(ctx, snap, action.grantUsd, `the vision review of cut v${cut.version}'s QA`, action.holdKey);
+        if (hold) return { hold };
+      }
       const ensured = await ctx.ensureJob({ projectId: frame, type: 'EPISODE_QA', input: { episodeId: ctx.episodeId, cutId: cut.id }, key: { cutId: cut.id } });
       if ('refused' in ensured) return { hold: cannotStartHold(ensured.refused, "the episode's QA") };
       return ensured.created ? 'did' : { wait: `QA reviews cut v${cut.version}` };
     }
     case 'package': {
-      if (action.grantUsd) {
-        const hold = await grantFrame(ctx, snap, action.grantUsd, `packaging cut v${cut.version}, as the owner chose`, `package-budget:${cut.id}`);
+      if (action.grantUsd && action.holdKey) {
+        const hold = await grantFrame(ctx, snap, action.grantUsd, `packaging cut v${cut.version}`, action.holdKey);
         if (hold) return { hold };
       }
       if (!(await ctx.renewLease())) return { wait: 'the lease was lost before packaging' };
+      const record = (error: string, refused: boolean) =>
+        ctx.db.projectEvent.create({
+          data: {
+            projectId: frame,
+            type: EPISODE_PACKAGING_FAILED,
+            message: `${refused ? 'The Packager refused to package' : 'Packaging failed for'} cut v${cut.version}: ${error}`.slice(0, 2000),
+            data: EpisodePackagingFailedData.parse({ episodeId: ctx.episodeId, cutId: cut.id, cutVersion: cut.version, error: error.slice(0, 1000), refused }) as Prisma.InputJsonValue,
+          },
+        });
       try {
         await ctx.deps.packager!.packageEpisode(ctx.episodeId, cut.id);
       } catch (err) {
-        if (err instanceof ConflictError && /being packaged by another run/.test(err.message)) return { wait: err.message };
-        throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof ConflictError && /being packaged by another run/.test(message)) {
+          // Another run pays for the cut: wait for it, within one packaging lease (the Packager's own bound); a refusal
+          // that lasts longer counts as a failed try.
+          const since = x.packaging.refusedSince;
+          if (!since) await record(message, true);
+          else if (Date.now() - since.getTime() > EPISODE_PACKAGING_LEASE_MS) {
+            await record(`the Packager kept refusing for longer than its lease (${EPISODE_PACKAGING_LEASE_MS / 60_000} min): ${message}`, false);
+            return { wait: `cut v${cut.version} could not be packaged: the Packager kept refusing for longer than its lease` };
+          }
+          return { wait: message };
+        }
+        ctx.logger.warn({ episodeId: ctx.episodeId, cutId: cut.id, err: message }, 'packaging the cut failed');
+        await record(message, false);
+        return { wait: `cut v${cut.version} could not be packaged (try ${x.packaging.failures + 1} of ${MAX_PACKAGE_TRIES}): ${message}` };
       }
       return 'did';
     }
@@ -281,10 +342,10 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
     }
     case 'judge': {
       const judge = ctx.deps.judge;
-      if (!judge) return { wait: 'the FINAL verdict needs the Judge, and none is wired to the Director' };
+      if (!judge) return { wait: 'the final review needs the Judge, and none is wired to the Director' };
       if (!action.again && (await ctx.judgementFor(frame, FINAL_GATE, cut.id))) return { wait: `cut v${cut.version} is judged already` };
-      if (action.grantUsd) {
-        const hold = await grantFrame(ctx, snap, action.grantUsd, `the Judge's FINAL call on cut v${cut.version} (KI-121), as the owner chose`, `final-budget:${cut.id}`);
+      if (action.grantUsd && action.holdKey) {
+        const hold = await grantFrame(ctx, snap, action.grantUsd, `the Judge's final review of cut v${cut.version} (KI-121)`, action.holdKey);
         if (hold) return { hold };
       }
       const d = await buildFinalDigest(ctx.db, cut.id);
@@ -299,7 +360,7 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
         });
         return 'did';
       }
-      if (!(await ctx.renewLease())) return { wait: 'the lease was lost before the FINAL verdict' };
+      if (!(await ctx.renewLease())) return { wait: 'the lease was lost before the final review' };
       const cap = await frameCapUsd(ctx.db, ctx.episodeId);
       const channel = await ctx.db.channel.findUnique({ where: { id: snap.episode.channelId }, select: { status: true, autonomyLevel: true } });
       try {
@@ -310,7 +371,7 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
           artifact: finalArtifact(cut, d.digest),
           projectCap: { usd: cap, name: "the episode's reserve for its frame, with its grants" },
         });
-        return r ? 'did' : { wait: 'nothing is under review at FINAL' };
+        return r ? 'did' : { wait: 'nothing is under the final review' };
       } catch (err) {
         if (!(err instanceof JudgeUnavailableError)) throw err;
         return { hold: { kind: 'final', code: 'judge-unavailable', key: `final-judge:${cut.id}`, message: `${err.message.slice(0, 600)}: cut v${cut.version} is not judged`, choices: [{ action: 'CONTINUE', label: 'Ask the Judge again' }] } };
