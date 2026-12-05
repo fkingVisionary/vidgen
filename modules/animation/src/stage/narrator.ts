@@ -15,6 +15,7 @@ import {
   stageIssues,
   type AnimationCheck,
   type AnimationPresenterReport,
+  type BeatFunction,
   type ChannelNarrator,
   type ChannelProfile,
   type DeliveryEmotion,
@@ -191,6 +192,8 @@ function cornerHit(p: RenderStageParams, ms: number, corner: NarratorBox, sceneM
   }
   if (mode === 'clear') {
     for (const prop of p.props) {
+      // A prop riding a shape moves with it, and a throw or a drop in flight may pass the corner.
+      if (prop.attachTo !== undefined) continue;
       const st = propAt(prop, ms);
       if (!st || propMoving(prop, ms)) continue;
       if (hit(propBox(prop, st, aspect))) return true;
@@ -293,7 +296,7 @@ function clearPops(pops: readonly StagePop[], corner: NarratorBox): { pops: Stag
  * right of it on screen, while the frame still holds the actors on the right; where it cannot, zoomed out toward 1
  * (at 1 the camera shows the set as it is, and the set is clear).
  */
-function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corner: NarratorBox): StageCameraKey {
+function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corner: NarratorBox, below = Infinity): StageCameraKey {
   const fits = (zoom: number): StageCameraKey | null => {
     const room = Math.max(0, Math.floor((0.5 - 0.5 / zoom) * 1000) / 1000);
     const y = clamp(k.y, -room, room);
@@ -305,13 +308,18 @@ function clearKey(k: StageCameraKey, boxes: readonly Box[], right: number, corne
     }
     const lo = Math.max(-room, right - 0.5 - 0.5 / zoom + EPS);
     if (hi < lo) return null;
-    const x = Math.trunc(clamp(k.x, lo, hi) * 1000) / 1000;
+    // To three decimals, kept inside the bounds (EPS is wider than the rounding).
+    let x = Math.round(clamp(k.x, lo, hi) * 1000) / 1000;
+    if (x > hi) x = Math.floor(hi * 1000) / 1000;
+    if (x < lo) x = Math.ceil(lo * 1000) / 1000;
     if (x < lo - 1e-9 || x > hi + 1e-9) return null;
     return { ...k, zoom, x, y };
   };
-  const same = fits(k.zoom);
-  if (same) return same.x === k.x && same.y === k.y ? k : same;
-  for (let zoom = Math.floor(k.zoom * 50) / 50; zoom > 1; zoom = round3(zoom - 0.02)) {
+  if (below > k.zoom) {
+    const same = fits(k.zoom);
+    if (same) return same.x === k.x && same.y === k.y ? k : same;
+  }
+  for (let zoom = Math.floor(Math.min(k.zoom, below - 0.01) * 50) / 50; zoom > 1; zoom = round3(zoom - 0.02)) {
     const eased = fits(zoom);
     if (eased) return eased;
   }
@@ -334,14 +342,21 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   const pops = clearPops(input.pops, corner);
   let params: RenderStageParams = { ...input, actors: cast.actors, props: props.props, pops: pops.pops };
   // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors.
-  const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
+  const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.filter((p) => p.attachTo === undefined).flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
   const right = params.actors.length ? Math.min(1, Math.max(...params.actors.map((a) => a.x + actorHalfWidth(a, aspect))) + FRAME_MARGIN) : 0;
-  let eased = 0;
-  const keys = params.camera.keys.map((k) => {
-    const next = clearKey(k, boxes, right, corner);
-    if (next !== k) eased++;
-    return next;
-  });
+  const keys = params.camera.keys.map((k) => clearKey(k, boxes, right, corner));
+  // Between two keys of different zooms the camera can still pass the corner (zoom and look move together): the
+  // closer of the two keys around the first frame that meets it is eased further toward 1, until none does.
+  for (let guard = 0; guard < 400; guard++) {
+    const hit = cornerFrames({ ...params, camera: { keys } }, sceneMs, corner, fps, 'clear', aspect)[0];
+    if (hit === undefined) break;
+    const ms = (hit * 1000) / fps;
+    const i = Math.max(0, keys.findLastIndex((k) => k.atMs <= ms));
+    const j = [i, i + 1].filter((n) => n < keys.length).sort((a, b) => keys[b]!.zoom - keys[a]!.zoom)[0]!;
+    if (keys[j]!.zoom <= 1) break;
+    keys[j] = clearKey(keys[j]!, boxes, right, corner, keys[j]!.zoom);
+  }
+  const eased = keys.filter((k, i) => k !== params.camera.keys[i]).length;
   params = { ...params, camera: { keys } };
   const parsed = RenderStageParams.safeParse(params);
   if (!parsed.success || stageIssues(parsed.data, sceneMs).length) return { params: input, cleared: false, changed: false, notes: ['keeping the narrator\'s corner clear would have made the scene invalid'] };
@@ -622,7 +637,7 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
 
 /** Which row of the reactions table holds for an on-screen scene (the first that does). */
 function reactionOf(s: Shot | undefined, ctx: { climaxReturn: boolean; firstOfBeat: boolean; windowStart: boolean }): NarratorReactionKey {
-  const fn = (f: string) => !!s?.beatFunctions.includes(f as never);
+  const fn = (f: BeatFunction) => !!s?.beatFunctions.includes(f);
   const e = s?.emotion ?? null;
   if (ctx.climaxReturn) return 'climaxReturn';
   if (s && ctx.firstOfBeat && isTurn(s)) return 'turn';
