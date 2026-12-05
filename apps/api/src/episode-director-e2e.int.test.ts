@@ -20,6 +20,7 @@ import { scriptedPlatform } from '../../../test/fixtures/episode-gate2.ts';
 import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { createContainer, type AppContainer } from './container.ts';
+import { loadEpisodePage } from './episode-views.ts';
 import { parseEnv } from './env.ts';
 
 /**
@@ -492,5 +493,13 @@ describe('the EpisodeDirector end to end (§12.4): the owner\'s pilot from its p
 
     // Stopped once: a second stop is refused in plain words.
     await expect(s.episodes.cancel(ep.id, 'owner', null)).rejects.toThrow('This episode was stopped already: there is nothing left to stop');
+
+    // Its page: stopped, each story and the presenter's parts stopped with it, each story's spend under its own number.
+    const page = await loadEpisodePage(db, ep.id);
+    expect(page.progress.now).toMatchObject({ tone: 'ENDED', sentence: 'Stopped: the episode was cancelled' });
+    expect(page.progress.stories.map((x) => [x.n, x.state, x.doing])).toEqual([1, 2, 3].map((n) => [n, 'TODO', 'Stopped with the episode']));
+    expect(page.progress.frame).toMatchObject({ state: 'TODO', doing: 'Stopped with the episode' });
+    expect(page.progress.needsYou).toEqual([]);
+    expect(page.progress.budget.members.map((m) => m.label)).toEqual(["The presenter's parts", 'Story 1', 'Story 2', 'Story 3']);
   });
 });

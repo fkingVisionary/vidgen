@@ -23,6 +23,16 @@ describe('storyLaneOf: a story through its seven steps', () => {
     expect(lane.steps.map((s) => s.label)).toEqual(['Research', 'Research check', 'Story', 'Script', 'Narration', 'Storyboard', 'Animation']);
   });
 
+  it('an episode stopped by the owner (KI-367): what is left of a story stopped with it, a job still running says it, a story done stays done', () => {
+    const stopped = storyLaneOf(story({ episodeStatus: 'CANCELLED', status: 'RESEARCH_REVIEW', escalation: { kind: 'job-failed' } }));
+    expect(stopped).toMatchObject({ at: 'COMMISSION', state: 'TODO', doing: 'Stopped with the episode', done: 1 });
+    expect(stopped.steps.map((s) => s.state)).toEqual(['DONE', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO']);
+    expect(storyLaneOf(story({ episodeStatus: 'CANCELLED', running: ['RESEARCH'] }))).toMatchObject({ state: 'WORKING', doing: 'Researching' });
+    expect(storyLaneOf(story({ episodeStatus: 'CANCELLED', status: 'STORYBOARD_APPROVED', segment: { status: 'RENDERED' } }))).toMatchObject({ state: 'DONE', doing: W.done });
+    expect(frameLaneOf({ episodeStatus: 'CANCELLED', status: 'IDEA', parts: [] })).toMatchObject({ state: 'TODO', doing: 'Stopped with the episode', done: 0 });
+    expect(frameLaneOf({ episodeStatus: 'CANCELLED', status: 'IDEA', running: ['EPISODE_FRAME_RENDER'], parts: [] })).toMatchObject({ state: 'WORKING' });
+  });
+
   it('researching with nothing moving waits its turn; with its job queued it waits to start', () => {
     expect(storyLaneOf(story())).toMatchObject({ state: 'WAIT', doing: W.wait.TURN });
     expect(storyLaneOf(story({ queued: ['RESEARCH'] }))).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });

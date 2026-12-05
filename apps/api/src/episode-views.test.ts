@@ -117,6 +117,16 @@ describe('budgetViewOf: the cost against the cap', () => {
       ['A replaced story', null, 7.1, 18, 0],
     ]);
   });
+  it('an episode that ended (stopped, KI-367): its stories, archived with it, keep their numbers; a story it replaced is still said so', () => {
+    const archived = members.map((x) => ({ ...x, archived: true, open: false, headroomUsd: 0 }));
+    const v = budgetViewOf(cost, { committedUsd: 29.95, headroomUsd: 0, members: archived }, new Map([['s1', 1], ['s2', 2]]), null, true);
+    expect(v.members.map((m) => [m.label, m.story])).toEqual([
+      ["The presenter's parts", null],
+      ['Story 1', 1],
+      ['Story 2', 2],
+      ['A replaced story', null],
+    ]);
+  });
   it('an unreadable budget shows the spend and says why committed is not shown', () => {
     expect(budgetViewOf(cost, null, new Map())).toMatchObject({ spentUsd: 29.95, committedUsd: null, headroomUsd: null, members: [], unreadable: W.budgetUnreadable });
   });

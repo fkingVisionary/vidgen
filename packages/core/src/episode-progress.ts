@@ -66,6 +66,8 @@ export const EPISODE_PROGRESS_WORDS = {
   names: { one: 'Waits for you: how 1 name is said', many: 'Waits for you: how {n} names are said' },
   held: 'Waits for you: the episode is on hold over it',
   notYet: 'Not started',
+  /** A story or the presenter's lane of an episode that ended before it was through (stopped by the owner, KI-367). */
+  stoppedWith: 'Stopped with the episode',
   /** A story's escalation, by its kind: what the owner is asked, in their words. */
   escalation: {
     budget: 'Its next step costs more than its budget allows',
@@ -210,6 +212,8 @@ const STEP_JOBS: Readonly<Record<StoryLaneStep, readonly JobType[]>> = {
 /** The episode statuses before its stories are narrated (a scripted story waits for the order) and before PRODUCING. */
 const BEFORE_NARRATING: ReadonlySet<EpisodeStatus> = new Set(['PITCHING', 'PITCHED', 'COMMISSIONING', 'SCRIPTING', 'ORDERING']);
 const BEFORE_PRODUCING: ReadonlySet<EpisodeStatus> = new Set([...BEFORE_NARRATING, 'NARRATING']);
+/** The statuses in which the episode ended before it was published. */
+const ENDED: ReadonlySet<EpisodeStatus> = new Set(['DENIED', 'REJECTED', 'CANCELLED']);
 
 /** One story's facts, as the read model finds them. */
 export interface StoryFacts {
@@ -280,7 +284,10 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     const anyQueued = queued.size > 0;
     const retried = failed && (anyRuns || anyQueued);
     const render = f.render ?? null;
-    if (f.escalation && !anyRuns) {
+    if (ENDED.has(f.episodeStatus) && !anyRuns) {
+      // The episode was stopped: nothing more is done to the story (a job still running finishes, and says so above).
+      [state, doing] = ['TODO', w.stoppedWith];
+    } else if (f.escalation && !anyRuns) {
       state = 'YOU';
       doing = w.escalation[f.escalation.kind] ?? w.escalation.other!;
     } else if (f.held) {
@@ -409,6 +416,7 @@ export function frameLaneOf(f: FrameFacts): FrameLane {
   const byJob = running.has('EPISODE_FRAME_RENDER') ? 'PARTS' : running.has('VOICE') ? 'NARRATION' : running.has('SCRIPT') ? 'SCRIPT' : null;
   const step = byJob ?? FRAME_STEP[eff] ?? 'SCRIPT';
   const at = FRAME_STEPS.indexOf(step);
+  if (ENDED.has(f.episodeStatus) && !running.size) return lane(at, 'TODO', EPISODE_PROGRESS_WORDS.stoppedWith);
   if (f.escalation && !running.size) return lane(at, 'YOU', EPISODE_PROGRESS_WORDS.escalation[f.escalation.kind] ?? EPISODE_PROGRESS_WORDS.escalation.other!);
   if ((f.names ?? 0) > 0 && !running.size) return lane(at, 'YOU', f.names === 1 ? EPISODE_PROGRESS_WORDS.names.one : fill(EPISODE_PROGRESS_WORDS.names.many, { n: f.names! }));
   if (failed && !running.size && !queued.size) return lane(at, 'FAILED', w.failed);
@@ -461,8 +469,6 @@ export interface NowFacts {
   /** The episode's channel (KI-366): while it is not ACTIVE, the now sentence says so first. Absent: not known. */
   channel?: { name: string; status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED' } | null;
 }
-
-const ENDED: ReadonlySet<EpisodeStatus> = new Set(['DENIED', 'REJECTED', 'CANCELLED']);
 
 /** "a, b and c". */
 const and = (xs: readonly string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);

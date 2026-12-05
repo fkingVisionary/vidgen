@@ -1108,14 +1108,16 @@ export function orderWhy(version: number, events: readonly { type: string; order
 /**
  * The cost against the cap (§4.2): spent as the cards say it, committed and headroom from the episode's budget (A5a:
  * each open member's cap, grants included), and each member against its own cap; committed is not shown, and why,
- * while the budget cannot be read.
+ * while the budget cannot be read. Once the episode ended (`ended`: stopped, say) its stories are archived with it: each
+ * still in its lanes keeps its number, and only a story it replaced is "A replaced story".
  */
-export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'committedUsd' | 'headroomUsd' | 'members'> | null, laneOf: ReadonlyMap<string, number>, expectedUsd: number | null = null): EpisodeBudgetView {
+export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'committedUsd' | 'headroomUsd' | 'members'> | null, laneOf: ReadonlyMap<string, number>, expectedUsd: number | null = null, ended = false): EpisodeBudgetView {
   const m = EPISODE_PROGRESS_WORDS.members;
   const members = (budget?.members ?? []).map((x) => {
     const n = laneOf.get(x.projectId) ?? null;
-    const label = x.role === 'FRAME' ? m.FRAME : n !== null && !x.archived ? m.STORY.replace('{n}', String(n)) : m.REPLACED;
-    return { label, story: x.role === 'FRAME' || x.archived ? null : n, spentUsd: x.spentUsd, capUsd: x.capUsd, grantsUsd: x.grantsUsd };
+    const story = x.role === 'FRAME' || (x.archived && !ended) ? null : n;
+    const label = x.role === 'FRAME' ? m.FRAME : story !== null ? m.STORY.replace('{n}', String(story)) : m.REPLACED;
+    return { label, story, spentUsd: x.spentUsd, capUsd: x.capUsd, grantsUsd: x.grantsUsd };
   });
   members.sort((a, b) => (a.story ?? (a.label === m.FRAME ? 0 : 99)) - (b.story ?? (b.label === m.FRAME ? 0 : 99)));
   const committed = budget ? Math.max(budget.committedUsd, cost.spentUsd) : null;
@@ -1232,7 +1234,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
   const cut = [...view.cuts].reverse().find((c) => c.durationMs && (c.status === 'READY' || c.status === 'APPROVED')) ?? null;
   const runtime = runtimeOf(win, checkFacts, cut ? { seconds: Math.round(cut.durationMs! / 1000), at: cut.finishedAt ?? cut.createdAt } : null);
   const laneOf = new Map(lanes.flatMap((x) => (x.projectId ? [[x.projectId, x.n] as const] : [])));
-  const budget = budgetViewOf(costOf(e, l.spend), rows.budget, laneOf, expectedOf(e, l, lanes));
+  const budget = budgetViewOf(costOf(e, l.spend), rows.budget, laneOf, expectedOf(e, l, lanes), CLOSED_EPISODE_STATUSES.includes(e.status));
   const progress = { ...summary, stories, frame: frameView, order, runtime, budget };
   return { ...progress, shows: sectionsOf(progress, { status: e.status, cuts: view.cuts.length }) };
 }
