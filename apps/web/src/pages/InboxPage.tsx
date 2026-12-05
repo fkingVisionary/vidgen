@@ -40,7 +40,9 @@ function useRunningBatches(ids: readonly string[]) {
 export function InboxPage() {
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, refetchInterval: 30_000 });
   // Being made: the open episodes (none while episodes are switched off); every film is on Making.
-  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 30_000 });
+  // Episodes are read only while they are switched on (the health says so): no episode route is called otherwise.
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 30_000, enabled: health.data?.episodes === true });
   const beingMade = episodes.data ?? [];
   const d = inbox.data;
   useRunningBatches((d?.batches ?? []).filter((b) => b.status === 'RUNNING').map((b) => b.id));

@@ -23,7 +23,6 @@ import {
   SUGGEST_MORE,
   formatStoryCount,
   initialCandidateBounds,
-  ownerHoldSentence,
   pitchOutputFor,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
@@ -406,19 +405,6 @@ describe('the frame script job (the A2 and B4 interface)', () => {
     expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: EPISODE_ID, orderVersion: 0 } }).success).toBe(false);
     expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: 'not-a-uuid', orderVersion: 1 } }).success).toBe(false);
     expect(ScriptJobInput.safeParse({ episodeFrame: { episodeId: EPISODE_ID, orderVersion: 1, extra: true } }).success).toBe(false);
-  });
-});
-
-describe('ownerHoldSentence', () => {
-  it('drops the hold kind and says the review where the stories are picked in plain words', () => {
-    expect(ownerHoldSentence('pitch: We could not confirm "Diocletian’s price edict, 301 AD": a search for it found nothing, so it cannot be researched. Gate 1 waits until it is answered.')).toBe(
-      'We could not confirm "Diocletian’s price edict, 301 AD": a search for it found nothing, so it cannot be researched. You can pick the stories once it is answered.',
-    );
-    expect(ownerHoldSentence('pitch: Two. Gate 1 waits until each is answered; the pitch is also held at Gate 1: a weak pitch.')).toBe(
-      'Two. You can pick the stories once each is answered; the pitch is also held until you pick the stories: a weak pitch.',
-    );
-    expect(ownerHoldSentence('the owner sees it at Gate 1')).toBe('the owner sees it when you pick the stories');
-    expect(ownerHoldSentence('budget: The episode is over its cap.')).toBe('The episode is over its cap.');
   });
 });
 

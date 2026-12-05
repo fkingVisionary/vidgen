@@ -1,4 +1,4 @@
-import { EpisodePitchInput, type EpisodeCountOption, type EpisodeHoldChoice, type EpisodePageView, type EpisodePickView, type MinuteRange } from '@docengine/core';
+import { EpisodePitchInput, type EpisodeCountOption, type EpisodePageView, type EpisodePickView, type MinuteRange } from '@docengine/core';
 import { withLocal } from './format.ts';
 
 /**
@@ -57,16 +57,69 @@ export const SHEET_WORDS = {
   suggestMoreNotePlaceholder: 'e.g. more from Asia',
   suggestMoreGo: (n: number) => `Find ${n} more`,
   findingMore: (n: number | null) => (n === null ? 'Finding more stories…' : `Finding ${n} more ${n === 1 ? 'story' : 'stories'}…`),
-  findingMoreNote: 'They will join the list here. You can pick and start without them.',
+  findingMoreNote: 'They will join the list here. You can start once they are in.',
+  /** PITCH-1's own refusal while an ask is answered (EpisodeService.decide's 409): Start says it before it is tapped. */
+  findingMoreStart: "We're still finding more stories for this episode: pick once they are in",
+  asksLeft: (n: number) => (n === 1 ? '1 more ask left' : `${n} more asks left`),
+  noAsksLeft: 'You have asked for more stories as many times as you can on this episode.',
+  topUpEmpty: 'That ask found no new stories.',
+  topUpAdded: (n: number) => `That ask added ${n} ${n === 1 ? 'story' : 'stories'}.`,
+  topUpFailed: 'That ask stopped with an error. It does not count: you can ask again.',
+  lookingStart: (line: string) => `We are looking again for “${line}”: you can start once the look is done.`,
+  answerFirst: 'Answer the story above first.',
+  pickFull: (room: number) => `You have picked ${room}: tap a picked story to change.`,
+  startedAlready: 'This episode has already started.',
+  channelOff: (name: string, status: 'PAUSED' | 'ARCHIVED') =>
+    status === 'PAUSED' ? `${name} is paused: make it active again on its page to start this episode.` : `${name} is archived: nothing new is made for it.`,
   notThese: 'Not these, pitch again',
   notTheseReason: 'Why not these? (one line, the next pitch learns from it)',
   notTheseGo: 'Turn these down and start again',
   connect: 'Connect',
   notConnected: "YouTube isn't connected yet. You can make the video now; connect before you approve it.",
+  episodesOff: 'Episodes are switched off for now',
+  episodesOffNote: (name: string) => `${name} makes episodes of true stories, and they cannot be started until episodes are switched on. Nothing has been started.`,
+  channelNotActive: (name: string, status: 'PAUSED' | 'ARCHIVED') =>
+    status === 'PAUSED' ? `${name} is paused, so nothing new can be started on it. Make it active again on its page first.` : `${name} is archived, so nothing new is made for it.`,
+  channelUnknown: (ref: string) => `There is no channel called “${ref}”. Pick one of yours below.`,
+  topicSetAside: (topic: string) => `You turned down “${topic}”: that topic is set aside for 90 days, so ask for another one (or leave it empty).`,
+  details: 'Details',
+  mayCost: (about: string) => `May spend about ${about}`,
+  confirmSpend: (what: string, about: string) => `${what}? This may spend about ${about}.`,
+  confirmYes: 'Yes, go ahead',
+  confirmNo: 'Not now',
   filmTitle: 'What is it about?',
   filmTitleLabel: 'Title',
   filmTopicLabel: 'In one sentence',
 } as const;
+
+// ── Which channel, and what it makes ─────────────────────────────────────────
+
+/** The part of a channel's guide that says what it makes (the stored guide: GET /api/channels/:ref/guide). */
+export interface GuideFormats {
+  content: { profile?: { editorial?: { defaultFormat?: string; formats?: readonly { key?: string }[] } } | null };
+}
+
+/**
+ * What a channel makes, by its guide alone, as the episode service reads it: anthology episodes when its default
+ * format is the anthology, else single films (no guide: films). Never by whether episodes are switched on: with them
+ * off, an anthology channel still makes no single films.
+ */
+export function guideMakes(guide: GuideFormats | null | undefined): 'EPISODE' | 'FILM' {
+  return (guide?.content.profile?.editorial?.defaultFormat ?? 'SINGLE_FILM') === 'ANTHOLOGY' ? 'EPISODE' : 'FILM';
+}
+
+/**
+ * The channel New video is for: the one asked for by its slug (whatever its status: a paused one is said so), else
+ * the first active channel that makes episodes, else the first active one. `unknown`: the slug asked for is no channel.
+ */
+export function sheetChannel<C extends { slug: string; status: string }>(channels: readonly C[], wanted: string | null, makes: (slug: string) => 'EPISODE' | 'FILM' | null): { channel: C | null; unknown: boolean } {
+  if (wanted) {
+    const named = channels.find((c) => c.slug === wanted);
+    if (named) return { channel: named, unknown: false };
+  }
+  const active = channels.filter((c) => c.status === 'ACTIVE');
+  return { channel: active.find((c) => makes(c.slug) === 'EPISODE') ?? active[0] ?? null, unknown: wanted !== null };
+}
 
 // ── Step one ─────────────────────────────────────────────────────────────────
 
@@ -212,15 +265,19 @@ export function validationField(body: unknown): { field: PitchField; message: st
   return { field: fieldOfPath(String(first.path ?? '').split('.')), message: sentence(first.message ?? 'This is not accepted') };
 }
 
-/** Step one filled in again from an episode the owner turned down ("Not these, pitch again"). */
-export function prefillFrom(p: Pick<EpisodePageView, 'storiesTarget' | 'topic' | 'brief' | 'asked' | 'runtimeMinutes' | 'suggest'>, window: MinuteRange | null = null): PitchDraft {
+/**
+ * Step one filled in again from an earlier episode ("Not these, pitch again", or a new video after one ended). The
+ * topic of one the owner turned down is left empty: the service sets it aside for 90 days, so the page says so beside
+ * the field (topicSetAside).
+ */
+export function prefillFrom(p: Pick<EpisodePageView, 'status' | 'storiesTarget' | 'topic' | 'brief' | 'asked' | 'runtimeMinutes' | 'suggest'>, window: MinuteRange | null = null): PitchDraft {
   const own = window && (p.runtimeMinutes.min !== window.min || p.runtimeMinutes.max !== window.max);
   return {
     stories: p.storiesTarget,
     suggest: clampSuggest(p.suggest ?? SUGGEST_DEFAULT, p.storiesTarget),
     minMinutes: own ? minutes(p.runtimeMinutes.min) : '',
     maxMinutes: own ? minutes(p.runtimeMinutes.max) : '',
-    topic: p.topic ?? '',
+    topic: p.status === 'DENIED' ? '' : (p.topic ?? ''),
     named: p.asked.join('\n'),
     brief: p.brief ?? '',
   };
@@ -261,14 +318,35 @@ export function pickNumber(picks: readonly EpisodePickView[], picked: readonly s
   return i < 0 ? null : i + 1;
 }
 
-/** Start is offered once the pinned and the picked make the count (at once when the owner named them all), and no named story waits for an answer. */
-export function startEnabled(o: { pinned: number; picked: number; count: number; waiting: boolean }): boolean {
-  return !o.waiting && o.pinned + o.picked === o.count;
+/** What Start waits on besides the picks. */
+export interface StartState {
+  pinned: number;
+  picked: number;
+  count: number;
+  /** A named story waits for the owner's answer. */
+  waiting: boolean;
+  /** A named story being looked for again (its line), or null. */
+  looking?: string | null;
+  /** More stories the owner asked for are being found. */
+  findingMore?: boolean;
+  /** The channel cannot start anything: its name and status (null: it is active). */
+  channelOff?: { name: string; status: 'PAUSED' | 'ARCHIVED' } | null;
 }
 
-/** What the owner still has to do before Start, in one line (null: nothing). */
-export function startHint(o: { pinned: number; picked: number; count: number; waiting: boolean }): string | null {
-  if (o.waiting) return 'Answer the story above first.';
+/**
+ * Start is offered once the pinned and the picked make the count (at once when the owner named them all), no named
+ * story waits for an answer or is being looked for again, no more stories are being found, and the channel is active.
+ */
+export function startEnabled(o: StartState): boolean {
+  return !o.waiting && !o.looking && !o.findingMore && !o.channelOff && o.pinned + o.picked === o.count;
+}
+
+/** What the owner still has to do (or wait for) before Start, in one line (null: nothing). */
+export function startHint(o: StartState): string | null {
+  if (o.channelOff) return SHEET_WORDS.channelOff(o.channelOff.name, o.channelOff.status);
+  if (o.waiting) return SHEET_WORDS.answerFirst;
+  if (o.looking) return SHEET_WORDS.lookingStart(o.looking);
+  if (o.findingMore) return SHEET_WORDS.findingMoreStart;
   const left = o.count - o.pinned - o.picked;
   if (left > 0) return `Pick ${left} more ${left === 1 ? 'story' : 'stories'}.`;
   if (left < 0) return `Pick ${-left} fewer.`;
@@ -293,19 +371,46 @@ export function suggestMoreRequest(count: number, note: string): { count: number
 export const JUST_ASKED_MS = 20_000;
 
 /**
- * How many more stories are being found for the page: the read model's open top-up (its count); else, for a short
- * while after the owner asked and while no new story has joined the list, the count they asked for (the read model
- * may not have seen the job yet); null when none is being found.
+ * How many more stories are being found for the page: the owner's ask being answered (ownerTopUps' pending: from the
+ * moment it is asked, before its job exists); else, for a short while after this page asked and before the page has
+ * read it again, the count asked for; null when none is being found. The Director's own top-ups are never it.
  */
 export function findingMoreCount(
-  p: Pick<EpisodePageView, 'findingMore'>,
+  p: Pick<EpisodePageView, 'topUps'>,
   justAsked: { n: number; at: number; stories: number } | null,
   now: number,
   stories: number,
 ): number | null {
-  if (p.findingMore) return p.findingMore.want;
+  if (p.topUps?.pending) return p.topUps.pending.count;
   if (!justAsked || now - justAsked.at >= JUST_ASKED_MS || stories > justAsked.stories) return null;
   return justAsked.n;
+}
+
+/** How the owner's newest ask ended, in one line (null: none has ended, or one is being answered). */
+export function topUpEnded(p: Pick<EpisodePageView, 'topUps'>): string | null {
+  const t = p.topUps;
+  if (!t?.last || t.pending) return null;
+  if (t.last.status === 'SUCCEEDED') return t.last.added === 0 ? SHEET_WORDS.topUpEmpty : t.last.added === null ? null : SHEET_WORDS.topUpAdded(t.last.added);
+  return SHEET_WORDS.topUpFailed;
+}
+
+/** "Suggest more" is offered while asks are left and none is being answered (hidden once they are used). */
+export const canSuggestMore = (p: Pick<EpisodePageView, 'topUps'>) => !!p.topUps && p.topUps.left > 0 && !p.topUps.pending;
+
+/** The cost line under a paid choice: "May spend about $4.50 (about A$6.89)". */
+export const choiceCost = (aboutUsd: number | null) => (aboutUsd === null || aboutUsd <= 0 ? null : SHEET_WORDS.mayCost(withLocal(dollars(aboutUsd), aboutUsd)));
+
+/** The screen reader's name of a story card: its title and whether it is picked, and in which place. */
+export function pickLabel(title: string, n: number | null, pinned: boolean): string {
+  if (n === null) return `${title}, not picked`;
+  return `${title}, ${pinned ? 'you asked for it, ' : ''}picked ${ordinal(n)}`;
+}
+
+/** "1st", "2nd", "3rd", "4th"… */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 }
 
 /** "Hanoi, 1902": where and when, as the hook card's small line. */
@@ -316,16 +421,11 @@ export const denialProblem = (reason: string): string | null => (reason.trim().l
 
 // ── Holds ────────────────────────────────────────────────────────────────────
 
-/** A hold's choice as its button says it: its own label, without candidate keys ("Swap in K2 "…" for "…"" → "Swap in "…" for "…""). */
-export function choiceLabel(c: Pick<EpisodeHoldChoice, 'label'>): string {
-  return c.label
-    .replace(/\bK[1-9]\d?\b\s*/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
+/** The named stories that wait for the owner's answer (not confirmed; or looked for again, once that look has ended). */
+export const waitingNamed = (p: Pick<EpisodePageView, 'named'>) => p.named.filter((s) => s.status === 'MISSING' || (s.status === 'LOOKING' && !s.looking));
 
-/** The named stories that wait for the owner's answer (not confirmed, or being looked for again). */
-export const waitingNamed = (p: Pick<EpisodePageView, 'named'>) => p.named.filter((s) => s.status === 'MISSING' || s.status === 'LOOKING');
+/** The named stories being looked for again: work in progress, nothing to answer yet. */
+export const lookingNamed = (p: Pick<EpisodePageView, 'named'>) => p.named.filter((s) => s.looking);
 
 /** The choices of the open hold that are about one named story (by its number). */
 export const choicesFor = (p: Pick<EpisodePageView, 'openHold'>, named: number) => (p.openHold?.choices ?? []).filter((c) => c.named === named);

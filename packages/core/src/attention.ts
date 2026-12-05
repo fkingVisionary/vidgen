@@ -194,7 +194,7 @@ export const ATTENTION_WORDS = {
     UPLOAD_FAILED: 'Not published',
     STALLED: 'Stalled',
     CHANNEL_ERROR: 'Publishing account error',
-    GATE_1_EPISODE: 'Gate 1: a new episode',
+    GATE_1_EPISODE: 'A new episode: pick its stories',
     EPISODE_PRONUNCIATION: 'Names to pronounce',
     EPISODE_HOLD: 'An episode on hold',
     GATE_2_EPISODE: 'Gate 2: a finished episode',

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OwnerHoldChoice } from '../episode-hold.ts';
 import {
   EPISODE_SEGMENT_ROLES,
   EPISODE_STATUSES,
@@ -171,19 +172,6 @@ export function holdKindOf(reason: string | null | undefined): EpisodeHoldKind |
 /** A hold's sentence without its kind (what the owner reads). */
 export function holdSentenceOf(reason: string): string {
   return holdKindOf(reason) ? reason.slice(reason.indexOf(':') + 1).trim() : reason;
-}
-
-/**
- * A hold's sentence as the dashboard shows it to the owner: holdSentenceOf, with the review where the stories are
- * picked said in plain words instead of its name ("Gate 1"). The stored reason is left as it is.
- */
-export function ownerHoldSentence(reason: string): string {
-  return holdSentenceOf(reason)
-    .replace(/Gate 1 waits until it is answered/g, 'You can pick the stories once it is answered')
-    .replace(/Gate 1 waits until each is answered/g, 'You can pick the stories once each is answered')
-    .replace(/\bheld at Gate 1\b/g, 'held until you pick the stories')
-    .replace(/\bat Gate 1\b/g, 'when you pick the stories')
-    .replace(/\bGate 1\b/g, 'picking the stories');
 }
 
 /**
@@ -1089,9 +1077,11 @@ export interface EpisodeNamedStoryView {
   key: string | null;
   /** Pinned by the owner's swap. */
   swapped: boolean;
-  /** MISSING, LOOKING: the sentence saying why it could not be confirmed (null otherwise). */
+  /** MISSING, LOOKING: the owner's sentence (ownerNamedSentence): why it could not be confirmed, or that it is being looked for again. */
   sentence: string | null;
   lookedAgain: boolean;
+  /** Being looked for again (LOOKING while the hold does not ask about it): work in progress, nothing to answer yet. */
+  looking: boolean;
 }
 
 /** One story on the picking screen. */
@@ -1111,15 +1101,20 @@ export interface EpisodePickView {
   pinned: boolean;
 }
 
-/** The episode's open hold, with the choices its escalation offered exactly as the EPISODE_ESCALATED event gives them. */
+/**
+ * The episode's open hold in the owner's words (ownerHold): its sentence naming each story by title, the raw reason
+ * for a "Details" fold, and the choices its escalation offered, each labelled with what it does and what it may spend.
+ */
 export interface EpisodeOpenHoldView {
   kind: EpisodeHoldKind | null;
   code: string | null;
-  /** The hold's sentence (without its kind). */
+  /** The owner's sentence (ownerHold). */
   sentence: string;
+  /** The raw reason, as the Director wrote it (null: nothing more than the sentence). */
+  details: string | null;
   /** The escalation's message (null: the hold has no escalation event, as a weak pitch's). */
   message: string | null;
-  choices: EpisodeHoldChoice[];
+  choices: OwnerHoldChoice[];
   at: string | null;
   /** Gate 1 decides it (a pitch hold with no choices): approving the stories clears it. */
   atGate1: boolean;

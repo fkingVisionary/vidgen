@@ -1,6 +1,6 @@
 import { type ChannelListItemView, type EpisodeReadinessView, type MinuteRange } from '@docengine/core';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, api, episodesApi, episodesOff, lifecycleApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
@@ -11,6 +11,7 @@ import {
   barWords,
   countOption,
   emptyDraft,
+  guideMakes,
   minutesWords,
   pitchProblems,
   pitchRequest,
@@ -18,6 +19,7 @@ import {
   prefillFrom,
   refusalField,
   setLength,
+  sheetChannel,
   validationField,
   withStories,
   type PitchDraft,
@@ -33,20 +35,36 @@ import {
  */
 export function NewVideoPage() {
   const [params, setParams] = useSearchParams();
-  const channels = useQuery({ queryKey: ['channels', 'list', 'active'], queryFn: () => lifecycleApi.channels() });
-  const active = (channels.data?.items ?? []).filter((c) => c.status === 'ACTIVE' && !c.internal);
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const channels = useQuery({ queryKey: ['channels', 'list', 'all'], queryFn: () => lifecycleApi.channels(true) });
+  const all = (channels.data?.items ?? []).filter((c) => !c.internal);
+  const active = all.filter((c) => c.status === 'ACTIVE');
+  // What each active channel makes, by its guide (never by whether episodes are switched on).
+  const guides = useQueries({
+    queries: active.map((c) => ({ queryKey: ['channel-guide', c.slug], queryFn: () => api.channelGuide(c.slug), retry: false, staleTime: 60_000 })),
+  });
+  const makesOf = (slug: string): 'EPISODE' | 'FILM' | null => {
+    const q = guides[active.findIndex((c) => c.slug === slug)];
+    if (!q) return null;
+    return q.data ? guideMakes(q.data) : q.isError ? 'FILM' : null;
+  };
   const wanted = params.get('channel');
-  const channel = active.find((c) => c.slug === wanted) ?? active[0] ?? null;
+  const guidesRead = guides.every((g) => !g.isPending);
+  const { channel, unknown } = sheetChannel(all, wanted, makesOf);
+  const live = channel?.status === 'ACTIVE' ? channel : null;
   const from = params.get('from');
   const [choosing, setChoosing] = useState(false);
+  const guide = useQuery({ queryKey: ['channel-guide', channel?.slug], queryFn: () => api.channelGuide(channel!.slug), enabled: live !== null, retry: false, staleTime: 60_000 });
+  const kind: 'EPISODE' | 'FILM' | null = live === null ? null : guide.data ? guideMakes(guide.data) : guide.isError ? 'FILM' : null;
+  const episodesOn = health.data ? health.data.episodes === true : null;
   const readiness = useQuery({
-    queryKey: ['readiness', channel?.slug],
-    queryFn: () => episodesApi.readiness(channel!.slug),
-    enabled: channel !== null,
+    queryKey: ['readiness', live?.slug],
+    queryFn: () => episodesApi.readiness(live!.slug),
+    enabled: live !== null && episodesOn === true,
     retry: (n, err) => !episodesOff(err) && n < 1,
   });
-  const connection = useQuery({ queryKey: ['connection', channel?.slug], queryFn: () => api.connection(channel!.slug), enabled: channel !== null });
-  const previous = useQuery({ queryKey: ['episode', from], queryFn: () => episodesApi.episode(from!), enabled: from !== null && readiness.data?.kind === 'EPISODE' });
+  const connection = useQuery({ queryKey: ['connection', live?.slug], queryFn: () => api.connection(live!.slug), enabled: live !== null });
+  const previous = useQuery({ queryKey: ['episode', from], queryFn: () => episodesApi.episode(from!), enabled: from !== null && kind === 'EPISODE' && episodesOn === true });
 
   const choose = (slug: string) => {
     const next = new URLSearchParams();
@@ -55,9 +73,9 @@ export function NewVideoPage() {
     setChoosing(false);
   };
 
-  const off = readiness.isError && episodesOff(readiness.error);
-  const kind: 'EPISODE' | 'FILM' | null = readiness.data?.kind ?? (off ? 'FILM' : null);
   const r = readiness.data;
+  // The sheet waits for the channel's guide; with no channel asked for, for every active channel's (to prefer one that makes episodes).
+  const loading = channels.isPending || health.isPending || (!wanted && !guidesRead) || (live !== null && kind === null);
 
   return (
     <div className="space-y-5">
@@ -66,44 +84,71 @@ export function NewVideoPage() {
           ← Home
         </Link>
         <h1 className="text-2xl font-semibold">{SHEET_WORDS.title}</h1>
-        {channel && (
+        {channel && !loading && (
           <div className="mt-1 flex items-center gap-2 text-sm text-stone-700" data-sheet-for>
             <ChannelMark name={channel.name} />
             <p className="min-w-0 flex-1 break-words">
               For <b className="font-semibold text-stone-900">{channel.name}</b>
               {kind && ` · ${kind === 'EPISODE' ? SHEET_WORDS.forEpisode : SHEET_WORDS.forFilm}`}
             </p>
-            {active.length > 1 && (
+            {(active.length > 1 || (active.length > 0 && !live)) && (
               <button type="button" className="inline-flex min-h-11 shrink-0 items-center px-1 text-sm text-stone-600 underline" aria-expanded={choosing} onClick={() => setChoosing(!choosing)} data-change-channel>
                 {SHEET_WORDS.change}
               </button>
             )}
           </div>
         )}
-        {choosing && <ChannelChoice channels={active} current={channel?.slug ?? null} onChoose={choose} />}
+        {choosing && <ChannelChoice channels={active} current={live?.slug ?? null} onChoose={choose} />}
       </div>
 
-      {channels.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {loading && !channels.isError && <p className="text-sm text-stone-500">Loading…</p>}
       {channels.isError && <p className="text-sm break-words text-red-700">Could not load the channels: {channels.error.message}</p>}
-      {channels.data && !channel && (
-        <p className="text-sm text-stone-700">
-          There is no active channel to make a video for. <Link to="/channels" className="underline">Channels</Link>
+      {unknown && wanted && !loading && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm break-words text-amber-950" data-unknown-channel>
+          {SHEET_WORDS.channelUnknown(wanted)}
         </p>
       )}
-      {channel && readiness.isPending && <p className="text-sm text-stone-500">Loading…</p>}
-      {channel && readiness.isError && !off && <p className="text-sm break-words text-red-700">Could not read the channel: {plainRefusal(readiness.error.message)}</p>}
+      {channels.data && !loading && !channel && (
+        <p className="text-sm text-stone-700">
+          There is no active channel to make a video for.{' '}
+          <Link to="/channels" className="inline-flex min-h-11 items-center underline">
+            Channels
+          </Link>
+        </p>
+      )}
+      {channel && !live && !loading && (
+        <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" data-channel-off={channel.status}>
+          <p className="break-words">{SHEET_WORDS.channelNotActive(channel.name, channel.status as 'PAUSED' | 'ARCHIVED')}</p>
+          <Link to={`/channels/${channel.slug}`} className="inline-flex min-h-11 items-center font-medium underline">
+            Open the channel
+          </Link>
+        </div>
+      )}
 
-      {channel && r && kind === 'EPISODE' && !r.ready && <NotReady r={r} />}
-      {channel && r && kind === 'EPISODE' && r.ready && (from === null || !previous.isPending) && (
+      {live && !loading && kind === 'EPISODE' && episodesOn === false && <EpisodesOff name={live.name} />}
+      {live && !loading && kind === 'EPISODE' && episodesOn && readiness.isPending && <p className="text-sm text-stone-500">Loading…</p>}
+      {live && !loading && kind === 'EPISODE' && episodesOn && readiness.isError && <p className="text-sm break-words text-red-700">Could not read the channel: {plainRefusal(readiness.error.message)}</p>}
+      {live && !loading && kind === 'EPISODE' && r && r.kind === 'EPISODE' && !r.ready && <NotReady r={r} />}
+      {live && !loading && kind === 'EPISODE' && r && r.kind === 'EPISODE' && r.ready && (from === null || !previous.isPending) && (
         <EpisodeStepOne
-          key={`${channel.slug}:${previous.data?.id ?? ''}`}
+          key={`${live.slug}:${previous.data?.id ?? ''}`}
           r={r}
           connection={connection.data ?? null}
           initial={previous.data ? prefillFrom(previous.data, countOption(r.counts, previous.data.storiesTarget)?.runtimeMinutes ?? null) : emptyDraft(r.counts[0]?.stories ?? 3)}
-          again={previous.data !== undefined && previous.data.topic !== null}
+          setAside={previous.data?.status === 'DENIED' ? previous.data.topic : null}
         />
       )}
-      {channel && kind === 'FILM' && (r?.ready === false && r.refusal?.code !== 'NOT_ANTHOLOGY' && r.refusal?.code !== 'NO_GUIDE' ? <NotReady r={r} /> : <FilmStepOne key={channel.slug} channel={channel} film={r?.film ?? null} connection={connection.data ?? null} />)}
+      {live && !loading && kind === 'FILM' && (r?.ready === false && r.refusal?.code !== 'NOT_ANTHOLOGY' && r.refusal?.code !== 'NO_GUIDE' ? <NotReady r={r} /> : <FilmStepOne key={live.slug} channel={live} film={r?.film ?? null} connection={connection.data ?? null} />)}
+    </div>
+  );
+}
+
+/** An anthology channel while episodes are switched off: said so, and nothing to start (never a single film instead). */
+function EpisodesOff({ name }: { name: string }) {
+  return (
+    <div className="space-y-1 rounded-lg border border-stone-200 bg-white p-4 text-sm text-stone-700" data-episodes-off>
+      <p className="text-base font-semibold text-stone-900">{SHEET_WORDS.episodesOff}</p>
+      <p className="break-words">{SHEET_WORDS.episodesOffNote(name)}</p>
     </div>
   );
 }
@@ -188,7 +233,7 @@ function refusalOf(err: unknown): { field: PitchField; message: string } | null 
 }
 
 /** Step one for an anthology channel: what the owner wants, and "Find stories". */
-function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadinessView; connection: { configured: boolean; connected: boolean } | null; initial: PitchDraft; again: boolean }) {
+function EpisodeStepOne({ r, connection, initial, setAside }: { r: EpisodeReadinessView; connection: { configured: boolean; connected: boolean } | null; initial: PitchDraft; setAside: string | null }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [d, setD] = useState<PitchDraft>(initial);
@@ -198,6 +243,8 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
   const option = countOption(r.counts, d.stories) ?? r.counts[0]!;
   const window = option.runtimeMinutes;
   const problems = pitchProblems(d, window);
+  // One pitch a tap: a second tap while the first is sent sends nothing (the button stays pressed until the page moves on).
+  const sending = useRef(false);
   const start = useMutation({
     mutationFn: () => episodesApi.pitch(r.channel.slug, pitchRequest(d)),
     onSuccess: (ep) => {
@@ -205,6 +252,9 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
       void qc.invalidateQueries({ queryKey: ['readiness'] });
       void qc.invalidateQueries({ queryKey: ['inbox'] });
       void navigate(ep.href);
+    },
+    onError: () => {
+      sending.current = false;
     },
   });
   const refused = start.isError ? refusalOf(start.error) : null;
@@ -217,7 +267,9 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
   const blocked = Object.keys(problems).length > 0;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!blocked) start.mutate();
+    if (blocked || sending.current) return;
+    sending.current = true;
+    start.mutate();
   };
 
   return (
@@ -227,7 +279,7 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
         htmlFor="sheet-topic"
         big
         problem={problemOf('topic')}
-        note={again && d.topic.trim() ? 'A topic you turned down is not pitched again for 90 days: change it, or leave it empty for us to choose.' : SHEET_WORDS.topicNote}
+        note={setAside ? SHEET_WORDS.topicSetAside(setAside) : SHEET_WORDS.topicNote}
       >
         <input id="sheet-topic" className={box} value={d.topic} maxLength={120} placeholder={SHEET_WORDS.topicPlaceholder} onChange={(e) => set({ topic: e.target.value })} data-field="topic" />
       </Field>
@@ -305,8 +357,8 @@ function EpisodeStepOne({ r, connection, initial, again }: { r: EpisodeReadiness
       </div>
 
       <SheetBar what={bar.what} cost={bar.cost} connection={connection} connectHref={`/api/channels/${encodeURIComponent(r.channel.slug)}/youtube/connect`} error={refused?.field === 'general' ? refused.message : null}>
-        <button type="submit" className={bigButton} disabled={blocked || start.isPending} data-find-stories>
-          {start.isPending ? 'Starting…' : SHEET_WORDS.findStories}
+        <button type="submit" className={bigButton} disabled={blocked || start.isPending || start.isSuccess} data-find-stories>
+          {start.isPending || start.isSuccess ? 'Starting…' : SHEET_WORDS.findStories}
         </button>
       </SheetBar>
     </form>
@@ -319,7 +371,11 @@ function FilmStepOne({ channel, film, connection }: { channel: ChannelListItemVi
   const qc = useQueryClient();
   const [title, setTitle] = useState('');
   const [topic, setTopic] = useState('');
+  const sending = useRef(false);
   const start = useMutation({
+    onError: () => {
+      sending.current = false;
+    },
     mutationFn: async () => {
       const p = await api.createProject({ title: title.trim(), topic: topic.trim(), channel: channel.slug });
       await api.enqueueJob(p.id, { type: 'RESEARCH' });
@@ -339,7 +395,9 @@ function FilmStepOne({ channel, film, connection }: { channel: ChannelListItemVi
       className="space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) start.mutate();
+        if (!ready || sending.current) return;
+        sending.current = true;
+        start.mutate();
       }}
       data-film-step
     >

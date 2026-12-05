@@ -7,7 +7,9 @@ import {
   PROGRESS_WORDS,
   attentionKindOf,
   compareAttention,
-  ownerHoldSentence,
+  EpisodeHoldChoice,
+  EPISODE_HOLD_KINDS,
+  ownerHold,
   isSideJob,
   jobPhase,
   needsOwner,
@@ -17,6 +19,7 @@ import {
   type AttentionAction,
   type AttentionCard,
   type AttentionSummary,
+  type EpisodeHoldKind,
   type FilmSnapshot,
   type JobType,
   type ProductionProgress,
@@ -25,6 +28,7 @@ import {
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { STEP_ESTIMATES_USD, researchEstimateUsd, stepEstimateUsd, type JobStep, type PaidStep } from './budget.ts';
+import { z } from 'zod';
 import { boardFilms, type BoardFilmsCache, type ProgressDeps } from './progress/loader.ts';
 
 /**
@@ -88,11 +92,19 @@ export interface AttentionEpisode {
   /** episodes.hold_reason (null: not held). */
   holdReason: string | null;
   heldAt: string | null;
-  /** The choices the hold's escalation offers (0: none, or no escalation: a weak pitch's hold, decided at Gate 1). */
-  choices: number;
+  /** The hold's escalation (the EPISODE_ESCALATED event at its held_at; null: none, as a weak pitch's hold, decided at Gate 1). */
+  escalation: { kind: EpisodeHoldKind; code: string; message: string; choices: EpisodeHoldChoice[] } | null;
+  /** Its stories' titles, by candidate key (the hold names them by title). */
+  titles: Record<string, string>;
+  /** The stories the owner named, as they stand (the newest EPISODE_NAMED_STORIES). */
+  named: { named: number; line: string; status: string }[];
+  /** The owner's ask for more stories is being answered (ownerTopUps' pending): the stories cannot be picked yet. */
+  findingMore: boolean;
   /** When its status last changed (else when it was made). */
   statusAt: string;
   channel: { id: string; slug: string; name: string };
+  /** The channel's status: a paused one's episode cannot be started, so it makes no Gate 1 card (its holds still do). */
+  channelStatus: string;
   mock: boolean;
 }
 
@@ -254,15 +266,29 @@ export function connectionCard(c: AttentionConnection): AttentionCard {
 /**
  * An episode's card (V3): one for a pitched episode waiting for its stories to be picked (Gate 1; a weak pitch's hold,
  * which offers no choice, is decided there too, and says why in its detail), one for a hold the owner answers (the
- * Director's, with its choices: a story the owner named that could not be confirmed, a pitch that failed, a budget). Its
- * button opens the episode's page, where both are answered. Null: nothing of it waits on the owner.
+ * Director's, with its choices, in the owner's words: ownerHold). Its button opens the episode's page, where both are
+ * answered. Null: nothing of it waits on the owner: a story the owner named being looked for again, or more stories
+ * the owner asked for being found, is work in progress, and a paused channel's episode cannot be started.
  */
 export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   const href = `/episodes/${e.id}`;
   const held = e.holdReason !== null;
-  const gate1 = e.status === 'PITCHED' && (!held || e.choices === 0);
-  if (!gate1 && !held) return null;
-  const kind = gate1 ? 'GATE_1_EPISODE' : 'EPISODE_HOLD';
+  const choices = held ? (e.escalation?.choices ?? []) : [];
+  const looking = e.named.some((s) => s.status === 'LOOKING' && !choices.some((c) => c.named === s.named));
+  const pickable = e.status === 'PITCHED' && choices.length === 0 && !looking && !e.findingMore && e.channelStatus === 'ACTIVE';
+  const answer = held && choices.length > 0;
+  if (!pickable && !answer) return null;
+  const kind = answer ? 'EPISODE_HOLD' : 'GATE_1_EPISODE';
+  const hold = held
+    ? ownerHold({
+        kind: e.escalation?.kind ?? null,
+        code: e.escalation?.code ?? null,
+        message: e.escalation?.message ?? e.holdReason!,
+        choices,
+        titles: e.titles,
+        named: Object.fromEntries(e.named.map((s) => [s.named, s.line])),
+      })
+    : null;
   return {
     id: `${kind}:${e.id}`,
     kind,
@@ -272,11 +298,11 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
     episode: { id: e.id, title: e.title, href },
     channel: e.channel,
     label: ATTENTION_WORDS.kinds[kind],
-    sentence: gate1 ? ATTENTION_WORDS.sentences.GATE_1_EPISODE : ownerHoldSentence(e.holdReason!),
-    detail: gate1 && held ? ownerHoldSentence(e.holdReason!) : null,
-    since: gate1 ? e.statusAt : (e.heldAt ?? e.statusAt),
+    sentence: answer ? hold!.sentence : ATTENTION_WORDS.sentences.GATE_1_EPISODE,
+    detail: !answer && hold ? hold.sentence : null,
+    since: answer ? (e.heldAt ?? e.statusAt) : e.statusAt,
     code: null,
-    actions: [gate1 ? link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href) : link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, href)],
+    actions: [answer ? link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, href) : link('CHOOSE_STORIES', ATTENTION_WORDS.actions.PICK_STORIES, href)],
     mock: e.mock,
   };
 }
@@ -365,42 +391,85 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
   };
 }
 
+const Escalation = z.looseObject({ kind: z.enum(EPISODE_HOLD_KINDS), code: z.string(), message: z.string(), choices: z.array(EpisodeHoldChoice) });
+const NamedLines = z.array(z.looseObject({ named: z.number(), line: z.string(), status: z.string() }));
+
 /**
- * The open episodes of active channels that wait on the owner, in one statement: pitched (Gate 1), or held. With each,
- * how many choices its hold's escalation offers (the EPISODE_ESCALATED event at its held_at) and when its status last
- * changed. Internal channels are never read.
+ * The open episodes that may wait on the owner, in one statement: pitched (Gate 1), or held. With each, its hold's
+ * escalation (the EPISODE_ESCALATED event at its held_at), its stories' titles, the stories the owner named as they
+ * stand, when its status last changed, and whether the owner's ask for more stories is being answered (an
+ * EPISODE_MORE_ASKED with no EPISODE_PITCH job for it that has ended: askOpen, as ownerTopUps reads it, in SQL since
+ * the queue reads with $queryRaw alone; the Director queues one job an ask). Episodes of paused channels are read (a
+ * hold on one says the channel is paused); archived and internal channels' never are.
  */
 async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionEpisode[]> {
   const rows = await db.$queryRaw<
-    { id: string; theme: string; topic: string | null; status: string; hold_reason: string | null; held_at: Date | null; created_at: Date; channel_id: string; slug: string; name: string; choices: number | null; status_at: Date | null; mock: boolean }[]
+    {
+      id: string;
+      theme: string;
+      topic: string | null;
+      status: string;
+      hold_reason: string | null;
+      held_at: Date | null;
+      created_at: Date;
+      channel_id: string;
+      slug: string;
+      name: string;
+      channel_status: string;
+      escalation: unknown;
+      titles: Record<string, string> | null;
+      named: unknown;
+      status_at: Date | null;
+      finding_more: boolean;
+      mock: boolean;
+    }[]
   >`
     SELECT e.id, e.theme, e.settings ->> 'topic' AS topic, e.status::text AS status, e.hold_reason, e.held_at, e.created_at,
-           c.id AS channel_id, c.slug, c.name, esc.choices, st.at AS status_at,
+           c.id AS channel_id, c.slug, c.name, c.status::text AS channel_status, esc.data AS escalation, t.titles, n.data -> 'stories' AS named,
+           st.at AS status_at,
+           EXISTS (SELECT 1 FROM project_events a
+                    WHERE a.project_id = e.frame_project_id AND a.type = 'EPISODE_MORE_ASKED'
+                      AND NOT EXISTS (SELECT 1 FROM jobs j
+                                       WHERE j.project_id = e.frame_project_id AND j.type::text = 'EPISODE_PITCH' AND j.input ->> 'ask' = a.id::text
+                                         AND j.status::text NOT IN ('QUEUED', 'RUNNING'))) AS finding_more,
            EXISTS (SELECT 1 FROM jobs j WHERE j.project_id = e.frame_project_id AND j.is_mock) AS mock
       FROM episodes e
       JOIN channels c ON c.id = e.channel_id
       LEFT JOIN LATERAL (
-        SELECT jsonb_array_length(COALESCE(x.data -> 'choices', '[]'::jsonb))::int AS choices
-          FROM project_events x
+        SELECT x.data FROM project_events x
          WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_ESCALATED' AND x.created_at = e.held_at
-         ORDER BY x.id DESC LIMIT 1) esc ON true
+         ORDER BY x.id DESC LIMIT 1) esc ON e.hold_reason IS NOT NULL
+      LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(k.candidate_key, k.title) AS titles FROM episode_candidates k WHERE k.episode_id = e.id) t ON true
+      LEFT JOIN LATERAL (
+        SELECT x.data FROM project_events x
+         WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_NAMED_STORIES'
+         ORDER BY x.created_at DESC, x.id DESC LIMIT 1) n ON true
       LEFT JOIN LATERAL (
         SELECT max(x.created_at) AS at FROM project_events x WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_STATUS_CHANGED') st ON true
      WHERE e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED')
        AND (e.status::text = 'PITCHED' OR e.hold_reason IS NOT NULL)
-       AND c.status::text = 'ACTIVE' AND NOT c.internal
+       AND c.status::text <> 'ARCHIVED' AND NOT c.internal
      ORDER BY e.created_at`;
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.theme || r.topic || 'A new episode',
-    status: r.status,
-    holdReason: r.hold_reason,
-    heldAt: r.held_at?.toISOString() ?? null,
-    choices: r.choices ?? 0,
-    statusAt: (r.status_at ?? r.created_at).toISOString(),
-    channel: { id: r.channel_id, slug: r.slug, name: r.name },
-    mock: r.mock,
-  }));
+  return rows.map((r) => {
+    const esc = Escalation.safeParse(r.escalation);
+    const named = NamedLines.safeParse(r.named);
+    return {
+      id: r.id,
+      title: r.theme || r.topic || 'A new episode',
+      status: r.status,
+      holdReason: r.hold_reason,
+      heldAt: r.held_at?.toISOString() ?? null,
+      escalation: esc.success ? { kind: esc.data.kind, code: esc.data.code, message: esc.data.message, choices: esc.data.choices } : null,
+      titles: r.titles ?? {},
+      named: named.success ? named.data.map((s) => ({ named: s.named, line: s.line, status: s.status })) : [],
+      findingMore: r.status === 'PITCHED' && r.finding_more,
+      statusAt: (r.status_at ?? r.created_at).toISOString(),
+      channel: { id: r.channel_id, slug: r.slug, name: r.name },
+      channelStatus: r.channel_status,
+      mock: r.mock,
+    };
+  });
 }
 
 /** The queue as Home shows it. */

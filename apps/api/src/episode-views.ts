@@ -1,6 +1,9 @@
 import {
   EPISODE_ESCALATED,
+  EPISODE_RESUMED,
   EPISODE_STATUS_CHANGED,
+  LOOK_AGAIN_ESTIMATE_USD,
+  PITCH_ESTIMATE_USD,
   EpisodeChapter,
   EpisodeEscalatedData,
   EpisodeLoudness,
@@ -12,18 +15,22 @@ import {
   formatOf,
   formatStoryCount,
   holdKindOf,
-  ownerHoldSentence,
+  holdSentenceOf,
+  ownerHold,
+  ownerNamedSentence,
   deriveEpisodeJourney,
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
   type CandidateView,
   type CommissionBand,
   type CommissioningDecisionView,
+  type EpisodeActivity,
   type EpisodeCost,
   type EpisodeCutView,
   type EpisodeJourneyStory,
   type EpisodeNamedStoryView,
   type EpisodeOpenHoldView,
+  type EpisodeOwnerTopUps,
   type EpisodePageView,
   type EpisodePickView,
   type EpisodeReadinessView,
@@ -35,7 +42,7 @@ import {
 } from '@docengine/core';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
-import { EPISODE_NAMED_STORIES, NamedStoriesData, capsFor, missingSentence, type NamedStory } from '@docengine/judge';
+import { EPISODE_NAMED_STORIES, NamedStoriesData, STEP_ESTIMATES_USD, capsFor, ownerTopUps, type NamedStory } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { mediaUrl } from './media.ts';
@@ -148,6 +155,15 @@ interface EventRow {
   created_at: Date;
 }
 
+/** What the owner's paid hold choices may spend: a story's research as the Autopilot estimates it, a pitch, one more look. */
+export const HOLD_ESTIMATES = { researchUsd: STEP_ESTIMATES_USD.RESEARCH, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
+
+/**
+ * How lately the episode's status changed (or its hold was answered) for its step to count as starting: the Director
+ * looks at an episode every minute (DIRECTOR_SWEEP_MS), so three looks.
+ */
+export const FRESH_MS = 3 * 60_000;
+
 interface Loaded {
   episodes: EpisodeRow[];
   candidates: Map<string, CandidateRow[]>;
@@ -158,8 +174,15 @@ interface Loaded {
   /** By frame project: the newest named-stories state, the newest status change, and the escalation the hold names. */
   named: Map<string, { at: Date; stories: NamedStory[] }>;
   statusAt: Map<string, Date>;
+  /** By frame project: when the owner last answered a hold. */
+  resumedAt: Map<string, Date>;
   escalation: Map<string, { at: Date; data: EpisodeEscalatedData }>;
+  /** By episode: whether a job of it (its frame or a story) is running, or queued with none running for it. */
+  jobs: Map<string, { running: boolean; queued: boolean }>;
+  /** By episode (PITCHED): the owner's asks for more stories (ownerTopUps). */
+  topUps: Map<string, EpisodeOwnerTopUps>;
   mock: Set<string>;
+  now: Date;
 }
 
 const group = <T, K>(rows: readonly T[], key: (r: T) => K): Map<K, T[]> => {
@@ -173,20 +196,30 @@ const group = <T, K>(rows: readonly T[], key: (r: T) => K): Map<K, T[]> => {
   return m;
 };
 
-/** The rows of these episodes (already read with EPISODE_INCLUDE): seven more statements, whatever their number. */
+/**
+ * The rows of these episodes (already read with EPISODE_INCLUDE): eight more statements, whatever their number, and
+ * for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
+ */
 async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), escalation: new Map(), mock: new Set() };
+  const now = new Date();
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [candidates, segments, projects, spend, frames, events, mock] = await Promise.all([
+  const [candidates, segments, projects, jobs, spend, frames, events, mock, topUps] = await Promise.all([
     db.episodeCandidate.findMany({ where: { episodeId: { in: ids } }, orderBy: [{ rank: 'asc' }, { candidateKey: 'asc' }] }),
     db.episodeSegment.findMany({ where: { episodeId: { in: ids }, status: { not: 'SUPERSEDED' } }, orderBy: [{ orderVersion: 'asc' }, { position: 'asc' }] }),
     db.project.findMany({
       where: { episodeId: { in: ids }, kind: 'EPISODE_STORY' },
-      select: { id: true, episodeId: true, status: true, failedFromStatus: true, _count: { select: { jobs: { where: { status: { in: ['QUEUED', 'RUNNING'] } } } } } },
+      select: { id: true, episodeId: true, status: true, failedFromStatus: true },
     }),
+    // The jobs moving or waiting to move, by project: the episode's frame and its stories.
+    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number }[]>`
+      SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued
+        FROM jobs j JOIN projects p ON p.id = j.project_id
+       WHERE p.episode_id IN (${idList}) AND j.status IN ('QUEUED', 'RUNNING')
+       GROUP BY p.episode_id, p.id`,
     db.$queryRaw<{ episode_id: string; total: string | null; estimated: boolean | null; unpriced: number }[]>`
       SELECT p.episode_id, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd, 0))::text AS total,
              bool_or(pc.cost_basis = 'ESTIMATED') AS estimated, (count(*) FILTER (WHERE pc.cost_basis = 'UNPRICED'))::int AS unpriced
@@ -201,7 +234,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     db.$queryRaw<EventRow[]>`
       (SELECT DISTINCT ON (e.project_id, e.type) e.project_id, e.type, e.data, e.created_at
          FROM project_events e
-        WHERE e.project_id IN (${frameList}) AND e.type IN (${EPISODE_NAMED_STORIES}, ${EPISODE_STATUS_CHANGED})
+        WHERE e.project_id IN (${frameList}) AND e.type IN (${EPISODE_NAMED_STORIES}, ${EPISODE_STATUS_CHANGED}, ${EPISODE_RESUMED})
         ORDER BY e.project_id, e.type, e.created_at DESC, e.id DESC)
       UNION ALL
       (SELECT DISTINCT ON (e.project_id) e.project_id, e.type, e.data, e.created_at
@@ -211,21 +244,30 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     db.$queryRaw<{ episode_id: string }[]>`
       SELECT DISTINCT p.episode_id FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.is_mock`,
+    Promise.all(episodes.filter((e) => e.status === 'PITCHED').map(async (e) => [e.id, await ownerTopUps(db, e.id)] as const)),
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
+  const resumedAt = new Map<string, Date>();
   const escalation = new Map<string, { at: Date; data: EpisodeEscalatedData }>();
   for (const ev of events) {
     if (ev.type === EPISODE_NAMED_STORIES) {
       const d = NamedStoriesData.safeParse(ev.data);
       if (d.success) named.set(ev.project_id, { at: ev.created_at, stories: d.data.stories });
     } else if (ev.type === EPISODE_STATUS_CHANGED) statusAt.set(ev.project_id, ev.created_at);
+    else if (ev.type === EPISODE_RESUMED) resumedAt.set(ev.project_id, ev.created_at);
     else {
       const d = EpisodeEscalatedData.safeParse(ev.data);
       if (d.success) escalation.set(ev.project_id, { at: ev.created_at, data: d.data });
     }
   }
   const orderOf = new Map(episodes.map((e) => [e.id, e.orderVersion]));
+  const running = new Set(jobs.filter((j) => j.running > 0).map((j) => j.project_id));
+  const moving = new Map<string, { running: boolean; queued: boolean }>();
+  for (const j of jobs) {
+    const m = moving.get(j.episode_id) ?? { running: false, queued: false };
+    moving.set(j.episode_id, { running: m.running || j.running > 0, queued: m.queued || j.queued > 0 });
+  }
   return {
     episodes,
     candidates: group(candidates, (c) => c.episodeId),
@@ -237,16 +279,21 @@ async function loadRows(db: Database, episodes: EpisodeRow[]): Promise<Loaded> {
     stories: new Map(
       [...group(projects, (p) => p.episodeId!)].map(([id, rows]) => [
         id,
-        // waitsForYou: nothing of a story waits for the owner on its own yet (the Director decides its gates).
-        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: p._count.jobs > 0, waitsForYou: false })),
+        // working: a job of it is running (a queued one no worker has taken is not work). waitsForYou: nothing of a
+        // story waits for the owner on its own yet (the Director decides its gates).
+        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), waitsForYou: false })),
       ]),
     ),
     spend: new Map(spend.map((s) => [s.episode_id, { spent: Math.round(num(s.total) * 100) / 100, estimated: s.estimated === true, unpriced: s.unpriced }])),
     frames: new Map(frames.map((f) => [f.episode_id, mediaUrl(f.id)])),
     named,
     statusAt,
+    resumedAt,
     escalation,
+    jobs: moving,
+    topUps: new Map(topUps.filter((t): t is readonly [string, EpisodeOwnerTopUps] => t[1] !== null)),
     mock: new Set(mock.map((m) => m.episode_id)),
+    now,
   };
 }
 
@@ -344,36 +391,60 @@ function cutView(c: Prisma.EpisodeCutGetPayload<object>): EpisodeCutView {
   };
 }
 
-/** The open hold, with its escalation's message and choices exactly as the EPISODE_ESCALATED event gives them. */
-export function openHoldOf(e: Pick<EpisodeRow, 'holdReason' | 'heldAt'>, escalation: { data: EpisodeEscalatedData } | undefined): EpisodeOpenHoldView | null {
+/** The episode's stories' titles, by candidate key (a hold names them by title). */
+const titlesOf = (candidates: readonly Pick<CandidateRow, 'candidateKey' | 'title'>[]) => Object.fromEntries(candidates.map((c) => [c.candidateKey, c.title]));
+
+/**
+ * The open hold in the owner's words (ownerHold: the sentence naming each story by title, the raw reason for the
+ * "Details" fold, each choice labelled with what it does and what it may spend), from its escalation's message and
+ * choices (the hold reason alone when it has none).
+ */
+export function openHoldOf(
+  e: Pick<EpisodeRow, 'holdReason' | 'heldAt'>,
+  escalation: { data: EpisodeEscalatedData } | undefined,
+  titles: Record<string, string>,
+  named: readonly Pick<NamedStory, 'named' | 'line'>[],
+): EpisodeOpenHoldView | null {
   if (!e.holdReason) return null;
   const kind = escalation?.data.kind ?? holdKindOf(e.holdReason);
-  const choices = escalation?.data.choices ?? [];
+  const code = escalation?.data.code ?? null;
+  const raw = escalation?.data.choices ?? [];
+  const hold = ownerHold({ kind, code, message: escalation?.data.message ?? holdSentenceOf(e.holdReason), choices: raw, titles, named: Object.fromEntries(named.map((s) => [s.named, s.line])) }, HOLD_ESTIMATES);
   return {
     kind,
-    code: escalation?.data.code ?? null,
-    sentence: ownerHoldSentence(e.holdReason),
+    code,
+    sentence: hold.sentence,
+    details: hold.details,
     message: escalation?.data.message ?? null,
-    choices,
+    choices: hold.choices,
     at: e.heldAt?.toISOString() ?? null,
-    atGate1: kind === 'pitch' && choices.length === 0,
+    atGate1: kind === 'pitch' && raw.length === 0,
   };
 }
 
-/**
- * The sentence saying why a story the owner named could not be confirmed: the hold's own (it says why the second
- * look ended, too), else the one the named state gives.
- */
-export function namedSentence(s: Pick<NamedStory, 'line' | 'why' | 'status'>, holdMessage: string | null): string | null {
-  if (s.status !== 'MISSING' && s.status !== 'LOOKING') return null;
-  const start = `We could not confirm "${s.line}":`;
-  const i = holdMessage?.indexOf(start) ?? -1;
-  if (holdMessage && i >= 0) {
-    const rest = holdMessage.slice(i + start.length);
-    const ends = [rest.indexOf(' We could not confirm "'), rest.indexOf(' Gate 1 waits')].filter((x) => x >= 0);
-    return `${start}${ends.length ? rest.slice(0, Math.min(...ends)) : rest}`.trim();
-  }
-  return missingSentence(s);
+/** A story the owner named, as it stands: being looked for again (LOOKING, while the hold does not ask about it). */
+export function namedView(s: NamedStory, hold: EpisodeOpenHoldView | null): EpisodeNamedStoryView {
+  const asks = hold?.choices.some((c) => c.named === s.named) ?? false;
+  return {
+    named: s.named,
+    line: s.line,
+    status: s.status,
+    key: s.key,
+    swapped: s.swapped,
+    sentence: ownerNamedSentence(s, { message: hold?.message ?? null, asks }),
+    lookedAgain: s.lookedAgain,
+    looking: s.status === 'LOOKING' && !asks,
+  };
+}
+
+/** What is actually moving on the episode, for its journey (deriveEpisodeJourney's activity). */
+function activityOf(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null): EpisodeActivity {
+  const jobs = l.jobs.get(e.id) ?? { running: false, queued: false };
+  const changed = Math.max((l.statusAt.get(e.frameProjectId) ?? e.createdAt).getTime(), l.resumedAt.get(e.frameProjectId)?.getTime() ?? 0);
+  const named = l.named.get(e.frameProjectId)?.stories ?? [];
+  const looking = e.status === 'PITCHED' && named.some((s) => namedView(s, hold).looking);
+  const more = e.status === 'PITCHED' && !!l.topUps.get(e.id)?.pending;
+  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null };
 }
 
 /** The stories to pick: the owner's named ones first (pinned, in the owner's order), then the pitch's by rank. Struck and dropped ones are left out. */
@@ -422,10 +493,15 @@ function episodeView(e: EpisodeRow, l: Loaded, extra: { decisions?: Map<string, 
   };
 }
 
-const journeyOf = (view: EpisodeView, l: Loaded): Journey => deriveEpisodeJourney({ episode: view, stories: l.stories.get(view.id) ?? [], left: null });
+const journeyOf = (e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null): Journey =>
+  deriveEpisodeJourney({ episode: view, stories: l.stories.get(view.id) ?? [], left: null, activity: activityOf(e, l, hold) });
+
+/** The open hold of a listed episode. */
+const holdOf = (e: EpisodeRow, l: Loaded) => openHoldOf(e, l.escalation.get(e.frameProjectId), titlesOf(l.candidates.get(e.id) ?? []), l.named.get(e.frameProjectId)?.stories ?? []);
 
 function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
   const view = episodeView(e, l);
+  const hold = holdOf(e, l);
   const settings = EpisodeSettings.safeParse(e.settings);
   const topic = settings.success ? (settings.data.topic ?? null) : null;
   return {
@@ -438,8 +514,8 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     storiesTarget: e.storiesTarget,
     pilot: view.pilot,
     open: isOpen(e.status),
-    hold: e.holdReason ? { sentence: ownerHoldSentence(e.holdReason), at: e.heldAt?.toISOString() ?? null } : null,
-    journey: journeyOf(view, l),
+    hold: hold ? { sentence: hold.sentence, at: hold.at } : null,
+    journey: journeyOf(e, view, l, hold),
     frameUrl: l.frames.get(e.id) ?? null,
     cost: costOf(e, l.spend),
     href: `/episodes/${e.id}`,
@@ -464,33 +540,22 @@ export async function loadEpisodeSummaries(db: Database, o: { open?: boolean; cl
   return l.episodes.map((e) => summaryOf(e, l));
 }
 
-/** GET /api/episodes/:id: the episode as its page shows it (a 404 for none, or one of an internal channel). */
 /** How many stories the owner asked the studio to suggest, as the episode's settings keep it (null: not asked, the writer's own count). */
 export function suggestOf(settings: unknown): number | null {
   const n = (settings as { suggest?: unknown } | null)?.suggest;
   return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/**
- * More stories being found for the owner to pick from: the episode's open EPISODE_PITCH job (queued or running) in
- * TOP_UP mode, with how many it asks for (its input's `want`), and since when. Null: none, or another kind of pitch.
- */
-export function findingMoreOf(job: { input: unknown; createdAt: Date } | null): { want: number; since: string } | null {
-  const input = job?.input as { mode?: unknown; want?: unknown } | null | undefined;
-  if (!job || input?.mode !== 'TOP_UP' || typeof input.want !== 'number') return null;
-  return { want: input.want, since: job.createdAt.toISOString() };
-}
-
+/** GET /api/episodes/:id: the episode as its page shows it (a 404 for none, or one of an internal channel). */
 export async function loadEpisodePage(db: Database, id: string): Promise<EpisodePageView> {
   const e = UUID.test(id) ? await db.episode.findUnique({ where: { id }, include: { ...EPISODE_INCLUDE, channel: { select: { id: true, slug: true, name: true, internal: true } } } }) : null;
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
-  const [l, ledger, cuts, pitchJob] = await Promise.all([
+  const [l, ledger, cuts, channel] = await Promise.all([
     loadRows(db, [row]),
     db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' } }),
-    // An open pitch job of the episode: a TOP_UP one while the stories wait for the owner is "finding more".
-    db.job.findFirst({ where: { projectId: row.frameProjectId, type: 'EPISODE_PITCH', status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' }, select: { input: true, createdAt: true } }),
+    db.channel.findUniqueOrThrow({ where: { id: row.channelId }, select: { status: true } }),
   ]);
   const decisions = new Map<string, CommissioningDecisionView[]>();
   for (const d of ledger) {
@@ -501,21 +566,21 @@ export async function loadEpisodePage(db: Database, id: string): Promise<Episode
   }
   const view = episodeView(row, l, { decisions, cuts: cuts.map(cutView) });
   const settings = EpisodeSettings.safeParse(row.settings);
-  const escalation = l.escalation.get(row.frameProjectId);
-  const openHold = openHoldOf(row, escalation);
+  const openHold = holdOf(row, l);
   const namedStories = l.named.get(row.frameProjectId)?.stories ?? [];
-  const named: EpisodeNamedStoryView[] = namedStories.map((s) => ({ named: s.named, line: s.line, status: s.status, key: s.key, swapped: s.swapped, sentence: namedSentence(s, openHold?.message ?? null), lookedAgain: s.lookedAgain }));
+  const named = namedStories.map((s) => namedView(s, openHold));
   return {
     ...view,
     topic: settings.success ? (settings.data.topic ?? null) : null,
     brief: settings.success ? (settings.data.brief ?? null) : null,
     asked: settings.success ? (settings.data.named ?? []) : [],
     suggest: suggestOf(row.settings),
-    findingMore: row.status === 'PITCHED' ? findingMoreOf(pitchJob) : null,
+    topUps: l.topUps.get(row.id) ?? null,
+    channelStatus: channel.status,
     named,
     picks: picksOf(view.candidates, namedStories),
     openHold,
-    journey: journeyOf(view, l),
+    journey: journeyOf(row, view, l, openHold),
     cost: costOf(row, l.spend),
     frameUrl: l.frames.get(row.id) ?? null,
     since: (l.statusAt.get(row.frameProjectId) ?? row.createdAt).toISOString(),

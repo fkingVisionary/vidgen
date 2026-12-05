@@ -1,12 +1,13 @@
-import type { EpisodeHoldChoice, EpisodeOpenHoldView, EpisodePickView } from '@docengine/core';
+import type { EpisodeOpenHoldView, EpisodePickView, OwnerHoldChoice } from '@docengine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { episodesApi } from '../../api.ts';
-import { SHEET_WORDS, choiceLabel, placeYear, plainRefusal } from '../../episode-plan.ts';
+import { SHEET_WORDS, choiceCost, dollars, pickLabel, placeYear, plainRefusal } from '../../episode-plan.ts';
+import { withLocal } from '../../format.ts';
 
 /**
  * The New video sheet's parts (02): the bottom bar (what is asked, what it costs at most, the publishing account and
- * the one button), a story as a hook card to pick, and a hold with its sentence and its choices as buttons.
+ * the one button), a story as a hook card to pick, and a hold in the owner's words with its choices as buttons.
  */
 
 /**
@@ -40,9 +41,9 @@ export function SheetBar({
         {cost && <span data-bar-cost> · {cost}</span>}
       </p>
       {connection && connectHref && connection.configured && !connection.connected && (
-        <p className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs leading-snug break-words text-amber-900" data-not-connected>
-          {SHEET_WORDS.notConnected}{' '}
-          <a href={connectHref} className="font-medium underline">
+        <p className="flex flex-wrap items-center gap-x-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs leading-snug break-words text-amber-900" data-not-connected>
+          <span className="min-w-0 flex-1">{SHEET_WORDS.notConnected}</span>
+          <a href={connectHref} className="inline-flex min-h-11 min-w-11 items-center justify-center px-1 font-semibold underline">
             {SHEET_WORDS.connect}
           </a>
         </p>
@@ -52,7 +53,11 @@ export function SheetBar({
           {error}
         </p>
       )}
-      {note && !error && <p className="text-xs break-words text-stone-600">{note}</p>}
+      {note && !error && (
+        <p className="text-xs break-words text-stone-600" data-bar-note>
+          {note}
+        </p>
+      )}
       {children}
     </div>
   );
@@ -80,12 +85,17 @@ export function Stepper({ value, min, max, label, onChange, name, unit }: { valu
 /** The bar's one button: big and black. */
 export const bigButton = 'flex min-h-12 w-full items-center justify-center rounded-lg bg-stone-900 px-4 text-base font-semibold text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600';
 
+/** A small spinner beside work in progress. */
+export const Spinner = () => <span className="mt-1 size-4 shrink-0 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" aria-hidden="true" />;
+
 /**
- * One story to pick: where and when, over its hook. Picked: a thick border and its number in the told order. One the
- * owner named is in already, first, and marked so; it is not unpicked here.
+ * One story to pick: where and when, over its hook. Picked: a thick border and its number in the told order, which a
+ * screen reader says too ("picked 2nd"). One the owner named is in already, first, and marked so; it is not unpicked
+ * here. Once the count is full the others cannot be picked, and say why (`full`).
  */
-export function HookCard({ p, n, onToggle, disabled }: { p: EpisodePickView; n: number | null; onToggle?: () => void; disabled?: boolean }) {
+export function HookCard({ p, n, onToggle, full }: { p: EpisodePickView; n: number | null; onToggle?: () => void; full?: string | null }) {
   const on = n !== null;
+  const blocked = !!full && !on;
   const body = (
     <>
       <span className={`flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-bold ${on ? 'bg-stone-900 text-white' : 'border-2 border-stone-300 bg-white'}`} aria-hidden="true">
@@ -98,6 +108,11 @@ export function HookCard({ p, n, onToggle, disabled }: { p: EpisodePickView; n: 
         </span>
         <span className="block text-[15px] leading-snug font-medium break-words text-stone-900">{p.hook}</span>
         <span className="mt-0.5 block text-xs break-words text-stone-500">{p.title}</span>
+        <span className="sr-only">
+          {', '}
+          {pickLabel('', n, p.pinned).replace(/^, /, '')}
+          {blocked ? `. ${full}` : ''}
+        </span>
       </span>
     </>
   );
@@ -109,45 +124,102 @@ export function HookCard({ p, n, onToggle, disabled }: { p: EpisodePickView; n: 
       </div>
     );
   }
+  // aria-disabled, not disabled: a full list's other cards stay reachable and say why they cannot be picked.
   return (
-    <button type="button" className={`${frame} hover:ring-stone-400 disabled:opacity-50`} onClick={onToggle} aria-pressed={on} disabled={disabled && !on} data-pick={p.key} data-picked={on}>
+    <button
+      type="button"
+      className={`${frame} hover:ring-stone-400 aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
+      onClick={() => {
+        if (!blocked) onToggle();
+      }}
+      aria-pressed={on}
+      aria-disabled={blocked || undefined}
+      data-pick={p.key}
+      data-picked={on}
+    >
       {body}
     </button>
   );
 }
 
+/** The raw reason behind a hold, folded: for the curious, never the first thing the owner reads. */
+export function Details({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <details className="text-xs text-stone-600" data-hold-details>
+      <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium text-stone-700 select-none">{SHEET_WORDS.details}</summary>
+      <p className="pb-1 break-words whitespace-pre-wrap">{text}</p>
+    </details>
+  );
+}
+
 /**
- * A hold the owner answers: its sentence (one story's, or the hold's), and its choices as buttons, each sent as it
- * stands (resume accepts only what the hold offers). A refused answer is said under them.
+ * A hold the owner answers: its sentence in the owner's words (one story's, or the hold's), the raw reason folded
+ * under "Details", and its choices as buttons, each saying what it does to which story and, for a paid one, what it may
+ * spend; a paid one asks once more before it is sent. One answer at a time (a second tap sends nothing), and the
+ * card stays answered until the page has read the episode again. A refused answer is said under them.
  */
-export function HoldCard({ episodeId, sentence, choices, title }: { episodeId: string; sentence: string; choices: readonly EpisodeHoldChoice[]; title?: string }) {
+export function HoldCard({ episodeId, sentence, choices, details, title }: { episodeId: string; sentence: string; choices: readonly OwnerHoldChoice[]; details?: string | null; title?: string }) {
   const qc = useQueryClient();
+  const sending = useRef(false);
+  const [asking, setAsking] = useState<OwnerHoldChoice | null>(null);
+  const [answered, setAnswered] = useState(false);
   const answer = useMutation({
-    mutationFn: (c: EpisodeHoldChoice) => episodesApi.resume(episodeId, { action: c.action, ...(c.named !== undefined ? { named: c.named } : {}), ...(c.candidateKey !== undefined ? { candidateKey: c.candidateKey } : {}) }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['episode', episodeId] });
-      void qc.invalidateQueries({ queryKey: ['episodes'] });
-      void qc.invalidateQueries({ queryKey: ['inbox'] });
+    mutationFn: (c: OwnerHoldChoice) => episodesApi.resume(episodeId, { action: c.action, ...(c.named !== undefined ? { named: c.named } : {}), ...(c.candidateKey !== undefined ? { candidateKey: c.candidateKey } : {}) }),
+    onSuccess: async () => {
+      setAnswered(true);
+      await Promise.all([qc.invalidateQueries({ queryKey: ['episode', episodeId] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
+    },
+    onSettled: () => {
+      sending.current = false;
     },
   });
+  const send = (c: OwnerHoldChoice) => {
+    if (sending.current || answered) return;
+    sending.current = true;
+    setAsking(null);
+    answer.mutate(c);
+  };
+  const busy = answer.isPending || answered;
+  const key = (c: OwnerHoldChoice) => `${c.action}-${c.named ?? ''}-${c.candidateKey ?? ''}`;
   return (
     <section className="space-y-2.5 rounded-xl border-2 border-amber-400 bg-amber-50 px-3.5 py-3" data-hold>
       {title && <p className="text-xs font-semibold tracking-wide text-amber-900 uppercase">{title}</p>}
-      <p className="text-sm leading-snug break-words text-stone-900">{sentence}</p>
-      {choices.length > 0 && (
+      <p className="text-sm leading-snug break-words text-stone-900" data-hold-sentence>
+        {sentence}
+      </p>
+      <Details text={details ?? null} />
+      {choices.length > 0 && !asking && (
         <div className="flex flex-col gap-2">
-          {choices.map((c, i) => (
-            <button
-              key={`${c.action}-${c.named ?? ''}-${c.candidateKey ?? ''}`}
-              type="button"
-              disabled={answer.isPending}
-              onClick={() => answer.mutate(c)}
-              className={`min-h-11 rounded-lg px-3 py-2 text-left text-sm font-medium break-words disabled:opacity-50 ${i === 0 ? 'bg-stone-900 text-white hover:bg-stone-700' : 'bg-white text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50'}`}
-              data-choice={c.action}
-            >
-              {choiceLabel(c)}
+          {choices.map((c, i) => {
+            const cost = choiceCost(c.aboutUsd);
+            return (
+              <button
+                key={key(c)}
+                type="button"
+                disabled={busy}
+                onClick={() => (cost ? setAsking(c) : send(c))}
+                className={`flex min-h-11 flex-col items-start rounded-lg px-3 py-2 text-left text-sm font-medium break-words disabled:opacity-50 ${i === 0 ? 'bg-stone-900 text-white hover:bg-stone-700' : 'bg-white text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50'}`}
+                data-choice={c.action}
+              >
+                <span>{c.label}</span>
+                {cost && <span className={`text-xs font-normal ${i === 0 ? 'text-stone-300' : 'text-stone-600'}`}>{cost}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {asking && (
+        <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={asking.label} data-confirm={asking.action}>
+          <p className="text-sm break-words text-stone-900">{SHEET_WORDS.confirmSpend(asking.label, withLocal(dollars(asking.aboutUsd!), asking.aboutUsd))}</p>
+          <div className="flex gap-2">
+            <button type="button" disabled={busy} onClick={() => send(asking)} className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50" data-confirm-yes>
+              {SHEET_WORDS.confirmYes}
             </button>
-          ))}
+            <button type="button" onClick={() => setAsking(null)} className="min-h-11 flex-1 rounded-lg bg-white px-3 text-sm font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
+              {SHEET_WORDS.confirmNo}
+            </button>
+          </div>
         </div>
       )}
       {answer.isError && (
@@ -159,7 +231,20 @@ export function HoldCard({ episodeId, sentence, choices, title }: { episodeId: s
   );
 }
 
-/** The open hold's own card (a hold not about one named story): its sentence and its choices. */
+/** The open hold's own card (a hold not about one named story): its sentence, its details and its choices. */
 export function OpenHoldCard({ episodeId, hold }: { episodeId: string; hold: EpisodeOpenHoldView }) {
-  return <HoldCard episodeId={episodeId} sentence={hold.sentence} choices={hold.choices} title="On hold" />;
+  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" />;
+}
+
+/** Work in progress the owner waits for, with nothing to answer: a spinner and its sentence ("Looking again for …"). */
+export function WorkingCard({ sentence, note }: { sentence: string; note?: string | null }) {
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl bg-sky-50 px-3.5 py-3 ring-1 ring-sky-200" role="status" data-working>
+      <Spinner />
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-sm leading-snug font-medium break-words text-sky-950">{sentence}</p>
+        {note && <p className="text-xs break-words text-sky-900">{note}</p>}
+      </div>
+    </div>
+  );
 }

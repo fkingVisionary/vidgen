@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { episodesApi } from '../api.ts';
+import { api, episodesApi } from '../api.ts';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { EpisodeCard } from '../components/episode/EpisodeCard.tsx';
 import { ProductionCard, useBoard } from '../components/progress.tsx';
@@ -19,7 +19,9 @@ const chipOff = `${chip} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-
 export function MakingPage() {
   const { query: board } = useBoard();
   // The open episodes, above the films (none while episodes are switched off).
-  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 15_000 });
+  // Episodes are read only while they are switched on (the health says so): no episode route is called otherwise.
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: 15_000, enabled: health.data?.episodes === true });
   const openEpisodes = episodes.data ?? [];
   const [params, setParams] = useSearchParams();
   const filter = parseFilter(params.get('filter'));

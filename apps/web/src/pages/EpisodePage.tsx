@@ -1,10 +1,10 @@
-import type { EpisodePageView, JourneyTone } from '@docengine/core';
+import { topUpEstimateUsd, type EpisodePageView, type JourneyTone } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, episodesApi } from '../api.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
-import { HoldCard, HookCard, OpenHoldCard, SheetBar, Stepper, bigButton } from '../components/episode/sheet.tsx';
+import { Details, HoldCard, HookCard, OpenHoldCard, SheetBar, Spinner, Stepper, WorkingCard, bigButton } from '../components/episode/sheet.tsx';
 import { JourneyLanes, JourneyRail, JourneySpend, MockLabel } from '../components/progress.tsx';
 import {
   JUST_ASKED_MS,
@@ -13,9 +13,12 @@ import {
   MORE_MIN,
   SHEET_WORDS,
   barWords,
+  canSuggestMore,
+  choiceCost,
   choicesFor,
   denialProblem,
   findingMoreCount,
+  lookingNamed,
   pickNumber,
   pinnedPicks,
   plainRefusal,
@@ -23,6 +26,7 @@ import {
   startHint,
   suggestMoreRequest,
   togglePick,
+  topUpEnded,
   waitingNamed,
 } from '../episode-plan.ts';
 
@@ -37,8 +41,13 @@ export function EpisodePage() {
   const q = useQuery({
     queryKey: ['episode', id],
     queryFn: () => episodesApi.episode(id),
-    refetchInterval: (query) => (query.state.data?.status === 'PITCHING' || query.state.data?.findingMore ? 4_000 : 15_000),
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d?.status === 'PITCHING' || d?.topUps?.pending || d?.named.some((s) => s.looking) ? 4_000 : 15_000;
+    },
   });
+  // Said once the page has moved on: a Start this tab sent after the episode had started elsewhere.
+  const [notice, setNotice] = useState<string | null>(null);
   const e = q.data;
   if (q.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
   if (q.isError) {
@@ -57,8 +66,8 @@ export function EpisodePage() {
     <div className="space-y-5" data-episode-page={e!.status}>
       <Header e={e!} picking={picking} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}
-      {e!.status === 'PITCHED' && <Picking key={e!.id} e={e!} />}
-      {!picking && <Following e={e!} />}
+      {e!.status === 'PITCHED' && <Picking key={e!.id} e={e!} onStartedElsewhere={() => setNotice(SHEET_WORDS.startedAlready)} />}
+      {!picking && <Following e={e!} notice={notice} />}
     </div>
   );
 }
@@ -114,21 +123,56 @@ function Asked({ e }: { e: EpisodePageView }) {
   );
 }
 
-/** PITCHING: the writer is finding the stories (read again every few seconds). */
+/**
+ * PITCHING: the writer is finding the stories (read again every few seconds), said as it is: being found (a spinner),
+ * waiting to start (its job not taken yet), or held (the hold alone, in the owner's words, never under a spinner).
+ */
 function Finding({ e }: { e: EpisodePageView }) {
+  const { now } = e.journey;
+  if (e.openHold) {
+    return (
+      <>
+        {e.openHold.choices.length > 0 ? (
+          <OpenHoldCard episodeId={e.id} hold={e.openHold} />
+        ) : (
+          <section className="space-y-1 rounded-xl border-2 border-amber-400 bg-amber-50 px-3.5 py-3" data-hold>
+            <p className="text-sm leading-snug break-words text-stone-900">{e.openHold.sentence}</p>
+            <Details text={e.openHold.details} />
+          </section>
+        )}
+        <Asked e={e} />
+      </>
+    );
+  }
+  const moving = now.tone === 'NOW';
   return (
     <>
-      <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-4 py-4" aria-live="polite" data-finding>
-        <span className="mt-1 size-4 shrink-0 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" aria-hidden="true" />
+      <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-4 py-4" aria-live="polite" data-finding={moving ? 'working' : 'waiting'}>
+        {moving ? <Spinner /> : <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]}`} aria-hidden="true" />}
         <div className="min-w-0 space-y-1">
-          <h2 className="text-base font-semibold text-stone-900">{SHEET_WORDS.finding}</h2>
+          <h2 className="text-base font-semibold text-stone-900">{moving ? SHEET_WORDS.finding : now.text}</h2>
+          {!moving && now.more && <p className="text-sm text-stone-600">{now.more}</p>}
           <p className="text-sm text-stone-600">{SHEET_WORDS.findingNote}</p>
         </div>
       </section>
-      {e.openHold && e.openHold.choices.length > 0 && <OpenHoldCard episodeId={e.id} hold={e.openHold} />}
       <Asked e={e} />
     </>
   );
+}
+
+/** Calls the function at most once until `release` (a second tap while the first is sent sends nothing). */
+function useOnce() {
+  const busy = useRef(false);
+  return {
+    run: (f: () => void) => {
+      if (busy.current) return;
+      busy.current = true;
+      f();
+    },
+    release: () => {
+      busy.current = false;
+    },
+  };
 }
 
 /**
@@ -137,32 +181,56 @@ function Finding({ e }: { e: EpisodePageView }) {
  * approves Gate 1 with the picked first; "Suggest more" asks for more stories to pick from (they join the list, and
  * the owner's picks stay); "Not these, pitch again" turns them down with a reason and goes back to step one, filled in.
  */
-function Picking({ e }: { e: EpisodePageView }) {
+function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsewhere: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [tapped, setPicked] = useState<string[]>([]);
   const [denying, setDenying] = useState(false);
   const [reason, setReason] = useState('');
+  // Start stays pressed once it is accepted, until the page has read the episode again (and moves on).
+  const [started, setStarted] = useState(false);
+  const once = useOnce();
   const pinned = pinnedPicks(e.picks);
   const waiting = waitingNamed(e);
+  const looking = lookingNamed(e);
   const others = e.picks.filter((p) => !p.pinned && p.status === 'PITCHED');
   const room = Math.max(0, e.storiesTarget - pinned.length);
   // The owner's taps, kept while stories join or a hold's answer pins one: only those still to pick, within the room.
   const picked = tapped.filter((k) => others.some((p) => p.key === k)).slice(0, room);
-  const counts = { pinned: pinned.length, picked: picked.length, count: e.storiesTarget, waiting: waiting.length > 0 };
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ['episode', e.id] });
-    void qc.invalidateQueries({ queryKey: ['episodes'] });
-    void qc.invalidateQueries({ queryKey: ['inbox'] });
+  const counts = {
+    pinned: pinned.length,
+    picked: picked.length,
+    count: e.storiesTarget,
+    waiting: waiting.length > 0,
+    looking: looking[0]?.line ?? null,
+    findingMore: !!e.topUps?.pending,
+    channelOff: e.channelStatus === 'ACTIVE' ? null : { name: e.channel.name, status: e.channelStatus },
   };
-  const start = useMutation({ mutationFn: () => episodesApi.decide(e.id, { decision: 'APPROVE', ...(picked.length ? { first: picked } : {}) }), onSuccess: refresh });
+  const refresh = () =>
+    Promise.all([qc.invalidateQueries({ queryKey: ['episode', e.id] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
+  const start = useMutation({
+    mutationFn: () => episodesApi.decide(e.id, { decision: 'APPROVE', ...(picked.length ? { first: picked } : {}) }),
+    onSuccess: async () => {
+      setStarted(true);
+      await refresh();
+    },
+    onError: (err) => {
+      // Refused (409): the page reads the episode again. One already decided in another tab has started: say so.
+      if (err instanceof ApiError && err.status === 409) {
+        if (/already decided|is not pitched|not at Gate 1/i.test(err.message)) onStartedElsewhere();
+        void refresh();
+      }
+    },
+    onSettled: once.release,
+  });
   const deny = useMutation({
     mutationFn: () => episodesApi.decide(e.id, { decision: 'DENY', reason: reason.trim() }),
     onSuccess: () => {
-      refresh();
+      void refresh();
       void qc.invalidateQueries({ queryKey: ['readiness'] });
       void navigate(`/new?channel=${encodeURIComponent(e.channel.slug)}&from=${e.id}`);
     },
+    onSettled: once.release,
   });
   // A hold not about one of the named stories: a weak pitch's (Gate 1 decides it), or one with choices of its own.
   const otherHold = e.openHold && !e.openHold.choices.some((c) => c.named !== undefined) ? e.openHold : null;
@@ -181,17 +249,25 @@ function Picking({ e }: { e: EpisodePageView }) {
         </p>
       )}
       {otherHold && otherHold.choices.length > 0 && <OpenHoldCard episodeId={e.id} hold={otherHold} />}
-      {otherHold && otherHold.choices.length === 0 && <p className="rounded-md bg-amber-50 px-3 py-2 text-sm break-words text-amber-900">{otherHold.sentence} Picking the stories and starting answers it.</p>}
+      {otherHold && otherHold.choices.length === 0 && (
+        <div className="rounded-md bg-amber-50 px-3 py-2 text-sm break-words text-amber-900" data-pitch-note>
+          <p>{otherHold.sentence}</p>
+          <Details text={otherHold.details} />
+        </div>
+      )}
 
       <div className="space-y-2.5" data-picks>
         {pinned.map((p) => (
           <HookCard key={p.key} p={p} n={pickNumber(e.picks, picked, p.key)} />
         ))}
+        {looking.map((s) => (
+          <WorkingCard key={s.named} sentence={s.sentence ?? SHEET_WORDS.lookingStart(s.line)} note={SHEET_WORDS.youAsked} />
+        ))}
         {waiting.map((s) => (
-          <HoldCard key={s.named} episodeId={e.id} title={SHEET_WORDS.youAsked} sentence={s.sentence ?? `We could not confirm "${s.line}".`} choices={choicesFor(e, s.named)} />
+          <HoldCard key={s.named} episodeId={e.id} title={SHEET_WORDS.youAsked} sentence={s.sentence ?? e.openHold?.sentence ?? ''} details={e.openHold?.details ?? null} choices={choicesFor(e, s.named)} />
         ))}
         {others.map((p) => (
-          <HookCard key={p.key} p={p} n={pickNumber(e.picks, picked, p.key)} onToggle={() => setPicked(togglePick(picked, p.key, room))} disabled={picked.length >= room} />
+          <HookCard key={p.key} p={p} n={pickNumber(e.picks, picked, p.key)} onToggle={() => setPicked(togglePick(picked, p.key, room))} full={picked.length >= room ? SHEET_WORDS.pickFull(room) : null} />
         ))}
       </div>
       <SuggestMore e={e} stories={others.length} />
@@ -207,7 +283,7 @@ function Picking({ e }: { e: EpisodePageView }) {
             className="space-y-2 rounded-lg border border-stone-200 bg-white p-3"
             onSubmit={(ev) => {
               ev.preventDefault();
-              if (!denialProblem(reason)) deny.mutate();
+              if (!denialProblem(reason)) once.run(() => deny.mutate());
             }}
           >
             <label htmlFor="deny-reason" className="block text-sm font-semibold text-stone-900">
@@ -232,8 +308,8 @@ function Picking({ e }: { e: EpisodePageView }) {
       </div>
 
       <SheetBar what={bar.what} cost={bar.cost} note={startHint(counts)} error={start.isError ? plainRefusal(start.error.message) : null}>
-        <button type="button" className={bigButton} disabled={!startEnabled(counts) || start.isPending} onClick={() => start.mutate()} data-start>
-          {start.isPending ? 'Starting…' : SHEET_WORDS.start}
+        <button type="button" className={bigButton} disabled={!startEnabled(counts) || start.isPending || started} onClick={() => once.run(() => start.mutate())} data-start>
+          {start.isPending || started ? 'Starting…' : SHEET_WORDS.start}
         </button>
       </SheetBar>
     </>
@@ -252,6 +328,7 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
   const [note, setNote] = useState('');
   const [asked, setAsked] = useState<{ n: number; at: number; stories: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const once = useOnce();
   const ask = useMutation({
     mutationFn: () => episodesApi.suggest(e.id, suggestMoreRequest(count, note)),
     onSuccess: (r) => {
@@ -259,7 +336,9 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
       setOpen(false);
       setNote('');
       void qc.invalidateQueries({ queryKey: ['episode', e.id] });
+      void qc.invalidateQueries({ queryKey: ['inbox'] });
     },
+    onSettled: once.release,
   });
   // Until the read model shows the top-up, the page goes by what was just asked: look again once that while is over.
   useEffect(() => {
@@ -269,10 +348,10 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
   }, [asked]);
   const finding = findingMoreCount(e, asked, Math.max(now, asked?.at ?? 0), stories);
 
-  if (finding !== null || e.findingMore) {
+  if (finding !== null) {
     return (
       <section className="flex items-start gap-3 rounded-lg border border-stone-200 bg-white px-3.5 py-3" aria-live="polite" data-finding-more>
-        <span className="mt-1 size-4 shrink-0 animate-spin rounded-full border-2 border-sky-500 border-t-transparent" aria-hidden="true" />
+        <Spinner />
         <div className="min-w-0 space-y-0.5">
           <p className="text-sm font-semibold text-stone-900">{SHEET_WORDS.findingMore(finding)}</p>
           <p className="text-xs text-stone-600">{SHEET_WORDS.findingMoreNote}</p>
@@ -280,15 +359,34 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
       </section>
     );
   }
+  const ended = topUpEnded(e);
+  const endedLine = ended && (
+    <p className="text-sm break-words text-stone-700" role="status" data-top-up-ended>
+      {ended}
+    </p>
+  );
+  if (!canSuggestMore(e)) {
+    // The asks are used (or none can be made here): Suggest more is gone, and the page says why.
+    return (
+      <div className="space-y-1">
+        {endedLine}
+        {e.topUps && e.topUps.left === 0 && <p className="text-sm text-stone-600" data-no-asks-left>{SHEET_WORDS.noAsksLeft}</p>}
+      </div>
+    );
+  }
   if (!open) {
     return (
       <div className="space-y-1">
+        {endedLine}
         <button type="button" className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-lg bg-white text-sm font-semibold text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50" onClick={() => setOpen(true)} data-suggest-more>
           <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14" />
           </svg>
           {SHEET_WORDS.suggestMore}
         </button>
+        <p className="text-center text-xs text-stone-500" data-asks-left>
+          {SHEET_WORDS.asksLeft(e.topUps!.left)}
+        </p>
         {ask.isError && (
           <p role="alert" className="text-sm break-words text-red-700">
             {plainRefusal(ask.error.message)}
@@ -302,11 +400,13 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
       className="space-y-3 rounded-lg border border-stone-200 bg-white p-3"
       onSubmit={(ev) => {
         ev.preventDefault();
-        ask.mutate();
+        once.run(() => ask.mutate());
       }}
       data-suggest-more-form
     >
-      <p className="text-sm font-semibold text-stone-900">{SHEET_WORDS.suggestMore}</p>
+      <p className="text-sm font-semibold text-stone-900">
+        {SHEET_WORDS.suggestMore} <span className="font-normal text-stone-500">· {SHEET_WORDS.asksLeft(e.topUps!.left)}</span>
+      </p>
       <div className="space-y-1">
         <p className="text-sm text-stone-700">{SHEET_WORDS.suggestMoreHow}</p>
         <Stepper value={count} min={MORE_MIN} max={MORE_MAX} label={SHEET_WORDS.suggestMoreHow} onChange={setCount} name="more" />
@@ -317,6 +417,9 @@ function SuggestMore({ e, stories }: { e: EpisodePageView; stories: number }) {
         </label>
         <input id="more-note" className="w-full min-w-0 rounded-lg border border-stone-300 px-3 py-2.5 text-base" value={note} maxLength={500} placeholder={SHEET_WORDS.suggestMoreNotePlaceholder} onChange={(ev) => setNote(ev.target.value)} />
       </div>
+      <p className="text-xs text-stone-600" data-suggest-more-cost>
+        {choiceCost(topUpEstimateUsd(count))}
+      </p>
       {ask.isError && (
         <p role="alert" className="text-sm break-words text-red-700">
           {plainRefusal(ask.error.message)}
@@ -344,11 +447,16 @@ const DOT: Record<JourneyTone, string> = {
 };
 
 /** Once started: the now sentence, the six steps with a lane per story, any hold as one card, and the spend against the cap. */
-function Following({ e }: { e: EpisodePageView }) {
+function Following({ e, notice }: { e: EpisodePageView; notice: string | null }) {
   const { now } = e.journey;
   const second = now.more ?? (now.left ? `${now.left[0]!.toUpperCase()}${now.left.slice(1)}.` : null);
   return (
     <>
+      {notice && (
+        <p role="status" className="rounded-md bg-sky-50 px-3 py-2 text-sm break-words text-sky-950 ring-1 ring-sky-200" data-notice>
+          {notice}
+        </p>
+      )}
       <section className="rounded-lg border border-stone-200 bg-white px-4 py-3" aria-label="Now" data-now-card data-tone={now.tone}>
         <div className="flex items-start gap-2.5">
           <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]}`} aria-hidden="true" />
@@ -359,7 +467,12 @@ function Following({ e }: { e: EpisodePageView }) {
         </div>
       </section>
       {e.openHold && e.openHold.choices.length > 0 && <OpenHoldCard episodeId={e.id} hold={e.openHold} />}
-      {e.openHold && e.openHold.choices.length === 0 && <p className="rounded-md bg-amber-50 px-3 py-2 text-sm break-words text-amber-900">{e.openHold.sentence}</p>}
+      {e.openHold && e.openHold.choices.length === 0 && (
+        <div className="rounded-md bg-amber-50 px-3 py-2 text-sm break-words text-amber-900">
+          <p>{e.openHold.sentence}</p>
+          <Details text={e.openHold.details} />
+        </div>
+      )}
       <section className="space-y-3 rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>
         <JourneyRail j={e.journey} />
         {e.journey.lanes.length > 0 && <JourneyLanes lanes={e.journey.lanes} />}

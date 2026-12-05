@@ -2,6 +2,7 @@ import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type EpisodePageView, type EpisodeReadinessView, type EpisodeSummaryView, type HealthView, type PitchCandidate } from '@docengine/core';
 import { NAMED_NOT_FOUND } from '@docengine/judge';
+import { emptyDraft, pitchRequest } from '../../../web/src/episode-plan.ts';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch, type StoryOpts } from '@docengine/judge/episodes/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
@@ -193,6 +194,19 @@ describe('the episode routes', () => {
       expect(await db.providerCall.count()).toBe(0);
     });
 
+    it("takes the New video sheet's own request as the web sends it: the empty sheet, and one with a topic and how many to suggest", async () => {
+      const s = await start();
+      await sayWhat();
+      await sayWhat('say-what-2');
+      const plain = await s.ok<{ storiesTarget: number; topic: string | null }>(await s.post('/api/channels/say-what/episodes/pitch', pitchRequest(emptyDraft(3))), 201);
+      expect(plain).toMatchObject({ storiesTarget: 3, topic: null });
+      const asked = pitchRequest({ ...emptyDraft(3), topic: `  ${TOPIC} `, suggest: 10 });
+      expect(asked).toEqual({ stories: 3, suggest: 10, topic: TOPIC });
+      const ep = await s.ok<{ id: string; topic: string | null }>(await s.post('/api/channels/say-what-2/episodes/pitch', asked), 201);
+      expect(ep.topic).toBe(TOPIC);
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).suggest).toBe(10);
+    });
+
     it('refuses in plain words (409) what the episode service refuses, and a malformed request (400)', async () => {
       const s = await start();
       await sayWhat();
@@ -239,9 +253,14 @@ describe('the episode routes', () => {
       const s = await start();
       await sayWhat();
       const ep = await s.ok<{ id: string }>(await s.post('/api/channels/say-what/episodes/pitch', PILOT_REQUEST), 201);
+      await s.c.director!.settled();
       const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
-      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, asked: PILOT, named: [], suggest: null, findingMore: null, picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
-      expect(page.journey).toMatchObject({ kind: 'EPISODE', stop: 'STORIES', now: { tone: 'NOW', text: 'Finding stories' }, lanes: [], what: 'pilot · 3 stories' });
+      expect(page).toMatchObject({ id: ep.id, status: 'PITCHING', channel: { slug: 'say-what', name: 'Say What?' }, channelStatus: 'ACTIVE', storiesTarget: 3, pilot: true, topic: TOPIC, brief: null, asked: PILOT, named: [], suggest: null, topUps: null, picks: [], openHold: null, episodeCapUsd: 66, cost: { spentUsd: 0, capUsd: 66, over: false } });
+      // Its pitch job is queued and no worker has taken it (the runner is drained by hand here): it waits to start.
+      expect(page.journey).toMatchObject({ kind: 'EPISODE', stop: 'STORIES', now: { tone: 'WAITING', text: 'Waiting to start', more: 'Nothing has picked it up yet.' }, badge: 'Waiting', lanes: [], what: 'pilot · 3 stories' });
+      // Taken: being found.
+      await db.job.updateMany({ where: { projectId: page.frameProjectId }, data: { status: 'RUNNING' } });
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).journey.now).toMatchObject({ tone: 'NOW', text: 'Finding stories' });
       expect((await s.get('/api/episodes/not-an-id')).statusCode).toBe(404);
       expect((await s.get('/api/episodes/0190a5a4-0000-7000-8000-000000000000')).statusCode).toBe(404);
     });
@@ -251,11 +270,11 @@ describe('the episode routes', () => {
       const ep = await pitchedPilot(s, { held: true });
       const page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
       expect(page).toMatchObject({ status: 'PITCHED', theme: TOPIC, topic: TOPIC });
-      const sentence = `We could not confirm "${PILOT[1]}": ${NAMED_NOT_FOUND}.`;
+      const raw = `We could not confirm "${PILOT[1]}": ${NAMED_NOT_FOUND}.`;
       expect(page.named).toEqual([
-        { named: 1, line: PILOT[0], status: 'PINNED', key: 'K5', swapped: false, sentence: null, lookedAgain: false },
-        { named: 2, line: PILOT[1], status: 'MISSING', key: null, swapped: false, sentence, lookedAgain: false },
-        { named: 3, line: PILOT[2], status: 'PINNED', key: 'K3', swapped: false, sentence: null, lookedAgain: false },
+        { named: 1, line: PILOT[0], status: 'PINNED', key: 'K5', swapped: false, sentence: null, lookedAgain: false, looking: false },
+        { named: 2, line: PILOT[1], status: 'MISSING', key: null, swapped: false, sentence: `We could not confirm “${PILOT[1]}”: ${NAMED_NOT_FOUND}.`, lookedAgain: false, looking: false },
+        { named: 3, line: PILOT[2], status: 'PINNED', key: 'K3', swapped: false, sentence: null, lookedAgain: false, looking: false },
       ]);
       expect(page.picks.map((p) => [p.key, p.named, p.pinned])).toEqual([
         ['K5', 1, true],
@@ -265,15 +284,17 @@ describe('the episode routes', () => {
         ['K4', null, false],
       ]);
       expect(page.picks[0]).toMatchObject({ title: 'The Great Hanoi Rat Hunt', hook: expect.any(String), place: 'Hanoi', year: '1902', status: 'PITCHED' });
+      // In the owner's words, the raw reason kept for its Details; each choice says which story, and what it may spend.
       expect(page.openHold).toEqual({
         kind: 'pitch',
         code: 'named-missing',
-        sentence: `${sentence} You can pick the stories once it is answered.`,
-        message: `${sentence} Gate 1 waits until it is answered.`,
+        sentence: `We could not confirm “${PILOT[1]}”. Choose what to do with it, then pick the stories.`,
+        details: `${raw} Gate 1 waits until it is answered.`,
+        message: `${raw} Gate 1 waits until it is answered.`,
         choices: [
-          { action: 'KEEP_LOOKING', named: 2, label: `Keep looking for "${PILOT[1]}" (one more pitch call)` },
-          { action: 'DROP', named: 2, label: `Drop "${PILOT[1]}": its place goes to the next story` },
-          { action: 'SWAP', named: 2, candidateKey: 'K2', label: `Swap in K2 "The Mississippi Bubble" for "${PILOT[1]}"` },
+          { action: 'KEEP_LOOKING', named: 2, label: `Look again for “${PILOT[1]}”`, aboutUsd: 0.25 },
+          { action: 'DROP', named: 2, label: `Drop “${PILOT[1]}”`, aboutUsd: null },
+          { action: 'SWAP', named: 2, candidateKey: 'K2', label: `Use “The Mississippi Bubble” instead of “${PILOT[1]}”`, aboutUsd: null },
         ],
         at: expect.any(String),
         atGate1: false,
@@ -283,26 +304,59 @@ describe('the episode routes', () => {
       expect(page.cost.spentUsd).toBeGreaterThan(0);
     });
 
-    it("while more stories are found at the owner's ask: the open TOP_UP pitch and how many it asks for; how many to suggest, as the settings keep it", async () => {
+    it("while more stories the owner asked for are found: the ask being answered (Start waits), the asks used and left, how it ended; the Director's own top-up and a look are not it", async () => {
       const s = await start();
       const ep = await pitchedPilot(s);
       let page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
-      expect(page).toMatchObject({ status: 'PITCHED', suggest: null, findingMore: null });
-      // "Suggest more" queues one TOP_UP pitch job on the frame project (the service's, in package PITCH-1): stood in here.
-      const job = await db.job.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'QUEUED', phaseSeq: 0, input: { episodeId: ep.id, mode: 'TOP_UP', want: 4 } } });
-      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
-      expect(page.findingMore).toEqual({ want: 4, since: job.createdAt.toISOString() });
-      await db.job.update({ where: { id: job.id }, data: { status: 'RUNNING' } });
-      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toEqual({ want: 4, since: job.createdAt.toISOString() });
-      await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED' } });
-      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toBeNull();
-      // One more look for a named story is not "finding more".
+      expect(page).toMatchObject({ status: 'PITCHED', suggest: null, topUps: { pending: null, used: 0, left: 3, last: null } });
+      expect(page.journey.now).toMatchObject({ tone: 'YOU' });
+      // The Director's own top-up, and one more look for a named story, are not the owner's ask.
+      await db.job.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'RUNNING', phaseSeq: 0, input: { episodeId: ep.id, mode: 'TOP_UP', want: 4 } } });
       await db.job.create({ data: { projectId: ep.frameProjectId, type: 'EPISODE_PITCH', status: 'QUEUED', phaseSeq: 0, input: { episodeId: ep.id, mode: 'NAMED', want: 1, named: 2 } } });
-      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).findingMore).toBeNull();
+      expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).topUps).toMatchObject({ pending: null, used: 0, left: 3 });
+      await db.job.updateMany({ where: { projectId: ep.frameProjectId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'CANCELLED' } });
+
+      // "Suggest more": asked, then its job queued by the Director.
+      expect(await s.ok<{ asked: number }>(await s.post(`/api/episodes/${ep.id}/suggest`, { count: 4, note: 'More from Asia' }), 202)).toMatchObject({ asked: 4 });
+      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.topUps).toMatchObject({ pending: { count: 4, note: 'More from Asia' }, used: 1, left: 2, last: null });
+      expect(page.journey.now).toMatchObject({ tone: 'NOW', text: 'Finding more stories' });
+      const early = await s.post(`/api/episodes/${ep.id}/decision`, { decision: 'APPROVE' });
+      expect(early.statusCode).toBe(409);
+      expect(early.json().message).toBe("We're still finding more stories for this episode: pick once they are in");
+      await s.c.director!.settled();
+      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.topUps?.pending).toMatchObject({ status: 'QUEUED', jobId: expect.any(String) });
+      // Its job failed: the ask is not counted, and the page says how it ended.
+      await db.job.update({ where: { id: page.topUps!.pending!.jobId! }, data: { status: 'FAILED', error: 'boom' } });
+      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.topUps).toMatchObject({ pending: null, used: 0, left: 3, last: { status: 'FAILED', error: 'boom' } });
+      expect(page.journey.now).toMatchObject({ tone: 'YOU' });
       // The suggestion count the owner asked for, as the episode's settings keep it.
       const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id }, select: { settings: true } });
       await db.episode.update({ where: { id: ep.id }, data: { settings: { ...(row.settings as object), suggest: 10 } } });
       expect((await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`))).suggest).toBe(10);
+    });
+
+    it('a named story looked for again is work in progress: no hold, the sentence says so, Start waits; when the look ends without it, the hold returns', async () => {
+      const s = await start();
+      const ep = await pitchedPilot(s, { held: true });
+      await s.ok(await s.post(`/api/episodes/${ep.id}/resume`, { action: 'KEEP_LOOKING', named: 2 }));
+      await s.c.director!.settled();
+      let page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.openHold).toBeNull();
+      expect(page.named[1]).toMatchObject({ status: 'LOOKING', looking: true, sentence: `Looking again for “${PILOT[1]}”…` });
+      expect(page.journey.now).toMatchObject({ tone: 'NOW', text: 'Looking again for a story you named' });
+      const early = await s.post(`/api/episodes/${ep.id}/decision`, { decision: 'APPROVE' });
+      expect(early.statusCode).toBe(409);
+      // The look ends without the story (the scripted writer has no answer for it): held again, asking about it.
+      await s.settle();
+      page = await s.ok<EpisodePageView>(await s.get(`/api/episodes/${ep.id}`));
+      expect(page.openHold).toMatchObject({ code: 'named-missing', sentence: `We could not confirm “${PILOT[1]}”. Choose what to do with it, then pick the stories.` });
+      expect(page.openHold!.choices.map((c) => c.action)).not.toContain('KEEP_LOOKING');
+      expect(page.named[1]).toMatchObject({ status: 'LOOKING', looking: false });
+      expect(page.named[1]!.sentence).toMatch(new RegExp(`^We looked again for “${PILOT[1]!.replace(/[()]/g, '.')}”`));
+      expect(page.journey.now).toMatchObject({ tone: 'YOU' });
     });
 
     it('Gate 1 waits for the answer (409); the hold takes only what it offers; then the owner picks and starts it, picks first', async () => {

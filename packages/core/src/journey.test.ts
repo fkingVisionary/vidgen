@@ -10,6 +10,7 @@ import {
   deriveJourney,
   journeySpan,
   storiesWords,
+  type EpisodeJourneyInput,
   type Journey,
   type JourneyStop,
 } from './journey.ts';
@@ -336,6 +337,31 @@ describe('an episode', () => {
     expect(own('REJECTED').now).toMatchObject({ tone: 'ENDED', text: 'Not going out: you turned it down' });
     expect(deriveEpisodeJourney(episode('DENIED', { candidates: picks('PITCHED') })).now).toMatchObject({ tone: 'ENDED', text: 'Not made: you turned the stories down' });
     expect(deriveEpisodeJourney(episode('PITCHING', { candidates: [] })).now).toMatchObject({ tone: 'NOW', text: 'Finding stories' });
+  });
+
+  it('with what is actually moving: working only while something works; a queued job waits to start; a step nothing does waits', () => {
+    const quiet = { running: false, queued: false, fresh: false };
+    const at = (status: Parameters<typeof episode>[0], activity: EpisodeJourneyInput['activity'], o: Parameters<typeof episode>[1] = {}) =>
+      deriveEpisodeJourney({ ...episode(status, { stories: [1, 2, 3].map((n) => story(n, 'SCRIPT_APPROVED')), ...o }), activity });
+    // The order is not built yet: nothing claims it is being done, nor that nothing needs the owner.
+    const ordering = at('ORDERING', quiet);
+    expect(ordering.now).toEqual({ tone: 'WAITING', text: 'Waiting: the next step is not running yet', left: null, sentence: 'Waiting: the next step is not running yet', more: null });
+    expect(ordering.badge).toBe('Waiting');
+    expect(states(ordering)).toMatchObject({ WRITING: 'WAITING' });
+    // Just reached: the next look may be starting it.
+    expect(at('ORDERING', { ...quiet, fresh: true }).now).toMatchObject({ tone: 'NOW', text: 'Getting the next step ready' });
+    expect(at('ASSEMBLING', { ...quiet, running: true }).now).toMatchObject({ tone: 'NOW', text: 'Putting the video together' });
+    // A job no worker has taken.
+    expect(at('PITCHING', { ...quiet, queued: true, fresh: true }, { candidates: [] }).now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start', more: 'Nothing has picked it up yet.' });
+    expect(at('PITCHING', { ...quiet, running: true }, { candidates: [] }).now).toMatchObject({ tone: 'NOW', text: 'Finding stories' });
+    // Researching: a queued story is not working.
+    const queued = at('COMMISSIONING', { ...quiet, queued: true }, { candidates: picks('RESEARCHING'), stories: [1, 2, 3].map((n) => story(n, 'RESEARCHING')) });
+    expect(queued.now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start' });
+    expect(queued.lanes.map((l) => l.state)).toEqual(['WAITING', 'WAITING', 'WAITING']);
+    // Picking waits while a named story is looked for again, or more are found.
+    expect(at('PITCHED', { ...quiet, running: true, finding: 'LOOKING' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'NOW', text: 'Looking again for a story you named' });
+    expect(at('PITCHED', { ...quiet, finding: 'MORE' }, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'NOW', text: 'Finding more stories' });
+    expect(at('PITCHED', quiet, { candidates: picks('PITCHED') }).now).toMatchObject({ tone: 'YOU', text: 'Waiting for you: approve the stories' });
   });
 
   it('fills a slot no story holds yet, and says "the story" for an episode of one', () => {

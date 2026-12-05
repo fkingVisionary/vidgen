@@ -3,13 +3,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   JUST_ASKED_MS,
   barWords,
-  choiceLabel,
+  canSuggestMore,
+  choiceCost,
   clampSuggest,
   denialProblem,
   emptyDraft,
   findingMoreCount,
+  guideMakes,
+  lookingNamed,
   minutesWords,
   namedLines,
+  pickLabel,
   pickNumber,
   pitchProblems,
   pitchRequest,
@@ -17,11 +21,14 @@ import {
   plainRefusal,
   prefillFrom,
   refusalField,
+  sheetChannel,
   startEnabled,
   startHint,
   suggestMoreRequest,
   togglePick,
+  topUpEnded,
   validationField,
+  waitingNamed,
   withStories,
 } from './episode-plan.ts';
 import { setDisplayCurrency } from './format.ts';
@@ -71,17 +78,32 @@ describe('step one: the request', () => {
     expect(pitchProblems({ ...emptyDraft(3), named: `${PILOT[0]}\n${PILOT[0]}` }, WINDOW_3).named).toMatch(/is named twice\.$/);
   });
 
-  it('fills step one again from an episode turned down', () => {
-    expect(prefillFrom({ storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: PILOT, runtimeMinutes: WINDOW_3, suggest: 10 }, WINDOW_3)).toEqual({
+  it('chooses the channel by what its guide makes, and fills step one again from an episode turned down, but not its topic (set aside for 90 days)', () => {
+    expect(guideMakes({ content: { profile: { editorial: { defaultFormat: 'ANTHOLOGY', formats: [{ key: 'ANTHOLOGY' }] } } } })).toBe('EPISODE');
+    expect(guideMakes({ content: { profile: { editorial: { formats: [{ key: 'ANTHOLOGY' }] } } } })).toBe('FILM');
+    expect(guideMakes(null)).toBe('FILM');
+    const chans = [
+      { slug: 'films', status: 'ACTIVE' },
+      { slug: 'paused', status: 'PAUSED' },
+      { slug: 'say-what', status: 'ACTIVE' },
+    ];
+    const makes = (slug: string) => (slug === 'say-what' ? 'EPISODE' : 'FILM') as 'EPISODE' | 'FILM';
+    expect(sheetChannel(chans, null, makes)).toEqual({ channel: chans[2], unknown: false });
+    expect(sheetChannel(chans, 'paused', makes)).toEqual({ channel: chans[1], unknown: false });
+    expect(sheetChannel(chans, 'films', makes)).toEqual({ channel: chans[0], unknown: false });
+    expect(sheetChannel(chans, 'nowhere', makes)).toEqual({ channel: chans[2], unknown: true });
+    expect(prefillFrom({ status: 'DENIED', storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: PILOT, runtimeMinutes: WINDOW_3, suggest: 10 }, WINDOW_3)).toEqual({
       stories: 3,
       suggest: 10,
       minMinutes: '',
       maxMinutes: '',
-      topic: 'Fixes that backfired',
+      topic: '',
       named: PILOT.join('\n'),
       brief: '',
     });
-    expect(prefillFrom({ storiesTarget: 3, topic: null, brief: 'Keep it light, please.', asked: [], runtimeMinutes: { min: 16, max: 20 }, suggest: null }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.', suggest: 8 });
+    expect(prefillFrom({ status: 'DENIED', storiesTarget: 3, topic: null, brief: 'Keep it light, please.', asked: [], runtimeMinutes: { min: 16, max: 20 }, suggest: null }, WINDOW_3)).toMatchObject({ minMinutes: '16', maxMinutes: '20', brief: 'Keep it light, please.', suggest: 8 });
+    // An episode that ended otherwise keeps its topic.
+    expect(prefillFrom({ status: 'CANCELLED', storiesTarget: 3, topic: 'Fixes that backfired', brief: null, asked: [], runtimeMinutes: WINDOW_3, suggest: null }, WINDOW_3).topic).toBe('Fixes that backfired');
   });
 });
 
@@ -131,7 +153,13 @@ describe('picking the stories', () => {
     expect(togglePick(picked, 'K2', 1)).toEqual([]);
   });
 
-  it('offers Start once the named and the picked make the count, at once when all were named, never while a named one waits', () => {
+  it('offers Start once the named and the picked make the count, at once when all were named, never while a named one waits, is looked for, more are found, or the channel is paused', () => {
+    expect(startEnabled({ pinned: 2, picked: 1, count: 3, waiting: false, looking: 'Diocletian' })).toBe(false);
+    expect(startHint({ pinned: 2, picked: 1, count: 3, waiting: false, looking: 'Diocletian' })).toBe('We are looking again for “Diocletian”: you can start once the look is done.');
+    expect(startEnabled({ pinned: 2, picked: 1, count: 3, waiting: false, findingMore: true })).toBe(false);
+    expect(startHint({ pinned: 2, picked: 1, count: 3, waiting: false, findingMore: true })).toBe("We're still finding more stories for this episode: pick once they are in");
+    expect(startEnabled({ pinned: 2, picked: 1, count: 3, waiting: false, channelOff: { name: 'Say What?', status: 'PAUSED' } })).toBe(false);
+    expect(startHint({ pinned: 2, picked: 1, count: 3, waiting: false, channelOff: { name: 'Say What?', status: 'PAUSED' } })).toBe('Say What? is paused: make it active again on its page to start this episode.');
     expect(startEnabled({ pinned: 2, picked: 1, count: 3, waiting: false })).toBe(true);
     expect(startEnabled({ pinned: 3, picked: 0, count: 3, waiting: false })).toBe(true);
     expect(startEnabled({ pinned: 2, picked: 0, count: 3, waiting: false })).toBe(false);
@@ -144,9 +172,18 @@ describe('picking the stories', () => {
     expect(placeYear(pick('K1', { place: '' }))).toBe('1902');
   });
 
-  it('a hold\'s choices keep their words, without candidate keys; a denial needs a reason', () => {
-    expect(choiceLabel({ label: `Swap in K2 "The Mississippi Bubble" for "${PILOT[1]}"` })).toBe(`Swap in "The Mississippi Bubble" for "${PILOT[1]}"`);
-    expect(choiceLabel({ label: `Keep looking for "${PILOT[1]}" (one more pitch call)` })).toBe(`Keep looking for "${PILOT[1]}" (one more pitch call)`);
+  it("a paid choice says what it may spend; a story looked for again is not waiting for an answer; the cards' spoken names; a denial needs a reason", () => {
+    expect(choiceCost(4.5)).toBe('May spend about $4.50');
+    setDisplayCurrency({ currency: 'AUD', rate: 1.53 });
+    expect(choiceCost(0.25)).toBe('May spend about $0.25 (about A$0.38)');
+    expect(choiceCost(null)).toBeNull();
+    const named = (status: 'PINNED' | 'MISSING' | 'LOOKING', looking = false) => ({ named: 1, line: PILOT[1]!, status, key: null, swapped: false, sentence: null, lookedAgain: status === 'LOOKING', looking });
+    expect(waitingNamed({ named: [named('LOOKING', true)] })).toEqual([]);
+    expect(lookingNamed({ named: [named('LOOKING', true)] })).toHaveLength(1);
+    expect(waitingNamed({ named: [named('LOOKING', false), named('MISSING'), named('PINNED')] })).toHaveLength(2);
+    expect(pickLabel('The Cobra Effect', 2, false)).toBe('The Cobra Effect, picked 2nd');
+    expect(pickLabel('The Great Hanoi Rat Hunt', 1, true)).toBe('The Great Hanoi Rat Hunt, you asked for it, picked 1st');
+    expect(pickLabel('The Tulip Crash', null, false)).toBe('The Tulip Crash, not picked');
     expect(denialProblem('no')).toBe('Say why in a few words (at least 10 characters): the next pitch learns from it.');
     expect(denialProblem('Too much about money')).toBeNull();
   });
@@ -160,13 +197,27 @@ describe('suggest more', () => {
     expect(suggestMoreRequest(3, 'x'.repeat(600)).note).toHaveLength(500);
   });
 
-  it("shows the read model's top-up, else what was just asked for a short while, until a new story joins", () => {
+  it("shows the owner's ask being answered, else what was just asked for a short while, until a new story joins", () => {
     const at = 1_000_000;
-    expect(findingMoreCount({ findingMore: { want: 4, since: '2026-12-05T00:00:00.000Z' } }, null, at, 3)).toBe(4);
-    expect(findingMoreCount({ findingMore: null }, null, at, 3)).toBeNull();
+    const pending = { askId: 'a1', jobId: null, status: 'ASKED' as const, count: 4, note: null, askedBy: 'owner', askedAt: '2026-12-05T00:00:00.000Z' };
+    const none = { topUps: { pending: null, used: 0, left: 3, last: null } };
+    expect(findingMoreCount({ topUps: { pending, used: 1, left: 2, last: null } }, null, at, 3)).toBe(4);
+    expect(findingMoreCount(none, null, at, 3)).toBeNull();
     const asked = { n: 5, at, stories: 3 };
-    expect(findingMoreCount({ findingMore: null }, asked, at + 1_000, 3)).toBe(5);
-    expect(findingMoreCount({ findingMore: null }, asked, at + 1_000, 8)).toBeNull();
-    expect(findingMoreCount({ findingMore: null }, asked, at + JUST_ASKED_MS, 3)).toBeNull();
+    expect(findingMoreCount(none, asked, at + 1_000, 3)).toBe(5);
+    expect(findingMoreCount(none, asked, at + 1_000, 8)).toBeNull();
+    expect(findingMoreCount(none, asked, at + JUST_ASKED_MS, 3)).toBeNull();
+  });
+
+  it('says how the last ask ended, and hides Suggest more once the asks are used or one is answered', () => {
+    const t = (o: object) => ({ topUps: { pending: null, used: 1, left: 2, last: null, ...o } });
+    expect(topUpEnded(t({ last: { askId: 'a', status: 'SUCCEEDED', added: 0, error: null } }))).toBe('That ask found no new stories.');
+    expect(topUpEnded(t({ last: { askId: 'a', status: 'SUCCEEDED', added: 3, error: null } }))).toBe('That ask added 3 stories.');
+    expect(topUpEnded(t({ last: { askId: 'a', status: 'FAILED', added: null, error: 'ProviderError' } }))).toBe('That ask stopped with an error. It does not count: you can ask again.');
+    expect(topUpEnded(t({}))).toBeNull();
+    expect(canSuggestMore(t({}))).toBe(true);
+    expect(canSuggestMore(t({ left: 0 }))).toBe(false);
+    expect(canSuggestMore(t({ pending: { askId: 'a', jobId: null, status: 'ASKED', count: 2, note: null, askedBy: 'o', askedAt: '' } }))).toBe(false);
+    expect(canSuggestMore({ topUps: null })).toBe(false);
   });
 });
