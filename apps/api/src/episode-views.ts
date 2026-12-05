@@ -897,7 +897,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
 async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
   const ids = [...l.members.values()].filter((m) => m.episodeId === e.id || m.id === e.frameProjectId).map((m) => m.id);
   const idList = ids.length ? Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`)) : null;
-  const [thumbs, assemblies, spent, checks, orderEvents, budget] = await Promise.all([
+  const [thumbs, assemblies, spent, scripts, checks, orderEvents, budget] = await Promise.all([
     idList
       ? db.$queryRaw<{ project_id: string; id: string }[]>`
           SELECT DISTINCT ON (a.project_id) a.project_id, a.id FROM media_assets a
@@ -915,6 +915,13 @@ async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
           SELECT pc.project_id, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd, 0))::text AS total FROM provider_calls pc
            WHERE pc.project_id IN (${idList}) GROUP BY pc.project_id`
       : Promise.resolve([]),
+    // Each member's approved script's estimated length (the newest version).
+    idList
+      ? db.$queryRaw<{ project_id: string; estimated_duration_sec: number }[]>`
+          SELECT DISTINCT ON (s.project_id) s.project_id, s.estimated_duration_sec FROM scripts s
+           WHERE s.project_id IN (${idList}) AND s.status = 'APPROVED' AND s.estimated_duration_sec IS NOT NULL
+           ORDER BY s.project_id, s.version DESC`
+      : Promise.resolve([]),
     db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: EPISODE_RUNTIME_CHECKED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, data: true, createdAt: true } }),
     db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ORDER_SENT_BACK, EPISODE_ORDER_OVERRIDDEN] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 40, select: { type: true, data: true } }),
     episodeBudget(db, e.id).catch((err: unknown) => {
@@ -926,6 +933,7 @@ async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
     thumbs: new Map(thumbs.map((t) => [t.project_id, mediaUrl(t.id)])),
     assemblies: new Map(assemblies.map((a) => [a.project_id, { url: `/api/voice/assemblies/${a.id}/audio`, seconds: Math.round(a.total_duration_ms / 100) / 10 }])),
     spent: new Map(spent.map((x) => [x.project_id, Math.round(num(x.total) * 100) / 100])),
+    scripts: new Map(scripts.map((x) => [x.project_id, x.estimated_duration_sec])),
     checks: checks.flatMap((c) => {
       const r = readRecordedCheck(c);
       return r ? [r] : [];
@@ -996,7 +1004,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
     const narration = p ? (rows.assemblies.get(p) ?? null) : null;
     const key = x.candidate?.candidateKey ?? null;
     const measuredSec = key ? (measured?.stories.find((s) => s.key === key)?.sec ?? null) : null;
-    const estimatedSec = key ? (estimate?.stories.find((s) => s.key === key)?.sec ?? null) : null;
+    const estimatedSec = (p ? rows.scripts.get(p) : undefined) ?? (key ? (estimate?.stories.find((s) => s.key === key)?.sec ?? null) : null);
     const runtime: EpisodeStoryProgressView['runtime'] =
       renderMs !== null && videoAsset ? { seconds: Math.round(renderMs / 1000), basis: 'ANIMATION' } : narration ? { seconds: Math.round(narration.seconds), basis: 'NARRATION' } : measuredSec !== null ? { seconds: Math.round(measuredSec), basis: 'NARRATION' } : estimatedSec !== null ? { seconds: Math.round(estimatedSec), basis: 'ESTIMATE' } : null;
     const member = p ? budgetOf.get(p) : undefined;
