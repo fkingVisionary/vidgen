@@ -78,36 +78,41 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
     return { ...base, summary: x.extrapolation.summary, parts: x.parts, extras: x.extras, extrapolation: x.extrapolation, machine: x.machine, settings: x.settings, bundle: x.bundle, prepareSeconds: x.prepareSeconds, notes: [...r.notes, ...x.notes] };
   };
 
-  const execute = async (run: ProbeRun, controller: AbortController): Promise<void> => {
+  /**
+   * One probe, then its outcome written all at once: a reader never sees it DONE or FAILED before its notes are
+   * written and its slot is free (the slot is freed by the caller in the same turn).
+   */
+  const execute = async (run: ProbeRun, controller: AbortController): Promise<Pick<ProbeRun, 'status' | 'result' | 'error' | 'notes'>> => {
     const timer = setTimeout(() => controller.abort(new Error(`the probe passed its time limit of ${PROBE_MAX_MINUTES} minutes`)), PROBE_MAX_MINUTES * 60_000);
     timer.unref();
+    let outcome: Pick<ProbeRun, 'status' | 'result' | 'error'>;
     try {
-      run.result = await runner({
+      const result = await runner({
         seconds: run.seconds,
         ...(c.env.ANIMATION_RENDER_CONCURRENCY ? { stageConcurrency: c.env.ANIMATION_RENDER_CONCURRENCY } : {}),
         signal: controller.signal,
         onProgress: (line) => (run.progress = line),
       });
-      run.status = 'DONE';
+      outcome = { status: 'DONE', result, error: null };
     } catch (err) {
-      run.status = 'FAILED';
-      run.error = controller.signal.aborted ? `stopped: ${message(controller.signal.reason)}` : message(err);
+      outcome = { status: 'FAILED', result: null, error: controller.signal.aborted ? `stopped: ${message(controller.signal.reason)}` : message(err) };
     } finally {
       clearTimeout(timer);
     }
-    run.finishedAt = new Date();
     // A render job that ran while it did shared the machine with it.
+    const notes: string[] = [];
     try {
       const jobs = await c.db.job.findMany({
         where: { type: { in: [...PROBE_BLOCKING_JOBS] }, OR: [{ status: 'RUNNING' }, { startedAt: { gte: run.startedAt } }, { completedAt: { gte: run.startedAt } }] },
         select: { id: true, type: true },
         orderBy: { startedAt: 'asc' },
       });
-      if (jobs.length) run.notes.push(`${jobs.map((j) => `${j.type} job ${j.id}`).join(', ')} ran while the probe did: these numbers were measured on a machine that was also rendering; run the probe again when nothing renders`);
+      if (jobs.length) notes.push(`${jobs.map((j) => `${j.type} job ${j.id}`).join(', ')} ran while the probe did: these numbers were measured on a machine that was also rendering; run the probe again when nothing renders`);
     } catch (err) {
-      run.notes.push(`Whether a render job ran while the probe did could not be checked: ${message(err)}`);
+      notes.push(`Whether a render job ran while the probe did could not be checked: ${message(err)}`);
     }
-    c.logger.info({ status: run.status, seconds: run.seconds, summary: run.result?.extrapolation.summary ?? null, error: run.error }, 'render probe finished');
+    c.logger.info({ status: outcome.status, seconds: run.seconds, summary: outcome.result?.extrapolation.summary ?? null, error: outcome.error }, 'render probe finished');
+    return { ...outcome, notes };
   };
 
   // A server that stops stops the probe, and waits a little for it.
@@ -139,10 +144,13 @@ export async function opsRoutes(app: FastifyInstance, c: AppContainer): Promise<
       throw new DomainError(`A ${job.type} job is running (job ${job.id}): the probe does not compete with real work; start it again once nothing renders`, 409, 'RENDER_RUNNING');
     }
     req.log.info({ seconds: run.seconds, actor: run.startedBy }, 'render probe started');
-    slot.done = execute(run, controller).finally(() => {
-      last = run;
-      if (running === slot) running = null;
-    });
+    slot.done = execute(run, controller)
+      .catch((err: unknown) => ({ status: 'FAILED' as const, result: null, error: message(err), notes: [] }))
+      .then((outcome) => {
+        Object.assign(run, outcome, { finishedAt: new Date() });
+        last = run;
+        if (running === slot) running = null;
+      });
     return reply.code(202).send({ ...view(run), url: '/api/ops/render-probe' });
   });
 
