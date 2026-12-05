@@ -99,6 +99,8 @@ export const WHY_CHIP_KEYS = Object.keys(WHY_CHIPS) as [WhyChipKey, ...WhyChipKe
 /** The words of the row (§3.4): after the decision, never before; one tap; skipped in one tap. */
 export const WHY_WORDS = {
   question: 'Why? (optional)',
+  /** After the owner went against the Judge (the row is always shown then). */
+  overruled: 'You went against the Judge. Why? (optional)',
   sayMore: 'Say more…',
   placeholder: 'One line, if you like',
   send: 'Save',

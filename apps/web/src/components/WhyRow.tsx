@@ -17,6 +17,8 @@ import { decisionsApi } from '../api.ts';
 interface Answer {
   tags: WhyChipKey[];
   words: string;
+  /** The words last saved (Save is offered again only once they change). */
+  savedWords?: string;
   saying: boolean;
   state: 'open' | 'saved' | 'failed' | 'closed';
 }
@@ -36,9 +38,9 @@ const subscribe = (l: () => void) => {
 };
 
 /** After a decision a route answered: show its "Why?" row on the page `scope` (only when the record asks it). */
-export function rememberWhy(scope: string, decision: DecisionRef | null | undefined, chips: readonly WhyChipKey[], question: string = WHY_WORDS.question): void {
+export function rememberWhy(scope: string, decision: DecisionRef | null | undefined, chips: readonly WhyChipKey[], question?: string): void {
   if (!decision?.ask) return;
-  pending.set(scope, { decision, chips: [...chips], question });
+  pending.set(scope, { decision, chips: [...chips], question: question ?? (decision.overruled ? WHY_WORDS.overruled : WHY_WORDS.question) });
   emit();
 }
 
@@ -164,7 +166,7 @@ export function WhyRow({ decision, chips, question = WHY_WORDS.question, onClose
           className="flex gap-2"
           onSubmit={(ev) => {
             ev.preventDefault();
-            save({ ...a, state: 'open' }, { reason: words, tags: a.tags });
+            save({ ...a, savedWords: words, state: 'open' }, { reason: words, tags: a.tags });
           }}
         >
           <input
@@ -177,8 +179,8 @@ export function WhyRow({ decision, chips, question = WHY_WORDS.question, onClose
             autoFocus
             data-why-words
           />
-          <button type="submit" className="inline-flex min-h-11 shrink-0 items-center rounded-lg bg-stone-900 px-4 text-sm font-semibold text-white disabled:opacity-50" disabled={!words} data-why-save>
-            {WHY_WORDS.send}
+          <button type="submit" className="inline-flex min-h-11 shrink-0 items-center rounded-lg bg-stone-900 px-4 text-sm font-semibold text-white disabled:opacity-50" disabled={!words || words === a.savedWords} data-why-save>
+            {words && words === a.savedWords ? 'Saved' : WHY_WORDS.send}
           </button>
         </form>
       )}
@@ -235,6 +237,7 @@ export function SampleWhy({ channelRef, sampleId }: { channelRef: string; sample
           </button>
         )}
       </div>
+      {saved && words && <p className="text-sm break-words text-stone-700" data-why-said>“{words}”</p>}
       {a.saying && !saved && (
         <input
           className="w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base"
