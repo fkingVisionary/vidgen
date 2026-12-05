@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_RENDER_STYLE, RENDER_SPEC_VERSION, RENDER_TEMPLATES, type RenderScene, type RenderSpec } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { CORE_SOURCE_DIR, RENDER_PACKAGE_DIR, TEMPLATE_FILES, chunkDigest, coreClosure, drawingIdentity, planChunks, sliceFiles, specSlice, topLevelDeclarations, valueImports, type DrawingIdentity } from './chunks.ts';
+import { TEMPLATE_FILES, chunkDigest, coreClosure, drawingIdentity, planChunks, sliceFiles, specSlice, topLevelDeclarations, valueImports, type DrawingIdentity } from './chunks.ts';
+import { coreSourceDir, renderPackageDir } from './entry-point.ts';
 
 const motion = (id: string, startMs: number, endMs: number, tin: RenderScene['transitionIn'] = 'cut', tout: RenderScene['transitionOut'] = 'cut'): RenderScene => ({
   id,
@@ -142,7 +143,7 @@ describe('a chunk digest', () => {
 describe('the drawing code identity', () => {
   it('names a composition file for every template, the ones the episode composition draws with', async () => {
     expect(Object.keys(TEMPLATE_FILES).sort()).toEqual([...RENDER_TEMPLATES].sort());
-    const episode = await readFile(join(RENDER_PACKAGE_DIR, 'src', 'compositions', 'episode.tsx'), 'utf8');
+    const episode = await readFile(join(renderPackageDir(), 'src', 'compositions', 'episode.tsx'), 'utf8');
     const imported = valueImports(episode).map((i) => i.from.replace(/^\.\//, ''));
     for (const file of Object.values(TEMPLATE_FILES)) expect(imported).toContain(file);
   });
@@ -156,8 +157,32 @@ describe('the drawing code identity', () => {
     expect(b).toEqual(a);
   });
 
+  it('reads the drawing code beside the compositions\' entry, wherever this code runs (bundled into the API, its own directory is apps/api/dist)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'chunk-identity-'));
+    const before = process.env.RENDER_ENTRY_POINT;
+    try {
+      const here = await drawingIdentity();
+      for (const part of ['src', 'fonts', 'package.json']) await cp(join(renderPackageDir(), part), join(dir, 'packages', 'render', part), { recursive: true });
+      await cp(coreSourceDir(), join(dir, 'packages', 'core', 'src'), { recursive: true });
+      // As the image lays them out, elsewhere: the entry point names the tree, and the identity does not depend on where it is.
+      process.env.RENDER_ENTRY_POINT = join(dir, 'packages', 'render', 'src', 'compositions', 'entry.ts');
+      expect(renderPackageDir()).toBe(join(dir, 'packages', 'render'));
+      expect(coreSourceDir()).toBe(join(dir, 'packages', 'core', 'src'));
+      expect(await drawingIdentity()).toEqual(here);
+      // It is that tree that is read: a change to one template there changes that template's part only.
+      await writeFile(join(dir, 'packages', 'render', 'src', 'compositions', 'stage.tsx'), '\n// changed\n', { flag: 'a' });
+      const changed = await drawingIdentity();
+      expect(changed.templates.stage).not.toBe(here.templates.stage);
+      expect({ ...changed, templates: { ...changed.templates, stage: null } }).toEqual({ ...here, templates: { ...here.templates, stage: null } });
+    } finally {
+      if (before === undefined) delete process.env.RENDER_ENTRY_POINT;
+      else process.env.RENDER_ENTRY_POINT = before;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('follows a core value to the declarations its text names, and no further', async () => {
-    const { text, missing } = await coreClosure(['narratorZone', 'DEFAULT_RENDER_STYLE'], CORE_SOURCE_DIR);
+    const { text, missing } = await coreClosure(['narratorZone', 'DEFAULT_RENDER_STYLE'], coreSourceDir());
     expect(missing).toEqual([]);
     const keys = [...text.keys()];
     expect(keys).toEqual(expect.arrayContaining(['contracts/narrator.ts#narratorZone', 'contracts/render-spec.ts#DEFAULT_RENDER_STYLE', 'contracts/narrator.ts#NARRATOR_LAYOUT']));

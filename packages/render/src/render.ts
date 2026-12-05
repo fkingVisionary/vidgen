@@ -1,12 +1,13 @@
-import { existsSync } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { RenderSpec } from '@docengine/core';
 import { bundle } from '@remotion/bundler';
 import { ensureBrowser, type HeadlessBrowser, makeCancelSignal, openBrowser, renderMedia, renderStill, selectComposition } from '@remotion/renderer';
 import { EPISODE_COMPOSITION_ID, specFrames } from './compositions/timing.ts';
+import { renderEntryPoint } from './entry-point.ts';
+
+export { renderEntryPoint };
 
 /**
  * The render runner: a RenderSpec → a silent H.264 MP4 (CRF 18, yuv420p) of
@@ -57,19 +58,6 @@ export interface RenderVideoResult {
   framesPerSecond: number;
 }
 
-const LOCAL_ENTRY = join(dirname(fileURLToPath(import.meta.url)), 'compositions', 'entry.ts');
-
-/**
- * The compositions' entry point (TypeScript source, bundled by Remotion's
- * webpack): next to this file in the workspace; from the installed package
- * when this file was itself bundled into another program (the API's dist),
- * whose image ships packages/render/src. RENDER_ENTRY_POINT overrides both.
- */
-export const renderEntryPoint = (): string => {
-  if (process.env.RENDER_ENTRY_POINT) return process.env.RENDER_ENTRY_POINT;
-  if (existsSync(LOCAL_ENTRY)) return LOCAL_ENTRY;
-  return fileURLToPath(import.meta.resolve('@docengine/render/entry'));
-};
 const TIMEOUT_MS = 120_000;
 /** How every frame is captured and encoded (a chunk's identity includes it: a change here re-renders every stored chunk). */
 export const VIDEO_ENCODING = { codec: 'h264', crf: 18, pixelFormat: 'yuv420p', colorSpace: 'bt709', imageFormat: 'jpeg', jpegQuality: 92 } as const;

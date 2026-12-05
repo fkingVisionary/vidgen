@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { RenderSpec, RenderTemplate } from '@docengine/core';
 import { msToFrame, sceneTimings, specFrames } from './compositions/timing.ts';
+import { coreSourceDir, renderPackageDir } from './entry-point.ts';
 
 /**
  * A render in chunks (docs/design/RENDER_RESUME.md, KI-23): the pure parts.
@@ -198,11 +198,6 @@ export interface DrawingIdentity {
   templates: Partial<Record<RenderTemplate, string>>;
 }
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-/** packages/render (its src, fonts and package.json). */
-export const RENDER_PACKAGE_DIR = resolve(HERE, '..');
-/** packages/core/src: where the compositions' '@docengine/core' values are declared. */
-export const CORE_SOURCE_DIR = resolve(HERE, '..', '..', 'core', 'src');
 
 const IMPORT_RE = /(?:^|\n)[ \t]*(import|export)[ \t]+(type[ \t]+)?([\s\S]*?)[ \t\n]*from[ \t]+['"]([^'"]+)['"]/g;
 const BARE_IMPORT_RE = /(?:^|\n)[ \t]*import[ \t]+['"]([^'"]+)['"]/g;
@@ -272,7 +267,7 @@ async function coreDeclarations(coreDir: string): Promise<Map<string, string>> {
  * relatively) whose name appears in an included one. A word-level closure:
  * it may take in more than is used, never less of what a name's text names.
  */
-export async function coreClosure(names: Iterable<string>, coreDir: string = CORE_SOURCE_DIR, index?: Map<string, string>): Promise<{ text: Map<string, string>; missing: string[] }> {
+export async function coreClosure(names: Iterable<string>, coreDir: string = coreSourceDir(), index?: Map<string, string>): Promise<{ text: Map<string, string>; missing: string[] }> {
   const where = index ?? (await coreDeclarations(coreDir));
   const sources = new Map<string, { decls: Map<string, string>; imports: Map<string, string> }>();
   const load = async (file: string) => {
@@ -342,9 +337,9 @@ async function renderClosure(roots: readonly string[], stops: ReadonlySet<string
 }
 
 /** The hash of a closure: its files' bytes by path, the core text its names need, the runtime packages' pinned versions. */
-async function closureHash(c: Closure, coreText: Map<string, string>, versions: Record<string, string>): Promise<string> {
+async function closureHash(c: Closure, coreText: Map<string, string>, versions: Record<string, string>, packageDir: string): Promise<string> {
   const files: [string, string][] = [];
-  for (const f of [...c.files].sort()) files.push([relative(RENDER_PACKAGE_DIR, f).split(sep).join('/'), sha256(await readFile(f))]);
+  for (const f of [...c.files].sort()) files.push([relative(packageDir, f).split(sep).join('/'), sha256(await readFile(f))]);
   return sha256(canonicalJson({ files, core: [...coreText].sort(([a], [b]) => a.localeCompare(b)), packages: [...c.packages].sort().map((p) => `${p}@${versions[p] ?? '?'}`) }));
 }
 
@@ -358,30 +353,32 @@ async function closureHash(c: Closure, coreText: Map<string, string>, versions: 
  * added by the caller (renderIdentity).
  */
 export async function drawingIdentity(): Promise<DrawingIdentity & { missing: string[] }> {
-  const compositions = join(RENDER_PACKAGE_DIR, 'src', 'compositions');
-  const pkg = JSON.parse(await readFile(join(RENDER_PACKAGE_DIR, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+  const packageDir = renderPackageDir();
+  const coreDir = coreSourceDir();
+  const compositions = join(packageDir, 'src', 'compositions');
+  const pkg = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
   const versions = pkg.dependencies ?? {};
   const templateFiles = Object.entries(TEMPLATE_FILES).map(([t, f]) => [t as RenderTemplate, join(compositions, f)] as const);
   const stops = new Set(templateFiles.map(([, f]) => f));
-  const index = await coreDeclarations(CORE_SOURCE_DIR);
+  const index = await coreDeclarations(coreDir);
   const shared = await renderClosure([join(compositions, 'entry.ts')], stops);
-  const sharedCore = await coreClosure(shared.coreNames, CORE_SOURCE_DIR, index);
+  const sharedCore = await coreClosure(shared.coreNames, coreDir, index);
   const missing = new Set(sharedCore.missing);
   const templates: Partial<Record<RenderTemplate, string>> = {};
   for (const [t, file] of templateFiles) {
     const own = await renderClosure([file], new Set([...stops].filter((f) => f !== file)));
     for (const f of shared.files) own.files.delete(f);
-    const core = await coreClosure(own.coreNames, CORE_SOURCE_DIR, index);
+    const core = await coreClosure(own.coreNames, coreDir, index);
     for (const k of sharedCore.text.keys()) core.text.delete(k);
     for (const m of core.missing) missing.add(m);
     for (const p of shared.packages) own.packages.delete(p);
-    templates[t] = await closureHash(own, core.text, versions);
+    templates[t] = await closureHash(own, core.text, versions, packageDir);
   }
   // A core value the closure cannot place (a namespace import, a name declared nowhere): all of core counts, so nothing stale is ever reused.
   if (missing.size) {
     const all = new Map<string, string>();
-    for (const f of (await walkFiles(CORE_SOURCE_DIR)).filter((x) => x.endsWith('.ts') && !x.endsWith('.test.ts')).sort()) all.set(relative(CORE_SOURCE_DIR, f), sha256(await readFile(f)));
+    for (const f of (await walkFiles(coreDir)).filter((x) => x.endsWith('.ts') && !x.endsWith('.test.ts')).sort()) all.set(relative(coreDir, f), sha256(await readFile(f)));
     sharedCore.text.set('*', canonicalJson([...all]));
   }
-  return { shared: await closureHash(shared, sharedCore.text, versions), templates, missing: [...missing].sort() };
+  return { shared: await closureHash(shared, sharedCore.text, versions, packageDir), templates, missing: [...missing].sort() };
 }
