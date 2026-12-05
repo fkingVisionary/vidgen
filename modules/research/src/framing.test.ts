@@ -1,9 +1,10 @@
+import { SAY_WHAT_PROFILE } from '@docengine/channel';
 import { NewChannelProfile } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_FLOORS, scaleResearchConfig } from './config.ts';
-import { ECONOMICS_DOMAINS, PREFERRED_DOMAINS, preferredDomains } from './domains.ts';
-import { planSystemPrompt, planUserPrompt, readSystemPrompt, researchFramingOf, synthesisSystemPrompt, triageSystemPrompt } from './prompts.ts';
+import { DUTCH_GOLDEN_AGE_DOMAINS, ECONOMICS_DOMAINS, PREFERRED_DOMAINS, RECENT_RECORD_DOMAINS, preferredDomains } from './domains.ts';
+import { eraKeyOf, isDefaultFraming, planSystemPrompt, planUserPrompt, readSystemPrompt, researchFramingOf, synthesisSystemPrompt, triageSystemPrompt } from './prompts.ts';
 import { GeneralSynthesisOutput, NO_ECONOMICS, SynthesisOutput } from './schemas.ts';
 
 const sayWhat = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
@@ -42,6 +43,41 @@ describe("research for another channel's profile", () => {
     expect(general).toEqual(PREFERRED_DOMAINS.filter((d) => !ECONOMICS_DOMAINS.includes(d)));
     expect(general).toEqual(expect.arrayContaining(['jstor.org', 'archive.org', 'smithsonianmag.com']));
     expect(ECONOMICS_DOMAINS.every((d) => PREFERRED_DOMAINS.includes(d))).toBe(true);
+  });
+});
+
+describe('research for a channel with an era policy (ERA-1, SW-036: Say What? now)', () => {
+  const now = researchFramingOf(NewChannelProfile.parse(SAY_WHAT_PROFILE));
+  const prompts = (x: typeof f) => [planSystemPrompt(x, 2), triageSystemPrompt(x), readSystemPrompt('TOPIC', [{ id: 'F1', text: 'FOCUS' }], x), synthesisSystemPrompt(x)];
+
+  it('carries the policy; the profile before it (and every other channel) carries none and keeps its keys', () => {
+    expect(now).toEqual({ ...f, era: { mix: 'mixed', recentYears: 50, maxBandShare: 0.6 } });
+    expect(isDefaultFraming(now)).toBe(false);
+    expect(eraKeyOf(now)).toBe('\nera mixed 50');
+    expect(eraKeyOf(f)).toBe('');
+  });
+
+  it('every prompt says where a recent story is recorded and holds it to the same evidence; otherwise each is as it was', () => {
+    const before = prompts(f);
+    const after = prompts(now);
+    const line =
+      "Stories may be modern or historic: the channel tells both. For a story from the last 50 years the primary record is court filings and judgments, official inquiry and accident reports, regulators' and agencies' releases, company filings, published data, peer-reviewed papers, and the first reporting by a named outlet on a stated date. A recent story is held to the same evidence as an old one: named, dated and sourced; never rumour, social media posts or unattributed reports; and never a laugh at a living private person.";
+    for (const [i, p] of after.entries()) {
+      expect(p).toContain(line);
+      expect(p.replace(`\n\n${line}`, '')).toBe(before[i]);
+    }
+  });
+
+  it('favours the record of recent stories and the financial press, not History & Economics\' Dutch archives; without a policy, as always', () => {
+    const era = now.era!;
+    const domains = preferredDomains('general', era);
+    expect(domains).toEqual(expect.arrayContaining([...RECENT_RECORD_DOMAINS, 'ft.com', 'wsj.com', 'bloomberg.com', 'economist.com', 'jstor.org', 'archive.org']));
+    expect(domains.filter((d) => DUTCH_GOLDEN_AGE_DOMAINS.includes(d))).toEqual([]);
+    expect(new Set(domains).size).toBe(domains.length);
+    expect(domains.length).toBeLessThanOrEqual(300);
+    expect(preferredDomains('general', undefined)).toEqual(preferredDomains('general'));
+    expect(preferredDomains('economic-history', null)).toBe(PREFERRED_DOMAINS);
+    expect(DUTCH_GOLDEN_AGE_DOMAINS.every((d) => PREFERRED_DOMAINS.includes(d))).toBe(true);
   });
 });
 

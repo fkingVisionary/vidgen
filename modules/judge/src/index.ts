@@ -58,7 +58,7 @@ export {
   type ProjectCaps,
 } from './budget.ts';
 export { DIGEST_MAX_CHARS, commissioningSource, excerpt, frameFindings, loadCommission, loadGateArtifact, renderArtifact, type ArtifactDeps, type CommissionLoad, type GateArtifact } from './artifacts.ts';
-export { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+export { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 export { Judge, JudgeUnavailableError, commissionRecordFor, type JudgeDeps, type JudgeOptions, type JudgementResult } from './judge.ts';
 export {
   AUTOPILOT_ACTOR,
@@ -317,6 +317,7 @@ export {
   type ThemeProblem,
 } from './episodes/guard.ts';
 export {
+  EPISODE_PITCH_ERA_PROMPT_VERSION,
   EPISODE_PITCH_PROMPT_VERSION,
   EPISODE_PITCH_TASK,
   EVIDENCE_SEARCHES,
@@ -333,6 +334,7 @@ export {
   dropInPlainWords,
   evidenceQueries,
   pitchPrompt,
+  pitchPromptVersion,
   pitchSystemPrompt,
   rankStories,
   PitchNamedOutcome,

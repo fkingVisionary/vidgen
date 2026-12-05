@@ -7,6 +7,8 @@ import { criterionKeysIn } from '../testing.ts';
 import type { GuardSnapshot } from './guard.ts';
 import { NAMED_NOT_FOUND } from './named.ts';
 import {
+  EPISODE_PITCH_ERA_PROMPT_VERSION,
+  EPISODE_PITCH_PROMPT_VERSION,
   EVIDENCE_SEARCHES,
   PITCH_VARIETY,
   PROBE_DROP_IN_PLAIN_WORDS,
@@ -24,6 +26,7 @@ import {
   noteBlock,
   pitchHistory,
   pitchPrompt,
+  pitchPromptVersion,
   pitchSystemPrompt,
   probeCounts,
   rankStories,
@@ -38,6 +41,8 @@ import {
 import { SAY_WHAT_CRITERIA, experimentsPitch, pitchScores, pitchStory, themedPitch } from './testing.ts';
 
 const profile: ChannelProfile = ChannelProfileSchema.parse(SAY_WHAT_PROFILE);
+/** Say What?'s commissioning as an episode snapshotted it before its era policy (ERA-1): pitched word for word as before. */
+const { era: _era, ...commissioningBefore } = profile.editorial.commissioning;
 const format = profile.editorial.formats.find((f) => f.key === 'ANTHOLOGY')!;
 const probe = (preferredHits = 0) => ({ searches: 2, results: 6, preferredHits, coverageHits: 1 });
 
@@ -230,11 +235,11 @@ describe('the prompts', () => {
   });
 
   /** Every prompt a pitch job sends: the writer's instructions, the first pitch, a new theme, its own top-up, a repitch. */
-  const everyPrompt = (b: Omit<PitchPromptInput, 'ask'>): string => {
+  const everyPrompt = (b: Omit<PitchPromptInput, 'ask'>, commissioning: Parameters<typeof pitchSystemPrompt>[1] = commissioningBefore): string => {
     const current = [{ line: 'K1 "The Lake That Exploded" (Lake Nyos disaster, 1986) — 1980s, Cameroon, tragedy; ranked 1' }];
     const theme = { theme: 'Experiments that went horribly wrong', logline: 'Science, unsupervised.' };
     const prompts: Record<string, string> = {
-      system: pitchSystemPrompt(profile, profile.editorial.commissioning, format),
+      system: pitchSystemPrompt(profile, commissioning, format),
       initial: pitchPrompt({ ...b, ask: { kind: 'INITIAL', count: 8 } }),
       refusedTheme: pitchPrompt({ ...b, ask: { kind: 'INITIAL', count: 8, refusedTheme: { theme: 'Hoaxes that fooled the world', why: 'repeats a theme the owner denied in the last 90 days ("Hoaxes that fooled the world": too close to last month (test))' } } }),
       topUp: pitchPrompt({ ...b, ask: { kind: 'TOP_UP', count: 3, ...theme, current, lacks: ['the first 3 stories cover 1 era (at least 3): stories from other eras'], firstStories: 3 } }),
@@ -248,6 +253,40 @@ describe('the prompts', () => {
     // changes this file by hand, in the same commit, with the prompt's version.
     const frozen = readFileSync(new URL('./__snapshots__/pitch-prompts.no-brief.txt', import.meta.url), 'utf8');
     expect(everyPrompt(base)).toBe(frozen);
+    expect(pitchPromptVersion(commissioningBefore)).toBe(EPISODE_PITCH_PROMPT_VERSION);
+    expect(pitchPromptVersion(null)).toBe(EPISODE_PITCH_PROMPT_VERSION);
+  });
+
+  describe('an episode snapshotted with an era policy (ERA-1, SW-036)', () => {
+    const system = pitchSystemPrompt(profile, profile.editorial.commissioning, format);
+
+    it('is told the theme decides the era: all modern, all historic or a mix, with themes of each kind side by side', () => {
+      expect(system).toContain('- Modern, historic or both, as the theme decides: an episode may be all modern (stories from the last 50 years, very recent ones included), all historic, or a mix. The channel is not a history channel: never reach for the past by habit.');
+      expect(system).toContain('"Software updates that broke everything" (modern), "Experiments that went horribly wrong" (any time), "Dancing manias and other strange epidemics" (historic)');
+      expect(system).toContain('with its year ("Dyatlov Pass incident, 1959", "Mars Climate Orbiter loss, 1999", "Knight Capital trading loss, 2012").');
+      expect(system).toContain('at least three eras (a decade or a century: "2010s", "17th century", "1990s", "present"; for a modern theme, three decades of the last 50 years count)');
+    });
+
+    it('keeps the evidence as strict for a recent story: named, dated, sourced, no rumour, no laugh at a living private person', () => {
+      expect(system).toContain('- A recent story is held to the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date); never rumour, social media posts or unattributed reports; never a laugh at a living private person.');
+      // Every other line of the instructions stands as it was.
+      expect(system).toContain('A struck story is not pitched again, whatever is new about it: only the owner lifts a strike.');
+      expect(system).toContain('1. The central claims cannot be supported');
+    });
+
+    it('runs under its own prompt version, so an episode snapshotted before keeps its saved pitch progress', () => {
+      expect(pitchPromptVersion(profile.editorial.commissioning)).toBe(EPISODE_PITCH_ERA_PROMPT_VERSION);
+      expect(EPISODE_PITCH_ERA_PROMPT_VERSION).not.toBe(EPISODE_PITCH_PROMPT_VERSION);
+    });
+
+    it('is the prompts Say What? pitches with now (the snapshot is updated deliberately; only the system differs from the frozen ones)', async () => {
+      const all = everyPrompt(base, profile.editorial.commissioning);
+      await expect(all).toMatchFileSnapshot('./__snapshots__/pitch-prompts.era.txt');
+      const [eraSystem, ...eraRest] = all.split('=== initial ===');
+      const [frozenSystem, ...frozenRest] = everyPrompt(base).split('=== initial ===');
+      expect(eraRest).toEqual(frozenRest);
+      expect(eraSystem).not.toBe(frozenSystem);
+    });
   });
 
   describe("the owner's topic and named stories", () => {

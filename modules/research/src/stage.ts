@@ -18,6 +18,7 @@ import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } 
 import { buildDraft, normalizeDraft, type DossierDraft, type DraftSource, type EvidenceRecord } from './draft.ts';
 import {
   PROMPT_VERSION,
+  eraKeyOf,
   isDefaultFraming,
   planSystemPrompt,
   planUserPrompt,
@@ -207,7 +208,7 @@ class ResearchRun {
     this.focusAreas = [...profile.editorial.researchFocusAreas, ...list(meta.researchBrief)].map((text, i) => ({ id: `F${i + 1}`, text }));
     this.keywords = topicKeywords(ctx.project.title, ctx.project.topic);
     this.framing = researchFramingOf(profile);
-    this.framingKey = isDefaultFraming(this.framing) ? undefined : sha256(`${this.framing.framing}\n${this.framing.lens}`).slice(0, 16);
+    this.framingKey = isDefaultFraming(this.framing) ? undefined : sha256(`${this.framing.framing}\n${this.framing.lens}${eraKeyOf(this.framing)}`).slice(0, 16);
     this.stats.config = { ...structuredClone(cfg), minutes: { ...minutes }, scale: Math.round(Math.min(1, minutes.max / RESEARCH_REFERENCE_MINUTES) * 1000) / 1000, framing: this.framing };
   }
 
@@ -427,7 +428,7 @@ class ResearchRun {
         this.ctx.callProvider(
           'research',
           'search',
-          () => research.search({ query, maxResults: this.cfg.resultsPerQuery, depth: 'advanced', preferDomains: [...preferredDomains(this.framing.lens)], excludeDomains: [...EXCLUDED_DOMAINS] }),
+          () => research.search({ query, maxResults: this.cfg.resultsPerQuery, depth: 'advanced', preferDomains: [...preferredDomains(this.framing.lens, this.framing.era)], excludeDomains: [...EXCLUDED_DOMAINS] }),
           { request: { query, questionId: q.id }, summarize: (r) => ({ results: r.results.length }) },
         ),
       this.ctx.signal,
@@ -834,7 +835,7 @@ class ResearchRun {
   private async read(retrieved: Retrieved[]): Promise<Map<string, EvidenceRecord>> {
     const { db } = this.ctx;
     // Another channel's framing reads another way: its analyses are its own (the default's keep the key they always had).
-    const framing = isDefaultFraming(this.framing) ? '' : `\n${this.framing.framing}\n${this.framing.lens}`;
+    const framing = isDefaultFraming(this.framing) ? '' : `\n${this.framing.framing}\n${this.framing.lens}${eraKeyOf(this.framing)}`;
     const cacheKey = `${PROMPT_VERSION}:${sha256(`${this.ctx.project.topic}\n${this.focusAreas.map((f) => f.text).join('\n')}${framing}`).slice(0, 16)}`;
     const system = readSystemPrompt(this.ctx.project.topic, this.focusAreas, this.framing);
     const evidence = new Map<string, EvidenceRecord>();

@@ -1,4 +1,4 @@
-import type { ResearchLens, SourceType } from '@docengine/core';
+import type { EraPolicy, ResearchLens, SourceType } from '@docengine/core';
 import { matchesDomain } from './urls.ts';
 
 /**
@@ -55,8 +55,30 @@ export const ECONOMICS_DOMAINS: readonly string[] = [
   'economist.com', 'ft.com', 'wsj.com', 'bloomberg.com',
 ];
 
-/** The domains search favours for a channel's research lens: every preferred domain for economic history (as always), none of the economics ones otherwise. */
-export function preferredDomains(lens: ResearchLens): readonly string[] {
+/**
+ * Where the record of a recent story is kept (ERA-1): wire services, courts and prosecutors, regulators, accident and
+ * audit offices, space and health agencies, and the science journals. Favoured only for a channel with an era policy.
+ */
+export const RECENT_RECORD_DOMAINS: readonly string[] = [
+  'apnews.com', 'reuters.com', 'courtlistener.com', 'supremecourt.gov', 'uscourts.gov', 'justice.gov', 'sec.gov', 'ftc.gov',
+  'ntsb.gov', 'gao.gov', 'nasa.gov', 'esa.int', 'who.int', 'cdc.gov', 'europa.eu', 'gov.uk', 'nature.com', 'science.org',
+  'nejm.org', 'thelancet.com', 'bmj.com', 'pnas.org',
+];
+
+/** History & Economics' own archives and journals (the Netherlands of the tulip years): not favoured for a channel with an era policy. */
+export const DUTCH_GOLDEN_AGE_DOMAINS: readonly string[] = [
+  'dbnl.org', 'delpher.nl', 'kb.nl', 'rijksmuseum.nl', 'franshalsmuseum.nl', 'noord-hollandsarchief.nl', 'stadsarchief.amsterdam.nl',
+  'archieven.nl', 'nationaalarchief.nl', 'rkd.nl', 'huygens.knaw.nl', 'resources.huygens.knaw.nl', 'bmgn-lchr.nl', 'tseg.nl',
+];
+
+/**
+ * The domains search favours for a channel's research lens: every preferred domain for economic history (as always),
+ * none of the economics ones otherwise. A channel with an era policy (ERA-1: modern stories as well as historic) favours
+ * the record of recent stories too, the financial press a modern business story needs, and not History & Economics'
+ * Dutch archives; without one, the list is as it always was.
+ */
+export function preferredDomains(lens: ResearchLens, era?: EraPolicy | null): readonly string[] {
+  if (era) return [...new Set([...PREFERRED_DOMAINS.filter((d) => !DUTCH_GOLDEN_AGE_DOMAINS.includes(d)), ...RECENT_RECORD_DOMAINS])];
   return lens === 'economic-history' ? PREFERRED_DOMAINS : PREFERRED_DOMAINS.filter((d) => !ECONOMICS_DOMAINS.includes(d));
 }
 

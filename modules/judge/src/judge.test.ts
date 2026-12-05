@@ -5,7 +5,7 @@ import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopi
 import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
 import { excerpt, renderFactsOf } from './artifacts.ts';
 import { commissionRubric, commissionRuntime, type CommissionFacts } from './commissioning.ts';
-import { COMMISSION_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
+import { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
 import { narratorDigest } from './judge.ts';
 import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
 import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
@@ -363,6 +363,21 @@ describe('the COMMISSION prompt', () => {
     expect(commissionSystemPrompt()).not.toMatch(/estimate|pitch writer/);
     expect(COMMISSION_PROMPT_VERSION).toBe('commission.1');
     expect(judgeTask('COMMISSION')).toBe('judge.commission');
+  });
+
+  it('for a commissioning with an era policy (ERA-1): one line more, the same evidence for a recent story; without one, as always', () => {
+    const era = { mix: 'mixed' as const, recentYears: 50, maxBandShare: 0.6 };
+    const before = commissionSystemPrompt();
+    expect(commissionSystemPrompt(undefined)).toBe(before);
+    expect(commissionSystemPrompt(null)).toBe(before);
+    const withEra = commissionSystemPrompt(era);
+    expect(withEra.startsWith(`${before}\n`)).toBe(true);
+    expect(withEra.slice(before.length + 1)).toBe(
+      "The channel tells modern and historic stories alike. Judge a recent story (from the last 50 years) by the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date). Rumour, social media posts and unattributed reports are not evidence. A story told at the expense of a living private person is not the channel's: name them in the rights screen.",
+    );
+    expect(commissionPromptVersion(era)).toBe(COMMISSION_ERA_PROMPT_VERSION);
+    expect(commissionPromptVersion(undefined)).toBe(COMMISSION_PROMPT_VERSION);
+    expect(COMMISSION_ERA_PROMPT_VERSION).toBe('commission.1-era');
   });
 
   it('says so when the channel lists no hard failures', () => {
