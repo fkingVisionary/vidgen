@@ -35,6 +35,7 @@ import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
+import { sameTitle, spokenTitleConflict, spokenTitleOf } from '../packaging.ts';
 import type { Publisher } from '../publisher.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
 import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD } from './fix-routes.ts';
@@ -936,6 +937,12 @@ export class EpisodeService {
       const episode = await db.episode.findUnique({ where: { id: episodeId }, select: { channelId: true } });
       if (!episode) throw new NotFoundError('Episode', episodeId);
       const sent = gate2Approval(input, await isPilot(db, episode.channelId, episodeId));
+      // SW-033: an episode that opens on its title, read aloud, is published under it, never silently under another.
+      if (sent.input.title !== undefined) {
+        const pkg = await db.videoPackage.findFirst({ where: { episodeCutId: input.cutId }, orderBy: { createdAt: 'desc' }, select: { payOffCheck: true } });
+        const spoken = pkg ? spokenTitleOf(pkg.payOffCheck) : null;
+        if (spoken && !sameTitle(sent.input.title, spoken)) throw new ConflictError(spokenTitleConflict(spoken, sent.input.title));
+      }
       const publication = await this.deps.publisher.approveEpisode(episodeId, sent.input, actor, sent.privacyNote ? { privacyNote: sent.privacyNote } : {});
       this.nudge(episodeId);
       return { decision: 'APPROVE', episodeId, cutId: input.cutId, publication };

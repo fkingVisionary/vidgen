@@ -1,4 +1,4 @@
-import { SAY_WHAT_PROFILE } from '@docengine/channel';
+import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { ChannelProfile, EPISODE_LOOPS, RUNTIME_ACTIONS, RuntimeCheck, formatOf, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { connectiveMidpointsSec } from './running-order.ts';
@@ -21,7 +21,9 @@ import {
   type RuntimeStory,
 } from './runtime.ts';
 
-const FORMAT: ChannelFormat = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE), 'ANTHOLOGY');
+// The runtime rules on Say What?'s anthology before its title flash (SW-033): their numbers were worked out on its
+// 182.5 s frame (the rules are the same with the new opening; running-order.test.ts holds the new midpoints).
+const FORMAT: ChannelFormat = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE_V1), 'ANTHOLOGY');
 const FULL = { format: FORMAT, runtimeMinutes: { min: 25, max: 36 } };
 const PILOT = { format: FORMAT, runtimeMinutes: { min: 15, max: 21.5 } };
 /** An episode pitched with the format's maximum, six stories: 30–43 minutes, its band up to 33.25. */

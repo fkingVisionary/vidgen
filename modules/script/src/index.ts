@@ -18,8 +18,11 @@ export {
   checkFramingFigures,
   checkParts,
   checkSourcing,
+  checkIntroSpoilers,
   checkSpoilers,
+  checkTitleFlash,
   checkWordBudget,
+  episodeTitleOf,
   episodeJobInput,
   estimatedPayoffBlockKeys,
   frameReport,
@@ -34,6 +37,8 @@ export {
   runEpisodeScript,
   sectionWordCount,
   storyClaimSets,
+  storySpecifics,
+  titleFlashBlock,
   validateFrame,
   wordBudget,
   type EpisodeFrameContext,
@@ -48,9 +53,10 @@ export {
   type FrameStory,
   type FrameVisual,
   type LoadedFrame,
+  type StorySpecifics,
   type WordBudget,
 } from './episode.ts';
-export { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
+export { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, episodeScriptRubric } from './episode-rubric.ts';
 export { EPISODE_PROMPT_VERSION } from './episode-prompts.ts';
 export { DEFAULT_SCRIPT_CONFIG, SCRIPT_MODES, SCRIPT_STEPS, parseNarrationModes, parseScriptModels, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
 export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFINEMENT_CHECKLIST, scriptPromptVersion } from './prompts.ts';

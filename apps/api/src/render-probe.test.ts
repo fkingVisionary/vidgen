@@ -1,8 +1,12 @@
-import { RenderSpec } from '@docengine/core';
+import { ChannelProfile, RenderSpec, formatOf } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { aboutMinutes, connectiveSeconds, extrapolate, pilotPlan, presenterSpec, sayWhatAnthology, sayWhatLook, stageSpec, type ProbeRates } from './render-probe.ts';
 
 /** The probe's arithmetic (the pilot's estimate from measured rates) and its synthetic specs, without rendering anything. */
+
+/** Say What?'s anthology before its title flash (SW-033): the teaser cold open of 30-60 s and the intro of 20-40 s. */
+const BEFORE_SW_033 = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE_V1), 'ANTHOLOGY');
 
 const RATES: ProbeRates = { stage: 114, presenter: 60, mixMux: 6, assembly: 12, detectors: 6, bundleSeconds: 30 };
 
@@ -19,20 +23,23 @@ describe('aboutMinutes', () => {
 describe("the pilot's shape", () => {
   it("takes the frame's length from Say What?'s anthology format: its connective parts at their shortest, midpoints and longest", () => {
     const format = sayWhatAnthology();
-    // Cold open 30-60, intro 20-40, a transition of 5-15 between every two stories, conclusion 45-90.
-    expect(connectiveSeconds(format, 3)).toEqual({ min: 30 + 20 + 2 * 5 + 45, mid: 162.5, max: 60 + 40 + 2 * 15 + 90 });
-    expect(connectiveSeconds(format, 5)).toEqual({ min: 115, mid: 182.5, max: 250 });
+    // The title flash 3-5 and the intro 15-25 (SW-033), a transition of 5-15 between every two stories, conclusion 45-90.
+    expect(connectiveSeconds(format, 3)).toEqual({ min: 3 + 15 + 2 * 5 + 45, mid: 111.5, max: 5 + 25 + 2 * 15 + 90 });
+    expect(connectiveSeconds(format, 5)).toEqual({ min: 83, mid: 131.5, max: 180 });
     expect(pilotPlan(format)).toEqual({
       stories: 3,
       storyMinutes: { min: 4, typical: 5, max: 7 },
-      frameSeconds: { min: 105, mid: 162.5, max: 220 },
-      frameParts: 'cold open 30-60 s, intro 20-40 s, 2 transitions 5-15 s each, conclusion 45-90 s',
+      frameSeconds: { min: 73, mid: 111.5, max: 150 },
+      frameParts: 'cold open 3-5 s, intro 15-25 s, 2 transitions 5-15 s each, conclusion 45-90 s',
     });
+    // Before SW-033: cold open 30-60, intro 20-40.
+    expect(connectiveSeconds(BEFORE_SW_033, 3)).toEqual({ min: 30 + 20 + 2 * 5 + 45, mid: 162.5, max: 60 + 40 + 2 * 15 + 90 });
   });
 });
 
 describe('extrapolate', () => {
-  const plan = pilotPlan(sayWhatAnthology());
+  // The arithmetic, on the format before SW-033 (its numbers were worked out on it; the rule is the same).
+  const plan = pilotPlan(BEFORE_SW_033);
 
   it('scales each rate by the minutes of video it applies to, one job at a time', () => {
     const x = extrapolate(RATES, plan);

@@ -1,5 +1,6 @@
-import { createChannel } from '@docengine/animation';
-import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
+import { createChannel, setChannelProfile } from '@docengine/animation';
+import { SAY_WHAT_PROFILE, sayWhatGuide, withSayWhatOpening } from '@docengine/channel';
+import { ChannelProfile, EpisodeSettings, openingStyleOf } from '@docengine/core';
 import type { PitchCandidate } from '@docengine/core';
 import type { Job } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, createStageContext, isRetryable, silentLogger } from '@docengine/pipeline';
@@ -132,6 +133,36 @@ describe('EPISODE_PITCH', () => {
     expect(again).toEqual(job.result);
     expect(s.ai.requests).toHaveLength(1);
     expect(s.search.count).toBe(14);
+  });
+
+  it('SW-033: an episode keeps the opening of the guide it was pitched on; one pitched after the guide changes gets the title flash', async () => {
+    const s = setup();
+    // The channel as it was before the title flash: a teaser cold open of 30–60 s and a 20–40 s intro.
+    const teaserParts = { COLD_OPEN: { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } }, INTRO: { part: 'INTRO', seconds: { min: 20, max: 40 } } } as const;
+    const before = ChannelProfile.parse({
+      ...SAY_WHAT_PROFILE,
+      editorial: { ...SAY_WHAT_PROFILE.editorial, formats: SAY_WHAT_PROFILE.editorial!.formats!.map((f) => ({ ...f, parts: f.parts.map((p) => (p.part === 'COLD_OPEN' || p.part === 'INTRO' ? teaserParts[p.part] : p)) })) },
+    });
+    const ch = await createChannel(db, { slug: 'say-what', name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(before) }, 'test');
+    const first = await s.episodes.pitch('say-what', 'owner');
+    const settingsOf = async (id: string) => EpisodeSettings.parse((await db.episode.findUniqueOrThrow({ where: { id } })).settings);
+    const guideOf = async (projectId: string) => (await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { channelGuide: { select: { version: true } } } })).channelGuide?.version;
+    expect(openingStyleOf((await settingsOf(first.id)).format)).toBe('TEASER');
+    await db.episode.update({ where: { id: first.id }, data: { status: 'PRODUCING' } });
+
+    // The deploy gives the channel the opening as a new guide version; the earlier one is never edited.
+    const set = await setChannelProfile(db, ch.channelId, { profile: { ...before, editorial: { ...before.editorial, formats: before.editorial.formats.map((f) => (f.key === 'ANTHOLOGY' ? withSayWhatOpening(f) : f)) } } }, 'test');
+    expect(set.guide.version).toBe(2);
+    const second = await s.episodes.pitch('say-what', 'owner');
+    const flash = (await settingsOf(second.id)).format;
+    expect(openingStyleOf(flash)).toBe('TITLE_FLASH');
+    expect(flash.parts.slice(0, 2)).toEqual([
+      { part: 'COLD_OPEN', seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' },
+      { part: 'INTRO', seconds: { min: 15, max: 25 } },
+    ]);
+    // Each frame project is pinned to the guide its episode was pitched on, and the running episode keeps its own format.
+    expect([await guideOf(first.frameProjectId), await guideOf(second.frameProjectId)]).toEqual([1, 2]);
+    expect((await settingsOf(first.id)).format.parts.slice(0, 2)).toEqual([teaserParts.COLD_OPEN, teaserParts.INTRO]);
   });
 
   it('a story the web cannot find is dropped after one search', async () => {

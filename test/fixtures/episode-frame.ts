@@ -25,7 +25,7 @@ import {
   type ScriptBlockClass,
   type ScriptDelivery,
 } from '../../packages/core/src/index.ts';
-import { SAY_WHAT_PROFILE_V1 } from './say-what-profile.ts';
+import { SAY_WHAT_PROFILE_V1, SAY_WHAT_PROFILE_V1_TITLE_FLASH } from './say-what-profile.ts';
 
 /**
  * Shared builders for anthology episode tests (docs/design/ANTHOLOGY_EPISODES.md): a Say What? channel, approved and
@@ -270,6 +270,113 @@ export const KESTREL: SyntheticStory = {
 /** The five synthetic stories, in the order seedEpisodeFrame uses them. */
 export const SYNTHETIC_STORIES: readonly SyntheticStory[] = [VELDMOOR, SALTROCK, ORLEN, HARROW, KESTREL];
 
+// ── The pilot's three stories (SW-017), as test data ─────────────────────────
+// Real events told in the fixture's shape (six blocks, the payoff C005 in block 3.1): the opening's own tests (SW-033)
+// show a frame script for them under the theme "Money that stopped working". The claims are written for the tests,
+// not researched.
+
+export const HANOI: SyntheticStory = {
+  slug: 'hanoi-rat-bounty',
+  title: 'The Great Hanoi Rat Hunt',
+  topic: 'The rat bounty of French colonial Hanoi in 1902 (test data)',
+  place: 'Hanoi',
+  era: '1900s',
+  centralQuestion: 'How did paying people to kill rats leave Hanoi with more rats?',
+  coldOpen: 'In 1902, Hanoi paid its people one cent for every rat tail, and the rats kept coming.',
+  reveal: 'The hunters cut off the tails, let the rats go to breed, and farmed them.',
+  claims: [
+    claim('C001', 'ESTABLISHED', 'EVENT', 'KEY', 'In 1902 the French colonial administration of Hanoi paid a bounty of one cent for each rat tail handed in.', 'one cent for each tail'),
+    claim('C002', 'ESTABLISHED', 'EVENT', 'KEY', 'In June 1902 more than 20,000 rats were killed in Hanoi in a single day.', 'more than twenty thousand in a single day'),
+    claim('C003', 'PROBABLE', 'EVENT', 'SUPPORTING', 'Officials probably first noticed the fraud when rats without tails were seen running through the streets of Hanoi.', 'rats without tails in the streets'),
+    claim('C004', 'MYTH', 'EVENT', 'SUPPORTING', 'A story often told says the rat catchers of Hanoi became rich men.', 'the rat catchers grew rich, it is said', { popularVersion: 'The rat catchers of Hanoi got rich on the bounty.', notes: 'No record shows a rat catcher made rich by the bounty.' }),
+    claim('C005', 'ESTABLISHED', 'EVENT', 'KEY', 'The hunters of Hanoi cut off the tails and released the rats to breed, rat farms appeared outside the city, and the bounty was ended.', 'farms for the raising of rats'),
+  ],
+  blocks: [
+    block('1.1', 'DOCUMENTED', ['C001'], 'In 1902, the French colonial administration of Hanoi paid a bounty of one cent for each rat tail.'),
+    block('1.2', 'DOCUMENTED', ['C002'], 'In June 1902, more than 20,000 rats were killed in Hanoi in a single day.'),
+    block('2.1', 'UNCERTAIN', ['C003'], 'Officials probably first noticed when rats without tails were seen running through the streets.'),
+    block('2.2', 'UNCERTAIN', ['C004'], 'A story often told says the rat catchers became rich men.'),
+    block('3.1', 'DOCUMENTED', ['C005'], 'The hunters cut off the tails, released the rats to breed, and rat farms appeared outside the city.'),
+    block('3.2', 'FRAMING', [], 'A city had paid for rats, and it got them.'),
+  ],
+  frame: {
+    tease: line('DOCUMENTED', ['C001'], 'In 1902, the French colonial administration of Hanoi paid a bounty of one cent for each rat tail.'),
+    hook: line('DOCUMENTED', ['C001'], 'In 1902, the French colonial administration of Hanoi paid a bounty of one cent for each rat tail.'),
+    afterglow: line('FRAMING', [], 'A city paid to be rid of its rats, and got more of them.'),
+    landing: line('DOCUMENTED', ['C005'], 'In Hanoi, the hunters cut off the tails, released the rats to breed, and rat farms appeared outside the city.'),
+    surprise: line('UNCERTAIN', ['C004'], 'And one last thing. A story often told says the rat catchers of Hanoi became rich men. No record shows it.'),
+  },
+};
+
+export const DIOCLETIAN: SyntheticStory = {
+  slug: 'diocletian-price-edict',
+  title: 'The Emperor Who Fixed Every Price',
+  topic: "Diocletian's Edict on Maximum Prices, 301 AD (test data)",
+  place: 'Roman Empire',
+  era: '4th century',
+  centralQuestion: 'What happens when an emperor sets the price of everything?',
+  coldOpen: 'In 301 AD, a Roman emperor set the highest price of everything, by law.',
+  reveal: 'Merchants stopped bringing goods to market, and the edict was abandoned.',
+  claims: [
+    claim('C001', 'ESTABLISHED', 'EVENT', 'KEY', 'In 301 AD the Roman emperor Diocletian issued the Edict on Maximum Prices, which fixed the highest price of more than 1,000 goods and services.', 'the maximum price'),
+    claim('C002', 'ESTABLISHED', 'EVENT', 'KEY', 'The edict made selling above the price it set punishable by death.', 'shall be subject to a capital charge'),
+    claim('C003', 'PROBABLE', 'EVENT', 'SUPPORTING', 'The edict was probably meant to stop the rising prices that followed the debasement of the coinage.', 'prices raging without restraint'),
+    claim('C004', 'DISPUTED', 'EVENT', 'SUPPORTING', 'Historians dispute how widely the edict was ever enforced.', 'how far it was enforced is unclear'),
+    claim('C005', 'ESTABLISHED', 'EVENT', 'KEY', 'According to Lactantius, merchants stopped bringing their goods to market, and the edict was abandoned.', 'nothing appeared in the markets'),
+  ],
+  blocks: [
+    block('1.1', 'DOCUMENTED', ['C001'], 'In 301 AD, the Roman emperor Diocletian fixed the highest price of more than 1,000 goods and services.'),
+    block('1.2', 'DOCUMENTED', ['C002'], 'Selling above the price the edict set was punishable by death.'),
+    block('2.1', 'UNCERTAIN', ['C003'], 'It was probably meant to stop prices that had been rising since the coinage was debased.'),
+    block('2.2', 'UNCERTAIN', ['C004'], 'Historians dispute how widely it was ever enforced.'),
+    block('3.1', 'DOCUMENTED', ['C005'], 'According to Lactantius, merchants stopped bringing their goods to market, and the edict was abandoned.'),
+    block('3.2', 'FRAMING', [], 'An emperor could set a price; he could not make anyone sell at it.'),
+  ],
+  frame: {
+    tease: line('DOCUMENTED', ['C001'], 'In 301 AD, the Roman emperor Diocletian fixed the highest price of more than 1,000 goods and services.'),
+    hook: line('DOCUMENTED', ['C001'], 'In 301 AD, the Roman emperor Diocletian fixed the highest price of more than 1,000 goods and services, by law.'),
+    afterglow: line('FRAMING', [], 'An emperor could set a price, but he could not make anyone sell at it.'),
+    landing: line('DOCUMENTED', ['C005'], 'According to Lactantius, merchants stopped bringing their goods to market, and the edict was abandoned.'),
+    surprise: line('UNCERTAIN', ['C004'], 'Historians still dispute how widely the edict was ever enforced.'),
+  },
+};
+
+export const KIPPER: SyntheticStory = {
+  slug: 'kipper-und-wipperzeit',
+  title: 'The Coins That Shrank',
+  topic: 'The Kipper- und Wipperzeit, the debasement crisis of the Holy Roman Empire, 1619 to 1623 (test data)',
+  place: 'Holy Roman Empire',
+  era: '1620s',
+  centralQuestion: 'What happens when every mint cheats at once?',
+  coldOpen: 'In the 1620s, the coins in German pockets were shrinking, and the mints were doing it.',
+  reveal: 'In 1623 the princes and cities went back to the old standard, and the crisis ended.',
+  claims: [
+    claim('C001', 'ESTABLISHED', 'EVENT', 'KEY', 'From 1619 mints across the Holy Roman Empire debased their own coins to pay for the war, in what became known as the Kipper- und Wipperzeit.', 'kippen und wippen'),
+    claim('C002', 'ESTABLISHED', 'EVENT', 'KEY', 'Money changers clipped good coins and tipped their scales, which gave the crisis its name: Kipper und Wipper.', 'the clippers and the tippers'),
+    claim('C003', 'PROBABLE', 'EVENT', 'SUPPORTING', 'Prices in Augsburg probably rose about tenfold during the crisis.', 'everything ten times dearer'),
+    claim('C004', 'UNVERIFIED', 'EVENT', 'SUPPORTING', 'Some accounts say towns paid their soldiers in coins made mostly of copper.', 'paid in copper'),
+    claim('C005', 'ESTABLISHED', 'EVENT', 'KEY', 'In 1623 the princes and cities of the Empire returned to the old standard of the Reichstaler, and the crisis ended.', 'according to the old standard'),
+  ],
+  blocks: [
+    block('1.1', 'DOCUMENTED', ['C001'], 'From 1619, mints across the Holy Roman Empire debased their own coins to pay for the war.'),
+    block('1.2', 'DOCUMENTED', ['C002'], 'Money changers clipped good coins and tipped their scales: Kipper und Wipper.'),
+    block('2.1', 'UNCERTAIN', ['C003'], 'Prices in Augsburg probably rose about tenfold.'),
+    block('2.2', 'UNCERTAIN', ['C004'], 'Some accounts, still unconfirmed, say towns paid their soldiers in coins made mostly of copper.'),
+    block('3.1', 'DOCUMENTED', ['C005'], 'In 1623, the princes and cities returned to the old standard of the Reichstaler, and the crisis ended.'),
+    block('3.2', 'FRAMING', [], 'Everyone had cheated, so everyone had to stop.'),
+  ],
+  frame: {
+    tease: line('DOCUMENTED', ['C001'], 'From 1619, mints across the Holy Roman Empire debased their own coins to pay for the war.'),
+    hook: line('DOCUMENTED', ['C001'], 'From 1619, mints across the Holy Roman Empire debased their own coins to pay for the war.'),
+    afterglow: line('FRAMING', [], 'When everyone cheats, the cheating has to stop somewhere.'),
+    landing: line('DOCUMENTED', ['C005'], 'In 1623, the princes and cities returned to the old standard of the Reichstaler, and the crisis ended.'),
+    surprise: line('UNCERTAIN', ['C004'], 'Some accounts, still unconfirmed, say towns paid their soldiers in coins made mostly of copper.'),
+  },
+};
+
+/** The pilot's stories in the pilot's order: Hanoi, Diocletian, the Kipper- und Wipperzeit. */
+export const PILOT_STORIES: readonly SyntheticStory[] = [HANOI, DIOCLETIAN, KIPPER];
+
 /** Each story block's narration: six blocks, 300 s in all. */
 export const STORY_BLOCK_MS = 50_000;
 export const STORY_NARRATION_MS = 6 * STORY_BLOCK_MS;
@@ -282,8 +389,8 @@ export interface SayWhatChannel {
   name: string;
 }
 
-/** The Say What? channel with guide v1 carrying the channel's profile (test/fixtures/say-what-profile.ts). */
-export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?: string } = {}): Promise<SayWhatChannel> {
+/** The Say What? channel with guide v1 carrying the channel's profile (test/fixtures/say-what-profile.ts; `titleFlash`: with the opening of SW-033). */
+export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?: string; titleFlash?: boolean } = {}): Promise<SayWhatChannel> {
   const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
   const name = o.name ?? 'Say What?';
   const channel = await db.channel.create({ data: { slug: o.slug ?? `say-what-${uid()}`, name } });
@@ -297,7 +404,7 @@ export async function seedSayWhatChannel(db: Database, o: { slug?: string; name?
       pacing: json(guide.pacing),
       rules: json(guide.rules),
       scriptStyle: 'CURIOSITY_DOCUMENTARY',
-      profile: json(SAY_WHAT_PROFILE_V1),
+      profile: json(o.titleFlash ? SAY_WHAT_PROFILE_V1_TITLE_FLASH : SAY_WHAT_PROFILE_V1),
     },
   });
   return { channelId: channel.id, guideId: row.id, name };
@@ -558,6 +665,11 @@ export interface EpisodeFrameOptions {
   /** The episode's runtime window in minutes; default the format's, scaled to the number of stories. */
   runtimeMinutes?: { min: number; max: number };
   channel?: SayWhatChannel;
+  /** The episode opens on its title (SW-033): its guide and settings carry the title flash and the 15-25 s intro. */
+  titleFlash?: boolean;
+  /** The stories it tells, in order (default SYNTHETIC_STORIES), and its theme and logline (default the synthetic ones). */
+  storySet?: readonly SyntheticStory[];
+  theme?: { theme: string; themeKey: string; logline: string };
   frameStatus?: ProjectStatus;
   episodeStatus?: EpisodeStatus;
 }
@@ -570,10 +682,11 @@ const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six'];
  * planned lengths. No SCRIPT job is queued: see queueFrameScriptJob.
  */
 export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}): Promise<EpisodeFrameFixture> {
-  const n = o.stories ?? 3;
-  if (n < 2 || n > SYNTHETIC_STORIES.length) throw new Error(`An episode fixture tells 2–${SYNTHETIC_STORIES.length} stories, not ${n}`);
-  const channel = o.channel ?? (await seedSayWhatChannel(db));
-  const profile = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+  const set = o.storySet ?? SYNTHETIC_STORIES;
+  const n = o.stories ?? Math.min(3, set.length);
+  if (n < 2 || n > set.length) throw new Error(`An episode fixture tells 2–${set.length} stories, not ${n}`);
+  const channel = o.channel ?? (await seedSayWhatChannel(db, { titleFlash: o.titleFlash }));
+  const profile = ChannelProfile.parse(o.titleFlash ? SAY_WHAT_PROFILE_V1_TITLE_FLASH : SAY_WHAT_PROFILE_V1);
   const format = formatOf(profile, 'ANTHOLOGY');
   const settings = EpisodeSettings.parse({ format, commissioning: profile.editorial.commissioning, pilot: n < formatStoryCount(format), runtimeMinutes: o.runtimeMinutes ?? scaledRuntimeWindow(format, n), research: null, estimates: null });
 
@@ -597,9 +710,9 @@ export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}
       channelGuideId: channel.guideId,
       frameProjectId: frame.id,
       status: o.episodeStatus ?? 'PRODUCING',
-      theme: 'Things that refused to behave',
-      themeKey: 'things-that-refused-to-behave',
-      logline: `${NUMBER_WORDS[n]} true stories of things that refused to behave, and of the people who lived with them.`,
+      theme: o.theme?.theme ?? 'Things that refused to behave',
+      themeKey: o.theme?.themeKey ?? 'things-that-refused-to-behave',
+      logline: o.theme?.logline ?? `${NUMBER_WORDS[n]} true stories of things that refused to behave, and of the people who lived with them.`,
       whyItWorks: 'Each story is a small impossibility with a documented explanation.',
       storiesTarget: n,
       settings: json(settings),
@@ -614,7 +727,7 @@ export async function seedEpisodeFrame(db: Database, o: EpisodeFrameOptions = {}
   const voiceProfileId = await seedVoiceProfile(db);
   const stories: SeededStory[] = [];
   const candidates: string[] = [];
-  for (const [i, story] of SYNTHETIC_STORIES.slice(0, n).entries()) {
+  for (const [i, story] of set.slice(0, n).entries()) {
     const key = `S${i + 1}`;
     const seeded = await seedApprovedStory(db, channel, story, { key, episodeId: episode.id, narrated: !o.unnarrated?.includes(key), voiceProfileId });
     stories.push(seeded);

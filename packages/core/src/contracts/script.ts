@@ -232,6 +232,18 @@ export const ScriptReviewChange = z.object({
 export type ScriptReviewChange = z.infer<typeof ScriptReviewChange>;
 
 /**
+ * A title-flash episode's opening as its frame script records it (SW-033): the title the cold open reads, and each
+ * story's specifics the INTRO may not say (lower-case name tokens, the figures as numbers, the calendar dates as keys
+ * such as "3 may" or "may 1637").
+ */
+export const EpisodeOpeningMeta = z.object({
+  style: z.literal('TITLE_FLASH'),
+  title: z.string().min(1).max(100),
+  specifics: z.array(z.object({ story: SegmentKey, names: z.array(z.string()), figures: z.array(z.number()), dates: z.array(z.string()) })),
+});
+export type EpisodeOpeningMeta = z.infer<typeof EpisodeOpeningMeta>;
+
+/**
  * Script.content.episode: what an anthology episode's frame script (the cold open, the introduction, the transitions and
  * the conclusion the presenter speaks) was written for. Each part is one section, numbered in playback order (COLD_OPEN
  * 1, INTRO 2, T1 3, …, CONCLUSION last), so revision, the Judge's send-back and the digest address parts by number. It
@@ -282,6 +294,13 @@ export const EpisodeScriptMeta = z.object({
    * every part was checked.
    */
   unchecked: z.array(z.number().int().min(1)).optional(),
+  /**
+   * The opening of an episode whose format's COLD_OPEN is a title flash (SW-033): the title the cold open reads aloud
+   * (its one block's words, written by code), and what each story's script names (its people and places, its dates,
+   * its figures), which the INTRO never says, so the intro spoiler check runs again from the version alone. Absent:
+   * a teaser cold open (TEASER), checked as before.
+   */
+  opening: EpisodeOpeningMeta.optional(),
 });
 export type EpisodeScriptMeta = z.infer<typeof EpisodeScriptMeta>;
 

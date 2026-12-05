@@ -35,8 +35,8 @@ surprising. They give a long video their evening if the first minute earns it.
 
 | Part | Length | Job |
 |---|---|---|
-| Cold open | 30–60 s | The episode's most arresting verified moments, as a tease the episode pays off |
-| Introduction | 20–40 s | The presenter, the tagline, what is coming — short |
+| Cold open | 3–5 s | A title flash (SW-033): the episode's title, read aloud as its words animate onto the screen, and nothing else |
+| Introduction | 15–25 s | About 20 s (SW-033): the presenter's hello and the tagline, what the video is about and why its stories belong together; never a story's names, places, dates, figures, events or outcomes |
 | Stories ×5 (6 allowed) | 4–7 min each | Five independently researched and approved stories |
 | Transitions | 5–15 s each | A natural bridge from one story's payoff to the next story's hook |
 | Conclusion | 45–90 s | What ties the episode together, a last surprise, the sign-off |
@@ -310,6 +310,12 @@ investigating.
   claims.
 - Never generic packaging ("15 CRAZY STORIES"); never a title that needs
   exaggeration (that is a commissioning hard failure).
+- **An episode's title is the one it opens on** (SW-033): the theme the owner
+  approves at Gate 1, read aloud by the title flash and published as it is.
+  The Packager's own title ideas are recorded, not offered, and Gate 2 never
+  publishes another title. The thumbnails' words add to the title and never
+  repeat it. The episode's first chapter is "Intro" at 0:00 (the flash and
+  the introduction).
 
 ## 9. Quality standards
 

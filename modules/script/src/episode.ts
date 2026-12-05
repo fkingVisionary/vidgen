@@ -1,4 +1,5 @@
 import {
+  DEFAULT_DELIVERY,
   EpisodeScriptMeta,
   EpisodeSettings,
   PlannedSec,
@@ -11,11 +12,13 @@ import {
   blockDurationSec,
   fmtClock,
   spokenWordCount,
+  openingStyleOf,
   withScriptStyle,
   type ClaimVerdict,
   type EpisodeFrameRef,
   type EpisodeScriptJobInput,
   type FictionDevicePolicy,
+  type OpeningStyle,
   type QualityCheck,
   type QualityReport,
   type ScriptIssue,
@@ -33,7 +36,7 @@ import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
 import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
-import { EPISODE_PROMPT_VERSION, FRAME_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt } from './episode-prompts.ts';
+import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
 import { withFictionPolicy } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
 import { WORDING, inventedInteriorities } from './rules.ts';
@@ -131,7 +134,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -185,6 +188,11 @@ export interface FrameRules {
   presenter?: readonly string[];
   /** How many stories the episode tells: a number the presenter may say without a claim ("three stories tonight"). */
   storyCount?: number;
+  /**
+   * An episode that opens on its title (SW-033): the COLD_OPEN is the title alone (its word budget is the title's), and
+   * the INTRO says nothing any story's script names. Absent: a teaser cold open, checked as before.
+   */
+  opening?: { title: string; specifics: readonly StorySpecifics[] };
 }
 
 const where = (s: FrameCheckSection) => `Section ${s.seq} (${s.key})`;
@@ -299,6 +307,121 @@ export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, own
       if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
     return out;
+  });
+}
+
+// ── The opening: a title flash, then an intro that spoils nothing (SW-033) ───
+
+/**
+ * The episode's title as its title flash reads it (SW-033): its theme as the owner approved it at Gate 1 (the pitch
+ * words it; with the owner's topic it is that topic), spaces collapsed, without a closing full stop or colon, its first
+ * letter a capital, at most 100 characters (cut at a word). Empty: the episode has no theme.
+ */
+export function episodeTitleOf(theme: string): string {
+  let t = clean(theme).replace(/[\s.;:,]+$/u, '');
+  if (t.length > 100) t = t.slice(0, 101).replace(/\s+\S*$/u, '').replace(/[\s.;:,]+$/u, '');
+  return t ? `${t[0]!.toUpperCase()}${t.slice(1)}` : '';
+}
+
+/** What one story's script names, which the INTRO of a title-flash episode never says. */
+export interface StorySpecifics {
+  story: string;
+  /** Its people and places: words its script writes with a capital inside a sentence and never in lower case (lower-case tokens). */
+  names: string[];
+  /** Its figures (every number of 10 and more it says, years among them). */
+  figures: number[];
+  /** Its calendar dates ("3 may", "may 1637"). */
+  dates: string[];
+}
+
+/** Capitalised words that name no one: calendar and church words, and pronouns a quotation may capitalise. */
+const NOT_SPECIFIC = new Set(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'christmas', 'easter', 'god', 'lord', 'christ', 'the', 'and', 'you', 'your', 'his', 'her', 'its', 'our', 'their', 'one', 'this', 'that']);
+
+/**
+ * A story's specifics from its approved script's blocks (SW-033): the names (people, places, ships, institutions:
+ * words written with a capital inside a sentence and never in lower case), every number of 10 and more (figures and
+ * years) and every calendar date. The presenter's own words (`own`: the channel's name and tagline, the presenter's
+ * names, the episode's theme and title) are never a story's, so they are left out.
+ */
+export function storySpecifics(story: string, texts: readonly string[], own: readonly string[] = []): StorySpecifics {
+  const ownTokens = new Set(own.flatMap((w) => wordTokens(w)));
+  const ownNumbers = new Set(own.flatMap((w) => spokenNumbers(w).map((n) => n.value)));
+  const capital = new Set<string>();
+  const lower = new Set<string>();
+  for (const text of texts) {
+    for (const sentence of sentences(text)) {
+      rawWords(sentence).forEach((w, i) => {
+        const token = wordTokens(w)[0];
+        if (!token) return;
+        if (!/^\p{Lu}/u.test(w)) lower.add(token);
+        else if (i > 0) capital.add(token);
+      });
+    }
+  }
+  const names = [...capital].filter((w) => w.length >= 3 && !lower.has(w) && !/^\d/.test(w) && !isNumberWord(w) && !MONTH_NAMES.includes(w) && !NOT_SPECIFIC.has(w) && !ownTokens.has(w)).sort();
+  const all = texts.join('\n');
+  const figures = unique(spokenNumbers(all).map((n) => n.value)).filter((v) => v >= 10 && !ownNumbers.has(v)).sort((a, b) => a - b);
+  const dates = unique(calendarDates(all).flatMap((d) => d.keys)).sort();
+  return { story, names, figures, dates };
+}
+
+/** A decade or a century: an era is a date ("the 1620s", "the 17th century", "the seventeenth century"). */
+const ERA = /\b(?:\d{3,4}s|\d{1,2}(?:st|nd|rd|th)[ -]century|(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty-first)[ -]century)\b/giu;
+
+/**
+ * The cold open of a title-flash episode (SW-033) is the episode's title, exactly, and nothing else: one FRAMING block
+ * whose words are the title, citing no claim. Code writes it; the check holds every later change to it.
+ */
+export function checkTitleFlash(s: FrameCheckSection, title: string): FrameFinding[] {
+  const said = s.blocks.map((b) => b.text).join(' ').trim();
+  const only = s.blocks[0];
+  if (s.blocks.length === 1 && only && only.text === title && only.infoClass === 'FRAMING' && only.claimKeys.length === 0) return [];
+  return [finding('TITLE', 'PROBLEM', s, null, `${where(s)}: a title flash reads the episode's title and nothing else, "${title}", as one FRAMING line citing no claim (it says "${clip(said, 120)}"${s.blocks.length === 1 ? '' : ` in ${s.blocks.length} blocks`})`)];
+}
+
+/**
+ * The INTRO of a title-flash episode spoils no story (SW-033): it cites no claim, and it says none of the stories'
+ * names (their people and places), figures or dates, nor an era (a decade, a century). The number of stories is the
+ * presenter's own. Each block's problems are one finding, with the story each specific belongs to.
+ */
+export function checkIntroSpoilers(s: FrameCheckSection, specifics: readonly StorySpecifics[], storyCount?: number): FrameFinding[] {
+  return s.blocks.flatMap((b, i) => {
+    const ref = refOf(s, b, i);
+    const items: string[] = [];
+    const add = (text: string, stories: readonly string[]) => {
+      const item = `"${text}"${stories.length ? ` (${stories.join(', ')})` : ''}`;
+      if (!items.includes(item)) items.push(item);
+    };
+    for (const k of b.claimKeys) add(k, [storyOfKey(k)].filter(Boolean));
+    const text = withoutIdioms(b.text);
+    for (const w of rawWords(text)) {
+      const token = wordTokens(w)[0];
+      if (!token || !/^\p{Lu}/u.test(w)) continue;
+      const of = specifics.filter((x) => x.names.includes(token)).map((x) => x.story);
+      if (of.length) add(w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''), of);
+    }
+    const dates = calendarDates(text);
+    for (const d of dates) add(d.text, specifics.filter((x) => d.keys.some((k) => x.dates.includes(k))).map((x) => x.story));
+    const undated = withoutDates(text, dates);
+    for (const m of undated.matchAll(ERA)) add(m[0], []);
+    // An era's own number ("the 1620s") is said once, as the era.
+    for (const n of spokenNumbers(undated.replace(ERA, (m) => ' '.repeat(m.length)))) {
+      if (n.value === storyCount) continue;
+      const of = specifics.filter((x) => x.figures.includes(n.value)).map((x) => x.story);
+      if (of.length) add(n.text, of);
+    }
+    if (!items.length) return [];
+    const cites = b.claimKeys.length > 0;
+    return [
+      finding(
+        'INTRO_SPOILER',
+        'PROBLEM',
+        s,
+        ref,
+        `${where(s)}, block ${ref}: the intro ${cites ? 'cites or ' : ''}says ${items.join(', ')}: it gives the theme and the promise only, never a story's people, places, dates or figures${cites ? ', and cites no claim' : ''} (say what the stories share, not what is in them)`,
+        items.length,
+      ),
+    ];
   });
 }
 
@@ -627,12 +750,23 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
   for (const part of rules.parts) {
     const s = sections.find((x) => x.seq === part.seq);
     if (!s) continue;
-    const words = checkWordBudget(s, part.words);
+    // A title flash runs as long as its title: no word budget, the title exactly.
+    const flash = rules.opening && part.key === 'COLD_OPEN';
+    const words = flash ? null : checkWordBudget(s, part.words);
     if (words) out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
     if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords, rules.presenter));
+    out.push(...openingChecks(s, part.key, rules));
   }
   return out;
+}
+
+/** An episode that opens on its title (SW-033): its COLD_OPEN is the title exactly, and its INTRO spoils no story. */
+function openingChecks(s: FrameCheckSection, key: string, rules: Pick<FrameRules, 'opening' | 'storyCount'>): FrameFinding[] {
+  if (!rules.opening) return [];
+  if (key === 'COLD_OPEN') return checkTitleFlash(s, rules.opening.title);
+  if (key === 'INTRO') return checkIntroSpoilers(s, rules.opening.specifics, rules.storyCount);
+  return [];
 }
 
 /** The claim sets a version's `content.episode` records, prefixed as the frame's blocks cite them. */
@@ -643,13 +777,15 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
     payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
     ownWords: meta.ownWords,
     storyCount: meta.stories.length,
+    ...(meta.opening ? { opening: { title: meta.opening.title, specifics: meta.opening.specifics } } : {}),
   };
 }
 
 /**
  * The SCRIPT gate's code pre-checks for a frame script (§7.4), run on a saved version: a word budget missed by more
  * than 15%, an unresolved claim key, a payoff before its story, a FRAMING block with a figure, and a part no fact
- * check has covered (fail closed: the version's `unchecked`). Each is a problem with the section it concerns, so a
+ * check has covered (fail closed: the version's `unchecked`); for an episode that opens on its title (SW-033), a cold
+ * open that is not the title exactly and an INTRO that names a story's people, places, dates or figures. Each is a problem with the section it concerns, so a
  * send-back names the section to rewrite; none needs a model call.
  */
 export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly FrameCheckSection[]): FrameFinding[] {
@@ -657,9 +793,9 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
   const out: FrameFinding[] = [];
   for (const part of rules.parts) {
     const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
-    const words = checkWordBudget(s, part.words);
+    const words = rules.opening && part.key === 'COLD_OPEN' ? null : checkWordBudget(s, part.words);
     if (words?.severity === 'PROBLEM') out.push(words);
-    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount));
+    out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...openingChecks(s, part.key, rules));
   }
   for (const seq of meta.unchecked ?? []) {
     const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
@@ -760,6 +896,8 @@ export interface FrameStory {
   teaseable: string[];
   other: string[];
   evidence: EvidenceBase;
+  /** Every block's words of its approved script (the INTRO spoiler check's specifics are read from them). */
+  texts: string[];
 }
 
 export interface EpisodeFrameContext {
@@ -787,6 +925,12 @@ export interface EpisodeFrameContext {
   style: ScriptStyleProfile;
   fictionDevices: FictionDevicePolicy;
   union: EvidenceBase;
+  /**
+   * How the episode opens (its format's COLD_OPEN style), and for a title flash (SW-033) the title it reads and each
+   * story's specifics the INTRO never says; null for a teaser.
+   */
+  opening: OpeningStyle;
+  flash: { title: string; specifics: StorySpecifics[] } | null;
 }
 
 /** What a frame run checks its draft against, from its context (the parts of it the rules read). */
@@ -796,6 +940,8 @@ export interface FrameRulesContext {
   union: FrameEvidence;
   episode: Pick<EpisodeFrameContext['episode'], 'theme' | 'logline'>;
   channel: Pick<EpisodeFrameContext['channel'], 'name' | 'tagline' | 'presenter'>;
+  /** A title flash (SW-033); absent or null: a teaser. */
+  flash?: EpisodeFrameContext['flash'];
 }
 
 /**
@@ -815,6 +961,7 @@ export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: str
     ownWords,
     presenter,
     storyCount: c.stories.length,
+    ...(c.flash ? { opening: { title: c.flash.title, specifics: c.flash.specifics } } : {}),
   };
 }
 
@@ -822,6 +969,8 @@ export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: str
 const ArchitectureOpening = z.looseObject({ sequences: z.array(z.looseObject({ candidateIds: z.array(z.string()) })) });
 
 const PART_TITLES: Record<Exclude<PartRole, 'TRANSITION'>, string> = { COLD_OPEN: 'Cold open', INTRO: 'Introduction', CONCLUSION: 'Conclusion' };
+/** A title flash's section title (SW-033). */
+const TITLE_FLASH_TITLE = 'Title flash';
 
 function roleOf(role: string): PartRole | 'STORY' {
   if (role === 'STORY' || (PART_ROLES as readonly string[]).includes(role)) return role as PartRole | 'STORY';
@@ -878,9 +1027,25 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
   const frameTargetSec = round1(draftParts.reduce((n, p) => n + p.words.target / FRAME_WORDS_PER_SECOND, 0));
   const window = { minSec: windowMinutes.min * 60, maxSec: windowMinutes.max * 60 };
   const tight = storiesSec + frameTargetSec > window.maxSec;
-  const parts: FramePart[] = draftParts.map((p) => ({ ...p, aim: tight ? lowEnd(p.words) : p.words.target, title: p.between ? `${p.key} (${p.between[0]} → ${p.between[1]})` : PART_TITLES[p.role as Exclude<PartRole, 'TRANSITION'>] }));
+  // How the episode opens: its format's (snapshotted with the episode), a title flash read from its theme (SW-033).
+  const opening = openingStyleOf(format);
+  const parts: FramePart[] = draftParts.map((p) => ({
+    ...p,
+    aim: tight ? lowEnd(p.words) : p.words.target,
+    title: p.between ? `${p.key} (${p.between[0]} → ${p.between[1]})` : opening === 'TITLE_FLASH' && p.role === 'COLD_OPEN' ? TITLE_FLASH_TITLE : PART_TITLES[p.role as Exclude<PartRole, 'TRANSITION'>],
+  }));
 
   const profile = config.profile;
+  const channelName = config.channel?.name ?? episode.channel.name;
+  let flash: EpisodeFrameContext['flash'] = null;
+  if (opening === 'TITLE_FLASH') {
+    const title = episodeTitleOf(episode.theme);
+    if (!title) throw new NonRetryableError(`Episode ${episode.id} has no theme, so its title flash has no title to read: its theme is set when it is pitched`);
+    // The presenter's own words are never a story's specific; the stories' titles and the logline are not among them.
+    const presenterNames = profile.identity.presenter ? [profile.identity.presenter.name, ...profile.identity.presenter.aliases] : [];
+    const own = [channelName, profile.identity.tagline ?? '', ...presenterNames, episode.theme, title];
+    flash = { title, specifics: stories.map((s) => storySpecifics(s.key, s.texts, own)) };
+  }
   return {
     episode: { id: episode.id, theme: episode.theme, logline: episode.logline, whyItWorks: episode.whyItWorks, orderVersion: ref.orderVersion },
     order: segments.map((s) => s.segmentKey),
@@ -891,7 +1056,7 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
     frameTargetSec,
     tight,
     channel: {
-      name: config.channel?.name ?? episode.channel.name,
+      name: channelName,
       tagline: profile.identity.tagline,
       promise: profile.identity.promise,
       presenter: profile.identity.presenter ? { castKey: profile.identity.presenter.castKey, name: profile.identity.presenter.name, aliases: profile.identity.presenter.aliases } : null,
@@ -903,6 +1068,8 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
     style: configScriptStyle(config),
     fictionDevices: profile.narrative.fictionDevices,
     union: EvidenceBase.union(stories.map((s) => ({ prefix: s.key, base: s.evidence }))),
+    opening,
+    flash,
   };
 }
 
@@ -965,6 +1132,7 @@ async function loadFrameStory(db: Database, key: string, projectId: string): Pro
     teaseable: inDossierOrder(sets.teaseable),
     other: inDossierOrder(sets.other),
     evidence,
+    texts: blocks.map((b) => b.text),
   };
 }
 
@@ -1011,6 +1179,7 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
     '# The episode',
     `Theme: ${c.episode.theme || '(none recorded)'}`,
     `Logline: ${c.episode.logline || '(none recorded)'}`,
+    ...(c.flash ? [`Title (the episode opens on it, read aloud): "${c.flash.title}"`] : []),
     ...(c.episode.whyItWorks ? [`Why it works: ${c.episode.whyItWorks}`] : []),
     `Running order v${c.episode.orderVersion}: ${c.order.join(' · ')}`,
     '',
@@ -1021,8 +1190,18 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
     `# The parts${only ? ' (you write the ones marked WRITE)' : ' to write, in this order'}`,
   );
   for (const p of c.parts) {
+    if (c.flash && p.role === 'COLD_OPEN') {
+      // The title flash is written by code (SW-033): shown, never asked for.
+      out.push(`${only ? 'code  ' : ''}${p.seq}. ${p.key} — ${p.title}: "${c.flash.title}", the title read aloud (${p.seconds.min}–${p.seconds.max} s); written for you: do not write it`);
+      continue;
+    }
     const mark = only ? (only.has(p.seq) ? 'WRITE ' : 'keep  ') : '';
     out.push(`${mark}${p.seq}. ${p.key} — ${p.title}: ${p.words.min}–${p.words.max} words, aim for about ${p.aim} (${p.seconds.min}–${p.seconds.max} s)`);
+  }
+  if (c.flash) {
+    out.push('', "# What the INTRO never says (each story's names, figures and dates, from its script): the theme and the promise only");
+    const named = (w: string) => `${w[0]!.toUpperCase()}${w.slice(1)}`;
+    for (const x of c.flash.specifics) out.push(`${x.story}: ${[...x.names.map(named), ...x.figures.map(String), ...x.dates].join(', ') || '(nothing named)'}`);
   }
   out.push('', '# The stories, in playback order');
   for (const s of c.stories) {
@@ -1036,7 +1215,7 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
       ...s.hook.map((b) => renderStoryBlock(s.key, b)),
       'How it ends (its payoff):',
       ...s.ending.map((b) => renderStoryBlock(s.key, b)),
-      `Tease-able claims (may be teased in the cold open; ${s.measured ? 'cited before the last 20% of its narration' : 'cited before the last 20% of its estimated narration'}):`,
+      `Tease-able claims (${c.flash ? 'for the transitions and the conclusion: the cold open is the title, and the intro names nothing of any story' : 'may be teased in the cold open'}; ${s.measured ? 'cited before the last 20% of its narration' : 'cited before the last 20% of its estimated narration'}):`,
       renderClaims(c.union, prefixed(s.teaseable)) || '  (none)',
       `Payoff claims (cited in the last 20% of its narration): NEVER before ${s.key} plays (${c.parts.filter((p) => p.ahead.includes(s.key)).map((p) => p.key).join(', ')}); the conclusion may land them:`,
       renderClaims(c.union, prefixed(s.payoff)) || '  (none)',
@@ -1102,6 +1281,21 @@ function frameSection(p: FramePart, blocks: readonly EpisodeScriptBlock[]): Draf
     targetDurationSec: Math.round(p.words.target / FRAME_WORDS_PER_SECOND),
     blocks: blocks.filter((b) => clean(b.text)).map((b, i) => frameBlock(p.seq, i + 1, b)),
     written: true,
+  };
+}
+
+/**
+ * The title flash's one block (SW-033): the episode's title, word for word, a FRAMING line citing no claim, said with
+ * energy while the presenter presents it; its picture is the title's words animating onto the screen.
+ */
+export function titleFlashBlock(title: string): EpisodeScriptBlock {
+  return {
+    text: title,
+    infoClass: 'FRAMING',
+    claimKeys: [],
+    delivery: { ...DEFAULT_DELIVERY, energy: 'HIGH', emotion: 'EXCITED' },
+    presenter: { expression: 'excited', pose: 'presenting' },
+    visualIntent: "The episode's title, its words animating onto the screen as they are read",
   };
 }
 
@@ -1462,6 +1656,11 @@ class FrameRun {
     const rules = frameRulesOf(c);
     const ownWords = rules.ownWords;
     const findings = (d: ScriptDraft) => validateFrame(asCheck(d.sections), rules);
+    // A title flash (SW-033) is written by code from the title, never by the writer, the repair or the fact checker.
+    const flashPart = c.flash ? (c.parts.find((p) => p.role === 'COLD_OPEN') ?? null) : null;
+    const flashSection = flashPart && write.has(flashPart.seq) ? [frameSection(flashPart, [titleFlashBlock(c.flash!.title)])] : [];
+    const modelWrite = new Set([...write].filter((n) => n !== flashPart?.seq));
+    const opening = c.opening;
     const inWritten = (fs: readonly FrameFinding[]) => fs.filter((f) => f.severity === 'PROBLEM' && (f.section === null || write.has(f.section)));
     const assemble = (written: readonly DraftSection[]): ScriptDraft => ({
       sections: c.parts.map((p) => written.find((s) => s.sequence === p.seq) ?? { ...base!.draft.sections.find((s) => s.sequence === p.seq)!, written: false }),
@@ -1471,18 +1670,18 @@ class FrameRun {
     let draft: ScriptDraft;
     let repaired: number[] = [];
     const notes: string[] = [];
-    if (mode === 'FACT_CHECK') {
-      // 1–2. No writer and no repair: the version as it stands.
+    if (mode === 'FACT_CHECK' || modelWrite.size === 0) {
+      // 1–2. No writer and no repair: the version as it stands (a fact check alone), or only the title flash to write.
       await this.steps.skip('write');
       await this.steps.skip('repair');
-      draft = assemble([]);
+      draft = assemble(flashSection);
     } else {
-      // 1. The writer.
+      // 1. The writer (never the title flash: code writes it).
       await this.ceiling.check();
-      const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', episodeWriterSystemPrompt(), this.writerPrompt(write, base, brief)));
-      draft = assemble(sectionsFromOutput(written, c.parts, write));
+      const written = await this.steps.step('write', EpisodeScriptOutput, () => this.call('write', episodeWriterSystemPrompt(opening), this.writerPrompt(modelWrite, base, brief)));
+      draft = assemble([...sectionsFromOutput(written, c.parts, modelWrite), ...flashSection]);
       const order = c.parts.map((p) => p.key);
-      const asked = c.parts.filter((p) => write.has(p.seq));
+      const asked = c.parts.filter((p) => modelWrite.has(p.seq));
       const problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
 
       // 2. At most one repair, listing the problems, kept part by part.
@@ -1490,17 +1689,17 @@ class FrameRun {
         await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
         await this.ceiling.check();
         const before = draft;
-        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(), this.repairPrompt(write, before, problems, brief))));
+        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(opening), this.repairPrompt(modelWrite, before, problems, brief))));
         if ('unavailable' in repair) {
           // A repair that cannot run (a permanent provider error) costs the paid draft nothing: its problems fail the gate.
           notes.push(`Repair unavailable: ${repair.unavailable} (the writer's draft is kept, with its ${problems.length} problem(s))`);
           await ctx.progress(`The repair could not run (${clip(repair.unavailable, 140)}): the writer's draft is kept, and the gate reports its problems`);
         } else if ('parts' in repair) {
-          const next = assemble(sectionsFromOutput(repair, c.parts, write));
+          const next = assemble([...sectionsFromOutput(repair, c.parts, modelWrite), ...flashSection]);
           const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
-          const whole = (d: ScriptDraft) => [...checkParts(d.sections.filter((x) => write.has(x.sequence) && x.blocks.length).map((x) => x.key), asked, order), ...inWritten(findings(d))];
-          const kept = keepRepair({ draft, problems }, { draft: next, problems: nextProblems }, write, whole);
-          const lost = next.sections.filter((x) => write.has(x.sequence) && !x.blocks.length && before.sections.some((y) => y.sequence === x.sequence && y.blocks.length)).map((x) => x.sequence);
+          const whole = (d: ScriptDraft) => [...checkParts(d.sections.filter((x) => modelWrite.has(x.sequence) && x.blocks.length).map((x) => x.key), asked, order), ...inWritten(findings(d))];
+          const kept = keepRepair({ draft, problems }, { draft: next, problems: nextProblems }, modelWrite, whole);
+          const lost = next.sections.filter((x) => modelWrite.has(x.sequence) && !x.blocks.length && before.sections.some((y) => y.sequence === x.sequence && y.blocks.length)).map((x) => x.sequence);
           draft = kept.draft;
           repaired = kept.parts.sort((x, y) => x - y);
           await ctx.progress(
@@ -1516,7 +1715,7 @@ class FrameRun {
     // 3. The fact checker, on the parts this run covers, against the union of the stories' evidence.
     await this.ceiling.check();
     const checking = draft;
-    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(), this.factCheckPrompt(checking, covered))));
+    const fact = await this.steps.step('factCheck', FactStep, () => this.unavailableOnError(() => this.call('factCheck', episodeFactCheckSystemPrompt(opening), this.factCheckPrompt(checking, covered))));
     const answered = !('unavailable' in fact);
     let factCheck: ScriptContent['factCheck'] = null;
     let reviewChanges: ScriptReviewChange[] = [];
@@ -1525,7 +1724,8 @@ class FrameRun {
     const unchecked = answered ? [] : all.filter((n) => write.has(n) || baseUnchecked.has(n));
     if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}${unchecked.length ? ` (section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked)` : ''}`);
     else {
-      const outcome = applyFramePatch(draft, fact, covered, findings);
+      // The fact checker may correct the parts it covers, never the title flash (the title, read aloud as it is).
+      const outcome = applyFramePatch(draft, fact, new Set([...covered].filter((n) => n !== flashPart?.seq)), findings);
       draft = outcome.draft;
       reviewChanges = outcome.changes;
       keyMap = outcome.keyMap;
@@ -1568,6 +1768,7 @@ class FrameRun {
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff })),
       ownWords,
       unchecked,
+      ...(c.flash ? { opening: { style: 'TITLE_FLASH' as const, title: c.flash.title, specifics: c.flash.specifics } } : {}),
     };
     // What the gate and the later stages read the version by: validated before it is saved.
     const parsedMeta = EpisodeScriptMeta.safeParse(record);
@@ -1703,7 +1904,7 @@ class FrameRun {
           schema,
           schemaName: step === 'factCheck' ? 'EpisodeScriptFactCheck' : 'EpisodeScript',
           // The channel's style and fiction policy, then (for the parts' writer) what the frame's parts do that a story does not.
-          system: `${withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices)}${step === 'factCheck' ? '' : `\n\n${FRAME_STYLE_OVERRIDE}`}`,
+          system: `${withFictionPolicy(withScriptStyle(system, this.context.style, 'script'), this.context.fictionDevices)}${step === 'factCheck' ? '' : `\n\n${frameStyleOverride(this.context.opening)}`}`,
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

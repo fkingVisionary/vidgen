@@ -1,4 +1,4 @@
-import { PRESENTER_EXPRESSIONS, PRESENTER_POSES } from '@docengine/core';
+import { PRESENTER_EXPRESSIONS, PRESENTER_POSES, type OpeningStyle } from '@docengine/core';
 
 /**
  * Prompts of the episode script writer (episode.ts): the connective script of an anthology episode — the cold open,
@@ -14,6 +14,32 @@ const PARTS = `THE PARTS (one each, in the running order's order; a transition b
 - Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, into the next story's hook in a sentence or two. A transition is a bridge, not a summary and not a trailer. Never "next up", "our next story", "moving on", "but first", "stay tuned", "coming up", "without further ado", "speaking of".
 - CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise — a verified claim the episode has not used, or a connection between two stories the viewer did not see coming — and sign off as the presenter, with the tagline.
 - NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.`;
+
+/** A line of THE PARTS, from its first words to its end ("- COLD_OPEN: …"). */
+const partLine = (key: string) => {
+  const at = PARTS.indexOf(`\n- ${key}`);
+  const end = PARTS.indexOf('\n', at + 1);
+  if (at < 0) throw new Error(`THE PARTS have no line for ${key}`);
+  return PARTS.slice(at + 1, end < 0 ? undefined : end);
+};
+
+/**
+ * THE PARTS of an episode that opens on its title (SW-033): the cold open is the title, written by code; the intro
+ * (about twenty seconds) greets, says the tagline and gives the theme and the promise, spoiling and explaining no
+ * story. The transitions and the conclusion are THE PARTS' own, word for word.
+ */
+const TITLE_FLASH_PARTS = PARTS.replace(
+  partLine('COLD_OPEN'),
+  "- COLD_OPEN: a title flash. The episode opens on its title, read aloud as its words flash onto the screen, and nothing else. It is written for you, word for word: never write it, and do not repeat the title in the INTRO.",
+)
+  .replace(
+    partLine('INTRO'),
+    "- INTRO: about twenty seconds, straight after the title. You say hello in the first person and say the channel's tagline; then say what this video is about and why its stories belong together: the theme and the promise, nothing more. Never spoil or explain any story: no story's people, names, places, dates, figures, events or outcomes, and no claim (every block of it is FRAMING). The viewer learns what kind of stories are coming and why they sit side by side, never what happens in any of them. End by handing straight over to the first story, without naming it or saying what happens in it.",
+  )
+  .replace(
+    partLine('NO SPOILERS'),
+    "- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played: not in the introduction (which names nothing of any story), and not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.",
+  );
 
 const EVIDENCE = `THE EVIDENCE BOUNDARY
 - The stories are finished and approved. Every fact you state is a claim one of their approved scripts cites, cited in the block by its key ("S2:C014": story S2, its claim C014). You add no fact, figure, date, name or quotation that is not in a claim you cite, and you never add what the stories do not establish.
@@ -51,10 +77,28 @@ export const FRAME_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any 
 - Each transition ends on the next story's hook. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
 - Everything else above stands: the voice, the evidence boundary, the information classes and the delivery.`;
 
-export function episodeWriterSystemPrompt(): string {
-  return `You write the connective script of one episode of an anthology documentary channel: the cold open, the introduction, the transitions between its stories and the conclusion. The channel's presenter speaks these parts on screen; the stories between them are already written, approved and narrated, and you do not retell them. Your parts make the episode one thing: they make the viewer stay, set up each story, bridge each one to the next, and land the whole.
+/**
+ * FRAME_STYLE_OVERRIDE for an episode that opens on its title (SW-033): the title is the opening, written for the
+ * writer; the intro greets straight after it and names nothing of any story.
+ */
+export const TITLE_FLASH_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any instruction above about greetings, openings and endings where the two differ: an episode's connective parts have jobs a story's narration does not.
+- The episode opens on its title, read aloud (the COLD_OPEN, written for you); the INTRO follows straight after it.
+- The INTRO greets: you say hello in the first person and say the channel's tagline, as THE PARTS ask; then the theme and the promise, never a story's people, places, dates, figures, events or outcomes.
+- Each transition ends on the next story's hook. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
+- Everything else above stands: the voice, the evidence boundary, the information classes and the delivery.`;
 
-${PARTS}
+/** The override for a frame's writer and repair by how the episode opens: today's teaser (FRAME_STYLE_OVERRIDE), or the title flash. */
+export const frameStyleOverride = (opening: OpeningStyle = 'TEASER'): string => (opening === 'TITLE_FLASH' ? TITLE_FLASH_STYLE_OVERRIDE : FRAME_STYLE_OVERRIDE);
+
+/**
+ * The parts' writer. `opening`: how the episode opens (its format's COLD_OPEN style); TEASER, the default, is the
+ * prompt as it always was, byte for byte. TITLE_FLASH: the cold open is the title, written by code (SW-033).
+ */
+export function episodeWriterSystemPrompt(opening: OpeningStyle = 'TEASER'): string {
+  const flash = opening === 'TITLE_FLASH';
+  return `You write the connective script of one episode of an anthology documentary channel: ${flash ? "the introduction, the transitions between its stories and the conclusion (its cold open is the episode's title, written for you)" : 'the cold open, the introduction, the transitions between its stories and the conclusion'}. The channel's presenter speaks these parts on screen; the stories between them are already written, approved and narrated, and you do not retell them. Your parts make the episode one thing: they make the viewer stay, set up each story, bridge each one to the next, and land the whole.
+
+${flash ? TITLE_FLASH_PARTS : PARTS}
 
 ${EVIDENCE}
 
@@ -64,19 +108,29 @@ ${BLOCKS}
 
 ${LENGTH}
 
-Return the parts you are asked to write, each exactly once, in the running order's order, with key = the part's key (COLD_OPEN, INTRO, T1, …, CONCLUSION).`;
+Return the parts you are asked to write, each exactly once, in the running order's order, with key = the part's key (${flash ? 'INTRO, T1, …, CONCLUSION; never the COLD_OPEN' : 'COLD_OPEN, INTRO, T1, …, CONCLUSION'}).`;
 }
 
-export function episodeRepairSystemPrompt(): string {
-  return `${episodeWriterSystemPrompt()}
+export function episodeRepairSystemPrompt(opening: OpeningStyle = 'TEASER'): string {
+  return `${episodeWriterSystemPrompt(opening)}
 
-THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it, a wrong class by changing it (DOCUMENTED on ESTABLISHED claims only, FRAMING citing none), uncertain wording by saying it as its verdict requires, a quotation by quoting the record word for word or dropping the quotation marks, an invented thought or feeling by saying what the record shows or that nobody knows — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.`;
+THIS IS A REPAIR. The automated checks found problems in the parts you wrote; they are listed with their section numbers. Fix every problem with the smallest change that fixes it — a word budget by cutting or adding a sentence, an unresolved or missing claim key by citing the right claim or cutting the fact, a payoff cited before its story plays by teasing something else, a figure in a framing line by moving the fact into a cited block or cutting it, a wrong class by changing it (DOCUMENTED on ESTABLISHED claims only, FRAMING citing none), uncertain wording by saying it as its verdict requires, a quotation by quoting the record word for word or dropping the quotation marks, an invented thought or feeling by saying what the record shows or that nobody knows — and keep everything else as it is. Return every part you were asked to write, the ones without problems unchanged.${opening === 'TITLE_FLASH' ? " An INTRO that names a story's person, place, date or figure, or cites a claim, is rewritten as FRAMING lines of the theme and the promise: say what the stories share, never what is in them." : ''}`;
 }
 
-export function episodeFactCheckSystemPrompt(): string {
-  return `You are the fact checker of the connective script of an anthology documentary episode (the presenter's cold open, introduction, transitions and conclusion), with the last word on the facts. Every fact in it must be a claim one of the episode's approved stories cites, cited by its key ("S2:C014"), and worded as the claim's verdict allows.
+export function episodeFactCheckSystemPrompt(opening: OpeningStyle = 'TEASER'): string {
+  return `${FACT_CHECK}${opening === 'TITLE_FLASH' ? `
+
+${TITLE_FLASH_FACT_CHECK}` : ''}`;
+}
+
+/**
+ * What the fact checker is told of an episode that opens on its title (SW-033): leave the title as it is, and a story's
+ * specific in the INTRO is a spoiler, a failure like a false fact.
+ */
+const TITLE_FLASH_FACT_CHECK = `THIS EPISODE OPENS ON ITS TITLE. Section 1 (the COLD_OPEN) is the episode's title, read aloud: leave it exactly as it is. The INTRO (section 2) gives the theme and the promise only and cites no claim: a story's person, name, place, date, figure, event or outcome in the INTRO is a spoiler. Report each one as CRITICAL, kind SPOILER, and fix it with the smallest change: cut it, or say what the stories share instead.`;
+
+const FACT_CHECK = `You are the fact checker of the connective script of an anthology documentary episode (the presenter's cold open, introduction, transitions and conclusion), with the last word on the facts. Every fact in it must be a claim one of the episode's approved stories cites, cited by its key ("S2:C014"), and worded as the claim's verdict allows.
 
 Check every block against the evidence of the claims it cites (shown with their verdicts and verified quotations): every factual statement, number, date, name and quotation; that uncertainty is worded as the verdict requires (PROBABLE hedged, DISPUTED contested, UNVERIFIED unconfirmed, MYTH told as the version people tell, never as fact); that DOCUMENTED blocks rest on ESTABLISHED claims; that FRAMING blocks state no fact at all; that nothing the stories do not establish is added; that no one is given invented words, thoughts or feelings.
 
 Do not rewrite for style, and leave the presenter's voice and the cheeky asides alone unless they state something false. List each problem with its block reference ("3.2"), a severity (CRITICAL: a false or unsupported fact, a fabricated quotation; MAJOR: missing or wrong uncertainty wording, a wrong class or citation; MINOR: imprecision) and a kind. Fix each one with the smallest change that makes the block true to its evidence — hedge it, cut the unsupported part, correct the figure, cite the right claim, change the class, or remove the block — as an edit (the block's whole new text; infoClass and claimKeys when they change, else null; beatIds null) or a removal. Propose no insertions: a frame block is fixed where it stands.`;
-}

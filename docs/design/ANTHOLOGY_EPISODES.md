@@ -25,6 +25,8 @@ Conventions: **ESTIMATE** marks a number derived from rate cards, token counts o
    - `EPISODE_FINAL` judges the cut and its package. Its digest is built from the connective script and per-story summaries, so it fits the digest limit.
 
    **The owner decides Gate 1** (the theme) and **Gate 2** (the finished episode).
+
+   **The opening** (SW-033): a format whose COLD_OPEN has `style: 'TITLE_FLASH'` (Say What? since SW-033) opens on a 3–5 s title flash that reads the episode's title, the theme Gate 1 approved, then a 15–25 s intro that names no story, then straight into story 1. The episode is published under the title it opens on (§7.2a, §10.1a). A format without the style opens on the teaser cold open described below.
 5. **Runtime is controlled twice.** The first check uses script estimates at ORDERING; when the estimate is near the floor, a standby sixth story is commissioned. The second uses **measured narration** once every story is narrated, before any storyboard or render money is spent (§5.2, §5.6).
 6. **Media work is deterministic code** (§14). There is one caption policy: sidecar SRT and VTT built from word timings. Nothing is burned in.
 7. **QA is independent.** The ffmpeg and code checks are the blocking gate. A vision review runs on `QA_MODEL` on top of them; that model must differ from `AI_MODEL`, and startup refuses the configuration otherwise (§9.2).
@@ -1139,7 +1141,7 @@ The EPISODE gate runs when every slot story is `SCRIPT_APPROVED`. At that point 
 
    Every arrangement is tried for up to 8 stories (`search: 'EXACT'`). A format may tell up to 12, where that is factorial work. Above 8 the search is bounded (`search: 'BOUNDED'`): for each opener and closer the rules allow, a dynamic programme over the sets of middle stories finds the lowest penalty exactly, and ties go position by position to the story the Judge put earlier (§5.5), then to the larger `commission_score`. The penalty is the one the exact search would find; only the choice among equal orders is coarser.
 4. **Hard rule**: a penalty ≥ 3 on any adjacent pair is an `orderProblem` ("two similar stories side by side").
-5. **Estimated runtime**: `estimateSec = Σ story script estimatedDurationSec + connective midpoints`. The midpoints come from the format's parts: cold open, intro, (n − 1) transitions and conclusion, each at the midpoint of its `seconds` range. For Say What? that is 45 + 30 + 10 × 4 + 67.5 = 182.5 s with five stories. The window is the format's `totalMinutes` (25–36 min). With `window = max − min`:
+5. **Estimated runtime**: `estimateSec = Σ story script estimatedDurationSec + connective midpoints`. The midpoints come from the format's parts: cold open, intro, (n − 1) transitions and conclusion, each at the midpoint of its `seconds` range. For Say What? that is 4 + 20 + 10 × 4 + 67.5 = 131.5 s with five stories (111.5 s with three, 141.5 s with six) since its title-flash opening (SW-033: a 3–5 s title flash, a 15–25 s intro); with the teaser opening before it, 45 + 30 + 10 × 4 + 67.5 = 182.5 s. An episode is estimated on the format in its own `settings` (snapshotted at its pitch), so a running episode keeps its numbers. The window is the format's `totalMinutes` (25–36 min). With `window = max − min`:
 
 | Estimate | With 5 stories | With 6 stories |
 |---|---|---|
@@ -1384,10 +1386,14 @@ The first live run measures each figure (gap `measure-render-throughput`). The e
 
   | Part | Seconds (format) | Words (min–max, target) |
   |---|---|---|
-  | COLD_OPEN | 30–60 | 75–150, 110 |
-  | INTRO | 20–40 | 50–100, 75 |
+  | COLD_OPEN, title flash (SW-033) | 3–5 | the title, exactly (no word budget) |
+  | INTRO (SW-033) | 15–25 | 37–62, 50 |
+  | COLD_OPEN, teaser (before SW-033) | 30–60 | 75–150, 110 |
+  | INTRO (before SW-033) | 20–40 | 50–100, 75 |
   | TRANSITION (each) | 5–15 | 12–37, 25 |
   | CONCLUSION | 45–90 | 112–225, 175 |
+
+  The opening style is the format's (`openingStyleOf(format)`: the COLD_OPEN part's `style`, TEASER when absent), read from the episode's `settings`.
 
 - The measured story lengths from §5.6, and the room left in the window for the frame. When the stories ran long, the writer is asked to aim for the lower end of each budget.
 - For each story, in order:
@@ -1443,6 +1449,18 @@ The first live run measures each figure (gap `measure-render-throughput`). The e
 
 `EvidenceBase.union(bases: {prefix: string, base: EvidenceBase}[])` is a new static in `modules/story/src/evidence.ts`. It prefixes each claim key (`S2:C14`) and merges `figures` and `texts`. Each base is loaded with the existing `EvidenceBase.load(db, dossierId)` (`evidence.ts:109`).
 
+### 7.2a The title-flash opening (SW-033)
+
+With `style: 'TITLE_FLASH'` on the format's COLD_OPEN part (Say What? since SW-033):
+
+- **The title.** The episode's title is its theme as Gate 1 approved it (`episodeTitleOf(theme)`: spaces collapsed, no closing full stop, a capital first, at most 100 characters). Nothing else is written at frame-script time, and no model call writes it: the theme is the one text the owner has approved by then, it is theme-level by construction (it spoils no story), and it exists before the frame is written. An empty theme refuses the job.
+- **The COLD_OPEN** is written by code (`titleFlashBlock`): one `FRAMING` block whose text is the title, citing no claim, delivered high-energy and excited, the presenter excited and presenting. The writer is not asked for it (its prompt marks the part "written for you: do not write it", and a COLD_OPEN it writes anyway is ignored); the repair never sees it; the fact checker may not change it (`applyFramePatch` covers every part but it). A rewrite of section 1 writes it again from the title with no model call.
+- **The INTRO prompt** (`TITLE_FLASH_PARTS`, `TITLE_FLASH_STYLE_OVERRIDE`): the presenter's hello in the first person and the tagline, then what the episode is about and why its stories belong together: the theme and the promise only, never a story's people, names, places, dates, figures, events or outcomes; then straight into the first story. The writer is shown, per story, the names, figures and dates its script says (`# What the INTRO never says`).
+- **The spoiler check** (code, `checkIntroSpoilers`, kind `INTRO_SPOILER`, a problem): each story's specifics are read from its approved script's blocks (`storySpecifics`): its names (words it writes with a capital inside a sentence and never in lower case, at least three letters, not a month, a number word or a calendar word), its figures (every number of 10 and more, years among them) and its calendar dates; the presenter's own words (the channel's name and tagline, the presenter's names, the theme and the title) are never a story's. An INTRO block that cites a claim, says one of those names, figures or dates, or an era (a decade such as "the 1620s", a century) is one finding per block, naming each specific and its story. The number of stories is the presenter's own. The finding is sent back once, in the one repair, with its reason. The specifics are stored with the version (`content.episode.opening = {style, title, specifics}`), so the SCRIPT gate's pre-checks run the check again from the version alone.
+- **The title check** (kind `TITLE`, a problem): the COLD_OPEN is one `FRAMING` block whose text is exactly the title and cites no claim. The COLD_OPEN has no word budget (a title runs as long as it runs).
+- **The fact checker** is told the episode opens on its title: section 1 is left as it is, and a story's person, place, date, figure, event or outcome in the INTRO is a CRITICAL issue of kind `SPOILER`.
+- A format without the style is written, checked and judged as before: its prompts are byte-identical (their hashes are pinned by `episode-opening.test.ts`).
+
 ### 7.3 Claim traceability
 
 Each frame block links to the exact claims it rests on, across projects, through `script_block_claims`. The Judge's SCRIPT digest shows each block with its claim statements and verdicts. "Significant factual changes trigger evidence re-evaluation" (§8) holds because a story whose script is revised after the frame was written makes the frame script stale. The Director compares `content.episode.stories[].scriptVersion` with each story's approved script version on every advance. A mismatch makes the frame **stale** only when the frame is affected:
@@ -1465,6 +1483,8 @@ A stale frame gets `reviseScript` with `sections` set to the sequence numbers of
 | `presenter-voice` | 1.5 | 6 | First person, conversational, curious, occasionally cheeky, never mocking victims? |
 
 The digest lists the parts as numbered sections ("3. T1 (S1 → S2)"), and the rubric asks the Judge to name fixes by section number, so `sectionsOf()` reads them unchanged.
+
+**A title-flash frame** (SW-033) is judged on `episode-script.2-title-flash` (`EPISODE_SCRIPT_TITLE_FLASH_RUBRIC`, chosen by `baseRubricFor` from the format's opening style): no `cold-open-tease`; its `intro` criterion (weight 3, passAt 7) asks for the presenter's hello and tagline, the theme and why the stories belong together, about 20 s, and fails any story's person, place, date, figure, event or outcome. The other criteria are as above. The pre-checks add the `TITLE` and `INTRO_SPOILER` checks.
 
 **Pre-checks (code)**: a word budget outside ±15%, an unresolved claim key, a spoiler violation, a FRAMING block with a figure, or a part no fact check that answered has covered (`content.episode.unchecked`). Each produces a SEND_BACK without a model call. The problems in one part are one fix targeting its section. The unchecked parts are one fix asking for a fact check of the version as it stands, with no section to rewrite (the Autopilot routes it to `revise: {factCheck: true}`). A failing check of the frame's quality report that the pre-checks found again is not listed a second time.
 
@@ -1614,6 +1634,8 @@ Chapters are `{startMs: segment offset, title, segmentKey}` for:
 - CONCLUSION.
 
 `youtubeChapters()` (`packaging.ts:107`) then enforces 0:00 first, at least 3 chapters, and at least 10 s each.
+
+For an episode that opens on its title (SW-033), the package's chapters (`episodeChapters(…, 'TITLE_FLASH')`) fold the COLD_OPEN and the INTRO into one chapter, **"Intro" at 0:00**, covering the title flash and the intro (a 3–5 s flash could never be a chapter of its own). The cut's own chapters are unchanged.
 
 ### 8.5 Storage without whole-file buffering
 
@@ -1786,6 +1808,16 @@ Output:
 **One package per cut, paid for once** (review of B6). A cut that has a package gets it back. A run's first call is its claim on the cut: it is looked for and written under a lock on the cut's row, so a second run (another process, the Director or a route) that finds a call for the cut in flight, or answered within `EPISODE_PACKAGING_LEASE_MS` (10 minutes) with no package stored yet, pays nothing and gets a 409. The package is stored under the same lock with a second look. No caller's lease is relied on.
 
 **Carrying an earlier cut's options** (§9.5, when `PACKAGE` was not targeted). A claim key is positional (`S2:C002` is a claim of the second story of one running order), so nothing is carried by its key. The package records which story project each `Sk` was and, for every option, the research claim rows it rested on. A cut that tells other stories than the earlier package was made for gets a new call. The same stories in another order: each option is found again by its claim rows and given this cut's keys, then checked like any other. An option that rested on a claim this cut's stories do not have is recorded as dropped.
+
+### 10.1a The title an episode opens on (SW-033)
+
+An episode whose frame script opens on its title (`content.episode.opening`) is **published under that title**, and the published and spoken titles never differ:
+
+- `loadEpisodeEvidence` reads the title from the frame script of the cut's running order (`openingTitle`).
+- The Packager's prompt says the title is fixed, in place of the cold open's text ("THE TITLE (fixed)"), and asks the thumbnails' words to add to it. Its titles are still asked for and checked; each is recorded as not offered, with why.
+- The package's one title is the spoken one, offered without the pays-off check (it cites no claim: it is the theme the owner approved at Gate 1). The package records it (`pay_off_check.episode.spokenTitle`), and the shortfall counts only the thumbnails (one title is enough).
+- `Packager.forEpisodeCut` gives Gate 2 `spokenTitle`. `chooseTitle` and Gate 2's approval (`EpisodeService.decideFinal`) refuse any other title with a 409 in plain words; an approval with no title, or the same words, goes out under it. The FINAL digest says how the episode opens and names the title as spoken.
+- No migration: the title lives in the frame script's content and the package's JSON.
 
 ### 10.2 Description and chapters
 

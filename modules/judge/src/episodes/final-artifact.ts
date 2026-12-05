@@ -3,7 +3,7 @@ import type { Database, Tx } from '@docengine/database';
 import { loadFrameVersion, renderFrameDraft } from '@docengine/script';
 import { z } from 'zod';
 import { DIGEST_MAX_CHARS, type GateArtifact } from '../artifacts.ts';
-import { episodePackageOptions } from '../packaging.ts';
+import { episodePackageOptions, spokenTitleOf } from '../packaging.ts';
 
 /**
  * The FINAL artifact (docs/design/ANTHOLOGY_EPISODES.md §9.4, design #12): what the Judge reads of a cut and its package
@@ -114,7 +114,14 @@ export async function buildFinalDigest(db: Db, cutId: string): Promise<FinalDige
   // The cold open's teases, each with where it pays off (the chapter of the story its claim is from).
   const coldOpen = frame?.draft.sections.find((x) => frame!.meta.parts.find((p) => p.seq === x.sequence)?.key === 'COLD_OPEN');
   const teased = [...new Set((coldOpen?.blocks ?? []).flatMap((b) => b.claimKeys ?? []))];
-  section(
+  const opening = frame?.meta.opening;
+  // SW-033: an episode that opens on its title teases nothing: its title flash, then an intro that names no story.
+  if (opening)
+    section(
+      'The opening',
+      `A title flash: the episode opens on its title, read aloud ("${line(opening.title)}"), and is published under it. The intro gives the theme and the promise only: it names no story's people, places, dates or figures, and cites no claim.`,
+    );
+  else section(
     'Cold-open teases',
     teased.length
       ? teased
@@ -144,11 +151,12 @@ export async function buildFinalDigest(db: Db, cutId: string): Promise<FinalDige
   // The package: titles, thumbnails, their claim keys, and the pays-off check's drops.
   const pkg = await db.videoPackage.findFirst({ where: { episodeCutId: cut.id }, orderBy: { createdAt: 'desc' }, select: { payOffCheck: true } });
   const options = pkg ? episodePackageOptions(pkg.payOffCheck) : [];
+  const spoken = pkg ? spokenTitleOf(pkg.payOffCheck) : null;
   section(
     'The package',
     pkg
       ? [
-          ...options.filter((o) => o.paysOff).map((o) => `- ${o.kind}${o.layout ? ` (${o.layout}${o.story ? `, ${o.story}` : ''})` : ''}: "${line(o.text)}" rests on ${o.claimKeys.join(', ') || 'no claim'}`),
+          ...options.filter((o) => o.paysOff).map((o) => (spoken && o.kind === 'title' && o.text === spoken ? `- title (spoken: the episode opens on it, the theme approved at Gate 1): "${line(o.text)}"` : `- ${o.kind}${o.layout ? ` (${o.layout}${o.story ? `, ${o.story}` : ''})` : ''}: "${line(o.text)}" rests on ${o.claimKeys.join(', ') || 'no claim'}`)),
           ...options.filter((o) => !o.paysOff).map((o) => `- DROPPED ${o.kind}: "${line(o.text)}": ${line(o.reason)}`),
         ].join('\n') || '- (no options recorded)'
       : '(not packaged)',

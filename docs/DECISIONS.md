@@ -939,6 +939,71 @@ look and talk like the sample the owner approved.
   `scale`, `bleed`, `motion`). A channel without them renders, judges and
   checks as before. Known issues: KI-360 to KI-364.
 
+## SW-033: The opening: a title flash, then a 20-second intro that spoils nothing
+
+Date: 2026-12-06. Decided by: the owner (the opening), after approving the
+guide v6 sample as "really really strong": "we need to make a better intro
+not like a slideshow intro ... each video also needs its own unique 3-4
+seconds quick flash intro that reads the title like it can literally read
+the title and then go straight into the intro in the script like in a case
+where we are doing similar like cold cases etc there should be a 20 seconds
+intro explaining the video etc to bring the stories together without
+spoiling it even explaining any of the stories". The title's design is the
+technical lead's (INTRO-1), below.
+
+- The cold open is a **title flash** (`style: 'TITLE_FLASH'` on the format's
+  COLD_OPEN part, 3–5 s): its narration is exactly the episode's title, read
+  aloud as its words animate onto the screen, and nothing else (no greeting,
+  no teaser). Code writes it from the title; the writer never does. TITLE-1
+  draws it.
+- Then the **intro**, about 20 s (15–25 s, about 50 words at 150 words a
+  minute): the presenter's hello in the first person and the tagline, what
+  the video is about and why its stories belong together: the theme and the
+  promise only, never a story's names, places, dates, figures, events or
+  outcomes. Then straight into the first story.
+- Everything after the intro is unchanged: the stories, the transitions, the
+  conclusion and the end card. A format without the style (absent: TEASER)
+  is today's cold open, its prompts byte-identical.
+- **The title** (the technical lead's design): the episode's title is its
+  theme as the owner approved it at Gate 1 (`episodeTitleOf`: spaces
+  collapsed, no closing full stop, a capital first, at most 100 characters).
+  Why: titles were written at packaging, after the cut, and the flash needs
+  one when the frame is written; the theme is the one text the owner has
+  approved by then, it is theme-level by construction (it spoils no story),
+  and taking it needs no model call, no new gate and no migration. The title
+  is stored with the frame script (`content.episode.opening`), and the
+  episode is **published under it**: it is the package's one title (no
+  pays-off check: it cites no claim), the Packager is told it is fixed and
+  its own titles are recorded as not offered, and the Packager's title
+  choice and Gate 2's approval refuse any other title with a 409 in plain
+  words. The spoken and published titles can never differ, silently or
+  otherwise. The alternative, a title written by a model at frame time and
+  checked like a package title, would add a paid call and a second approval
+  of words the owner has not seen; it was not taken.
+- **The intro's checks**: a deterministic check refuses an intro that cites
+  a claim or says a story's names, figures (10 and more, years among them),
+  calendar dates or an era, read from each story's approved script; the
+  draft is sent back once, in the frame's one repair, with the reason. The
+  fact checker reports an intro spoiler as a CRITICAL `SPOILER`, and the
+  Judge judges a title-flash frame on `episode-script.2-title-flash` (no
+  cold-open tease; the intro, weight 3, fails any story's specific). A
+  second check holds the cold open to the title, exactly.
+- **Chapters and estimates**: the package's first chapter is "Intro" at
+  0:00, covering the flash and the intro. The runtime estimates use the new
+  part lengths (Say What?'s connective midpoints: 131.5 s for five stories,
+  111.5 s for three, 141.5 s for six; were 182.5, 162.5 and 192.5 s).
+- **Versioning and pinning**: an episode snapshots its format into its
+  settings when it is pitched, and its frame project is pinned to that guide
+  version, so a running episode keeps its own opening; an episode pitched
+  after the channel's guide gains the opening gets the title flash. The
+  canonical profile has the opening, so a channel the seed makes has it from
+  its version 1; production's seeded channel gets it from a seed step that
+  gives it once, as a new guide version (KI-387).
+- **Built** (INTRO-1, 2026-12-06): `style: 'TITLE_FLASH'` in Say What?'s
+  anthology format (`SAY_WHAT_OPENING`, `withSayWhatOpening`), the writer,
+  checks, fact check and rubric in `modules/script`, the title rule in
+  packaging and Gate 2. Known issues: KI-386 to KI-391.
+
 ## SW-034: The narrator changes face with a blink and pose with a squash, never a fade
 
 Date: 2026-12-05. Decided by: the owner (NARR-1): "with the narrator it feels

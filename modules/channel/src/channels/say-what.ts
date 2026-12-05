@@ -5,12 +5,14 @@ import {
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
+  type ChannelFormat,
   type ChannelNarrator,
   type ChannelProfileInput,
   type ChannelSfx,
   type ChannelStaging,
   type ChannelStylePack,
   type CreateChannelInput,
+  type FormatPart,
   type MusicTone,
   type PacingRules,
   type PerformanceStrategy,
@@ -36,7 +38,9 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * channel none of whose versions has had them gets SAY_WHAT_SFX), and so are
  * the owner's scenes of 2026-12-05 (SW-031: a channel none of whose versions
  * has had them gets SAY_WHAT_STAGING, no words on the picture and the living
- * narrator, SAY_WHAT_NARRATOR_MOTION).
+ * narrator, SAY_WHAT_NARRATOR_MOTION). The owner's opening of 2026-12-06 (SW-033: a title flash, then a
+ * 20-second spoiler-free intro, SAY_WHAT_OPENING) is in the profile's anthology format; a channel seeded before it
+ * gets it only from a seed step that gives it once as a new guide version (withSayWhatOpening).
  */
 
 export const SAY_WHAT_CHANNEL = {
@@ -270,6 +274,37 @@ export const SAY_WHAT_NARRATOR_FRAMING = { scale: 1.4, bleed: { left: 0.1, below
 /** What guide v6 adds to the narrator (SW-031): the living motion, the lively mouth, and his size and place. */
 export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH, ...SAY_WHAT_NARRATOR_FRAMING } as const satisfies Partial<ChannelNarrator>;
 
+// ── The opening: a title flash, then a 20-second intro (SW-033) ─────────────
+
+/**
+ * The owner (2026-12-06), on the guide v6 sample: "we need to make a better intro not like a slideshow intro ... each
+ * video also needs its own unique 3-4 seconds quick flash intro that reads the title ... and then go straight into the
+ * intro in the script ... there should be a 20 seconds intro explaining the video etc to bring the stories together
+ * without spoiling it even explaining any of the stories".
+ */
+export const SAY_WHAT_OPENING_DECISION = { decision: 'SW-033', date: '2026-12-06' } as const;
+
+/**
+ * The episode's opening (SW-033): the cold open is a 3-5 second title flash (the episode's title, read aloud as its
+ * words animate onto the screen, and nothing else), then a spoiler-free introduction of about 20 seconds (15-25 s):
+ * the presenter's hello and tagline, what the video is about and why its stories belong together, never a story's
+ * names, places, dates, figures, events or outcomes. Everything after it is unchanged.
+ */
+export const SAY_WHAT_OPENING = {
+  coldOpen: { part: 'COLD_OPEN', seconds: { min: 3, max: 5 }, style: 'TITLE_FLASH' },
+  intro: { part: 'INTRO', seconds: { min: 15, max: 25 } },
+} as const satisfies Record<string, FormatPart>;
+
+/**
+ * A format with Say What?'s opening (SW-033) in place of its COLD_OPEN and INTRO parts; every other part as it is. The
+ * seed gives it once, as a new guide version, to a channel whose versions never had a title flash.
+ */
+export function withSayWhatOpening(format: ChannelFormat): ChannelFormat {
+  const part = (p: FormatPart): FormatPart =>
+    p.part === 'COLD_OPEN' ? { part: 'COLD_OPEN', seconds: { ...SAY_WHAT_OPENING.coldOpen.seconds }, style: SAY_WHAT_OPENING.coldOpen.style } : p.part === 'INTRO' ? { part: 'INTRO', seconds: { ...SAY_WHAT_OPENING.intro.seconds } } : { ...p, ...(p.seconds ? { seconds: { ...p.seconds } } : {}) };
+  return { ...format, parts: format.parts.map(part) };
+}
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -307,8 +342,9 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
           totalMinutes: { min: 25, max: 36 },
           stories: { min: 5, max: 6, minutesEach: { min: 4, max: 7 } },
           parts: [
-            { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } },
-            { part: 'INTRO', seconds: { min: 20, max: 40 } },
+            // The opening (SW-033): a 3-5 s title flash, then a spoiler-free intro of about 20 s.
+            { ...SAY_WHAT_OPENING.coldOpen, seconds: { ...SAY_WHAT_OPENING.coldOpen.seconds } },
+            { ...SAY_WHAT_OPENING.intro, seconds: { ...SAY_WHAT_OPENING.intro.seconds } },
             { part: 'STORY', seconds: null },
             { part: 'TRANSITION', seconds: { min: 5, max: 15 } },
             { part: 'CONCLUSION', seconds: { min: 45, max: 90 } },
