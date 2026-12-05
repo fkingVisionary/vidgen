@@ -22,6 +22,11 @@ export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas
   const row = ideasRow(ideas, { freshPending: fresh.isPending, freshFailed: fresh.isError });
   const cost = freshCostWords(ideas.costUsd, ideas.mock);
   const chosen = chosenIdea(ideas.topics, topic);
+  const failedLine = (cls: string) => (
+    <p role="alert" className={`text-sm leading-snug break-words text-amber-800 ${cls}`} data-ideas-failed>
+      {SHEET_WORDS.ideasFailed}
+    </p>
+  );
 
   return (
     <div className="space-y-1.5" data-topic-ideas>
@@ -61,10 +66,12 @@ export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas
               {SHEET_WORDS.gettingIdeas}
             </p>
           )}
+          {/* None to pick: why, beside the link that tries again. */}
+          {!row.list && !row.making && (row.failed ? failedLine('min-w-0 flex-1') : <span className="flex-1" />)}
           {row.fresh !== 'hidden' && (
             <button
               type="button"
-              className={`inline-flex min-h-11 shrink-0 flex-col items-end justify-center px-1 text-right text-sm leading-tight text-stone-700 disabled:text-stone-400 ${row.list ? '' : 'ml-auto'}`}
+              className="inline-flex min-h-11 shrink-0 flex-col items-end justify-center px-1 text-right text-sm leading-tight text-stone-700 disabled:text-stone-400"
               disabled={row.fresh === 'busy'}
               onClick={() => fresh.mutate()}
               data-fresh-ideas
@@ -75,11 +82,8 @@ export function TopicIdeas({ slug, ideas, topic, onPick }: { slug: string; ideas
           )}
         </div>
       )}
-      {row.failed && (
-        <p role="alert" className="text-sm break-words text-amber-800" data-ideas-failed>
-          {SHEET_WORDS.ideasFailed}
-        </p>
-      )}
+      {/* A failed "Fresh ideas" with ideas still to pick: said under the row, and the list kept. */}
+      {row.failed && row.list && failedLine('')}
     </div>
   );
 }
