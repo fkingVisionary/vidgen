@@ -299,10 +299,33 @@ export const withStories = (d: PitchDraft, stories: number): PitchDraft => ({ ..
 
 // ── The bottom bar ───────────────────────────────────────────────────────────
 
-/** "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ". */
-export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null }): { what: string; cost: string | null } {
+/**
+ * "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ".
+ * With the app's own estimate of what it will cost (an episode's, from its steps' estimates), the bar says that first,
+ * in whole dollars and called an estimate: "expected about $50 (about A$72), an estimate · costs at most $66 (…)".
+ */
+export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null; expectedUsd?: number | null }): { what: string; cost: string | null } {
   const what = [o.stories === null ? '1 film' : `${o.stories} ${o.stories === 1 ? 'story' : 'stories'}`, o.window ? minutesWords(o.window) : null].filter(Boolean).join(' · ');
-  return { what, cost: o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}` };
+  const cap = o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}`;
+  const expected = o.expectedUsd != null && o.expectedUsd > 0 ? expectedWords(o.expectedUsd) : null;
+  return { what, cost: [expected, cap].filter(Boolean).join(' · ') || null };
+}
+
+/**
+ * While an episode runs: "$54 committed · expected about $50 in all (about A$73), an estimate": what its budget has set
+ * aside (spent, and what its open parts may still spend) and what the app expects the whole episode to cost. Null when
+ * it has neither (an episode that is over, or one whose budget could not be read).
+ */
+export function runMoneyWords(c: { committedUsd: number | null; expectedTotalUsd: number | null }): string | null {
+  const committed = c.committedUsd === null ? null : `${dollars(c.committedUsd)} committed`;
+  const expected = c.expectedTotalUsd === null || c.expectedTotalUsd <= 0 ? null : expectedWords(c.expectedTotalUsd, ' in all');
+  return [committed, expected].filter(Boolean).join(' · ') || null;
+}
+
+/** "expected about $50 (about A$72), an estimate": what the app expects to spend, in whole dollars. */
+export function expectedWords(usd: number, tail = ''): string {
+  const whole = Math.max(1, Math.round(usd));
+  return `expected about ${dollars(whole)}${tail}${withLocal('', whole)}, an estimate`;
 }
 
 /** The count's option (its window and cap), or null. */

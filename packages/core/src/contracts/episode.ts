@@ -1052,6 +1052,11 @@ export interface EpisodeCountOption {
   runtimeMinutes: MinuteRange;
   /** scaledEpisodeCapUsd(the guide's episode cap, format, stories). */
   episodeCapUsd: number;
+  /**
+   * What an episode of this many stories is expected to cost, an estimate (KI-278): each story at the Autopilot's own
+   * step estimates, and the presenter's parts at their share of the budget (the frame's reserve).
+   */
+  expectedUsd: number;
   /** Fewer stories than the format's count. */
   pilot: boolean;
 }

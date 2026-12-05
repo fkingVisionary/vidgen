@@ -628,6 +628,12 @@ export interface EpisodeBudgetView {
   capUsd: number;
   /** Spent plus what the open members may still spend (null: the budget cannot be read now). */
   committedUsd: number | null;
+  /**
+   * What the episode is expected to cost in all, an estimate (KI-278): spent, plus each story's steps not yet done at
+   * the Autopilot's own step estimates (within its share), plus what the presenter's share has left (null: the budget
+   * cannot be read, or the episode is over).
+   */
+  expectedUsd: number | null;
   /** The cap less what is committed (null: unknown). */
   headroomUsd: number | null;
   over: boolean;

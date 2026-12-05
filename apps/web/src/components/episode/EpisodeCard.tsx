@@ -1,7 +1,7 @@
 import type { EpisodeStoryLineView, EpisodeSummaryView, JourneyTone, LaneStepState } from '@docengine/core';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { cardNeeds, storyCells } from '../../episode-plan.ts';
+import { cardNeeds, runMoneyWords, storyCells } from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
 import { AboutLocal, JourneyChip, JourneyMini, MockLabel } from '../progress.tsx';
 import { ChannelMark } from './ChannelMark.tsx';
@@ -78,6 +78,7 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
   const j = e.journey;
   const p = e.progress;
   const needs = cardNeeds(p.needsYou);
+  const money = runMoneyWords(e.cost);
   return (
     <article className="relative flex min-w-0 flex-col gap-2.5 rounded-lg border border-stone-200 bg-white px-3.5 py-3 shadow-sm hover:border-stone-300" data-episode={e.id} data-tone={p.now.tone}>
       <div className="flex items-start gap-3">
@@ -118,6 +119,11 @@ export function EpisodeCard({ e, showChannel = true }: { e: EpisodeSummaryView; 
         </span>
         <AboutLocal usd={e.cost.spentUsd} ofUsd={e.cost.capUsd} lead=" · " className="" />
       </p>
+      {money && (
+        <p className="-mt-1 text-xs break-words text-stone-500 tabular-nums" data-card-money>
+          {money}
+        </p>
+      )}
     </article>
   );
 }

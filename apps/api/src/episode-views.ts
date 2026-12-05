@@ -59,12 +59,17 @@ import {
   type JobType,
   type Journey,
   type ProjectStatus,
+  type ProgressUnit,
   type RuntimeCheckFact,
   type StoryLane,
+  type StoryLaneStep,
+  STORY_LANE_STEPS,
 } from '@docengine/core';
 import { channelConfigById } from '@docengine/channel';
 import { Prisma, type Database } from '@docengine/database';
 import {
+  FRAME_RESERVE_USD,
+  PROGRESS_UNIT_COSTS_USD,
   EPISODE_DIRECTOR_WAITING,
   EPISODE_NAMED_STORIES,
   EPISODE_ORDER_OVERRIDDEN,
@@ -226,7 +231,7 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
   if (format && stories && production.episodeCapUsd !== null && production.episodeCapUsd !== undefined) {
     const count = formatStoryCount(format);
     for (let n = PILOT_MIN_STORIES; n <= stories.max; n++) {
-      counts.push({ stories: n, runtimeMinutes: scaledRuntimeWindow(format, n), episodeCapUsd: scaledEpisodeCapUsd(production.episodeCapUsd, format, n)!, pilot: n < count });
+      counts.push({ stories: n, runtimeMinutes: scaledRuntimeWindow(format, n), episodeCapUsd: scaledEpisodeCapUsd(production.episodeCapUsd, format, n)!, expectedUsd: expectedBeforeStartUsd(n), pilot: n < count });
     }
   }
   const caps = capsFor(production, { videoUsd: deps.videoCeilingUsd, animationUsd: Number.POSITIVE_INFINITY });
@@ -243,6 +248,63 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
     autonomy: episodeAutonomy(name, channel.autonomyLevel, deps.autopilotEnabled ?? true),
     topicIdeas,
   };
+}
+
+// ── What an episode is expected to cost (KI-278) ─────────────────────────────
+
+const cents = (usd: number) => Math.round(usd * 100) / 100;
+
+/**
+ * The Autopilot's own step estimates (what a film's card adds up for its expected total, PROGRESS_UNIT_COSTS_USD) by
+ * the seven steps of a story's lane, each with its Judge's check. No packaging: an episode is packaged once, on its frame.
+ */
+const LANE_UNITS: Readonly<Record<StoryLaneStep, readonly ProgressUnit[]>> = {
+  RESEARCH: ['RESEARCH'],
+  COMMISSION: ['RESEARCH_GATE'],
+  STORY: ['MINING', 'SELECTION_GATE', 'ARCHITECTURE', 'STORY_GATE'],
+  SCRIPT: ['SCRIPT', 'SCRIPT_GATE'],
+  NARRATION: ['NARRATION', 'VOICE_GATE'],
+  STORYBOARD: ['STORYBOARD', 'STORYBOARD_GATE'],
+  RENDER: ['RENDER', 'RENDER_GATE'],
+};
+
+/** A story's step as the Autopilot estimates it (USD). */
+export const STORY_STEP_ESTIMATES_USD: Readonly<Record<StoryLaneStep, number>> = Object.fromEntries(
+  STORY_LANE_STEPS.map((step) => [step, cents(LANE_UNITS[step].reduce((n, u) => n + (PROGRESS_UNIT_COSTS_USD[u] ?? 0), 0))]),
+) as Record<StoryLaneStep, number>;
+
+/** One story, all seven steps, as the Autopilot estimates them (USD). */
+export const STORY_ESTIMATE_USD = cents(STORY_LANE_STEPS.reduce((n, step) => n + STORY_STEP_ESTIMATES_USD[step], 0));
+
+/**
+ * What an episode of `stories` is expected to cost before Start, an estimate: each story at the Autopilot's step
+ * estimates, and the presenter's parts at their share of the budget (FRAME_RESERVE_USD, the pitch's spend inside it).
+ */
+export const expectedBeforeStartUsd = (stories: number) => cents(stories * STORY_ESTIMATE_USD + FRAME_RESERVE_USD);
+
+/**
+ * What an open episode is expected to cost in all, an estimate: what it has spent; each open story's steps not yet
+ * done at the Autopilot's estimates, never more than its share has left; a whole story for each place no story fills
+ * yet (all of them before Start); and what the presenter's share has left. The shares are the Director's (the budget's
+ * open members and their headroom); a member that is archived or finished adds nothing more.
+ */
+export function expectedTotalUsdOf(f: {
+  spentUsd: number;
+  storiesTarget: number;
+  /** The lanes (none before the stories are picked): each story's project and the steps it has not done. */
+  lanes: readonly { projectId: string | null; left: readonly StoryLaneStep[] }[];
+  budget: Pick<EpisodeBudget, 'members'>;
+}): number {
+  let more = 0;
+  const member = new Map(f.budget.members.map((m) => [m.projectId, m]));
+  if (f.lanes.length === 0) more += f.storiesTarget * STORY_ESTIMATE_USD;
+  for (const lane of f.lanes) {
+    const m = lane.projectId ? member.get(lane.projectId) : undefined;
+    if (!lane.projectId) more += STORY_ESTIMATE_USD;
+    else if (m?.open) more += Math.min(m.headroomUsd, lane.left.reduce((n, step) => n + STORY_STEP_ESTIMATES_USD[step], 0));
+  }
+  for (const m of f.budget.members) if (m.role === 'FRAME' && m.open) more += m.headroomUsd;
+  return cents(f.spentUsd + more);
 }
 
 // ── The episodes' rows ───────────────────────────────────────────────────────
@@ -306,6 +368,8 @@ interface Loaded {
   channels: Map<string, ChannelFacts>;
   /** AUTOPILOT_ENABLED (unset: on). */
   autopilot: boolean;
+  /** By open episode: its budget (A5a: what is committed, each member's share and spend); null when it cannot be read. */
+  budgets: Map<string, EpisodeBudget | null>;
 }
 
 /** What the episodes' views are read with besides the database. */
@@ -396,12 +460,14 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
-  const [channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
+  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions] = await Promise.all([
+    // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
+    Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
     db.channel.findMany({ where: { id: { in: [...new Set(episodes.map((e) => e.channelId))] } }, select: { id: true, name: true, slug: true, status: true, autonomyLevel: true } }),
     db.episodeCandidate.findMany({ where: { episodeId: { in: ids } }, orderBy: [{ rank: 'asc' }, { candidateKey: 'asc' }] }),
@@ -535,8 +601,16 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     names,
     channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
     autopilot,
+    budgets: new Map(budgets),
   };
 }
+
+/** The episode's budget, or null when a grant on it cannot be read (the page says committed is not shown). */
+const readBudget = (db: Database, id: string): Promise<EpisodeBudget | null> =>
+  episodeBudget(db, id).catch((err: unknown) => {
+    if (err instanceof EpisodeBudgetUnreadableError) return null;
+    throw err;
+  });
 
 // ── The views ────────────────────────────────────────────────────────────────
 
@@ -697,10 +771,27 @@ export function picksOf(candidates: readonly Pick<CandidateView, 'candidateKey' 
     .sort((a, b) => (a.pinned ? a.named! : Number.POSITIVE_INFINITY) - (b.pinned ? b.named! : Number.POSITIVE_INFINITY) || a.rank - b.rank);
 }
 
-function costOf(e: Pick<EpisodeRow, 'id' | 'episodeCapUsd'>, spend: Loaded['spend']): EpisodeCost {
+/**
+ * The episode's spend against its cap, with (KI-278) what is committed (the Director's budget: spent plus what the open
+ * members may still spend) and what it is expected to cost in all (an estimate, expectedTotalUsdOf) while it is open.
+ */
+function costOf(e: Pick<EpisodeRow, 'id' | 'episodeCapUsd'>, spend: Loaded['spend'], money: { budget?: EpisodeBudget | null; expectedUsd?: number | null } = {}): EpisodeCost {
   const s = spend.get(e.id) ?? { spent: 0, estimated: false, unpriced: 0 };
   const cap = num(e.episodeCapUsd);
-  return { spentUsd: s.spent, capUsd: cap, capSource: 'episode', capError: null, committedUsd: null, expectedTotalUsd: null, over: s.spent > cap, enforced: true, includesEstimates: s.estimated, unpricedCalls: s.unpriced };
+  const committed = money.budget ? cents(Math.max(money.budget.committedUsd, s.spent)) : null;
+  return { spentUsd: s.spent, capUsd: cap, capSource: 'episode', capError: null, committedUsd: committed, expectedTotalUsd: money.expectedUsd ?? null, over: s.spent > cap, enforced: true, includesEstimates: s.estimated, unpricedCalls: s.unpriced };
+}
+
+/** The open episode's expected total from its lanes and its budget (null: closed, or its budget cannot be read). */
+function expectedOf(e: EpisodeRow, l: Loaded, lanes: readonly { projectId: string | null; lane: Pick<StoryLane, 'steps'> }[]): number | null {
+  const budget = l.budgets.get(e.id);
+  if (!budget) return null;
+  return expectedTotalUsdOf({
+    spentUsd: l.spend.get(e.id)?.spent ?? 0,
+    storiesTarget: e.storiesTarget,
+    lanes: lanes.map((x) => ({ projectId: x.projectId, left: x.lane.steps.filter((st) => st.state !== 'DONE').map((st) => st.step as StoryLaneStep) })),
+    budget,
+  });
 }
 
 function episodeView(e: EpisodeRow, l: Loaded, extra: { decisions?: Map<string, CommissioningDecisionView[]>; cuts?: EpisodeCutView[] } = {}): EpisodeView {
@@ -986,10 +1077,7 @@ async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
       : Promise.resolve([]),
     db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: EPISODE_RUNTIME_CHECKED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, data: true, createdAt: true } }),
     db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ORDER_SENT_BACK, EPISODE_ORDER_OVERRIDDEN] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 40, select: { type: true, data: true } }),
-    episodeBudget(db, e.id).catch((err: unknown) => {
-      if (err instanceof EpisodeBudgetUnreadableError) return null;
-      throw err;
-    }),
+    l.budgets.has(e.id) ? Promise.resolve(l.budgets.get(e.id) ?? null) : readBudget(db, e.id),
   ]);
   return {
     thumbs: new Map(thumbs.map((t) => [t.project_id, mediaUrl(t.id)])),
@@ -1018,7 +1106,7 @@ export function orderWhy(version: number, events: readonly { type: string; order
  * each open member's cap, grants included), and each member against its own cap; committed is not shown, and why,
  * while the budget cannot be read.
  */
-export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'committedUsd' | 'headroomUsd' | 'members'> | null, laneOf: ReadonlyMap<string, number>): EpisodeBudgetView {
+export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'committedUsd' | 'headroomUsd' | 'members'> | null, laneOf: ReadonlyMap<string, number>, expectedUsd: number | null = null): EpisodeBudgetView {
   const m = EPISODE_PROGRESS_WORDS.members;
   const members = (budget?.members ?? []).map((x) => {
     const n = laneOf.get(x.projectId) ?? null;
@@ -1031,6 +1119,7 @@ export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'com
     spentUsd: cost.spentUsd,
     capUsd: cost.capUsd ?? 0,
     committedUsd: committed,
+    expectedUsd: budget ? expectedUsd : null,
     headroomUsd: budget ? budget.headroomUsd : null,
     over: cost.over,
     includesEstimates: cost.includesEstimates,
@@ -1139,7 +1228,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
   const cut = [...view.cuts].reverse().find((c) => c.durationMs && (c.status === 'READY' || c.status === 'APPROVED')) ?? null;
   const runtime = runtimeOf(win, checkFacts, cut ? { seconds: Math.round(cut.durationMs! / 1000), at: cut.finishedAt ?? cut.createdAt } : null);
   const laneOf = new Map(lanes.flatMap((x) => (x.projectId ? [[x.projectId, x.n] as const] : [])));
-  const budget = budgetViewOf(costOf(e, l.spend), rows.budget, laneOf);
+  const budget = budgetViewOf(costOf(e, l.spend), rows.budget, laneOf, expectedOf(e, l, lanes));
   const progress = { ...summary, stories, frame: frameView, order, runtime, budget };
   return { ...progress, shows: sectionsOf(progress, { status: e.status, cuts: view.cuts.length }) };
 }
@@ -1151,6 +1240,7 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
   const topic = settings.success ? (settings.data.topic ?? null) : null;
   const waiting = waitingOf(e, l);
   const journey = journeyOf(e, view, l, hold);
+  const core = progressCore(e, l, hold, journey, waiting);
   return {
     id: e.id,
     channel: e.channel,
@@ -1165,13 +1255,13 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     waiting,
     journey,
     frameUrl: l.frames.get(e.id) ?? null,
-    cost: costOf(e, l.spend),
+    cost: costOf(e, l.spend, { budget: l.budgets.get(e.id) ?? null, expectedUsd: expectedOf(e, l, core.lanes) }),
     href: `/episodes/${e.id}`,
     since: (l.statusAt.get(e.frameProjectId) ?? e.createdAt).toISOString(),
     createdAt: e.createdAt.toISOString(),
     updatedAt: e.updatedAt.toISOString(),
     mock: l.mock.has(e.id),
-    progress: progressCore(e, l, hold, journey, waiting).summary,
+    progress: core.summary,
   };
 }
 
@@ -1234,7 +1324,7 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
     openHold,
     waiting,
     journey,
-    cost: costOf(row, l.spend),
+    cost: costOf(row, l.spend, { budget: l.budgets.get(row.id) ?? null, expectedUsd: progress.budget.expectedUsd }),
     frameUrl: l.frames.get(row.id) ?? null,
     since: (l.statusAt.get(row.frameProjectId) ?? row.createdAt).toISOString(),
     mock: l.mock.has(row.id),

@@ -142,10 +142,10 @@ describe('the episode routes', () => {
       expect(r).toMatchObject({ channel: { slug: 'say-what', name: 'Say What?', status: 'ACTIVE' }, kind: 'EPISODE', ready: true, refusal: null, film: null, connection: { configured: false, connected: false, status: null } });
       expect(r.format).toMatchObject({ key: 'ANTHOLOGY', stories: { min: 5, max: 6 }, count: 5 });
       expect(r.counts).toEqual([
-        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, pilot: true },
-        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, pilot: true },
-        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, pilot: false },
-        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, pilot: false },
+        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, expectedUsd: 49.65, pilot: true },
+        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, expectedUsd: 64.2, pilot: true },
+        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, expectedUsd: 78.75, pilot: false },
+        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, expectedUsd: 93.3, pilot: false },
       ]);
     });
 

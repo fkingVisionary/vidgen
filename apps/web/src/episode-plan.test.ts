@@ -13,6 +13,8 @@ import {
   runtimeScale,
   storyCells,
   barWords,
+  expectedWords,
+  runMoneyWords,
   canSuggestMore,
   choiceCost,
   clampSuggest,
@@ -125,6 +127,24 @@ describe('the bottom bar', () => {
     setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66 }).cost).toBe('costs at most $66 (about A$96)');
     expect(barWords({ stories: null, window: { min: 12, max: 15 }, capUsd: 15.5 })).toEqual({ what: '1 film · about 12–15 min', cost: 'costs at most $15.50 (about A$22)' });
+  });
+
+  it('says the expected cost first, in whole dollars and called an estimate, then the cap (KI-278)', () => {
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 49.65 }).cost).toBe('expected about $50 (about A$73), an estimate · costs at most $66 (about A$96)');
+    expect(expectedWords(49.65)).toBe('expected about $50 (about A$73), an estimate');
+    // No estimate to give: the cap alone, as before.
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: null }).cost).toBe('costs at most $66 (about A$96)');
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: null, expectedUsd: null }).cost).toBeNull();
+  });
+
+  it('while it runs: what is committed and what the whole episode is expected to cost, called an estimate (KI-278)', () => {
+    expect(runMoneyWords({ committedUsd: 54, expectedTotalUsd: 49.65 })).toBe('$54 committed · expected about $50 in all, an estimate');
+    setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
+    expect(runMoneyWords({ committedUsd: 48.3, expectedTotalUsd: 49.65 })).toBe('$48.30 committed · expected about $50 in all (about A$73), an estimate');
+    expect(runMoneyWords({ committedUsd: 12, expectedTotalUsd: null })).toBe('$12 committed');
+    // Over, or its budget unreadable: nothing to say.
+    expect(runMoneyWords({ committedUsd: null, expectedTotalUsd: null })).toBeNull();
   });
 });
 

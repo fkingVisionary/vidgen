@@ -301,7 +301,7 @@ function Picking({ e, onStartedElsewhere }: { e: EpisodePageView; onStartedElsew
   });
   // A hold not about one of the named stories: a weak pitch's (Gate 1 decides it), or one with choices of its own.
   const otherHold = e.openHold && !e.openHold.choices.some((c) => c.named !== undefined) ? e.openHold : null;
-  const bar = barWords({ stories: e.storiesTarget, window: e.runtimeMinutes, capUsd: e.episodeCapUsd });
+  const bar = barWords({ stories: e.storiesTarget, window: e.runtimeMinutes, capUsd: e.episodeCapUsd, expectedUsd: e.cost.expectedTotalUsd });
   const denyProblem = reason.trim() ? denialProblem(reason) : null;
 
   return (

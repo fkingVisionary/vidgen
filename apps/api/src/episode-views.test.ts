@@ -1,7 +1,7 @@
 import { EPISODE_PROGRESS_WORDS as W, type EpisodeCost } from '@docengine/core';
 import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
-import { budgetViewOf, escalationOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
+import { STORY_ESTIMATE_USD, STORY_STEP_ESTIMATES_USD, budgetViewOf, escalationOf, expectedBeforeStartUsd, expectedTotalUsdOf, heldOver, needsYouOf, orderWhy } from './episode-views.ts';
 
 /** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
 
@@ -99,5 +99,43 @@ describe('budgetViewOf: the cost against the cap', () => {
   });
   it('an unreadable budget shows the spend and says why committed is not shown', () => {
     expect(budgetViewOf(cost, null, new Map())).toMatchObject({ spentUsd: 29.95, committedUsd: null, headroomUsd: null, members: [], unreadable: W.budgetUnreadable });
+  });
+});
+
+describe('the expected cost, an estimate from what the app already estimates (KI-278)', () => {
+  it("a story's seven steps at the Autopilot's step estimates, each with its Judge's check; the presenter at its share", () => {
+    expect(STORY_STEP_ESTIMATES_USD).toEqual({ RESEARCH: 4.5, COMMISSION: 0.15, STORY: 3.3, SCRIPT: 2.15, NARRATION: 2.15, STORYBOARD: 1.15, RENDER: 1.15 });
+    expect(STORY_ESTIMATE_USD).toBe(14.55);
+    // The pilot before Start: three stories and the presenter's $6 reserve.
+    expect(expectedBeforeStartUsd(3)).toBe(49.65);
+    expect(expectedBeforeStartUsd(5)).toBe(78.75);
+  });
+
+  const members = [
+    { projectId: 'f', role: 'FRAME' as const, archived: false, finished: false, open: true, spentUsd: 0.35, grantsUsd: 0, capUsd: 6, headroomUsd: 5.65 },
+    { projectId: 's1', role: 'STORY' as const, archived: false, finished: true, open: false, spentUsd: 11.2, grantsUsd: 0, capUsd: 16, headroomUsd: 0 },
+    { projectId: 's2', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 9, grantsUsd: 0, capUsd: 16, headroomUsd: 7 },
+    { projectId: 's3', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 15, grantsUsd: 0, capUsd: 16, headroomUsd: 1 },
+    { projectId: 'old', role: 'STORY' as const, archived: true, finished: false, open: false, spentUsd: 4.6, grantsUsd: 0, capUsd: 16, headroomUsd: 0 },
+  ];
+  it('during the run: spent, each open story’s steps not done (within its share), and the presenter’s share left', () => {
+    const spent = 0.35 + 11.2 + 9 + 15 + 4.6;
+    const v = expectedTotalUsdOf({
+      spentUsd: spent,
+      storiesTarget: 3,
+      lanes: [
+        { projectId: 's1', left: [] },
+        { projectId: 's2', left: ['STORYBOARD', 'RENDER'] },
+        { projectId: 's3', left: ['STORYBOARD', 'RENDER'] },
+      ],
+      budget: { members },
+    });
+    // s2: 1.15 + 1.15; s3: held to the $1 its share has left; the presenter: $5.65 of its share left.
+    expect(v).toBe(Math.round((spent + 2.3 + 1 + 5.65) * 100) / 100);
+  });
+  it('before the stories are picked: every story at its estimate; a place no story fills yet, a whole story', () => {
+    const frameOnly = { members: [members[0]!] };
+    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [], budget: frameOnly })).toBe(expectedBeforeStartUsd(3));
+    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [{ projectId: null, left: [] }], budget: frameOnly })).toBe(Math.round((0.35 + 14.55 + 5.65) * 100) / 100);
   });
 });

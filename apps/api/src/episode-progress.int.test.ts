@@ -52,6 +52,10 @@ describe('the episode as a progress view (V4)', () => {
     expect(g.runtime).toBeNull();
     // Committed: three open stories at their cap and the presenter's reserve.
     expect(g.budget).toMatchObject({ spentUsd: 0, capUsd: page.episodeCapUsd, committedUsd: 3 * page.storyCapUsd + 6, unreadable: null });
+    // KI-278: committed and expected (an estimate) on the page's cost and the card's, where they were null.
+    const expected = Math.round((14.55 * 3 + 6) * 100) / 100;
+    expect(g.budget.expectedUsd).toBe(expected);
+    expect(page.cost).toMatchObject({ committedUsd: 3 * page.storyCapUsd + 6, expectedTotalUsd: expected });
     expect(g.budget.members.map((m) => m.label)).toEqual(["The presenter's parts", 'Story 1', 'Story 2', 'Story 3']);
     expect(g.shows).toEqual({ needsYou: false, rail: true, stories: true, frame: true, order: false, runtime: false, cost: true, cuts: false });
     noCodes(page);
@@ -59,6 +63,7 @@ describe('the episode as a progress view (V4)', () => {
     // The card says the same now, and each story's line.
     const [card] = await loadEpisodeSummaries(db, { open: true });
     expect(card!.progress).toMatchObject({ now: g.now, needsYou: [], storiesLine: '0 of 3 stories researched', activity: { running: true, queued: true } });
+    expect(card!.cost).toMatchObject({ committedUsd: 3 * page.storyCapUsd + 6, expectedTotalUsd: expected });
     expect(card!.progress.stories.map((s) => s.doing)).toEqual(['Researching', W.wait.QUEUED, W.wait.QUEUED]);
   });
 

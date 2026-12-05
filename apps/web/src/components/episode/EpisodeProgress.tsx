@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { episodeMediaApi } from '../../api.ts';
-import { PROGRESS_PAGE_WORDS as P, captionsVtt, orderWidths, runtimeScale } from '../../episode-plan.ts';
+import { PROGRESS_PAGE_WORDS as P, captionsVtt, expectedWords, orderWidths, runtimeScale } from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
 import { VideoPlayer, type VideoCaptions } from '../player.tsx';
 import { AboutLocal } from '../progress.tsx';
@@ -438,6 +438,7 @@ export function CostAgainstCap({ budget, stories }: { budget: EpisodeProgressVie
         {[
           `${usd(budget.spentUsd)} ${P.spent}`,
           budget.committedUsd !== null ? `${usd(budget.committedUsd)} ${P.committed}` : null,
+          budget.expectedUsd !== null && budget.expectedUsd > 0 ? expectedWords(budget.expectedUsd, ' in all') : null,
           budget.headroomUsd !== null ? P.headroom.replace('{amount}', usd(budget.headroomUsd)) : null,
           budget.over ? P.over : null,
           budget.includesEstimates ? P.partEstimated : null,
