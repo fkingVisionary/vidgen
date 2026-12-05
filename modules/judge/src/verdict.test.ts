@@ -1,6 +1,7 @@
 import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
+import { SEND_BACK_LIMITS } from './budget.ts';
 import * as verdict from './verdict.ts';
 import { NARRATOR_CORNER_FIX, narratorCornerFix, narratorFactsOf, precheck, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
 
@@ -271,5 +272,115 @@ describe('the narrator facts of a render (narratorFactsOf)', () => {
     expect(NARRATOR_MOUTH).toEqual({ slackMs: 300, faultMs: 500 });
     expect(Object.keys(verdict)).not.toContain('narratorMouthOffFrames');
     expect(Object.keys(verdict)).not.toContain('NARRATOR_MOUTH');
+  });
+});
+
+describe("the render's information checks and staging rules as the Judge reads them (KI-320, KI-353)", () => {
+  /** A story render of a channel with staging rules and sound effects, its report as the animation job writes it. */
+  const PEOPLE = "nobody is on screen of its 3.5 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)";
+  const POPS = 'floating text on the picture ("15 A DAY?", "?"): the channel draws no words, no "?" and no "!" on the picture; tell it with what the people do';
+  const PROPS = 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82): a prop rests on the floor or a table top (placement "rests"), or is held by a character (a pose), never on a wall, a window sill or a shelf, never in the air';
+  const REASONS = { people: PEOPLE, 'no-pops': POPS, 'props-grounded': PROPS } as const;
+  const WHAT = { people: 'nobody is on screen of its 3.5 s', 'no-pops': 'floating text on the picture ("15 A DAY?", "?")', 'props-grounded': 'prop clog: it would hang in mid-air: its bottom is at y 0.41, on no surface of the set (the floor line is at 0.82)' } as const;
+  const RULE = { people: "The people rule (the story's people on screen for most of every shot)", 'no-pops': 'The no-floating-words rule (no words, "?" or "!" drawn on the picture)', 'props-grounded': 'The grounded-props rule (a prop rests on the floor or a table, or is held)' } as const;
+  const sound = [
+    { name: 'sfx-levels', ok: true, detail: '3 effect(s) keep the rule' },
+    { name: 'sfx', ok: false, detail: '1 ambience bed(s) and 2 spot effect(s) in the mix (3 generated, 0 reused); 1 could not be had (refused): the story renders without them' },
+    { name: 'music', ok: false, detail: 'no music: narration only' },
+  ];
+  const storyReport = (check: 'people' | 'no-pops' | 'props-grounded' | null, extra: { name: string; ok: boolean; detail: string }[] = []) => ({
+    checks: [
+      { name: 'probe', ok: true, detail: '1920×1080' },
+      ...sound,
+      ...extra,
+      ...(['people', 'no-pops', 'props-grounded'] as const).map((name) => ({ name, ok: name !== check, detail: name === check ? `1 shot(s) still break it after the re-staging: SH002 (${REASONS[name].split(':')[0]})` : 'kept (SH002 re-staged before the render)' })),
+    ],
+    missingCast: [],
+    look: { threshold: 6, scenes: [] },
+    staging: { problems: check ? [{ check, sceneId: 'SH002', shotKey: 'SH002', reason: REASONS[check] }] : [] },
+  });
+  const spec = { scenes: [{ id: 'SH002', shotKey: 'SH002', template: 'stage', startMs: 0, endMs: 3500, params: { actors: [{}] } }] };
+
+  it("never reads the information checks (music, sfx) as failed; the sound effects' level rule is a failed check", () => {
+    const f = renderFactsOf(storyReport(null), spec);
+    expect(f.failedChecks).toEqual([]);
+    expect(f).not.toHaveProperty('staging');
+    // Sounds that could not be had: the render is as designed, nothing to send back (the model judges it).
+    expect(renderPrecheck(f)).toBeNull();
+    expect(renderFactsOf(storyReport(null, [{ name: 'sfx-levels', ok: false, detail: 'S2 more than 3 dB short of the rule (see the sfx levels report)' }]), spec).failedChecks).toEqual([{ name: 'sfx-levels', detail: 'S2 more than 3 dB short of the rule (see the sfx levels report)' }]);
+  });
+
+  it("sends the sound effects' level rule back as the music's: one fix for every scene, then the autopilot's render limit", () => {
+    const f = renderFactsOf({ ...storyReport(null), checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, { name: 'sfx-levels', ok: false, detail: 'all effects together break the rule (under the voice, or above the music) (see the sfx levels report)' }] }, spec);
+    expect(renderPrecheck(f)).toEqual({
+      verdict: 'SEND_BACK',
+      summary: "The render is not ready for you: the sound effects' level rule broken",
+      fixes: [{ instruction: "The mix breaks the sound effects' level rule: all effects together break the rule (under the voice, or above the music) (see the sfx levels report)", target: '*' }],
+      risks: [],
+    });
+    // As music-levels: a SEND_BACK on every render; the autopilot renders again once (SEND_BACK_LIMITS) and then gives it to the owner.
+    expect(renderPrecheck({ ...f, renderNumber: 2 })?.verdict).toBe('SEND_BACK');
+    expect(SEND_BACK_LIMITS.ANIMATION).toBe(1);
+  });
+
+  for (const check of ['people', 'no-pops', 'props-grounded'] as const) {
+    it(`a shot still breaking '${check}' after the render's re-staging: rendered again once with the reason, then held for the owner, never a loop`, () => {
+      const first = renderFactsOf(storyReport(check), spec);
+      expect(first.failedChecks).toEqual([{ name: check, detail: expect.stringMatching(/^1 shot\(s\) still break it after the re-staging: SH002/) }]);
+      expect(first.staging).toEqual([{ check, shotKey: 'SH002', reason: REASONS[check] }]);
+      // Render 1: sent back, the shot's own reason in the render's words, for that shot.
+      const sent = renderPrecheck({ ...first, renderNumber: 1 });
+      expect(sent).toEqual({
+        verdict: 'SEND_BACK',
+        summary: `The render is not ready for you: SH002 breaking the ${check === 'people' ? 'people' : check === 'no-pops' ? 'no-floating-words' : 'grounded-props'} rule`,
+        fixes: [{ instruction: `${check.toUpperCase()}: ${REASONS[check]} (still broken after the render's own re-staging)`.slice(0, 500), target: 'SH002' }],
+        risks: [],
+      });
+      // Not known which render it is: read as the first (the autopilot's limit still stops a third).
+      expect(renderPrecheck(first)?.verdict).toBe('SEND_BACK');
+      // Render 2, still broken: held for the owner in plain words, the shot and the rule named, the fix kept.
+      const held = renderPrecheck({ ...first, renderNumber: 2 });
+      expect(held).toEqual({
+        verdict: 'ESCALATE',
+        summary: `${RULE[check]} is still broken in shot SH002 (${WHAT[check]}). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard`,
+        fixes: sent!.fixes,
+        risks: [],
+      });
+      // Never a third render for it: any later render is held the same way.
+      expect(renderPrecheck({ ...first, renderNumber: 3 })?.verdict).toBe('ESCALATE');
+    });
+  }
+
+  it('names every shot and rule on the hold, with what a new render would also fix; a report without staging is read from the check', () => {
+    const r: RenderFacts = {
+      ...CLEAN,
+      failedChecks: [{ name: 'people', detail: 'x' }, { name: 'props-grounded', detail: 'y' }],
+      lookFailing: [{ id: 'SH009', shotKey: 'SH009', score: 4, issues: ['too dark'] }],
+      staging: [
+        { check: 'people', shotKey: 'SH002', reason: PEOPLE },
+        { check: 'people', shotKey: 'SH005', reason: "people are on screen for only 1.2 s of its 4.0 s: stage the story's people in it" },
+        { check: 'props-grounded', shotKey: 'SH005', reason: PROPS },
+      ],
+      renderNumber: 2,
+    };
+    expect(renderPrecheck(r)?.summary).toBe(
+      `${RULE.people} is still broken in shots SH002 (nobody is on screen of its 3.5 s); SH005 (people are on screen for only 1.2 s of its 4.0 s). ${RULE['props-grounded']} is still broken in shot SH005 (${WHAT['props-grounded']}). The render re-staged them itself and it was rendered again once with the reason (this is render 2): watch those shots and decide whether to accept it as it is or re-plan them in the storyboard. A new render would also fix: 1 scene(s) under the look bar`,
+    );
+    // A report written before the staging field: the check's detail, every scene's.
+    const old: RenderFacts = { ...CLEAN, failedChecks: [{ name: 'no-pops', detail: '1 shot(s) still break it after the re-staging: SH003 (floating text on the picture ("?"))' }] };
+    expect(renderPrecheck(old)).toMatchObject({ verdict: 'SEND_BACK', summary: 'The render is not ready for you: a shot breaking the no-floating-words rule', fixes: [{ target: '*' }] });
+    expect(renderPrecheck({ ...old, renderNumber: 2 })?.summary).toBe(
+      `${RULE['no-pops']} is still broken: 1 shot(s) still break it after the re-staging: SH003 (floating text on the picture ("?")). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the render and decide whether to accept it as it is or re-plan the shot in the storyboard`,
+    );
+  });
+
+  it('a channel without staging rules or sound effects: its facts and pre-check are as they were', () => {
+    const report = { checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, { name: 'music', ok: false, detail: 'no music: narration only' }, { name: 'music-levels', ok: false, detail: 'a cue breaks the level rule' }], missingCast: [], look: { threshold: 6, scenes: [] } };
+    const f = renderFactsOf(report, spec);
+    expect(f).toEqual({ failedChecks: [{ name: 'music-levels', detail: 'a cue breaks the level rule' }], missingCast: [], emptyScenes: [], lookFailing: [], lookThreshold: 6 });
+    expect(Object.keys(f)).toEqual(['failedChecks', 'missingCast', 'emptyScenes', 'lookFailing', 'lookThreshold']);
+    for (const n of [undefined, 1, 2]) {
+      expect(renderPrecheck({ ...f, ...(n ? { renderNumber: n } : {}) })).toEqual({ verdict: 'SEND_BACK', summary: 'The render is not ready for you: the music level rule broken', fixes: [{ instruction: 'The mix breaks the level rule: a cue breaks the level rule', target: '*' }], risks: [] });
+    }
   });
 });

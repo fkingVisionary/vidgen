@@ -1,8 +1,9 @@
 import { HISTORY_ECONOMICS_CHANNEL, type JudgePanelView, type JudgementView } from '@docengine/core';
 import { seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
-import { RENDER_ADVICE_EVENT } from '@docengine/judge';
+import { Autopilot, PronunciationPass, RENDER_ADVICE_EVENT } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
+import type { Prisma } from '@docengine/database';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -218,5 +219,82 @@ describe('asking the Judge about a render', () => {
     const res = await s.call('POST', `/api/projects/${p.id}/judge`, { gate: 'ANIMATION' });
     expect(res.statusCode).toBe(201);
     expect(res.json<{ judgement: JudgementView }>().judgement).toMatchObject({ artifactId: p.renders[1], advisory: true });
+  });
+});
+
+describe("a render still breaking a staging rule after its own re-staging (KI-353): rendered again once with the reason, then held for the owner", () => {
+  /** A Say What? story render's report: SH002 still shows nobody after the render's re-staging, its sounds partly missing (information only). */
+  const PEOPLE = "nobody is on screen of its 3.5 s: stage the story's people in it for most of the shot, doing what the narration says (an absence through onlookers at what is missing, a legend through a teller and listeners, a record through a clerk or a reader)";
+  const STAGED = {
+    ...REPORT,
+    checks: [
+      ...REPORT.checks,
+      { name: 'sfx', ok: false, detail: '1 ambience bed(s) and 1 spot effect(s) in the mix (2 generated, 0 reused); 1 could not be had (refused): the story renders without them' },
+      { name: 'people', ok: false, detail: '1 shot(s) still break it after the re-staging: SH002 (nobody is on screen of its 3.5 s)' },
+      { name: 'no-pops', ok: true, detail: 'no words floating on the picture (SH002 re-staged before the render)' },
+      { name: 'props-grounded', ok: true, detail: 'every prop rests on the floor or a table, or is held (SH002 re-staged before the render)' },
+    ],
+    staging: { problems: [{ check: 'people', sceneId: 'SH002', shotKey: 'SH002', reason: PEOPLE }] },
+  };
+
+  it('at L1: one render again with the shot and its reason, a hold naming the shot and the rule on the second, never a third and no model call', async () => {
+    const s = await start();
+    const requested: { fixes: unknown }[] = [];
+    const animation = {
+      estimate: async () => ({ blocked: null, totalUsd: 1 }),
+      render: async (projectId: string, _input: unknown, _actor: string, extra?: { fixes?: unknown }) => {
+        requested.push({ fixes: extra?.fixes ?? null });
+        await db.job.create({ data: { projectId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 9 } });
+      },
+    } as unknown as AppContainer['animation'];
+    const c = s.c;
+    const autopilot = new Autopilot({
+      db,
+      projects: c.projects,
+      judge: c.judge,
+      voice: c.voice,
+      storyboards: c.storyboards,
+      animation,
+      packager: c.packager,
+      pronunciations: new PronunciationPass({ db, providers: c.providers, voice: c.voice }),
+      config: { enabled: true, capUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: c.env.ANIMATION_MAX_COST_USD },
+    });
+    const p = await rendered(s, 'L1');
+    await db.animationRender.update({ where: { id: p.renders[0] }, data: { report: STAGED as unknown as Prisma.InputJsonValue, checksPassed: false } });
+
+    // Render 1: the pre-check sends it back without asking the model, and the autopilot renders it again once with SH002's reason.
+    await autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    const [first] = await animationJudgements(p.id);
+    expect(first).toMatchObject({ artifactId: p.renders[0], verdict: 'SEND_BACK' });
+    expect(first!.summary).toBe('The render is not ready for you: SH002 breaking the people rule');
+    expect(s.ai.judgePrompts.ANIMATION ?? []).toHaveLength(0);
+    expect(requested).toEqual([{ fixes: { SH002: [`PEOPLE: ${PEOPLE} (still broken after the render's own re-staging)`.slice(0, 500)] } }]);
+    expect((await actions(p.id)).map((a) => [a.action, a.gate])).toEqual([['SENT_BACK', 'ANIMATION']]);
+
+    // Render 2 still breaks it: held for the owner, the shot and the rule in plain words; nothing rendered again.
+    await db.job.updateMany({ where: { projectId: p.id, type: 'ANIMATION_RENDER' }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    const second = await db.animationRender.create({
+      data: { projectId: p.id, storyboardId: p.boardId, storyboardVersion: 1, status: 'SUCCEEDED', report: STAGED as unknown as Prisma.InputJsonValue, maxCostUsd: 3, costUsd: 0.03, checksPassed: false, createdBy: 'autopilot', finishedAt: new Date() },
+    });
+    await autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    const judged = await animationJudgements(p.id);
+    expect(judged.map((j) => [j.artifactId, j.verdict])).toEqual([
+      [p.renders[0], 'SEND_BACK'],
+      [second.id, 'ESCALATE'],
+    ]);
+    const held = (await actions(p.id)).at(-1)!;
+    expect(held).toMatchObject({ action: 'ESCALATED', gate: 'ANIMATION', code: 'judge-escalated' });
+    expect(held.message).toBe(
+      "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard",
+    );
+    expect(requested).toHaveLength(1);
+
+    // Never a loop: more looks render nothing, judge nothing again and record nothing more.
+    const before = (await actions(p.id)).length;
+    for (const why of ['nudge', 'nudge', 'ANIMATION_RENDER succeeded']) await autopilot.advance(p.id, why);
+    expect(requested).toHaveLength(1);
+    expect(await animationJudgements(p.id)).toHaveLength(2);
+    expect(await actions(p.id)).toHaveLength(before);
+    expect(s.ai.judgePrompts.ANIMATION ?? []).toHaveLength(0);
   });
 });
