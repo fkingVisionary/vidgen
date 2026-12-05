@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { researchFailed, researched, scriptApproved, scriptCommission, seedGate1Approved, seedPitching, storyOf, stored, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
 import { seedEpisodeFrame } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
+import { EPISODE_BUDGET_GRANTED, committedUsd, grantsFor } from './budget.ts';
 import { DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector, type EpisodeDirectorDeps } from './director.ts';
 import { EpisodeService } from './service.ts';
@@ -322,6 +323,48 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
     expect(second.key).toMatch(new RegExp(`^member-escalated:${k2}:`));
     await service.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(nudged).toEqual([...open, ...open]);
+  });
+
+  it("holds a story over its share with the overrun and the room left; the owner gives it more (GRANT, checked against the episode cap), and it is not held again for that refusal", async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'SCRIPTING' });
+    // K2's Autopilot refused its script: the step would take the story over its share (the Autopilot's own words).
+    const k2 = await storyOf(db, ep.episodeId, 'K2');
+    await db.project.update({ where: { id: k2 }, data: { status: 'STORY_APPROVED', statusChangedAt: new Date(Date.now() - 60_000) } });
+    const words = "Cost overrun: the script (about $2.00) would take this video to $16.60, over its budget of $16.00 (the episode's cap per story; $14.60 spent so far)";
+    const ev = await db.projectEvent.create({ data: { projectId: k2, type: 'AUTOPILOT_ACTION', message: words, data: { action: 'ESCALATED', gate: null, judgementId: null, status: 'STORY_APPROVED', level: 'L1', code: 'budget', key: 'budget:STORY_APPROVED:SCRIPT:1' } } });
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'budget', code: 'story-over-share', key: `member-escalated:${k2}:${ev.id}`, choices: [{ action: 'GRANT', label: "Give K2 $5.00 more from the episode's budget" }, { action: 'CONTINUE' }, { action: 'REPLACE', candidateKey: 'K2' }] });
+    expect(held!.message).toMatch(/would go over its share of the episode's budget: the script \(about \$2\.00\) would take it to \$16\.60 of its \$16\.00; the episode has \$[\d.]+ of its \$[\d.]+ not yet committed: give it \$5\.00 more, or replace it$/);
+
+    // No room in the episode at the owner's answer (its cap lowered meanwhile): refused with the numbers, nothing granted, still held.
+    const row = await episodeRow(ep.episodeId);
+    await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 54.5 } });
+    await expect(ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).rejects.toThrow(/needs \$0\.60 more than its share for the script \(about \$2\.00\), and the episode has \$[\d.]+ committed of its \$54\.50 cap: there is no room/);
+    expect(await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED)).toHaveLength(0);
+    await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: row.episodeCapUsd } });
+
+    const committed = () => committedUsd(db, ep.episodeId);
+    const before = await committed();
+    expect(await ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).toMatchObject({ action: 'GRANT', code: 'story-over-share', kind: 'budget' });
+    const [grant] = await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED);
+    expect(grant).toMatchObject({ data: { projectId: k2, usd: 5 } });
+    expect(grant!.message).toBe(`owner granted "${(await db.project.findUniqueOrThrow({ where: { id: k2 } })).title}" $5.00 from the episode's budget: it would have gone over its share`);
+    expect((await grantsFor(db, ep.episodeId)).get(k2)?.usd).toBe(5);
+    expect(await committed()).toBeCloseTo(before + 5, 6);
+    // The refusal was answered: the Director does not hold for it again.
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'SCRIPTING' });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
   });
 
   it('lets the owner replace the story from the hold while the episode can still commission one', async () => {

@@ -40,7 +40,7 @@ import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, u
 import { recordEpisodeStatus } from './status-events.ts';
 import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
 import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
-import { EPISODE_RENDER_ACCEPTED, escalationOfKey } from './steps/common.ts';
+import { EPISODE_RENDER_ACCEPTED, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -659,7 +659,7 @@ export class EpisodeService {
     const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
     if (!found) throw new NotFoundError('Episode', episodeId);
     const note = input.note?.trim() || null;
-    /** On CONTINUE, the episode's open projects (the frame and its stories): their Autopilots look again. */
+    /** On CONTINUE, the episode's open projects (the frame and its stories): their Autopilots look again; on GRANT, the story given more. */
     let lookAgain: string[] = [];
     const result = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
@@ -737,6 +737,7 @@ export class EpisodeService {
       }
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
       if (input.action === 'ACCEPT') await this.acceptRender(tx, episode, held.data.key, actor, note);
+      if (input.action === 'GRANT') lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note)];
       return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
     });
     this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
@@ -782,6 +783,34 @@ export class EpisodeService {
     await writeNamed(tx, { frameProjectId: episode.frameProjectId, episodeId: episode.id, stories, message: `${actor}: ${done}` });
     if (action === 'SWAP') await rankPitched(tx, episode.id, pinnedKeys(stories));
     return done;
+  }
+
+  /**
+   * GRANT (PILOT-DRY), in resume's transaction (the frame project and the episode locked): the story over its share
+   * that the hold is about (its key names the story and the Autopilot's escalation, whose words name the step and the
+   * overrun) is given more from what the episode has not committed: overshareGrantUsd on the episode's budget now, as
+   * the hold offered it. The GRANT commitment is checked against the episode cap first (a 409 with the numbers when it
+   * does not fit). EPISODE_BUDGET_GRANTED on the frame project raises the story's cap (grantsFor), which the Autopilot's
+   * own budget check reads; the caller nudges the story, whose Autopilot tries the step again. Returns the story project.
+   */
+  private async grantFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<string> {
+    const of = escalationOfKey(key);
+    if (!of) throw new ConflictError("GRANT gives a story over its share more from the episode's budget: this hold is about something else");
+    const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { message: true, project: { select: { title: true } } } });
+    const over = ev ? overshareOf(ev.message) : null;
+    if (!ev || !over) throw new ConflictError('The step this hold is about cannot be read from its escalation: decide the story on its own page');
+    const title = ev.project.title;
+    const budget = await episodeBudget(tx, episode.id);
+    const grantUsd = overshareGrantUsd(over, budget.storyCapUsd, budget.headroomUsd);
+    const x = grantUsd === null ? null : commitmentUsd(grantCommitment(budget, of.projectId, grantUsd));
+    if (grantUsd === null || x === null || budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      throw new ConflictError(
+        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. Replace the story, or go on without it`,
+      );
+    }
+    const data = EpisodeBudgetGrantData.parse({ projectId: of.projectId, usd: grantUsd, reason: `${actor} gave "${title}" more than its share: ${over.what} would have taken it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}${note ? `: ${note}` : ''}`.slice(0, 1000) });
+    await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: `${actor} granted "${title}" $${grantUsd.toFixed(2)} from the episode's budget: it would have gone over its share`.slice(0, 2000), data: json(data) } });
+    return of.projectId;
   }
 
   /**

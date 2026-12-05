@@ -190,8 +190,11 @@ export function holdSentenceOf(reason: string): string {
  *
  * ACCEPT answers the hold on a story's render the Judge would not pass (render-escalated, KI-360): the owner takes the
  * render as it is for the story's segment (EPISODE_RENDER_ACCEPTED), instead of re-planning the shot.
+ *
+ * GRANT answers the hold on a story over its share of the episode's budget (story-over-share, PILOT-DRY): the story is
+ * given more from what the episode has not committed (EPISODE_BUDGET_GRANTED), and its Autopilot tries the step again.
  */
-export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT'] as const;
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT', 'GRANT'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
 /** The choices about one story the owner named: each names it by its number (1 = the first named). */
 export const NAMED_RESUME_ACTIONS = ['KEEP_LOOKING', 'DROP', 'SWAP'] as const satisfies readonly EpisodeResumeAction[];

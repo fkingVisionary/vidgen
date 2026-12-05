@@ -115,6 +115,24 @@ export function escalationKind(x: Pick<AutopilotEscalationSnap, 'code' | 'gate'>
   return 'config';
 }
 
+/** The overrun a story's budget escalation names, in the Autopilot's words (budgetCheck): the step, where it would take the story, its cap. Null: other words. */
+export function overshareOf(message: string): { what: string; toUsd: number; capUsd: number } | null {
+  const m = /Cost overrun: (.+?) would take this video to \$(\d+(?:\.\d+)?), over its budget of \$(\d+(?:\.\d+)?)/.exec(message);
+  return m ? { what: m[1]!, toUsd: Number(m[2]), capUsd: Number(m[3]) } : null;
+}
+
+/**
+ * What the owner may give a story over its share (GRANT, PILOT-DRY): the overrun in whole dollars (at least one), and a
+ * quarter of the story's share on top so that the steps after it fit, within what the episode has not committed
+ * (whole dollars). Null: the episode's headroom is under the overrun itself.
+ */
+export function overshareGrantUsd(over: { toUsd: number; capUsd: number }, storyCapUsd: number, headroomUsd: number): number | null {
+  const need = Math.max(1, Math.ceil(over.toUsd - over.capUsd - 1e-9));
+  const room = Math.floor(headroomUsd + 1e-9);
+  if (room < need) return null;
+  return Math.min(need + Math.ceil(storyCapUsd / 4 - 1e-9), room);
+}
+
 /** The codes of a story's render the Judge would not pass (it judged it, and a person decides it now). */
 const RENDER_HELD_CODES: ReadonlySet<string> = new Set(['judge-escalated', 'rounds-exhausted']);
 
@@ -144,7 +162,7 @@ function surfaced(m: MemberSnap): AutopilotEscalationSnap | null {
  * commission a replacement. When the story moves on (a person decided it there, or the Autopilot
  * acted on it again) the facts have answered the hold and the Director clears it itself (memberEscalationAnswered).
  */
-export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'resumes' | 'candidates'> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
+export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'resumes' | 'candidates'> & Partial<Pick<EpisodeSnapshot, 'budget'>> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
   for (const m of snap.members) {
     const x = surfaced(m);
     if (!x) continue;
@@ -169,6 +187,27 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
     }
     const candidate = snap.candidates.find((c) => c.projectId === m.projectId);
     const replace = m.candidateKey && candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status) && REPLACEABLE_IN.includes(snap.episode.status);
+    const over = x.code === 'budget' ? overshareOf(x.message) : null;
+    if (over) {
+      // PILOT-DRY: a story over its share. "Go on" alone tried the step again and was refused again, silently (the
+      // Autopilot escalates a refusal once), so the episode waited for ever: the owner gives the story more from what
+      // the episode has not committed (GRANT), when that fits, or replaces it.
+      const who = m.candidateKey ?? 'the story';
+      const b = snap.budget && !('unreadable' in snap.budget) ? snap.budget : null;
+      const grant = b ? overshareGrantUsd(over, b.storyCapUsd, b.headroomUsd) : null;
+      const room = b ? `the episode has $${b.headroomUsd.toFixed(2)} of its $${b.capUsd.toFixed(2)} not yet committed` : "the episode's budget cannot be read";
+      return {
+        kind: 'budget',
+        code: 'story-over-share',
+        key,
+        message: `Story ${label} would go over its share of the episode's budget: ${over.what} would take it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}; ${room}${grant ? `: give it $${grant.toFixed(2)} more, or replace it` : ', not enough to give it more'}`.slice(0, 1900),
+        choices: [
+          ...(grant ? [{ action: 'GRANT' as const, label: `Give ${who} $${grant.toFixed(2)} more from the episode's budget` }] : []),
+          { action: 'CONTINUE', label: `Try ${who}'s step again` },
+          ...(replace ? [{ action: 'REPLACE' as const, label: `Replace ${m.candidateKey}`, candidateKey: m.candidateKey! }] : []),
+        ],
+      };
+    }
     return {
       kind: escalationKind(x),
       code: 'member-escalated',

@@ -7,7 +7,7 @@ import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, s
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
-import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -428,6 +428,33 @@ describe('holds the facts raise or answer', () => {
     expect(memberEscalationAnswered(sentBack)?.why).toBe('K2 moved on since its Autopilot escalated it (it is SCRIPT_DRAFT, SCRIPT running)');
     // Another hold is never cleared by it.
     expect(memberEscalationAnswered({ ...approved, escalations: [{ ...approved.escalations[0]!, key: 'commission-escalated:j-1' }] })).toBeNull();
+  });
+
+  it("holds for a story over its share with a way out (PILOT-DRY: 'Go on' was refused again in silence and the episode waited for ever): give it more from the episode's budget, or replace it", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'SCRIPTING', storiesTarget: 3 } });
+    const words = "Cost overrun: the script (about $2.00) would take this video to $17.40, over its budget of $16.00 (the episode's cap per story; $15.40 spent so far)";
+    const escalated = { eventId: 'ev-b', code: 'budget', gate: null, message: words, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, budget: { committedUsd: 54, capUsd: 66, headroomUsd: 12, storyCapUsd: 16 }, members: base.members.map((m, i) => ({ ...m, status: i === 1 ? 'STORY_APPROVED' : 'SCRIPT_APPROVED', escalated: i === 1 ? escalated : null })) };
+    expect(overshareOf(words)).toEqual({ what: 'the script (about $2.00)', toUsd: 17.4, capUsd: 16 });
+    expect(overshareOf('Judge escalated the script to you: too short')).toBeNull();
+    // The overrun in whole dollars and a quarter of the share on top, within the episode's headroom; none under the overrun.
+    expect(overshareGrantUsd({ toUsd: 17.4, capUsd: 16 }, 16, 12)).toBe(6);
+    expect(overshareGrantUsd({ toUsd: 16.1, capUsd: 16 }, 16, 3.5)).toBe(3);
+    expect(overshareGrantUsd({ toUsd: 19.5, capUsd: 16 }, 16, 3.5)).toBeNull();
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({
+      kind: 'budget',
+      code: 'story-over-share',
+      key: 'member-escalated:proj-2:ev-b',
+      choices: [{ action: 'GRANT', label: "Give K2 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K2's step again" }, { action: 'REPLACE', candidateKey: 'K2' }],
+    });
+    expect(hold!.message).toBe(`Story K2 "${s.members[1]!.title}" would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it`);
+    // No room in the episode for the overrun: no GRANT; past ORDERING, no replacement either.
+    const full = memberEscalationHold({ ...s, budget: { committedUsd: 65.5, capUsd: 66, headroomUsd: 0.5, storyCapUsd: 16 }, episode: { ...s.episode, status: 'PRODUCING' } });
+    expect(full?.choices.map((c) => c.action)).toEqual(['CONTINUE']);
+    expect(full?.message).toContain('the episode has $0.50 of its $66.00 not yet committed, not enough to give it more');
+    // Another budget refusal (a render over the cap per render, the frame) keeps the generic hold.
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, escalated: { ...escalated, message: 'Cost overrun: the render (about $6.00) is above the cap per render of $5.00 (the platform ceiling)' } } : m)) })).toMatchObject({ code: 'member-escalated', kind: 'budget' });
   });
 
   it("holds at once for a story's render the Judge would not pass (KI-360): the Judge's words, keep it as it is or re-plan the shot; not for a render escalation without its judgement", () => {

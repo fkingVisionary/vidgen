@@ -56,6 +56,24 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(other);
   });
 
+  it("a story over its share of the episode's budget: the step it cannot start, and what giving it more may spend (PILOT-DRY)", () => {
+    const message = "Story K7 \"Prohibition in Chicago\" would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it";
+    const h = hold({ kind: 'budget', code: 'story-over-share', message, choices: [{ action: 'GRANT', label: "Give K7 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K7's step again" }, { action: 'REPLACE', label: 'Replace K7', candidateKey: 'K7' }] });
+    expect(h).toEqual({
+      sentence: '“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script. Give it more from the episode’s budget, or replace it.',
+      details: message,
+      choices: [
+        { action: 'GRANT', label: 'Give “Prohibition in Chicago” more from the episode’s budget', aboutUsd: 6 },
+        { action: 'CONTINUE', label: 'Try that step again', aboutUsd: null },
+        { action: 'REPLACE', candidateKey: 'K7', label: 'Replace “Prohibition in Chicago” with another story', aboutUsd: 4.5 },
+      ],
+    });
+    clean(h);
+    const full = hold({ kind: 'budget', code: 'story-over-share', message: message.replace(': give it $6.00 more, or replace it', ', not enough to give it more'), choices: [{ action: 'CONTINUE', label: "Try K7's step again" }] });
+    expect(full.sentence).toBe('“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script, and the episode’s budget has no room left to give it more.');
+    clean(full);
+  });
+
   it('names the pronunciation pass left: which name, in which story, and where to decide it (PILOT-DRY)', () => {
     const one = '1 name waits for you to decide how the narrator says it, and the narration starts when none is left. K1 "The Great Hanoi Rat Hunt": Alkmaar (the pass is 60% sure, under the 85% it needs); decide on /projects/p-1/voice';
     const h = hold({ kind: 'config', code: 'names', message: one, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
