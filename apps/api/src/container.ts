@@ -287,8 +287,22 @@ export function createContainer(
     config: { enabled: env.AUTOPILOT_ENABLED, capUsd: env.STUDIO_MAX_VIDEO_COST_USD, animationCeilingUsd: env.ANIMATION_MAX_COST_USD },
   });
   const nudgeMember = nudgeAfterDecision(db, autopilot, logger);
-  if (env.EPISODES_ENABLED) director = new EpisodeDirector({ db, projects, logger, nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director") });
-  const episodes = env.EPISODES_ENABLED ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId) }) : null;
+  if (env.EPISODES_ENABLED) {
+    director = new EpisodeDirector({
+      db,
+      projects,
+      logger,
+      nudgeMember: (projectId) => nudgeMember(projectId, "its episode's Director"),
+      // A5b3: the FINAL verdict, the package before it, and the services a fix route asks (a story or the frame revised, a story rendered again).
+      judge,
+      packager,
+      fixes: { projects, animation, renderCeilingUsd: env.ANIMATION_MAX_COST_USD },
+      videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD,
+    });
+  }
+  const episodes = env.EPISODES_ENABLED
+    ? new EpisodeService({ db, projects, logger, videoCeilingUsd: env.STUDIO_MAX_VIDEO_COST_USD, onDecided: (episodeId) => director?.nudge(episodeId), publisher, nudgeMember: (projectId) => nudgeMember(projectId, 'its owner reopened it') })
+    : null;
   const ideas = new IdeasService({ db, providers, projects, logger, ...(env.IDEAS_MODEL ? { model: env.IDEAS_MODEL } : {}), ...(env.EPISODES_ENABLED ? { episodesEnabled: true } : {}), onStarted: (projectId) => nudgeAfterDecision(db, autopilot, logger)(projectId, 'idea approved') });
   // With episodes on, an anthology channel gets no single-film ideas. It is pitched episodes by the scheduler only with
   // EPISODES_AUTOPITCH (default off: the owner pitches; the scheduler is given no episode service, so it pitches none).

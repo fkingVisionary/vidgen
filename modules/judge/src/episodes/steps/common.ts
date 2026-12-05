@@ -43,9 +43,11 @@ const RENDERED_AT = statusIndex('STORYBOARD_APPROVED');
  * out of RENDERED first). The Autopilot starts nothing on it (finishedStory) and tells the Director; the episode is
  * held so the owner sees it (kind order, code hold), once per rewind (the project's phase run). Their "go on" leaves
  * the story as it was rendered: the episode uses its render, and nothing starts on the story until its Director
- * reopens it.
+ * reopens it. Their REOPEN (KI-207; not offered once the episode is approved for publishing) reopens it through
+ * reopenStory (EpisodeService.resume): its fix is granted, its segment leaves RENDERED, and its render is made again
+ * from where it was rewound.
  */
-export function rewoundStoryHold(snap: Pick<EpisodeSnapshot, 'members' | 'resumes'>): HoldSpec | null {
+export function rewoundStoryHold(snap: Pick<EpisodeSnapshot, 'members' | 'resumes'> & { episode?: Pick<EpisodeSnapshot['episode'], 'status'> }): HoldSpec | null {
   for (const m of snap.members) {
     if (m.archived || m.segmentStatus !== 'RENDERED' || m.status === 'FAILED' || statusIndex(m.status) >= RENDERED_AT) continue;
     const key = `story-rewound:${m.projectId}:${m.phaseSeq}`;
@@ -55,7 +57,10 @@ export function rewoundStoryHold(snap: Pick<EpisodeSnapshot, 'members' | 'resume
       code: 'hold',
       key,
       message: `Story ${m.candidateKey ? `${m.candidateKey} ` : ''}"${m.title}" was rewound by hand to ${m.status} on its own project, but it is rendered in the episode's running order: nothing starts on it until its Director reopens it, and the episode goes on with its render`,
-      choices: [{ action: 'CONTINUE', label: 'Go on with the story as it was rendered' }],
+      choices: [
+        { action: 'CONTINUE', label: 'Go on with the story as it was rendered' },
+        ...(snap.episode && snap.episode.status === 'APPROVED' ? [] : [{ action: 'REOPEN' as const, label: 'Reopen the story: make its render again from where it was rewound' }]),
+      ],
     };
   }
   return null;

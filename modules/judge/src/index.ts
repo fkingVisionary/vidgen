@@ -471,3 +471,37 @@ export type { PublishErrorKind, UploadDetails, UploadFile, UploadRequest } from 
 // B6: what Gate 2 approved for an episode's publication (the upload sends exactly that), and the bound after which an
 // upload with no sign of life counts as interrupted.
 export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+// A5b3: an anthology episode from ASSEMBLING through QA, packaging and the FINAL verdict to Gate 2, and the fix routes
+// of a cut sent back (by QA, the Judge or the owner's "Not this one").
+export {
+  EPISODE_FIX_ROUTED,
+  EpisodeFixRoutedData,
+  FIX_ROUTE_ESTIMATES_USD,
+  FIX_ROUTE_KINDS,
+  FIX_TAIL_USD,
+  GATE2_REJECTED,
+  Gate2RejectedData,
+  ROUTE_WORDS,
+  fixesFromJudge,
+  fixesFromOwner,
+  fixesFromQa,
+  grantsOf,
+  kindOfInstruction,
+  planRoutes,
+  routedFix,
+  sendBackAllowed as finalSendBackAllowed,
+  sendBacksUsed as finalSendBacksUsed,
+  targetsOf,
+  type FixItem,
+  type FixPlan,
+  type FixRoute,
+  type FixRouteKind,
+  type FixSource,
+  type QaBlocking,
+  type RoutedFix,
+} from './episodes/fix-routes.ts';
+export { FINAL_ARTIFACT_KIND, FINAL_TARGET_RULE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary, type FinalDigest } from './episodes/final-artifact.ts';
+export { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, cutFailedHold, loadFinish, manifestHashOf, manifestOf, type CutState, type FinishState, type Manifest, type SegmentState } from './episodes/steps/assembling.ts';
+export { EPISODE_PACKAGING_ESTIMATE_USD, type QaAction, type QaExtra } from './episodes/steps/qa.ts';
+export { type AwaitAction, type AwaitExtra } from './episodes/steps/awaiting.ts';
+export { type FinalDecision } from './episodes/service.ts';
