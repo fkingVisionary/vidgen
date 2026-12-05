@@ -35,7 +35,7 @@ import {
   type BrandFile,
   type RegisteredBrandAsset,
 } from '@docengine/channel';
-import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelSfx, type ChannelStaging, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
+import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelSfx, type ChannelStaging, type ChannelStyleGuideContent, type EffectiveVoiceConfig, type EraPolicy } from '@docengine/core';
 import type { ChannelFormat } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
@@ -47,7 +47,7 @@ import { PAINTED_ROW_FREES_KEY, VECTOR_MASTER_IMPORT, importPresenterMaster, isI
 import { CARTOON_ANCHOR_FILES } from './anchor-files.ts';
 import { checkProfileReferences, createChannel, getEffectiveGuide, profileReferenceProblems, reviseGuide } from './service.ts';
 // The thumbnails' step (THUMB-1, SW-035): its own import, so it merges beside the other steps' without touching theirs.
-import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1 } from '@docengine/channel';
+import { SAY_WHAT_COSTUME_FILES, SAY_WHAT_ERA_DECISION, SAY_WHAT_PERIOD_COSTUME, SAY_WHAT_THUMBNAILS_DECISION, SAY_WHAT_THUMBNAIL_LAYOUTS, SAY_WHAT_THUMBNAIL_LAYOUTS_V1, sayWhatEra } from '@docengine/channel';
 
 /**
  * The Say What? seed (Stage 3; every deploy runs it, after History &
@@ -237,6 +237,8 @@ export interface SayWhatSeeded {
   sfxFlair?: SayWhatSfxChange | null;
   /** The guide version this run made to give the channel the thumbnails of SW-035 (THUMB-1); null: none (done before, a person's layouts, or a person's channel: see the notes). Absent from a result made before it. */
   thumbnails?: SayWhatThumbnailsChange | null;
+  /** The guide version this run made to give the channel its era mix (SW-036, ERA-1); null: none (done before, a person's own, or a channel a person made: see the notes). Absent from a result made before it. */
+  era?: SayWhatEraChange | null;
   /** The guide version this run made to give the channel its scenes with people, no floating words and the living narrator (SW-031); null: none (the channel has had them, or a person's guide: see the notes). */
   scenes: SayWhatScenesChange | null;
   /** The guide version this run made to give the channel its opening, the title flash and the spoiler-free intro (SW-033); null: none (done before, a person's opening, or a channel a person made: see the notes). Absent from a result made before it. */
@@ -530,7 +532,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found))))))));
+    if (found.kind === 'channel') return withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)))))))));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -543,7 +545,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created)))))));
+    return withEraMix(db, await withThumbnails(db, storage, root, await withOpening(db, await withSfxFlair(db, await withScenes(db, await withSfx(db, await withNarrator(db, await withLook(db, storage, created))))))));
   }
 }
 
@@ -1275,4 +1277,87 @@ async function withThumbnails(db: Database, storage: StorageProvider, root: stri
   }
   if (change) notes.push(`Gave the channel its thumbnails as guide v${change.version} (${THUMBNAILS_DECIDED}: ${change.layouts.join(', ')}); its earlier versions are unchanged, so a project pinned to one keeps its thumbnails`);
   return { ...seeded, thumbnails: change, notes };
+}
+
+// ── The era mix (SW-036, ERA-1) ─────────────────────────────────────────────
+
+/** What the note of the guide version that gave the channel its era mix starts with: the step's once-only mark. */
+export const SAY_WHAT_ERA_NOTE = `era ${SAY_WHAT_ERA_DECISION.decision}`;
+
+/** The one guide version the seed makes for the era mix (SW-036). */
+export interface SayWhatEraChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The era policy it carries (SAY_WHAT_ERA). */
+  era: EraPolicy;
+  /** The costume rule it carries (false: the story's own time and place). */
+  periodCostume: boolean;
+}
+
+const ERA_DECIDED = `the owner's words of ${SAY_WHAT_ERA_DECISION.date}, ${SAY_WHAT_ERA_DECISION.decision}`;
+
+/** Whether a stored version's profile (as stored, any version's) has an era policy. */
+const hasEraPolicy = (profile: unknown): boolean => {
+  const era = (profile as { editorial?: { commissioning?: { era?: unknown } } } | null)?.editorial?.commissioning?.era;
+  return era !== undefined && era !== null;
+};
+
+/**
+ * The era mix's one guide version (SW-036, docs/design/ERA_MIX.md): a channel the seed made, none of whose versions
+ * has had an era policy (or the seed's era version), gets SAY_WHAT_ERA in its commissioning (mixed: an episode may be
+ * all modern, all historic or a mix, as its theme decides; the ideas offered spread across both bands) and costumes of
+ * the story's own time and place (visual.periodCostume false, the rule it inherited from History & Economics), once,
+ * as a new version on top of its newest, under the channel's lock. It runs after the thumbnails, so it is the newest
+ * version on every deploy that adds it. Everything else of the newest version is kept: the look, its anchors, the
+ * narrator, the sound, the opening and the thumbnails. A channel the seed makes from now on has the policy from its
+ * version 1 (the canonical profile) and gets none; a channel that has had it (a person may take it out again) and a
+ * channel a person made are left as they are. The earlier versions are never edited: a project pinned to one (the
+ * pilot's stories and its frame) keeps its prompts, its costumes and its saved progress; an episode pitched from now on
+ * snapshots the policy with its commissioning. Never a failure of the deploy.
+ */
+async function withEraMix(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatEraChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true, note: true } });
+      if (!versions.length) return null;
+      // Once: a channel that has had an era policy in any version (given by this seed, made with it, or set by a person) is left as it is.
+      if (versions.some((v) => v.note?.startsWith(SAY_WHAT_ERA_NOTE) || hasEraPolicy(v.profile))) return null;
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) return null;
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) =>
+          content.profile.editorial.commissioning.era
+            ? null
+            : {
+                content: {
+                  ...content,
+                  profile: {
+                    ...content.profile,
+                    editorial: { ...content.profile.editorial, commissioning: { ...content.profile.editorial.commissioning, era: sayWhatEra() } },
+                    visual: { ...content.profile.visual, periodCostume: SAY_WHAT_PERIOD_COSTUME },
+                  },
+                },
+                note: `${SAY_WHAT_ERA_NOTE}: modern, historic or a mix, as each episode's theme decides (${ERA_DECIDED}): the topic ideas spread across the last 50 years and before, each labelled with its era; the pitch, research and commissioning prompts era-neutral; costumes, props and sounds of the story's own time and place; the earlier versions keep their prompts for whatever is pinned to them`,
+              },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      const era = guide?.content.profile.editorial.commissioning.era;
+      return guide && era ? { version: guide.version, era: { ...era }, periodCostume: guide.content.profile.visual.periodCostume } : null;
+    }, TX);
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The era mix (${SAY_WHAT_ERA_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    notes.push(
+      `Gave the channel its era mix as guide v${change.version} (${ERA_DECIDED}: modern, historic or a mix; topic ideas spread and labelled by era; costumes of the story's own time and place); its earlier versions are unchanged, so a project pinned to one (the pilot's) keeps its prompts, and every episode pitched from now on reads the policy`,
+    );
+  }
+  return { ...seeded, era: change, notes };
 }

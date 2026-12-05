@@ -7,7 +7,7 @@ import type { ProviderSet } from '@docengine/providers';
 import { commissioningSource, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
-import { COMMISSION_PROMPT_VERSION, JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 import { baseRubricFor, rubricFor, type RubricOptions, type StagePresence } from './rubrics.ts';
 import { finalizeJudgement, narratorFactsOf, precheck, type FinalVerdict, type NarratorFacts } from './verdict.ts';
 
@@ -287,7 +287,7 @@ export class Judge {
         () =>
           this.deps.providers.ai.generateObject({
             task,
-            system: commissionSystemPrompt(),
+            system: commissionSystemPrompt(facts?.profile?.era),
             messages: [{ role: 'user', content: commissionPrompt({ label: artifact.label, project, channel: project.channel?.name ?? null, rubric, hardFailures: facts?.profile?.hardFailures ?? [], digest: artifact.digest }) }],
             schema: CommissionOutput,
             schemaName: 'CommissionOutput',
@@ -296,7 +296,7 @@ export class Judge {
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
         {
-          request: { task, promptVersion: COMMISSION_PROMPT_VERSION, rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version } },
+          request: { task, promptVersion: commissionPromptVersion(facts?.profile?.era), rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version } },
           summarize: (r) => ({ scores: r.object.scores.length, hardFailures: r.object.hardFailures.map((h) => h.index), resolvable: r.object.resolvable, needsCounsel: r.object.rights.needsCounsel }),
           onRecorded: (id) => (callId = id),
         },

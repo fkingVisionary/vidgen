@@ -6,11 +6,14 @@ import {
   PitchProbe,
   STORY_TONES,
   criterionLine,
+  eraRange,
   pitchOutputFor,
+  rangeWords,
   type ChannelFormat,
   type ChannelProfile,
   type CommissioningProfile,
   type EpisodeStatus,
+  type EraPolicy,
   type MinuteRange,
   type PitchCandidate,
   type PitchOutput,
@@ -78,6 +81,14 @@ import { recordEpisodeStatus } from './status-events.ts';
 
 export const EPISODE_PITCH_TASK = 'episode.pitch';
 export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.3-2026-12-04';
+/**
+ * The prompt version of an episode whose commissioning snapshot has an era policy (ERA-1, SW-036): its system prompt
+ * is era-neutral (modern and historic examples side by side). An episode snapshotted without one keeps
+ * EPISODE_PITCH_PROMPT_VERSION, so its saved pitch progress is read as before and nothing of it restarts.
+ */
+export const EPISODE_PITCH_ERA_PROMPT_VERSION = 'episode-pitch-1.3-era-2026-12-06';
+/** The prompt version an episode's pitch runs under, from its commissioning snapshot. */
+export const pitchPromptVersion = (commissioning: (Pick<CommissioningProfile, 'criteria'> & { era?: EraPolicy | undefined }) | null | undefined): string => (commissioning?.era ? EPISODE_PITCH_ERA_PROMPT_VERSION : EPISODE_PITCH_PROMPT_VERSION);
 const PITCH_MAX_TOKENS = 16_000;
 /** Results asked of each probe search (a basic search costs one credit whatever it returns, up to 20). */
 export const PROBE_RESULTS = 10;
@@ -226,22 +237,51 @@ export type EpisodePitchResult = z.infer<typeof EpisodePitchResult>;
 // ── Prompts ──────────────────────────────────────────────────────────────────
 
 /** The pitch writer's instructions for a channel: its framing, the episode's shape, the criteria and the hard failures. */
-export function pitchSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial'>, commissioning: Pick<CommissioningProfile, 'criteria' | 'hardFailures'>, format: Pick<ChannelFormat, 'stories'>): string {
+export function pitchSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial'>, commissioning: Pick<CommissioningProfile, 'criteria' | 'hardFailures' | 'era'>, format: Pick<ChannelFormat, 'stories'>): string {
   const framing = channelFramingBlock(profile);
   const each = format.stories?.minutesEach;
   const length = each ? `${each.min}–${each.max} minutes` : 'a few minutes';
   const hard = commissioning.hardFailures;
+  // A channel with an era policy (ERA-1): its times (mixed: modern and historic side by side, the theme deciding;
+  // historic or modern only: those years); the evidence as strict for a recent story. Without one, word for word as before.
+  const era = commissioning.era;
+  const year = new Date().getUTCFullYear();
+  const range = era ? eraRange(era, year) : null;
+  const themeEra = !era
+    ? ''
+    : era.mix === 'historic'
+      ? `\n- Historic stories only: every story ${rangeWords(range!)}. Themes like "Experiments that went horribly wrong" or "Dancing manias and other strange epidemics".`
+      : era.mix === 'modern'
+        ? `\n- Modern stories only: every story ${rangeWords(range!)}, very recent ones included. Themes like "Software updates that broke everything" or "Experiments that went horribly wrong".`
+        : `\n- Modern, historic or both, as the theme decides: an episode may be all modern (stories from the last ${era.recentYears} years, very recent ones included), all historic, or a mix. The channel is not a history channel: never reach for the past by habit. Themes of each kind, side by side: "Software updates that broke everything" (modern), "Experiments that went horribly wrong" (any time), "Dancing manias and other strange epidemics" (historic).${range ? ` Every story ${rangeWords(range)}.` : ''}`;
+  const keyExamples = !era
+    ? '("Dyatlov Pass incident, 1959")'
+    : era.mix === 'historic'
+      ? '("Dyatlov Pass incident, 1959", "Great Molasses Flood, 1919", "Tulip mania, 1637")'
+      : era.mix === 'modern'
+        ? '("Mars Climate Orbiter loss, 1999", "Millennium Bridge wobble, 2000", "Knight Capital trading loss, 2012")'
+        : '("Dyatlov Pass incident, 1959", "Mars Climate Orbiter loss, 1999", "Knight Capital trading loss, 2012")';
+  const recentEvidence = era
+    ? '\n- A recent story is held to the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by a named outlet on a stated date); never rumour, social media posts or unattributed reports; never a laugh at a living private person.'
+    : '';
+  const eraExamples = !era
+    ? '"1950s", "17th century", "present"'
+    : era.mix === 'historic'
+      ? '"1950s", "17th century", "1840s"'
+      : era.mix === 'modern'
+        ? '"1990s", "2000s", "2010s", "present"'
+        : `"2010s", "17th century", "1990s", "present"; for a modern theme, three decades of the last ${era.recentYears} years count`;
   return `You are the pitch writer of one YouTube channel that makes anthology episodes: each episode tells several true stories under one theme. You pitch the channel's next episode to its owner, who approves or denies the theme. You propose; you never decide: your scores are an estimate, used only to choose which story is researched first, and an independent reviewer scores every story again once it is researched.
 ${framing ? `\n${framing}\n` : ''}
 WHAT MAKES A GOOD THEME
-- One idea that ties together stories from different eras, places and kinds of event, and makes a viewer want every one of them ("Experiments that went horribly wrong").
+- One idea that ties together stories from different eras, places and kinds of event, and makes a viewer want every one of them ("Experiments that went horribly wrong").${themeEra}
 - New for the channel: never a theme it has pitched or made, and never one the owner denied (take the owner's reason as a rule).
 
 WHAT MAKES A GOOD STORY
-- A real event, person or thing, documented well enough to tell honestly in ${length}: never a legend told as fact, never invented. Name it in subjectKey as a reference work would, with its year ("Dyatlov Pass incident, 1959").
+- A real event, person or thing, documented well enough to tell honestly in ${length}: never a legend told as fact, never invented. Name it in subjectKey as a reference work would, with its year ${keyExamples}.${recentEvidence}
 - A turn a viewer feels in the first seconds, a development, and a payoff the record supports.
 - It fits the theme and one of the channel's subjects (subject).
-- Variety: the stories together cover at least three eras (a decade or a century: "1950s", "17th century", "present"), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
+- Variety: the stories together cover at least three eras (a decade or a century: ${eraExamples}), three regions (a country or region) and two tones (${STORY_TONES.join(', ')}).
 - Never a story the channel retired or rejected for good, one the owner struck, or one in another of its open episodes. A struck story is not pitched again, whatever is new about it: only the owner lifts a strike. A story rejected before as one more research could resolve: only with new evidence the decision did not have, said in newEvidence: a real source published since the decision, by its URL or its exact title in quotes. It is searched for, and the story is dropped unless a search finds the source and shows it published after the decision; a source the channel already has on the story is not new. Never invent a source or a title; a date alone, or a planned or future event, is not evidence. A story the channel has made: only with a genuinely new angle, said in newEvidence. Otherwise newEvidence is null.
 
 SCORE HONESTLY (0–10, a 9 or 10 is rare): your estimate of how the story will fare once researched
@@ -676,6 +716,8 @@ const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonVa
 
 class PitchRun {
   private cp!: PitchCheckpoint;
+  /** The prompt version of this episode's pitch (pitchPromptVersion: by its commissioning snapshot's era policy). */
+  private promptVersion = EPISODE_PITCH_PROMPT_VERSION;
   private resumed = false;
   private usedOutputs = 0;
   private searches = 0;
@@ -701,6 +743,7 @@ class PitchRun {
     const episode = await ctx.db.episode.findUnique({ where: { id: input.episodeId }, include: { channel: { select: { id: true, slug: true, name: true, niche: true } } } });
     if (!episode) throw new NonRetryableError(`Episode ${input.episodeId} not found`);
     if (episode.frameProjectId !== ctx.project.id) throw new NonRetryableError(`EPISODE_PITCH for episode ${episode.id} runs on its frame project, not on project ${ctx.project.slug}`);
+    this.promptVersion = pitchPromptVersion(EpisodeSettings.safeParse(episode.settings).data?.commissioning);
     await this.loadCheckpoint(episode.id, input.mode);
     const done = EpisodePitchResult.safeParse(this.cp.done);
     if (done.success) return done.data;
@@ -732,7 +775,7 @@ class PitchRun {
       ...(this.topic ? { topic: this.topic } : {}),
       ...(this.named ? { named: this.named } : {}),
     };
-    const preferred = preferredDomains(config.profile.editorial.researchLens);
+    const preferred = preferredDomains(config.profile.editorial.researchLens, settings.commissioning.era);
     const existing = await ctx.db.episodeCandidate.findMany({ where: { episodeId: episode.id }, orderBy: { createdAt: 'asc' } });
 
     if (input.mode === 'NAMED') return this.lookAgain(episode, input.named!, base, criteria, system, snapshot, preferred, existing);
@@ -908,7 +951,7 @@ class PitchRun {
           signal: ctx.signal,
           ...(this.deps.model ? { model: this.deps.model } : {}),
         }),
-      { request: { task: EPISODE_PITCH_TASK, kind, call: n + 1, promptVersion: EPISODE_PITCH_PROMPT_VERSION }, summarize: (x) => ({ candidates: x.object.candidates.length, ...('theme' in x.object ? { theme: x.object.theme } : {}) }) },
+      { request: { task: EPISODE_PITCH_TASK, kind, call: n + 1, promptVersion: this.promptVersion }, summarize: (x) => ({ candidates: x.object.candidates.length, ...('theme' in x.object ? { theme: x.object.theme } : {}) }) },
     );
     // A later call was made from the earlier answers: what the checkpoint held after this one no longer applies.
     this.cp = { ...this.cp, outputs: [...this.cp.outputs.slice(0, n), { kind, object: r.object }] };
@@ -1164,14 +1207,14 @@ class PitchRun {
   }
 
   private async loadCheckpoint(episodeId: string, mode: PitchMode): Promise<void> {
-    const fresh: PitchCheckpoint = { version: CHECKPOINT_VERSION, promptVersion: EPISODE_PITCH_PROMPT_VERSION, episodeId, mode, outputs: [], probes: {}, done: null };
+    const fresh: PitchCheckpoint = { version: CHECKPOINT_VERSION, promptVersion: this.promptVersion, episodeId, mode, outputs: [], probes: {}, done: null };
     const row = await this.ctx.db.job.findUnique({ where: { id: this.ctx.job.id }, select: { checkpoint: true } });
     const raw = row?.checkpoint as Partial<PitchCheckpoint> | null | undefined;
     // This job's checkpoint for this episode and mode. Its finished result (`done`) is the job's whatever build saved
     // it: the pitch it reports is written, and a re-run returns it. What an unfinished run saved (its answers and
     // searches) is read only at this build's versions; at another it starts again.
     const mine = !!raw && typeof raw === 'object' && raw.episodeId === episodeId && raw.mode === mode;
-    const usable = mine && raw.version === CHECKPOINT_VERSION && raw.promptVersion === EPISODE_PITCH_PROMPT_VERSION && Array.isArray(raw.outputs) && !!raw.probes && typeof raw.probes === 'object';
+    const usable = mine && raw.version === CHECKPOINT_VERSION && raw.promptVersion === this.promptVersion && Array.isArray(raw.outputs) && !!raw.probes && typeof raw.probes === 'object';
     if (!usable) {
       this.cp = { ...fresh, done: mine ? (raw.done ?? null) : null };
       return;

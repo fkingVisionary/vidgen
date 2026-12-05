@@ -13,6 +13,7 @@ import {
   type ChannelStaging,
   type ChannelStylePack,
   type CreateChannelInput,
+  type EraPolicy,
   type FormatPart,
   type MusicTone,
   type PacingRules,
@@ -42,6 +43,9 @@ import { brandAssetKey, brandRole } from '../brand-roles.ts';
  * narrator, SAY_WHAT_NARRATOR_MOTION). The owner's opening of 2026-12-06 (SW-033: a title flash, then a
  * 20-second spoiler-free intro, SAY_WHAT_OPENING) is in the profile's anthology format; a channel seeded before it
  * gets it only from a seed step that gives it once as a new guide version (withSayWhatOpening).
+ * The owner's story eras of 2026-12-06 (SW-036: modern, historic or a mix, SAY_WHAT_ERA, and figures dressed for their
+ * story's own time and place) are in the profile too; a channel seeded before them gets them once as a new guide
+ * version from the seed's last step (withEraMix, @docengine/animation).
  */
 
 /** The thumbnail styles (SW-035): banner-scene (the owner's drafts, the default), big-reaction, subject-dominant. */
@@ -328,6 +332,32 @@ export function withSayWhatOpening(format: ChannelFormat): ChannelFormat {
   return { ...format, parts: format.parts.map(part) };
 }
 
+// ── The era mix (SW-036) ─────────────────────────────────────────────────────
+
+/**
+ * The owner (2026-12-06): "we aren't only exclusively doing historic videos yanno like some of our stories can be
+ * modern I fear that's a way the system has leaned to heavily for say what it's only taking old stories when it can be
+ * a mixture of modern and old yanno or all one or the other".
+ */
+export const SAY_WHAT_ERA_DECISION = { decision: 'SW-036', date: '2026-12-06' } as const;
+
+/**
+ * Say What?'s era policy (SW-036, ERA-1, docs/design/ERA_MIX.md): mixed. An episode may be all modern, all historic or
+ * a mix, as its theme decides; across the channel's ideas offered at once, about as many from the last 50 years (very
+ * recent, well-documented stories included) as from before, no band holding more than 60% of them.
+ */
+export const SAY_WHAT_ERA = { mix: 'mixed', recentYears: 50, maxBandShare: 0.6 } as const satisfies EraPolicy;
+
+/** A copy of the era policy a profile may hold (the constant is frozen). */
+export const sayWhatEra = (): EraPolicy => ({ ...SAY_WHAT_ERA });
+
+/**
+ * The cast's costumes, props and generic figures take the story's own time and place, never "period" by default
+ * (visual.periodCostume false: "what they wear for their time, place and station"); the approved look is unchanged.
+ * Every Say What? guide version before SW-036 has it true (History & Economics' rule, inherited with the fold).
+ */
+export const SAY_WHAT_PERIOD_COSTUME = false;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -394,6 +424,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
           'It duplicates existing work without a meaningful new angle',
           'Rights or policy issues cannot be resolved',
         ],
+        // Modern, historic or a mix, as the theme decides; the ideas offered spread across both (SW-036).
+        era: sayWhatEra(),
       },
       researchFocusAreas: [
         'What actually happened, separated from later retellings',
@@ -413,7 +445,8 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       // The presenter is never cast into a story scene; he narrates each story from his corner (SW-024, SW-027).
       presence: 'presenter-only',
       narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING },
-      periodCostume: true,
+      // The story's own time and place, never "period" by default (SW-036).
+      periodCostume: SAY_WHAT_PERIOD_COSTUME,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
       render: {
         name: 'Say What?',

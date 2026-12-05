@@ -14,6 +14,7 @@ export {
   addGuideRule,
   checkProfileReferences,
   profileReferenceProblems,
+  setChannelEra,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,

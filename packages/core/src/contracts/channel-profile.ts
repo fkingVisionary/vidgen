@@ -169,6 +169,68 @@ const IDEA_CRITERIA: z.input<typeof CommissioningCriterion>[] = [
 const Score = z.number().min(0).max(10);
 
 /**
+ * The era policies a channel may state (ERA-1, SW-036): 'mixed' (modern and historic stories, the theme deciding),
+ * 'historic' (history only) or 'modern' (modern only). The setting is per channel; Say What? is mixed.
+ */
+export const ERA_MIXES = ['mixed', 'historic', 'modern'] as const;
+export type EraMix = (typeof ERA_MIXES)[number];
+
+/** A year: negative before 1 AD (-500 is 500 BC); there is no year 0. */
+const EraYear = z
+  .number()
+  .int()
+  .min(-10_000)
+  .max(3_000)
+  .refine((y) => y !== 0, 'there is no year 0: 1 BC is -1, 1 AD is 1');
+
+/** The years a channel's stories come from: a first year, a last year or both (null: open on that side; no last year: up to today). */
+export const EraYears = z
+  .strictObject({ from: EraYear.nullable(), to: EraYear.nullable() })
+  .refine((r) => r.from !== null || r.to !== null, 'the years give a first year, a last year or both')
+  .refine((r) => r.from === null || r.to === null || r.from <= r.to, 'the first year comes before the last');
+export type EraYears = z.infer<typeof EraYears>;
+
+/**
+ * Which times the channel's stories come from (ERA-1, SW-036): a general per-channel setting.
+ *
+ * - 'mixed' (Say What?): an episode may be all modern, all historic or a mix, as its theme decides. The ideas offered
+ *   at once spread across the modern band (the last `recentYears` years, very recent, well-documented stories
+ *   included) and the earlier one: about `modernShare` of them modern (default: half), and no band more than
+ *   `maxBandShare - 0.5` past its share (at an even mix: no band over `maxBandShare`, "about 60%"); an idea that spans
+ *   both counts half in each (code checks it: packages/core/src/era.ts).
+ * - 'historic': history only: stories from `years`, else from before the modern band. No spread check: an idea outside
+ *   the years is left out.
+ * - 'modern': modern only: stories from `years`, else from the modern band. No spread check: as for 'historic'.
+ *
+ * `years` narrows any mode (a history channel "before 1900": { from: null, to: 1899 }). With any policy each idea
+ * carries its era span, and the ideas, pitch, research and commissioning prompts, the sound examples and code's
+ * costume fallbacks follow it, with the evidence rules as strict for a recent story as for an old one. Absent: no
+ * policy, and every prompt and check is as it was (History & Economics, and every guide version stored before it).
+ */
+export const EraPolicy = z.strictObject({
+  mix: z.enum(ERA_MIXES),
+  /** The modern band: stories from the last this many years; the rest are historic (the earlier band). */
+  recentYears: z.number().int().min(10).max(200).default(50),
+  /** 'mixed': the most of the ideas offered at once one band may hold at an even mix (a share; rounded to whole ideas). */
+  maxBandShare: z.number().min(0.5).max(0.95).default(0.6),
+  /** 'mixed': the share of the ideas offered at once meant to be modern (absent: half). */
+  modernShare: z.number().min(0.1).max(0.9).optional(),
+  /** The years the stories come from (absent: 'historic' before the modern band, 'modern' within it, 'mixed' any). */
+  years: EraYears.optional(),
+});
+export type EraPolicy = z.infer<typeof EraPolicy>;
+
+/** PUT /api/channels/:ref/guide/era: the channel's story eras (null: no setting, every prompt as it was). */
+export const SetChannelEraInput = z.strictObject({ era: EraPolicy.nullable() });
+export type SetChannelEraInput = z.input<typeof SetChannelEraInput>;
+
+/** The story eras in the owner's words (the channel page's "Story eras"). */
+export const ERA_MIX_WORDS: Record<EraMix, string> = { mixed: 'Any: modern and historic', historic: 'History only', modern: 'Modern only' };
+
+/** The costume the figures wear under an era policy: a period costume for history only, their story's own time and place otherwise. */
+export const periodCostumeFor = (mix: EraMix): boolean => mix === 'historic';
+
+/**
  * How the channel commissions ideas: weighted criteria (weights sum to 1);
  * optionally the score from which an idea is a strong candidate and the
  * score from which it is worth a further review (below it: rejected or
@@ -182,6 +244,8 @@ export const CommissioningProfile = z
     strongAt: Score.nullable().default(null),
     reviewAt: Score.nullable().default(null),
     hardFailures: z.array(Text(300)).max(20).default([]),
+    /** The era policy (ERA-1, SW-036). Absent: none (every prompt and check as it was). */
+    era: EraPolicy.optional(),
   })
   .superRefine((c, ctx) => {
     if (!unique(c.criteria.map((x) => x.key))) ctx.addIssue({ code: 'custom', message: 'criterion keys repeat', path: ['criteria'] });

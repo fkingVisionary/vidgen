@@ -1,5 +1,6 @@
 import {
   ScriptStyleKeySchema,
+  SetChannelEraInput,
   AddGuideRuleInput,
   AnimationRenderRequest,
   CreateChannelInput,
@@ -22,6 +23,7 @@ import {
   addGuideRule,
   channelListFilter,
   createChannel,
+  setChannelEra,
   setChannelProfile,
   setScriptStyle,
   addReviewNote,
@@ -309,6 +311,19 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const actor = actorOf(req);
     const guide = await setScriptStyle(c.db, ref, style, actor);
     req.log.info({ actor, channelId: guide.channelId, style, guideVersion: guide.version }, 'channel script style set');
+    return guide;
+  });
+
+  /**
+   * The channel's story eras (ERA-1): its era policy, a new guide version (null: no setting). The figures' costume
+   * follows it. Videos keep the version they are pinned to; the next ideas and pitches read it.
+   */
+  app.put('/api/channels/:ref/guide/era', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const { era } = SetChannelEraInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const guide = await setChannelEra(c.db, ref, era, actor);
+    req.log.info({ actor, channelId: guide.channelId, era, guideVersion: guide.version }, 'channel story eras set');
     return guide;
   });
 

@@ -34,6 +34,7 @@ import {
 import { BrandSection } from '../components/brand.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
+import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
 import { ChannelStateBanner } from '../components/lifecycle.tsx';
@@ -102,6 +103,7 @@ export function ChannelPage() {
       {!archived && <ConnectionSection channelRef={ref} />}
       {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
+      {!archived && <StoryErasSection key={guide.data.version} guide={guide.data} />}
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} frozen={archived} />
       {!archived && <NotesSection channelRef={ref} name={name} />}
@@ -391,6 +393,75 @@ function ScriptStyleSection({ guide: g }: { guide: EffectiveGuideView }) {
         <button type="button" disabled={chosen === current || save.isPending} onClick={() => save.mutate(undefined)} className="rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40">
           {save.isPending ? 'Saving…' : 'Use this style'}
         </button>
+        {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
+      </div>
+    </Section>
+  );
+}
+
+/**
+ * The channel's story eras (ERA-1, SW-036): any (modern and historic), history only or modern only, with optional
+ * years, the modern band and, for any, the share of modern ideas. A new guide version; the next ideas and pitches
+ * read it, and the figures' costume follows it.
+ */
+function StoryErasSection({ guide: g }: { guide: EffectiveGuideView }) {
+  const current = g.content.profile.editorial.commissioning.era ?? null;
+  const [form, setForm] = useState<EraForm>(() => eraFormOf(current));
+  const set = <K extends keyof EraForm>(k: K, v: EraForm[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const chosen = eraFromForm(form);
+  const unchanged = JSON.stringify(chosen.era) === JSON.stringify(current);
+  const save = useChannelChange(() => api.setChannelEra(g.channelSlug, chosen.era), () => undefined);
+  const notes: Record<EraForm['choice'], string> = { none: ERA_WORDS.noneNote, mixed: ERA_WORDS.mixedNote, historic: ERA_WORDS.historicNote, modern: ERA_WORDS.modernNote };
+  return (
+    <Section title={ERA_WORDS.title}>
+      <div className="space-y-3 text-sm" data-story-eras>
+        <p className="text-xs break-words text-stone-500">
+          When this channel's stories happen. Now: <span className="font-medium text-stone-700">{eraSummary(current)}</span>. {ERA_WORDS.costume}
+        </p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {ERA_CHOICES.map((c) => (
+            <label key={c} className={`flex min-h-11 cursor-pointer gap-2 rounded-lg border p-3 ${form.choice === c ? 'border-stone-900 bg-stone-50' : 'border-stone-200'}`}>
+              <input type="radio" name="story-eras" value={c} checked={form.choice === c} onChange={() => set('choice', c)} className="mt-1" data-era-choice={c} />
+              <span className="min-w-0">
+                <span className="block font-medium text-stone-900">{ERA_WORDS[c]}</span>
+                <span className="block text-xs break-words text-stone-600">{notes[c]}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {form.choice !== 'none' && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs text-stone-600">
+              {ERA_WORDS.from}
+              <input className={input} value={form.from} onChange={(e) => set('from', e.target.value)} placeholder={ERA_WORDS.yearHint} data-era-from />
+            </label>
+            <label className="text-xs text-stone-600">
+              {ERA_WORDS.to}
+              <input className={input} value={form.to} onChange={(e) => set('to', e.target.value)} placeholder={ERA_WORDS.yearHint} data-era-to />
+            </label>
+            <label className="text-xs text-stone-600">
+              {ERA_WORDS.recentYears}
+              <input className={input} inputMode="numeric" value={form.recentYears} onChange={(e) => set('recentYears', e.target.value)} data-era-recent />
+            </label>
+            {form.choice === 'mixed' && (
+              <label className="text-xs text-stone-600">
+                {ERA_WORDS.modernShare}
+                <select className={input} value={form.modernShare} onChange={(e) => set('modernShare', e.target.value)} data-era-share>
+                  <option value="">About half</option>
+                  {['30', '40', '60', '70'].map((p) => (
+                    <option key={p} value={p}>
+                      About {p}%
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+        <button type="button" disabled={unchanged || !!chosen.error || save.isPending} onClick={() => save.mutate(undefined)} className="min-h-10 rounded-md bg-stone-900 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40" data-era-save>
+          {save.isPending ? 'Saving…' : ERA_WORDS.save}
+        </button>
+        {chosen.error && <p className="text-xs break-words text-amber-800">{chosen.error}</p>}
         {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
       </div>
     </Section>

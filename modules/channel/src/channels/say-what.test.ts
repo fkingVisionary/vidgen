@@ -24,6 +24,8 @@ import {
   SAY_WHAT_BRAND_FILES,
   SAY_WHAT_BRAND_SET,
   SAY_WHAT_EPISODE_CAP_USD,
+  SAY_WHAT_ERA,
+  SAY_WHAT_ERA_DECISION,
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
@@ -122,6 +124,21 @@ describe('the canonical Say What? profile against its bible', () => {
     }
   });
 
+  it('tells modern and historic stories alike, its topic ideas spread across the last 50 years and before (§1, §3, SW-036)', () => {
+    expect(profile.editorial.commissioning.era).toEqual(SAY_WHAT_ERA);
+    expect(SAY_WHAT_ERA.mix).toBe('mixed');
+    expect(tableRows(section('## 1. Identity')).find(([label]) => label === 'Eras')![1]).toContain('Modern and historic alike');
+    const eras = section('## 3. Commissioning profile').replace(/\s+/g, ' ');
+    expect(eras).toContain('**Story eras (SW-036):** any: modern and historic stories alike.');
+    expect(eras).toContain(`"Modern" is the last ${SAY_WHAT_ERA.recentYears} years`);
+    expect(eras).toContain(`no more than ${SAY_WHAT_ERA.maxBandShare * 100}% of a set from either side`);
+    // The owner's words, and the date the seed's note gives.
+    const sw036 = decision(SAY_WHAT_ERA_DECISION.decision).replace(/\s+/g, ' ');
+    expect(sw036).toContain(`Date: ${SAY_WHAT_ERA_DECISION.date}.`);
+    expect(sw036).toContain("it's only taking old stories when it can be a mixture of modern and old yanno or all one or the other");
+    expect(sw036).toContain('so we have to future proof the system');
+  });
+
   it('is the five-story anthology of 25–36 minutes with its parts (§2)', () => {
     const parts = tableRows(section('### Flagship: the five-story anthology')).map(([part, length]) => [part, length]);
     const anthology = formatOf(profile, null);
@@ -180,7 +197,8 @@ describe('the canonical Say What? profile against its bible', () => {
     // The cartoon look's own values (the ones History & Economics reads), with the presenter only on the stage.
     const { medium, lighting, shading } = HISTORY_ECONOMICS_PROFILE.visual;
     expect([medium, lighting, shading]).toEqual(['cut-out cartoon', 'flat-even', 'none']);
-    expect(profile.visual).toMatchObject({ medium, lighting, shading, presence: 'presenter-only', periodCostume: true, burnInCaptions: true });
+    // SW-036 (ERA-1): the figures wear their story's own time and place, not a period costume always.
+    expect(profile.visual).toMatchObject({ medium, lighting, shading, presence: 'presenter-only', periodCostume: false, burnInCaptions: true });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
     // The locked traits are in the presenter's look.
     for (const trait of ['yellow casing', 'white screen', 'black facial features', 'red mouth', 'antennae with round tips', 'side speaker vents', 'yellow hoodie with a red question mark', 'dark backpack', 'white gloves', 'light chunky shoes']) {

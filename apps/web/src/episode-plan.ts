@@ -496,6 +496,15 @@ export function chosenIdea(ideas: readonly string[], topic: string): string {
   return t && ideas.includes(t) ? t : '';
 }
 
+/**
+ * An idea as the dropdown shows it: the topic, and its era span beside it when the channel has an era policy
+ * (ERA-1: "Fixes that made things worse · 2010s"), so the owner sees the spread. Picking it fills the topic alone.
+ */
+export function ideaOption(topic: string, eras: Readonly<Record<string, string>> | undefined): string {
+  const era = eras?.[topic]?.trim();
+  return era ? `${topic} · ${era}` : topic;
+}
+
 /** What the topic ideas row shows, from readiness and the owner's last "Fresh ideas". */
 export interface IdeasRow {
   /** The dropdown (there are ideas to pick). */

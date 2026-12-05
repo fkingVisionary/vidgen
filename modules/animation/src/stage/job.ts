@@ -41,7 +41,7 @@ import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
 import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
 import { SOUND_EFFECT_OPERATION, ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
-import { ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
+import { ChoreographyWithSoundOutput, ERA_RENDER_PROMPT_SUFFIX, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs as LoadedRenderInputs, type RenderSource } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
@@ -245,7 +245,9 @@ class RenderRun {
     // render, a shot that breaks one re-staged once (the 'precheck' calls). Every other render is what it was.
     const staging = stagingRules(inputs.guide.content.profile);
     const prechecks = staging ? ['precheck', 'precheck.2', 'precheck.3', 'precheck.4'] : [];
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}`);
+    // A guide with an era policy (ERA-1): its prompts take the time and place from the story; every other render's version is what it was.
+    const era = !!inputs.guide.content.profile.editorial.commissioning.era;
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...prechecks, 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
@@ -1402,7 +1404,7 @@ class RenderRun {
     if (kind === 'character') {
       const c = await db.castCharacter.findUnique({ where });
       if (!c) return null;
-      return { kind: 'character', key, spec: { key, name: c.name, description: c.description, role: c.role, basis: c.basis, costume: c.costume ?? 'plain period clothes', features: c.features ?? 'an ordinary face', ...(c.genericFigure ? { genericFigure: c.genericFigure } : {}) } };
+      return { kind: 'character', key, spec: { key, name: c.name, description: c.description, role: c.role, basis: c.basis, costume: c.costume ?? (this.guideContent && !visualPolicy(this.guideContent.profile).periodCostume ? 'plain everyday clothes of their time and place' : 'plain period clothes'), features: c.features ?? 'an ordinary face', ...(c.genericFigure ? { genericFigure: c.genericFigure } : {}) } };
     }
     if (kind === 'prop') {
       const p = await db.castProp.findUnique({ where });

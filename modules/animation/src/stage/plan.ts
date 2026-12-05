@@ -241,10 +241,15 @@ export function basisOfSubject(spec: ContinuitySpec): CastBasis {
   return 'RECONSTRUCTION';
 }
 
-/** A generic figure for a real person, built from the subject's period look, never naming them. */
-export function genericFigureOf(spec: ContinuitySpec): string {
+/**
+ * A generic figure for a real person, built from the subject's period look, never naming them. `period` false (a
+ * channel whose figures wear their own time and place, visual.periodCostume false: Say What? since ERA-1): the same
+ * without the word "period", which reads as old for a modern story.
+ */
+export function genericFigureOf(spec: ContinuitySpec, period = true): string {
   const parts = [spec.approximateAge, spec.clothing, spec.era ? `of ${spec.era}` : null].filter((x): x is string => !!x?.trim());
-  let figure = parts.length ? `a period-generic figure, ${parts.join(', ')}` : 'a period-generic figure in plain period clothes';
+  const kind = period ? 'a period-generic figure' : 'a generic figure';
+  let figure = parts.length ? `${kind}, ${parts.join(', ')}` : period ? 'a period-generic figure in plain period clothes' : 'a generic figure in plain everyday clothes of their time and place';
   const named = nameWordsIn(spec.name, figure);
   for (const w of named) figure = figure.replace(new RegExp(`\\b${w}\\b`, 'gi'), '');
   return figure.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
@@ -252,10 +257,14 @@ export function genericFigureOf(spec: ContinuitySpec): string {
 
 const stripText = (v: string) => v.replace(new RegExp(TEXT_WORDS.source, 'gi'), '').replace(/\s+/g, ' ').trim();
 
-/** The period costume a subject wears (its continuity spec's clothing, else period clothes of its era): never empty. */
-export function costumeOf(spec: ContinuitySpec): string {
+/**
+ * The period costume a subject wears (its continuity spec's clothing, else period clothes of its era): never empty.
+ * `period` false (visual.periodCostume false): the fallback is everyday clothes of its time and place, no hat assumed.
+ */
+export function costumeOf(spec: ContinuitySpec, period = true): string {
   const c = stripText([spec.clothing, ...spec.visualIdentity.palette.map((p) => `${p} accents`)].filter((x): x is string => !!x?.trim()).join(', '));
-  return (c || `plain everyday clothes of ${spec.era?.trim() || 'the period'}, a hat or cap, sturdy shoes`).slice(0, 400);
+  const fallback = period ? `plain everyday clothes of ${spec.era?.trim() || 'the period'}, a hat or cap, sturdy shoes` : `plain everyday clothes of ${spec.era?.trim() || 'their time and place'}, right for their station, everyday shoes`;
+  return (c || fallback).slice(0, 400);
 }
 
 /** What tells a subject apart (its physical description, silhouette, props), else a stable variation from its key. */
@@ -273,11 +282,13 @@ export const presenterSubject = (v: Pick<VisualPolicy, 'presenter'>, subject: Su
  * The plan characters of a storyboard subject (code's derivation: the art
  * director's fallback); a group is split. None for the channel's presenter.
  */
-export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolicy, 'presenter'> = DEFAULT_VISUAL_POLICY): CastPlanCharacter[] {
+export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolicy, 'presenter'> & Partial<Pick<VisualPolicy, 'periodCostume'>> = DEFAULT_VISUAL_POLICY): CastPlanCharacter[] {
   if (presenterSubject(visual, subject)) return [];
+  // A channel whose figures wear their own time and place (periodCostume false, ERA-1): no "period" in code's fallbacks.
+  const period = visual.periodCostume !== false;
   const basis = basisOfSubject(subject.spec);
   const key = castKeyOf(subject.spec.name);
-  const look = stripText([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || 'a figure of the period';
+  const look = stripText([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || (period ? 'a figure of the period' : `an everyday figure of ${subject.spec.era?.trim() || 'their time and place'}`);
   const base: CastPlanCharacter = {
     key,
     name: subject.spec.name.slice(0, 120),
@@ -285,14 +296,14 @@ export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolic
     basis,
     reuse: false,
     description: look,
-    costume: costumeOf(subject.spec),
+    costume: costumeOf(subject.spec, period),
     features: featuresOf(subject.spec, key),
     role: (subject.spec.description || subject.spec.name).slice(0, 200),
-    genericFigure: basis === 'REAL_LABELLED' ? genericFigureOf(subject.spec) : null,
+    genericFigure: basis === 'REAL_LABELLED' ? genericFigureOf(subject.spec, period) : null,
     group: null,
   };
   const group = subject.spec.castKind === 'REAL_GROUP' || isGroup({ name: base.name, description: '' }) || (basis !== 'REAL_LABELLED' && isGroup({ name: '', description: look }));
-  return group ? splitGroup(base) : [base];
+  return group ? splitGroup(base, 3, period) : [base];
 }
 
 /** The cast need of a plan character. */
@@ -578,7 +589,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       if (ctx.cast.characters.some((x) => x.key === c.key)) continue;
       const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
       const members: CastPlanCharacter[] = isGroup(c)
-        ? splitGroup({ key: c.key, name: c.name, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis })
+        ? splitGroup({ key: c.key, name: c.name, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume)
         : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
       if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
       for (const m of members) {

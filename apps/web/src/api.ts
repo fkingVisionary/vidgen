@@ -92,6 +92,7 @@ import type {
   JudgementView,
   SetChannelAutonomyInput,
   ScriptStyleKey,
+  EraPolicy,
   IdeaBatchView,
   IdeaStatus,
   IdeaView,
@@ -431,6 +432,8 @@ export const api = {
   decideIdea: (id: string, input: { decision: 'APPROVE' | 'DENY'; reason?: string }) => request<IdeaView>('POST', `/api/ideas/${id}/decision`, input),
   setChannelLength: (ref: string, input: { targetMinutesMin: number; targetMinutesMax: number }) => request<{ slug: string; targetMinutesMin: number; targetMinutesMax: number }>('PUT', `/api/channels/${encodeURIComponent(ref)}/length`, input),
   setScriptStyle: (ref: string, style: ScriptStyleKey) => request<EffectiveGuideView>('PUT', `/api/channels/${encodeURIComponent(ref)}/guide/script-style`, { style }),
+  /** The channel's story eras (ERA-1): a new guide version; null takes the setting off. */
+  setChannelEra: (ref: string, era: EraPolicy | null) => request<EffectiveGuideView>('PUT', `/api/channels/${encodeURIComponent(ref)}/guide/era`, { era }),
   addGuideRule: (ref: string, input: AddGuideRuleInput) => request<{ guide: EffectiveGuideView; rule: GuideRule }>('POST', `/api/channels/${encodeURIComponent(ref)}/guide/rules`, input),
   reviewNotes: (ref: string, all = false) => request<ReviewNoteView[]>('GET', `/api/channels/${encodeURIComponent(ref)}/review-notes${all ? '?all=true' : ''}`),
   cast: (ref: string) => request<CastLibraryView>('GET', `/api/channels/${encodeURIComponent(ref)}/cast`),

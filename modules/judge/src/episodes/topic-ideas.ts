@@ -1,4 +1,4 @@
-import { sumUsd, type ChannelProfile, type EpisodeTopicIdeasView, type GuideRule, type TopicIdeasFreshView } from '@docengine/core';
+import { balancedByEra, bandLimits, eraPoints, eraRange, eraScopeWords, eraSpread, inEraScope, rangeWords, recentFrom, sumUsd, type ChannelProfile, type EpisodeTopicIdeasView, type EraPolicy, type GuideRule, type TopicIdeasFreshView } from '@docengine/core';
 import { libraryCaller } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
 import type { ChannelTopicIdeas, Database } from '@docengine/database';
@@ -21,10 +21,23 @@ import { ideaWords, repeats } from '../ideas.ts';
  * A set is made in the background when readiness is read for a channel that can start an episode and has none, or
  * fewer than REFILL_BELOW unused topics (not again within REFILL_PAUSE_MS of the last attempt); and when the owner taps
  * "Fresh ideas". The row's making_since is the claim: two sets of a channel are never made at once.
+ *
+ * A channel with an era policy (its commissioning's `era`, ERA-1, SW-036; Say What? is mixed) is asked another way:
+ * each topic with its era span ("1902", "2010s", "301 AD and 2008"), and a topic outside the channel's years is left
+ * out (inEraScope). Mixed: about `modernShare` (default half) from the last `recentYears` years; code checks the spread
+ * (eraSpread) and, when one band holds too many, asks once more, telling the writer what was wrong; a second lopsided
+ * answer is cut to a spread the policy accepts (balancedByEra), and is a bad answer if fewer than MIN_KEPT topics are
+ * left. Historic and modern: the years only, no spread. The set is stored with each topic's era, and the dropdown
+ * shows it beside the topic. A channel without the policy is asked, checked and stored byte for byte as before.
  */
 
 export const TOPIC_IDEAS_TASK = 'episode.topic-ideas';
 export const TOPIC_IDEAS_PROMPT_VERSION = 'topic-ideas-1.0-2026-12-05';
+/** A channel with an era policy is asked under its own task (its MOCK answer carries eras) and prompt version. */
+export const TOPIC_IDEAS_ERA_TASK = 'episode.topic-ideas.era';
+export const TOPIC_IDEAS_ERA_PROMPT_VERSION = 'topic-ideas-1.1-era-2026-12-06';
+/** An era label's longest wording (characters). */
+export const ERA_LABEL_MAX_CHARS = 40;
 /** How many topics one call asks for. */
 export const TOPIC_IDEAS_ASKED = 15;
 /** A topic's longest wording (characters). */
@@ -57,11 +70,29 @@ const TopicLine = z
 export const TopicIdeasOutput = z.object({ topics: z.array(TopicLine).min(MIN_KEPT).max(20) }).strict();
 export type TopicIdeasOutput = z.infer<typeof TopicIdeasOutput>;
 
+/** An era label: the year, decade or century of the stories a topic has in mind ("1902", "2010s", "301 AD and 2008"). */
+const EraLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(ERA_LABEL_MAX_CHARS)
+  .refine((e) => eraPoints(e, new Date().getUTCFullYear()).length > 0, 'an era names a year, a decade, a century or the present');
+/** One topic of a channel with an era policy: the topic (as any channel's) and its era span. */
+export const EraTopicLine = z.object({ topic: TopicLine, era: EraLabel }).strict();
+export type EraTopicLine = z.infer<typeof EraTopicLine>;
+/** The answer of a channel with an era policy: each topic with its era. */
+export const EraTopicIdeasOutput = z.object({ topics: z.array(EraTopicLine).min(MIN_KEPT).max(20) }).strict();
+export type EraTopicIdeasOutput = z.infer<typeof EraTopicIdeasOutput>;
+
 /** The MOCK provider's answer: placeholders labelled MOCK, never ideas presented as real. */
 const MOCK_WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliett', 'kilo', 'lima', 'mike', 'november', 'oscar'] as const;
 export const MOCK_TOPIC_IDEAS: TopicIdeasOutput = { topics: MOCK_WORDS.map((w) => `MOCK topic idea ${w}`) };
+/** The MOCK eras: a spread Say What?'s policy accepts (in 2026: 8 recent, 6 earlier, 1 of both), labelled MOCK by their topics. */
+const MOCK_ERAS = ['1902', '2010s', '301 AD and 2008', '1620s', '2019', '17th century', '2008', 'present', '1990s', '1518', '2021', '1850s', '1990s and 2020s', '1959', '2015'] as const;
+/** The MOCK answer for a channel with an era policy: the same placeholders, each with an era. */
+export const MOCK_ERA_TOPIC_IDEAS: EraTopicIdeasOutput = { topics: MOCK_TOPIC_IDEAS.topics.map((topic, i) => ({ topic, era: MOCK_ERAS[i]! })) };
 /** The fixtures the MOCK AI provider is created with (the composition root registers them). */
-export const TOPIC_IDEAS_MOCK_FIXTURES: Record<string, unknown> = { [TOPIC_IDEAS_TASK]: MOCK_TOPIC_IDEAS };
+export const TOPIC_IDEAS_MOCK_FIXTURES: Record<string, unknown> = { [TOPIC_IDEAS_TASK]: MOCK_TOPIC_IDEAS, [TOPIC_IDEAS_ERA_TASK]: MOCK_ERA_TOPIC_IDEAS };
 
 // ── Used topics ──────────────────────────────────────────────────────────────
 
@@ -141,6 +172,24 @@ export const TOPIC_IDEAS_SYSTEM = [
   'Every topic must be one that many real, well-documented stories can fill, from different places and times. Never a topic that needs invented or exaggerated stories.',
 ].join('\n');
 
+/**
+ * The system for a channel with an era policy: the same, but each topic carries its era beside it (never in it), and
+ * the last line says which times the channel tells (eraScopeWords).
+ */
+export function topicIdeasEraSystem(era: EraPolicy, year: number): string {
+  const lines = TOPIC_IDEAS_SYSTEM.split('\n');
+  const scope =
+    era.mix === 'mixed' && !era.years
+      ? 'The channel tells modern and historic stories alike: a topic may be all modern, all historic, or both.'
+      : `The channel tells ${eraScopeWords(era, year)}: every topic draws on stories from those times.`;
+  return [
+    lines[0]!,
+    'You suggest topics only. Never name a story, a person, a place or a date in a topic: the studio researches the stories once the owner picks a topic. Beside each topic you give only its era: the year, decade or century its stories come from.',
+    lines[2]!,
+    scope,
+  ].join('\n');
+}
+
 /** The never rules every channel's topics keep (its own hard failures and guide rules are added to them). */
 export const TOPIC_NEVER = [
   'listicle hype ("crazy", "insane", "you won\'t believe", "shocking")',
@@ -160,6 +209,79 @@ export const TOPIC_FORMATS = [
   'jobs and inventions of the past',
 ] as const;
 
+/**
+ * The shapes for a channel with an era policy (ERA-1): the same kinds of topic with no time of their own, and one more
+ * that names the recent. Never "in history" or "of the past": the era comes from the topic.
+ */
+export const ERA_TOPIC_FORMATS = [
+  'superlatives: the worst, strangest, deadliest or most expensive of something, from any time',
+  'things that turned out to be true',
+  'mysteries finally solved',
+  'places almost no one may visit',
+  'the surprising origins of famous things',
+  'myths most people still believe',
+  'jobs and inventions that vanished, or arrived too early',
+  'things that happened in our own lifetimes and still sound made up',
+] as const;
+
+/** The shapes for a channel of modern stories only (an era policy of 'modern'): the same kinds of topic, in our own times. */
+export const MODERN_TOPIC_FORMATS = [
+  'superlatives: the worst, strangest, deadliest or most expensive of something in our own times',
+  'things that turned out to be true',
+  'mysteries finally solved',
+  'places almost no one may visit',
+  'the surprising origins of famous things',
+  'myths most people still believe',
+  'inventions and launches that backfired',
+  'things that happened in our own lifetimes and still sound made up',
+] as const;
+
+/** The shapes a channel with an era policy is shown: mixed any time, historic the past (TOPIC_FORMATS), modern our own times. */
+export const eraTopicFormats = (era: EraPolicy): readonly string[] => (era.mix === 'historic' ? TOPIC_FORMATS : era.mix === 'modern' ? MODERN_TOPIC_FORMATS : ERA_TOPIC_FORMATS);
+
+/** Examples of eras for each policy: labels only, never stories to pitch (mixed: modern and historic side by side). */
+const ERA_EXAMPLES: Record<EraPolicy['mix'], string> = {
+  mixed: '"1902", "2010s", "17th century", "301 AD and 2008", "2019 and 2023", "1850s and 1990s"',
+  historic: '"1902", "17th century", "1630s", "301 AD", "1850s and 1890s", "5th century BC"',
+  modern: '"2010s", "2019", "1990s", "2008", "2019 and 2023", "present"',
+};
+
+/** The evidence line every era policy keeps: a recent story as strict as an old one. */
+const RECENT_EVIDENCE = '- A recent story needs the same evidence as an old one: named, dated and sourced (court records, official reports, published data, reporting by name and date), never rumour, and never a laugh at a living private person.';
+
+/**
+ * The era section of the prompt for a channel with an era policy: the times asked for (mixed: the spread; historic and
+ * modern: the channel's years, no spread), and how each topic says its era.
+ */
+export function eraSection(era: EraPolicy, count: number, year: number): string {
+  const since = recentFrom(year, era.recentYears);
+  const range = eraRange(era, year);
+  const label = `- Give each topic its era: the year, decade or century of the stories you have in mind, at most ${ERA_LABEL_MAX_CHARS} characters (${ERA_EXAMPLES[era.mix]}). The era is a label beside the topic: the topic itself still has no digits.`;
+  if (era.mix !== 'mixed') {
+    const what = era.mix === 'historic' ? 'This is a history channel: every topic draws on historic stories' : 'This channel tells modern stories: every topic draws on stories of our own times, very recent ones included';
+    return [
+      `WHEN THE STORIES HAPPENED (the channel's era policy: ${era.mix === 'historic' ? 'history only' : 'modern only'})`,
+      `- ${what}, ${rangeWords(range!)}. A topic whose stories fall outside those years is left out.`,
+      label,
+      RECENT_EVIDENCE,
+    ].join('\n');
+  }
+  const limits = bandLimits(count, era);
+  const modern = era.modernShare ?? 0.5;
+  const share =
+    modern === 0.5
+      ? `about as many should draw on stories from the last ${era.recentYears} years (since ${since}, very recent ones included) as on stories from before ${since}: at most ${limits.recent} of the ${count} in either`
+      : `about ${Math.round(modern * 10)} in 10 should draw on stories from the last ${era.recentYears} years (since ${since}, very recent ones included) and the rest on stories from before ${since}: at most ${limits.recent} of the ${count} modern and at most ${limits.earlier} historic`;
+  return [
+    "WHEN THE STORIES HAPPENED (the channel's era policy: modern, historic or a mix)",
+    '- This is not a history channel. An episode may be all modern, all historic, or a mix of both, as its topic decides.',
+    ...(range ? [`- Every topic draws on stories ${rangeWords(range)}. A topic whose stories fall outside those years is left out.`] : []),
+    `- Across these ${count} topics, ${share}. A topic whose stories span both counts half in each.`,
+    label,
+    RECENT_EVIDENCE,
+  ].join('\n');
+}
+
 export interface TopicIdeasPromptInput {
   channel: { name: string; niche: string | null };
   profile: Pick<ChannelProfile, 'identity' | 'editorial'>;
@@ -170,6 +292,10 @@ export interface TopicIdeasPromptInput {
   /** The topics of the channel's stored set (a new set suggests others). */
   current: readonly string[];
   count?: number;
+  /** This year (the era policy's recent band is counted back from it; default: the clock's). */
+  year?: number;
+  /** Why the last answer was asked again: its era spread, in a sentence (an era policy only). */
+  refused?: string | null;
 }
 
 const bullets = (lines: readonly string[], none = '- none') => (lines.length ? lines.map((l) => `- ${l}`).join('\n') : none);
@@ -193,6 +319,8 @@ export function topicIdeasPrompt(a: TopicIdeasPromptInput): string {
     ...a.profile.editorial.commissioning.hardFailures.map((h) => `a topic whose stories would fail this: ${h.replace(/\.$/, '')}`),
     ...a.rules.filter((r) => r.area === 'writing' || r.area === 'other').map((r) => r.text.replace(/\s+/g, ' ').trim()),
   ];
+  const era = a.profile.editorial.commissioning.era;
+  const year = a.year ?? new Date().getUTCFullYear();
   return [
     'THE CHANNEL',
     ...channel,
@@ -201,8 +329,9 @@ export function topicIdeasPrompt(a: TopicIdeasPromptInput): string {
     bullets(never),
     '',
     'SHAPES THAT WORK FOR LONG CURIOSITY DOCUMENTARIES (use them as shapes, in your own words, and vary them; a topic may follow none of them):',
-    bullets(TOPIC_FORMATS),
+    bullets(era ? eraTopicFormats(era) : TOPIC_FORMATS),
     '',
+    ...(era ? [eraSection(era, count, year), ''] : []),
     'TOPICS AND THEMES THE CHANNEL HAS USED (never suggest one of these again, or one close to it):',
     bullets(a.used),
     '',
@@ -214,8 +343,10 @@ export function topicIdeasPrompt(a: TopicIdeasPromptInput): string {
     '- no digits and no numbers',
     "- in the channel's subjects and personality, and true to everything it never does",
     '- broad enough for at least five real, well-documented stories from different places and times',
+    ...(era ? ['- with its era beside it, as above'] : []),
     'Make them different from each other in subject and in shape.',
     'Never name, quote or imitate another channel, programme, book or their titles: the wording is your own.',
+    ...(era && a.refused ? ['', `YOUR LAST SET WAS ASKED AGAIN: ${a.refused}. Suggest a new set that keeps to the era policy.`] : []),
   ].join('\n');
 }
 
@@ -230,11 +361,15 @@ export interface TopicIdeasDeps {
   /** Overrides for tests: the refill pause and the stale claim (ms). */
   pauseMs?: number;
   staleMs?: number;
+  /** Override for tests: this year, from which an era policy's recent band is counted back (default: the clock's). */
+  year?: number;
 }
 
 export interface MadeTopicIdeas {
   /** The new topics, unused and each once (at most the number asked). */
   topics: string[];
+  /** Each topic's era span, for a channel with an era policy (absent for any other channel). */
+  eras?: Record<string, string>;
   mock: boolean;
   /** The calls' cost by the price table, a retry included; null when one of them is unpriced. */
   costUsd: number | null;
@@ -261,6 +396,8 @@ export async function makeTopicIdeas(deps: TopicIdeasDeps, channelId: string, cu
   const { db, providers } = deps;
   const [config, used] = await Promise.all([channelConfigById(db, channelId), usedTopics(db, channelId)]);
   const channel = config.channel!;
+  const era = config.profile.editorial.commissioning.era;
+  if (era) return makeEraTopicIdeas(deps, { channel, profile: config.profile, rules: config.guide?.content.rules ?? [], used, current, era });
   const content = topicIdeasPrompt({ channel: { name: channel.name, niche: channel.niche }, profile: config.profile, rules: config.guide?.content.rules ?? [], used, current });
   const call = libraryCaller(db, providers as ProviderSet, {});
   const callIds: string[] = [];
@@ -299,6 +436,81 @@ export async function makeTopicIdeas(deps: TopicIdeasDeps, channelId: string, cu
   throw new TopicIdeasFailedError(problem);
 }
 
+/**
+ * One set for a channel with an era policy: each topic with its era. A topic whose era is outside the channel's years
+ * (inEraScope: its `years`, else historic before the modern band, modern within it) is left out. For a mixed policy a
+ * set whose spread it refuses (eraSpread) is asked again once, the writer told what was wrong, and a second lopsided
+ * set is cut to a spread the policy accepts (balancedByEra); historic and modern have no spread. Too few left
+ * (fewer than MIN_KEPT) is asked again once too, and then a bad answer, as for any channel.
+ */
+async function makeEraTopicIdeas(
+  deps: TopicIdeasDeps,
+  a: { channel: { slug: string; name: string; niche: string | null }; profile: ChannelProfile; rules: readonly GuideRule[]; used: readonly string[]; current: readonly string[]; era: EraPolicy },
+): Promise<MadeTopicIdeas> {
+  const { db, providers } = deps;
+  const year = deps.year ?? new Date().getUTCFullYear();
+  const mixed = a.era.mix === 'mixed';
+  const call = libraryCaller(db, providers as ProviderSet, {});
+  const callIds: string[] = [];
+  let problem = 'no answer';
+  let refused: string | null = null;
+  for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    const content = topicIdeasPrompt({ channel: { name: a.channel.name, niche: a.channel.niche }, profile: a.profile, rules: a.rules, used: a.used, current: a.current, year, refused });
+    try {
+      const r = await call(
+        'ai',
+        'generateObject',
+        () =>
+          providers.ai.generateObject({
+            task: TOPIC_IDEAS_ERA_TASK,
+            schema: EraTopicIdeasOutput,
+            schemaName: 'EraTopicIdeas',
+            system: topicIdeasEraSystem(a.era, year),
+            messages: [{ role: 'user', content }],
+            effort: 'low',
+            maxTokens: MAX_TOKENS,
+            ...(deps.model ? { model: deps.model } : {}),
+          }),
+        {
+          request: { task: TOPIC_IDEAS_ERA_TASK, channel: a.channel.slug, count: TOPIC_IDEAS_ASKED, attempt, promptVersion: TOPIC_IDEAS_ERA_PROMPT_VERSION, era: { ...a.era, year }, asked: refused ? 'again: the era policy' : null },
+          summarize: (x) => ({
+            topics: x.object.topics.length,
+            outside: x.object.topics.filter((t) => !inEraScope(t.era, a.era, year)).length,
+            ...(mixed ? { spread: eraSpread(x.object.topics.map((t) => t.era), a.era, year) } : {}),
+          }),
+          onRecorded: (id) => callIds.push(id),
+        },
+      );
+      const eraOf = new Map<string, string>();
+      for (const t of r.object.topics) if (!eraOf.has(t.topic)) eraOf.set(t.topic, t.era);
+      const unused: EraTopicLine[] = unusedTopics(r.object.topics.map((t) => t.topic), a.used).map((topic) => ({ topic, era: eraOf.get(topic)! }));
+      const inScope: EraTopicLine[] = unused.filter((k) => inEraScope(k.era, a.era, year));
+      const outside: number = unused.length - inScope.length;
+      const outsideWords: string | null = outside ? `${outside} of the ${unused.length} sit outside the channel's eras (${eraScopeWords(a.era, year)})` : null;
+      let kept: EraTopicLine[] = inScope.slice(0, TOPIC_IDEAS_ASKED);
+      const spread = mixed ? eraSpread(kept.map((k) => k.era), a.era, year) : null;
+      const why: string = [outsideWords, spread && !spread.ok ? spread.problem : null].filter((x): x is string => !!x).join('; ');
+      const tooFew = kept.length < MIN_KEPT;
+      if ((tooFew || (spread && !spread.ok)) && attempt < ATTEMPTS) {
+        refused = why || `only ${kept.length} topics were new`;
+        problem = `the era policy: ${refused}`;
+      } else {
+        if (spread && !spread.ok) kept = balancedByEra(kept, (k) => k.era, a.era, year);
+        if (kept.length >= MIN_KEPT && (!mixed || eraSpread(kept.map((k) => k.era), a.era, year).ok)) {
+          const cost = await costOf(db, callIds);
+          return { topics: kept.map((k) => k.topic), eras: Object.fromEntries(kept.map((k) => [k.topic, k.era])), mock: r.meta.mock, costUsd: cost, model: r.meta.model ?? null, calls: callIds.length };
+        }
+        problem = why ? `the era policy: ${why}; ${kept.length} topics were left` : `the answer kept ${kept.length} new topics of ${r.object.topics.length}`;
+      }
+    } catch (err) {
+      if (!(err instanceof ProviderError) || !err.retryable) throw new TopicIdeasFailedError(message(err));
+      problem = message(err);
+    }
+    (deps.logger ?? silentLogger).warn({ channelId: a.channel.slug, attempt, problem }, 'topic ideas: a bad answer');
+  }
+  throw new TopicIdeasFailedError(problem);
+}
+
 /** The cost of the calls by the price table (a failed call that billed nothing counts nothing); null if one is unpriced. */
 async function costOf(db: Database, callIds: readonly string[]): Promise<number | null> {
   const rows = await db.providerCall.findMany({ where: { id: { in: [...callIds] } }, select: { costBasis: true, estimatedCostUsd: true, actualCostUsd: true } });
@@ -309,7 +521,20 @@ async function costOf(db: Database, callIds: readonly string[]): Promise<number 
 // ── The service ──────────────────────────────────────────────────────────────
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const topicsOf = (row: Pick<ChannelTopicIdeas, 'topics'> | null): string[] => (Array.isArray(row?.topics) ? (row.topics as unknown[]).filter((t): t is string => typeof t === 'string') : []);
+/** A stored topic: a string, or (a channel with an era policy) the topic with its era. */
+const storedTopic = (t: unknown): { topic: string; era: string | null } | null =>
+  typeof t === 'string'
+    ? { topic: t, era: null }
+    : t && typeof t === 'object' && typeof (t as { topic?: unknown }).topic === 'string'
+      ? { topic: (t as { topic: string }).topic, era: typeof (t as { era?: unknown }).era === 'string' ? (t as { era: string }).era : null }
+      : null;
+const storedOf = (row: Pick<ChannelTopicIdeas, 'topics'> | null) => (Array.isArray(row?.topics) ? (row.topics as unknown[]).map(storedTopic).filter((t) => t !== null) : []);
+const topicsOf = (row: Pick<ChannelTopicIdeas, 'topics'> | null): string[] => storedOf(row).map((t) => t.topic);
+/** The stored eras of the topics shown (none stored: undefined, so a channel without an era policy reads as before). */
+const erasOf = (row: Pick<ChannelTopicIdeas, 'topics'> | null, shown: readonly string[]): { eras: Record<string, string> } | Record<string, never> => {
+  const eras = new Map(storedOf(row).flatMap((t) => (t.era ? [[t.topic, t.era] as const] : [])));
+  return eras.size ? { eras: Object.fromEntries(shown.flatMap((t) => (eras.has(t) ? [[t, eras.get(t)!]] : []))) } : {};
+};
 
 /** A channel as the service needs it. */
 export interface TopicChannel {
@@ -353,6 +578,7 @@ export class TopicIdeasService {
       failed: !making && lastFailed(row),
       mock: row?.mock ?? false,
       costUsd: row?.costUsd === null || row?.costUsd === undefined ? null : row.costUsd.toNumber(),
+      ...erasOf(row, topics),
     };
   }
 
@@ -368,7 +594,7 @@ export class TopicIdeasService {
     if (!(await this.claim(channel.id, actor, false))) throw new ConflictError(TOPIC_IDEAS_BUSY);
     const row = await db.channelTopicIdeas.findUnique({ where: { channelId: channel.id } });
     const made = await this.make(channel, topicsOf(row));
-    return { topics: made.topics, mock: made.mock, costUsd: made.costUsd };
+    return { topics: made.topics, mock: made.mock, costUsd: made.costUsd, ...(made.eras ? { eras: made.eras } : {}) };
   }
 
   /** Resolves once no background set is being made (shutdown, tests). */
@@ -406,7 +632,7 @@ export class TopicIdeasService {
       const made = await makeTopicIdeas(this.deps, channel.id, current);
       await db.channelTopicIdeas.update({
         where: { channelId: channel.id },
-        data: { topics: made.topics, generatedAt: new Date(), model: made.model, mock: made.mock, costUsd: made.costUsd, makingSince: null, failedAt: null, failure: null },
+        data: { topics: made.eras ? made.topics.map((topic) => ({ topic, era: made.eras![topic]! })) : made.topics, generatedAt: new Date(), model: made.model, mock: made.mock, costUsd: made.costUsd, makingSince: null, failedAt: null, failure: null },
       });
       this.logger.info({ channelId: channel.id, topics: made.topics.length, calls: made.calls, mock: made.mock, costUsd: made.costUsd }, 'topic ideas made');
       return made;

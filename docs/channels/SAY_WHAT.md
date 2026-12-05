@@ -21,6 +21,7 @@ items marked **ASSUMPTION** are my calls, open to change.
 | Promise | Extraordinary stories and unexpected truths. |
 | Category | Broad, curiosity-driven documentary entertainment (not a history channel) |
 | Subjects | History, science, business and economics, mysteries, strange human stories, geography, discoveries, disasters, extraordinary true events |
+| Eras | Modern and historic alike: an episode may be all modern, all historic or a mix, as its theme decides (SW-036) |
 | Personality | Conversational, intelligent, curious, entertaining, clear, dramatically structured, occasionally cheeky, evidence-led |
 | Never | Generic AI fact-reading, listicle hype ("15 CRAZY STORIES"), mockery of victims, invented drama |
 
@@ -83,6 +84,18 @@ meaningful new angle, or rights/policy issues cannot be resolved.
 Every rejection is recorded with the story, its version, the stage, the
 reason, the evidence, whether more research could resolve it, and whether the
 idea is retired. A rejected idea does not come back without new evidence.
+
+**Story eras (SW-036):** any: modern and historic stories alike. The channel is
+not a history channel and never reaches for the past by habit. "Modern" is the
+last 50 years, very recent stories included. The owner's topic ideas come as a
+spread, each labelled with its era ("1902", "2010s", "301 AD and 2008"): no
+more than 60% of a set from either side of that line. A recent story is held to
+the same evidence as an old one: named, dated and sourced (court records,
+official reports, published data, reporting by a named outlet on a stated
+date); never rumour, social media posts or unattributed reports; never a laugh
+at a living private person. The setting is the channel's ("Story eras: any /
+history only / modern only", with an optional span of years), on the channel
+page.
 
 ## 4. Episode evaluation
 
@@ -153,7 +166,9 @@ story from his corner of the frame (below).
   day is a colour wash over the stage, never painted.
 - Characters and settings change with every story: the people, costumes,
   places and objects of the time and place where it happened, always in this
-  one hand (the channel's style anchors: a figure and a set drawn in it).
+  one hand (the channel's style anchors: a figure and a set drawn in it). A
+  1902 story wears 1902; a 2012 story wears 2012 (SW-036): no period costume
+  unless the story is set in that period.
 - Lively, never a stiff line-up and never an empty set: each person does one
   clear thing with an expression; thought bubbles holding a drawn thing, a
   scale for a comparison, maps with labels, title cards. No words float on

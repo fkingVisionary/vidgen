@@ -38,16 +38,24 @@ import type { ChannelProfileInput } from '../../packages/core/src/contracts/chan
  *   run Say What? as it was stored before it. The canonical profile draws the
  *   banner over a painted scene and the big reaction first (SW-035, THUMB-1);
  *   their own tests turn them on.
+ * - `editorial.commissioning.era` is left out and `visual.periodCostume` is
+ *   true: Say What? as stored before its era mix (SW-036, ERA-1), with the
+ *   period-costume rule it inherited from History & Economics. The canonical
+ *   profile has the mixed era policy and costumes of the story's own time and
+ *   place; the era's own tests turn them on (or use SAY_WHAT_PROFILE).
  */
 // A deep copy (the canonical profile is frozen; core's lib has no structuredClone): tests may build on it freely.
 const { sfx: _sfx, ...canonical } = JSON.parse(JSON.stringify(SAY_WHAT_PROFILE)) as typeof SAY_WHAT_PROFILE;
-const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visual } = canonical.visual!;
+const { burnInCaptions: _burnInCaptions, narrator: _narrator, staging: _staging, ...visualNow } = canonical.visual!;
+const visual = { ...visualNow, periodCostume: true };
+const { era: _era, ...commissioningBefore } = canonical.editorial!.commissioning!;
 const PRIMARY_TOKENS = ['primary-yellow', 'white', 'near-black', 'accent-red'];
 
 /** The anthology's opening before SW-033: the teaser cold open and the 20-40 s intro. */
 const BEFORE_THE_TITLE_FLASH = { COLD_OPEN: { part: 'COLD_OPEN', seconds: { min: 30, max: 60 } }, INTRO: { part: 'INTRO', seconds: { min: 20, max: 40 } } } as const;
 const editorial = {
   ...canonical.editorial!,
+  commissioning: commissioningBefore,
   formats: canonical.editorial!.formats!.map((f) => ({ ...f, parts: f.parts.map((p) => (p.part === 'COLD_OPEN' || p.part === 'INTRO' ? { ...BEFORE_THE_TITLE_FLASH[p.part], seconds: { ...BEFORE_THE_TITLE_FLASH[p.part].seconds } } : p)) })),
 };
 

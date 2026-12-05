@@ -87,7 +87,9 @@ describe('the gate, the numbers and the prompt', () => {
     expect(section).toContain('Never for an abstract idea');
     expect(section).toContain('Specific beats generic');
     expect(section).toContain('When in doubt, nothing');
-    expect(section).toContain('chalk squeaking on a slate');
+    // Say What?'s era policy (SW-036, mixed): its examples are modern and historic side by side.
+    expect(section).toContain('coins clinking into a wooden box');
+    expect(section).toContain('a phone vibrating on a desk');
     expect(section).toContain('6 a minute when the words have things to hear; none when they have not');
     expect(section).not.toMatch(/pause/i);
     expect(choreographySystemPrompt(withFlair)).toContain(section);

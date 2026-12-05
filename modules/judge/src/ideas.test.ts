@@ -1,6 +1,6 @@
-import { ideaScore } from '@docengine/core';
+import { EraPolicy, HISTORY_ECONOMICS_PROFILE, ideaScore } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ideasPrompt, repeats } from './ideas.ts';
+import { IDEAS_ERA_PROMPT_VERSION, IDEAS_PROMPT_VERSION, ideasPrompt, ideasSystemPrompt, repeats } from './ideas.ts';
 
 describe('the Ideas agent', () => {
   it('drops an idea that repeats the channel history, keeps a new angle', () => {
@@ -36,5 +36,27 @@ describe('the Ideas agent', () => {
     expect(p).toMatch(/VIDEOS THE CHANNEL HAS MADE[^\n]*\n- Tulip Mania/);
     expect(p).toMatch(/SCRIPT STYLE: Animated explainer/);
     expect(p).toMatch(/Pitch 5 new ideas/);
+  });
+});
+
+describe("the Ideas agent and the channel's era policy (ERA-1)", () => {
+  const withEra = (era: unknown) => ({ ...HISTORY_ECONOMICS_PROFILE, editorial: { ...HISTORY_ECONOMICS_PROFILE.editorial, commissioning: { ...HISTORY_ECONOMICS_PROFILE.editorial.commissioning, era: EraPolicy.parse(era) } } });
+
+  it('without one: word for word as before', () => {
+    expect(ideasSystemPrompt(HISTORY_ECONOMICS_PROFILE)).toBe(ideasSystemPrompt());
+    expect(ideasSystemPrompt()).toContain('Enough documented history to tell it honestly');
+    expect(ideasSystemPrompt()).not.toContain('The channel tells');
+  });
+
+  it("each mode: the channel's times and the same evidence; a modern or mixed channel's record is not only a historian's", () => {
+    const year = new Date().getUTCFullYear();
+    const historic = ideasSystemPrompt(withEra({ mix: 'historic', years: { from: null, to: 1899 } }));
+    expect(historic).toContain('- The channel tells historic stories only, up to 1899: every idea from those times. A recent story needs the same evidence as an old one');
+    expect(historic).toContain('Enough documented history to tell it honestly');
+    const modern = ideasSystemPrompt(withEra({ mix: 'modern' }));
+    expect(modern).toContain(`- The channel tells modern stories only, from ${year - 50} to today, very recent ones included: every idea from those times.`);
+    expect(modern).toContain('Enough documented record to tell it honestly at the channel\'s length: primary records, solid scholarship, reporting by a named outlet on a stated date.');
+    expect(ideasSystemPrompt(withEra({ mix: 'mixed' }))).toContain('- The channel tells modern and historic stories alike: every idea from those times.');
+    expect(IDEAS_ERA_PROMPT_VERSION).not.toBe(IDEAS_PROMPT_VERSION);
   });
 });
