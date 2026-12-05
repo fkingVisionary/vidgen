@@ -119,7 +119,8 @@ acting each story out on a flat-coloured stage.** The owner decided the look
 on 2026-12-04 (DECISIONS SW-021), from a reference film in this hand: it
 matches the mascot and the narrator. The first look (a realistic
 "graphic-novel" look with dramatic light and cel shading) failed its live
-look test and is dropped.
+look test and is dropped. Over the cartoon, the presenter narrates every
+story from his corner of the frame (below).
 
 - Simple 2D cartoon; giant round heads; stick-thin arms and legs; dot eyes;
   flat colours; no shading; wobbly black outline. Flat even light: time of
@@ -136,8 +137,17 @@ look test and is dropped.
 - Direction (not compositions to copy): abandoned towns, lost ships, missing
   expeditions, ancient machinery, mysterious trains, underground laboratories.
 - The mascot is drawn only from its canonical vector master — never
-  re-generated from a text prompt. It is the presenter: it has its own
-  segments, and the story scenes have their own cast.
+  re-generated from a text prompt. It is the presenter and the narrator on
+  screen: it has its own segments (the introduction, the transitions and the
+  conclusion, full frame), and it narrates every story from the bottom-left
+  corner of the frame (SW-024, with the defaults of SW-027). There it is
+  small (0.42 of the frame's height), faces into the picture and is never
+  mirrored, talks with the story's narration and reacts to it. It is on
+  screen for about 75% of each story (a render under 60% fails its check),
+  steps aside only where a shot needs the whole frame (a map, a document,
+  the climax), and is never away longer than 15 s by choice. The story
+  scenes have their own cast: it is never cast or painted into a story
+  scene, and the stage keeps its corner clear.
 
 ### The mascot (locked traits)
 

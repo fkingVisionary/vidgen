@@ -11,21 +11,25 @@ import {
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_LOOK,
   SAY_WHAT_LOOK_DECISION,
+  SAY_WHAT_NARRATOR,
+  SAY_WHAT_NARRATOR_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
   SAY_WHAT_STYLE_PACK,
   SAY_WHAT_VISUAL_PRESET,
   SAY_WHAT_VOICE,
+  BrandRegistryError,
   brandRole,
   channelBrandAssets,
+  presenterMascotAssets,
   sayWhatGuide,
   sayWhatProfile,
   type BrandAssetMetadata,
   type BrandFile,
   type RegisteredBrandAsset,
 } from '@docengine/channel';
-import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
+import { DEFAULT_VOICE_PROFILE_CONFIG, type ChannelNarrator, type ChannelStyleGuideContent, type EffectiveVoiceConfig } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { ELEVENLABS_SETTINGS, normalizeVoiceSettings, type ProviderInfo, type StorageProvider } from '@docengine/providers';
@@ -89,12 +93,32 @@ import { checkProfileReferences, createChannel, getEffectiveGuide, profileRefere
  * version 1 is not the seed's). Storage that cannot take the
  * anchors, or an anchor file missing from the image, is noted and left for
  * the next deploy.
+ *
+ * The narrator on screen (the owner's decision SW-024, with the defaults of
+ * SW-027), after the look: the channel gets the profile's narrator
+ * (SAY_WHAT_NARRATOR: the presenter narrating every story from his corner)
+ * ONCE, as one new guide version on top of its newest, when none of its
+ * versions has had one. That is a channel seeded before the switch-on
+ * (production's: v1 the first look, v2 the cartoon look, so v3); a channel
+ * this seed makes from now on has him from its version 1 and needs none.
+ * The earlier versions are never edited: whatever is pinned to one keeps
+ * rendering without him. It is done once: the version it makes is marked
+ * (its note names the decision), and a channel that has had a narrator in
+ * any version is left as a person has it since (their own numbers, or none),
+ * as is a channel a person made, and one whose stage a person changed (a
+ * narrator needs a presenter-only stage and a presenter). Every file the
+ * narrator's render needs (the vector master, its heads, poses and talking
+ * mouths) must be registered and approved first, or every story render of
+ * the channel would stop (KNOWN_ISSUES KI-249): one missing or awaiting the
+ * owner's approval is noted and the narrator left for the next deploy.
  */
 
 export const SAY_WHAT_SEED_ACTOR = 'seed';
 export { SAY_WHAT_VISUAL_PRESET };
 /** What the note of the guide version that gave the channel its decided look starts with: the mark that it was done (once). */
 export const SAY_WHAT_LOOK_NOTE = `look ${SAY_WHAT_LOOK_DECISION.decision}`;
+/** What the note of the guide version that gave the channel its narrator on screen starts with (SW-024). */
+export const SAY_WHAT_NARRATOR_NOTE = `narrator ${SAY_WHAT_NARRATOR_DECISION.decision}`;
 /** The registry's storage folder for the brand set's files. */
 const STORAGE_PREFIX = `library/brand/${SAY_WHAT_BRAND_SET.name}/v${SAY_WHAT_BRAND_SET.version}`;
 
@@ -125,8 +149,21 @@ export interface SayWhatSeeded {
   visualProfileFamilyId: string | null;
   /** The guide version this run made to give the channel its decided look (SW-021) and the look's anchors; null: none (done before, a person's look, or left for the next deploy: see the notes). */
   look: SayWhatLookChange | null;
-  /** What was found and left as it is (a person's change, storage that could not be used, a file missing from the image). */
+  /** The guide version this run made to put the narrator on screen (SW-024); null: none (the channel has had one, a person's guide, or left for the next deploy: see the notes). */
+  narrator: SayWhatNarratorChange | null;
+  /**
+   * What was found and left as it is (a person's change, storage that could not be used, a file missing from the
+   * image), and what this run filled in or gave the channel (the deploy log prints each).
+   */
   notes: string[];
+}
+
+/** The one guide version the seed makes for the narrator on screen. */
+export interface SayWhatNarratorChange {
+  /** The new guide version's number. */
+  version: number;
+  /** The profile's narrator it carries (SAY_WHAT_NARRATOR). */
+  narrator: ChannelNarrator;
 }
 
 /** The one guide version the seed makes for the look. */
@@ -377,7 +414,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
     if (found.kind === 'channel' && (await db.channel.findUnique({ where: { id: found.id }, select: { status: true } }))?.status === 'ARCHIVED') {
       return { skipped: true, archived: true, reason: 'the channel is archived: it is left as it is until it is brought back' };
     }
-    if (found.kind === 'channel') return withLook(db, storage, await complete(db, storage, opts, root, found));
+    if (found.kind === 'channel') return withNarrator(db, await withLook(db, storage, await complete(db, storage, opts, root, found)));
     if (found.kind === 'ambiguous') return { skipped: true, reason: found.reason };
     // The channel absent: it is made with every file of the set (one missing from the image is a defect of the build).
     const files: ReadFile[] = [];
@@ -390,7 +427,7 @@ export async function seedSayWhat(db: Database, storage: StorageProvider, opts: 
       if (attempt === 0 && err instanceof ConflictError && (await findSayWhat(db)).kind === 'channel') continue;
       throw err;
     }
-    return withLook(db, storage, created);
+    return withNarrator(db, await withLook(db, storage, created));
   }
 }
 
@@ -412,7 +449,7 @@ async function create(db: Database, storage: StorageProvider, opts: SeedSayWhatO
     // What setChannelProfile would check, with nothing left pending: the brand assets, the look, the presenter.
     const pending = await checkProfileReferences(tx, channel, guide.content.profile);
     if (pending.length) throw new ConflictError(`The Say What? seed would leave the profile incomplete: ${pending.join('; ')}`);
-    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, look: null, notes: [] };
+    return { skipped: false as const, channelId: channel.id, slug: channel.slug, created: true, uploaded, registered: files.length, voiceFamilyId, voiceFamilyCreated: true, presenterImported: true, visualProfileFamilyId: visual.id, look: null, narrator: null, notes: [] };
   }, TX);
 }
 
@@ -503,7 +540,7 @@ async function complete(db: Database, storage: StorageProvider, opts: SeedSayWha
     // The profile is a person's: whatever it names that does not hold is reported (all of it), never fixed here.
     const problems = await profileReferenceProblems(tx, channel, profile);
     notes.push(...problems.pending.map((p) => `Pending: ${p}`), ...problems.refused.map((e) => `The profile's reference does not hold: ${e.message}`));
-    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, look: null, notes };
+    return { skipped: false as const, channelId: found.id, slug: channel.slug, created: false, uploaded, registered: added.length, voiceFamilyId, voiceFamilyCreated, presenterImported, visualProfileFamilyId: profile.visual.visualProfileFamilyId, look: null, narrator: null, notes };
   }, TX);
 }
 
@@ -627,4 +664,101 @@ async function withLook(db: Database, storage: StorageProvider, seeded: SayWhatS
   if (keptFamily) notes.push("The profile names a visual profile family a person chose (not the first look's): kept, though the look changed");
   const set = guide.content.visualStyle.anchors;
   return done({ version: guide.version, lookChanged, anchors: { character: set.character!, set: set.set! } }, guide.content.profile.visual.visualProfileFamilyId);
+}
+
+// ── The narrator on screen (SW-024, SW-027) ─────────────────────────────────
+
+const NARRATOR_DECIDED = `${SAY_WHAT_NARRATOR_DECISION.decision}, with the defaults of ${SAY_WHAT_NARRATOR_DECISION.defaults}`;
+
+/** Whether a stored version's profile (as stored, any version's) has the narrator on screen. */
+const hasNarrator = (profile: unknown): boolean => {
+  const visual = (profile as { visual?: { narrator?: unknown } } | null)?.visual;
+  return visual?.narrator !== undefined && visual.narrator !== null;
+};
+
+/**
+ * Why a story render with the narrator could not draw him from the channel's registry (the files the animation job
+ * fetches into its mascot folder: the vector master, its heads, poses and talking mouths): one not registered, or one
+ * awaiting the owner's approval; null: every one is registered and approved.
+ */
+async function narratorFilesProblem(tx: Tx, channelId: string): Promise<string | null> {
+  const registry = await channelBrandAssets(tx, channelId);
+  let files: ReturnType<typeof presenterMascotAssets>;
+  try {
+    files = presenterMascotAssets(registry);
+  } catch (err) {
+    if (err instanceof BrandRegistryError) return err.message.replace(/^The/, 'the');
+    throw err;
+  }
+  const roleOf = new Map([...registry.values()].map((a) => [a.assetId, a.role]));
+  const awaiting = [files.master, ...Object.values(files.heads), ...Object.values(files.poses), ...Object.values(files.mouths)].filter((f) => f.awaitingApproval).map((f) => roleOf.get(f.assetId) ?? f.assetId);
+  return awaiting.length ? `${awaiting.length} file(s) of the presenter's vector set await the owner's approval: ${awaiting.join(', ')}` : null;
+}
+
+/**
+ * The narrator's one guide version (see the module's comment): decided and
+ * made under the channel's lock, in one transaction, so two deploys at once
+ * make it once. Never a failure of the deploy: what cannot be done now is
+ * noted and left for the next one.
+ */
+async function withNarrator(db: Database, seeded: SayWhatSeedResult): Promise<SayWhatSeedResult> {
+  if (seeded.skipped) return seeded;
+  const notes = [...seeded.notes];
+  const channelId = seeded.channelId;
+  let change: SayWhatNarratorChange | null = null;
+  try {
+    change = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM channels WHERE id = ${channelId}::uuid FOR UPDATE`;
+      const versions = await tx.channelStyleGuide.findMany({ where: { channelId }, orderBy: { version: 'asc' }, select: { version: true, createdBy: true, profile: true } });
+      const newest = versions.at(-1);
+      if (!newest) return null;
+      // Once: a channel that has had a narrator in any version (given by this seed, made with him, or set by a person) is left as it is.
+      const had = versions.find((v) => hasNarrator(v.profile));
+      if (had) {
+        if (!hasNarrator(newest.profile)) notes.push(`The channel had its narrator on screen in guide v${had.version} (${SAY_WHAT_NARRATOR_DECISION.decision}); its newest version (v${newest.version}) has none, a person's change: left as it is`);
+        return null;
+      }
+      // Only a channel the seed made (its version 1 is the seed's): a channel a person made keeps its guide as they wrote it.
+      if (versions[0]!.createdBy !== SAY_WHAT_SEED_ACTOR) {
+        notes.push(`The channel was made by a person, not by the seed: its narrator on screen (${SAY_WHAT_NARRATOR_DECISION.decision}) is theirs to set, and is left as it is`);
+        return null;
+      }
+      const { profile } = (await getEffectiveGuide(tx, channelId)).content;
+      if (profile.visual.presence !== 'presenter-only' || !profile.identity.presenter) {
+        const stage = profile.visual.presence !== 'presenter-only' ? `its presence is "${profile.visual.presence}"` : 'it names no presenter';
+        notes.push(`The channel's stage is a person's (${stage}): the narrator on screen (${SAY_WHAT_NARRATOR_DECISION.decision}) needs a presenter-only stage and a presenter, and is left for them to set`);
+        return null;
+      }
+      // Every file his render fetches must be registered and approved, or each story render would stop (KI-249).
+      const problem = await narratorFilesProblem(tx, channelId);
+      if (problem) {
+        notes.push(`The narrator on screen (${SAY_WHAT_NARRATOR_DECISION.decision}) is left for the next deploy: ${problem}, and a story render with him needs every one registered and approved`);
+        return null;
+      }
+      const guide = await reviseGuide(
+        tx,
+        channelId,
+        (content) =>
+          content.profile.visual.narrator
+            ? null
+            : {
+                content: { ...content, profile: { ...content.profile, visual: { ...content.profile.visual, narrator: { ...SAY_WHAT_NARRATOR } } } },
+                note: `${SAY_WHAT_NARRATOR_NOTE}: the presenter narrates every story from his corner of the frame (the owner's decision of ${SAY_WHAT_NARRATOR_DECISION.date}, ${NARRATOR_DECIDED}); the earlier versions keep him to his own segments for whatever is pinned to them`,
+              },
+        SAY_WHAT_SEED_ACTOR,
+      );
+      return guide ? { version: guide.version, narrator: guide.content.profile.visual.narrator! } : null;
+    }, TX);
+  } catch (err) {
+    // What a person changed (an archived visual profile, an anchor taken out of the library) is noted, never a failed deploy.
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    notes.push(`The narrator on screen (${SAY_WHAT_NARRATOR_DECISION.decision}) could not be set: ${err.message}`);
+  }
+  if (change) {
+    const n = change.narrator;
+    notes.push(
+      `Gave the channel its narrator on screen as guide v${change.version} (${NARRATOR_DECIDED}: on screen for ${Math.round(n.targetCoverage * 100)}% of each story with a ${Math.round(n.minCoverage * 100)}% floor, ${n.height} of the frame's height, away at most ${n.maxAwayMs / 1000} s by choice); its earlier versions are unchanged, so a project pinned to one renders without him`,
+    );
+  }
+  return { ...seeded, narrator: change, notes };
 }
