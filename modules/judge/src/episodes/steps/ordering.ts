@@ -56,13 +56,16 @@ import { applyRuntime, applyTighten, pendingTighten, type RuntimeActionStep, typ
 export type OrderingAction =
   | ReconcileAction
   | { kind: 'DELEGATE'; action: CommissionAction }
-  | { kind: 'RELEASE_STANDBY'; candidateId: string; candidateKey: string; to: 'RESERVE' | 'REJECTED'; why: string }
+  | ReleaseStandbyStep
   | { kind: 'WRITE_ORDER'; from: number; order: RunningOrder; search: string | null; reason: string; forbiddenPairs: [string, string][]; sentBack: SentBackWrite | null }
   | RuntimeActionStep
   | TightenStep
   | { kind: 'JUDGE'; artifact: GateArtifact }
   | { kind: 'DROP_FOR_JUDGE'; judgementId: string; candidateKey: string; reason: string }
   | { kind: 'OVERRIDE'; orderVersion: number; resumeId: string; judgementId: string | null; why: string };
+
+/** The standby taken out of the episode (`ledger`: with its `order:` ledger row, as a standby released at the measured check). */
+export type ReleaseStandbyStep = { kind: 'RELEASE_STANDBY'; candidateId: string; candidateKey: string; to: 'RESERVE' | 'REJECTED'; why: string; ledger: boolean };
 
 /** A send-back recorded with the order it writes (EPISODE_ORDER_SENT_BACK). */
 export interface SentBackWrite {
@@ -150,7 +153,7 @@ function estimateOf(snap: EpisodeSnapshot, view: ProductionView, live: readonly 
 }
 
 /** The order in force's stories, in playback order (null: a story of it is not live or has no approved script). */
-function orderedStories(snap: EpisodeSnapshot, view: ProductionView): OrderStory[] | null {
+export function orderedStories(snap: EpisodeSnapshot, view: ProductionView): OrderStory[] | null {
   const out: OrderStory[] = [];
   for (const key of orderKeys(snap, view)) {
     const c = snap.candidates.find((x) => x.key === key);
@@ -162,7 +165,7 @@ function orderedStories(snap: EpisodeSnapshot, view: ProductionView): OrderStory
 }
 
 /** A standby that cannot serve any more: its commission rejected it or put it in reserve, or its research failed on its evidence. */
-function standbyOut(snap: EpisodeSnapshot): { c: CandidateSnap; to: 'RESERVE' | 'REJECTED'; why: string } | null {
+export function standbyOut(snap: EpisodeSnapshot): { c: CandidateSnap; to: 'RESERVE' | 'REJECTED'; why: string } | null {
   const c = standbyOf(snap);
   const m = c ? memberOf(snap, c) : null;
   if (!c || !m) return null;
@@ -317,7 +320,7 @@ export function decideOrdering(snap: EpisodeSnapshot, x: OrderingExtra): Decisio
   const commissioning = decideCommissioning(snap);
   if (commissioning.kind === 'act' && commissioning.action.kind === 'RECONCILE') return { kind: 'act', action: commissioning.action, why: commissioning.why };
   const out = standbyOut(snap);
-  if (out) return { kind: 'act', action: { kind: 'RELEASE_STANDBY', candidateId: out.c.id, candidateKey: out.c.key, to: out.to, why: out.why }, why: out.why };
+  if (out) return { kind: 'act', action: { kind: 'RELEASE_STANDBY', candidateId: out.c.id, candidateKey: out.c.key, to: out.to, why: out.why, ledger: false }, why: out.why };
 
   // 2. A slot open, or a story still in research.
   const live = liveStories(snap);
@@ -460,13 +463,13 @@ async function applyWriteOrder(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
   return done;
 }
 
-async function applyReleaseStandby(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<OrderingAction, { kind: 'RELEASE_STANDBY' }>): Promise<Applied> {
+export async function applyReleaseStandby(ctx: DirectorCtx, snap: EpisodeSnapshot, a: ReleaseStandbyStep): Promise<Applied> {
   return ctx.db.$transaction(async (tx): Promise<Applied> => {
     const e = await lockEpisode(tx, snap.episode.id);
     if (!e || e.status !== snap.episode.status || e.holdReason !== null) return { wait: 'the episode changed meanwhile' };
     const c = snap.candidates.find((x) => x.id === a.candidateId)!;
-    // Its commission's own ledger row says why (written by the reconcile): the release adds none.
-    const done = await releaseStory(tx, snap, { id: e.id, frameProjectId: e.frameProjectId }, c, { from: 'STANDBY', to: a.to, why: a.why, orderVersion: e.orderVersion, ledger: false });
+    // A standby out on its commission or its research has that fact's ledger row (the reconcile's): no other is added.
+    const done = await releaseStory(tx, snap, { id: e.id, frameProjectId: e.frameProjectId }, c, { from: 'STANDBY', to: a.to, why: a.why, orderVersion: e.orderVersion, ledger: a.ledger });
     return done ? 'did' : { wait: `${a.candidateKey} changed meanwhile` };
   });
 }
