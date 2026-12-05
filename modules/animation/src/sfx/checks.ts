@@ -1,5 +1,6 @@
 import type { AnimationCheck, ChannelSfx } from '@docengine/core';
 import type { EffectCue, EffectLevelReport } from '@docengine/render';
+import { SPOT_OVER_SPEECH_DB, type OverSpeech, type SpotKind } from './flair.ts';
 import type { EnsuredSounds } from './library.ts';
 import { overClear, type PlannedSound, type SoundPlan } from './plan.ts';
 
@@ -21,6 +22,19 @@ export interface PlacedSound {
   endMs: number;
   assetId: string;
   reused: boolean;
+  /** With flair only: the choreographer's action, or code's whoosh, impact or pop. */
+  kind?: SpotKind;
+}
+
+/** With flair only (flair.ts): what kinds were placed, the density, and any spot effect over the narrator's words. */
+export interface SfxFlairReport {
+  kinds: Record<SpotKind, number>;
+  /** Spot effects and beds per minute of the story. */
+  perMinute: { spots: number; beds: number };
+  /** Spot effects over a spoken word (none when every one sits in a pause), and how far under the voice they are there. */
+  overSpeech: OverSpeech[];
+  /** The figure a spot effect over a spoken word keeps (dB under the voice). */
+  overSpeechDb: number;
 }
 
 /** The report's `sfx` section (the render report's contract keeps it as given). */
@@ -45,6 +59,8 @@ export interface SfxReport {
   notes: string[];
   /** What the sounds cost this render (generation; the planning is in the choreographer's calls). */
   costUsd: number;
+  /** With flair only. */
+  flair?: SfxFlairReport;
 }
 
 /** The effects the mixer takes: each planned sound that was had, a spot effect cut to its file's length (a spot effect plays once). */
@@ -58,7 +74,7 @@ export function effectCues(plan: SoundPlan, ensured: Pick<EnsuredSounds, 'files'
     if (endMs - s.startMs < (s.loop ? 1 : minSpotMs)) continue;
     const fadeOutMs = Math.min(s.fadeOutMs, Math.max(0, endMs - s.startMs - s.fadeInMs));
     cues.push({ id: s.id, file: fileOf(s.key), startMs: s.startMs, endMs, role: s.role, loop: s.loop, fadeInMs: s.fadeInMs, fadeOutMs });
-    placed.push({ id: s.id, role: s.role, description: s.description, key: s.key, startMs: s.startMs, endMs, assetId: f.assetId, reused: f.reused });
+    placed.push({ id: s.id, role: s.role, description: s.description, key: s.key, startMs: s.startMs, endMs, assetId: f.assetId, reused: f.reused, ...(s.kind ? { kind: s.kind } : {}) });
   }
   return { cues, placed };
 }
@@ -70,9 +86,12 @@ const minOf = (xs: (number | null)[]) => {
 };
 
 /** The two checks of a render with sound effects. */
-export function sfxChecks(r: Pick<SfxReport, 'rule' | 'placed' | 'beds' | 'spots' | 'generated' | 'reused' | 'missing' | 'clear' | 'levels' | 'mixedWithout'>): AnimationCheck[] {
+export function sfxChecks(r: Pick<SfxReport, 'rule' | 'placed' | 'beds' | 'spots' | 'generated' | 'reused' | 'missing' | 'clear' | 'levels' | 'mixedWithout' | 'flair'>): AnimationCheck[] {
   const over = overClear(r.placed, r.clear);
   const l = r.levels;
+  // With flair: a spot effect over a spoken word keeps SPOT_OVER_SPEECH_DB under the voice there (its fade counted).
+  const words = r.flair?.overSpeech ?? [];
+  const loudOverWords = words.filter((x) => x.ratioDb !== null && x.ratioDb < r.flair!.overSpeechDb - r.rule.toleranceDb);
   let levels: AnimationCheck;
   if (!l) levels = { name: 'sfx-levels', ok: over.length === 0, detail: r.mixedWithout ? `no sound effects in the mix (${r.mixedWithout})` : 'no sound effects in the mix' };
   else {
@@ -83,19 +102,32 @@ export function sfxChecks(r: Pick<SfxReport, 'rule' | 'placed' | 'beds' | 'spots
       amb.length ? `ambience ${fmt(minOf(amb.map((e) => e.speechRatioDb)))} under the voice under speech (aim ${r.rule.ambience.underSpeechDbBelowVoice}), ${fmt(minOf(amb.map((e) => e.gapRatioDb)))} between (aim ${r.rule.ambience.betweenSpeechDbBelowVoice})` : null,
       spot.length ? `spot effects ${fmt(minOf(spot.map((e) => e.peakRatioDb)))} under the voice (aim ${r.rule.spot.dbBelowVoice})` : null,
       l.bus.belowMusicDb !== null ? `all ${fmt(l.bus.belowMusicDb)} under the music` : null,
+      r.flair ? (words.length ? `spot effects over the narrator's words ${fmt(minOf(words.map((x) => x.ratioDb)))} under the voice there (aim ${r.flair.overSpeechDb})` : 'no spot effect over a spoken word') : null,
     ].filter(Boolean);
     const problems = [
       ...(bad.length ? [`${bad.join(', ')} more than ${r.rule.toleranceDb} dB short of the rule`] : []),
       ...(!l.bus.ok ? ['all effects together break the rule (under the voice, or above the music)'] : []),
       ...(over.length ? [`${over.join(', ')} over a section's first words`] : []),
+      ...(loudOverWords.length ? [`${loudOverWords.map((x) => x.id).join(', ')} over the narrator's words less than ${r.flair!.overSpeechDb} dB under the voice`] : []),
     ];
-    levels = { name: 'sfx-levels', ok: l.ok && over.length === 0, detail: problems.length ? `${problems.join('; ')} (see the sfx levels report)` : `${l.effects.length} effect(s) keep the rule: ${measured.join('; ')}` };
+    levels = { name: 'sfx-levels', ok: l.ok && over.length === 0 && loudOverWords.length === 0, detail: problems.length ? `${problems.join('; ')} (see the sfx levels report)` : `${l.effects.length} effect(s) keep the rule: ${measured.join('; ')}` };
   }
-  const placed = `${r.beds} ambience bed(s) and ${r.spots} spot effect(s) in the mix (${r.generated} generated, ${r.reused} reused)`;
+  const kinds = r.flair ? (Object.entries(r.flair.kinds) as [SpotKind, number][]).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`) : [];
+  const density = r.flair ? `; ${r.flair.perMinute.spots} spot effect(s) and ${r.flair.perMinute.beds} bed(s) a minute${kinds.length ? ` (${kinds.join(', ')})` : ''}` : '';
+  const placed = `${r.beds} ambience bed(s) and ${r.spots} spot effect(s) in the mix (${r.generated} generated, ${r.reused} reused)${density}`;
   const missing = r.missing.length ? `; ${r.missing.length} could not be had (${[...new Set(r.missing.map((m) => m.why))].slice(0, 3).join('; ')}): the story renders without them` : '';
   const without = r.mixedWithout ? `; mixed without them: ${r.mixedWithout}` : '';
   const info: AnimationCheck = { name: 'sfx', ok: r.missing.length === 0 && !r.mixedWithout, detail: `${placed}${missing}${without}` };
   return [levels, info];
+}
+
+/** The flair section of a report: the kinds placed, the density, and the spot effects over a spoken word. */
+export function flairReport(placed: readonly Pick<PlacedSound, 'role' | 'kind'>[], durationMs: number, overSpeech: OverSpeech[]): SfxFlairReport {
+  const kinds: Record<SpotKind, number> = { action: 0, whoosh: 0, impact: 0, pop: 0 };
+  for (const p of placed) if (p.role === 'spot' && p.kind) kinds[p.kind]++;
+  const minutes = Math.max(durationMs, 1) / 60_000;
+  const n = (role: PlacedSound['role']) => +(placed.filter((p) => p.role === role).length / minutes).toFixed(2);
+  return { kinds, perMinute: { spots: n('spot'), beds: n('ambience') }, overSpeech, overSpeechDb: SPOT_OVER_SPEECH_DB };
 }
 
 /** Checks that never count in checksPassed: information (no music, sounds that could not be had). */

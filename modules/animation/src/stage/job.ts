@@ -35,7 +35,8 @@ import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, Ca
 import { planMusicCues } from '../music/cues.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
-import { INFORMATION_CHECKS, effectCues, sfxChecks, type SfxReport } from '../sfx/checks.ts';
+import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
+import { flairOf, spotsOverSpeech } from '../sfx/flair.ts';
 import { ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
 import { ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
@@ -450,7 +451,18 @@ class RenderRun {
       const sectionOf = new Map(assembled.cueScenes.map((c) => [c.id, c.sectionKey ?? null]));
       const soundPlan = sfx
         ? planSounds({
-            scenes: spec.scenes.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, sectionKey: sectionOf.get(x.id) ?? null, place: x.template === 'stage' ? (x.params.set.background ?? null) : null })),
+            scenes: spec.scenes.map((x) => ({
+              id: x.id,
+              shotKey: x.shotKey ?? null,
+              startMs: x.startMs,
+              endMs: x.endMs,
+              sectionKey: sectionOf.get(x.id) ?? null,
+              place: x.template === 'stage' ? (x.params.set.background ?? null) : null,
+              // With flair (SOUND-2): the staged camera's keys and when each prop shows up, for the whooshes, impacts and pops.
+              ...(flairOf(sfx) && x.template === 'stage'
+                ? { camera: x.params.camera.keys.map((k) => ({ atMs: x.startMs + k.atMs, zoom: k.zoom, ease: k.ease })), propsAt: x.params.props.map((p) => x.startMs + p.keys[0]!.atMs) }
+                : {}),
+            })),
             words: inputs.words.map((w) => ({ id: w.id, startMs: w.startMs + assembled.offsetMs, endMs: w.endMs + assembled.offsetMs })),
             answers: this.sounds,
             sfx,
@@ -517,6 +529,16 @@ class RenderRun {
             levels: r.effects ?? null,
             mixedWithout,
             notes: sounds.ensured.notes,
+            // With flair: the kinds, the density, and any spot effect over the narrator's words (measured peak less its fade there).
+            ...(flairOf(sfx)
+              ? {
+                  flair: flairReport(
+                    inMix,
+                    spec.durationMs,
+                    spotsOverSpeech(mixedWithout ? [] : sounds.cues.map((c) => ({ ...c, id: c.id ?? '' })), (id) => r.effects?.effects.find((e) => e.id === id)?.peakRatioDb ?? null, assembled.timelineWords),
+                  ),
+                }
+              : {}),
           };
           return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb }, sfx: report };
         }),

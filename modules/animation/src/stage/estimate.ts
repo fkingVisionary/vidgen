@@ -7,6 +7,7 @@ import { LOOK_BATCH_SCENES } from './look.ts';
 import { choreographed, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
+import { ACTION_SPOTS_PER_MINUTE, FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
 import { stagingRules } from '../visual-policy.ts';
 import type { CastNeed } from './types.ts';
@@ -66,14 +67,18 @@ export const SFX_BEDS_PER_MINUTE = 2;
 /**
  * The most a story's sound effects can cost before any is reused: two beds
  * and the channel's spot effects a minute, every spot long (0 for a provider
- * that prices none: it makes none).
+ * that prices none: it makes none). With flair (sfx/flair.ts): the actions
+ * at most ACTION_SPOTS_PER_MINUTE a minute, plus the three flair sounds once.
  */
 export function sfxUpperUsd(inputs: Pick<RenderInputs, 'shots' | 'guide'>, voice?: { soundEffectUsd?: (seconds: number) => number | null }): number {
   const sfx = sfxOf(inputs.guide.content.profile);
   if (!sfx || !inputs.shots.length || !voice?.soundEffectUsd) return 0;
   const ms = Math.max(...inputs.shots.map((s) => s.endMs)) - Math.min(...inputs.shots.map((s) => s.startMs));
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  const seconds = minutes * (SFX_BEDS_PER_MINUTE * AMBIENCE_LOOP_SECONDS + sfx.spot.maxPerMinute * SPOT_SECONDS.long);
+  // With flair the choreographer's actions keep SW-030's density, and the whooshes, impacts and pops are three short sounds a render.
+  const flair = flairOf(sfx);
+  const actions = flair ? Math.min(ACTION_SPOTS_PER_MINUTE, sfx.spot.maxPerMinute) : sfx.spot.maxPerMinute;
+  const seconds = minutes * (SFX_BEDS_PER_MINUTE * AMBIENCE_LOOP_SECONDS + actions * SPOT_SECONDS.long) + (flair && sfx.spot.maxPerMinute > 0 ? FLAIR_KINDS.length * SPOT_SECONDS[FLAIR_LENGTH.whoosh] : 0);
   return roundUsd(voice.soundEffectUsd(seconds) ?? 0);
 }
 
