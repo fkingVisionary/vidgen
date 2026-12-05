@@ -88,6 +88,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   registerBasicAuth(app, c.env.DASHBOARD_USER, c.env.DASHBOARD_PASSWORD);
 
   await healthRoutes(app, c);
+  await (await import('./routes/ops.ts')).opsRoutes(app, c);
   await projectRoutes(app, c);
   await storyRoutes(app, c);
   await scriptRoutes(app, c);
