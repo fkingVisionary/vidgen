@@ -67,7 +67,7 @@ export async function reconcileDecisions(db: Database, opts: { logger?: Logger }
   for (const x of examples) wanted.push({ at: x.reviewedAt!, fact: { example: x.id }, keys: [DECISION_SOURCES.example(x.id, x.status, x.version)] });
 
   const ideas = await db.channelIdea.findMany({ where: { decidedBy: { not: null }, decidedAt: { not: null }, status: { in: ['APPROVED', 'DENIED', 'STARTED'] } }, select: { id: true, decidedAt: true } });
-  for (const i of ideas) wanted.push({ at: i.decidedAt!, fact: { idea: i.id }, keys: [DECISION_SOURCES.idea(i.id, i.decidedAt!.toISOString())] });
+  for (const i of ideas) wanted.push({ at: i.decidedAt!, fact: { idea: i.id }, keys: [DECISION_SOURCES.idea(i.id, i.decidedAt!)] });
 
   const packages = await db.videoPackage.findMany({ where: { episodeCutId: null, OR: [{ chosenTitle: { not: null } }, { chosenThumbnail: { not: null } }] }, select: { id: true, chosenTitle: true, chosenThumbnail: true, updatedAt: true } });
   for (const p of packages) {

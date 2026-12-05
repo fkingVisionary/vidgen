@@ -185,7 +185,7 @@ describe('source keys', () => {
     expect(DECISION_SOURCES.noteResolved(ID, 'RULED')).toBe(`note:${ID}:RULED`);
     expect(DECISION_SOURCES.storyboardDecision(ID)).toBe(`storyboard-decision:${ID}`);
     expect(DECISION_SOURCES.example(ID, 'APPROVED', 3)).toBe(`example:${ID}:APPROVED:3`);
-    expect(DECISION_SOURCES.idea(ID, 'REJECTED')).toBe(`idea:${ID}:REJECTED`);
+    expect(DECISION_SOURCES.idea(ID, NOW)).toBe(`idea:${ID}:2026-12-05T12:00:00.000Z`);
     const start = DECISION_SOURCES.event(ID);
     const picked = sourcePart(start, 'cand-1');
     expect(picked).toBe(`${start}#cand-1`);

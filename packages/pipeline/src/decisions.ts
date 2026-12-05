@@ -113,7 +113,7 @@ export async function captureFact(client: Client, fact: DecisionFact, opts: Capt
   if (!drafts) return [];
   const out: CapturedDecision[] = [];
   for (const d of drafts) {
-    const withReason = opts.reason && d.askable ? { ...d, reason: opts.reason.text, reasonTags: opts.reason.tags as never } : d;
+    const withReason = opts.reason && d.askable !== false ? { ...d, reason: opts.reason.text, reasonTags: opts.reason.tags as never } : d;
     const r = await captureDecision(client, opts.mock === undefined ? withReason : { ...withReason, mock: opts.mock }, opts);
     if (r) out.push(r);
   }
@@ -883,7 +883,7 @@ async function draftsFromIdea(_client: Client, i: { id: string; channelId: strin
   const action = i.status === 'DENIED' ? 'DENY' : 'APPROVE';
   return [
     {
-      sourceKey: DECISION_SOURCES.idea(i.id, i.decidedAt.toISOString()),
+      sourceKey: DECISION_SOURCES.idea(i.id, i.decidedAt),
       kind: 'IDEA_DECISION',
       stage: 'GATE_1',
       channelId: i.channelId,
@@ -961,7 +961,9 @@ export function toOwnerDecision(row: DecisionRow): OwnerDecision {
 /**
  * The "Why?" row's answer (§3.4), or a reason added or changed later (from the Activity feed), for seven days after
  * the decision: chips, one line, or a skip. It is given to the record and to its siblings of the same kind (a Gate 1
- * start's stories picked). A skip marks only a row that was asked and is still unanswered. Never changes the decision.
+ * start's stories picked). A skip marks only a row that was asked and is still unanswered. A required reason (a Gate 1
+ * denial's, a Gate 2 rejection's) is the decision's own and is kept: chips are added to it, words are not. Never
+ * changes the decision.
  */
 export async function giveReason(db: Database, id: string, raw: DecisionReasonInput, now: Date = new Date()): Promise<OwnerDecision> {
   const input = DecisionReasonInput.parse(raw);
@@ -979,7 +981,8 @@ export async function giveReason(db: Database, id: string, raw: DecisionReasonIn
         await tx.ownerDecision.update({
           where: { id: r.id },
           data: {
-            ...(input.reason !== undefined ? { reason: input.reason || null } : {}),
+            // A required reason is the decision's own (the Gate 1 denial's, the Gate 2 rejection's line): kept as given.
+            ...(input.reason !== undefined && r.reasonAsked !== 'REQUIRED' ? { reason: input.reason || null } : {}),
             ...(input.tags !== undefined ? { reasonTags: input.tags } : {}),
             reasonAt: now,
             ...(r.reasonAsked === 'SKIPPED' ? { reasonAsked: 'ASKED' as const } : {}),

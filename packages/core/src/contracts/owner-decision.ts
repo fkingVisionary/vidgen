@@ -286,7 +286,8 @@ export const DECISION_SOURCES = {
   noteResolved: (id: string, status: string) => `note:${id}:${status}`,
   storyboardDecision: (id: string) => `storyboard-decision:${id}`,
   example: (id: string, status: string, version: number) => `example:${id}:${status}:${version}`,
-  idea: (id: string, status: string) => `idea:${id}:${status}`,
+  /** An idea is decided once (its status moves on after: APPROVED, then STARTED): named by when. */
+  idea: (id: string, decidedAt: Date) => `idea:${id}:${decidedAt.toISOString()}`,
 } as const;
 
 /** One record of several from the same fact. */
