@@ -387,6 +387,7 @@ export function snapshotOf(partial: Partial<Omit<EpisodeSnapshot, 'episode'>> & 
     candidates: DIRECTOR_CANDIDATES.map((_, i) => candidateSnap(i + 1)),
     members: [],
     pitchJobs: [{ id: 'pitch-1', status: 'SUCCEEDED', mode: 'INITIAL', error: null, createdAt: new Date(now.getTime() - 3_600_000), completedAt: new Date(now.getTime() - 3_500_000), result: null }],
+    named: null,
     ledgerKeys: [],
     escalations: [],
     resumes: [],

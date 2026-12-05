@@ -21,6 +21,7 @@ import { EVENT, silentLogger, type Logger, type ProjectService } from '@docengin
 import type { EscalationCode } from '../autopilot.ts';
 import { commissionRecordOf, type CommissionRecord } from '../commissioning.ts';
 import { EpisodeBudgetUnreadableError, episodeBudget } from './budget.ts';
+import { readNamed, type NamedState } from './named.ts';
 import { EpisodePitchResult } from './pitch.ts';
 import { EPISODE_EVENTS } from './service.ts';
 import { recordEpisodeStatus } from './status-events.ts';
@@ -118,7 +119,9 @@ export interface MemberSnap {
 export interface PitchJobSnap {
   id: string;
   status: JobStatus;
-  mode: 'INITIAL' | 'TOP_UP' | null;
+  mode: 'INITIAL' | 'TOP_UP' | 'NAMED' | null;
+  /** A NAMED job: the number of the story the owner named that it looks for (null or absent: another mode). */
+  named?: number | null;
   error: string | null;
   createdAt: Date;
   completedAt: Date | null;
@@ -180,6 +183,8 @@ export interface EpisodeSnapshot {
   members: MemberSnap[];
   /** Oldest first. */
   pitchJobs: PitchJobSnap[];
+  /** The stories the owner named, as they stand (named.ts; null: the episode was pitched without any). */
+  named: NamedState | null;
   /** The ledger's decision keys already written for the episode. */
   ledgerKeys: string[];
   /** Oldest first. */
@@ -237,6 +242,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     const approval = approvals.find((a) => a.projectId === projectId && a.createdAt >= newest.createdAt);
     return { judgementId: newest.id, createdAt: newest.createdAt, dossierVersion: newest.artifactVersion, record, approvedBy: approval?.decidedBy ?? null };
   };
+  const named = await readNamed(db, e.frameProjectId);
   let budget: BudgetSnap;
   try {
     const b = await episodeBudget(db, episodeId);
@@ -314,10 +320,21 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     pitchJobs: frameJobs
       .filter((j) => j.type === 'EPISODE_PITCH')
       .map((j) => {
-        const mode = (j.input as { mode?: unknown } | null)?.mode;
+        const input = j.input as { mode?: unknown; named?: unknown } | null;
+        const mode = input?.mode;
         const result = j.status === 'SUCCEEDED' ? EpisodePitchResult.safeParse(j.result) : null;
-        return { id: j.id, status: j.status, mode: mode === 'INITIAL' || mode === 'TOP_UP' ? mode : null, error: j.error, createdAt: j.createdAt, completedAt: j.completedAt, result: result?.success ? result.data : null };
+        return {
+          id: j.id,
+          status: j.status,
+          mode: mode === 'INITIAL' || mode === 'TOP_UP' || mode === 'NAMED' ? mode : null,
+          named: mode === 'NAMED' && typeof input?.named === 'number' ? input.named : null,
+          error: j.error,
+          createdAt: j.createdAt,
+          completedAt: j.completedAt,
+          result: result?.success ? result.data : null,
+        };
       }),
+    named,
     ledgerKeys: ledger.map((l) => l.decisionKey),
     escalations,
     resumes: events.flatMap((ev) => {
@@ -332,9 +349,13 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
 // ── Decisions ────────────────────────────────────────────────────────────────
 
 /** A hold the Director sets (an escalation): its kind, code, what it is about, the sentence and the owner's choices. */
+/** The Director's own escalation codes, beside the Autopilot's: a story the owner named could not be pitched; a weak pitch. */
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch'] as const;
+export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
+
 export interface HoldSpec {
   kind: EpisodeHoldKind;
-  code: EscalationCode;
+  code: EscalationCode | DirectorHoldCode;
   /** What it is about (dedupe): the same key is not escalated twice without a resume between. */
   key: string;
   message: string;

@@ -272,6 +272,7 @@ export {
   themeKeyOf,
   themeSubject,
   themeSubjects,
+  themeWhy,
   type Citation,
   type CitationStatus,
   type EvidenceCheck,
@@ -308,9 +309,35 @@ export {
   pitchPrompt,
   pitchSystemPrompt,
   rankStories,
+  PitchNamedOutcome,
+  namedBlock,
+  namedOutcomes,
+  namedSummary,
+  topicBlock,
+  topicRepeatHold,
+  topicTheme,
   type EpisodePitchStageDeps,
   type PitchPromptInput,
 } from './episodes/pitch.ts';
+// The owner's named stories (STEP 3 of the A5b1 fix round): their state, the code check of the writer's mapping, ranking.
+export {
+  EPISODE_NAMED_STORIES,
+  NAMED_NOT_FOUND,
+  NAMED_STATUSES,
+  NamedStoriesData,
+  NamedStory,
+  mapNamed,
+  missingSentence,
+  namedMatches,
+  pinnedKeys,
+  rankPitched,
+  readNamed,
+  shortLine,
+  unanswered,
+  writeNamed,
+  type NamedState,
+  type NamedStatus,
+} from './episodes/named.ts';
 export {
   EPISODE_EVENTS,
   EpisodeService,
@@ -331,6 +358,7 @@ export {
 export { DIRECTOR_AGAIN_MS, DIRECTOR_SWEEP_MS, EpisodeDirector, isClosed, type AdvanceResult, type DirectorOutcome, type EpisodeDirectorDeps } from './episodes/director.ts';
 export {
   DIRECTOR_ACTOR,
+  DIRECTOR_HOLD_CODES,
   DirectorCtx,
   loadSnapshot,
   lockEpisode,
@@ -341,6 +369,7 @@ export {
   type CommissionSnap,
   type Decision,
   type DirectorDeps,
+  type DirectorHoldCode,
   type EnsuredJob,
   type EpisodeSnapshot,
   type EscalationSnap,
@@ -370,7 +399,7 @@ export {
 export { REACTIVATE_DAYS, acceptedCommissions, heldStories, loopAllowance, nextByRank, pickReplacement, repeatsSpread, spreadOf, type ReplacementPick } from './episodes/replacements.ts';
 export { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './episodes/steps/index.ts';
 export { CONTINUE, DIRECTOR_STUCK_AFTER, cannotStartHold, channelRefusal, resumedFor, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './episodes/steps/common.ts';
-export { initialPitchWant } from './episodes/steps/pitching.ts';
+export { decidePitched, initialPitchWant, namedHold, sparesOf } from './episodes/steps/pitching.ts';
 export { COMMISSION_ESCALATED, EPISODE_STORY_COMMISSIONED, REPITCH_WANT, answeredByFacts, budgetHold, liveStories } from './episodes/steps/commissioning.ts';
 // B6: an anthology episode's packaging and publishing (ANTHOLOGY_EPISODES §10): Packager.packageEpisode and
 // Publisher.approveEpisode, with the pays-off check, the episode thumbnails, the chapters, the proposed date and the

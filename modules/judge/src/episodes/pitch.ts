@@ -22,7 +22,7 @@ import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@do
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
 import { commissionScore, ideaWords as ideaWordsOf, repeats } from '../ideas.ts';
-import { GUARD_RULES, citationIn, confirmNewEvidence, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, type EvidenceCheck, type GuardDrop, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
+import { GUARD_RULES, citationIn, confirmNewEvidence, isStrike, loadGuardSnapshot, resurfacingGuard, storyKeyOf, themeGuard, themeKeyOf, themeWhy, type EvidenceCheck, type GuardDrop, type GuardSnapshot, type GuardVerdict, type LedgerEntry, type ThemeProblem } from './guard.ts';
 import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, rankPitched, readNamed, writeNamed, type NamedStory } from './named.ts';
 import { EPISODE_EVENTS, PITCH_HOLD_PREFIX, isUniqueViolation } from './service.ts';
 import { recordEpisodeStatus } from './status-events.ts';
@@ -1151,11 +1151,6 @@ function lastOf(stories: readonly { candidateKey: string; rank: number }[]): { k
 
 function emptyResult(episode: Pick<Episode, 'id' | 'theme' | 'themeKey'>, mode: PitchMode): EpisodePitchResult {
   return { episodeId: episode.id, mode, outcome: 'SKIPPED', reason: null, theme: episode.theme, themeKey: episode.themeKey, candidates: [], guardDrops: [], admittedOver: [], duplicates: [], calls: 0, searches: 0, topUp: null, variety: null, hold: null, resumed: false };
-}
-
-/** Why a theme is refused, as the pitch writer is told it. */
-function themeWhy(p: ThemeProblem): string {
-  return p.why === 'OPEN' ? `repeats the theme of an episode still open ("${p.theme}")` : `repeats a theme the owner denied in the last 90 days ("${p.theme}"${p.reason ? `: ${p.reason}` : ''})`;
 }
 
 /**
