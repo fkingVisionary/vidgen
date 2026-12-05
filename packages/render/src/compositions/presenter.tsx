@@ -10,6 +10,7 @@ import { createElement, type CSSProperties, type FC, Fragment, type ReactNode, u
 import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { useImages } from './images.ts';
 import { LowerThird } from './lower-third.tsx';
+import { eyesTransform } from './narrator-motion.ts';
 import {
   buildMascotRig,
   type FaceLayer,
@@ -168,8 +169,12 @@ const draw = (node: SvgNode, c: DrawContext, key: string | number): ReactNode =>
 const ADDED: CSSProperties = { mixBlendMode: 'plus-lighter' };
 
 /** The face layers: the expression's #face as its file draws it at rest, with the talking mouth in place of its own while the narration speaks (faceTree). */
-const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string): ReactNode => {
-  const one = (f: FaceLayer, key: string) => draw(faceTree(rig, f), { ns }, key);
+const facesNode = (rig: MascotRig, faces: readonly FaceLayer[], ns: string, blink?: number): ReactNode => {
+  const one = (f: FaceLayer, key: string) => {
+    // A blink (the narrator's living motion, narrator-motion.ts) squeezes the face's #eyes; none: the face as before.
+    const eyes = blink ? eyesTransform(rig.faces[f.expression].group, blink) : undefined;
+    return draw(faceTree(rig, f), eyes ? { ns, transforms: { eyes } } : { ns }, key);
+  };
   if (faces.length === 1) return one(faces[0]!, 'face');
   return (
     <g style={{ isolation: 'isolate' }}>
@@ -213,10 +218,11 @@ const PoseDrawing: FC<{
   box: Box;
   halo: boolean;
   style: CSSProperties;
-}> = ({ rig, pose, transforms, faces, ns, box, halo, style }) => {
+  blink?: number | undefined;
+}> = ({ rig, pose, transforms, faces, ns, box, halo, style, blink }) => {
   const root = rig.poses[pose];
   const faceNs = `${ns}f-`;
-  const drawing = root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs) }, i));
+  const drawing = root.children.map((child, i) => draw(child, { ns, transforms, face: facesNode(rig, faces, faceNs, blink) }, i));
   return (
     <svg
       viewBox={root.attrs.viewBox}
@@ -233,8 +239,11 @@ const PoseDrawing: FC<{
   );
 };
 
-/** The mascot at a frame of its timeline, its master canvas in `box` (px): a presenter scene's, and the story's narrator (narrator-overlay.tsx). */
-export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean }> = ({ rig, tl, frame, box, ns, halo }) => {
+/**
+ * The mascot at a frame of its timeline, its master canvas in `box` (px): a presenter scene's, and the story's narrator
+ * (narrator-overlay.tsx). `blink`: how far his eyes are shut (the narrator's living motion; absent or 0: open).
+ */
+export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; box: Box; ns: string; halo: boolean; blink?: number }> = ({ rig, tl, frame, box, ns, halo, blink }) => {
   const shown = presenterFrame(tl, frame);
   const t = frame / tl.fps;
   return (
@@ -250,6 +259,7 @@ export const Mascot: FC<{ rig: MascotRig; tl: PresenterTimeline; frame: number; 
           box={box}
           halo={halo}
           style={i === 0 ? { opacity: p.opacity } : { opacity: p.opacity, ...ADDED }}
+          blink={blink}
         />
       ))}
     </AbsoluteFill>

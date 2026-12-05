@@ -35,7 +35,10 @@ import { renderStills } from './render.ts';
  *    the vignette and under the boundary's black; while he is away the scene
  *    is untouched;
  *  - the captions keep clear of his corner on both sides (a line wide enough
- *    to reach into it without the narrator is wrapped with him).
+ *    to reach into it without the narrator is wrapped with him);
+ *  - living (SW-031, spec.narrator.motion): at six times across 3 s every
+ *    pixel he changes still lies in his reserved corner, and no two of those
+ *    frames are the same picture of him.
  */
 
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
@@ -107,7 +110,7 @@ const CAPTION_WORDS: Record<'subtitle' | 'bold', string[]> = {
   bold: ['WWWWWW', 'WWWWWW', 'WWWWWW', 'WWWWWW'],
 };
 
-const spec = (o: { captions?: 'subtitle' | 'bold'; narrator?: boolean; style?: RenderStylePack; boundary?: boolean } = {}): RenderSpec => ({
+const spec = (o: { captions?: 'subtitle' | 'bold'; narrator?: boolean | RenderNarrator; style?: RenderStylePack; boundary?: boolean } = {}): RenderSpec => ({
   version: RENDER_SPEC_VERSION,
   fps: 30,
   width: W,
@@ -139,7 +142,7 @@ const spec = (o: { captions?: 'subtitle' | 'bold'; narrator?: boolean; style?: R
     ? { captions: { style: o.captions as RenderCaptionStyle, words: CAPTION_WORDS[o.captions].map((text, i) => ({ text, startMs: 2100 + i * 120, endMs: 2200 + i * 120 })) } }
     : {}),
   ...(o.boundary ? { boundary: { fadeInMs: 400, dipOutMs: 400 } } : {}),
-  ...(o.narrator ? { narrator: narrator() } : {}),
+  ...(o.narrator ? { narrator: o.narrator === true ? narrator() : o.narrator } : {}),
 });
 
 interface Picture {
@@ -277,5 +280,21 @@ describe('the narrator on screen (1080p stills)', () => {
     const k = ((H - 4) * W + 4) * 3;
     expect(gradedRest.data[k]! + gradedRest.data[k + 1]! + gradedRest.data[k + 2]!).toBeLessThan(ungraded.data[k]! + ungraded.data[k + 1]! + ungraded.data[k + 2]!);
     expect(gradedStart.data.every((v) => v === 0)).toBe(true);
+  });
+
+  it.skipIf(!browserExecutable)('living, he moves at every one of six times across 3 s, and only inside his corner', { timeout: 300_000 }, async () => {
+    const zone = narratorZone(HEIGHT, W / H);
+    const corner = { x1: Math.ceil(zone.reserved.x1 * W), y0: Math.floor(zone.reserved.y0 * H) };
+    const frames = [10, 28, 46, 64, 82, 100];
+    const living: RenderNarrator = { ...narrator(), windows: [{ fromMs: 0, toMs: 4000, halo: false, enter: 'cut', exit: 'cut' }], motion: { sentenceEndsMs: [1500, 2900] } };
+    const plain = await stills('living-plain', spec(), frames);
+    const on = await stills('living', spec({ narrator: living }), frames);
+    for (const f of frames) {
+      const d = differing(plain.get(f)!, on.get(f)!);
+      expect(d, `frame ${f}: he is drawn`).not.toBeNull();
+      expect(d!.x1, `frame ${f}: right of his corner`).toBeLessThanOrEqual(corner.x1);
+      expect(d!.y0, `frame ${f}: above his corner`).toBeGreaterThanOrEqual(corner.y0);
+    }
+    for (let i = 1; i < frames.length; i++) expect(differing(on.get(frames[i - 1]!)!, on.get(frames[i]!)!), `frames ${frames[i - 1]} and ${frames[i]}`).not.toBeNull();
   });
 });

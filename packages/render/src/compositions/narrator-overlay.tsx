@@ -2,6 +2,7 @@ import { decodeMouthLevels, NARRATOR_LIMITS, narratorZone, type RenderNarrator, 
 import { type FC, useId, useLayoutEffect, useMemo } from 'react';
 import { AbsoluteFill, Easing, useCurrentFrame, useVideoConfig } from 'remotion';
 import { fadeWeight, FIGURE_BOX, HALO, MASCOT_CANVAS, PRESENTER_MOTION, presenterTimeline, type PresenterTimeline, type TimelineBeat } from './mascot-rig.ts';
+import { blinkAt, bodyLimits, bodyStyle, LIVING_MOTION, livingTimeline, narratorBody, withSettleNods } from './narrator-motion.ts';
 import { Mascot, useMascotRig } from './presenter.tsx';
 import { useTheme } from './theme.tsx';
 import { msToFrame } from './timing.ts';
@@ -27,6 +28,11 @@ import { msToFrame } from './timing.ts';
  *   (settleAtEntries).
  * - The halo is the window's own (decided at plan time from the set behind
  *   his corner).
+ * - With spec.narrator.motion (SW-031, the profile's narrator.motion
+ *   'living') he lives: the rig's nods, antennae and breath drawn larger, a
+ *   breathing bob, a sway, a lean on a nod, a settle where each sentence ends
+ *   and a blink (narrator-motion.ts), inside his reserved corner. Without it
+ *   every frame is drawn exactly as before.
  *
  * A spec without a narrator, or with no window, draws nothing here.
  */
@@ -125,9 +131,14 @@ export const settleAtEntries = (beats: readonly TimelineBeat[], windows: readonl
  * the track and the mouth levels (both from its frame 0; frames past the
  * levels are rest), settled at his windows' entries.
  */
-export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth'>, windows: readonly NarratorWindowFrames[], frames: number, fps: number): PresenterTimeline => {
-  const tl = presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps);
-  return { ...tl, beats: settleAtEntries(tl.beats, windows) };
+export const narratorTimeline = (narrator: Pick<RenderNarrator, 'track' | 'mouth' | 'motion'>, windows: readonly NarratorWindowFrames[], frames: number, fps: number): PresenterTimeline => {
+  if (!narrator.motion) {
+    const tl = presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps);
+    return { ...tl, beats: settleAtEntries(tl.beats, windows) };
+  }
+  // Living (SW-031): the rig drawn larger, and a nod where each sentence ends.
+  const tl = presenterTimeline(narrator.track, decodeMouthLevels(narrator.mouth.levels), frames, fps, LIVING_MOTION.rig);
+  return withSettleNods({ ...tl, beats: settleAtEntries(tl.beats, windows) }, livingTimeline(narrator.motion, frames, fps));
 };
 
 /** A stable id prefix for his inline SVG (React ids carry characters an SVG reference would have to escape). */
@@ -142,12 +153,21 @@ const NarratorFigure: FC<{ narrator: RenderNarrator }> = ({ narrator }) => {
   const windows = useMemo(() => narratorWindowFrames(narrator.windows, fps), [narrator.windows, fps]);
   const tl = useMemo(() => narratorTimeline(narrator, windows, durationInFrames, fps), [narrator, windows, durationInFrames, fps]);
   const box = useMemo(() => narratorBox(narrator.height, width, height), [narrator.height, width, height]);
+  const life = useMemo(() => (narrator.motion ? livingTimeline(narrator.motion, durationInFrames, fps) : null), [narrator.motion, durationInFrames, fps]);
+  const limits = useMemo(() => (life ? bodyLimits(box, narrator.height, width, height) : null), [life, box, narrator.height, width, height]);
   // Every frame is held until the vector set is parsed (once per tab), whether he is on screen in it or not.
   useLayoutEffect(() => {
     if (rig) release();
   }, [rig, release]);
   const shown = narratorShown(windows, box, frame);
   if (!rig || !shown) return null;
+  if (life && limits) {
+    return (
+      <AbsoluteFill style={bodyStyle(shown.box, narratorBody(life, tl, frame, limits), shown.dx)}>
+        <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} blink={blinkAt(life, frame)} />
+      </AbsoluteFill>
+    );
+  }
   return (
     <AbsoluteFill style={shown.dx ? { transform: `translateX(${shown.dx.toFixed(2)}px)` } : undefined}>
       <Mascot rig={rig} tl={tl} frame={frame} box={shown.box} ns={ns} halo={shown.halo} />

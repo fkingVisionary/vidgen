@@ -85,6 +85,33 @@ export interface AssembledSpec {
   cueScenes: CueScene[];
   /** The narration words on the output timeline (the mixer's speech gaps). */
   timelineWords: CueWord[];
+  /** The narration's sentences on the output timeline, from the words as the script writes them (the living narrator's settles and faces, SW-031). */
+  sentences: SpecSentence[];
+}
+
+/** A sentence of the narration on the output timeline: from its first word's start to its last word's end, and how it ends (null: the narration stops without a mark). */
+export interface SpecSentence {
+  startMs: number;
+  endMs: number;
+  mark: '.' | '?' | '!' | null;
+}
+
+/** A word that ends a sentence (as the captions break: a full stop, a question or an exclamation mark, an ellipsis, then any closing quote or bracket). */
+const SENTENCE_END = /([.!?…])["'”’)\]]*$/;
+
+/** The sentences of words in time order (written forms: "day.", "records?"). */
+export function sentencesOf(words: readonly { text: string; startMs: number; endMs: number }[]): SpecSentence[] {
+  const out: SpecSentence[] = [];
+  let start: number | null = null;
+  for (const w of words) {
+    start ??= w.startMs;
+    const end = SENTENCE_END.exec(w.text);
+    if (!end) continue;
+    out.push({ startMs: start, endMs: w.endMs, mark: end[1] === '?' ? '?' : end[1] === '!' ? '!' : '.' });
+    start = null;
+  }
+  if (start !== null && words.length) out.push({ startMs: start, endMs: words[words.length - 1]!.endMs, mark: null });
+  return out;
 }
 
 const captionText = (t: string) => t.replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -182,5 +209,5 @@ export function assembleSpec(a: {
     const purpose: ScenePurpose | null = s.id === 'title' ? 'title' : shot ? purposeFromBeat(shot.beatFunctions) : null;
     return { id: s.id, startMs: s.startMs, endMs: s.endMs, purpose, mood: shot?.spec.mood ?? null, sectionKey: shot?.sectionKey ?? null };
   });
-  return { spec, offsetMs, cueScenes, timelineWords: words.map((w) => ({ startMs: w.startMs, endMs: w.endMs })) };
+  return { spec, offsetMs, cueScenes, timelineWords: words.map((w) => ({ startMs: w.startMs, endMs: w.endMs })), sentences: sentencesOf(words) };
 }
