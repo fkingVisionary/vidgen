@@ -26,7 +26,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ImageRefusedError, ProviderError, buildAssetKey, type ReasoningEffort } from '@docengine/providers';
-import { meterFrames, mixAudio, muxVideo, probeVideo, renderVideo, type LoudnessEnvelope, type MusicCue as MixCue } from '@docengine/render';
+import { meterFrames, mixAudio, muxVideo, probeVideo, renderVideo, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { loadAnchors, type LoadedAnchors } from '../cast/anchors.ts';
@@ -35,6 +35,10 @@ import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, Ca
 import { planMusicCues } from '../music/cues.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
+import { INFORMATION_CHECKS, effectCues, sfxChecks, type SfxReport } from '../sfx/checks.ts';
+import { ensureSounds } from '../sfx/library.ts';
+import { planSounds } from '../sfx/plan.ts';
+import { ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
@@ -116,6 +120,8 @@ export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderC
 }
 
 const Called = z.object({ output: ChoreographyOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
+/** A channel with sound effects saves each scene's sound with it (SW-030). */
+const CalledWithSound = z.object({ output: ChoreographyWithSoundOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
 const ffmpegBin = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
 const AUDIO_EXT: Record<string, string> = { 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/mpeg': 'mp3', 'audio/flac': 'flac', 'audio/ogg': 'ogg' };
 
@@ -209,7 +215,7 @@ class RenderRun {
   }
 
   /** The render's recorded spend (every job of it), by provider kind. */
-  private async spent(): Promise<{ total: number; ai: number; image: number }> {
+  private async spent(): Promise<{ total: number; ai: number; image: number; voice: number }> {
     const rows = await this.ctx.db.$queryRaw<{ kind: string; spent: string | null }[]>`
       SELECT pc.kind::text AS kind, SUM(COALESCE(pc.actual_cost_usd, pc.estimated_cost_usd))::text AS spent
       FROM provider_calls pc JOIN jobs j ON j.id = pc.job_id
@@ -217,7 +223,8 @@ class RenderRun {
       GROUP BY pc.kind`;
     const by = (k: string) => Number(rows.find((r) => r.kind === k)?.spent ?? 0);
     const total = rows.reduce((n, r) => n + Number(r.spent ?? 0), 0);
-    return { total: roundUsd(total), ai: roundUsd(by('AI')), image: roundUsd(by('IMAGE')) };
+    // A render's voice calls are its sound effects (the narration is the voice job's, already made).
+    return { total: roundUsd(total), ai: roundUsd(by('AI')), image: roundUsd(by('IMAGE')), voice: roundUsd(by('VOICE')) };
   }
 
   /** Whether a paid call estimated at `usd` still fits under the ceiling (a call without a price never does). */
@@ -236,12 +243,14 @@ class RenderRun {
     if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
     if (!inputs.storyboard.row.voiceAssemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
     this.guideContent = inputs.guide.content;
+    // Sound effects (SW-030): only a channel whose profile turns them on; every other render is what it was.
+    const sfx = sfxOf(inputs.guide.content.profile);
     // The channel's narrator on screen (SW-024): his approved vector set is checked before anything is paid for.
     const narrator = narratorOf(inputs.guide.content.profile);
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
     const staged = inputs.shots.filter(choreographed);
     const parts = callGroups(staged);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}`);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', 'render', 'look.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'render.2', 'look.2', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     const title = ctx.project.title;
     const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
@@ -398,7 +407,18 @@ class RenderRun {
       const narrationOnly = cuePlan.cues.length === 0;
       const mixedKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId: `${input.renderId}-mix`, ext: 'm4a' });
       const mixed = join(dir, 'mix.m4a');
-      const MixStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), levels: z.unknown().nullable(), loudness: z.object({ integratedLufs: z.number(), truePeakDb: z.number() }) });
+      // Sound effects (SW-030): the ambience of each place and the spot effects of the choreographer's answers.
+      const sectionOf = new Map(assembled.cueScenes.map((c) => [c.id, c.sectionKey ?? null]));
+      const soundPlan = sfx
+        ? planSounds({
+            scenes: spec.scenes.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, sectionKey: sectionOf.get(x.id) ?? null, place: x.template === 'stage' ? (x.params.set.background ?? null) : null })),
+            words: inputs.words.map((w) => ({ id: w.id, startMs: w.startMs + assembled.offsetMs, endMs: w.endMs + assembled.offsetMs })),
+            answers: this.sounds,
+            sfx,
+            durationMs: spec.durationMs,
+          })
+        : null;
+      const MixStep = z.object({ specHash: z.literal(specHash), storageKey: z.string(), levels: z.unknown().nullable(), loudness: z.object({ integratedLufs: z.number(), truePeakDb: z.number() }), sfx: z.unknown().optional() });
       let mixedNow = false;
       const mix = await this.timed('mix', () =>
         this.steps.step('mix', MixStep, async () => {
@@ -422,9 +442,44 @@ class RenderRun {
             await this.download(asset.storageKey, file);
             cues.push({ file, startMs: c.startMs, endMs: c.endMs, offsetMs: c.offsetMs, fadeInMs: c.fadeInMs, fadeOutMs: c.fadeOutMs, role: c.role, id: c.trackId });
           }
-          const r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, signal: ctx.signal });
+          if (!sfx || !soundPlan) {
+            const r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, signal: ctx.signal });
+            await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
+            return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb } };
+          }
+          // The sounds from the shared library (generated once, under the ceiling), then the mix with them; a story
+          // whose sounds cannot be had, or whose mix with them fails, is mixed without them and says so.
+          const sounds = await this.sounds_(soundPlan, dir);
+          await ctx.progress(`Sound effects: ${sounds.cues.length} in the mix (${sounds.ensured.generated} generated, ${sounds.ensured.reused} reused, ${sounds.ensured.missing.length} could not be had)`, { step: 'mix', sounds: sounds.cues.length });
+          const effects: MixEffects = { cues: sounds.cues, rule: sfx };
+          let r: MixAudioResult;
+          let mixedWithout: string | null = null;
+          try {
+            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects, signal: ctx.signal });
+          } catch (err) {
+            if (ctx.signal.aborted || !sounds.cues.length) throw err;
+            mixedWithout = `the mix with them failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 300)}`;
+            await ctx.progress(`Sound effects left out: ${mixedWithout}`, { step: 'mix' });
+            r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects: { cues: [], rule: sfx }, signal: ctx.signal });
+          }
           await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
-          return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb } };
+          const inMix = mixedWithout ? [] : sounds.placed;
+          const report: Omit<SfxReport, 'costUsd'> = {
+            rule: sfx,
+            placed: inMix,
+            beds: inMix.filter((p) => p.role === 'ambience').length,
+            spots: inMix.filter((p) => p.role === 'spot').length,
+            generated: sounds.ensured.generated,
+            reused: sounds.ensured.reused,
+            missing: sounds.ensured.missing,
+            dropped: soundPlan.dropped,
+            inherited: soundPlan.inherited.length,
+            clear: soundPlan.clear,
+            levels: r.effects ?? null,
+            mixedWithout,
+            notes: sounds.ensured.notes,
+          };
+          return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb }, sfx: report };
         }),
       );
       if (!mixedNow) await this.download(mix.storageKey, mixed);
@@ -434,6 +489,7 @@ class RenderRun {
       await this.timed('mux', () => muxVideo(silent, mixed, out, ctx.signal));
       const probe = await this.timed('probe', () => probeVideo(out, { width: spec.width, height: spec.height, durationMs: spec.durationMs }, ctx.signal));
       const levels = mix.levels as { ok?: boolean } | null;
+      const sfxStep = sfx ? ((mix.sfx ?? null) as Omit<SfxReport, 'costUsd'> | null) : null;
       const stillOk = stills.every((x) => x.ok);
       const rejected = cast.qa.filter((q) => q.status === 'REJECTED');
       const lookFailing = look.scenes.filter((x) => !x.ok);
@@ -453,6 +509,8 @@ class RenderRun {
         },
         // The narrator on screen: at least the profile's floor, his corner meeting no face, pop or label.
         ...(built.narrated ? [built.narrated.check] : []),
+        // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
+        ...(sfxStep ? sfxChecks(sfxStep) : []),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -507,7 +565,7 @@ class RenderRun {
         stillCheck: { maxStaticHoldMs: maxHold, ok: stillOk, scenes: stills },
         probe,
         checks,
-        checksPassed: checks.filter((c) => c.name !== 'music').every((c) => c.ok),
+        checksPassed: checks.filter((c) => !INFORMATION_CHECKS.includes(c.name)).every((c) => c.ok),
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
@@ -522,10 +580,12 @@ class RenderRun {
         // The narrator: his measures, and every stored file the render read (an episode renders a member's clips again without him).
         ...(built.narrated ? { presenter: built.narrated.report, publicFiles: await this.publicFilesOf(publicFiles) } : {}),
       };
+      // Sound effects (SW-030): what was placed, the levels and what the sounds cost (generation; the voice slot's calls).
+      const stored = sfxStep ? { ...report, sfx: { ...sfxStep, costUsd: costs.voice } satisfies SfxReport } : report;
       await ctx.db.$transaction(async (tx) => {
         await tx.animationRender.update({
           where: { id: input.renderId },
-          data: { status: 'SUCCEEDED', spec: spec as unknown as Prisma.InputJsonValue, report: JSON.parse(JSON.stringify(report)) as Prisma.InputJsonValue, assetId, costUsd: costs.total, checksPassed: report.checksPassed, error: null, finishedAt: new Date() },
+          data: { status: 'SUCCEEDED', spec: spec as unknown as Prisma.InputJsonValue, report: JSON.parse(JSON.stringify(stored)) as Prisma.InputJsonValue, assetId, costUsd: costs.total, checksPassed: report.checksPassed, error: null, finishedAt: new Date() },
         });
         await tx.projectEvent.create({
           data: { projectId: ctx.project.id, jobId: ctx.job.id, type: EVENT.ANIMATION_RENDER_FINISHED, message: `Animated render of storyboard v${input.version} finished: ${(spec.durationMs / 1000).toFixed(1)} s, checks ${report.checksPassed ? 'passed' : 'flagged'}`, data: { renderId: input.renderId, assetId, checksPassed: report.checksPassed } as Prisma.InputJsonValue },
@@ -863,10 +923,13 @@ class RenderRun {
     const system = choreographySystemPrompt(inputs.guide.content);
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}) });
     const stepName = step ?? `choreograph.${section}`;
+    // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
+    const sound = sfxOf(inputs.guide.content.profile) !== null;
+    const schema = choreographySchema(inputs.guide.content) as typeof ChoreographyOutput;
     let called = false;
-    const saved = await this.steps.step(stepName, Called, async () => {
+    const saved = await this.steps.step(stepName, sound ? (CalledWithSound as unknown as typeof Called) : Called, async () => {
       called = true;
-      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length), cfg.model ?? cfg.priceModel);
+      const estimate = ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length, sound), cfg.model ?? cfg.priceModel);
       if (!(await this.fits(estimate))) {
         return { output: null, model: null, note: estimate === null ? `section ${section}: the choreographer call has no price (the AI provider lists none for its model): simply staged` : `section ${section}: the choreographer call (≈ $${estimate.toFixed(3)}) would pass the render's ceiling of $${this.input.maxCostUsd}: simply staged` };
       }
@@ -882,7 +945,7 @@ class RenderRun {
             () =>
               ctx.providers.ai.generateObject({
                 task: 'animation.choreograph',
-                schema: ChoreographyOutput,
+                schema,
                 schemaName: 'AnimationChoreography',
                 system,
                 messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
@@ -910,7 +973,45 @@ class RenderRun {
     });
     if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: stepName, reused: true });
     if (saved.note) await ctx.progress(saved.note, { step: stepName });
+    // Each scene's sound (the newest answer for a shot wins: a re-staging's replaces the first).
+    if (sound) for (const scene of saved.output?.scenes ?? []) {
+      const answer = (scene as { sound?: SceneSoundOutput }).sound;
+      if (answer) this.sounds.set(scene.shotKey, answer);
+      else this.sounds.delete(scene.shotKey);
+    }
     return saved.output;
+  }
+
+  /** With sound effects: each answered scene's sound, by shot. */
+  private readonly sounds = new Map<string, SceneSoundOutput>();
+
+  /** The planned sounds from the shared library (generated once, under the ceiling) into the work directory, as the mixer's effects. */
+  private async sounds_(plan: ReturnType<typeof planSounds>, dir: string) {
+    const { ctx } = this;
+    const ensured = await ensureSounds(
+      {
+        db: ctx.db,
+        storage: ctx.providers.storage,
+        voice: ctx.providers.voice,
+        call: (fn, request) => ctx.callProvider('voice', 'soundEffect', fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
+        fits: (usd) => this.fits(usd),
+        signal: ctx.signal,
+      },
+      plan.sounds,
+    );
+    const files = new Map<string, string>();
+    for (const f of ensured.files.values()) {
+      const file = join(dir, 'sfx', `${f.assetId}.${AUDIO_EXT[f.mimeType] ?? 'bin'}`);
+      try {
+        await this.download(f.storageKey, file);
+        files.set(f.key, file);
+      } catch (err) {
+        ctx.signal.throwIfAborted();
+        ensured.files.delete(f.key);
+        ensured.missing.push({ key: f.key, why: `its file could not be read from storage: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` });
+      }
+    }
+    return { ensured, ...effectCues(plan, ensured, (key) => files.get(key)!) };
   }
 
   // ── The cast ─────────────────────────────────────────────────────────────

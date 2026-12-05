@@ -6,6 +6,7 @@ import { ART_DIRECTION_MAX_TOKENS, artDirectionPrompt, artDirectionSystemPrompt 
 import { LOOK_BATCH_SCENES } from './look.ts';
 import { choreographed, simpleStaging } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { callGroups, type RenderInputs } from './inputs.ts';
 import type { CastNeed } from './types.ts';
 
@@ -27,7 +28,9 @@ export const CHOREOGRAPHY_MAX_TOKENS = 24_000;
  * at the cap made the estimate several times what renders spend.
  */
 export const CHOREOGRAPHY_TOKENS_PER_SHOT = 2_400;
-export const choreographyOutputTokens = (shots: number) => Math.min(CHOREOGRAPHY_MAX_TOKENS, Math.max(4_000, shots * CHOREOGRAPHY_TOKENS_PER_SHOT));
+/** The output tokens a scene's sound adds to the choreographer's answer (a channel with sound effects only). */
+export const SFX_TOKENS_PER_SHOT = 150;
+export const choreographyOutputTokens = (shots: number, sound = false) => Math.min(CHOREOGRAPHY_MAX_TOKENS, Math.max(4_000, shots * (CHOREOGRAPHY_TOKENS_PER_SHOT + (sound ? SFX_TOKENS_PER_SHOT : 0))));
 
 /** One AI call's estimated USD: input from its prompt's length, output at the budget, at the dearest model the provider lists (null: no price). */
 export function aiCallUsd(provider: string, rates: readonly Rate[], promptChars: number, outputTokens = CHOREOGRAPHY_MAX_TOKENS, model?: string): number | null {
@@ -52,6 +55,25 @@ export interface RenderEstimate {
   imageUsdEach: number | null;
   imagesUsd: number | null;
   totalUsd: number | null;
+  /** A channel with sound effects only: the most its sounds can cost (nothing reused yet), in totalUsd too. */
+  sfxUsd?: number;
+}
+
+/** Ambience beds a story's sound estimate allows a minute (a place change every 30 s). */
+export const SFX_BEDS_PER_MINUTE = 2;
+
+/**
+ * The most a story's sound effects can cost before any is reused: two beds
+ * and the channel's spot effects a minute, every spot long (0 for a provider
+ * that prices none: it makes none).
+ */
+export function sfxUpperUsd(inputs: Pick<RenderInputs, 'shots' | 'guide'>, voice?: { soundEffectUsd?: (seconds: number) => number | null }): number {
+  const sfx = sfxOf(inputs.guide.content.profile);
+  if (!sfx || !inputs.shots.length || !voice?.soundEffectUsd) return 0;
+  const ms = Math.max(...inputs.shots.map((s) => s.endMs)) - Math.min(...inputs.shots.map((s) => s.startMs));
+  const minutes = Math.max(1, Math.ceil(ms / 60_000));
+  const seconds = minutes * (SFX_BEDS_PER_MINUTE * AMBIENCE_LOOP_SECONDS + sfx.spot.maxPerMinute * SPOT_SECONDS.long);
+  return roundUsd(voice.soundEffectUsd(seconds) ?? 0);
 }
 
 /** The library images a render is expected to need (deduplicated, missing from the library), under the guide's visual policy when given. */
@@ -88,8 +110,9 @@ export function unpricedImageModel(guide: Pick<RenderInputs['guide'], 'content'>
  * ceiling's headroom), the contact-sheet review, the look judge's batches
  * (two rounds at most) and one re-staging choreography call.
  */
-export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
+export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
+  const sound = sfxOf(inputs.guide.content.profile) !== null;
   const calls = callGroups(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
   const mock = providers.ai.info.mock;
@@ -98,7 +121,7 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   let dearestChoreography = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
-    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length), opts.model);
+    const usd = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length, sound), opts.model);
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
@@ -126,6 +149,8 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
   const sprite = providers.image.estimateCostUsd({ ...CAST_SPRITE_SIZE, ...(model ? { model } : {}) }).usd;
   const set = providers.image.estimateCostUsd({ ...CAST_SET_PAINT_SIZE, ...(model ? { model } : {}) }).usd;
   const imagesUsd = sprite === null || set === null ? null : roundUsd(sprite * sprites + set * sets);
+  // A channel with sound effects: their most, in the total (every other channel's estimate is what it was).
+  const sfxUsd = sound ? sfxUpperUsd(inputs, providers.voice) : 0;
   return {
     stageShots: staged.length,
     mappedShots: inputs.shots.length - staged.length,
@@ -136,6 +161,7 @@ export function estimateRender(inputs: RenderInputs, providers: Pick<ProviderSet
     newSets: sets,
     imageUsdEach: sprite,
     imagesUsd,
-    totalUsd: aiUsd === null || imagesUsd === null ? null : roundUsd(aiUsd + imagesUsd),
+    totalUsd: aiUsd === null || imagesUsd === null ? null : roundUsd(aiUsd + imagesUsd + sfxUsd),
+    ...(sound ? { sfxUsd } : {}),
   };
 }

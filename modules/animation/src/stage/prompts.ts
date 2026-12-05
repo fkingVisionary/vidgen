@@ -4,6 +4,7 @@ import { routeOf, wordsOver } from './plan.ts';
 import { ACTOR_HEIGHT, FLOOR_Y, LEGEND_POP, MAX_ACTORS, MAX_OVERLAP } from './rules.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord, SubjectInput } from './types.ts';
 import { cartoonWithoutGuide, cutOutExamples, flatLook, guideInEveryScene, presenterDescribed, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
+import { soundSection } from '../sfx/prompt.ts';
 
 /**
  * The choreographer's prompts (one call per storyboard section). The model
@@ -71,7 +72,7 @@ function sceneParts(v: VisualPolicy): string {
   return `- A scene is a set (ALWAYS a background from the cast: never a bare plain colour, never a pattern), actors (a character from the cast library with a pose timeline, an entrance and exit, ranges of words they act out), props on keyframed paths (carried, set down, handed over, dropped), pops ("!", "?", a date, a two-word label), simple shapes (a plank, a thought bubble) and camera beats (slow pushes in, pans, cuts back out). The stage acts calmly, never like a cartoon: leave hops empty and add no slapstick; a figure changes pose, an object moves, the camera moves.`;
 }
 
-/** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own. */
+/** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own, and (a channel with sound effects only) the sound of each scene. */
 export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
@@ -109,7 +110,7 @@ THE RULES OF EVIDENCE
 THE CHANNEL'S RULES
 ${rules || '- (none yet)'}
 
-Return one scene per shot given (shotKey as given), and the newCast items the scenes use.`;
+${soundSection(guide)}Return one scene per shot given (shotKey as given), and the newCast items the scenes use.`;
 }
 
 const line = (label: string, value: string | null | undefined) => (value?.trim() ? `${label}: ${value.trim()}` : null);
