@@ -416,3 +416,42 @@ describe("a style pack's stage motion", () => {
     expect(RenderStylePack.safeParse({ ...CARTOON_RENDER_STYLE, motion: 'bouncy' }).success).toBe(false);
   });
 });
+
+describe('the Short layout (docs/design/SHORTS.md)', () => {
+  const portrait = (extra: Record<string, unknown> = {}) => spec([motion('a', 0, 6000)], { width: 1080, height: 1920, ...extra });
+  const words = [
+    { text: 'Fifteen', startMs: 0, endMs: 300 },
+    { text: 'a', startMs: 300, endMs: 400 },
+    { text: 'day?', startMs: 400, endMs: 800 },
+  ];
+
+  it('accepts the Short layout on a portrait frame, and a spec without one is unchanged', () => {
+    expect(issues(portrait({ layout: renderSpec.SHORTS_LAYOUT }))).toEqual([]);
+    const plain = RenderSpec.parse(spec([motion('a', 0, 6000)]));
+    expect('layout' in plain).toBe(false);
+  });
+
+  it('refuses it on a landscape frame, and boxes outside the safe box or the frame', () => {
+    expect(issues(spec([motion('a', 0, 6000)], { layout: renderSpec.SHORTS_LAYOUT }))).toEqual(['A Short layout needs a portrait (9:16) frame', 'The safe box is outside the frame']);
+    const L = renderSpec.SHORTS_LAYOUT;
+    expect(issues(portrait({ layout: { ...L, captions: { x0: 0, y0: 800, x1: 888, y1: 1000 } } }))).toEqual(['The captions band is outside the safe box']);
+    expect(issues(portrait({ layout: { ...L, narrator: { face: { x0: 48, y0: 1090, x1: 360, y1: 1400 } } } }))).toEqual(["The narrator's face box is outside the safe box"]);
+    expect(issues(portrait({ layout: { ...L, safe: { x0: 48, y0: 288, x1: 1200, y1: 1248 } } }))).toEqual(['The safe box is outside the frame']);
+    expect(issues(portrait({ layout: { ...L, safe: { x0: 500, y0: 288, x1: 400, y1: 1248 } } }))).toContain('An empty box');
+  });
+
+  it("the hook cue names the captions' first words and its emphasis inside them", () => {
+    expect(issues(portrait({ captions: { style: 'shorts', words, hookCue: { wordCount: 3, emphasis: [0, 2] } } }))).toEqual([]);
+    expect(issues(portrait({ captions: { style: 'shorts', words, hookCue: { wordCount: 4, emphasis: [] } } }))).toEqual(['The hook cue has more words than the captions']);
+    expect(issues(portrait({ captions: { style: 'shorts', words, hookCue: { wordCount: 2, emphasis: [2] } } }))).toEqual(['An emphasised word is outside the hook cue']);
+  });
+
+  it("a stage set's band and extension are optional and bounded", () => {
+    const set = (extra: Record<string, unknown>) => renderSpec.StageSet.safeParse({ colour: '#f6e3b4', ...extra }).success;
+    expect(set({})).toBe(true);
+    expect(set({ band: { x: -420, y: 120, scale: 0.95 }, extend: { colour: '#8a7a66', kerb: '#3b2f25' } })).toBe(true);
+    expect(set({ band: { x: 10, y: 120, scale: 0.95 } })).toBe(false);
+    expect(set({ band: { x: -420, y: 120, scale: 2 } })).toBe(false);
+    expect(set({ extend: { colour: 'brown', kerb: '#3b2f25' } })).toBe(false);
+  });
+});

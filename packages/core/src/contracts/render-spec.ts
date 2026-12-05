@@ -338,6 +338,18 @@ export const StageSet = z.object({
    * with these channel gains so they sit in a dark or warm painted set instead of looking pasted on.
    */
   ambient: z.object({ r: z.number().min(0.3).max(1.2), g: z.number().min(0.3).max(1.2), b: z.number().min(0.3).max(1.2) }).optional(),
+  /**
+   * A Short (docs/design/SHORTS.md §3.4-3.5): the 16:9 set's painting drawn as a band of a portrait frame. `scale` is
+   * drawn pixels per pixel of the 1920-wide 16:9 world (the painting is 1920·scale px wide); `x` and `y` are the
+   * painting's top-left corner in frame pixels (x ≤ 0: the window's left edge into the set). Absent: the set fills
+   * the frame as it always has.
+   */
+  band: z.object({ x: z.number().min(-4000).max(0), y: z.number().min(-2000).max(2000), scale: z.number().min(0.5).max(1.5) }).optional(),
+  /**
+   * With a band: the frame outside the painting. Below it the floor is carried down to the frame's foot in `colour`
+   * under a wobbly `kerb` line (the cut-out look's outline); above it, if a gap is left, `top` (else `colour`).
+   */
+  extend: z.object({ colour: Colour, kerb: Colour, top: Colour.optional() }).optional(),
 });
 export type StageSet = z.infer<typeof StageSet>;
 
@@ -831,12 +843,52 @@ export type RenderCaptionWord = z.infer<typeof RenderCaptionWord>;
 export const RenderCaptions = z.object({
   words: z.array(RenderCaptionWord).max(100_000),
   style: z.enum(RENDER_CAPTION_STYLES),
+  /**
+   * A Short's hook (docs/design/SHORTS.md §3.6): the first `wordCount` caption words are one cue on screen whole from
+   * frame 0, the words at `emphasis` (indices into those words) in the accent colour; from the next cue on, the usual
+   * word-by-word highlight. Absent: every cue as today.
+   */
+  hookCue: z.object({ wordCount: z.number().int().min(1).max(16), emphasis: z.array(z.number().int().min(0).max(15)).max(16) }).optional(),
 });
 export type RenderCaptions = z.infer<typeof RenderCaptions>;
 
 /** The narration the timeline is cut to, and the finished mix once made. Not rendered into the (silent) video. */
 export const RenderAudio = z.object({ narration: RenderAsset, mixed: RenderAsset.optional() });
 export type RenderAudio = z.infer<typeof RenderAudio>;
+
+// ── Layout ───────────────────────────────────────────────────────────────────
+
+/** A box in frame pixels: x0, y0 its top-left corner, x1, y1 its bottom-right (exclusive). */
+export const RenderPxBox = z
+  .object({ x0: z.number().int().min(0), y0: z.number().int().min(0), x1: z.number().int().min(1), y1: z.number().int().min(1) })
+  .refine((b) => b.x1 > b.x0 && b.y1 > b.y0, 'An empty box');
+export type RenderPxBox = z.infer<typeof RenderPxBox>;
+
+export const RENDER_LAYOUT_KINDS = ['SHORT'] as const;
+export type RenderLayoutKind = (typeof RENDER_LAYOUT_KINDS)[number];
+
+/**
+ * A portrait layout (docs/design/SHORTS.md §3.2-3.3), in frame pixels: `safe` is where everything that must be seen
+ * or read sits (captions, every face, the hook's action), `captions` the band the captions are laid out in, and
+ * `narrator.face` the box the narrator's face is kept inside. Absent: the 16:9 layout, every frame as today.
+ */
+export const RenderLayout = z.object({
+  kind: z.enum(RENDER_LAYOUT_KINDS),
+  safe: RenderPxBox,
+  captions: RenderPxBox,
+  narrator: z.object({ face: RenderPxBox }),
+});
+export type RenderLayout = z.infer<typeof RenderLayout>;
+
+/** The Short's layout at 1080×1920 (§3.2): YouTube's vertical safe box (top 288, left 48, right 192, bottom 672). */
+export const SHORTS_LAYOUT: RenderLayout = {
+  kind: 'SHORT',
+  safe: { x0: 48, y0: 288, x1: 888, y1: 1248 },
+  captions: { x0: 48, y0: 800, x1: 888, y1: 1000 },
+  narrator: { face: { x0: 48, y0: 1090, x1: 360, y1: 1248 } },
+};
+
+const inside = (b: RenderPxBox, o: RenderPxBox) => b.x0 >= o.x0 && b.y0 >= o.y0 && b.x1 <= o.x1 && b.y1 <= o.y1;
 
 // ── Spec ─────────────────────────────────────────────────────────────────────
 
@@ -863,8 +915,22 @@ export const RenderSpec = z
      * absent: none (every spec before it, which stays byte-identical within version 2).
      */
     narrator: RenderNarrator.optional(),
+    /** A portrait layout (a Short, docs/design/SHORTS.md); absent: the 16:9 layout, byte-identical to before it. */
+    layout: RenderLayout.optional(),
   })
   .superRefine((spec, ctx) => {
+    if (spec.layout) {
+      const frame = { x0: 0, y0: 0, x1: spec.width, y1: spec.height };
+      if (spec.height <= spec.width) ctx.addIssue({ code: 'custom', path: ['layout'], message: 'A Short layout needs a portrait (9:16) frame' });
+      if (!inside(spec.layout.safe, frame)) ctx.addIssue({ code: 'custom', path: ['layout', 'safe'], message: 'The safe box is outside the frame' });
+      if (!inside(spec.layout.captions, spec.layout.safe)) ctx.addIssue({ code: 'custom', path: ['layout', 'captions'], message: 'The captions band is outside the safe box' });
+      if (!inside(spec.layout.narrator.face, spec.layout.safe)) ctx.addIssue({ code: 'custom', path: ['layout', 'narrator', 'face'], message: "The narrator's face box is outside the safe box" });
+    }
+    const hook = spec.captions?.hookCue;
+    if (hook) {
+      if (hook.wordCount > (spec.captions?.words.length ?? 0)) ctx.addIssue({ code: 'custom', path: ['captions', 'hookCue', 'wordCount'], message: 'The hook cue has more words than the captions' });
+      if (hook.emphasis.some((i) => i >= hook.wordCount)) ctx.addIssue({ code: 'custom', path: ['captions', 'hookCue', 'emphasis'], message: 'An emphasised word is outside the hook cue' });
+    }
     if (!isAspect(spec.width, spec.height) || spec.width % 2 || spec.height % 2) {
       ctx.addIssue({ code: 'custom', path: ['width'], message: `${spec.width}x${spec.height} is not an even 16:9 or 9:16 size` });
     }
