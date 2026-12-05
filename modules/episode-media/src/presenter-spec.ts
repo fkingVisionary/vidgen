@@ -52,8 +52,9 @@ import { frameAt, frameMs } from './tools.ts';
  * fails when any of those changes until the change is looked at and its digest recorded again.
  *
  * episode-frame.3 (the narrator on screen, SW-024) changes only a cold open that draws him or that shows a clip
- * rendered again without a story's narrator (frameRenderVersionOf). Every other segment is drawn exactly as under
- * episode-frame.2 and is still hashed with it, so nothing already rendered is rendered again for it.
+ * rendered again without a story's narrator, and a transition over a still rendered again without him
+ * (frameRenderVersionOf). Every other segment is drawn exactly as under episode-frame.2 and is still hashed with it,
+ * so nothing already rendered is rendered again for it.
  */
 export const FRAME_RENDER_VERSION = 'episode-frame.3';
 
@@ -63,7 +64,8 @@ export const UNNARRATED_FRAME_RENDER_VERSION = 'episode-frame.2';
 /**
  * The version a segment is hashed and reported with: FRAME_RENDER_VERSION when its picture can differ from
  * episode-frame.2's for the same data (a cold open with the channel's narrator over its clips, or with a clip rendered
- * again without a story's narrator); UNNARRATED_FRAME_RENDER_VERSION otherwise.
+ * again without a story's narrator; a transition's still rendered again without him); UNNARRATED_FRAME_RENDER_VERSION
+ * otherwise.
  */
 export const frameRenderVersionOf = (narrated: boolean): string => (narrated ? FRAME_RENDER_VERSION : UNNARRATED_FRAME_RENDER_VERSION);
 

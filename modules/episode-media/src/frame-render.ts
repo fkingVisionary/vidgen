@@ -103,7 +103,9 @@ import { ffmpegBin, fileSha256, hashOf, meterFrames, removeDir, rendererVersion,
  * render's file but rendered again, on the CPU (no provider call), from the
  * render's stored spec without `narrator`, its public directory rebuilt from
  * the render's report.publicFiles, frames a..b only (renderVideo's
- * frameRange); it is stored as a clip of its own. Where the channel has a
+ * frameRange); it is stored as a clip of its own. A transition's still taken
+ * where he stands is rendered again the same way (its one frame), so the
+ * presenter never stands over a second one. Where the channel has a
  * narrator, the cold open draws him over its clips (buildColdOpenSpec), his
  * halo per clip from the light in his corner of it (coldOpenHalo).
  * Each segment asset records its caption words (on the narration slice's
@@ -338,7 +340,8 @@ interface Prepared {
   overrides: FrameOverrides;
   unapplied: string[];
   fixes: string[];
-  backdrop: { set: PresenterSetName; imageAssetId: string; storageKey: string } | { still: { renderId: string; atMs: number; storyKey: string } };
+  /** A transition's still: `clean` names the frame of the story's render to render again without its narrator, where he stands at atMs. */
+  backdrop: { set: PresenterSetName; imageAssetId: string; storageKey: string } | { still: { renderId: string; atMs: number; storyKey: string; clean?: [number, number] } };
   lowerThird: { kicker: string; title: string } | null;
   selection: ColdOpenSelection | null;
   spans: ReturnType<typeof coldOpenSceneSpans> | null;
@@ -748,7 +751,13 @@ class FrameRenderRun {
         if (!next) throw new NonRetryableError(`${segment.segmentKey} has no story after it`);
         lowerThird = lowerThirdOf('TRANSITION', { channelName: a.episode.channelName, tagline: null, theme: a.episode.theme, story: { index: next.index, count: a.stories.length, title: next.title } });
         const name = backdropSetOf(role, overrides);
-        backdrop = name ? { set: name, ...(await this.presenterSet(name, a.guide)) } : { still: { renderId: next.renderId, atMs: firstShotMidMs(next.scenes), storyKey: next.key } };
+        if (name) backdrop = { set: name, ...(await this.presenterSet(name, a.guide)) };
+        else {
+          // A still where the story's narrator stands is rendered again without him: the presenter never stands over a second one.
+          const atMs = firstShotMidMs(next.scenes);
+          const source = clipSourceOf({ inMs: atMs, outMs: atMs + 1000 / next.fps }, next.narrator, next.fps);
+          backdrop = { still: { renderId: next.renderId, atMs, storyKey: next.key, ...(source.kind === 'clean' ? { clean: source.frameRange } : {}) } };
+        }
       } else {
         lowerThird = lowerThirdOf(role, { channelName: a.episode.channelName, tagline: a.guide.content.profile.identity.tagline ?? null, theme: a.episode.theme });
         const name = backdropSetOf(role, overrides)!;
@@ -781,7 +790,7 @@ class FrameRenderRun {
       plan = planFor(durationMs, spans?.closer.startMs);
     }
     // The version moves only where the picture can differ from episode-frame.2's: his cold open, or a clip made without a story's narrator.
-    const version = frameRenderVersionOf(!!narrator || sources.some((x) => x.kind === 'clean'));
+    const version = frameRenderVersionOf(!!narrator || sources.some((x) => x.kind === 'clean') || ('still' in backdrop && !!backdrop.still.clean));
     const inputs = {
       ...a.common,
       version,
@@ -792,7 +801,7 @@ class FrameRenderRun {
         takes: part.takes.map((t) => ({ generationId: t.generationId, startMs: rel(t.startMs), endMs: rel(t.endMs) })),
         lengthMs: part.endMs - part.startMs,
       },
-      backdrop: 'set' in backdrop ? { set: backdrop.set, imageAssetId: backdrop.imageAssetId } : { still: { renderId: backdrop.still.renderId, atMs: backdrop.still.atMs } },
+      backdrop: 'set' in backdrop ? { set: backdrop.set, imageAssetId: backdrop.imageAssetId } : { still: { renderId: backdrop.still.renderId, atMs: backdrop.still.atMs, ...(backdrop.still.clean ? { clean: true } : {}) } },
       lowerThird,
       clips: selection
         ? {
@@ -867,6 +876,7 @@ class FrameRenderRun {
 
     // The backdrop.
     let backdrop: PresenterBackdrop;
+    let cleanStill: { storyKey: string; renderId: string; atMs: number; frameRange: [number, number]; frames: number; renderMs: number } | null = null;
     if ('set' in p.backdrop) {
       const image = FRAME_PUBLIC.backdrop(PRESENTER_SETS[p.backdrop.set].key);
       await this.storage.getToFile(p.backdrop.storageKey, join(a.pub, image), { signal: ctx.signal });
@@ -876,14 +886,23 @@ class FrameRenderRun {
       const story = a.stories.find((s) => s.renderId === still.renderId)!;
       const image = FRAME_PUBLIC.still(key);
       const file = join(a.pub, image);
+      const clean = still.clean;
       await this.derived({
         kind: 'IMAGE',
-        key: `${still.renderId}@${still.atMs}`,
+        key: `${still.renderId}@${still.atMs}${clean ? ':clean' : ''}`,
         file,
         mimeType: 'image/png',
         ext: 'png',
-        make: async () => void (await runFfmpeg(stillArgs(await this.storyFile(story), file, still.atMs), ctx.signal)),
-        metadata: { role: 'transition-still', renderId: still.renderId, atMs: still.atMs, storyKey: still.storyKey },
+        make: clean
+          ? async () => {
+              // The one frame, rendered again without the narrator, then taken as the still.
+              const frame = join(this.dir, 'out', `${key}.still-clean.mp4`);
+              await mkdir(dirname(frame), { recursive: true });
+              cleanStill = { storyKey: still.storyKey, renderId: still.renderId, atMs: still.atMs, frameRange: clean, ...(await this.cleanClip(story, clean, frame)) };
+              await runFfmpeg(stillArgs(frame, file, 0), ctx.signal);
+            }
+          : async () => void (await runFfmpeg(stillArgs(await this.storyFile(story), file, still.atMs), ctx.signal)),
+        metadata: { role: 'transition-still', renderId: still.renderId, atMs: still.atMs, storyKey: still.storyKey, ...(clean ? { clean: true, frameRange: clean } : {}) },
       });
       backdrop = { image, ...TRANSITION_BACKDROP };
     }
@@ -990,6 +1009,8 @@ class FrameRenderRun {
       render: { frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: Math.round(r.renderMs), bundleMs: Math.round(r.bundleMs) },
       // The clips this job rendered again without a story's narrator (a stored one reused is not listed), and how long each took.
       ...(cleanClips.length ? { cleanClips } : {}),
+      // The transition's still, rendered again without the story's narrator by this job (a stored one reused is not listed).
+      ...(cleanStill ? { cleanStill } : {}),
       // The narrator over the cold open: his windows (ms on the segment's clock), his time on screen, his mouth against the words heard.
       ...(narrated
         ? {

@@ -59,7 +59,7 @@ const CONSTANTS = {
   narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
 };
 
-const RECORDED = { version: 'episode-frame.3', digest: 'dfaf90323e647ddab2af791d9b55048a84549e2127303020821907c2201dea3a' };
+const RECORDED = { version: 'episode-frame.3', digest: 'ff394039920bef165cdf788f7ca2e133d362f29ba5f20b5fd3406df44e09df02' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

@@ -136,6 +136,30 @@ describe('the narrator on screen in the frame render (a narrator in the profile 
     expect(s.renderer.specs.at(-1)!.narrator).toBeUndefined();
   });
 
+  it('renders a transition’s still again without the story’s narrator where he stands in it', { timeout: 90_000 }, async () => {
+    const s = await setup();
+    const s2 = s.renders.S2!;
+    // He stands in S2's first shot, where T1's still is taken (its middle: 1 s).
+    const first = s2.scenes[0]!;
+    await narrateStoryRender(db, s2, { key: 'S2', windows: [{ fromMs: first.startMs, toMs: first.endMs }] });
+    const job = await renderFrame(db, s);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const done = await segmentsOf(s);
+    const still = await db.mediaAsset.findFirstOrThrow({ where: { projectId: s.frame.frameProjectId, kind: 'IMAGE', metadata: { path: ['role'], equals: 'transition-still' } } });
+    expect(still.metadata).toMatchObject({ renderId: s2.renderId, atMs: 1_000, storyKey: 'S2', clean: true, frameRange: [30, 30] });
+    // The one frame, from S2's spec without him, in S2's rebuilt public directory.
+    const i = s.renderer.options.findIndex((o) => o.frameRange?.[0] === 30 && o.frameRange[1] === 30 && o.publicDir?.endsWith(`/members/${s2.renderId}`));
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(s.renderer.specs[i]!.narrator).toBeUndefined();
+    expect(s.renderer.options[i]!.files).toEqual([footagePath('S2')]);
+    // T1 is episode-frame.3 and says so; the intro and the conclusion are untouched (episode-frame.2).
+    const t1 = (await reportOf(done.T1!.assetId!)).report;
+    expect(t1).toMatchObject({ frameRenderVersion: FRAME_RENDER_VERSION, cleanStill: { renderId: s2.renderId, atMs: 1_000, frameRange: [30, 30], frames: 1 } });
+    for (const key of ['INTRO', 'CONCLUSION']) expect((await reportOf(done[key]!.assetId!)).report.frameRenderVersion, key).toBe(UNNARRATED_FRAME_RENDER_VERSION);
+    // The presenter's own spec is unchanged: no narrator in a transition.
+    expect(s.renderer.specs.find((x) => x.scenes[0]!.id === 'T1')!.narrator).toBeUndefined();
+  });
+
   it('refuses a clip under a member’s narrator when the member’s report lists no public files to render it again from', { timeout: 90_000 }, async () => {
     const s = await setup();
     const s1 = s.renders.S1!;
