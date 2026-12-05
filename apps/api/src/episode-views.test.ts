@@ -64,6 +64,26 @@ describe('needsYouOf', () => {
     for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
   });
 
+  it("a member's failed step is named, never its error (KI-369)", () => {
+    const ffmpeg = 'ffmpeg exited with code 1: [libx264 @ 0x55d] height not divisible by 2 (1080x607)';
+    const needs = needsYouOf({
+      status: 'PRODUCING',
+      hold: null,
+      finding: false,
+      members: [
+        member({ escalation: { kind: 'job-failed', message: `ANIMATION_RENDER failed in VISUAL_PLAN_APPROVED: ${ffmpeg}. Retry it or rewind the project.`, at } }),
+        member({ n: 3, title: 'The Edict', projectId: 'p3', escalation: { kind: 'render-failed', message: `The animated render of storyboard v2 failed: ${ffmpeg}. Render it again from the Animation page.`, at } }),
+        member({ n: null, title: 'x', projectId: 'f', escalation: { kind: 'job-failed', message: `VOICE failed in SCRIPT_APPROVED: ${ffmpeg}. Retry it or rewind the project.`, at } }),
+      ],
+    });
+    expect(needs.map((n) => n.detail)).toEqual([
+      'Rendering “The Rat Bounty” stopped with an error, even after trying again.',
+      'Rendering “The Edict” stopped with an error, even after trying again.',
+      'Recording the presenter’s lines stopped with an error, even after trying again.',
+    ]);
+    for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/ffmpeg|libx264|exited/);
+  });
+
   it('a pronunciation escalation with its names listed is said once; an ended episode asks nothing more', () => {
     expect(needsYouOf({ status: 'NARRATING', hold: null, finding: false, members: [member({ names: ['A'], escalation: { kind: 'pronunciation', message: 'm', at } })] }).map((n) => n.kind)).toEqual(['NAMES']);
     expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ names: ['A'] })] })).toEqual([]);

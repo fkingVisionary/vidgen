@@ -12,12 +12,12 @@ const clean = (h: ReturnType<typeof ownerHold>) => {
 };
 
 describe('ownerHold: every hold in the owner words', () => {
-  it("a story's research failed: named by its title, the raw error in the details, each choice saying what it does to which story and what it may spend", () => {
+  it("a story's research failed: named by its title, the error never in the details (KI-369), each choice saying what it does to which story and what it may spend", () => {
     const message = 'The research of K5 "The Great Hanoi Rat Hunt" failed after its retries: ProviderError: 529 overloaded_error {"type":"error","request_id":"req_1"}';
     const h = hold({ kind: 'job-failed', code: 'job-failed', message, choices: [{ action: 'CONTINUE', label: 'Retry its research' }, { action: 'REPLACE', label: 'Replace K5', candidateKey: 'K5' }] });
     expect(h).toEqual({
       sentence: 'The research of “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.',
-      details: message,
+      details: 'What the error said is kept with the episode’s record, for whoever looks into it.',
       choices: [
         { action: 'CONTINUE', label: 'Retry the research of “The Great Hanoi Rat Hunt”', aboutUsd: 4.5 },
         { action: 'REPLACE', candidateKey: 'K5', label: 'Replace “The Great Hanoi Rat Hunt” with another story', aboutUsd: 4.5 },
@@ -153,8 +153,41 @@ describe('ownerHold: every hold in the owner words', () => {
     expect(rewound.sentence).toBe('“The Great Hanoi Rat Hunt” was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.');
     expect(rewound.choices[0]!.label).toBe('Keep the finished “The Great Hanoi Rat Hunt”');
     const stuck = hold({ kind: 'job-failed', code: 'stuck', message: "The Director's SCRIPTING step ended the same way 5 times in a row, so it is no longer tried on its own: boom", choices: [{ action: 'CONTINUE', label: 'Go on: try the step again' }] });
-    expect(stuck.sentence).toBe('The next step of this episode keeps stopping with the same error, so it is not tried again on its own.');
+    expect(stuck.sentence).toBe('Writing the stories keeps stopping with the same error, so it is not tried again on its own.');
+    expect(stuck.details).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
+    const unknown = hold({ kind: 'job-failed', code: 'stuck', message: 'The step ended the same way: boom', choices: [] });
+    expect(unknown.sentence).toBe('The next step of this episode keeps stopping with the same error, so it is not tried again on its own.');
     for (const h of [rewound, stuck]) clean(h);
+  });
+
+  it('a failed step is named, and its error (an ffmpeg log, a list of issues) is never in what the owner reads (KI-369)', () => {
+    const FFMPEG = 'ffmpeg exited with code 1: [libx264 @ 0x55d] height not divisible by 2 (1080x607) Error initializing output stream 0:0';
+    const ISSUES = 'Invalid package: [{"code":"too_small","path":["titles"],"message":"Array must contain at least 5 element(s)"}]';
+    const cases: [Partial<OwnerHoldInput> & Pick<OwnerHoldInput, 'message'>, string][] = [
+      [{ message: `Cut v1 of the episode could not be assembled (${FFMPEG}): a failed cut is never assembled again by itself` }, 'Assembling the video stopped with an error, even after trying again.'],
+      [{ message: `Cut v2's fix could not be made (S1: the cold open's words): it failed 2 times, the last: ${FFMPEG}` }, 'Making the change you asked for stopped with an error, even after trying again.'],
+      [{ message: `The QA of cut v1 failed (${FFMPEG}): the cut is not judged without it` }, 'The final check of the video stopped with an error, even after trying again.'],
+      [{ message: 'The QA of cut v1 was stopped: the cut is not judged without it' }, 'The final check of the video was stopped before it finished.'],
+      [{ message: `Cut v1 could not be packaged: 3 tries failed, and each may have paid for its call to the Packager. The last: ${ISSUES}` }, 'Packaging the video (its titles and thumbnails) stopped with an error, even after trying again.'],
+      [{ message: `The frame's script for running order v1 failed: ${ISSUES}` }, 'Writing the presenter’s lines stopped with an error, even after trying again.'],
+      [{ message: `The frame render of running order v1 failed: ${FFMPEG}` }, 'Rendering the presenter’s parts stopped with an error, even after trying again.'],
+      [{ message: 'The frame render of running order v1 was cancelled' }, 'Rendering the presenter’s parts was stopped before it finished.'],
+      [{ message: 'The frame render of running order v1 finished, and COLD_OPEN, T1 are still not rendered' }, 'Rendering the presenter’s parts finished, but some of them are still not rendered.'],
+      [{ code: 'member-escalated', message: `Story K5 "The Great Hanoi Rat Hunt" waits for you: its Autopilot escalated it (job-failed). ANIMATION_RENDER failed in VISUAL_PLAN_APPROVED: ${FFMPEG}. Retry it or rewind the project.` }, 'Rendering “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.'],
+      [{ code: 'member-escalated', message: `Story K3 "The Cobra Effect" waits for you: its Autopilot escalated it (render-failed). The animated render of storyboard v2 failed: ${FFMPEG}. Render it again from the Animation page.` }, 'Rendering “The Cobra Effect” stopped with an error, even after trying again.'],
+      [{ code: 'member-escalated', message: `The episode's frame waits for you: its Autopilot escalated it (job-failed). VOICE failed in SCRIPT_APPROVED: ${ISSUES}. Retry it or rewind the project.` }, 'Recording the presenter’s lines stopped with an error, even after trying again.'],
+    ];
+    for (const [input, sentence] of cases) {
+      const h = hold({ kind: 'job-failed', code: 'job-failed', choices: [{ action: 'CONTINUE', label: 'Try it again' }], ...input });
+      expect(h.sentence, input.message).toBe(sentence);
+      expect(h.details, input.message).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
+      expect(`${h.sentence} ${h.details}`).not.toMatch(/ffmpeg|libx264|too_small|Invalid package|exited with code/);
+      clean(h);
+    }
+    // A pitch that failed: its provider error is not in the details either.
+    expect(hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [] }).details).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
+    // A hold that is not a failure keeps its own words in the details.
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: the frame render. Look at what it waits for', choices: [] }).details).toMatch(/^The episode has waited 4 min/);
   });
 
   it('stories the owner named that could not be confirmed: each by its line, each choice saying which', () => {

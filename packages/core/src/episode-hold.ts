@@ -91,6 +91,65 @@ export const OWNER_HOLD_WORDS = {
   budgetUnreadable: 'This episode’s budget could not be read, so nothing more is spent on it until it is fixed.',
   rewound: '{story} was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.',
   stuck: 'The next step of this episode keeps stopping with the same error, so it is not tried again on its own.',
+  /**
+   * A step that failed, named (KI-369): "Assembling the video stopped with an error, even after trying again." The
+   * error itself is never in what the owner reads (an ffmpeg log, a list of validation issues): it stays in the hold's
+   * stored message, the job and the logs.
+   */
+  stepFailed: '{Step} stopped with an error, even after trying again.',
+  stepStopped: '{Step} was stopped before it finished.',
+  stepStuck: '{Step} keeps stopping with the same error, so it is not tried again on its own.',
+  stepMissing: '{Step} finished, but some of them are still not rendered.',
+  /** The details of a failed step's hold: where the error went (never the error itself). */
+  errorKept: 'What the error said is kept with the episode’s record, for whoever looks into it.',
+  /** Each step by what failed: the episode's own (by the hold's words), a story's or the frame's (by its job). */
+  steps: {
+    assemble: 'assembling the video',
+    fix: 'making the change you asked for',
+    qa: 'the final check of the video',
+    package: 'packaging the video (its titles and thumbnails)',
+    frameScript: 'writing the presenter’s lines',
+    frameNarration: 'recording the presenter’s lines',
+    frameRender: 'rendering the presenter’s parts',
+    judge: 'the Judge’s check of {story}',
+    byJob: {
+      RESEARCH: 'the research of {story}',
+      STORY_MINING: 'finding the story in the research of {story}',
+      STORY_ARCHITECTURE: 'shaping {story}',
+      STORY_ANGLES: 'finding other angles for {story}',
+      SCRIPT: 'writing the script of {story}',
+      VOICE: 'recording the narration of {story}',
+      VISUAL_PLAN: 'planning the pictures of {story}',
+      STORYBOARD_PREVIEW: 'drawing the storyboard of {story}',
+      ANIMATION_RENDER: 'rendering {story}',
+      VISUAL_GENERATION: 'making the pictures of {story}',
+      INFOGRAPHIC: 'making the charts of {story}',
+      EDIT: 'editing {story}',
+      RENDER: 'rendering {story}',
+      QA: 'the check of {story}',
+      PUBLISH: 'publishing',
+      EPISODE_PITCH: 'finding stories',
+      EPISODE_FRAME_RENDER: 'rendering the presenter’s parts',
+      EPISODE_ASSEMBLE: 'assembling the video',
+      EPISODE_QA: 'the final check of the video',
+    } as Readonly<Record<string, string>>,
+    /** The frame's own jobs (the presenter's lines and parts). */
+    frameJob: { SCRIPT: 'writing the presenter’s lines', VOICE: 'recording the presenter’s lines', ANIMATION_RENDER: 'rendering the presenter’s parts', EPISODE_FRAME_RENDER: 'rendering the presenter’s parts' } as Readonly<Record<string, string>>,
+    /** A step the Director kept ending the same way in, by the episode's status. */
+    byStatus: {
+      PITCHING: 'finding stories',
+      PITCHED: 'finding stories',
+      COMMISSIONING: 'commissioning the stories',
+      SCRIPTING: 'writing the stories',
+      ORDERING: 'putting the stories in order',
+      NARRATING: 'narrating the stories',
+      PRODUCING: 'making the pictures and the presenter’s parts',
+      ASSEMBLING: 'assembling the video',
+      QA: 'the final check of the video',
+    } as Readonly<Record<string, string>>,
+    some: 'a step of this episode',
+    aStory: 'a story',
+  },
   /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
   renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
@@ -260,9 +319,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         choices = input.choices.map((c) =>
           c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : c.action === 'REPITCH' ? choice(c, repitch ? C.repitchAgain : C.pitchAgain, pitch) : generic(c),
         );
-      } else if (story) {
+      } else if (story && /^The research of /.test(raw)) {
         sentence = fill(W.researchFailed, { story });
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.retryResearch, { story }), research) : generic(c)));
+      } else {
+        // The episode's own step (KI-369): assembling, the fix, the final check, packaging, the presenter's lines and parts.
+        const step = episodeStepOf(raw);
+        if (step) sentence = fill(/ finished, and .+ still not rendered/.test(raw) ? W.stepMissing : / was (?:cancelled|stopped)\b/.test(raw) ? W.stepStopped : W.stepFailed, { Step: upper(step) });
       }
       break;
     }
@@ -345,8 +408,18 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         sentence = W.pitchEmpty;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : generic(c)));
       } else {
-        sentence = W.stuck;
+        const status = /^The Director's ([A-Z_]+) step/.exec(raw)?.[1];
+        const step = status ? W.steps.byStatus[status] : undefined;
+        sentence = step ? fill(W.stepStuck, { Step: upper(step) }) : W.stuck;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c)));
+      }
+      break;
+    }
+    case 'member-escalated': {
+      // A story's (or the frame's) Autopilot escalated a step that failed after its retries: the step, named.
+      if (kind === 'job-failed') {
+        const failed = failedStepOf(raw, story);
+        if (failed) sentence = fill(W.stepFailed, { Step: upper(failed) });
       }
       break;
     }
@@ -365,7 +438,51 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
     const byKind = kind ? W.byKind[kind] : W.unknownKind;
     sentence = story ? `${byKind} ${fill(W.about, { story })}` : byKind;
   }
-  return { sentence, details: raw && raw !== sentence ? raw : null, choices: choices ?? input.choices.map(generic) };
+  // A failed step's error (an ffmpeg log, a provider's message, a list of validation issues) is never shown (KI-369).
+  const failedStep = kind === 'job-failed' && (input.code === 'job-failed' || input.code === 'stuck' || input.code === 'member-escalated');
+  const failedPitch = kind === 'pitch' && input.code === 'job-failed';
+  const details = failedStep || failedPitch ? W.errorKept : raw && raw !== sentence ? raw : null;
+  return { sentence, details, choices: choices ?? input.choices.map(generic) };
+}
+
+/** "Rendering “…” stopped with an error, even after trying again.": a story's or the frame's failed step, said for the owner (KI-369). */
+export function failedStepSentence(message: string, story: string | null, frame?: boolean): string {
+  const step = failedStepOf(message, story, frame) ?? OWNER_HOLD_WORDS.steps.some;
+  return fill(OWNER_HOLD_WORDS.stepFailed, { Step: upper(step) });
+}
+
+/** The episode's own step a job-failed hold is about, from the Director's words (null: not one it names). */
+function episodeStepOf(raw: string): string | null {
+  const S = OWNER_HOLD_WORDS.steps;
+  if (/^Cut v\d+ of the episode could not be assembled/.test(raw)) return S.assemble;
+  if (/^Cut v\d+'s fix could not be made/.test(raw)) return S.fix;
+  if (/^The QA of cut v\d+/.test(raw)) return S.qa;
+  if (/^Cut v\d+ could not be packaged/.test(raw)) return S.package;
+  if (/^The frame's script/.test(raw)) return S.frameScript;
+  if (/^The frame's narration/.test(raw)) return S.frameNarration;
+  if (/^The frame render/.test(raw)) return S.frameRender;
+  return null;
+}
+
+/**
+ * The step a story's or the frame's Autopilot escalated as failed (KI-369), in the owner's words, from its message:
+ * "ANIMATION_RENDER failed in …" (the job's type), "The animated render of storyboard v2 failed: …", or the Judge that
+ * could not answer. `story` is the story's title as the owner reads it (null: the frame, or none named). Null: a
+ * message these words do not know.
+ */
+export function failedStepOf(message: string, story: string | null, frame: boolean = story === null && /\bframe\b/.test(message)): string | null {
+  const S = OWNER_HOLD_WORDS.steps;
+  const who = story ?? S.aStory;
+  const inner = /its Autopilot escalated it \([a-z-]+\)\. (.*)$/s.exec(message)?.[1] ?? message;
+  const job = /^([A-Z][A-Z_]+) failed in /.exec(inner)?.[1];
+  if (job) {
+    if (frame && S.frameJob[job]) return S.frameJob[job]!;
+    const words = S.byJob[job];
+    return words ? fill(words, { story: who }) : S.some;
+  }
+  if (/^The animated render of storyboard v\d+ failed/.test(inner)) return frame ? S.frameRender : fill(S.byJob.ANIMATION_RENDER!, { story: who });
+  if (/\(judge-unavailable\)/.test(message)) return fill(S.judge, { story: frame ? 'the presenter’s parts' : who });
+  return null;
 }
 
 /** A story the owner named, as it stands, for the sentence the page shows beside it. */

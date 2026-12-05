@@ -16,6 +16,7 @@ import {
   formatStoryCount,
   holdKindOf,
   holdSentenceOf,
+  failedStepSentence,
   ownerHold,
   ownerNamedSentence,
   deriveEpisodeJourney,
@@ -883,6 +884,8 @@ export interface MemberNeedFacts {
 }
 
 const quoted = (title: string) => `“${title}”`;
+/** A member's escalations for a step that stopped with an error: said by the step, never by the error (KI-369). */
+const FAILED_ESCALATIONS: ReadonlySet<EscalationKind> = new Set(['job-failed', 'render-failed', 'judge-unavailable']);
 const lowerFirst = (s: string) => (s ? s[0]!.toLowerCase() + s.slice(1) : s);
 /** The first sentence of the Autopilot's message, said plainly (no codes, keys or status names). */
 const firstSentence = (message: string, titles: StoryTitles) => {
@@ -920,7 +923,8 @@ export function needsYouOf(f: { status: EpisodeStatus; hold: Pick<EpisodeOpenHol
     out.push({
       kind: m.n === null ? 'FRAME' : 'STORY',
       title: `${m.n === null ? EPISODE_PROGRESS_WORDS.frame.title : quoted(m.title)}: ${lowerFirst(said)}`,
-      detail: firstSentence(m.escalation.message, f.titles ?? {}),
+      // A step that failed is named; its error (an ffmpeg log, a provider's message) is never shown (KI-369).
+      detail: FAILED_ESCALATIONS.has(m.escalation.kind) ? failedStepSentence(m.escalation.message, m.n === null ? null : quoted(m.title), m.n === null) : firstSentence(m.escalation.message, f.titles ?? {}),
       story: m.n,
       href: `/projects/${m.projectId}`,
       action: m.n === null ? w.frameAction : w.storyAction,
