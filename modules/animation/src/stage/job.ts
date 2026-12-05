@@ -61,7 +61,7 @@ import {
 import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { buildScenes } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
-import { cornerLumaOf, cornerOf, narrate, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
+import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { SURFACES_PROMPT_VERSION, SURFACES_TASK, SetSurfacesSchema, SurfacesOutput, ambientOf, cleanSurfaces, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { MAX_PROP_HEIGHT, choreographed, planScenes, type PlannedScene } from './plan.ts';
@@ -662,6 +662,8 @@ class RenderRun {
   /** With a narrator: the narration placed on the output timeline (its file outside the public directory) and metered. */
   private narration: { offsetMs: number; durationMs: number; file: string; envelope: LoudnessEnvelope } | null = null;
   private narrationSource: string | null = null;
+  /** How long after its timings' clock the narration is heard (an MP3's priming): the lively mouth is timed on the sound (SW-031). */
+  private narrationLate = 0;
 
   /** What is rendered: an approved storyboard version and its pinned narration, or a channel's sample (narrated now, under the cap). */
   private async source(): Promise<RenderSource> {
@@ -700,6 +702,7 @@ class RenderRun {
       const audio = await narration();
       this.narrationSource = join(dir, `narration-source.${AUDIO_EXT[audio.mimeType] ?? 'bin'}`);
       await writeFile(this.narrationSource, audio.bytes);
+      this.narrationLate = narrationLateMs(audio.bytes, audio.mimeType);
     }
     const file = join(dir, 'narration-timeline.wav');
     await runFfmpeg(narrationArgs(this.narrationSource, file, at.offsetMs, at.durationMs), ctx.signal);
@@ -842,6 +845,8 @@ class RenderRun {
           lumas: this.cornerLuma,
           emotions: inputs.emotions ?? [],
           words: inputs.words,
+          ...(inputs.characters ? { characters: inputs.characters } : {}),
+          narrationLateMs: this.narrationLate,
           envelope: this.narration?.envelope ?? null,
           maxHold,
           motion,

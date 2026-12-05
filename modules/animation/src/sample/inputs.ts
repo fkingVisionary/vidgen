@@ -2,6 +2,7 @@ import { wordSpans } from '@docengine/voice';
 import type { BenchFixture, FixtureLine } from '../bench/fixtures.ts';
 import type { EffectiveGuide } from '../channel/service.ts';
 import type { RenderInputs } from '../stage/inputs.ts';
+import type { NarrationCharacters } from '../stage/narrator.ts';
 import { tileShots } from '../stage/spec.ts';
 import type { CastIndex, ShotInput, StageWord } from '../stage/types.ts';
 import { sameWord, writtenOf } from '../stage/written.ts';
@@ -30,7 +31,7 @@ export function linesOf(fixture: BenchFixture): FixtureLine[] {
   return lines;
 }
 
-export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly SampleLine[]; guide: EffectiveGuide; cast: CastIndex }): Omit<RenderInputs, 'storyboard'> {
+export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly SampleLine[]; guide: EffectiveGuide; cast: CastIndex; characters?: NarrationCharacters | null }): Omit<RenderInputs, 'storyboard'> {
   const { fixture } = a;
   const said = linesOf(fixture);
   const byShot = new Map(a.lines.map((l) => [l.shotKey, l]));
@@ -71,6 +72,8 @@ export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly S
     sourced: new Map(),
     emotions: said.map((l) => l.emotion),
     notes: tiled.notes,
+    // The voice's character timings, on the same clock as the words (the lively narrator's bilabials, SW-031).
+    ...(a.characters ? { characters: a.characters } : {}),
   };
 }
 

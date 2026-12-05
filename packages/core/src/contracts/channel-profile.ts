@@ -285,6 +285,13 @@ export const ChannelNarrator = z
      * as before (his talking mouth and his reactions only).
      */
     motion: z.enum(['still', 'living']).optional(),
+    /**
+     * 'lively' (SW-031, replacing the owner's restrained choice for this channel: "his lips weren't animated
+     * enough like they weren't lining up with the words much"): the mouth follows the syllables (open on most
+     * nuclei, closed between words and on every bilabial the characters time, 6 to 8 changes a second), timed on
+     * the narration as it is heard. Absent or 'restrained': the restrained rule (SW-014) as before.
+     */
+    mouth: z.enum(['restrained', 'lively']).optional(),
   })
   .refine((n) => n.minCoverage <= n.targetCoverage, { message: 'minCoverage is above targetCoverage', path: ['minCoverage'] });
 export type ChannelNarrator = z.infer<typeof ChannelNarrator>;

@@ -26,7 +26,7 @@ import {
   SAY_WHAT_LOOK_DECISION,
   SAY_WHAT_MOUTHS_APPROVAL,
   SAY_WHAT_NARRATOR,
-  SAY_WHAT_NARRATOR_MOTION,
+  SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_NARRATOR_DECISION,
   SAY_WHAT_PACING,
   SAY_WHAT_PROFILE,
@@ -195,10 +195,10 @@ describe('the canonical Say What? profile against its bible', () => {
     // The profile parses with him (a narrator needs a presenter-only stage and a presenter) and carries the four numbers.
     expect(ChannelProfile.safeParse(profile).success).toBe(true);
     expect(SAY_WHAT_NARRATOR).toEqual({ targetCoverage: 0.75, minCoverage: 0.6, height: 0.42, maxAwayMs: 15_000 });
-    expect(profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION });
+    expect(profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
     expect(profile.visual).toMatchObject({ presence: 'presenter-only' });
     expect(profile.identity.presenter).toMatchObject({ castKey: 'say-what-presenter' });
-    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION });
+    expect(NewChannelGuideContent.parse(sayWhatGuide()).profile.visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
     // Each number is the one SW-027 gives, as a share of the story or of the frame's height, and in seconds.
     expect(SAY_WHAT_NARRATOR_DECISION).toEqual({ decision: 'SW-024', defaults: 'SW-027', date: '2026-12-04' });
     const defaults = decision(SAY_WHAT_NARRATOR_DECISION.defaults).replace(/\s+/g, ' ');

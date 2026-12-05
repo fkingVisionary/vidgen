@@ -766,12 +766,31 @@ technical lead's rules for each (SCENE-1).
   first shot are said by the narration.
 - A prop rests on the floor, the ground or a table top, or is held: never on
   a wall, a window sill or a shelf (the clog on the window ledge).
-- The narrator moves while he is on screen, restrained as his mouth is
-  (SW-024's option (b)): a breathing bob of a few pixels, a gentle sway, the
-  antennae wobbling, a small nod on stressed words, a settle and a change of
-  face (from his own expressions, by the line's mood) at sentence ends, a
-  blink every few seconds. The master's art, colours and design never
-  change, and he never leaves his corner or moves over the captions.
+- The narrator moves while he is on screen: a breathing bob of a few
+  pixels, a gentle sway, the antennae wobbling, a small nod on stressed
+  words, a settle and a change of face (from his own expressions, by the
+  line's mood) at sentence ends, a blink every few seconds. The master's
+  art, colours and design never change, and he never leaves his corner or
+  moves over the captions.
+- His lips follow the words (the owner, on the same sample, through the
+  technical lead: "on the first pass I felt like his lips weren't animated
+  enough like they weren't lining up with the words much"). For Say What?'s
+  narrator this replaces SW-014's restrained talking (half the common state,
+  open only on the loudest peaks); SW-014's option (b), the skeptical face's
+  flat line between words, and the approved art stay. With the same four
+  states and art, the mouth opens on most syllables, closes between
+  syllables and at every join between words, closes on every m, b and p,
+  changes about 6 to 7 times a second and holds each state at least three
+  frames (no flicker). It is timed to the narration as it is heard. Why it
+  looked out of step, measured on a sample's own timing path with local
+  speech: the mouth was given the words' times only (the takes' character
+  times were never passed, so it closed on 24 to 34% of the heard m, b and
+  p); a narration joined from MP3 takes is heard about 25 ms late (the
+  encoder's and the decoder's priming, kept because the join drops the
+  takes' headers), and the rig's one frame of lead came on top, so its cues
+  showed about 58 ms early; and the half state held 61 to 64% of the
+  talking frames, in runs of 9 to 10 frames, up to a second, so the mouth
+  read as one held shape. Numbers: `brand/say-what/mascot/mouths/README.md`.
 - Code checks each render before it is rendered (`people`, `no-pops`,
   `props-grounded`): a shot that breaks a rule is re-staged once with the
   reason; one that still breaks it fails the render's checks. The look judge
@@ -789,9 +808,14 @@ technical lead's rules for each (SCENE-1).
   surfaces prompt is unchanged); "stressed words" are the narration's
   loud onsets (an open mouth after a quiet stretch, at most one a second),
   as the presenter's nods are, since the script's emphasis marks are not
-  carried to the render.
-- **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging` and
-  `visual.narrator.motion`. The seed gives them once, as a new guide version,
+  carried to the render; the lively mouth keeps SW-014's three-frame hold
+  (two frames reached 8 changes a second but showed two-frame states), has
+  no lead (the measured best: it closes on every heard m, b and p, 92% with
+  one frame of lead) and moves its timings by the MP3's priming; a
+  storyboard's render, whose narration does not carry the voice's
+  character times yet, gets the lively rule on the words only.
+- **Built** (SCENE-1, 2026-12-05): the profile's `visual.staging`,
+  `visual.narrator.motion` and `visual.narrator.mouth`. The seed gives them once, as a new guide version,
   to a Say What? channel none of whose versions has had a staging:
   production's channel (at guide v5, the sound effects') gets them as guide
   v6 on its next deploy (the deploy log says "Gave the channel its scenes as

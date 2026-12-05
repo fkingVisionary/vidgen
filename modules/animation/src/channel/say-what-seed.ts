@@ -16,7 +16,7 @@ import {
   SAY_WHAT_PACING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PRESENTER_LOOK,
-  SAY_WHAT_NARRATOR_MOTION,
+  SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_SCENES_DECISION,
   SAY_WHAT_SFX_DECISION,
   SAY_WHAT_STAGING,
@@ -938,9 +938,9 @@ async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayW
             content: {
               ...content,
               pacing: { ...content.pacing, onScreenText: 'none' },
-              profile: { ...content.profile, visual: { ...content.profile.visual, staging: { ...SAY_WHAT_STAGING }, ...(narrator ? { narrator: { ...narrator, motion: SAY_WHAT_NARRATOR_MOTION } } : {}) } },
+              profile: { ...content.profile, visual: { ...content.profile.visual, staging: { ...SAY_WHAT_STAGING }, ...(narrator ? { narrator: { ...narrator, ...SAY_WHAT_NARRATOR_LIVING } } : {}) } },
             },
-            note: `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table${narrator ? ', and the narrator alive in his corner' : ''} (the owner's decision of ${SAY_WHAT_SCENES_DECISION.date}, ${SCENES_DECIDED}); the earlier versions keep their scenes for whatever is pinned to them`,
+            note: `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table${narrator ? ', and the narrator alive in his corner, his lips following the words' : ''} (the owner's decision of ${SAY_WHAT_SCENES_DECISION.date}, ${SCENES_DECIDED}); the earlier versions keep their scenes for whatever is pinned to them`,
           };
         },
         SAY_WHAT_SEED_ACTOR,
@@ -954,7 +954,7 @@ async function withScenes(db: Database, seeded: SayWhatSeedResult): Promise<SayW
   }
   if (change) {
     notes.push(
-      `Gave the channel its scenes as guide v${change.version} (${SCENES_DECIDED}: people in every shot, no words on the picture, props on the floor or a table${change.narratorMotion ? ', the narrator moving in his corner' : '; the newest version has no narrator, so none is given one'}); its earlier versions are unchanged, so a project pinned to one renders as it did`,
+      `Gave the channel its scenes as guide v${change.version} (${SCENES_DECIDED}: people in every shot, no words on the picture, props on the floor or a table${change.narratorMotion ? ', the narrator moving in his corner, his lips following the words' : '; the newest version has no narrator, so none is given one'}); its earlier versions are unchanged, so a project pinned to one renders as it did`,
     );
   }
   return { ...seeded, scenes: change, notes };

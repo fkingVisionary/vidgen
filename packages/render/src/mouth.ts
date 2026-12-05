@@ -46,6 +46,11 @@ import { SAMPLE_RATE } from './loudness.ts';
  * never for less than three frames, and closed on every bilabial when the
  * characters are timed. See mouths/README.md ("Choosing a state").
  *
+ * A rule with `syllables` (LIVELY_MOUTH_RULE, Say What?'s narrator, SW-031)
+ * follows the syllables instead: open on a loud nucleus, closed at a deep dip
+ * between two, at every join between words and on every bilabial. MOUTH_RULE
+ * has none, and its levels are what they were (mouth.test.ts).
+ *
  * An episode's frame render skips a connective segment by a hash of its data,
  * not of this code. A change here that a viewer could see needs a bump of
  * FRAME_RENDER_VERSION (modules/episode-media/src/presenter-spec.ts), or
@@ -84,6 +89,30 @@ export interface MouthRule {
   edgeFrames: number;
   /** The mouth leads the sound by this many frames. */
   leadFrames: number;
+  /** A livelier rule (SW-031): the mouth opens and closes with the syllables. Absent: the restrained rule above. */
+  syllables?: SyllableRule;
+}
+
+/**
+ * The syllabic rule (SW-031, Say What?'s narrator: "his lips weren't animated enough like they weren't lining up with
+ * the words"). Each syllable is found as a peak of the speech's loudness (its nucleus, the vowel) between two dips:
+ * the mouth opens on a loud nucleus and is half open on a quiet one, and it closes at the dip between two syllables
+ * when the voice falls far enough there, at every join between two words, and on every bilabial (character timings).
+ * The rule's holds, edges, rest and lead stay as they are.
+ */
+export interface SyllableRule {
+  /** A local peak of the smoothed amplitude at least this loud (fraction of the reference) is a syllable's nucleus. */
+  nucleus: number;
+  /** Two nuclei are two syllables when each stands at least this many times above the dip between them; else one. */
+  prominence: number;
+  /** A nucleus at least this loud (fraction of the reference) opens the mouth; a quieter one leaves it half open. */
+  openFrom: number;
+  /** The open mouth lasts while the voice stays within this fraction of its nucleus, at most maxOpenFrames. */
+  openKeep: number;
+  /** The dip between two syllables closes the mouth when it falls to this fraction of the quieter nucleus or lower. */
+  closeDepth: number;
+  /** With word timings: every join between two words closes the mouth, however little the voice falls there. */
+  closeAtJoins: boolean;
 }
 
 export const MOUTH_RULE: Readonly<MouthRule> = {
@@ -115,6 +144,25 @@ export const MOUTH_RULE: Readonly<MouthRule> = {
   edgeFrames: 3,
   // One frame (33 ms): the shape forms before the sound, well inside what viewers accept of sound after picture.
   leadFrames: 1,
+};
+
+/**
+ * Say What?'s narrator (SW-031): the syllabic rule. Tuned on local narration-shaped speech (the two sample stories'
+ * lines and two more, 267 s in four voices with their word, phoneme and character timings known), carried through a
+ * sample's own timing path (MP3 takes, joined, placed after the title card, metered): with word and character timings
+ * the mouth is open on 32–34% of the talking frames, half on 17–19%, closed on 48–50% (34–37% of the voiced frames;
+ * the rest are the pauses inside a stretch), changes 6.2 to 6.6 times a second, opens on 84–92% of the syllables'
+ * nuclei, closes at 87–91% of the joins between words and on every bilabial. MOUTH_RULE there: open 5–8%, half 61–64%,
+ * 4.1 to 4.4 changes a second, open on 15–22% of the nuclei. Every state still holds three frames (no flicker), and
+ * the shapes are timed on the sound with no lead: with the timings on the clock the narration is heard on, no lead
+ * closes on every heard bilabial (one frame: 92%, two: 60–72%), and the frame grid already shows each shape up to a
+ * frame before its sound.
+ */
+export const LIVELY_MOUTH_RULE: Readonly<MouthRule> = {
+  ...MOUTH_RULE,
+  maxOpenFrames: 5,
+  leadFrames: 0,
+  syllables: { nucleus: 0.22, prominence: 1.25, openFrom: 0.45, openKeep: 0.7, closeDepth: 0.3, closeAtJoins: true },
 };
 
 export interface LoudnessEnvelope {
@@ -268,6 +316,8 @@ function cuesFor(timings: MouthTimings, frames: number, frameMs: number): FrameC
 
 /** How much a frame wants its target: a strong target (a closure or an open peak) outweighs this many plain frames. */
 const STRONG_WEIGHT = 4;
+/** The syllabic rule's bilabials (strong 2): a closure the holds keep whatever it costs its neighbours. */
+const MUST_WEIGHT = 50;
 /** A small cost per change, so that of equally good sequences the calmer one wins... */
 const CHANGE_COST = 0.1;
 /** ...and per open frame no rule asked for, so that of two equal fixes the more restrained one wins. */
@@ -292,7 +342,8 @@ function holdStates(levels: Uint8Array, strong: Uint8Array, from: number, to: nu
   const back = new Int32Array(n * L * H).fill(-1);
   const miss = (f: number, l: number) => {
     const target = levels[from + f]!;
-    return Math.abs(l - target) * (strong[from + f] ? STRONG_WEIGHT : 1) + (l === OPEN && target !== OPEN ? UNASKED_OPEN_COST : 0);
+    const weight = strong[from + f] === 2 ? MUST_WEIGHT : strong[from + f] ? STRONG_WEIGHT : 1;
+    return Math.abs(l - target) * weight + (l === OPEN && target !== OPEN ? UNASKED_OPEN_COST : 0);
   };
   for (let l = 0; l < L; l++) cost[at(0, l, 1)] = miss(0, l);
   for (let f = 1; f < n; f++) {
@@ -355,6 +406,12 @@ function levelsFor(envelope: LoudnessEnvelope, frames: number, rule: Readonly<Mo
   const r = Math.max(0, Math.floor(rule.smoothFrames / 2));
   const loud = x.map((v, f) => voiced[f]! && v >= rule.closeBelow);
   for (const [s, e] of stretches) {
+    if (rule.syllables) {
+      // The syllabic rule (SW-031): its own targets, then the same edges, holds and lead.
+      syllableTargets(levels, strong, s, e, x, voiced, cues, rule, rule.syllables);
+      formEdges(levels, strong, s, e, frames, rule.edgeFrames);
+      continue;
+    }
     // Half by default; closed at dips (pauses included).
     levels.fill(HALF, s, e);
     for (const [a, b] of runsIn(loud, s, e)) {
@@ -437,6 +494,119 @@ function levelsFor(envelope: LoudnessEnvelope, frames: number, rule: Readonly<Mo
   // The mouth leads the sound.
   for (let f = 0; f < frames; f++) out[f] = levels[Math.min(frames - 1, f + rule.leadFrames)]!;
   return out;
+}
+
+/** The mouth forms before the first word and settles after the last: closed for `edge` frames of the silence on each side. */
+function formEdges(levels: Uint8Array, strong: Uint8Array, s: number, e: number, frames: number, edge: number) {
+  for (let f = Math.max(0, s - edge); f < s; f++) {
+    if (levels[f] === REST) {
+      levels[f] = CLOSED;
+      strong[f] = 1;
+    }
+  }
+  for (let f = e; f < Math.min(frames, e + edge); f++) {
+    if (levels[f] === REST) {
+      levels[f] = CLOSED;
+      strong[f] = 1;
+    }
+  }
+}
+
+/**
+ * The syllabic rule's targets over one stretch of speech [s, e): the nuclei (peaks of the amplitude smoothed over
+ * smoothFrames, merged where the dip between two is too shallow to part them), open on a loud nucleus and half on a
+ * quiet one; closed at a deep dip between two nuclei, at every join between two words (closeAtJoins) and on every
+ * bilabial; half elsewhere. Closures and opens are strong targets for the holds.
+ */
+function syllableTargets(levels: Uint8Array, strong: Uint8Array, s: number, e: number, x: readonly number[], voiced: readonly boolean[], cues: FrameCues | null, rule: Readonly<MouthRule>, syl: SyllableRule) {
+  const n = e - s;
+  const r = Math.max(0, Math.floor(rule.smoothFrames / 2));
+  const sm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    let k = 0;
+    for (let j = i - r; j <= i + r; j++) {
+      if (j < 0 || j >= n) continue;
+      sum += voiced[s + j] ? x[s + j]! : 0;
+      k++;
+    }
+    sm[i] = sum / k;
+  }
+  // Nuclei: local peaks (the first frame of a plateau) loud enough to be a syllable.
+  let peaks: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const before = i > 0 ? sm[i - 1]! : 0;
+    const after = i + 1 < n ? sm[i + 1]! : 0;
+    if (sm[i]! >= syl.nucleus && sm[i]! > before && sm[i]! >= after) peaks.push(i);
+  }
+  const dipBetween = (a: number, b: number) => {
+    let at = a;
+    for (let i = a; i <= b; i++) if (sm[i]! < sm[at]!) at = i;
+    return at;
+  };
+  // Two peaks the voice barely dips between are one syllable: the louder stays.
+  for (let merged = true; merged && peaks.length > 1; ) {
+    merged = false;
+    let worst = -1;
+    let worstRatio = Infinity;
+    for (let k = 1; k < peaks.length; k++) {
+      const a = peaks[k - 1]!;
+      const b = peaks[k]!;
+      const dip = Math.max(1e-9, sm[dipBetween(a, b)]!);
+      const ratio = Math.min(sm[a]!, sm[b]!) / dip;
+      if (ratio < syl.prominence && ratio < worstRatio) {
+        worstRatio = ratio;
+        worst = k;
+      }
+    }
+    if (worst > 0) {
+      const a = peaks[worst - 1]!;
+      const b = peaks[worst]!;
+      peaks = peaks.filter((p) => p !== (sm[a]! >= sm[b]! ? b : a));
+      merged = true;
+    }
+  }
+  levels.fill(HALF, s, e);
+  const close = (f: number) => {
+    levels[f] = CLOSED;
+    strong[f] = 1;
+  };
+  // A pause inside the stretch (silence shorter than the rest) is closed.
+  for (let f = s; f < e; f++) if (!voiced[f]) close(f);
+  // The dip between two syllables, when the voice falls far enough there.
+  for (let k = 1; k < peaks.length; k++) {
+    const a = peaks[k - 1]!;
+    const b = peaks[k]!;
+    const d = dipBetween(a, b);
+    if (sm[d]! <= syl.closeDepth * Math.min(sm[a]!, sm[b]!)) close(s + d);
+  }
+  if (cues) {
+    for (let f = s; f < e; f++) {
+      // Every join between two words; every bilabial, which the holds always keep.
+      if (syl.closeAtJoins && cues.gap[f]) close(f);
+      if (cues.bilabial[f]) {
+        close(f);
+        strong[f] = 2;
+      }
+    }
+  }
+  // Open on a loud nucleus, while the voice stays near it, never over a closure.
+  for (const p of peaks) {
+    const peak = sm[p]!;
+    if (peak < syl.openFrom || levels[s + p] === CLOSED) continue;
+    let a = p;
+    let b = p + 1;
+    const keep = (i: number) => i >= 0 && i < n && sm[i]! >= syl.openKeep * peak && levels[s + i] !== CLOSED;
+    while (b - a < rule.maxOpenFrames) {
+      const left = keep(a - 1) ? sm[a - 1]! : -1;
+      const right = keep(b) ? sm[b]! : -1;
+      if (left < 0 && right < 0) break;
+      if (right >= left) b++;
+      else a--;
+    }
+    levels.fill(OPEN, s + a, s + b);
+    strong.fill(1, s + a, s + b);
+  }
 }
 
 /** One mouth level (MOUTH_LEVEL) per frame of a scene `frames` long, from the narration's loudness alone. */

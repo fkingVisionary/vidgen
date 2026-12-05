@@ -54,13 +54,13 @@ export const DRAMATIC_LOOK_PROFILE_V1: ChannelProfileInput = {
 
 /**
  * A Say What? guide as it was before its scenes (guide v5, before SCENE-1):
- * no staging, the narrator without motion, short words on the picture
+ * no staging, the narrator without motion and with the restrained mouth, short words on the picture
  * (pacing.onScreenText "words"). Projects pinned to v2–v5 still render this
  * way, so the cartoon's devices (pops, the insert card, a thought bubble with
  * words) keep their tests on it.
  */
 export function beforeTheScenes<G extends { profile: { visual: object }; pacing: object }>(guide: G): G {
   const { staging: _staging, narrator, ...visual } = guide.profile.visual as { staging?: unknown; narrator?: { motion?: unknown } | null };
-  const still = narrator ? (({ motion: _motion, ...n }) => n)(narrator) : narrator;
+  const still = narrator ? (({ motion: _motion, mouth: _mouth, ...n }) => n)(narrator as { motion?: unknown; mouth?: unknown }) : narrator;
   return { ...guide, profile: { ...guide.profile, visual: { ...visual, ...(still !== undefined ? { narrator: still } : {}) } }, pacing: { ...guide.pacing, onScreenText: 'words' } };
 }

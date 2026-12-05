@@ -32,7 +32,10 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * presenter.tsx, mascot-rig.ts and episode.tsx without changing a connective
  * segment's frames: its narrator carries no motion (coldOpenNarrator), it has
  * no burned-in captions, and the rig's default amplitudes are the
- * presenter's. A new digest, the same version.
+ * presenter's. A new digest, the same version. Then mouth.ts gained the
+ * lively narrator's syllabic rule beside MOUTH_RULE, which a connective
+ * segment still uses: its levels are the same to the byte (mouth.test.ts
+ * checks them on the tuning speech). A new digest, the same version.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter or clip scene and over every scene. */
@@ -65,7 +68,7 @@ const CONSTANTS = {
   narrator: { NARRATOR_LIMITS, NARRATOR_LAYOUT, NARRATOR_TIMING, nearBlackLuma: HALO.nearBlackLuma },
 };
 
-const RECORDED = { version: 'episode-frame.3', digest: '45315e614921066d7a4f06626e99df2b72c03404b9248bef3bebf76c9da7482f' };
+const RECORDED = { version: 'episode-frame.3', digest: '082f13531731f6f24c75c645fa5d070a6453a06d599cb21a96f561f87fe9866b' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

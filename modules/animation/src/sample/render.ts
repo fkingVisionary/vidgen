@@ -39,7 +39,7 @@ export async function sampleSource(ctx: StageContext, input: SampleJobInput, fit
     reused: narration.reused,
   });
   const cast = storyCast(await castIndex(ctx.db, guide.channelId), visualPolicy(guide.content.profile));
-  const inputs = sampleRenderInputs({ fixture, lines: narration.lines, guide, cast });
+  const inputs = sampleRenderInputs({ fixture, lines: narration.lines, guide, cast, characters: narration.timedCharacters });
   return {
     inputs,
     what: 'the sample',

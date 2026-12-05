@@ -1,7 +1,9 @@
-import { decodeMouthLevels, encodeMouthLevels, MOUTH_LEVEL, RenderPresenterParams, presenterMascotFilesIn } from '@docengine/core';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { decodeMouthLevels, encodeMouthLevels, MOUTH_LEVEL, narratorMouthOffFrames, RenderPresenterParams, presenterMascotFilesIn } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { BlockMeter, SAMPLE_RATE } from './loudness.ts';
-import { frameEnergies, MOUTH_RULE, mouthLevels, type MouthTimings, shiftTimings, timedMouthLevels } from './mouth.ts';
+import { frameEnergies, LIVELY_MOUTH_RULE, MOUTH_RULE, mouthLevels, type MouthRule, type MouthTimings, shiftTimings, timedMouthLevels } from './mouth.ts';
 
 /**
  * The presenter's lip-sync: a narration loudness envelope (and its timings,
@@ -397,5 +399,144 @@ describe('timedMouthLevels: shapes from the narration timings', () => {
     expect(moved.characters!.startMs).toEqual(t.characters!.startMs.map((v) => v + 400));
     expect(moved.characters!.chars).toEqual(t.characters!.chars);
     expect(shiftTimings({ words: [] }, 10).characters).toBeNull();
+  });
+});
+
+// ── The tuning speech (SW-031) ───────────────────────────────────────────────
+
+/**
+ * Local narration-shaped speech (test/fixtures/mouth-tuning-speech.json, its `about` says how it was made): four voices,
+ * 267 s, carried through a sample's timing path, with each word's, character's, vowel's and bilabial's time known.
+ */
+interface TuningVoice {
+  voice: string;
+  frames: number;
+  heardLateMs: number;
+  amp: number[];
+  words: [number, number][];
+  chars: string;
+  charMs: [number, number][];
+  phonemes: [string, number, number, number][];
+}
+const TUNING = JSON.parse(readFileSync(new URL('../test/fixtures/mouth-tuning-speech.json', import.meta.url), 'utf8')) as { voices: TuningVoice[] };
+const tuningEnvelope = (v: TuningVoice) => envelope(v.amp.map((a) => a / 1e5));
+const tuningTimings = (v: TuningVoice, characters: boolean): MouthTimings => ({
+  words: v.words.map(([startMs, endMs]) => ({ startMs, endMs })),
+  characters: characters ? { chars: [...v.chars], startMs: v.charMs.map((x) => x[0]), endMs: v.charMs.map((x) => x[1]) } : null,
+});
+
+/** A mouth's statistics on a tuning voice, the sound heard `lateMs` after the timings and the mouth `lead` frames ahead of it. */
+function tuningStats(v: TuningVoice, levels: Uint8Array, lead: number) {
+  const frameOf = (ms: number) => Math.floor((ms + v.heardLateMs) / FRAME_MS);
+  let talking = 0;
+  let changes = 0;
+  const count = [0, 0, 0, 0];
+  for (let f = 0; f < levels.length; f++) {
+    count[levels[f]!]!++;
+    if (levels[f] !== R) talking++;
+    if (f > 0 && levels[f] !== R && levels[f - 1] !== R && levels[f] !== levels[f - 1]) changes++;
+  }
+  const talkRuns = runs(levels).filter(([l]) => l !== R);
+  const shown = (a: number, b: number) => levels.subarray(Math.max(0, frameOf(a) - lead), Math.max(frameOf(a) - lead + 1, frameOf(b - 1) - lead + 1));
+  const vowels = v.phonemes.filter(([p]) => p === 'V');
+  // Every m, b and p the characters time (not ph, nor a final mb): a closed frame over it as heard.
+  const bilabials = [...v.chars].flatMap((ch, k) => {
+    const c = ch.toLowerCase();
+    const next = (v.chars[k + 1] ?? ' ').toLowerCase();
+    const prev = (v.chars[k - 1] ?? ' ').toLowerCase();
+    return 'mbp'.includes(c) && !(c === 'p' && next === 'h') && !(c === 'b' && prev === 'm' && !/[a-z]/.test(next)) ? [v.charMs[k]!] : [];
+  });
+  let joins = 0;
+  let joinsClosed = 0;
+  for (let i = 1; i < vowels.length; i++) {
+    const [, as, ae, aw] = vowels[i - 1]!;
+    const [, bs, be, bw] = vowels[i]!;
+    if (aw === bw || bs - ae > 400) continue;
+    joins++;
+    if (levels.subarray(frameOf((as + ae) / 2) - lead + 1, frameOf((bs + be) / 2) - lead).some((l) => l === CLOSED)) joinsClosed++;
+  }
+  return {
+    open: count[OPEN]! / talking,
+    half: count[HALF]! / talking,
+    changesPerSec: changes / (talking / 30),
+    minRun: Math.min(...talkRuns.map(([, , n]) => n)),
+    nucleiOpen: vowels.filter(([, a, b]) => shown(a, b).some((l) => l === OPEN)).length / vowels.length,
+    bilabialsClosed: bilabials.filter(([a, b]) => shown(a, b).some((l) => l === CLOSED)).length / bilabials.length,
+    joinsClosed: joinsClosed / joins,
+    mouthOff: narratorMouthOffFrames(levels, [{ fromMs: 0, toMs: (levels.length * 1000) / 30 }], v.words.map(([startMs, endMs]) => ({ startMs, endMs })), 30),
+  };
+}
+
+describe('the restrained rule is as it was (SW-031 adds a rule beside it)', () => {
+  it('gives the same levels on the tuning speech, to the byte, from loudness, words and characters', () => {
+    const h = createHash('sha256');
+    for (const v of TUNING.voices) {
+      h.update(mouthLevels(tuningEnvelope(v), v.frames));
+      h.update(timedMouthLevels(tuningEnvelope(v), tuningTimings(v, false), v.frames));
+      h.update(timedMouthLevels(tuningEnvelope(v), tuningTimings(v, true), v.frames));
+    }
+    // Recorded with mouth.ts as it was before the syllabic rule.
+    expect(h.digest('hex')).toBe('e7567534feada5ee6319a19769637f54d88a26485c75d78a1f4365247c41b08a');
+  });
+
+  it('reads as one held half shape: half on most talking frames, open on few, about four changes a second (the narrator before SW-031)', () => {
+    for (const v of TUNING.voices) {
+      const st = tuningStats(v, timedMouthLevels(tuningEnvelope(v), tuningTimings(v, false), v.frames), MOUTH_RULE.leadFrames);
+      expect(st.half, v.voice).toBeGreaterThan(0.58);
+      expect(st.open, v.voice).toBeLessThan(0.1);
+      expect(st.changesPerSec, v.voice).toBeLessThan(4.5);
+      expect(st.nucleiOpen, v.voice).toBeLessThan(0.25);
+    }
+  });
+});
+
+describe('the lively rule (SW-031): the mouth follows the syllables', () => {
+  const lively = (v: TuningVoice, characters: boolean, rule: Readonly<MouthRule> = LIVELY_MOUTH_RULE) =>
+    timedMouthLevels(tuningEnvelope(v), shiftTimings(tuningTimings(v, characters), v.heardLateMs), v.frames, rule);
+
+  it('opens on most nuclei and on about a third of the talking frames, closes between words and on every timed bilabial, changes 6 to 8 times a second, never under the hold', () => {
+    for (const v of TUNING.voices) {
+      const st = tuningStats(v, lively(v, true), LIVELY_MOUTH_RULE.leadFrames);
+      expect(st.open, v.voice).toBeGreaterThan(0.28);
+      expect(st.open, v.voice).toBeLessThan(0.38);
+      expect(st.changesPerSec, v.voice).toBeGreaterThanOrEqual(6);
+      expect(st.changesPerSec, v.voice).toBeLessThanOrEqual(8);
+      expect(st.minRun, v.voice).toBeGreaterThanOrEqual(LIVELY_MOUTH_RULE.minHoldFrames);
+      expect(st.nucleiOpen, v.voice).toBeGreaterThan(0.8);
+      expect(st.joinsClosed, v.voice).toBeGreaterThan(0.85);
+      expect(st.bilabialsClosed, v.voice).toBe(1);
+      expect(st.mouthOff, v.voice).toBe(0);
+    }
+  });
+
+  it("keeps the restrained rule's hold and rest: three frames, rest exactly where loudness alone rests", () => {
+    expect(LIVELY_MOUTH_RULE.minHoldFrames).toBe(MOUTH_RULE.minHoldFrames);
+    for (const v of TUNING.voices) {
+      const levels = lively(v, true);
+      const loud = mouthLevels(tuningEnvelope(v), v.frames, { ...MOUTH_RULE, leadFrames: LIVELY_MOUTH_RULE.leadFrames });
+      expect([...levels].map((l) => (l === R ? 1 : 0))).toEqual([...loud].map((l) => (l === R ? 1 : 0)));
+    }
+  });
+
+  it('is timed on the sound: with no lead it closes on every heard bilabial; a frame of lead loses some, a mistimed clock more', () => {
+    const v = TUNING.voices[0]!;
+    expect(LIVELY_MOUTH_RULE.leadFrames).toBe(0);
+    const now = tuningStats(v, lively(v, true), 0).bilabialsClosed;
+    // Checked against the sound itself (no allowance for a lead).
+    const lead1 = tuningStats(v, lively(v, true, { ...LIVELY_MOUTH_RULE, leadFrames: 1 }), 0).bilabialsClosed;
+    // The timings left on the alignment's clock (not moved by the MP3's priming): the closures land 25 ms early.
+    const early = tuningStats(v, timedMouthLevels(tuningEnvelope(v), tuningTimings(v, true), v.frames, LIVELY_MOUTH_RULE), 0).bilabialsClosed;
+    expect(now).toBe(1);
+    expect(lead1).toBeLessThan(1);
+    expect(early).toBeLessThan(1);
+  });
+
+  it("without characters (a storyboard's words only) still follows the syllables", () => {
+    for (const v of TUNING.voices) {
+      const st = tuningStats(v, lively(v, false), 0);
+      expect(st.open, v.voice).toBeGreaterThan(0.28);
+      expect(st.changesPerSec, v.voice).toBeGreaterThanOrEqual(6);
+      expect(st.nucleiOpen, v.voice).toBeGreaterThan(0.8);
+    }
   });
 });

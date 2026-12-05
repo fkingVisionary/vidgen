@@ -34,7 +34,8 @@ import {
   type StagePop,
   type StageProp,
 } from '@docengine/core';
-import { cameraAt, longestStillMs, msToFrame, needsHalo, propAt, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope } from '@docengine/render';
+import { parseMp3 } from '@docengine/providers';
+import { cameraAt, LIVELY_MOUTH_RULE, longestStillMs, MOUTH_RULE, msToFrame, needsHalo, propAt, shiftTimings, specFrames, timedMouthLevels, type CameraPose, type LoudnessEnvelope, type MouthTimings } from '@docengine/render';
 import sharp from 'sharp';
 import { actorHalfWidth, type SpriteAspect } from './motion.ts';
 import { FRAME_ASPECT, FLOOR_Y, halfWidth, MAX_OVERLAP } from './rules.ts';
@@ -786,11 +787,54 @@ export function withSentenceFaces(track: readonly PresenterBeat[], sentences: re
 
 // ── The spec, the measures, the report ───────────────────────────────────────
 
-/** The mouth over the whole video, one level a frame: the narration's loudness and words on the video's clock (none metered: at rest). */
-export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number): Uint8Array {
+/** The characters of a narration as its voice timed them (NarrationAlignment's), on some clock. */
+export type NarrationCharacters = NonNullable<MouthTimings['characters']>;
+
+/**
+ * The lively mouth (SW-031, the profile's narrator.mouth 'lively'): the syllabic rule, with the narration's characters
+ * where the voice timed them (on the narration's clock, moved by `offsetMs` onto the video's as its words are), and
+ * every timing moved onto the clock the narration is heard on (`lateMs`, narrationLateMs).
+ */
+export interface LivelyMouth {
+  characters?: NarrationCharacters | null;
+  /** Where the narration starts on the video's timeline (the assembled spec's offsetMs: the title card). */
+  offsetMs: number;
+  lateMs: number;
+}
+
+/**
+ * The mouth over the whole video, one level a frame: the narration's loudness and words on the video's clock (none
+ * metered: at rest). With `lively`, the syllabic rule on the timings as heard; without, the restrained rule as before.
+ */
+export function narratorMouth(envelope: LoudnessEnvelope | null, words: readonly { startMs: number; endMs: number }[], frames: number, lively?: LivelyMouth): Uint8Array {
   const n = Math.min(frames, NARRATOR_LIMITS.maxFrames);
-  const levels = envelope ? timedMouthLevels(envelope, { words }, n) : new Uint8Array(n).fill(MOUTH_LEVEL.rest);
+  if (!envelope) return new Uint8Array(n).fill(MOUTH_LEVEL.rest);
+  if (!lively) return timedMouthLevels(envelope, { words }, n, MOUTH_RULE).subarray(0, n);
+  const characters = lively.characters ? shiftTimings({ words: [], characters: lively.characters }, lively.offsetMs).characters : null;
+  const levels = timedMouthLevels(envelope, shiftTimings({ words, characters }, lively.lateMs), n, LIVELY_MOUTH_RULE);
   return levels.subarray(0, n);
+}
+
+/**
+ * The samples an MP3 decoder plays before a file's first sound when the file does not say to skip them: the encoder's
+ * delay (576, LAME's) and the decoder's own (529). A narration joined from MP3 takes (joinClips) carries no such
+ * header, so it is heard this much after the clock its words were timed on (measured on locally encoded takes through
+ * a sample's timing path: 23.9 to 25.1 ms at 44.1 kHz, SW-031).
+ */
+export const MP3_PRIMING_SAMPLES = 1105;
+
+/** How long after its timings' clock a narration file is heard (ms): an MP3 without a gapless header (its priming), else 0. */
+export function narrationLateMs(bytes: Uint8Array, mimeType: string): number {
+  if (mimeType !== 'audio/mpeg') return 0;
+  try {
+    const info = parseMp3(bytes);
+    // A file that keeps its own Xing/Info header tells the decoder to skip the priming.
+    const head = Buffer.from(bytes.subarray(0, Math.min(bytes.length, (info.ranges[0]?.start ?? 0) + 4))).toString('latin1');
+    if (/Xing|Info/.test(head)) return 0;
+    return (MP3_PRIMING_SAMPLES / info.sampleRate) * 1000;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -895,6 +939,10 @@ export interface NarrateInput {
   emotions?: readonly DeliveryEmotion[];
   /** The narration's words on the narration clock, as the script writes them: with narrator.motion 'living', his sentences (SW-031). */
   words?: readonly StageWord[];
+  /** The narration's characters on the narration clock, where its voice timed them: with narrator.mouth 'lively', its bilabials close his mouth (SW-031). */
+  characters?: NarrationCharacters | null;
+  /** How long after its timings' clock the narration is heard (narrationLateMs): the lively mouth is timed on the sound. */
+  narrationLateMs?: number;
   /** The narration metered on the video's clock (null: not metered, the mouth rests). */
   envelope: LoudnessEnvelope | null;
   maxHold: number;
@@ -961,7 +1009,9 @@ export function narrate(a: NarrateInput): Narrated {
     }
     return { ...s, params: c.params };
   });
-  const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec));
+  // Lively (SW-031): the syllabic rule, with the characters on the video's clock, timed on the narration as heard.
+  const lively: LivelyMouth | undefined = a.narrator.mouth === 'lively' ? { characters: a.characters ?? null, offsetMs: first.offsetMs, lateMs: a.narrationLateMs ?? 0 } : undefined;
+  const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec), lively);
   const windows = plan.windows.map(({ scenes: _s, ...w }) => w);
   const narrator: RenderNarrator = {
     files: a.files,

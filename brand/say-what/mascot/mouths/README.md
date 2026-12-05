@@ -80,6 +80,47 @@ There are 18 files, `<expression>_<state>.svg`. Each is a small standalone SVG 1
   timings show them. It also closes for 100 ms before the first word and after the last.
 - Every state holds at least three frames (100 ms). After 0.8 s of silence the face is at rest again.
 
+**Say What?'s narrator talks livelier (SW-031).** The owner on the production sample: "on the first pass I felt
+like his lips weren't animated enough like they weren't lining up with the words much". The profile's
+`narrator.mouth: 'lively'` (guide v6) replaces the restrained rule above for the narrator in his corner, with the same
+four states and art (no new drawings). `LIVELY_MOUTH_RULE` in `mouth.ts`:
+
+- Each syllable is a peak of the narration's loudness (its nucleus). The mouth opens on a loud nucleus and is half open
+  on a quiet one.
+- It closes at the dip between two syllables when the voice falls far enough there, at every join between two words,
+  and on every m, b and p the character timings show (a closure the holds always keep).
+- The holds (three frames), the edges and the rest are the restrained rule's. There is no lead: the timings are moved
+  onto the clock the narration is heard on instead (below).
+
+Measured on local narration-shaped speech: the two sample stories' lines and two more, 267 s in four voices with
+their word, phoneme and character timings known. The speech went through a sample's own timing path: MP3 takes,
+joined, placed after the title card, metered. It is `packages/render/test/fixtures/mouth-tuning-speech.json`.
+
+| On the tuning speech (four voices) | Before: the restrained rule, as the narrator had it (words only) | After: the lively rule (words and characters, as heard) |
+|---|---|---|
+| Open, of the talking frames | 5–8% | 32–34% |
+| Half | 61–64%, in runs of 9–10 frames on average, up to 28–33 (1 s) | 17–19%, runs of about 4 frames, up to 7–8 |
+| Closed (pauses inside a stretch included) | 31–33% | 48–50% (34–37% of the voiced frames) |
+| Changes a second | 4.1–4.4 | 6.2–6.6 |
+| Shortest state | 3 frames | 3 frames |
+| Syllable nuclei shown open | 15–22% | 84–93% |
+| Joins between words closed | 58–71% | 87–91% |
+| Bilabials closed, as heard | 24–34% | 100% |
+| Mouth open with no word heard (the Judge's rule) | 0 frames | 0 frames |
+
+With words only (a storyboard's render, whose narration does not carry the characters yet) the lively rule gives open
+32–34%, 6.3–6.6 changes a second and open on 84–93% of the nuclei. It closes on 66–76% of the bilabials.
+
+**Timed on the sound.** A narration joined from MP3 takes is heard 23.9–25.1 ms after the clock its words are timed on.
+The join drops each take's gapless header, so the decoder plays the encoder's and its own priming: 1105 samples,
+25.1 ms at 44.1 kHz. Each take also lands within ±13 ms of its place, because the silence between takes is written in
+whole 26 ms frames. The restrained rule's one frame of lead came on top of that: its word and bilabial cues showed
+about 58 ms before they were heard. The lively mouth moves its timings by the priming (`narrationLateMs`) and has no
+lead.
+- With no lead, it closes on every heard bilabial.
+- With one frame of lead, it closes on 92% of them; with two frames, on 60–72%.
+- The frame grid already shows each shape up to a frame before its sound.
+
 The review sheet's talking strip is only a montage of the states: it maps a made-up loudness sequence
 frame by frame (closed below 0.20, half below 0.55, open from 0.55), without the rig's holds.
 

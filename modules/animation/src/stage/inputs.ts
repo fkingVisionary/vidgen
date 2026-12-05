@@ -7,6 +7,7 @@ import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
+import type { NarrationCharacters } from './narrator.ts';
 import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
 import { sameWord, writtenOf } from './written.ts';
 
@@ -33,6 +34,11 @@ export interface RenderInputs {
   /** The delivery emotion of each spine block of the narration, in order (the narrator's rest face: a somber story's is not a grin). */
   emotions: DeliveryEmotion[];
   notes: string[];
+  /**
+   * The narration's characters on its clock, where its voice timed them (a sample's takes): the lively narrator's
+   * mouth closes on their bilabials (SW-031). Absent: words only (a storyboard's render reads its spine's words).
+   */
+  characters?: NarrationCharacters | null;
 }
 
 /**

@@ -8,7 +8,7 @@ import {
   SAY_WHAT_CHANNEL,
   SAY_WHAT_FIRST_LOOK,
   SAY_WHAT_NARRATOR,
-  SAY_WHAT_NARRATOR_MOTION,
+  SAY_WHAT_NARRATOR_LIVING,
   SAY_WHAT_PRESENTER,
   SAY_WHAT_PROFILE,
   SAY_WHAT_SFX,
@@ -190,7 +190,7 @@ describe('seedSayWhat on an empty database', () => {
     expect(guide.content.visualStyle.promptFragment).toBe(CARTOON_STYLE_PACK.promptFragment);
     expect(guide.content.pacing.onScreenText).toBe('none');
     expect(guide.content.profile.visual).toMatchObject({ medium: 'cut-out cartoon', lighting: 'flat-even', shading: 'none', presence: 'presenter-only', narrator: SAY_WHAT_NARRATOR, staging: SAY_WHAT_STAGING });
-    expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION });
+    expect((guides[0]!.profile as { visual: { narrator?: unknown } }).visual.narrator).toEqual({ ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING });
     expect(sfxOf(guides[0]!)).toEqual(SAY_WHAT_SFX);
     expect(guide.content.profile.sfx).toEqual(SAY_WHAT_SFX);
     // The anchors: the cartoon look's approved drawings (the files History & Economics was seeded with), in this channel's library.
@@ -1150,9 +1150,9 @@ async function beforeTheScenes(storage: StorageProvider) {
   expect(guides.map(motionOf)).toEqual(guides.map(() => undefined));
   return { channelId, guides };
 }
-const SCENES_VERSION_NOTE = `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table, and the narrator alive in his corner (the owner's decision of 2026-12-05, SW-031, the owner's notes on the first sample); the earlier versions keep their scenes for whatever is pinned to them`;
+const SCENES_VERSION_NOTE = `${SAY_WHAT_SCENES_NOTE}: people in every shot, no floating words, props on the floor or a table, and the narrator alive in his corner, his lips following the words (the owner's decision of 2026-12-05, SW-031, the owner's notes on the first sample); the earlier versions keep their scenes for whatever is pinned to them`;
 const gaveScenes = (version: number) =>
-  `Gave the channel its scenes as guide v${version} (SW-031, the owner's notes on the first sample: people in every shot, no words on the picture, props on the floor or a table, the narrator moving in his corner); its earlier versions are unchanged, so a project pinned to one renders as it did`;
+  `Gave the channel its scenes as guide v${version} (SW-031, the owner's notes on the first sample: people in every shot, no words on the picture, props on the floor or a table, the narrator moving in his corner, his lips following the words); its earlier versions are unchanged, so a project pinned to one renders as it did`;
 
 describe('seedSayWhat and the scenes (SW-031)', () => {
   it("gives production's channel its scenes once, as guide v6 on top of v5; the earlier versions and what is pinned to them are untouched", async () => {
@@ -1171,7 +1171,7 @@ describe('seedSayWhat and the scenes (SW-031)', () => {
     expect(guides[5]).toMatchObject({ version: 6, createdBy: 'seed', basedOnId: was[4]!.id, note: SCENES_VERSION_NOTE });
     // Its content is v5's with the staging, the living narrator and no words on the picture: nothing else changes.
     const v5 = was[4]!.profile as StoredProfile;
-    expect(JSON.parse(JSON.stringify(guides[5]!.profile))).toEqual({ ...v5, visual: { ...v5.visual, staging: SAY_WHAT_STAGING, narrator: { ...SAY_WHAT_NARRATOR, motion: 'living' } } });
+    expect(JSON.parse(JSON.stringify(guides[5]!.profile))).toEqual({ ...v5, visual: { ...v5.visual, staging: SAY_WHAT_STAGING, narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING } } });
     expect(guides[5]!.pacing).toEqual({ ...(was[4]!.pacing as object), onScreenText: 'none' });
     expect((was[4]!.pacing as { onScreenText: string }).onScreenText).toBe('words');
     for (const k of ['visualStyle', 'captionStyle', 'musicTone', 'rules', 'scriptStyle'] as const) expect(guides[5]![k], k).toEqual(was[4]![k]);
@@ -1186,7 +1186,7 @@ describe('seedSayWhat and the scenes (SW-031)', () => {
     expect(kept.profile.visual.narrator?.motion).toBeUndefined();
     const later = await new ProjectService({ db }).createProject({ ...tulipInput, title: 'Tulip Mania, again' }, 'test');
     await setProjectChannel(db, later.id, 'say-what');
-    expect(await resolveChannelConfig(db, later.id)).toMatchObject({ guide: { version: 6 }, profile: { visual: { staging: SAY_WHAT_STAGING, narrator: { motion: 'living' } } } });
+    expect(await resolveChannelConfig(db, later.id)).toMatchObject({ guide: { version: 6 }, profile: { visual: { staging: SAY_WHAT_STAGING, narrator: SAY_WHAT_NARRATOR_LIVING } } });
 
     // Every later deploy writes nothing.
     const after = await counts();

@@ -196,8 +196,7 @@ Also the little mascot needs some body movement".
   own segments keep theirs).
 - A prop rests on the floor, the ground or a table top, or is held by a
   character: never on a wall, a window sill or a shelf, never in mid-air.
-- The narrator is alive in his corner, restrained as his mouth is: he
-  breathes, sways and leans a degree or so (a bob of about 3 px at 1080p),
+- The narrator is alive in his corner: he breathes, sways and leans a degree or so (a bob of about 3 px at 1080p),
   his antennae wobble, he nods and leans in on stressed words, settles (a
   small dip and nod) at the end of each sentence, and blinks every 2.4 to
   4.8 s (not the excited face, whose eyes are outlined arcs). Between
@@ -207,6 +206,15 @@ Also the little mascot needs some body movement".
   skeptical, a neutral exclamation excited unless the story is somber).
   Only the master's own art moves; his design, colours and corner never
   change, and he never moves over the captions.
+- His lips follow the words (`narrator.mouth: 'lively'`, SW-031): with the
+  approved four states (rest, closed, half, open) and no new drawings, the
+  mouth opens on most syllables (open about a third of the talking frames),
+  closes between syllables, at every join between words and on every m, b
+  and p the voice's character times show, changes 6 to 7 times a second and
+  holds each state at least three frames. It is timed on the narration as
+  heard: a narration joined from MP3 takes plays about 25 ms after its
+  alignment's clock, and the mouth moves by that, with no lead. The cold
+  open's and the episode's presenter keep SW-014's restrained talking.
 - The captions show the script's words as written, with their punctuation
   and capitals, and a caption breaks at every sentence end and every scene
   cut: no word is carried into the next sentence or the next shot.

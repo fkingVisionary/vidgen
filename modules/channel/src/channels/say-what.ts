@@ -250,6 +250,16 @@ export const SAY_WHAT_STAGING = { peopleInEveryShot: true, textPops: false, prop
 /** The narrator's restrained living motion (SW-031): breathing, a sway, the antennae, nods, a settle and a blink. */
 export const SAY_WHAT_NARRATOR_MOTION = 'living' as const satisfies ChannelNarrator['motion'];
 
+/**
+ * His lively mouth (SW-031, the owner on the same sample: "on the first pass I felt like his lips weren't animated
+ * enough like they weren't lining up with the words much"): the syllabic rule on the narration as heard, replacing the
+ * restrained talking the owner chose for this channel (SW-014's option (b)).
+ */
+export const SAY_WHAT_NARRATOR_MOUTH = 'lively' as const satisfies ChannelNarrator['mouth'];
+
+/** What guide v6 adds to the narrator (SW-031): the living motion and the lively mouth. */
+export const SAY_WHAT_NARRATOR_LIVING = { motion: SAY_WHAT_NARRATOR_MOTION, mouth: SAY_WHAT_NARRATOR_MOUTH } as const satisfies Partial<ChannelNarrator>;
+
 // ── The profile ──────────────────────────────────────────────────────────────
 
 /** The episode budget for five stories (SW-012); a pilot's is scaled by its story count (about $66 for three). */
@@ -333,7 +343,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
       framing: 'illustrated true-story documentary',
       // The presenter is never cast into a story scene; he narrates each story from his corner (SW-024, SW-027).
       presence: 'presenter-only',
-      narrator: { ...SAY_WHAT_NARRATOR, motion: SAY_WHAT_NARRATOR_MOTION },
+      narrator: { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING },
       periodCostume: true,
       visualProfileFamilyId: ids.visualProfileFamilyId ?? null,
       render: {
