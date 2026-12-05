@@ -1,15 +1,14 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { EPISODE_ESCALATED, EPISODE_LOOPS, EpisodeEscalatedData, type EpisodeStatus } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
-import { ConflictError, ProjectService } from '@docengine/pipeline';
+import { EPISODE_ESCALATED, EPISODE_LOOPS, EpisodeEscalatedData } from '@docengine/core';
+import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
-import { seedEpisodeFrame, type EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
+import type { EpisodeFrameFixture } from '../../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { EPISODE_ASSEMBLER_VERSION, cutManifestHash } from '../../../episode-media/src/assemble.ts';
 import { EPISODE_BUDGET_GRANTED, episodeBudget } from './budget.ts';
 import { seedCall } from './cost-fixtures.ts';
 import type { DirectorDeps } from './director-ctx.ts';
 import { EpisodeDirector, type AdvanceResult } from './director.ts';
+import { assembled as assembledFixture, fakePackager, qaDone as qaDoneFixture, renderedEpisode as renderedFixture, type QaFindingSeed } from './finish-fixtures.ts';
 import { EpisodeService } from './service.ts';
 import { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, manifestHashOf } from './steps/assembling.ts';
 import { EPISODE_PACKAGING_ESTIMATE_USD } from './steps/qa.ts';
@@ -34,32 +33,13 @@ afterEach(async () => {
   directors = [];
 });
 
-const json = (v: unknown) => v as Prisma.InputJsonValue;
-const hex = () => randomBytes(16).toString('hex');
-
-/** A scripted Packager: each call recorded; `conflict` makes it answer as a run that is paying for the cut already. */
-function fakePackager(o: { conflict?: boolean } = {}) {
-  const calls: string[] = [];
-  const packaged = new Set<string>();
-  const packager: NonNullable<DirectorDeps['packager']> = {
-    packageEpisode: async (_episodeId: string, cutId: string) => {
-      calls.push(cutId);
-      if (o.conflict) throw new ConflictError('Cut v1 is being packaged by another run (its call to the Packager started 3 s ago): ask again once its package is stored, or after 12:00 if that run stopped');
-      packaged.add(cutId);
-      return {} as never;
-    },
-    forEpisodeCut: async (cutId: string) => (packaged.has(cutId) ? ({ shortfall: null } as never) : null),
-  };
-  return { packager, calls };
-}
+const service = () => new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 });
 
 function director(o: { packager?: DirectorDeps['packager'] } = {}): EpisodeDirector {
   const d = new EpisodeDirector({ db, projects: new ProjectService({ db }), nudgeMember: () => undefined, ...(o.packager ? { packager: o.packager } : {}) });
   directors.push(d);
   return d;
 }
-
-const service = () => new EpisodeService({ db, projects: new ProjectService({ db }), videoCeilingUsd: 20 });
 
 /** An advance, then the budget rule: what the episode has committed never passes its cap. */
 async function look(d: EpisodeDirector, episodeId: string): Promise<AdvanceResult> {
@@ -69,54 +49,13 @@ async function look(d: EpisodeDirector, episodeId: string): Promise<AdvanceResul
   return r;
 }
 
-async function fakeAsset(projectId: string, durationMs: number) {
-  const id = randomUUID();
-  return db.mediaAsset.create({ data: { id, projectId, kind: 'RENDER', storageKey: `test/episode/${id}.mp4`, mimeType: 'video/mp4', sizeBytes: BigInt(1024), checksumSha256: hex(), durationMs, isMock: true } });
-}
-
-/** An episode whose every segment is RENDERED (a fake file each), its stories rendered on their projects. */
-async function renderedEpisode(status: EpisodeStatus = 'ASSEMBLING'): Promise<EpisodeFrameFixture> {
-  const f = await seedEpisodeFrame(db, { stories: 2, frameStatus: 'VOICE_COMPLETE', episodeStatus: status });
-  for (const s of f.stories) await db.project.update({ where: { id: s.projectId }, data: { status: 'STORYBOARD_APPROVED' } });
-  const segments = await db.episodeSegment.findMany({ where: { episodeId: f.episodeId, orderVersion: 1 }, orderBy: { position: 'asc' } });
-  for (const s of segments) {
-    const asset = await fakeAsset(s.storyProjectId ?? f.frameProjectId, s.role === 'STORY' ? 300_000 : 20_000);
-    await db.episodeSegment.update({ where: { id: s.id }, data: { status: 'RENDERED', assetId: asset.id, inputHash: hex(), durationMs: asset.durationMs } });
-  }
-  return f;
-}
-
+const renderedEpisode = () => renderedFixture(db);
+const assembled = (f: EpisodeFrameFixture, cutId: string, outcome?: 'READY' | 'FAILED' | 'LOST') => assembledFixture(db, f, cutId, outcome);
+const qaDone = (f: EpisodeFrameFixture, cutId: string, blocking: QaFindingSeed[]) => qaDoneFixture(db, f, cutId, blocking);
 const cuts = (episodeId: string) => db.episodeCut.findMany({ where: { episodeId }, orderBy: { version: 'asc' } });
 const jobsOf = (projectId: string, type: 'EPISODE_ASSEMBLE' | 'EPISODE_QA') => db.job.findMany({ where: { projectId, type }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
 const escalations = async (frameProjectId: string) =>
   (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map((e) => EpisodeEscalatedData.parse(e.data));
-
-/** The cut's live assembly job ends as the stage ends it: SUCCEEDED with the cut READY (a master), or FAILED. */
-async function assembled(f: EpisodeFrameFixture, cutId: string, outcome: 'READY' | 'FAILED' | 'LOST' = 'READY') {
-  const job = await db.job.findFirstOrThrow({ where: { projectId: f.frameProjectId, type: 'EPISODE_ASSEMBLE', status: { in: ['QUEUED', 'RUNNING'] }, input: { path: ['cutId'], equals: cutId } } });
-  if (outcome === 'READY') {
-    const master = await fakeAsset(f.frameProjectId, 700_000);
-    await db.episodeCut.update({ where: { id: cutId }, data: { status: 'READY', assetId: master.id, durationMs: 700_000, assembleJobId: job.id, chapters: json([{ startMs: 0, title: 'The cold open', segmentKey: 'COLD_OPEN' }]) } });
-    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
-    return;
-  }
-  // FAILED: the stage failed the cut (failCut). LOST: the job died before it claimed the cut (the cut stays ASSEMBLING).
-  if (outcome === 'FAILED') await db.episodeCut.update({ where: { id: cutId }, data: { status: 'FAILED', assembleJobId: job.id } });
-  await db.job.update({ where: { id: job.id }, data: { status: 'FAILED', error: outcome === 'FAILED' ? 'ffmpeg could not join the segments (test)' : 'the worker stopped (test)', completedAt: new Date() } });
-}
-
-/** The cut's live QA job ends with its report (one per cut and QA version: a rerun replaces it). */
-async function qaDone(f: EpisodeFrameFixture, cutId: string, blocking: { check: string; target: string; segmentKey?: string | null; detail: string }[]) {
-  const job = await db.job.findFirstOrThrow({ where: { projectId: f.frameProjectId, type: 'EPISODE_QA', status: { in: ['QUEUED', 'RUNNING'] }, input: { path: ['cutId'], equals: cutId } } });
-  const findings = json({ overallScore: blocking.length ? 40 : 90, categoryScores: {}, warnings: [], blockingErrors: blocking.map((b) => ({ ...b, segmentKey: b.segmentKey ?? null, message: b.detail })), review: { status: blocking.some((b) => b.target === 'QA') ? 'incomplete' : 'done' } });
-  const report = await db.qaReport.upsert({
-    where: { episodeCutId_qaVersion: { episodeCutId: cutId, qaVersion: 'episode-qa.1' } },
-    create: { projectId: f.frameProjectId, episodeCutId: cutId, qaVersion: 'episode-qa.1', findings, hasBlockingErrors: blocking.length > 0, overallScore: blocking.length ? 40 : 90 },
-    update: { findings, hasBlockingErrors: blocking.length > 0 },
-  });
-  await db.episodeCut.update({ where: { id: cutId }, data: { qaReportId: report.id } });
-  await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
-}
 
 /** An episode at QA with cut v1 READY, its QA job queued (the Director's own looks: a cut, then QA). */
 async function atQa(d: EpisodeDirector): Promise<{ f: EpisodeFrameFixture; cutId: string }> {
