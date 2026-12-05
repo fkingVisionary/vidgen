@@ -3,11 +3,11 @@ import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } 
 import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, MockAIProvider, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { FRAME_TASKS, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
+import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { recheckForApproval } from './editing.ts';
 import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE } from './episode-prompts.ts';
-import { EPISODE_SCRIPT_TASKS, framePrechecks, loadFrameVersion } from './episode.ts';
+import { EPISODE_SCRIPT_TASKS, framePrechecks, loadFrameVersion, renderFrameDraft } from './episode.ts';
 import { createScriptStage } from './stage.ts';
 
 const db = useTestDatabase();
@@ -245,6 +245,62 @@ describe('episode script writer (mock AI, real database)', () => {
     // The gate's own check reads the opening from the version: a cold open edited away from the title is sent back.
     const edited = sectionsOf(v1).map((x) => (x.seq === 1 ? { ...x, blocks: [{ ...x.blocks[0]!, text: 'Welcome back!' }] } : x));
     expect(framePrechecks(v1.meta, edited).map((f) => [f.kind, f.section])).toEqual([['TITLE', 1]]);
+  });
+
+  it("writes the pilot's frame under a money theme (SW-033): the title flash, an intro of about 20 seconds that names no story, the transitions and the conclusion", async () => {
+    const frame = await seedEpisodeFrame(db, {
+      titleFlash: true,
+      storySet: PILOT_STORIES,
+      theme: { theme: 'Money that stopped working', themeKey: 'money-that-stopped-working', logline: 'Three times someone in charge tried to fix money with a rule, and the rule fought back.' },
+    });
+    const intro = [
+      "Hi, I'm your host, and this is Say What? That Actually Happened.",
+      'Today is about money that stopped working: three times, someone in charge tried to fix a problem with a simple rule, and the rule fought back.',
+      "Each one made perfect sense on paper. Here's the first.",
+    ];
+    const writer: FrameWriterOutput = {
+      parts: [
+        { key: 'INTRO', blocks: [framingBlock(intro[0]!, 'excited', 'presenting', 'The channel title card'), framingBlock(intro[1]!, 'thinking', 'presenting'), framingBlock(intro[2]!, 'excited', 'presenting')] },
+        { key: 'T1', blocks: [framingBlock(HANOI.frame.afterglow.text, 'thinking', 'front'), storyBlock('S2', DIOCLETIAN.frame.hook, 'investigating', 'presenting')] },
+        { key: 'T2', blocks: [framingBlock(DIOCLETIAN.frame.afterglow.text, 'thinking', 'front'), storyBlock('S3', KIPPER.frame.hook, 'investigating', 'presenting')] },
+        {
+          key: 'CONCLUSION',
+          blocks: [
+            framingBlock('So what do a rat bounty, a price list and a pocketful of shrinking coins have in common? Each time, the people in charge tried to fix money with a rule, and the people with the money found a way around it.', 'thinking', 'front'),
+            storyBlock('S1', HANOI.frame.landing, 'shocked', 'shocked'),
+            storyBlock('S2', DIOCLETIAN.frame.landing, 'shocked', 'shocked'),
+            storyBlock('S3', KIPPER.frame.landing, 'shocked', 'shocked'),
+            storyBlock('S1', { infoClass: 'UNCERTAIN', claimKeys: ['C004'], text: 'And one last thing. In Hanoi, the story goes that the rat catchers became rich men. No record shows it.' }, 'skeptical', 'shrug_laugh'),
+            framingBlock('That is all from me for today. The next time someone promises a simple rule for money, remember these three. That Actually Happened.', 'excited', 'presenting', 'The channel end card'),
+          ],
+        },
+      ],
+    };
+    const s = setup({ [FRAME_TASKS.write]: writer, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    // No repair: every check passed the first draft.
+    expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.factCheck]);
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    const report = QualityReport.parse(v1.row.qualityReport);
+    expect(report.checks.filter((c) => c.status !== 'PASS').map((c) => `${c.id}: ${c.detail}`)).toEqual([]);
+    expect(v1.row).toMatchObject({ qualityPassed: true, stats: { repaired: false, problemsLeft: 0 } });
+    expect(framePrechecks(v1.meta, sectionsOf(v1))).toEqual([]);
+
+    const [cold, spoken] = v1.draft.sections;
+    expect(cold!.blocks.map((b) => b.text)).toEqual(['Money that stopped working']);
+    expect(spoken!.blocks.map((b) => b.text)).toEqual(intro);
+    // About 20 seconds at 150 words a minute (the INTRO's budget is 37–62 words).
+    const words = intro.join(' ').split(/\s+/).length;
+    expect(words).toBeGreaterThanOrEqual(45);
+    expect(words).toBeLessThanOrEqual(55);
+    // What the intro never says, read from the stories' scripts.
+    expect(v1.meta.opening!.specifics.map((x) => [x.story, x.names])).toEqual([
+      ['S1', ['french', 'hanoi']],
+      ['S2', ['diocletian', 'lactantius', 'roman']],
+      ['S3', ['augsburg', 'empire', 'holy', 'kipper', 'reichstaler', 'roman', 'wipper']],
+    ]);
+    expect(renderFrameDraft(v1.draft.sections)).toContain('## 1. COLD_OPEN');
   });
 
   it('keeps the draft when the repair is worse, and the gate reports what is left', async () => {
