@@ -10,7 +10,7 @@ import {
   type ScriptContent,
 } from '@docengine/core';
 import type { Database, Prisma, Project, Tx } from '@docengine/database';
-import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, captureFact } from '@docengine/pipeline';
 import { resolveChannelConfig } from '@docengine/channel';
 import { EvidenceBase, checkFigures, configScriptStyle } from '@docengine/story/shared';
 import { factIssuesOf } from './carry.ts';
@@ -172,6 +172,8 @@ export class ScriptEditing {
         before: { text: before.text, infoClass: before.infoClass, delivery: before.delivery, visual: before.visual },
         after: { text: next.text, infoClass: next.infoClass, delivery: next.delivery, visual: next.visual },
       });
+      // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2).
+      await captureFact(tx, { newestEvent: { projectId: project.id, type: EVENT.SCRIPT_EDITED } }, { live: true });
       return project.id;
     });
   }
@@ -193,6 +195,7 @@ export class ScriptEditing {
       const after = input.blockIds.map((id) => blocks.find((b) => b.id === id)!.blockKey);
       await recheck(tx, script.id, project, await scopeFor(tx, script.storyId!));
       await event(tx, project.id, EVENT.SCRIPT_EDITED, `Script v${script.version}, section ${scene.sequenceNumber ?? scene.sceneKey}: blocks reordered`, { actor, scriptId: script.id, section: scene.sceneKey, before, after });
+      await captureFact(tx, { newestEvent: { projectId: project.id, type: EVENT.SCRIPT_EDITED } }, { live: true });
       return project.id;
     });
   }
@@ -209,7 +212,10 @@ export class ScriptEditing {
       const decided = status !== scene.reviewStatus;
       await tx.scene.update({ where: { id: sectionId }, data: { reviewStatus: status, editorNotes: notes, ...(decided ? { reviewedBy: actor, reviewedAt: new Date() } : {}) } });
       const what = [decided ? `${scene.reviewStatus} → ${status}` : null, notes !== scene.editorNotes ? 'notes updated' : null].filter(Boolean).join(', ');
-      if (what) await event(tx, project.id, EVENT.SCRIPT_SECTION_REVIEWED, `Script v${script.version}, section ${scene.sequenceNumber ?? scene.sceneKey} "${scene.title ?? ''}": ${what}`, { actor, scriptId: script.id, section: scene.sceneKey, status, notes });
+      if (what) {
+        await event(tx, project.id, EVENT.SCRIPT_SECTION_REVIEWED, `Script v${script.version}, section ${scene.sequenceNumber ?? scene.sceneKey} "${scene.title ?? ''}": ${what}`, { actor, scriptId: script.id, section: scene.sceneKey, status, notes });
+        await captureFact(tx, { newestEvent: { projectId: project.id, type: EVENT.SCRIPT_SECTION_REVIEWED } }, { live: true });
+      }
       return project.id;
     });
   }

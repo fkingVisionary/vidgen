@@ -23,7 +23,7 @@ import {
 import { libraryCaller, type CallProvider } from '@docengine/animation';
 import { brandRole, channelBrandAssets, configScriptStyle, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
-import { ConflictError, NotFoundError, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertProjectOpen, captureFact, silentLogger, type Logger } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type ProviderSet } from '@docengine/providers';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
@@ -630,6 +630,8 @@ export class Packager {
     if (spoken && !sameTitle(title, spoken)) throw new ConflictError(spokenTitleConflict(spoken, title));
     const row = await this.deps.db.videoPackage.update({ where: { id: packageId }, data: { chosenTitle: title } }).catch(() => null);
     if (!row) throw new NotFoundError('Video package', packageId);
+    // The learning loop's record (LEARNING_LOOP.md §3.2: a film's package only; an episode's pick is Gate 2's).
+    await captureFact(this.deps.db, { package: packageId }, { live: true });
     return toPackageView(row);
   }
 
@@ -647,7 +649,9 @@ export class Packager {
     const v = variants.find((x) => x.layout === layout);
     if (!v) throw new ConflictError(`The package has no "${layout}" thumbnail (${variants.length ? `its thumbnails: ${variants.map((x) => x.layout).join(', ')}` : 'it has none'})`);
     if (row.episodeCutId && v.paysOff !== true) throw new ConflictError(`The "${layout}" thumbnail's words failed the pays-off check${v.reason ? ` (${v.reason})` : ''}: an episode is never published with it`);
-    return toPackageView(await db.videoPackage.update({ where: { id: packageId }, data: { chosenThumbnail: v.layout, thumbnailAssetId: v.assetId, thumbnailText: v.text } }));
+    const chosen = await db.videoPackage.update({ where: { id: packageId }, data: { chosenThumbnail: v.layout, thumbnailAssetId: v.assetId, thumbnailText: v.text } });
+    await captureFact(db, { package: packageId }, { live: true });
+    return toPackageView(chosen);
   }
 
   /** An episode's package is frozen once its cut is approved at Gate 2: the upload sends what the owner approved. */

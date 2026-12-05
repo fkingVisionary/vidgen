@@ -1,5 +1,5 @@
 import { WritingExampleDecisionInput } from '@docengine/core';
-import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, captureFact } from '@docengine/pipeline';
 import { moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, SCRIPT_INCLUDE } from '@docengine/script';
 import { ExampleDecisionError, candidateLines, decideExample, saveCandidates } from '@docengine/writing';
 import type { FastifyInstance } from 'fastify';
@@ -44,7 +44,10 @@ export async function writingRoutes(app: FastifyInstance, c: AppContainer): Prom
     const { id } = IdParams.parse(req.params);
     const input = WritingExampleDecisionInput.parse(req.body ?? {});
     try {
-      return toWritingExampleView(await decideExample(c.db, id, input, actorOf(req)));
+      const decided = await decideExample(c.db, id, input, actorOf(req));
+      // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2): @docengine/writing does not depend on the pipeline.
+      await captureFact(c.db, { example: decided.id }, { live: true, logger: req.log });
+      return toWritingExampleView(decided);
     } catch (err) {
       if (err instanceof ExampleDecisionError) throw err.message === 'No such house example' ? new NotFoundError('House example', id) : new ConflictError(err.message);
       throw err;

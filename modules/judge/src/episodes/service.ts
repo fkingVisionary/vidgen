@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   DECISION_KEYS,
+  DECISION_SOURCES,
   EPISODE_CANCELLED,
   EPISODE_ESCALATED,
   EPISODE_NOT_STOPPABLE,
@@ -23,6 +24,7 @@ import {
   statusIndex,
   type ChannelFormat,
   type CommissioningStage,
+  type DecisionRef,
   type EpisodeApproveInput,
   type EpisodeCandidateStatus,
   type EpisodeHoldKind,
@@ -33,7 +35,7 @@ import {
 } from '@docengine/core';
 import { channelConfigById, type ChannelConfig } from '@docengine/channel';
 import type { Database, Episode, Prisma } from '@docengine/database';
-import { ConflictError, EVENT, NotFoundError, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, captureFact, decisionRefOf, primaryDecision, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
 import { sameTitle, spokenTitleConflict, spokenTitleOf } from '../packaging.ts';
 import type { Publisher } from '../publisher.ts';
@@ -132,6 +134,8 @@ export interface EpisodeCancellation {
   holdClosed: boolean;
   /** What it had spent when it was stopped (USD). */
   spentUsd: number;
+  /** The owner decision recorded (LEARNING_LOOP.md §3.2; null: not recorded, the reconciler writes it). */
+  ownerDecision?: DecisionRef | null;
 }
 
 /** What came of the owner's Gate 2 decision (decideFinal). */
@@ -162,8 +166,8 @@ export async function isPilot(db: Database, channelId: string, episodeId: string
 }
 
 export type FinalDecision =
-  | { decision: 'APPROVE'; episodeId: string; cutId: string; publication: Awaited<ReturnType<Publisher['approveEpisode']>> }
-  | { decision: 'REJECT'; episodeId: string; cutId: string; cutVersion: number; target: string[]; status: EpisodeStatus; withdrawn: number };
+  | { decision: 'APPROVE'; episodeId: string; cutId: string; publication: Awaited<ReturnType<Publisher['approveEpisode']>>; ownerDecision?: DecisionRef | null }
+  | { decision: 'REJECT'; episodeId: string; cutId: string; cutVersion: number; target: string[]; status: EpisodeStatus; withdrawn: number; ownerDecision?: DecisionRef | null };
 
 /** What came of the owner's answer to a hold (EpisodeService.resume). */
 export interface EpisodeResumption {
@@ -184,6 +188,8 @@ export interface EpisodeResumption {
   resumedBy: string;
   /** The EPISODE_RESUMED event. */
   eventId: string;
+  /** The owner decision recorded (LEARNING_LOOP.md §3.2; null: not recorded, the reconciler writes it). */
+  ownerDecision?: DecisionRef | null;
 }
 
 /** Why a channel is not pitched an episode. */
@@ -232,6 +238,8 @@ export interface ThemeDecision {
   reason: string | null;
   decidedBy: string;
   decidedAt: string;
+  /** The owner decision recorded (docs/design/LEARNING_LOOP.md §3.2): the phone attaches its "Why?" to it (null: not recorded; the reconciler writes it). */
+  ownerDecision?: DecisionRef | null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -667,8 +675,11 @@ export class EpisodeService {
         input.decision === 'APPROVE'
           ? `Gate 1: ${actor} approved the theme "${episode.theme}"${strike.length ? `, striking ${strike.join(', ')}${retire ? ' (retired)' : ''}` : ''}${kept.length ? `, the stories they named first (${kept.join(', ')})` : ''}${first.length ? `, putting ${first.join(', ')} first${kept.length ? ' after them' : ''}` : ''}${reason ? `: ${reason}` : ''}`
           : `Gate 1: ${actor} denied the theme "${episode.theme}": ${reason}. The frame project is archived`;
-      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire, ...(first.length ? { first } : {}), ...(kept.length ? { pinned: kept } : {}) }) } });
-      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString() } satisfies ThemeDecision;
+      const decided = await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: EPISODE_EVENTS.THEME_DECIDED, message, data: json({ episodeId, decision: input.decision, actor, reason, strike, strikeRetire: retire, ...(first.length ? { first } : {}), ...(kept.length ? { pinned: kept } : {}) }) }, select: { id: true } });
+      // The learning loop's record (LEARNING_LOOP.md §3.2): the stories picked and left, and each strike's ledger row.
+      const captured = await captureFact(tx, { event: decided.id }, { live: true, logger: this.logger });
+      for (const key of strike) await captureFact(tx, { ledger: DECISION_KEYS.strike(episodeId, key) }, { live: true, logger: this.logger });
+      return { episodeId, decision: input.decision, status, theme: episode.theme, struck: strike, retired: retire, first, reason, decidedBy: actor, decidedAt: now.toISOString(), ownerDecision: primaryDecision(captured) } satisfies ThemeDecision;
     });
     this.logger.info({ episodeId, decision: result.decision, struck: result.struck, ...(result.first.length ? { first: result.first } : {}) }, 'Gate 1 decided');
     this.nudge(episodeId);
@@ -779,7 +790,9 @@ export class EpisodeService {
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
       if (input.action === 'ACCEPT') await this.acceptRender(tx, episode, held.data.key, actor, note);
       if (input.action === 'GRANT') lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note)];
-      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id } satisfies EpisodeResumption;
+      // The learning loop's record, once the answer's own writes are in (LEARNING_LOOP.md §3.2).
+      const captured = await captureFact(tx, { event: event.id }, { live: true, logger: this.logger });
+      return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id, ownerDecision: primaryDecision(captured) } satisfies EpisodeResumption;
     });
     this.logger.info({ episodeId, action: result.action, kind: result.kind, code: result.code, ...(result.replaced ? { replaced: result.replaced } : {}), ...(result.reopened ? { reopened: result.reopened } : {}) }, "the owner cleared the episode's hold");
     this.nudge(episodeId);
@@ -945,7 +958,9 @@ export class EpisodeService {
       }
       const publication = await this.deps.publisher.approveEpisode(episodeId, sent.input, actor, sent.privacyNote ? { privacyNote: sent.privacyNote } : {});
       this.nudge(episodeId);
-      return { decision: 'APPROVE', episodeId, cutId: input.cutId, publication };
+      const approval = await db.approval.findFirst({ where: { episodeCutId: input.cutId.toLowerCase(), gate: 'FINAL_VIDEO', decision: 'APPROVED' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } });
+      const ownerDecision = approval ? await decisionRefOf(db, DECISION_SOURCES.approval(approval.id)) : null;
+      return { decision: 'APPROVE', episodeId, cutId: input.cutId, publication, ownerDecision };
     }
     const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true, status: true } });
     if (!found) throw new NotFoundError('Episode', episodeId);
@@ -977,7 +992,7 @@ export class EpisodeService {
       await tx.episodeCut.update({ where: { id: cut.id }, data: { status: 'REJECTED', rejectedBy: actor, rejectionReason: reason, rejectionTarget: target } });
       const kind = input.kind ?? null;
       const data = Gate2RejectedData.parse({ episodeId, cutId: cut.id, cutVersion: cut.version, reason, target, kind, by: actor });
-      await tx.projectEvent.create({ data: { projectId: episode.frameProjectId, type: GATE2_REJECTED, message: `${actor} rejected cut v${cut.version} at Gate 2 (${target.join(', ')}${kind ? `, ${kind}` : ''}): ${reason}`.slice(0, 2000), data: json(data) } });
+      const rejected = await tx.projectEvent.create({ select: { id: true }, data: { projectId: episode.frameProjectId, type: GATE2_REJECTED, message: `${actor} rejected cut v${cut.version} at Gate 2 (${target.join(', ')}${kind ? `, ${kind}` : ''}): ${reason}`.slice(0, 2000), data: json(data) } });
       let status: EpisodeStatus = episode.status;
       if (target[0] === 'EPISODE') {
         status = 'REJECTED';
@@ -1003,7 +1018,9 @@ export class EpisodeService {
           skipDuplicates: true,
         });
       }
-      return { decision: 'REJECT' as const, episodeId, cutId: cut.id, cutVersion: cut.version, target, status, withdrawn };
+      // The learning loop's record (LEARNING_LOOP.md §3.2): the cut's, and one per story or connective part it targets.
+      const captured = await captureFact(tx, { event: rejected.id }, { live: true, logger: this.logger });
+      return { decision: 'REJECT' as const, episodeId, cutId: cut.id, cutVersion: cut.version, target, status, withdrawn, ownerDecision: primaryDecision(captured) };
     });
     this.logger.info({ episodeId, cutId: result.cutId, target: result.target, status: result.status, withdrawn: result.withdrawn }, 'the owner rejected the cut at Gate 2');
     this.nudge(episodeId);
@@ -1055,7 +1072,8 @@ export class EpisodeService {
       await recordEpisodeStatus(tx, { frameProjectId: episode.frameProjectId, episodeId, from: episode.status, to: 'CANCELLED', reason: said, by: actor });
       const data = EpisodeCancelledData.parse({ episodeId, from: episode.status, reason: said, by: actor, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd });
       const left = runningJobs ? `, ${runningJobs} left running to finish or fail` : '';
-      await tx.projectEvent.create({
+      const stopped = await tx.projectEvent.create({
+        select: { id: true },
         data: {
           projectId: episode.frameProjectId,
           type: EPISODE_CANCELLED,
@@ -1063,7 +1081,8 @@ export class EpisodeService {
           data: json(data),
         },
       });
-      return { episodeId, status: 'CANCELLED' as const, from: episode.status, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd };
+      const captured = await captureFact(tx, { event: stopped.id }, { live: true, logger: this.logger });
+      return { episodeId, status: 'CANCELLED' as const, from: episode.status, cancelledJobs: cancelled.length, runningJobs, holdClosed, spentUsd, ownerDecision: primaryDecision(captured) };
     });
     this.logger.info({ episodeId, actor, from: result.from, cancelledJobs: result.cancelledJobs, runningJobs: result.runningJobs, holdClosed: result.holdClosed }, 'the owner stopped the episode');
     this.nudge(episodeId);

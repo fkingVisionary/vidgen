@@ -45,6 +45,7 @@ import {
   type TransitionKind,
 } from '@docengine/core';
 import type { Approval, ContentOpportunity, Database, Job, Prisma, Project, StoryCandidate, Tx } from '@docengine/database';
+import { captureFact } from './decisions.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { EVENT } from './events.ts';
 import { assertChannelAllows, assertProjectAllows } from './holds.ts';
@@ -558,6 +559,8 @@ export class ProjectService {
       if (resolution.nextStatus) {
         project = await this.transition(tx, project, resolution.nextStatus, actor, `${input.gate} ${input.decision.toLowerCase()}`);
       }
+      // The learning loop's record of a person's stage gate (LEARNING_LOOP.md §3.2; the Autopilot's, `judge`, is none).
+      await captureFact(tx, { approval: approval.id }, { live: true, logger: this.logger });
       return { approval, project };
     });
   }

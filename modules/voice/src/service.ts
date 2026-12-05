@@ -31,7 +31,7 @@ import {
   type VoiceTakeOverride,
 } from '@docengine/core';
 import type { Database, Job, Prisma, Project, Tx, VoiceChunk } from '@docengine/database';
-import { ConflictError, EVENT, NotFoundError, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, captureFact, type ProjectService } from '@docengine/pipeline';
 import { joinClips, buildAssetKey, type ProviderSet, type VoiceProvider } from '@docengine/providers';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -594,6 +594,8 @@ export class VoiceService {
         await tx.voiceChunk.update({ where: { id: take.chunkId }, data: { currentGenerationId: take.id } });
       }
       await this.event(tx, take.projectId, EVENT.VOICE_TAKE_DECIDED, `Voice run ${take.run.number}, chunk ${take.chunk.chunkIndex + 1}: take ${take.generation} ${input.action === 'RESTORE' ? 'restored' : input.action === 'APPROVE' ? 'approved' : 'rejected'}`, { actor, take: take.generation, chunk: take.chunk.chunkIndex + 1, note: input.note ?? null });
+      // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2).
+      await captureFact(tx, { newestEvent: { projectId: take.projectId, type: EVENT.VOICE_TAKE_DECIDED } }, { live: true });
     });
     if (input.action === 'RESTORE') {
       const script = await loadScriptForVoice(this.db, take.run.scriptId);
@@ -635,6 +637,7 @@ export class VoiceService {
     }
     const skipped = blocked.length;
     await this.event(this.db, run.projectId, EVENT.VOICE_TAKE_DECIDED, `Voice run ${run.number}: ${approved} take(s) approved together${skipped ? `, ${skipped} left for review (blocking findings)` : ''}`, { actor, approved, skipped });
+    await captureFact(this.db, { newestEvent: { projectId: run.projectId, type: EVENT.VOICE_TAKE_DECIDED } }, { live: true });
     return { approved, skipped, alreadyApproved, total: run.chunks.length, blocked, waiting };
   }
 
@@ -653,6 +656,8 @@ export class VoiceService {
       if (!count) return false;
     } else await this.db.voicePronunciation.update({ where: { id }, data });
     await this.event(this.db, row.projectId, EVENT.VOICE_PRONUNCIATION_UPDATED, `Pronunciation of "${row.term}": ${input.status.toLowerCase()}${input.method !== 'DEFAULT' ? ` (${input.method.toLowerCase()} ${input.pronunciation})` : " (the voice's own reading)"}`, { actor, term: row.term });
+    // The learning loop's record (LEARNING_LOOP.md §3.2): a person's choice, against the pass's proposal (the pass's own approval, `judge`, is none).
+    await captureFact(this.db, { pronunciation: id }, { live: true });
     return true;
   }
 

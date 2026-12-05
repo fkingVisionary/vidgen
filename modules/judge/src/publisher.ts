@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
 import { EpisodeApproveInput, type VideoPackageView } from '@docengine/core';
 import type { Database, EpisodeCut, Prisma, Publication, VideoPackage } from '@docengine/database';
-import { ConflictError, NotFoundError, assertChannelAllows, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, assertProjectOpen, captureFact, silentLogger, type Logger } from '@docengine/pipeline';
 import { fileStorage, type ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
@@ -447,7 +447,7 @@ export class Publisher {
       const last = await tx.approval.findFirst({ where: { episodeCutId: cut.id, gate: 'FINAL_VIDEO' }, orderBy: { createdAt: 'desc' }, select: { id: true } });
       if ((last?.id ?? null) !== (decision?.id ?? null)) throw new ConflictError(`Gate 2 has already decided on cut v${cut.version}`);
       // One decision per cut, except a second upload: that is a decision of its own, with the owner's confirmation.
-      if (!approved || checkedNoCopy) await tx.approval.create({ data: { projectId: frame.id, gate: 'FINAL_VIDEO', decision: 'APPROVED', notes: words.slice(0, 4000), decidedBy: actor, projectStatus: frame.status, episodeCutId: cut.id } });
+      const approval = !approved || checkedNoCopy ? await tx.approval.create({ data: { projectId: frame.id, gate: 'FINAL_VIDEO', decision: 'APPROVED', notes: words.slice(0, 4000), decidedBy: actor, projectStatus: frame.status, episodeCutId: cut.id }, select: { id: true } }) : null;
       if (cut.status === 'READY') await tx.episodeCut.update({ where: { id: cut.id }, data: { status: 'APPROVED' } });
       if (episode.status === 'AWAITING_APPROVAL') {
         const moved = await tx.episode.updateMany({ where: { id: episodeId, status: 'AWAITING_APPROVAL' }, data: { status: 'APPROVED' } });
@@ -473,6 +473,8 @@ export class Publisher {
         checkedNoCopy,
       };
       await tx.projectEvent.create({ data: { projectId: frame.id, type: EPISODE_PUBLICATION_APPROVED, message: `Cut v${cut.version}: ${words}`.slice(0, 2000), data: record as unknown as Prisma.InputJsonValue } });
+      // The learning loop's record (LEARNING_LOOP.md §3.2): GATE2_APPROVE with the title and thumbnail picked.
+      if (approval) await captureFact(tx, { approval: approval.id }, { live: true, logger: this.logger });
       return publication;
     });
     this.logger.info({ episodeId, cutId: cut.id, publicationId: row.id, publishAt, privacy, decided: !approved }, 'episode approved for publishing');

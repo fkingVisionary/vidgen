@@ -1,5 +1,6 @@
 import {
   DECISION_SOURCES,
+  DecisionReasonInput,
   OwnerDecisionDraft,
   WHY_ASK,
   decisionAgreement,
@@ -15,11 +16,13 @@ import {
   type EpisodeStatus,
   type JudgeGate,
   type JudgeVerdict,
+  type OwnerDecision,
   type ParsedDecisionDraft,
   type ProjectStatus,
   type ReasonAsked,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
+import { ConflictError, NotFoundError } from './errors.ts';
 import { EVENT } from './events.ts';
 import { silentLogger, type Logger } from './logger.ts';
 
@@ -922,4 +925,78 @@ export async function decisionRefOf(client: Client, sourceKey: string): Promise<
   if (!row) return null;
   const { created: _c, sourceKey: _s, ...ref } = refOf(row, false);
   return ref;
+}
+
+type DecisionRow = Prisma.OwnerDecisionGetPayload<object>;
+
+/** A record as the API shows it. */
+export function toOwnerDecision(row: DecisionRow): OwnerDecision {
+  return {
+    id: row.id,
+    sourceKey: row.sourceKey,
+    channelId: row.channelId,
+    episodeId: row.episodeId,
+    projectId: row.projectId,
+    stage: row.stage,
+    kind: row.kind,
+    artifactKind: row.artifactKind,
+    artifactId: row.artifactId,
+    artifactVersion: row.artifactVersion,
+    guideVersion: row.guideVersion,
+    judgementId: row.judgementId,
+    judge: (row.judge ?? null) as DecisionJudge | null,
+    machine: (row.machine ?? null) as Record<string, unknown> | null,
+    choice: row.choice as OwnerDecision['choice'],
+    agreement: row.agreement,
+    reason: row.reason,
+    reasonTags: row.reasonTags as OwnerDecision['reasonTags'],
+    reasonAsked: row.reasonAsked,
+    actor: row.actor,
+    createdAt: row.createdAt.toISOString(),
+    reasonAt: row.reasonAt?.toISOString() ?? null,
+    mock: row.mock,
+  };
+}
+
+/**
+ * The "Why?" row's answer (§3.4), or a reason added or changed later (from the Activity feed), for seven days after
+ * the decision: chips, one line, or a skip. It is given to the record and to its siblings of the same kind (a Gate 1
+ * start's stories picked). A skip marks only a row that was asked and is still unanswered. Never changes the decision.
+ */
+export async function giveReason(db: Database, id: string, raw: DecisionReasonInput, now: Date = new Date()): Promise<OwnerDecision> {
+  const input = DecisionReasonInput.parse(raw);
+  const row = await db.ownerDecision.findUnique({ where: { id } });
+  if (!row) throw new NotFoundError('Decision', id);
+  if (now.getTime() - row.createdAt.getTime() > WHY_ASK.editableDays * 86_400_000) throw new ConflictError(`A reason can be given for ${WHY_ASK.editableDays} days after the decision: this one was made on ${row.createdAt.toISOString().slice(0, 10)}`);
+  const group = sourceGroup(row.sourceKey);
+  const siblings = { kind: row.kind, OR: [{ sourceKey: group }, { sourceKey: { startsWith: `${group}#` } }] };
+  if (input.skip) {
+    await db.ownerDecision.updateMany({ where: { ...siblings, reasonAsked: 'ASKED', reason: null, reasonTags: { isEmpty: true } }, data: { reasonAsked: 'SKIPPED' } });
+  } else {
+    await db.$transaction(async (tx) => {
+      const rows = await tx.ownerDecision.findMany({ where: siblings, select: { id: true, reasonAsked: true } });
+      for (const r of rows) {
+        await tx.ownerDecision.update({
+          where: { id: r.id },
+          data: {
+            ...(input.reason !== undefined ? { reason: input.reason || null } : {}),
+            ...(input.tags !== undefined ? { reasonTags: input.tags } : {}),
+            reasonAt: now,
+            ...(r.reasonAsked === 'SKIPPED' ? { reasonAsked: 'ASKED' as const } : {}),
+          },
+        });
+      }
+    });
+  }
+  return toOwnerDecision(await db.ownerDecision.findUniqueOrThrow({ where: { id } }));
+}
+
+/** The newest records, for the Activity feed and for checking capture (`episodeId`, `channelId`, `projectId` narrow it). */
+export async function listDecisions(db: Database, q: { episodeId?: string; channelId?: string; projectId?: string; limit?: number } = {}): Promise<OwnerDecision[]> {
+  const rows = await db.ownerDecision.findMany({
+    where: { ...(q.episodeId ? { episodeId: q.episodeId } : {}), ...(q.channelId ? { channelId: q.channelId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}) },
+    orderBy: [{ createdAt: 'desc' }, { sourceKey: 'asc' }],
+    take: Math.min(Math.max(q.limit ?? 50, 1), 200),
+  });
+  return rows.map(toOwnerDecision);
 }

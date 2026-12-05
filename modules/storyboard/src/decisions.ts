@@ -1,6 +1,6 @@
 import { ShotDecisionInput, StoryboardDecisionInput, type ApprovalDecision, type StoryboardDecisionKind, type StoryboardScope, type VisualCatalog } from '@docengine/core';
 import type { Database, Prisma, Tx } from '@docengine/database';
-import { ConflictError, EVENT, NotFoundError, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, captureFact, type ProjectService } from '@docengine/pipeline';
 import type { PlannedStoryboard } from './draft.ts';
 import { carriedDecisions, type DecidedShot } from './edits.ts';
 import { latestShotDecisions, loadStoryboard, lockProject, type LoadedStoryboard, type SavedVersion } from './store.ts';
@@ -86,7 +86,9 @@ export async function decideShot(deps: DecisionDeps, shotId: string, raw: ShotDe
     await lockProject(tx, shot.storyboard.projectId);
     const sb = await tx.storyboard.findUniqueOrThrow({ where: { id: shot.storyboardId }, select: { status: true, version: true } });
     if (!REVIEWABLE.has(sb.status)) throw new ConflictError(`Storyboard v${sb.version} is ${sb.status.toLowerCase().replace(/_/g, ' ')}: its shots are decided only while it is under review`);
-    await tx.storyboardDecision.create({ data: { projectId: shot.storyboard.projectId, storyboardId: shot.storyboardId, shotId: shot.id, decision: input.decision, note: input.note ?? null, decidedBy: actor } });
+    const made = await tx.storyboardDecision.create({ data: { projectId: shot.storyboard.projectId, storyboardId: shot.storyboardId, shotId: shot.id, decision: input.decision, note: input.note ?? null, decidedBy: actor }, select: { id: true } });
+    // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2).
+    await captureFact(tx, { storyboardDecision: made.id }, { live: true });
     await tx.projectEvent.create({
       data: {
         projectId: shot.storyboard.projectId,
@@ -146,7 +148,8 @@ export async function decideVersion(deps: DecisionDeps, storyboardId: string, ra
     }
     const now = new Date();
     await tx.storyboard.update({ where: { id: row.id }, data: { status: input.decision, decidedBy: actor, decidedAt: now } });
-    await tx.storyboardDecision.create({ data: { projectId: row.projectId, storyboardId: row.id, shotId: null, decision: input.decision, note: input.note ?? null, decidedBy: actor } });
+    const made = await tx.storyboardDecision.create({ data: { projectId: row.projectId, storyboardId: row.id, shotId: null, decision: input.decision, note: input.note ?? null, decidedBy: actor }, select: { id: true } });
+    await captureFact(tx, { storyboardDecision: made.id }, { live: true });
     await tx.projectEvent.create({
       data: {
         projectId: row.projectId,

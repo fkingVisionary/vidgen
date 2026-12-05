@@ -19,7 +19,7 @@ import {
   type GuideRuleSource,
 } from '@docengine/core';
 import type { Channel, ChannelStyleGuide, Database, Prisma, ReviewNote, Tx } from '@docengine/database';
-import { ConflictError, NotFoundError, assertChannelAllows } from '@docengine/pipeline';
+import { ConflictError, NotFoundError, assertChannelAllows, captureFact } from '@docengine/pipeline';
 import type { ImageProvider } from '@docengine/providers';
 import { CAST_IMPORT_SELECT, isImportedVectorMaster } from '../cast/import.ts';
 import { GuideRuleConflictError, guideContent, withRule } from './guide.ts';
@@ -430,10 +430,13 @@ export async function ensureGuideRules(db: Db, channelRef: string, rules: readon
 }
 
 /** Stores a person's review note on a render (or anything else) of the channel. */
-export async function addReviewNote(db: Db, channelRef: string, input: AddReviewNoteInput, author: string): Promise<ReviewNote> {
+export async function addReviewNote(db: Db, channelRef: string, input: AddReviewNoteInput, author: string, opts: { capture?: boolean } = {}): Promise<ReviewNote> {
   const v = AddReviewNoteInput.parse(input);
   const channel = await findChannel(db, channelRef);
-  return db.reviewNote.create({ data: { channelId: channel.id, projectId: v.projectId, targetKind: v.target.kind, targetRef: v.target.ref, text: v.text, author } });
+  const note = await db.reviewNote.create({ data: { channelId: channel.id, projectId: v.projectId, targetKind: v.target.kind, targetRef: v.target.ref, text: v.text, author } });
+  // The learning loop's record (docs/design/LEARNING_LOOP.md §3.2), unless the caller records it with the owner's chips (the sample's note).
+  if (opts.capture !== false) await captureFact(db, { note: note.id }, { live: true });
+  return note;
 }
 
 /**
@@ -453,6 +456,7 @@ export async function convertNoteToRule(db: Db, noteId: string, rule: { area: Ad
     const guide = await nextVersion(tx, note.channelId, added.change, actor);
     const made = added.rule();
     const updated = await tx.reviewNote.update({ where: { id: noteId }, data: { status: 'RULED', ruleId: made.id, guideId: guide.guideId, resolvedBy: actor, resolvedAt: new Date() } });
+    await captureFact(tx, { note: noteId }, { live: true });
     return { note: updated, guide, rule: made };
   });
 }
@@ -465,6 +469,7 @@ export async function dismissReviewNote(db: Db, noteId: string, actor: string): 
     if (!note) throw new NotFoundError('Review note', noteId);
     throw new ConflictError(`Review note ${noteId} is ${note.status.toLowerCase()}, not open`);
   }
+  await captureFact(db, { note: noteId }, { live: true });
   return db.reviewNote.findUniqueOrThrow({ where: { id: noteId } });
 }
 

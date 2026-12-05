@@ -112,6 +112,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   await episodeRoutes(app, c);
   await (await import('./routes/episode-final.ts')).episodeFinalRoutes(app, c);
   await jobRoutes(app, c);
+  await (await import('./routes/decisions.ts')).decisionRoutes(app, c);
 
   const webDir = c.env.WEB_DIST_DIR ?? defaultWebDir();
   const hasWeb = existsSync(join(webDir, 'index.html'));
