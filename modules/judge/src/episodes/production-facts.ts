@@ -24,6 +24,8 @@ import type { OrderStory } from './running-order.ts';
  *   scriptVersion, sec}: what a TIGHTEN cut)}.
  * - EPISODE_STORY_RELEASED: a story taken out of the episode by the Director (a standby released, a story dropped
  *   for the runtime or by the Judge): {candidateKey, candidateId, projectId, to, why}.
+ * - EPISODE_SEGMENT_RENDERED: a story's segment marked RENDERED from its passed render (PRODUCING, §6.5):
+ *   {orderVersion, segmentKey, candidateKey, projectId, renderId, assetId, judgementId, durationMs, narrationOffsetMs}.
  */
 
 export const EPISODE_ORDER_PROPOSED = 'EPISODE_ORDER_PROPOSED';
@@ -31,6 +33,7 @@ export const EPISODE_ORDER_SENT_BACK = 'EPISODE_ORDER_SENT_BACK';
 export const EPISODE_ORDER_OVERRIDDEN = 'EPISODE_ORDER_OVERRIDDEN';
 export const EPISODE_RUNTIME_CHECKED = 'EPISODE_RUNTIME_CHECKED';
 export const EPISODE_STORY_RELEASED = 'EPISODE_STORY_RELEASED';
+export const EPISODE_SEGMENT_RENDERED = 'EPISODE_SEGMENT_RENDERED';
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 const cut = (s: string, n = 2000) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
