@@ -1,5 +1,6 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
+import type { EpisodeWaitingView } from './episode-final.ts';
 import { statusIndex } from './pipeline.ts';
 import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
 
@@ -770,6 +771,8 @@ export interface EpisodeSummaryView {
   /** Not closed (closed: denied, published, rejected, cancelled). */
   open: boolean;
   hold: { sentence: string; at: string | null } | null;
+  /** What the Director waits for, in plain words, while no hold is open (V5; null: none kept for its status). */
+  waiting: EpisodeWaitingView | null;
   journey: Journey;
   /** The newest picture of the episode (its frame or a story), as /api/media/<id>, or null. */
   frameUrl: string | null;
@@ -808,6 +811,8 @@ export interface EpisodePageView extends EpisodeView {
   named: EpisodeNamedStoryView[];
   picks: EpisodePickView[];
   openHold: EpisodeOpenHoldView | null;
+  /** What the Director waits for, in plain words, while no hold is open (V5; null: none kept for its status). */
+  waiting: EpisodeWaitingView | null;
   journey: Journey;
   cost: EpisodeCost;
   frameUrl: string | null;

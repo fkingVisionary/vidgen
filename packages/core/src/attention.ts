@@ -197,7 +197,7 @@ export const ATTENTION_WORDS = {
     GATE_1_EPISODE: 'A new episode: pick its stories',
     EPISODE_PRONUNCIATION: 'Names to pronounce',
     EPISODE_HOLD: 'An episode on hold',
-    GATE_2_EPISODE: 'Gate 2: a finished episode',
+    GATE_2_EPISODE: 'A finished episode: watch it',
   } satisfies Record<AttentionKind, string>,
   /** The queue's headings, most urgent first. */
   groups: {
@@ -212,6 +212,8 @@ export const ATTENTION_WORDS = {
     CHANNEL_ERROR: 'Its publishing account must be connected again. Nothing of it can be uploaded until then',
     /** A pitched episode waiting for Gate 1 (V3): its stories are picked on its page. */
     GATE_1_EPISODE: 'Your stories are ready to pick',
+    /** A finished episode waiting for Gate 2 (V5): it is watched, and approved or not, on its page. */
+    GATE_2_EPISODE: 'Your episode is ready to watch',
   },
   /** Buttons that are not the progress model's. */
   actions: {
@@ -221,6 +223,8 @@ export const ATTENTION_WORDS = {
     /** An episode's card (V3) opens the episode's page. */
     PICK_STORIES: 'Pick the stories',
     OPEN_EPISODE: 'Open the episode',
+    /** A finished episode's card (V5) opens Watch and approve. */
+    WATCH_EPISODE: 'Watch and approve',
   },
   /** What a call may spend, beside its button. */
   price: 'May spend about {usd} (an estimate)',

@@ -110,6 +110,7 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   registerBoardCache(app, c);
   await studioRoutes(app, c);
   await episodeRoutes(app, c);
+  await (await import('./routes/episode-final.ts')).episodeFinalRoutes(app, c);
   await jobRoutes(app, c);
 
   const webDir = c.env.WEB_DIST_DIR ?? defaultWebDir();
