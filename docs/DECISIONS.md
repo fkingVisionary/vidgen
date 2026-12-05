@@ -894,8 +894,11 @@ look and talk like the sample the owner approved.
   too (`ART_REACH`: a held-out hand, the reading pose's question mark on a
   nod, the halo): at 0.42 of a 16:9 frame it grows from x 0 to 0.177,
   y 0.525 to 1, to x 0 to 0.212, y 0.491 to 1, and story figures stand
-  clear of it at x ≥ 0.30 (from 0.27). His lean is bounded by the new
-  corner.
+  clear of it at x ≥ 0.30 (from 0.27), and the captions start right of
+  0.212 (at most 0.576 of the width wide, from 0.647). His lean is bounded
+  by the new corner. This is the one change a channel without the v6
+  settings sees: a Say What? project pinned to guide v4 or v5 (his unframed
+  corner); History & Economics has no narrator and is unchanged.
 - The Judge's corner hint (`narratorCornerFix`) and the look judge's line
   (`narratorLookLine`) read the channel's corner: for a framed narrator they
   name his corner and `clearOfCornerX` (0.33 at 16:9) and say he is drawn
