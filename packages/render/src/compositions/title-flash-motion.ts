@@ -108,6 +108,37 @@ export function wordState(word: Pick<TitleFlashWord, 'atMs' | 'entrance'>, frame
   return { visible: true, dx: z(-side * 0.04 * width * o), dy: 0, scale: 1, squash: 0, opacity: 1, settled: false };
 }
 
+/** A word's box at rest (px), and the point it grows from as fractions of the box (its scale's origin). */
+export interface WordBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  originX: number;
+  originY: number;
+}
+
+/** Where a word grows from: its capitals' top (so it never grows over the line above), and its left edge when a word stands before it on its line (so it never grows over that word). */
+export const wordOrigin = (afterAWord: boolean): { originX: number; originY: number } => ({ originX: afterAWord ? 0 : 0.5, originY: 0.15 });
+
+/**
+ * The largest scale a word may be drawn at so that, grown from its origin, it stays `margin` (of the frame's width
+ * and height) inside every edge of the frame: a slam starts at slamFrom times its size, and a line as wide as the
+ * block would leave the frame at that size. Never less than 1 (at rest a word is laid out inside the block).
+ */
+export function fitScale(b: WordBox, width: number, height: number, margin = 0.02): number {
+  const mx = margin * width;
+  const my = margin * height;
+  const ox = b.originX * b.width;
+  const oy = b.originY * b.height;
+  const limits: number[] = [];
+  if (ox > 0) limits.push((b.left + ox - mx) / ox);
+  if (b.width - ox > 0) limits.push((width - mx - b.left - ox) / (b.width - ox));
+  if (oy > 0) limits.push((b.top + oy - my) / oy);
+  if (b.height - oy > 0) limits.push((height - my - b.top - oy) / (b.height - oy));
+  return Math.max(1, Math.min(Number.POSITIVE_INFINITY, ...limits));
+}
+
 /** The frame's shake (px at 1080 times `u`) from the slams that landed in the last few frames: decaying, deterministic. */
 export function shakeAt(slamFrames: readonly number[], frame: number, px: number): { x: number; y: number } {
   let x = 0;

@@ -36,8 +36,10 @@ its motion in `title-flash-motion.ts`), built by `buildTitleFlashSpec`
   "Money That Stopped Working" is three lines: MONEY THAT / STOPPED / WORKING.
 - **Timed to the voice.** Each word lands on the time the voice speaks it
   (the narration's word times, plus the 400 ms lead). The first and last words
-  slam (grow down onto their place, a top-line word from its top edge so it
-  never leaves the frame); a later top-line word slides in from the right,
+  slam (grow down onto their place from their capitals' top, or from the left
+  edge when another word of the line is already there, and never larger than
+  the frame holds, so a slam neither leaves the frame nor covers the line above
+  it; INTEG-2); a later top-line word slides in from the right,
   drops from above or pops; a lower line's words slide in or pop. No word
   crosses one already in place, and nothing drops through a line above it.
 - **The stage.** Turning rays in the brand yellow or red, or a spotlight on a

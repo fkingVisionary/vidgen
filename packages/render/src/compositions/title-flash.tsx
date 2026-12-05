@@ -3,7 +3,7 @@ import { type FC, useMemo } from 'react';
 import { AbsoluteFill, Img, useCurrentFrame, useVideoConfig } from 'remotion';
 import { useBundledFamilies } from './fonts.ts';
 import { usePreload } from './images.ts';
-import { actorState, frameOf, linesOf, propState, shakeAt, stackSizes, wordState } from './title-flash-motion.ts';
+import { actorState, fitScale, frameOf, linesOf, propState, shakeAt, stackSizes, wordOrigin, wordState } from './title-flash-motion.ts';
 import { assetSrc, useTheme, withAlpha } from './theme.tsx';
 
 /**
@@ -103,8 +103,10 @@ interface LaidWord {
   cx: number;
   cy: number;
   size: number;
-  /** On the top line: it grows from its top edge, so a slam never leaves the frame. */
-  top: boolean;
+  /** Its width (px) at rest. */
+  w: number;
+  /** A word stands before it on its line: it grows rightward from its left edge, never over that word. */
+  after: boolean;
 }
 
 /** The words laid out: each line as large as fits the block, the stack centred in it. */
@@ -130,7 +132,7 @@ function useLayout(p: RenderTitleFlashParams, ready: boolean): LaidWord[] {
       let x = p.block.x * width - lw / 2;
       const cy = y + (size * TITLE_LINE_HEIGHT) / 2;
       idx.forEach((i, k) => {
-        out.push({ word: p.words[i]!, cx: x + ws[k]! / 2, cy, size, top: li === 0 });
+        out.push({ word: p.words[i]!, cx: x + ws[k]! / 2, cy, size, w: ws[k]!, after: k > 0 });
         x += ws[k]! + TITLE_WORD_GAP * size;
       });
       y += size * TITLE_LINE_HEIGHT;
@@ -143,8 +145,12 @@ const Word: FC<{ laid: LaidWord; family: string; colours: RenderTitleFlashParams
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const { width, height } = useTheme();
-  const st = wordState(laid.word, frame, fps, width, height);
-  if (!st.visible) return null;
+  const raw = wordState(laid.word, frame, fps, width, height);
+  if (!raw.visible) return null;
+  // Every word grows from its capitals' top (never over the line above) and, after another word, from its left edge
+  // (never over that word), and never past the frame's edges (a slam starts larger than the word).
+  const origin = wordOrigin(laid.after);
+  const st = { ...raw, scale: Math.min(raw.scale, fitScale({ left: laid.cx - laid.w / 2, top: laid.cy - laid.size / 2, width: laid.w, height: laid.size, ...origin }, width, height)) };
   const text = laid.word.text.toUpperCase();
   const s = laid.size;
   const font = { fontFamily: `"${family}"`, fontWeight: 400, fontSize: s, lineHeight: 1, whiteSpace: 'nowrap' as const, letterSpacing: `${0.01 * s}px` };
@@ -155,7 +161,7 @@ const Word: FC<{ laid: LaidWord; family: string; colours: RenderTitleFlashParams
         left: laid.cx + st.dx,
         top: laid.cy + st.dy,
         transform: `translate(-50%, -50%) scale(${+(st.scale * (1 + st.squash)).toFixed(5)}, ${+(st.scale * (1 - st.squash)).toFixed(5)})`,
-        transformOrigin: laid.top ? '50% 15%' : '50% 60%',
+        transformOrigin: `${origin.originX * 100}% ${origin.originY * 100}%`,
         opacity: st.opacity,
         filter: `drop-shadow(0 ${+(TITLE_SHADOW * s).toFixed(2)}px 0 ${colours.outline})`,
       }}

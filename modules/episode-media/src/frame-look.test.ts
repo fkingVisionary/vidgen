@@ -57,6 +57,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * the three joined SOURCES (their timing, themes and motion constants are in them). The segments episode-frame.4
  * named move to episode-frame.5 with it: NARR-1's blink cut (SW-034) changes the narrator's picture without a bump of its own; the digest is recorded over both.
  * A segment without the flash, the narrator or the lively mouth keeps episode-frame.3 or .2.
+ * INTEG-2, before episode-frame.5 went live: a slam grows from its capitals' top (and after another word of its line,
+ * from its left edge) and is capped inside the frame, so a last line no longer covers the line above as it slams in.
+ * A new digest, the same version: nothing has been rendered at episode-frame.5 outside staging.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -95,7 +98,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.5', digest: 'c8246b6a4519c90c825fcf8fa5bcc32f5e45c6332e518c4b80c6748c87239f10' };
+const RECORDED = { version: 'episode-frame.5', digest: '69c69a0bb8ffca926da21f0db8ea340aae9ddfb122e6f1c277ce0382e9d5fe5f' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

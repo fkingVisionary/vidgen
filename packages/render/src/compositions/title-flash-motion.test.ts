@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TITLE_FLASH_MOTION, actorGoneFrame, actorState, frameOf, linesOf, overshoot, shakeAt, stackSizes, wordStartFrame, wordState } from './title-flash-motion.ts';
+import { TITLE_FLASH_MOTION, actorGoneFrame, actorState, fitScale, frameOf, linesOf, overshoot, shakeAt, stackSizes, wordOrigin, wordStartFrame, wordState } from './title-flash-motion.ts';
 
 const W = 1920;
 const H = 1080;
@@ -72,5 +72,35 @@ describe('the stacked title', () => {
     expect(stackSizes([8], 800, 1000, 200, 1)).toEqual([100]);
     const s = stackSizes([1, 1, 1, 1, 1], 800, 500, 200, 1);
     expect(s.reduce((a, b) => a + b, 0)).toBeCloseTo(500);
+  });
+});
+
+describe('a slam grows inside the frame and clear of the words in place (INTEG-2)', () => {
+  const M = TITLE_FLASH_MOTION;
+  it('grows from its capitals\' top, and from its left edge after another word of its line', () => {
+    expect(wordOrigin(false)).toEqual({ originX: 0.5, originY: 0.15 });
+    expect(wordOrigin(true)).toEqual({ originX: 0, originY: 0.15 });
+  });
+
+  it('a last line slamming from its top never reaches above it: its capitals\' top stays put however large it starts', () => {
+    const box = { left: 760, top: 600, width: 400, height: 200, ...wordOrigin(false) };
+    const s = Math.min(M.slamFrom, fitScale(box, W, H));
+    expect(s).toBe(M.slamFrom);
+    const capTop = (scale: number) => box.top + box.originY * box.height * (1 - scale) + 0.15 * box.height * scale;
+    expect(capTop(s)).toBeCloseTo(capTop(1));
+  });
+
+  it('is capped so it never leaves the frame: a line as wide as the block, and a word at the end of its line', () => {
+    // A word as wide as the block (0.68 of 1920), centred: at 1.7 times it would be 2220 px wide.
+    const wide = { left: 960 - 653, top: 100, width: 1306, height: 250, ...wordOrigin(false) };
+    const s = Math.min(M.slamFrom, fitScale(wide, W, H));
+    expect(s).toBeLessThan(M.slamFrom);
+    expect(960 - (s * 1306) / 2).toBeCloseTo(0.02 * W);
+    // The last word after another, growing rightward from its left edge: its right edge stays 2% inside.
+    const end = { left: 1000, top: 500, width: 600, height: 220, ...wordOrigin(true) };
+    const t = Math.min(M.slamFrom, fitScale(end, W, H));
+    expect(end.left + t * end.width).toBeLessThanOrEqual(W * 0.98 + 1e-9);
+    // Never smaller than its own size.
+    expect(fitScale({ left: -10, top: -10, width: W + 20, height: 50, ...wordOrigin(false) }, W, H)).toBe(1);
   });
 });
