@@ -9,7 +9,7 @@ import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
+import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor, unreadableBudgetHold } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -27,7 +27,8 @@ import { watched } from './waiting.ts';
  *      one): the new order is judged again, and its unchanged stories keep their renders (rule (b));
  *   3. marks a story's segment RENDERED from the durable facts (§1.9): the newest SUCCEEDED render of its APPROVED
  *      storyboard, which the Judge passed at the ANIMATION gate and the Autopilot recorded as the segment
- *      (AUTOPILOT_ACTION APPROVED, `segment: true`); a segment reopened for a fix only from a render made after its
+ *      (AUTOPILOT_ACTION APPROVED, `segment: true`), or which the owner kept as it is from a render hold
+ *      (EPISODE_RENDER_ACCEPTED, KI-360); a segment reopened for a fix only from a render made after its
  *      reopening (rule (a)). In the same transaction the story's catalogue row is written (catalogue.ts);
  *   4. the frame lane, in parallel with the renders: the frame's script asked for once per order version
  *      (generateFrameScript; the Autopilot judges, approves and narrates it and stops at VOICE_COMPLETE); the frame
@@ -352,13 +353,19 @@ export async function segmentMarks(db: Database, snap: EpisodeSnapshot, view: Pi
   const newest = new Map<string, (typeof renders)[number]>();
   for (const r of renders) if (!newest.has(r.projectId)) newest.set(r.projectId, r);
   if (!newest.size) return [];
-  const judgements = await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'ANIMATION', advisory: false, verdict: 'PASS', artifactId: { in: [...newest.values()].map((r) => r.id) } }, select: { id: true, artifactId: true } });
+  // A render the Judge would not pass that the owner kept as it is (ACCEPT, KI-360) stands as a pass: its judgement.
+  const kept = await db.projectEvent.findMany({ where: { projectId: snap.episode.frameProjectId, type: EPISODE_RENDER_ACCEPTED }, select: { data: true } });
+  const accepted = kept.map((k) => (k.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string');
+  const judgements = await db.judgement.findMany({
+    where: { projectId: { in: ids }, gate: 'ANIMATION', advisory: false, artifactId: { in: [...newest.values()].map((r) => r.id) }, OR: [{ verdict: 'PASS' }, ...(accepted.length ? [{ id: { in: accepted } }] : [])] },
+    select: { id: true, artifactId: true },
+  });
   if (!judgements.length) return [];
   const passes = await db.projectEvent.findMany({
     where: { projectId: { in: ids }, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'APPROVED' } }, { data: { path: ['segment'], equals: true } }] },
     select: { data: true },
   });
-  const passed = new Set(passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'));
+  const passed = new Set([...passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'), ...accepted]);
   const reopened = await reopenings(db, snap.episode.frameProjectId);
   const out: SegmentMark[] = [];
   for (const s of open) {

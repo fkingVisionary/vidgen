@@ -91,6 +91,9 @@ export const OWNER_HOLD_WORDS = {
   budgetUnreadable: 'This episode’s budget could not be read, so nothing more is spent on it until it is fixed.',
   rewound: '{story} was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.',
   stuck: 'The next step of this episode keeps stopping with the same error, so it is not tried again on its own.',
+  /** A story's render the Judge would not pass after it was rendered again (render-escalated, KI-360): what is still wrong, in the Judge's plain words. */
+  renderHeld: '{Story} still breaks a rule of the channel’s look after it was rendered again: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  renderHeldShort: '{Story} still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   namedOne: 'We could not confirm {line}. Choose what to do with it, then pick the stories.',
   namedMany: 'We could not confirm {count} of the stories you asked for: {lines}. Choose what to do with each, then pick the stories.',
   weak: 'A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.',
@@ -118,6 +121,8 @@ export const OWNER_HOLD_WORDS = {
     drop: 'Drop {line}',
     swap: 'Use {story} instead of {line}',
     goOn: 'Go on',
+    acceptRender: 'Keep {story} as it is',
+    replanned: 'Go on: I re-planned the shot on its storyboard page',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -130,6 +135,8 @@ export const OWNER_HOLD_WORDS = {
 
 const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? `{${k}}`));
 const upper = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
+/** "The people rule …" inside a sentence: "the people rule …" (a word in capitals, a shot key, is left as it is). */
+const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0]!.toLowerCase() + s.slice(1) : s);
 /** A title or a line in quotes, shortened like the Director's own labels (60 characters). */
 export const quoted = (s: string) => `“${s.length > 60 ? `${s.slice(0, 59)}…` : s}”`;
 
@@ -264,6 +271,14 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       sentence = off ? fill(W.channelOff, { channel: off[1]!, state: W.states[off[2] as 'paused' | 'archived'], what }) : fill(W.cannotStart, { What: upper(what) });
       const starts = what === W.what.pitch || what === W.what.repitch ? pitch : what.startsWith('the second look') ? look : what === W.what.unknown ? null : research;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.channelActive, starts) : generic(c)));
+      break;
+    }
+    case 'render-escalated': {
+      // "…to you: <what is wrong>. The render re-staged …": the Judge's own words for the rule and the shot.
+      const s = story ?? 'A story';
+      const what = /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw)?.[1]?.trim();
+      sentence = what ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) }) : fill(W.renderHeldShort, { Story: upper(s) });
+      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
       break;
     }
     case 'config': {

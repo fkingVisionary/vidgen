@@ -136,6 +136,8 @@ export interface AutopilotEscalationSnap {
   /** The Autopilot's sentence. */
   message: string;
   createdAt: Date;
+  /** The judgement it acted on (null or absent: none, as a failed job's): a render's, for the owner to keep it as it is. */
+  judgementId?: string | null;
 }
 
 /** One EPISODE_PITCH job of the episode (on its frame project). */
@@ -281,9 +283,9 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   /** A project's Autopilot escalation that still stands (AutopilotEscalationSnap; null: none). */
   const standing = async (projectId: string, since: Date): Promise<AutopilotEscalationSnap | null> => {
     const ev = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: since } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, message: true, data: true, createdAt: true } });
-    const d = ev?.data as { action?: unknown; code?: unknown; gate?: unknown } | null | undefined;
+    const d = ev?.data as { action?: unknown; code?: unknown; gate?: unknown; judgementId?: unknown } | null | undefined;
     if (!ev || d?.action !== 'ESCALATED') return null;
-    return { eventId: ev.id, code: typeof d.code === 'string' && d.code ? d.code : 'judge-escalated', gate: typeof d.gate === 'string' ? (d.gate as JudgeGate) : null, message: ev.message, createdAt: ev.createdAt };
+    return { eventId: ev.id, code: typeof d.code === 'string' && d.code ? d.code : 'judge-escalated', gate: typeof d.gate === 'string' ? (d.gate as JudgeGate) : null, message: ev.message, createdAt: ev.createdAt, judgementId: typeof d.judgementId === 'string' ? d.judgementId : null };
   };
   const escalatedOf = new Map<string, AutopilotEscalationSnap | null>();
   for (const p of projects) if (!p.archivedAt) escalatedOf.set(p.id, await standing(p.id, p.statusChangedAt));
@@ -405,7 +407,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
  * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

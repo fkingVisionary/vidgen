@@ -84,6 +84,19 @@ export function stuckHold(status: EpisodeStatus, error: string, times: number): 
 /** The key of the hold a member's Autopilot escalation sets: `member-escalated:<projectId>:<AUTOPILOT_ACTION id>`. */
 export const MEMBER_ESCALATED = 'member-escalated:';
 
+/**
+ * The ProjectEvent on the episode's frame project the owner's ACCEPT writes (KI-360): the story's render the Judge
+ * would not pass is kept as it is, as the story's segment. Its data: episodeId, projectId, renderId, judgementId, by.
+ */
+export const EPISODE_RENDER_ACCEPTED = 'EPISODE_RENDER_ACCEPTED';
+
+/** The project and the Autopilot's escalation event a member-escalated (or render-escalated) hold is about, by its key (null: another hold). */
+export function escalationOfKey(key: string): { projectId: string; eventId: string } | null {
+  if (!key.startsWith(MEMBER_ESCALATED)) return null;
+  const [projectId, eventId] = key.slice(MEMBER_ESCALATED.length).split(':');
+  return projectId && eventId ? { projectId, eventId } : null;
+}
+
 /** Where a story can still be replaced from its hold (the Director commissions the replacement from there). */
 const REPLACEABLE_IN: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING'];
 
@@ -100,6 +113,14 @@ export function escalationKind(x: Pick<AutopilotEscalationSnap, 'code' | 'gate'>
   if (x.gate === 'RESEARCH' || x.gate === 'COMMISSION') return 'research';
   if (FAILED_CODES.has(x.code)) return 'job-failed';
   return 'config';
+}
+
+/** The codes of a story's render the Judge would not pass (it judged it, and a person decides it now). */
+const RENDER_HELD_CODES: ReadonlySet<string> = new Set(['judge-escalated', 'rounds-exhausted']);
+
+/** A story's render escalation the owner can answer by keeping the render as it is (the judgement it acted on is known). */
+export function isRenderHeld(x: Pick<AutopilotEscalationSnap, 'gate' | 'code' | 'judgementId'>): boolean {
+  return x.gate === 'ANIMATION' && RENDER_HELD_CODES.has(x.code) && !!x.judgementId;
 }
 
 /** A member's escalation the Director surfaces: it stands, nothing runs on the project, and no other rule of the Director's holds for it. */
@@ -130,6 +151,22 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
     const key = `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}`;
     if (resumedFor(snap, key)) continue;
     const label = m.candidateKey ? `${m.candidateKey} "${m.title}"` : `"${m.title}"`;
+    if (isRenderHeld(x)) {
+      // KI-360: the Judge would not pass the story's render (a staging rule still broken after it was rendered again,
+      // or its send-backs used up): the owner keeps it as it is (ACCEPT, the story's segment) or re-plans the shot on
+      // its storyboard page (the story moves on, and the hold is answered by the facts).
+      const who = m.candidateKey ?? 'the story';
+      return {
+        kind: 'config',
+        code: 'render-escalated',
+        key,
+        message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 1200)}`,
+        choices: [
+          { action: 'ACCEPT', label: `Accept ${who}'s render as it is` },
+          { action: 'CONTINUE', label: `Go on: I re-planned ${who} on its storyboard page` },
+        ],
+      };
+    }
     const candidate = snap.candidates.find((c) => c.projectId === m.projectId);
     const replace = m.candidateKey && candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status) && REPLACEABLE_IN.includes(snap.episode.status);
     return {

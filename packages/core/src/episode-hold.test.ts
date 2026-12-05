@@ -36,6 +36,26 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
+  it("a story's render the Judge would not pass after it was rendered again: the rule and the shot in the Judge's words, keep it or re-plan it (KI-360)", () => {
+    const judge = "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
+    const message = `Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${judge}`;
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
+    expect(h).toEqual({
+      sentence: "“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
+      details: message,
+      choices: [
+        { action: 'ACCEPT', label: 'Keep “The Great Hanoi Rat Hunt” as it is', aboutUsd: null },
+        { action: 'CONTINUE', label: 'Go on: I re-planned the shot on its storyboard page', aboutUsd: null },
+      ],
+    });
+    clean(h);
+    // Words the sentence cannot find (another escalation's): the sentence without them, the details keep them.
+    const other = hold({ kind: 'config', code: 'render-escalated', message: 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (rounds-exhausted). Judge would send it back again', choices });
+    expect(other.sentence).toBe('“The Great Hanoi Rat Hunt” still breaks a rule of the channel’s look after it was rendered again. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
+    clean(other);
+  });
+
   it('the pitch failed, or ended empty, and a repitch failed', () => {
     const failed = hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [{ action: 'CONTINUE', label: 'Pitch again' }] });
     expect(failed.sentence).toBe('Finding stories for this episode stopped with an error, even after trying again.');

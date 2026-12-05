@@ -7,7 +7,7 @@ import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, s
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
 import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
-import { escalationKind, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold } from './steps/common.ts';
+import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
@@ -428,6 +428,28 @@ describe('holds the facts raise or answer', () => {
     expect(memberEscalationAnswered(sentBack)?.why).toBe('K2 moved on since its Autopilot escalated it (it is SCRIPT_DRAFT, SCRIPT running)');
     // Another hold is never cleared by it.
     expect(memberEscalationAnswered({ ...approved, escalations: [{ ...approved.escalations[0]!, key: 'commission-escalated:j-1' }] })).toBeNull();
+  });
+
+  it("holds at once for a story's render the Judge would not pass (KI-360): the Judge's words, keep it as it is or re-plan the shot; not for a render escalation without its judgement", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const judge =
+      'The people rule (the story\'s people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard';
+    const escalated = { eventId: 'ev-r', code: 'judge-escalated', gate: 'ANIMATION' as const, judgementId: 'j-render-2', message: `Judge escalated Render 2 "K1 (test)" to you: ${judge}`, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: 'STORYBOARD_APPROVED' as const, escalated: i === 0 ? escalated : null })) };
+    const hold = memberEscalationHold(s);
+    expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: 'member-escalated:proj-1:ev-r', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE', label: 'Go on: I re-planned K1 on its storyboard page' }] });
+    expect(hold!.message).toBe(`Story K1 "${s.members[0]!.title}" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${escalated.message}`);
+    expect(escalationOfKey(hold!.key)).toEqual({ projectId: 'proj-1', eventId: 'ev-r' });
+    expect(escalationOfKey('names:abc')).toBeNull();
+    // Its send-backs used up at the render is the same choice; answered once, it does not hold again.
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'rounds-exhausted' } } : m)) })).toMatchObject({ code: 'render-escalated' });
+    expect(memberEscalationHold({ ...s, resumes: [resume('ACCEPT', 'member-escalated:proj-1:ev-r')] })).toBeNull();
+    // Without the judgement (nothing to keep), or a render job that failed, or at another gate: the generic member hold.
+    expect(isRenderHeld({ ...escalated, judgementId: null })).toBe(false);
+    expect(isRenderHeld({ ...escalated, code: 'render-failed' })).toBe(false);
+    expect(isRenderHeld({ ...escalated, gate: 'STORYBOARD' })).toBe(false);
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, judgementId: null } } : m)) })).toMatchObject({ code: 'member-escalated', choices: [{ action: 'CONTINUE' }] });
+    expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'render-failed' } } : m)) })).toMatchObject({ kind: 'job-failed', code: 'member-escalated' });
   });
 
   it('says "stopped with an error" only for what failed: a send-back used up or names are something to fix (PILOT-DRY)', () => {

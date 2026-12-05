@@ -2,7 +2,7 @@ import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, Episod
 import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, type CandidateSpec, type Gate1Episode } from '../../../../test/fixtures/episode-director.ts';
-import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
+import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, rendered, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
@@ -10,7 +10,7 @@ import { EPISODE_BUDGET_GRANTED, reopenStory } from './budget.ts';
 import { DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector } from './director.ts';
 import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-facts.ts';
-import { DIRECTOR_STUCK_AFTER } from './steps/common.ts';
+import { DIRECTOR_STUCK_AFTER, EPISODE_RENDER_ACCEPTED } from './steps/common.ts';
 import { EPISODE_DIRECTOR_WAITING, STALL_LOOKS } from './steps/waiting.ts';
 
 /**
@@ -837,5 +837,71 @@ describe('Waits kept for the dashboard, and a stall held (the A5b2 review)', () 
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING', waiting: gate });
     expect((await kept()).at(-1)).toMatchObject({ why: gate, looks: 1, idle: true });
+  });
+});
+
+describe("a story's render the Judge would not pass (KI-360)", () => {
+  /** SCENE-2's Judge, at a story's second render that still breaks a staging rule: ESCALATE, its summary naming the shot and the rule. */
+  const JUDGE =
+    "The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
+
+  /** The story rendered, the Judge escalating the render, and its Autopilot handing it to a person on the story's own project. */
+  async function escalatedRender(story: string) {
+    const r = await rendered(db, story, { durationMs: 298_000 });
+    const j = await db.judgement.create({ data: { projectId: story, gate: 'ANIMATION', artifactKind: 'animation_render', artifactId: r.renderId, artifactVersion: 2, verdict: 'ESCALATE', summary: JUDGE, score: 5.2, rubricVersion: 'animation-test', rubric: {}, autonomyLevel: 'L1', advisory: false } });
+    const ev = await db.projectEvent.create({ data: { projectId: story, type: 'AUTOPILOT_ACTION', message: `Judge escalated the animated render of storyboard v1 (render 2) to you: ${JUDGE}`, data: { action: 'ESCALATED', gate: 'ANIMATION', judgementId: j.id, status: 'STORYBOARD_APPROVED', level: 'L1', code: 'judge-escalated' } } });
+    return { ...r, judgementId: j.id, eventId: ev.id };
+  }
+
+  it("holds the episode at the next look with the Judge's words (not the generic stall after several looks); the owner keeps the render as it is and its segment is marked from it", async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    const story = s1!.storyProjectId!;
+    const r = await escalatedRender(story);
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+    expect(held).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${story}:${r.eventId}`, status: 'PRODUCING', choices: [{ action: 'ACCEPT' }, { action: 'CONTINUE' }] });
+    expect(held!.message).toContain(`waits for you at the finished render: its Autopilot escalated it (judge-escalated). Judge escalated the animated render of storyboard v1 (render 2) to you: ${JUDGE}`);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'PLANNED' });
+
+    // The owner watched the shot and keeps it: the fact on the frame project, then the segment marked from that render, and no hold again.
+    await ep.episodes.resume(ep.episodeId, { action: 'ACCEPT' }, 'owner');
+    const [kept] = await events(ep.frameProjectId, EPISODE_RENDER_ACCEPTED);
+    expect(kept).toMatchObject({ data: { episodeId: ep.episodeId, projectId: story, renderId: r.renderId, judgementId: r.judgementId, by: 'owner' } });
+    expect(kept!.message).toMatch(/^owner kept the render of ".+" as it is \(the Judge would not pass it\): it is the story's segment$/);
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId, assetId: r.assetId, durationMs: 298_000 });
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+  });
+
+  it('re-plans instead (go on): nothing is marked from the escalated render, and the next render that passes is the segment', async () => {
+    const ai = new FakeStudioAI();
+    const { d } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const profile = await voiceProfile(db);
+    await producing(d, ep, profile);
+    const [s1] = await segmentsOf(ep.episodeId, 1, 'STORY');
+    const story = s1!.storyProjectId!;
+    const r = await escalatedRender(story);
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    // ACCEPT names only this hold's render: a render that is not finished is refused, and nothing is written.
+    await db.animationRender.update({ where: { id: r.renderId }, data: { status: 'FAILED' } });
+    await expect(ep.episodes.resume(ep.episodeId, { action: 'ACCEPT' }, 'owner')).rejects.toThrow(/is failed.*only a finished render is kept as it is/);
+    expect(await events(ep.frameProjectId, EPISODE_RENDER_ACCEPTED)).toHaveLength(0);
+    await db.animationRender.update({ where: { id: r.renderId }, data: { status: 'SUCCEEDED' } });
+
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'PLANNED' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    const again = await renderPassed(db, story, { durationMs: 301_000 });
+    await advance(d, ep.episodeId);
+    expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: again.renderId });
   });
 });

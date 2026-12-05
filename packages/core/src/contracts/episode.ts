@@ -187,8 +187,11 @@ export function holdSentenceOf(reason: string): string {
  * REOPEN answers the hold on a finished story rewound by hand on its own project (the story the hold is about): it is
  * reopened for its fix (its render is made again from where it was rewound, with the fix granted to it), instead of
  * the episode going on with its render.
+ *
+ * ACCEPT answers the hold on a story's render the Judge would not pass (render-escalated, KI-360): the owner takes the
+ * render as it is for the story's segment (EPISODE_RENDER_ACCEPTED), instead of re-planning the shot.
  */
-export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN'] as const;
+export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
 /** The choices about one story the owner named: each names it by its number (1 = the first named). */
 export const NAMED_RESUME_ACTIONS = ['KEEP_LOOKING', 'DROP', 'SWAP'] as const satisfies readonly EpisodeResumeAction[];
