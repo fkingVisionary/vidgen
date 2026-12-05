@@ -41,6 +41,16 @@ import { fitsUnder, imageTokens, usd } from './spend.ts';
 export const EPISODE_QA_TASK = 'qa.episode.frames';
 /** Bumped whenever the prompt changes what the reviewer is asked. */
 export const EPISODE_QA_PROMPT_VERSION = 1;
+/**
+ * The prompt's version for a channel with the narrator on screen (SW-024): its brand rules say he narrates from the
+ * corner, and off-model-mascot is worded for him. A channel without him is asked EPISODE_QA_PROMPT_VERSION's prompt,
+ * byte for byte.
+ */
+export const EPISODE_QA_NARRATOR_PROMPT_VERSION = 2;
+/** The version of the prompt a review asks (reviewSystemPrompt's `narrator`). */
+export const episodeQaPromptVersion = (narrator: boolean): number => (narrator ? EPISODE_QA_NARRATOR_PROMPT_VERSION : EPISODE_QA_PROMPT_VERSION);
+/** The brand rule a channel with the narrator adds (design §5), said of the cold open's clips too: he stands over them as well. */
+export const NARRATOR_BRAND_RULE = "In story segments and over the cold open's clips the presenter stands small in the bottom-left corner as the narrator; that is intended.";
 /** Contact sheets per call (§9.2: one call per 3 sheets). */
 export const SHEETS_PER_CALL = 3;
 /** The most contact sheets one review looks at (12 calls): a longer cut's frames are sampled evenly down to them. */
@@ -134,7 +144,7 @@ export interface ReviewFrame {
   transcript: string;
 }
 
-/** The brand rules the reviewer holds the frames to, from the channel's profile (§9.2). */
+/** The brand rules the reviewer holds the frames to, from the channel's profile (§9.2); with the narrator on screen, NARRATOR_BRAND_RULE too. */
 export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'>): string[] {
   const p = profile.identity.presenter;
   const medium = profile.visual.medium;
@@ -144,6 +154,7 @@ export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'
       ? [
           `The presenter, ${p.name}${p.aliases.length ? ` (also ${p.aliases.join(', ')})` : ''}, is always on model${p.look ? `: ${p.look}` : ''}.`,
           `The presenter never stands on a photograph or a photoreal background.`,
+          ...(profile.visual.narrator ? [NARRATOR_BRAND_RULE] : []),
         ]
       : []),
     'Lower thirds are in the brand style: legible, inside the frame, never cut off or overlapping other text.',
@@ -151,13 +162,18 @@ export function brandRulesOf(profile: Pick<ChannelProfile, 'identity' | 'visual'
   ];
 }
 
-/** The reviewer's instructions (the system prompt). */
-export function reviewSystemPrompt(brandRules: readonly string[]): string {
+/**
+ * The reviewer's instructions (the system prompt). With `narrator` (the channel has him on screen) off-model-mascot is
+ * worded for him in his corner (design §5); without it the prompt is EPISODE_QA_PROMPT_VERSION's, byte for byte.
+ */
+export function reviewSystemPrompt(brandRules: readonly string[], o: { narrator?: boolean } = {}): string {
   return [
     "You are the final quality reviewer of an illustrated documentary episode. You did not make it, and you judge only what the frames show against the channel's brand rules and the narration.",
     'Each contact sheet shows frames of the finished episode, each under its label: "<segment> @ <mm:ss>".',
     'Report only real problems you can see. Name each by its frame label exactly as printed. Kinds:',
-    '- off-model-mascot: the presenter is drawn wrongly (shape, colours, face, proportions) or appears where it must not;',
+    o.narrator
+      ? "- off-model-mascot: the presenter is drawn wrongly (shape, colours, face, proportions), mirrored, or covers a story character's face or the words on the picture;"
+      : '- off-model-mascot: the presenter is drawn wrongly (shape, colours, face, proportions) or appears where it must not;',
     '- photoreal: anything photographic or photoreal;',
     '- text-artifact: garbled, misspelt or meaningless text in the picture;',
     '- irrelevant-to-narration: the picture has nothing to do with the words spoken at that moment;',
@@ -219,6 +235,8 @@ export async function reviewFrames(
     segmentMap: readonly string[];
     claims: readonly string[];
     brandRules: readonly string[];
+    /** The channel has the narrator on screen (SW-024): the prompt worded for him (reviewSystemPrompt), at its own version. */
+    narrator?: boolean;
     segmentKeys: ReadonlySet<string>;
     retry: boolean;
     budget: ReviewBudget;
@@ -244,7 +262,7 @@ export async function reviewFrames(
   };
   // Nothing to look at is not a pass.
   if (!a.sheets.length || !a.frames.length) return fail('no frame of the master could be sampled, so nothing was looked at');
-  const system = reviewSystemPrompt(a.brandRules);
+  const system = reviewSystemPrompt(a.brandRules, { narrator: !!a.narrator });
   // Every call and its price, before the first is made.
   const plan: { which: string; group: readonly ContactSheet[]; content: string; estimate: number }[] = [];
   for (let first = 0; first < a.sheets.length; first += SHEETS_PER_CALL) {
@@ -282,7 +300,7 @@ export async function reviewFrames(
             maxTokens: REVIEW_MAX_TOKENS,
             signal: ctx.signal,
           }),
-        { request: { task: EPISODE_QA_TASK, promptVersion: EPISODE_QA_PROMPT_VERSION, sheets: group.length, frames: group.reduce((n, s) => n + s.labels.length, 0), model: a.qaModel, estimatedUsd: estimate }, summarize: (x) => x.object },
+        { request: { task: EPISODE_QA_TASK, promptVersion: episodeQaPromptVersion(!!a.narrator), sheets: group.length, frames: group.reduce((n, s) => n + s.labels.length, 0), model: a.qaModel, estimatedUsd: estimate }, summarize: (x) => x.object },
       );
       const placed = r.object.findings.map((f): VisionFinding => ({ ...f, blocks: f.severity === 'blocking' && BRAND_BLOCKING_KINDS.includes(f.kind), ...placeFinding(f.frame, a.frames, a.segmentKeys) }));
       out.findings.push(...placed);

@@ -14,7 +14,7 @@ import { CONNECTIVE_TIMING, MAX_DRY_JOIN_MS } from './presenter-spec.ts';
 import { EPISODE_QA_VERSION, createEpisodeQaStage, parseCues, type Cue, type EpisodeQaDeps, type EpisodeQaFinding, type PresenterCoverage } from './qa.ts';
 import { SCRIPTED_QA, TEST_NARRATOR, TEST_TARGET, createCut, narrateStoryRender, renderFrame, runFrameJob, seedEpisodeMedia, setFrameNarrator, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
-import { EPISODE_QA_TASK, capReviewFrames, type VisionReviewOutput } from './vision-review.ts';
+import { EPISODE_QA_NARRATOR_PROMPT_VERSION, EPISODE_QA_TASK, NARRATOR_BRAND_RULE, capReviewFrames, type VisionReviewOutput } from './vision-review.ts';
 
 /**
  * EPISODE_QA against a real database and ffmpeg, on mock storage: the cut of
@@ -270,6 +270,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     expect(message.content).toContain('In March 1892, the town hall clock of Veldmoor');
     expect(req!.system).toContain('Illustrated only');
     expect(req!.system).toContain('yellow casing');
+    expect(req!.system).not.toContain(NARRATOR_BRAND_RULE);
     // Through the job's ledger, on the QA model.
     const calls = await db.providerCall.findMany({ where: { jobId: job.id } });
     expect(calls.map((c) => [c.operation, c.status, (c.request as { task?: string; model?: string }).task, (c.request as { model?: string }).model])).toEqual([['generateObject', 'SUCCEEDED', EPISODE_QA_TASK, QA_MODEL]]);
@@ -557,9 +558,13 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     await setFrameNarrator(db, f.frame.frameProjectId, { ...TEST_NARRATOR, minCoverage: 0 });
     const s1 = f.renders.S1!;
     await narrateStoryRender(db, s1, { key: 'S1', windows: [{ fromMs: 0, toMs: s1.durationMs }] });
-    const job = await qaJob(f, cutId);
+    const reviewer = finds();
+    const job = await qaJob(f, cutId, reviewer);
     expect(job.status, job.error ?? '').toBe('SUCCEEDED');
     const { doc } = await reportOf(cutId);
+    // The reviewer is told he narrates from the corner, at the narrator prompt's version.
+    expect(reviewer.requests[0]!.system).toContain(`- ${NARRATOR_BRAND_RULE}`);
+    expect((await db.providerCall.findMany({ where: { jobId: job.id } })).map((c) => (c.request as { promptVersion?: number }).promptVersion)).toEqual([EPISODE_QA_NARRATOR_PROMPT_VERSION]);
 
     // His full-frame scenes from each frame segment's report, the stories' narrator time from their renders' reports.
     const durationOf = (key: string) => at(manifest, key).durationMs!;

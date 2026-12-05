@@ -679,6 +679,7 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       segmentMap: segmentMapOf(timeline, titles),
       claims,
       brandRules: brandRulesOf(guide.content.profile),
+      narrator: !!guide.content.profile.visual.narrator,
       segmentKeys: new Set(segs.map((s) => s.key)),
       retry: ctx.job.attempts < ctx.job.maxAttempts,
       budget: {
