@@ -68,6 +68,8 @@ class SampleAI implements AIProvider {
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.92, surfaces: [] });
     if (req.task === 'animation.look-judge') return answer({ scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     if (req.task !== 'animation.choreograph') throw new ProviderError('fake-ai', `unexpected task ${req.task}`, false);
+    // Asked for the sound (a channel with sound effects): the street's ambience and the dancers' feet on the cobbles.
+    const sound = (req.system ?? '').includes('THE SOUND\n');
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     return answer({
       scenes: shots.map((shot) => {
@@ -81,6 +83,7 @@ class SampleAI implements AIProvider {
           pops: [{ at: w(4), until: null, text: '!', x: 0.3, y: 0.3, size: 110, colour: null, rotation: -8 }],
           shapes: [],
           camera: [],
+          ...(sound ? { sound: { ambience: 'a crowded street in a late medieval town, murmuring onlookers', effects: [{ what: 'bare feet stamping on cobbles', at: w(4), length: 'short' as const }] } } : {}),
         };
       }),
       newCast: { characters: [], poses: [{ character: 'dancer', pose: 'point', description: null }], props: [], sets: [] },
