@@ -92,11 +92,21 @@ const SecondRange = z.strictObject({ min: z.number().int().positive().max(900), 
  * format's (a single film's total, an anthology's minutes per story), so its
  * seconds are null; every other part states its own.
  */
+/**
+ * How a COLD_OPEN part opens the video (absent: TEASER, today's cold open).
+ * - TEASER: the presenter teases the episode's most arresting verified moments.
+ * - TITLE_FLASH: a 3-5 second animated title: the title's words animate onto the screen as the narrator reads them,
+ *   with characters themed to the episode, then straight into the INTRO (SW-033). Its words are the title only.
+ */
+export const OPENING_STYLES = ['TEASER', 'TITLE_FLASH'] as const;
+export type OpeningStyle = (typeof OPENING_STYLES)[number];
+
 export const FormatPart = z
-  .strictObject({ part: z.enum(FORMAT_PARTS), seconds: SecondRange.nullable() })
+  .strictObject({ part: z.enum(FORMAT_PARTS), seconds: SecondRange.nullable(), style: z.enum(OPENING_STYLES).optional() })
   .superRefine((p, ctx) => {
     if (p.part === 'STORY' && p.seconds !== null) ctx.addIssue({ code: 'custom', message: "a STORY part's length is the format's: seconds must be null", path: ['seconds'] });
     if (p.part !== 'STORY' && p.seconds === null) ctx.addIssue({ code: 'custom', message: `the ${p.part} part needs its length in seconds`, path: ['seconds'] });
+    if (p.style !== undefined && p.part !== 'COLD_OPEN') ctx.addIssue({ code: 'custom', message: 'only a COLD_OPEN part has an opening style', path: ['style'] });
   });
 export type FormatPart = z.infer<typeof FormatPart>;
 
